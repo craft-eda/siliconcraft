@@ -1,0 +1,263 @@
+//! `timing.write_spef`: the wires of the timer as SPEF.
+//!
+//! The trees and the unit RC are those of the Steiner wire model (`timing.wire = steiner`), as
+//! the timing engine design says (section 5): every node of a tree is a SPEF node, a Steiner
+//! point is an internal node, each edge is one resistor and its capacitance is split equally
+//! between its two nodes. Pin capacitances are left out; a reader takes them from the library.
+
+use std::collections::BTreeMap;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_io::spef::{SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
+use sc_kernel::{Backend, Ctx};
+use sc_timing::codes::INVARIANT;
+use sc_timing::prop::wire::NetParasitics;
+use sc_timing::source::PinKind;
+use sc_timing::{Timer, TimingKnobs, WireKnobs};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::KNOBS;
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(WriteSpefCmd));
+}
+
+/// The parameters of `timing.write_spef`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteSpefParams {
+    /// The SPEF file to write.
+    pub path: String,
+}
+
+/// The unit resistance and capacitance of one routing direction.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnitRcOut {
+    /// kOhm per micron.
+    pub r_kohm_per_um: f64,
+    /// fF per micron.
+    pub c_ff_per_um: f64,
+}
+
+/// The output of `timing.write_spef`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SpefWritten {
+    /// The file, as given.
+    pub path: String,
+    /// The number of nets written.
+    pub nets: u64,
+    /// The number of resistors written.
+    pub resistors: u64,
+    /// The number of capacitors written.
+    pub capacitors: u64,
+    /// The unit RC of horizontal wires.
+    pub horizontal: UnitRcOut,
+    /// The unit RC of vertical wires.
+    pub vertical: UnitRcOut,
+}
+
+/// The instance and pin of a flat pin name: the pin is the part after the last `/`.
+fn split_pin(name: &str) -> Result<(&str, &str), Diagnostic> {
+    name.rsplit_once('/').ok_or_else(|| {
+        Diagnostic::new(
+            INVARIANT,
+            format!("the cell pin `{name}` has no instance part"),
+        )
+    })
+}
+
+/// The SPEF node of tree node `i` of a net.
+fn node(t: &Timer, n: &NetParasitics, i: usize) -> Result<SpefNode, Diagnostic> {
+    if i < n.pins.len() {
+        let v = n.pins[i];
+        let name = t.name(v);
+        if t.cell_name(v).is_some() {
+            let (inst, pin) = split_pin(&name)?;
+            Ok(SpefNode::Pin {
+                inst: inst.to_owned(),
+                pin: pin.to_owned(),
+            })
+        } else {
+            Ok(SpefNode::Port(name))
+        }
+    } else {
+        // Steiner points are numbered from 1 after the pins.
+        let k = i - n.pins.len() + 1;
+        Ok(SpefNode::Internal(u32::try_from(k).unwrap_or(u32::MAX)))
+    }
+}
+
+/// The SPEF direction of a pin of a net: the driver is an output of its cell (`O`) or an input
+/// port (`I`), a sink an input of its cell (`I`) or an output port (`O`), a bidirectional pin
+/// `B`.
+fn dir(kind: PinKind) -> SpefDir {
+    match kind {
+        PinKind::InPort | PinKind::CellIn => SpefDir::Input,
+        PinKind::OutPort | PinKind::CellOut => SpefDir::Output,
+        PinKind::CellInOut | PinKind::InOutPort => SpefDir::Both,
+    }
+}
+
+/// The SPEF records of the nets of `t`, the ports they reach and the counts of resistors and
+/// capacitors.
+/// What [`records`] gives: the output without its path, the nets and the ports.
+type Records = (SpefWritten, Vec<SpefNet>, Vec<(String, SpefDir)>);
+
+fn records(t: &Timer) -> Result<Records, Diagnostic> {
+    let p = t.net_parasitics()?.ok_or_else(|| {
+        Diagnostic::new(
+            INVARIANT,
+            "the timer of `timing.write_spef` has no wire model",
+        )
+    })?;
+    let um = |x: i32| f64::from(x) / p.dbu_per_um;
+    let mut ports: BTreeMap<String, SpefDir> = BTreeMap::new();
+    let mut nets = Vec::with_capacity(p.nets.len());
+    let (mut res, mut caps) = (0_u64, 0_u64);
+    for n in &p.nets {
+        let mut conns = Vec::with_capacity(n.pins.len());
+        for (i, &v) in n.pins.iter().enumerate() {
+            let xy = t.location(v).map(|at| (um(at.x), um(at.y)));
+            let d = dir(t.pin_kind(v));
+            match (node(t, n, i)?, t.cell_name(v)) {
+                (SpefNode::Pin { inst, pin }, Some(cell)) => conns.push(SpefConn::Pin {
+                    inst,
+                    pin,
+                    dir: d,
+                    xy,
+                    cell,
+                }),
+                (SpefNode::Port(name), _) => {
+                    ports.insert(name.clone(), d);
+                    conns.push(SpefConn::Port { name, dir: d, xy });
+                }
+                _ => return Err(Diagnostic::new(INVARIANT, "a cell pin without a cell")),
+            }
+        }
+        // A capacitor per node in RC tree order; a resistor per edge, from the parent.
+        let mut by_rc = vec![0_usize; n.rc.len()];
+        for (tree_node, &rc_node) in n.rc.node.iter().enumerate() {
+            if let Some(slot) = by_rc.get_mut(rc_node as usize) {
+                *slot = tree_node;
+            }
+        }
+        let mut cap = Vec::with_capacity(n.rc.len());
+        let mut r = Vec::with_capacity(n.rc.len());
+        for k in 0..n.rc.len() {
+            let here = node(t, n, by_rc[k])?;
+            cap.push((here.clone(), n.rc.c[k]));
+            if k > 0 {
+                let parent = node(t, n, by_rc[n.rc.parent[k] as usize])?;
+                r.push((parent, here, n.rc.r[k]));
+            }
+        }
+        res += r.len() as u64;
+        caps += cap.len() as u64;
+        let (name, bit) = t.net_name_bit(n.net);
+        nets.push(SpefNet {
+            name,
+            bit,
+            conns,
+            caps: cap,
+            res: r,
+        });
+    }
+    let out = SpefWritten {
+        path: String::new(),
+        nets: nets.len() as u64,
+        resistors: res,
+        capacitors: caps,
+        horizontal: UnitRcOut {
+            r_kohm_per_um: p.unit.h.0,
+            c_ff_per_um: p.unit.h.1,
+        },
+        vertical: UnitRcOut {
+            r_kohm_per_um: p.unit.v.0,
+            c_ff_per_um: p.unit.v.1,
+        },
+    };
+    Ok((out, nets, ports.into_iter().collect()))
+}
+
+struct WriteSpefCmd;
+
+impl Command<Ctx> for WriteSpefCmd {
+    type Params = WriteSpefParams;
+    type Output = SpefWritten;
+
+    fn meta(&self) -> CommandMeta {
+        const DOC: &str = "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires). Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`. The design must be placed; a pin without a location is `TIM0401`. Any later move invalidates `parasitics`.";
+        CommandMeta::new(
+            "timing.write_spef",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            KNOBS,
+            &[],
+        )
+        .with_outputs(&["path"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Placed],
+            &[Fact::Parasitics],
+            &[],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: WriteSpefParams) -> Result<SpefWritten, Diagnostic> {
+        ctx.env.backend("sta", &[Backend::Cpu])?;
+        let knobs = TimingKnobs {
+            wire: "steiner".to_owned(),
+            ..TimingKnobs::from_values(&ctx.env.knobs)?
+        };
+        let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let (t, notes) = Timer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let design = snap.design.top.map_or_else(String::new, |m| {
+            ctx.db
+                .name(*snap.design.modules.name.get(m.raw()))
+                .to_owned()
+        });
+        let (mut out, nets, ports) = records(&t)?;
+        let text = write_spef_string(
+            &SpefHeader {
+                design,
+                name_map: false,
+                ports,
+            },
+            &nets,
+        )?;
+        std::fs::write(&p.path, text)
+            .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot write {}: {e}", p.path)))?;
+        #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
+        for (name, v) in [
+            ("timing.spef.nets", out.nets as f64),
+            ("timing.spef.resistors", out.resistors as f64),
+            ("timing.spef.capacitors", out.capacitors as f64),
+            (
+                "timing.spef.r_kohm_per_um.horizontal",
+                out.horizontal.r_kohm_per_um,
+            ),
+            (
+                "timing.spef.c_ff_per_um.horizontal",
+                out.horizontal.c_ff_per_um,
+            ),
+            (
+                "timing.spef.r_kohm_per_um.vertical",
+                out.vertical.r_kohm_per_um,
+            ),
+            ("timing.spef.c_ff_per_um.vertical", out.vertical.c_ff_per_um),
+        ] {
+            ctx.env.events.metric(None, name, v);
+        }
+        out.path = p.path;
+        Ok(out)
+    }
+}

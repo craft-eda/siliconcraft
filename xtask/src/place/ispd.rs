@@ -51,10 +51,10 @@ pub const EACH_MAX: f64 = 1.10;
 const THREADS: [usize; 2] = [1, 16];
 
 /// One metric row of `metrics.parquet`: name, iteration, value.
-type Row = (String, Option<u32>, f64);
+pub type Row = (String, Option<u32>, f64);
 
 /// The metrics of a run directory, in file order.
-fn metrics(run: &Path) -> Result<Vec<Row>> {
+pub fn metrics(run: &Path) -> Result<Vec<Row>> {
     let path = run.join("metrics.parquet");
     let file =
         std::fs::File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;

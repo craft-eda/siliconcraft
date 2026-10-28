@@ -1,10 +1,13 @@
 //! `cargo xtask bench spef-roundtrip`: `OpenSTA` reads the SPEF of `sc_io::spef` and must
 //! report the parasitics that were written.
 //!
-//! The network is hand-built (`network()`): seven nets of a sky130 buffer tree. One net is a
-//! tree with three loads, a branch point and a dangling branch; one instance has a bracketed
-//! name (`v[1]`) and one net is a bus bit (`bus[3]`), so the escaping is read by `OpenSTA`;
-//! the net `bus[3]` also holds values near the ends of the written range. `OpenSTA`
+//! The network is hand-built (`cases()`): ten nets of sky130 buffers. One net is a tree with
+//! three loads, a branch point and a dangling branch; one instance has a bracketed name
+//! (`v[1]`), one net is a bus bit (`bus[3]`) and one is bit 1 of a bus whose name has
+//! brackets (`g[2].q[1]`, written `g\[2\]\.q[1]`), so the escaping is read by `OpenSTA`; the
+//! net `z` holds values near the ends of the written range. The wire capacitance is read from
+//! the net of a cell pin of the net, so a net is found by its pins; a `*D_NET` name that `OpenSTA`
+//! does not find is a `read_spef` warning and leaves its driver unannotated. `OpenSTA`
 //! (GPL-3.0, `SC_OPENSTA`, run as a process only) reads the file with `read_spef`. It ignores
 //! the total in `*D_NET` and sums the node capacitors, and it has no command that lists
 //! resistors or node capacitors. What is compared, per net, with an independent RC tree
@@ -48,14 +51,16 @@ const N1: usize = 1;
 /// The cell of every instance, and its input pin.
 const CELL: &str = "sky130_fd_sc_hd__buf_1";
 
-const NETLIST: &str = "module top (a, y1, y2, y3, z);\n  input a;\n  output y1, y2, y3, z;\n  \
-    wire n1;\n  wire [3:0] bus;\n  \
+const NETLIST: &str = "module top (a, b, y1, y2, y3, z, w);\n  input a, b;\n  \
+    output y1, y2, y3, z, w;\n  wire n1;\n  wire [3:0] bus;\n  wire [1:0] \\g[2].q ;\n  \
     sky130_fd_sc_hd__buf_1 u0 (.A(a), .X(n1));\n  \
     sky130_fd_sc_hd__buf_1 u1 (.A(n1), .X(y1));\n  \
     sky130_fd_sc_hd__buf_1 u2 (.A(n1), .X(y2));\n  \
     sky130_fd_sc_hd__buf_1 u3 (.A(n1), .X(y3));\n  \
     sky130_fd_sc_hd__buf_1 \\v[1]  (.A(a), .X(bus[3]));\n  \
-    sky130_fd_sc_hd__buf_1 u5 (.A(bus[3]), .X(z));\nendmodule\n";
+    sky130_fd_sc_hd__buf_1 u5 (.A(bus[3]), .X(z));\n  \
+    sky130_fd_sc_hd__buf_1 u6 (.A(b), .X(\\g[2].q [1]));\n  \
+    sky130_fd_sc_hd__buf_1 u7 (.A(\\g[2].q [1]), .X(w));\nendmodule\n";
 
 /// The instance with the bracketed name.
 const V1: &str = "v[1]";
@@ -107,6 +112,7 @@ fn tree_case() -> Case {
     Case {
         net: SpefNet {
             name: "n1".to_owned(),
+            bit: None,
             conns: vec![
                 conn_pin("u0", "X", Output, Some((10.5, 20.25))),
                 conn_pin("u1", "A", Input, Some((11.0, 21.0))),
@@ -138,6 +144,7 @@ fn tree_case() -> Case {
 
 /// The hand-built network. Values are binary fractions where they are not extreme, so the
 /// file holds them exactly. Capacitances in fF, resistances in kOhm.
+#[allow(clippy::too_many_lines, reason = "one block per net")]
 fn cases() -> Vec<Case> {
     use SpefDir::{Input, Output};
     let mut v = vec![
@@ -145,6 +152,7 @@ fn cases() -> Vec<Case> {
         Case {
             net: SpefNet {
                 name: "a".to_owned(),
+                bit: None,
                 conns: vec![
                     conn_port("a", Input),
                     conn_pin("u0", "A", Input, None),
@@ -170,6 +178,7 @@ fn cases() -> Vec<Case> {
         v.push(Case {
             net: SpefNet {
                 name: y.to_owned(),
+                bit: None,
                 conns: vec![conn_pin(&u, "X", Output, None), conn_port(y, Output)],
                 caps: vec![
                     (pin(&u, "X"), 0.5),
@@ -188,7 +197,8 @@ fn cases() -> Vec<Case> {
     // The bus bit, driven by the instance with the bracketed name.
     v.push(Case {
         net: SpefNet {
-            name: "bus[3]".to_owned(),
+            name: "bus".to_owned(),
+            bit: Some(3),
             conns: vec![
                 conn_pin(V1, "X", Output, None),
                 conn_pin("u5", "A", Input, None),
@@ -206,11 +216,56 @@ fn cases() -> Vec<Case> {
         driver: pin(V1, "X"),
         loads: vec![pin("u5", "A")],
     });
+    // Bit 1 of the bus `g[2].q`, whose name has brackets: written `g\[2\]\.q[1]`.
+    v.push(Case {
+        net: SpefNet {
+            name: "b".to_owned(),
+            bit: None,
+            conns: vec![conn_port("b", Input), conn_pin("u6", "A", Input, None)],
+            caps: vec![(port("b"), 0.25), (pin("u6", "A"), 0.125)],
+            res: vec![(port("b"), pin("u6", "A"), 0.25)],
+        },
+        driver: port("b"),
+        loads: vec![pin("u6", "A")],
+    });
+    v.push(Case {
+        net: SpefNet {
+            name: "g[2].q".to_owned(),
+            bit: Some(1),
+            conns: vec![
+                conn_pin("u6", "X", Output, None),
+                conn_pin("u7", "A", Input, None),
+            ],
+            caps: vec![
+                (pin("u6", "X"), 0.375),
+                (SpefNode::Internal(1), 0.5),
+                (pin("u7", "A"), 0.25),
+            ],
+            res: vec![
+                (pin("u6", "X"), SpefNode::Internal(1), 0.125),
+                (SpefNode::Internal(1), pin("u7", "A"), 0.375),
+            ],
+        },
+        driver: pin("u6", "X"),
+        loads: vec![pin("u7", "A")],
+    });
+    v.push(Case {
+        net: SpefNet {
+            name: "w".to_owned(),
+            bit: None,
+            conns: vec![conn_pin("u7", "X", Output, None), conn_port("w", Output)],
+            caps: vec![(pin("u7", "X"), 0.5), (port("w"), 0.25)],
+            res: vec![(pin("u7", "X"), port("w"), 0.0625)],
+        },
+        driver: pin("u7", "X"),
+        loads: vec![port("w")],
+    });
     // Values far from 1, inside the written range (1e-12 to 1e12): 1e-9 fF capacitors and
     // a 1e6 kOhm resistor. The port load has no pin capacitance, so they are not swamped.
     v.push(Case {
         net: SpefNet {
             name: "z".to_owned(),
+            bit: None,
             conns: vec![conn_pin("u5", "X", Output, None), conn_port("z", Output)],
             caps: vec![(pin("u5", "X"), 1e-9), (port("z"), 2e-9)],
             res: vec![(pin("u5", "X"), port("z"), 1e6)],
@@ -221,16 +276,26 @@ fn cases() -> Vec<Case> {
     v
 }
 
+/// The name of a net with its bit, as `OpenSTA` names it.
+fn full_name(net: &SpefNet) -> String {
+    match net.bit {
+        Some(b) => format!("{}[{b}]", net.name),
+        None => net.name.clone(),
+    }
+}
+
 fn header(name_map: bool) -> SpefHeader {
     SpefHeader {
         design: "top".to_owned(),
         name_map,
         ports: vec![
             ("a".to_owned(), SpefDir::Input),
+            ("b".to_owned(), SpefDir::Input),
             ("y1".to_owned(), SpefDir::Output),
             ("y2".to_owned(), SpefDir::Output),
             ("y3".to_owned(), SpefDir::Output),
             ("z".to_owned(), SpefDir::Output),
+            ("w".to_owned(), SpefDir::Output),
         ],
     }
 }
@@ -407,8 +472,8 @@ fn script(lib: &Path, netlist: &Path, spef: &Path, cases: &[Case]) -> String {
     let mut s = format!(
         "read_liberty {}\nread_verilog {}\nlink_design top\nread_spef {}\n\
          create_clock -name vclk -period 10\n\
-         set_input_delay 0 -clock vclk [get_ports a]\n\
-         set_output_delay 0 -clock vclk [get_ports {{y1 y2 y3 z}}]\n\
+         set_input_delay 0 -clock vclk [get_ports {{a b}}]\n\
+         set_output_delay 0 -clock vclk [get_ports {{y1 y2 y3 z w}}]\n\
          report_checks -path_delay max > /dev/null\n\
          puts \"PINCAP [get_property [get_lib_pins {CELL}/A] capacitance]\"\n",
         lib.display(),
@@ -418,8 +483,13 @@ fn script(lib: &Path, netlist: &Path, spef: &Path, cases: &[Case]) -> String {
     for (ci, c) in cases.iter().enumerate() {
         let _ = writeln!(
             s,
-            "puts \"WIRECAP {ci} [sta::Net_wire_capacitance [get_nets {{{}}}] [sta::cmd_scene] max]\"",
-            c.net.name
+            "puts \"WIRECAP {ci} [sta::Net_wire_capacitance [get_nets -of_objects {}] [sta::cmd_scene] max]\"",
+            handle(
+                std::iter::once(&c.driver)
+                    .chain(&c.loads)
+                    .find(|n| matches!(n, SpefNode::Pin { .. }))
+                    .unwrap_or(&c.driver)
+            )
         );
         let drv = handle(&c.driver);
         for (li, l) in c.loads.iter().enumerate() {
@@ -464,7 +534,7 @@ impl Cmp {
 fn compare(nets: &[SpefNet], cases: &[Case], r: &Readback) -> (Vec<String>, Vec<String>) {
     let mut c = Cmp::default();
     for (ci, (net, case)) in nets.iter().zip(cases).enumerate() {
-        let name = &net.name;
+        let name = &full_name(net);
         let total: f64 = net.caps.iter().map(|(_, v)| v).sum();
         match r.wire_cap_f.get(&ci) {
             Some(v) => c.check(
@@ -572,12 +642,18 @@ fn mutants(base: &[SpefNet]) -> Vec<(String, Vec<SpefNet>)> {
         for i in 0..net.res.len() {
             let mut nets = base.to_vec();
             nets[n].res[i].2 *= 1.5;
-            out.push((format!("resistor {} of net {}", i + 1, net.name), nets));
+            out.push((
+                format!("resistor {} of net {}", i + 1, full_name(net)),
+                nets,
+            ));
         }
         for i in 0..net.caps.len() {
             let mut nets = base.to_vec();
             nets[n].caps[i].1 *= 1.5;
-            out.push((format!("capacitor {} of net {}", i + 1, net.name), nets));
+            out.push((
+                format!("capacitor {} of net {}", i + 1, full_name(net)),
+                nets,
+            ));
         }
     }
     out
@@ -654,6 +730,7 @@ mod tests {
     fn single_resistor_tree_matches_hand_values() {
         let net = SpefNet {
             name: "n".to_owned(),
+            bit: None,
             conns: vec![],
             caps: vec![(port("d"), 1.0), (port("l"), 2.0)],
             res: vec![(port("d"), port("l"), 4.0)],

@@ -25,7 +25,7 @@ use crate::source::{Names, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::pi::{Pi, pi_model};
-use crate::wire::steiner::{Lut, SteinerKnobs, steiner};
+use crate::wire::steiner::{Lut, SteinerKnobs, Tree, steiner};
 use crate::wire::unit_rc::UnitRc;
 use crate::wire::{Fallback, NetPin, located_pins};
 
@@ -145,7 +145,13 @@ pub fn rebuild_nets(w: &WireIn<'_>, model: &mut WireModel, nets: &[u32]) -> Resu
     Ok(())
 }
 
-fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
+/// The Steiner tree of net `n`, with the driver vertex as tree node 0 and the sinks, in sink
+/// order, as the nodes after it. `None` for a net that has no wire model: no driver, no sink,
+/// or a net of the clock network.
+///
+/// # Errors
+/// `TIM0401` when a pin of the net has no location.
+fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
     let g = w.graph;
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
@@ -163,7 +169,68 @@ fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, D
         })
         .collect();
     let located: Vec<(Point, u32)> = located_pins(&net_name, &pins)?;
-    let tree = steiner(&located, &w.knobs, w.lut);
+    Ok(Some(steiner(&located, &w.knobs, w.lut)))
+}
+
+/// The wiring of one net as the wire model builds it, for a parasitics writer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetParasitics {
+    /// The net index.
+    pub net: u32,
+    /// The driver vertex, then the sink vertices in sink order: tree node `i` below
+    /// `pins.len()` is `pins[i]`; the nodes after them are Steiner points.
+    pub pins: Vec<VertexId>,
+    /// The Steiner tree, in DBU.
+    pub tree: Tree,
+    /// The RC tree of `tree` without pin capacitances: `c` is the wire capacitance at each
+    /// node, half of each incident edge.
+    pub rc: RcTree,
+}
+
+/// The wiring of all nets of a wire model, from [`crate::Timer::net_parasitics`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parasitics {
+    /// The unit RC of the wires.
+    pub unit: UnitRc,
+    /// Database units per micron, for the tree coordinates.
+    pub dbu_per_um: f64,
+    /// The nets that have a wire model, in net order.
+    pub nets: Vec<NetParasitics>,
+}
+
+/// The wiring of every net that has a wire model, in net order: the trees and the unit RC
+/// that [`build`] times, without pin capacitances.
+///
+/// # Errors
+/// `TIM0401` for the lowest net that has a pin without a location.
+pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
+    let nets: Vec<u32> =
+        (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
+    let built = try_map(&nets, |_, &n| {
+        Ok(net_tree(w, n)?.map(|tree| {
+            let g = w.graph;
+            let pins: Vec<VertexId> = std::iter::once(g.nets.driver[n as usize])
+                .chain(g.nets.sinks.row(n as usize).iter().copied())
+                .map(VertexId)
+                .collect();
+            let rc = RcTree::build(&tree, w.unit, w.dbu_per_um, &[]);
+            NetParasitics {
+                net: n,
+                pins,
+                tree,
+                rc,
+            }
+        }))
+    })?;
+    Ok(built.into_iter().flatten().collect())
+}
+
+fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
+    let g = w.graph;
+    let sinks = g.nets.sinks.row(n as usize);
+    let Some(tree) = net_tree(w, n)? else {
+        return Ok(None);
+    };
     let mut fallbacks = Vec::new();
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];

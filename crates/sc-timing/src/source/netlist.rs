@@ -316,6 +316,15 @@ impl Names for NetlistSource {
             None => format!("{base}{name}"),
         }
     }
+
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
+        let n = NetId::new(name_id);
+        let base = self.prefix[self.d.nets.parent.get(name_id).index()]
+            .as_deref()
+            .unwrap_or_default();
+        let name = self.d.names.get(self.d.nets.name.get(name_id).raw());
+        (format!("{base}{name}"), self.d.nets.bit_of(n))
+    }
 }
 
 impl ObjectIndex for NetlistSource {

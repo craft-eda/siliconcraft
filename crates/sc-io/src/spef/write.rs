@@ -27,7 +27,10 @@
 //!
 //! Names are escaped like `addEscChar`: every character that is not an ASCII letter, digit,
 //! `_`, `\` or `/` gets a backslash before it, unless the previous character is a backslash.
-//! `[` and `]` are escaped in instance names only. A name that is empty, has a control
+//! `[` and `]` are escaped in instance and net names only; the bit of a bus bit net is
+//! written as an unescaped `[bit]` after the escaped bus name, so a bit of a bus whose name has
+//! brackets reads back as that bit (our rule, checked by the `OpenSTA` round trip). A name
+//! that is empty, has a control
 //! character or a character outside ASCII, or ends in a backslash cannot be written
 //! (`SPF0001`). A value that is not finite is `SPF0002`. Nothing is written when either
 //! occurs.
@@ -147,8 +150,11 @@ pub enum SpefConn {
 /// The parasitics of one net. The total capacitance in `*D_NET` is the sum of `caps`, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpefNet {
-    /// The net name.
+    /// The net name; for a bus bit, the name of the bus.
     pub name: String,
+    /// The bit of a bus bit, written as `[bit]` after the name. Brackets in `name` are
+    /// escaped, so the bit of a bus whose name has brackets reads back as that bit.
+    pub bit: Option<i32>,
     /// The connections.
     pub conns: Vec<SpefConn>,
     /// The ground capacitors in fF.
@@ -162,6 +168,16 @@ fn bad_name(what: &str, name: &str, why: &str) -> Diagnostic {
         SPF0001,
         format!("the {what} name {name:?} {why} and cannot be written"),
     )
+}
+
+/// The written text of the name of `net`: the escaped name, with its brackets escaped, and the
+/// bit of a bus bit as an unescaped `[bit]`.
+fn net_text(net: &SpefNet) -> Result<String, Diagnostic> {
+    let base = escape("net", &net.name, true)?;
+    Ok(match net.bit {
+        Some(b) => format!("{base}[{b}]"),
+        None => base,
+    })
 }
 
 /// `addEscChar`: escapes `name`, with the brackets only when `esc_brackets`.
@@ -260,14 +276,14 @@ impl Namer<'_> {
         })
     }
 
-    fn node(&self, net: &str, net_id: usize, n: &SpefNode) -> Result<String, Diagnostic> {
+    fn node(&self, net: &SpefNet, net_id: usize, n: &SpefNode) -> Result<String, Diagnostic> {
         match n {
             SpefNode::Port(p) => escape("port", p, false),
             SpefNode::Pin { inst, pin } => self.pin(inst, pin),
             SpefNode::Internal(i) => Ok(if self.map {
                 format!("*{net_id}:{i}")
             } else {
-                format!("{}:{i}", escape("net", net, false)?)
+                format!("{}:{i}", net_text(net)?)
             }),
         }
     }
@@ -312,7 +328,7 @@ fn instance_names(nets: &[SpefNet]) -> BTreeSet<&str> {
 fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (i, net) in nets.iter().enumerate() {
-        let esc = escape("net", &net.name, false)?;
+        let esc = net_text(net)?;
         if let Some(first) = seen.insert(esc, i) {
             return Err(Diagnostic::new(
                 SPF0003,
@@ -356,7 +372,7 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                 && !name_map
                 && !pin.is_empty()
                 && pin.bytes().all(|b| b.is_ascii_digit())
-                && escape("instance", inst, true)? == escape("net", &net.name, false)?
+                && escape("instance", inst, true)? == net_text(net)?
             {
                 return Err(Diagnostic::new(
                     SPF0005,
@@ -416,7 +432,7 @@ pub fn write_spef_string(h: &SpefHeader, nets: &[SpefNet]) -> Result<String, Dia
         }
         s.push_str("\n*NAME_MAP\n");
         for (i, net) in nets.iter().enumerate() {
-            let _ = writeln!(s, "*{} {}", i + 1, escape("net", &net.name, false)?);
+            let _ = writeln!(s, "*{} {}", i + 1, net_text(net)?);
         }
         for (name, id) in &insts {
             let _ = writeln!(s, "*{id} {}", escape("instance", name, true)?);
@@ -454,7 +470,7 @@ fn write_net(
     if namer.map {
         let _ = write!(s, "\n*D_NET *{id} {total}\n");
     } else {
-        let _ = write!(s, "\n*D_NET {} {total}\n", escape("net", &net.name, false)?);
+        let _ = write!(s, "\n*D_NET {} {total}\n", net_text(net)?);
     }
     s.push_str("*CONN\n");
     for c in &net.conns {
@@ -493,7 +509,7 @@ fn write_net(
                 s,
                 "{} {} {}",
                 k + 1,
-                namer.node(&net.name, id, node)?,
+                namer.node(net, id, node)?,
                 number("capacitance", *c, true)?
             );
         }
@@ -505,8 +521,8 @@ fn write_net(
                 s,
                 "{} {} {} {}",
                 k + 1,
-                namer.node(&net.name, id, a)?,
-                namer.node(&net.name, id, b)?,
+                namer.node(net, id, a)?,
+                namer.node(net, id, b)?,
                 number("resistance", *r, true)?
             );
         }

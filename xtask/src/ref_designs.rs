@@ -345,7 +345,7 @@ fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String 
 }
 
 /// The release `sc` binary, built now.
-fn sc_binary(root: &Path) -> Result<PathBuf> {
+pub fn sc_binary(root: &Path) -> Result<PathBuf> {
     crate::cmd::run("cargo", &["build", "--release", "-p", "sc-cli", "--locked"])?;
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
@@ -381,7 +381,7 @@ fn sc(bin: &Path, args: &[String]) -> Result<String> {
 
 /// The compiled sky130 library under `out/designs`, always rebuilt with `bin`, so it never
 /// outlives a change of its inputs or of the build id of `sc`.
-fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
+pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
     let out = root.join("out/designs/sky130_fd_sc_hd.sclib");
     std::fs::create_dir_all(root.join("out/designs"))?;
     if out.exists() {
@@ -470,7 +470,7 @@ pub fn nix_rev(nix: &str) -> Option<&str> {
 }
 
 /// The commit of the repository at `root`, `+dirty` when the tree has changes.
-fn repo_commit(root: &Path) -> String {
+pub fn repo_commit(root: &Path) -> String {
     let git = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -790,6 +790,19 @@ pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
 }
 
 /// Runs the pinned designs `names`.
+/// The designs of `bench/designs.toml`.
+///
+/// # Errors
+/// A file that cannot be read or parsed.
+pub fn pinned_designs(root: &Path) -> Result<Vec<Pinned>> {
+    let listed: PinnedFile = toml::from_str(
+        &std::fs::read_to_string(root.join(PINNED))
+            .with_context(|| format!("cannot read {PINNED}"))?,
+    )
+    .with_context(|| format!("bad {PINNED}"))?;
+    Ok(listed.design)
+}
+
 pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
     let t = tools(root)?;
     let cfg: Config = toml::from_str(

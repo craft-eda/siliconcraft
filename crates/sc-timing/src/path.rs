@@ -834,7 +834,9 @@ impl Timer {
         }
     }
 
-    fn cell_name(&self, v: VertexId) -> Option<String> {
+    /// The library cell name of the cell of vertex `v`; `None` for a port.
+    #[must_use]
+    pub fn cell_name(&self, v: VertexId) -> Option<String> {
         self.info[v.0 as usize]
             .cell
             .map(|c| self.lib.cell(c).name.clone())

@@ -32,6 +32,7 @@ use crate::prop::tags::{Origin, Tag};
 use crate::source::netlist::NetlistSource;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario};
+use crate::wire::elmore::{RcTree, elmore};
 
 pub(crate) const SC: Scenario = Scenario(0);
 
@@ -1522,6 +1523,83 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
     assert_eq!(*e.code(), WIRE_NOT_PLACED);
 }
 
+/// `Timer::net_parasitics` gives the trees the timer times: the same pins, the unit RC of the
+/// layers, the wire capacitance only, and with the pin capacitances added the Elmore delays
+/// of the wire model bit for bit. Clock nets have none, and without wires there are none.
+#[test]
+fn net_parasitics_are_the_trees_the_timer_times() {
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_c"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    let (t, _) = timer(&snap, HEAD);
+    assert!(t.net_parasitics().unwrap().is_none());
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
+    let p = t.net_parasitics().unwrap().unwrap();
+    assert_eq!(p.unit.h, (0.01, 0.1));
+    let mut names: Vec<String> = p.nets.iter().map(|n| t.net_name(n.net)).collect();
+    assert!(
+        p.nets.windows(2).all(|w| w[0].net < w[1].net),
+        "in net order"
+    );
+    names.sort();
+    assert_eq!(
+        names,
+        ["n_a", "n_b", "n_c", "n_d"],
+        "the clock net has no wires"
+    );
+    let wire = t.wire.as_ref().unwrap();
+    for n in &p.nets {
+        let pins: Vec<String> = n.pins.iter().map(|&v| t.name(v)).collect();
+        assert_eq!(pins.len(), 2, "{pins:?}");
+        // One edge of the Manhattan length of the two pins: 0.01 kOhm and 0.1 fF per um, the
+        // wire C half at each end, no pin capacitance.
+        let (a, b) = (
+            t.location(n.pins[0]).unwrap(),
+            t.location(n.pins[1]).unwrap(),
+        );
+        let um = f64::from((a.x - b.x).abs() + (a.y - b.y).abs()) / p.dbu_per_um;
+        assert!(um > 0.0, "{pins:?}");
+        assert_eq!(n.rc.pin_c, [0.0, 0.0]);
+        assert_eq!(n.rc.c[0].to_bits(), n.rc.c[1].to_bits());
+        assert!((n.rc.c[0] - 0.05 * um).abs() < 1e-12, "{pins:?} {:?}", n.rc);
+        assert!((n.rc.r[1] - 0.01 * um).abs() < 1e-12, "{pins:?} {:?}", n.rc);
+        // With the pin capacitances of each edge the Elmore delays are those of the model.
+        for rf in Rf::ALL {
+            let mut caps = vec![0.0];
+            for &s in &n.pins[1..] {
+                let i = &t.info[s.0 as usize];
+                caps.push(t.lib.pin_cap_ff(i.cell.unwrap(), i.pin, rf));
+            }
+            let rc = RcTree::build(&n.tree, &p.unit, p.dbu_per_um, &caps);
+            let d = elmore(&rc);
+            let model = wire.nets[n.net as usize].as_ref().unwrap();
+            assert_eq!(
+                d[rc.node[1] as usize].to_bits(),
+                model.elmore[rf.idx()][0].to_bits(),
+                "{pins:?} {rf:?}"
+            );
+        }
+    }
+}
+
 /// A source whose cells are lines in gain.
 struct LineSource(NetlistSource);
 
@@ -1793,7 +1871,9 @@ fn a_clock_pin_has_its_ideal_arrival() {
 }
 
 /// An input delay on an edge for which the driving cell has no delay table is dropped, and the
-/// timer says so.
+/// timer says so. On the other edge the port gets the incremental delay of the driving cell:
+/// its delay at the load of the port minus its delay at no load (Bhasker and Chadha, *Static
+/// Timing Analysis for Nanometer Designs*, Springer 2009, section 7.7.1, p. 213).
 #[test]
 fn an_input_delay_without_a_driving_table_is_reported() {
     let snap = reg_to_reg("DFF");
@@ -1807,7 +1887,15 @@ fn an_input_delay_without_a_driving_table_is_reported() {
     let (mut t, _) = timer(&snap, &sdc);
     let din = at(&mut t, "din");
     let arr = t.arrival(din, SC).unwrap();
-    close(arr[0].1[El::Late.idx()][0], 100.0 + inv_d(true, 20.0, 1.5));
+    close(
+        arr[0].1[El::Late.idx()][0],
+        100.0 + inv_d(true, 20.0, 1.5) - inv_d(true, 20.0, 0.0),
+    );
+    // The slew is that of the driving cell at the load.
+    close(
+        t.slew(din, SC).unwrap()[El::Late.idx()][0],
+        inv_s(true, 20.0, 1.5),
+    );
     assert!(arr[0].1[El::Late.idx()][1].is_nan());
     let n = only(t.notes().unwrap(), INPUT_DELAY_DROPPED.as_str());
     assert_eq!(n.severity(), Severity::Warning);

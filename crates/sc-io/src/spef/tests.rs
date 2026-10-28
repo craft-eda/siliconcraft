@@ -25,6 +25,7 @@ fn pin(inst: &str, pin: &str) -> SpefNode {
 fn two_pin_net() -> SpefNet {
     SpefNet {
         name: "n1".to_owned(),
+        bit: None,
         conns: vec![
             SpefConn::Port {
                 name: "a".to_owned(),
@@ -82,6 +83,7 @@ fn name_map_golden() {
 fn pin_coordinates_and_both_direction() {
     let net = SpefNet {
         name: "n".to_owned(),
+        bit: None,
         conns: vec![SpefConn::Pin {
             inst: "u".to_owned(),
             pin: "IO".to_owned(),
@@ -106,7 +108,8 @@ fn pin_coordinates_and_both_direction() {
 #[test]
 fn escaped_names_golden() {
     let net = SpefNet {
-        name: "bus[3]".to_owned(),
+        name: "bus".to_owned(),
+        bit: Some(3),
         conns: vec![SpefConn::Pin {
             inst: "u[1]/x.y".to_owned(),
             pin: "A[0]".to_owned(),
@@ -133,6 +136,36 @@ fn escaped_names_golden() {
     let text = write_spef_string(&header(true), &[net]).unwrap();
     assert!(text.contains("\n*2 u\\[1\\]/x\\.y\n"), "{text}");
     assert!(text.contains("\n*1 bus[3]\n"), "{text}");
+}
+
+/// A bit of a bus whose name has brackets: the brackets of the name are escaped, the bit is
+/// not, in the `*D_NET` line, in an internal node and in the name map. A scalar with brackets
+/// in its name escapes all of them.
+#[test]
+fn a_bus_bit_escapes_the_brackets_of_its_bus_name_only() {
+    let net = |name: &str, bit| SpefNet {
+        name: name.to_owned(),
+        bit,
+        conns: vec![],
+        caps: vec![(SpefNode::Internal(1), 1.0)],
+        res: vec![],
+    };
+    let header = |map| SpefHeader {
+        ports: vec![],
+        ..header(map)
+    };
+    let text = write_spef_string(&header(false), &[net("g[2].q", Some(1))]).unwrap();
+    assert_eq!(
+        text,
+        format!("{HEAD}\n*D_NET g\\[2\\]\\.q[1] 1\n*CONN\n*CAP\n1 g\\[2\\]\\.q[1]:1 1\n*END\n")
+    );
+    let text = write_spef_string(&header(true), &[net("g[2].q", Some(1))]).unwrap();
+    assert!(text.contains("\n*1 g\\[2\\]\\.q[1]\n"), "{text}");
+    let text = write_spef_string(&header(false), &[net("g[2]", None)]).unwrap();
+    assert!(text.contains("\n*D_NET g\\[2\\] 1\n"), "{text}");
+    // The bit and the scalar of the same text are two names.
+    let two = [net("a", Some(0)), net("a[0]", None)];
+    assert!(write_spef_string(&header(false), &two).is_ok());
 }
 
 #[test]

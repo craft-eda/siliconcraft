@@ -13,17 +13,63 @@ The same shell also holds the reference synthesis tools (see [Reference synthesi
 
 `cargo xtask bench ref-tools` is the smoke test. Both tools read the sky130 Liberty file and a netlist of one buffer, time the path from the input to the output against a virtual clock, and must print the same setup slack, a positive one equal to the expected 9.948 ns.
 
+### The gate: `bench timing-correlate`
+
+`nix develop .#ref -c cargo xtask bench timing-correlate [--design NAME] [--set NAME=VALUE]` (`xtask/src/timing/`) runs on the [pinned designs](../pinned-designs/), after `bench ref-synth --design` has written their netlists. For each design the release `sc` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: `lib.load`, `io.read_verilog`, `io.read_sdc`, `io.write_verilog` (the netlist the references read, with our names), `timing.report` before placement in `correlate` mode with `timing.net_model = lumped` and `timing.wire = none`, and in `estimate` mode; `floorplan.init` (utilisation 0.5, aspect ratio 1, 5 um margin, site `unithd`, I/O pins on `met2`; our choice for the benchmark), `place.global` from the centre, `place.legalize`, `place.detailed`, `place.check` (legal required), `io.write_def`, `timing.write_spef` and `timing.report` after placement with `timing.wire = steiner` in both delay modes. `sc` does not resolve `set_clock_groups` yet (#201), so the FIFO runs on the copy of its SDC without that command, as `bench ref-synth` does.
+
+A **correlation endpoint** is a flip-flop data pin or an output port that `sc` times; its value is the late (setup) slack, the worst of rise and fall. `timing.report` with one path per endpoint gives it for `sc`; the references print `get_property <pin> slack_max` for every pin of `sta::endpoints`, which is the worst of rise and fall and `INF` for an endpoint without a constraint. Names are matched after the escape characters are dropped. Every correlation endpoint must have a slack in each reference; endpoints only a reference times (the reset pins of the recovery checks, which `sc` does not time yet) are not compared, nor are clock gate enables and latch data pins (Ibex has one clock gate enable).
+
+The three comparisons:
+
+1. **Before placement.** OpenSTA reads our Verilog and the SDC, no parasitics. `sc` in `correlate` mode, lumped load, no wires. Every correlation endpoint must agree within 1 ps (`proposed` in the timing engine design, section 11). The same run gives the error of `estimate` mode.
+2. **SPEF.** OpenSTA reads our Verilog, our SPEF and the SDC, so both timers see the same wires and the comparison measures delay calculation and propagation. Spearman's rho of the slacks must be at least 0.9 in `correlate` mode (the timing engine design, section 11), and the median absolute error is recorded, also for `estimate` mode. A `read_spef` warning, or a partially annotated driver, fails the run.
+3. **Independent extraction.** OpenROAD reads the technology LEF and the LEF of every cell the netlist uses, the Liberty file, our placed DEF and the SDC, gets our unit RC for both directions with `set_wire_rc -signal` and `-clock` (converted to the library units with `sta::unit_scale`), builds its own trees and RC with `estimate_parasitics -placement -spef_file` and times them. Its slacks are compared with `sc` (wire model and delay calculation) and with OpenSTA on our SPEF (the same delay calculation, so the difference is the wire model alone). Per net, its SPEF is compared with ours: the total wire capacitance (the sum of the capacitors) and the largest Elmore delay from the driver to a sink, with the library input capacitance of each cell sink (from OpenSTA) and none at a port.
+
+The statistics:
+
+- Spearman's rho is the Pearson correlation of the ranks of the two slack lists, tied slacks sharing the average of their ranks. The original paper (C. Spearman, 1904) is not held, so it is not cited. The statistic is a few lines in `xtask/src/timing/stats.rs`; the crate `statrs` ranks with average ties but has no rank correlation, so it is not taken.
+- The median of an even list is the mean of the two middle values; the 99th percentile is the nearest rank (`ceil(0.99 n)`-th smallest).
+- A relative error per net is `|ours - OpenROAD| / OpenROAD` over the nets in both files with a positive OpenROAD value; a net whose resistors do not form a tree from the driver to every sink has no Elmore delay and is counted.
+
+The limits are in `bench/reference/timing.toml`: the 1 ps of comparison 1, and every other result of the first run, widened by one unit of its printed last digit, so the same inputs pass and a worse result fails. `spef_rho` can never be below 0.9. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement and skips the limits ([Delay calculation](../delay-calculation/) has those measurements). The run writes the slacks of every endpoint and tool to `out/timing/<name>/endpoints.tsv`, and for the endpoint where `estimate` is most optimistic it prints the arcs of its path whose delay differs most between the two modes.
+
 ## Evidence
 
-- nixpkgs packages neither tool, so both are derivations with fixed source hashes. OpenSTA needs CUDD; OpenROAD builds with the GUI and the Python interface off, takes its OR-Tools and Abseil pins from the nixpkgs OR-Tools package, and builds only the `openroad` target.
-- OpenROAD fixes its own version string only from git; the derivation sets it to the commit.
-- OpenROAD commands at the pinned commit. The syntax is shortened to the options that matter here; the full text is the output of `help <command>`.
-  - `read_lef [-tech] [-library] [-tech_name name] filename`, `read_def [-floorplan_initialize|-incremental] [-continue_on_errors] [-tech name] [-chip chip_name] filename`, `read_liberty [-corner corner] [-min] [-max] [-infer_latches] filename`, `read_sdc [-echo] [-mode mode_name] filename`. A design links only after the technology LEF and the cell LEF files are read.
-  - `set_wire_rc [-clock] [-signal] [-data] [-layers layers] [-layer layer] [-h_resistance h_res] [-h_capacitance h_cap] [-v_resistance v_res] [-v_capacitance v_cap] [-resistance res] [-capacitance cap] [-corner corner] [-tech tech] [-redistribution_layer]` sets a resistance and a capacitance per unit length, with separate horizontal and vertical values.
-  - `estimate_parasitics [-placement|-global_routing] [-spef_file filename]` estimates the net parasitics; `write_spef [-net_id net_id] [-nets nets] [-coordinates] filename` writes them.
-  - `report_checks [-path_delay min|max|min_max] [-format full|end|summary|...] [-digits digits]` reports paths and their slack. The smoke test uses `-path_delay max -digits 3` and the default `full` format.
-- Measured on the smoke test: both tools report a setup slack of 9.948 ns for one `sky130_fd_sc_hd__buf_1` with a 10 ns virtual clock and zero input and output delay.
+### Results
+
+The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `sc` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.layers = 0`): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps.
+
+| | `ibex-small` | `cdc-fifo-gray` (without `set_clock_groups`) |
+|---|---|---|
+| correlation endpoints | 2481 (one clock gate enable not compared) | 116 |
+| before placement, `correlate`: max abs error, median | 0.0042, 0.0007 | 0.0009, 0.0000 |
+| before placement, `estimate`: rho, median abs error | 0.9963, 674.42 | 0.8459, 383.91 |
+| our SPEF, `correlate`: rho, median abs error, max | 0.9998, 185.77, 319.24 | 0.9993, 5.37, 12.80 |
+| our SPEF, worst slack `sc` / OpenSTA | -5746.71 / -6040.51 | -890.02 / -891.40 |
+| our SPEF, `estimate`: rho, median abs error | 0.9873, 3594.87 | 0.8149, 551.23 |
+| OpenROAD trees against `sc`: rho, median abs error | 0.9997, 242.07 | 0.9732, 8.41 |
+| OpenROAD trees against OpenSTA on our SPEF: rho, median abs error | 0.9999, 61.54 | 0.9712, 3.01 |
+| nets compared | 14173 (2 only in ours) | 318 |
+| wire capacitance, relative error: median, p99 | 0.0057, 0.1289 | 0.0109, 0.1109 |
+| largest Elmore delay, relative error: median, p99 | 0.0186, 2.0712 | 0.0292, 0.6797 |
+
+What the numbers show:
+
+- **Before placement `sc` and OpenSTA agree** at every correlation endpoint, within 0.0042 ps. The input ports have `set_driving_cell sky130_fd_sc_hd__buf_2`, and the arrival at a port gets the incremental delay of the driving cell, its delay at the port load minus its delay at no load, since the input delay already holds the cell's own delay [@bc09, section 7.7.1, p. 213]. Adding the whole delay made every input-to-register endpoint of the FIFO 82.87 ps pessimistic.
+- **After placement the rank correlation passes** with rho 0.9998 (Ibex) and 0.9993 (FIFO). The FIFO error is small (median 5.37 ps). On Ibex `sc` is optimistic at almost every endpoint, by a median of 186 ps: the delay calculation, not the wires, since OpenROAD's trees and ours, both timed by OpenSTA, differ by a median of 61.5 ps only. The netlist has long chains of `clkbuf_1` and `buf_1` cells that each drive about 50 fF; on such a net the driver slew of our `ceff` model (the table at the effective capacitance, see [Delay calculation](../delay-calculation/)) is well below OpenSTA's (355 against 552 ps on the worst endpoint), and the smaller slew makes the next stage faster (#491). With `lumped` load `sc` is pessimistic instead, by a median of 355 ps.
+- **The estimate is far off** on Ibex (median 674 ps before placement, 3.6 ns after): the gain clamp of `estimate` on unbuffered nets of up to 84 sinks (#237; the numbers are on the delay calculation page).
+- **The wires agree with OpenROAD** in capacitance (median relative error 0.0057 on Ibex). The p99 of the Elmore error is large (2.07 on Ibex) only on very short nets: the 20 worst nets by relative error all have Elmore delays below 0.03 ps, where a small difference in pin position or in the split between the directions dominates. By absolute difference the worst nets are the reset net (35.4 against 37.2 ns on Ibex) and output port nets of about 55 fF, where the capacitance agrees and the trees do not (`data_addr_o[23]`: 49.7 against 138.7 ps), which the run lists. The Elmore delay is not the dominant error (that is the driver slew above), so no D2M model is added.
+- No net of either placed design reports a wire model fallback (`TIM0405` to `TIM0407`, `TIM0410`) or an effective-capacitance solve that did not converge in the default 8 steps (`TIM0409`).
+- OpenSTA reads our SPEF with no warning and no partially annotated driver. The drivers without parasitics are the nets the timer gives no wire: the clock nets, which are ideal (FIFO: `src_clk_i`, `dst_clk_i`), and on Ibex also inputs with no sink (346 drivers in all). Two Ibex output port nets that are tied to a constant (`ram_cfg_icache_tag_o[1]`, `lockstep_cmp_en_o[3]`) are in our SPEF and not in OpenROAD's.
+
+### Facts of the tools at the pinned commits
+
+- OpenSTA: `get_property <pin> slack_max` is the worst late slack of rise and fall, `INF` without a constraint; `sta::endpoints` lists the endpoints; `report_parasitic_annotation -report_unannotated` lists the drivers without parasitics; `get_lib_pins -of_objects` refuses a pin (`objects type 'Pin' is not a liberty cell`), so a cell pin's library pin is `get_lib_pins <ref_name>/<lib_pin_name>`; `get_nets -of_objects` refuses a port (`unsupported object type Port`). A net that is a bit of a bus whose name has brackets is only found in a SPEF when the brackets of the bus name are escaped and the bit is not (see [SPEF writer](../spef-writer/)).
+- OpenROAD: `read_lef` refuses `sky130_fd_sc_hd__tapvpwrvgnd_1.lef` (LEF 5.5 with a `WELLTAP` statement), so only the LEF files of the cells in use are read, and it warns (`ORD-2056`) that the other Liberty cells have no LEF master, which the harness allows. `estimate_parasitics -placement -spef_file` writes capacitance in `PF` and resistance in `KOHM`, joins each pin to its tree with a resistor of 1e-6 kOhm, and writes some resistors from a node to itself; the comparison drops those, as they carry no current.
 
 ## Revisit when
 
-A newer OpenSTA or OpenROAD is needed for a command the pinned one lacks, or nixpkgs packages either at a version we can use.
+- `sc` resolves `set_clock_groups` (#201): the FIFO is then compared with its full SDC.
+- The driver slew of `ceff` (#491) or the estimate's gain clamp (#237) changes: the limits are then measured again.
+- Routing exists: extraction from routed geometry checks the wire model and `wire.layers` itself, which these references cannot, since they get our unit RC.
+- A newer OpenSTA or OpenROAD is needed for a command the pinned one lacks, or nixpkgs packages either at a version we can use.

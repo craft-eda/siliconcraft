@@ -85,6 +85,22 @@ pub enum Suite {
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
     SpefRoundtrip,
+    /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
+    /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
+    /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
+    /// agreement before placement, Spearman's rho and the median error after placement, and
+    /// the per-net wire capacitance and Elmore delay error against `OpenROAD`; fails beyond
+    /// the limits of `bench/reference/timing.toml`. Needs the netlists of `ref-synth --design`
+    /// and `SC_OPENSTA` and `SC_OPENROAD` (run inside `nix develop .#ref`).
+    TimingCorrelate {
+        /// A pinned design of `bench/designs.toml`; repeatable. All when none is given.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// A knob for every step of `sc` (`sc flow run --set`); repeatable. With a knob set
+        /// the numbers are printed and the limits are not checked.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+    },
 }
 
 /// Where the reference numbers come from.
@@ -480,6 +496,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sec_timeout,
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
+        Suite::TimingCorrelate { designs, set } => {
+            return crate::timing::run(root, designs, set);
+        }
     };
     if let Some(name) = contest {
         let name = selected(Some(name))?[0];

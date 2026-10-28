@@ -44,8 +44,8 @@ Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the r
 | Design | SDC | Tool | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold | Not timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ibex-small` | full | OpenSTA | -0.1859 | -15.4289 | | 0.3886 | 4160 | 2482 / 2482 | 1678 / 1678 |
-| `ibex-small` | full | `sc` correlate | -0.2688 | -22.3075 | 83 | 0.3886 | 2653 | 2482 / 2482 | 171 / 171 |
-| `ibex-small` | full | `sc` estimate | 1.9171 | 0.0000 | 0 | 0.3904 | 2653 | 2482 / 2482 | 171 / 171 |
+| `ibex-small` | full | `sc` correlate | -0.1859 | -15.4290 | 83 | 0.3886 | 2653 | 2482 / 2482 | 171 / 171 |
+| `ibex-small` | full | `sc` estimate | 2.0086 | 0.0000 | 0 | 0.3904 | 2653 | 2482 / 2482 | 171 / 171 |
 | `cdc-fifo-gray` | full | OpenSTA | -0.1509 | -7.4192 | | 0.3312 | 222 | 108 / 108 | 114 / 114 |
 | `cdc-fifo-gray` | full | `sc` correlate | -0.1509 | -7.4193 | 56 | 0.3312 | 116 | 108 / 108 | 8 / 8 |
 | `cdc-fifo-gray` | full | `sc` estimate | 0.2679 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 | 8 / 8 |

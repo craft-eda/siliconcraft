@@ -39,7 +39,7 @@ use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
-use crate::prop::wire::{WireCtx, WireIn, WireModel, any_placed, build};
+use crate::prop::wire::{Parasitics, WireCtx, WireIn, WireModel, any_placed, build, parasitics};
 use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
@@ -952,6 +952,65 @@ impl Timer {
     #[must_use]
     pub fn name(&self, v: VertexId) -> String {
         self.src.names().pin(self.graph.vertex_src[v.0 as usize])
+    }
+
+    /// The wiring of every net of the Steiner wire model, as it times them: the tree, its RC
+    /// tree without pin capacitances and the pins of the tree nodes, in net order, with the
+    /// unit RC and the database units per micron. `None` when the timer has no wire model
+    /// (`timing.wire = none`).
+    ///
+    /// # Errors
+    /// `TIM0402` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
+    pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
+        let Some(ctx) = self.wire_ctx else {
+            return Ok(None);
+        };
+        let lut = Lut::load()?;
+        let nets = parasitics(&WireIn {
+            graph: &self.graph,
+            lib: &self.lib,
+            clk: &self.clk,
+            info: &self.info,
+            res: &self.res,
+            src: &*self.src,
+            names: self.src.names(),
+            unit: &ctx.unit,
+            dbu_per_um: ctx.dbu_per_um,
+            knobs: ctx.knobs,
+            lut,
+        })?;
+        Ok(Some(Parasitics {
+            unit: ctx.unit,
+            dbu_per_um: ctx.dbu_per_um,
+            nets,
+        }))
+    }
+
+    /// The name of net `n`.
+    #[must_use]
+    pub fn net_name(&self, n: u32) -> String {
+        self.src.names().net(self.graph.nets.name_id[n as usize])
+    }
+
+    /// The name of net `n` and its bit, if it is a bus bit (see
+    /// [`crate::source::Names::net_bit`]).
+    #[must_use]
+    pub fn net_name_bit(&self, n: u32) -> (String, Option<i32>) {
+        self.src
+            .names()
+            .net_bit(self.graph.nets.name_id[n as usize])
+    }
+
+    /// The kind of pin of vertex `v`.
+    #[must_use]
+    pub fn pin_kind(&self, v: VertexId) -> PinKind {
+        self.info[v.0 as usize].kind
+    }
+
+    /// The location of the pin of vertex `v` in DBU, if it has one.
+    #[must_use]
+    pub fn location(&self, v: VertexId) -> Option<sc_core::geom::Point> {
+        self.src.location(self.graph.vertex_src[v.0 as usize])
     }
 
     pub(crate) fn slots(&self, v: VertexId) -> Range<usize> {

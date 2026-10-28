@@ -122,6 +122,12 @@ pub trait Names: Send + Sync {
     fn pin(&self, pin: SrcPin) -> String;
     /// The name of the net with this [`SrcNet::name_id`].
     fn net(&self, name_id: u32) -> String;
+    /// The name of the net with this [`SrcNet::name_id`] split into the name and the bit of a
+    /// bus bit: `("a", Some(3))` for the bit `a[3]`, `("a[3]", None)` for a scalar with that
+    /// text. A source without buses gives [`Names::net`] and no bit.
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
+        (self.net(name_id), None)
+    }
 }
 
 /// The kinds of object a query can ask for.

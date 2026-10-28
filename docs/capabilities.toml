@@ -194,7 +194,7 @@ need = "Parasitics output"
 reference = "rcx write_spef, est"
 status = "done"
 issues = [7, 85]
-note = "sc-io SPEF writer; OpenSTA reads it back (bench spef-roundtrip)"
+note = "sc-io SPEF writer; `timing.write_spef` writes the timer's wires; OpenSTA reads them back (bench spef-roundtrip, bench timing-correlate)"
 
 [[capability]]
 area = "Formats"
@@ -905,9 +905,9 @@ area = "Timing"
 name = "External timing reference harness"
 need = "Correlate against a reference timer"
 reference = "n/a"
-status = "planned"
+status = "done"
 issues = [15, 59]
-note = "OpenSTA through nix"
+note = "bench timing-correlate: OpenSTA before placement and on our SPEF, OpenROAD's own parasitics; rank correlation and per-net wire comparison"
 
 [[capability]]
 area = "Timing"

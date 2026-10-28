@@ -88,7 +88,7 @@ Both passes are block-oriented, a level at a time (the timer's own formulation).
 **Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). The barrier of the level then interns the new tags, scans the per-vertex slot counts into offsets (`exclusive_scan`) and writes the arrays in vertex order. A vertex reads its fan-in arcs in arc order:
 
 - the clock-to-output arc of a register starts the paths of its output at the ideal arrival of the clock pin, for each clock that reaches the pin;
-- an input port starts a path for each input delay (`clock`, `-clock_fall`, early or late, rise or fall), with the delay of its driving cell added (the arc of `set_driving_cell` at the load of the port's net) and the slew of the driving cell or of `set_input_transition`;
+- an input port starts a path for each input delay (`clock`, `-clock_fall`, early or late, rise or fall), with the incremental delay of its driving cell added (the delay of the arc of `set_driving_cell` at the load of the port's net minus its delay at no load: the input delay already holds the delay of the cell itself [@bc09, section 7.7.1, p. 213]) and the slew of the driving cell or of `set_input_transition`;
 - a net arc has delay 0 and passes the slew on, or with a wire model the delay and slew of the sink;
 - a cell arc looks up delay and slew at the input slew of the causing edge and the load of the net it drives (`DelayCalc::arc`); an edge for which the arc has no table gets no arrival;
 - a pin where a clock starts as data has the ideal arrival of the clock;

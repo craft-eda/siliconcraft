@@ -1,0 +1,94 @@
+# The flow of `cargo xtask bench timing-correlate` for one pinned design. It runs in a folder
+# where `in/design.sclib` is the sky130 library, `in/netlist.v` the netlist and `in/design.sdc`
+# the constraints, and writes into `out/`.
+#
+# The netlist is timed before placement (`pre`: correlate mode, lumped load, no wires;
+# `pre_estimate`: estimate mode, no wires), placed
+# and timed after placement with the Steiner wire model in both delay modes. `timing.write_spef`
+# writes the wires the timer uses, and `io.write_verilog` and `io.write_def` the netlist and the
+# placement, so that OpenSTA and OpenROAD read the same design and names.
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["in/design.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["in/netlist.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["in/design.sdc"] }
+
+[[step]]
+path = "verilog"
+command = "io.write_verilog"
+params = { out = "out/netlist.v" }
+
+[[step]]
+path = "pre"
+command = "timing.report"
+params = { out_dir = "out/pre", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.net_model" = "lumped", "timing.wire" = "none" }
+
+[[step]]
+path = "pre_estimate"
+command = "timing.report"
+params = { out_dir = "out/pre_estimate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
+
+# Utilisation, aspect ratio and margin are our choice for the benchmark; no published value
+# exists. The I/O pins go on met2.
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 5.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "detailed"
+command = "place.detailed"
+params = {}
+
+[[step]]
+path = "check"
+command = "place.check"
+params = { require = "legal" }
+
+[[step]]
+path = "def"
+command = "io.write_def"
+params = { out = "out/design.def", def_version = "5.8" }
+
+[[step]]
+path = "spef"
+command = "timing.write_spef"
+params = { path = "out/design.spef" }
+
+[[step]]
+path = "correlate"
+command = "timing.report"
+params = { out_dir = "out/correlate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner" }
+
+[[step]]
+path = "estimate"
+command = "timing.report"
+params = { out_dir = "out/estimate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner" }

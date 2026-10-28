@@ -52,7 +52,7 @@ An arc that has a delay table but no usable fit reads its tables in estimate mod
 
 `timing.wire` is `none` (no wire: the load is the pin capacitances) or `steiner` (a Steiner tree with unit RC; it needs the fact `placed`, `TIM0404`, and every pin of a net located, `TIM0401`). `timing.net_model` is `lumped` (the driver sees the total capacitance) or `ceff` (the default).
 
-- **Unit RC** (`UnitRc::from_layers`): the arithmetic mean of the resistance and of the capacitance per micron of the horizontal routing layers, and of the vertical ones, limited to the lowest `wire.layers` routing layers (0 takes all). A layer in use with no resistance, no capacitance or no horizontal or vertical direction is `TIM0403` and names the layer; no layer of one direction among those in use is `TIM0408`. Vias are ignored. `wire.layers` is `proposed`; the correlation (#72) sets it.
+- **Unit RC** (`UnitRc::from_layers`): the arithmetic mean of the resistance and of the capacitance per micron of the horizontal routing layers, and of the vertical ones, limited to the lowest `wire.layers` routing layers (0 takes all). A layer in use with no resistance, no capacitance or no horizontal or vertical direction is `TIM0403` and names the layer; no layer of one direction among those in use is `TIM0408`. Vias are ignored. `wire.layers` is `proposed`: the correlation compares with references that get the same unit RC, so extraction from routed geometry sets it.
 - **RC tree** (`RcTree::build`): an edge of length `L` has `R = r L` and `C = c L`; the horizontal and the vertical part of an edge use their own unit RC. Nodes are numbered in preorder, so a parent comes before its children and all sums run in node order. The pin capacitance is the edge capacitance of the driver's output edge (`pin_caps_ff`); wire capacitance is added once and is never part of a pin capacitance. The Elmore delay puts half of an edge's capacitance at each end; that is exact for the first moment of a uniform line, which is all the Elmore delay uses. The pi model uses each edge as a distributed segment.
 - **Elmore delay** (`elmore`): `T_i = sum_k R_ki C_k`, in two passes (downstream capacitance in reverse preorder, then `T_i = T_parent + R_i C_down(i)`). O'Brien and Savarino define it as the first moment of the impulse response [@os89, eq. 2 and 3, p. 395]; Rubinstein, Penfield and Horowitz give the tree sum and its computation [@rph83].
 - **Pi model** (`pi_model`): the first three terms of the driving-point admittance, propagated from the leaves by the rules of O'Brien and Savarino (lumped pin capacitor [@os89, eq. 19 to 21, p. 399]; uniform distributed RC segment [@os89, eq. 25 to 27, p. 399]; parallel branches [@os89, eq. 30 to 32, p. 400]) and matched by [@os89, eq. 14 to 16, p. 397]. A single uniform edge gives `C1 = 5/6 C`, `C2 = 1/6 C`, `R = 12/25 R` ([@os89, eq. 36 to 38, p. 400]; tested). A tree with no resistance is purely capacitive. A pi with a negative or non-finite element is not used: the net is timed as lumped capacitance and the run reports `TIM0405` with the count and the first nets.
@@ -69,7 +69,7 @@ An arc that has a delay table but no usable fit reads its tables in estimate mod
 
 ### Why the fit clamps and the tables extrapolate
 
-The fit has a measured error only on the region it was sampled on (gains 0.5 to 4.25, slews 0.25x to 8x the reference slew; see "Cell delay model"). The slew is clipped to the range by the fit itself; on sky130 the median error at 16x the reference slew is 47.7 ps. The gain is clamped because spec section 4 says so; no gain measurement exists yet. A table is the reference data of the correlation. Clipping its input at the edge would give a constant delay where the table still has a slope, and the correlation would then measure the clip instead of the model. The linear continuation of the edge cell keeps the slope of the table.
+The fit has a measured error only on the region it was sampled on (gains 0.5 to 4.25, slews 0.25x to 8x the reference slew; see "Cell delay model"). The slew is clipped to the range by the fit itself; on sky130 the median error at 16x the reference slew is 47.7 ps. The gain is clamped because spec section 4 says so; on the pinned Ibex design the clamp makes `estimate` optimistic by a median of 674 ps (see "Measurement: the pinned designs"). A table is the reference data of the correlation. Clipping its input at the edge would give a constant delay where the table still has a slope, and the correlation would then measure the clip instead of the model. The linear continuation of the edge cell keeps the slope of the table.
 
 ## Evidence
 
@@ -81,11 +81,29 @@ Measured on sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (437 cells, 1363 arc
 - Every arc with a delay table has a fit, so `TIM0302` is not reported (count 0). The 42 asynchronous clear and preset arcs have a table for one output edge only and a fit for that edge only.
 - The library has 29 + 15 recovery arcs, 29 + 15 removal arcs, 12 + 12 non-sequential arcs and 113 minimum pulse width arcs, which give seven `TIM0304` notes.
 
-The `timing.delay_calc` knob is `proposed`; not measured. The default `estimate` is the mode the spec names for placement and optimisation loops.
+The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode the spec names for placement and optimisation loops; its error on the pinned designs is measured below and is large, from the gain clamp.
+
+### Measurement: the pinned designs
+
+`cargo xtask bench timing-correlate` (see [Timing correlation references](../timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (116, without `set_clock_groups`), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
+
+| Setting | `ibex-small` | `cdc-fifo-gray` |
+|---|---|---|
+| before placement, `correlate`, `lumped`, `timing.wire = none` (against OpenSTA without parasitics) | 0.0007 (max 0.0042) | 0.0000 (max 0.0009) |
+| before placement, `estimate` (against OpenSTA without parasitics) | 674.42 | 383.91 |
+| placed, `correlate`, `ceff` (the defaults) | 185.77 | 5.37 |
+| placed, `correlate`, `lumped` | 354.83 | 17.72 |
+| placed, `estimate`, `ceff` | 3594.87 | 551.23 |
+| placed, `timing.wire = none` against OpenSTA with the wires | 3931.5 | 260.2 |
+
+- `timing.delay_calc`: `estimate` is optimistic on both designs, by a median of 674 ps on Ibex before placement and 3.6 ns after. The cause is the gain clamp: the Ibex netlist has unbuffered nets of up to 84 sinks (a `nor2_1` driving 285 fF, gain about 119 against a fit sampled to 4.25), where the clamped estimate gives 209 ps and the table 3546 ps. `TIM0303` counts 25080 clamped queries before placement and 31352 after. With the gain left unclamped (an experiment, not this code) the Ibex error is a median of 54.7 ps (pessimistic) before placement and 193.8 ps after. `correlate` matches OpenSTA before placement at every endpoint within 0.0042 ps.
+- `timing.net_model`: `ceff` is closer to OpenSTA than `lumped` on both designs (185.77 against 354.83 ps on Ibex, 5.37 against 17.72 ps on the FIFO), on opposite sides: `ceff` is optimistic, `lumped` pessimistic. The rest of the `ceff` error on Ibex is the driver slew: the driver slew is the table at the final `Ceff`, and on the worst endpoint a `clkbuf_1` driving 47.5 fF gets a slew of 355 ps where OpenSTA has 552 ps (delay 296 against 334 ps). The error by wire length is not measured.
+- `timing.wire`: without wires the placed Ibex is off by a median of 3.9 ns (the FIFO by 260 ps), so `none` is for timing before placement only.
+- `wire.layers`: all layers (`0`, the default) give horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um; the lowest three layers give 0.000893 and 0.0847, 0.0381 and 0.0828. OpenSTA reads the same wires and OpenROAD gets the same unit RC, so the correlation cannot tell which layers the routes will use; that needs extraction from routed geometry. The knob stays `proposed`.
 
 ### Measurement: `timing.ceff_iterations`
 
-Test `measure_ceff_iterations` (`tests/ceff_measure.rs`, ignored, needs `nix develop`). No placed design exists yet, so this is not a measurement on a placed design; the correlation (#72) repeats it on one. The nets are random: 4000 nets of 1 to 12 sinks, pins uniform in a square whose side is log-uniform from 20 to 2000 um (seed 20261027), a Steiner tree from the timer's builder, the unit RC of the three lowest routing layers (`wire.layers = 3`) of the `sky130_fd_sc_hd` technology file (horizontal 0.00089 kOhm and 0.085 fF per um, vertical 0.038 kOhm and 0.083 fF per um), drivers from 13 sky130 buffers, inverters and gates, sinks from 6 small cells, input slews 10 to 200 ps, both output edges, correlate mode. Nets whose total capacitance is above the maximum capacitance of the driver pin are skipped (680 of the 8000 net and edge cases). Of the rest, 7316 reach the full pi case; all 7316 solves of 100 steps converged (none with `TIM0406` or `TIM0409`), so each count of 1 to 16 steps is compared with a converged root (error of the driver delay in ps):
+Test `measure_ceff_iterations` (`tests/ceff_measure.rs`, ignored, needs `nix develop`). The nets are random: 4000 nets of 1 to 12 sinks, pins uniform in a square whose side is log-uniform from 20 to 2000 um (seed 20261027), a Steiner tree from the timer's builder, the unit RC of the three lowest routing layers (`wire.layers = 3`) of the `sky130_fd_sc_hd` technology file (horizontal 0.00089 kOhm and 0.085 fF per um, vertical 0.038 kOhm and 0.083 fF per um), drivers from 13 sky130 buffers, inverters and gates, sinks from 6 small cells, input slews 10 to 200 ps, both output edges, correlate mode. Nets whose total capacitance is above the maximum capacitance of the driver pin are skipped (680 of the 8000 net and edge cases). Of the rest, 7316 reach the full pi case; all 7316 solves of 100 steps converged (none with `TIM0406` or `TIM0409`), so each count of 1 to 16 steps is compared with a converged root (error of the driver delay in ps):
 
 | steps | median | 99th percentile | max | share above 0.01 ps | flagged `TIM0409` |
 |---|---|---|---|---|---|
@@ -96,12 +114,14 @@ Test `measure_ceff_iterations` (`tests/ceff_measure.rs`, ignored, needs `nix dev
 | 6 | 0 | 4.6e-6 | 0.42 | 0.08 percent | 0 |
 | 8 | 0 | 0 | 1.8e-5 | 0 | 0 |
 
-The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the root at 8 steps and none is flagged. The nets are random and driven by library cells within their maximum capacitance, not placed; the default stays `proposed` until the correlation (#72) has measured it on a placed design.
+The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the root at 8 steps and none is flagged. The nets are random and driven by library cells within their maximum capacitance, not placed. On the placed pinned designs (14173 Ibex nets and 318 FIFO nets with wires, see "Measurement: the pinned designs") no solve reports `TIM0409` at 8 steps. The default stays `proposed`: no placed run compares the counts with a converged root.
 
 ## Revisit when
 
-- a placed design shows slow solves at 8 steps that matter, or the correlation (#72) shows Elmore or the pi model is too coarse (D2M, or a distributed model, would then be added behind the switch);
+- a placed design shows slow solves at 8 steps that matter, or the correlation shows Elmore or the pi model is too coarse (on the pinned designs the wire model differs from OpenROAD's much less than the delay calculation from OpenSTA's) (D2M, or a distributed model, would then be added behind the switch);
 - the `Rd` fixed during the solve (eq. 22 at the total load) loses to an update with `Ceff` on the sink slews;
+- the driver slew under `ceff` is taken from the Thevenin ramp into the pi load instead of the table at `Ceff`, which the Ibex correlation points to;
+- the gain clamp of `estimate` is replaced by an extrapolation or by the tables outside the fit range, which the Ibex correlation points to;
 - the correlation shows a default other than `estimate` is better for the optimisation loops;
 - extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;

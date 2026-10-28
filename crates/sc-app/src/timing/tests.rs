@@ -522,3 +522,317 @@ fn a_clock_name_with_a_dot_is_escaped_in_the_metric_names() {
     let paths = std::fs::read_to_string(dir.path().join("rpt/paths.txt")).unwrap();
     assert!(paths.contains("Path Group: core.fast"));
 }
+
+/// Four nets of sky130 buffers: `a` from a port, `n1` to two loads (a tree), `y` and `z` to
+/// ports.
+const SPEF_NETLIST: &str = "module top (a, y, z);\n  input a;\n  output y, z;\n  wire n1;\n  \
+    sky130_fd_sc_hd__buf_1 u1 (.A(a), .X(n1));\n  \
+    sky130_fd_sc_hd__buf_1 u2 (.A(n1), .X(y));\n  \
+    sky130_fd_sc_hd__buf_1 u3 (.A(n1), .X(z));\nendmodule\n";
+
+/// A session with sky130 loaded, [`SPEF_NETLIST`] read and, if `place`, a floorplan, a global
+/// placement and a legal one.
+fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let sclib = dir.join("hd.sclib").display().to_string();
+    let mut ctx = ctx();
+    for d in sc_place::knobs::PlaceGlobalKnobs::defs()
+        .into_iter()
+        .chain(sc_place::knobs::PlaceMlgKnobs::defs())
+        .chain([sc_kernel::backend_knob("place")])
+    {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    let p = json!({
+        "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+        "cell_lefs": cells,
+        "out": sclib,
+    });
+    run(reg, "lib.build", &mut ctx, p).unwrap();
+    run(
+        reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib]}),
+    )
+    .unwrap();
+    let v = dir.join("top.v");
+    std::fs::write(&v, SPEF_NETLIST).unwrap();
+    run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    if place {
+        run(
+            reg,
+            "floorplan.init",
+            &mut ctx,
+            json!({"utilisation": 0.1, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+                   "site": "unithd", "io_layer": "met2"}),
+        )
+        .unwrap();
+        run(reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        run(reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+    }
+    let _ = ctx.env.events.take_sorted();
+    ctx
+}
+
+/// One `*D_NET` of a SPEF file: the name, the total, the connections, the capacitors and the
+/// resistors, with their numbers read back.
+#[derive(Debug, Default)]
+struct ReadNet {
+    name: String,
+    total: f64,
+    conns: Vec<String>,
+    caps: Vec<(String, f64)>,
+    res: Vec<(String, String, f64)>,
+}
+
+fn read_spef(text: &str) -> Vec<ReadNet> {
+    let mut nets: Vec<ReadNet> = Vec::new();
+    let mut section = "";
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.as_slice() {
+            ["*D_NET", name, total] => {
+                nets.push(ReadNet {
+                    name: (*name).to_owned(),
+                    total: total.parse().unwrap(),
+                    ..ReadNet::default()
+                });
+                section = "";
+            }
+            ["*CONN" | "*CAP" | "*RES"] => section = w[0],
+            ["*END"] => section = "",
+            [kind, node, ..] if section == "*CONN" && (*kind == "*P" || *kind == "*I") => {
+                nets.last_mut().unwrap().conns.push((*node).to_owned());
+            }
+            [_, node, c] if section == "*CAP" => {
+                nets.last_mut()
+                    .unwrap()
+                    .caps
+                    .push(((*node).to_owned(), c.parse().unwrap()));
+            }
+            [_, a, b, r] if section == "*RES" => nets.last_mut().unwrap().res.push((
+                (*a).to_owned(),
+                (*b).to_owned(),
+                r.parse().unwrap(),
+            )),
+            _ => {}
+        }
+    }
+    nets
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of the hand check"
+)]
+/// The SPEF holds the trees and the RC the timer times, bit for bit: every capacitor is the
+/// wire capacitance of its RC tree node, every resistor the resistance of its edge from the
+/// parent, and pin capacitances are not in it. A two-pin net is checked by hand from the pin
+/// locations and the unit RC. The design is unchanged and a second run writes the same bytes.
+#[test]
+fn write_spef_matches_timer_trees() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = spef_session(&reg, dir.path(), true);
+    let before = ctx.db.snapshot().epoch;
+    let path = dir.path().join("top.spef");
+    let out = run(
+        &reg,
+        "timing.write_spef",
+        &mut ctx,
+        json!({"path": path.display().to_string()}),
+    )
+    .unwrap();
+    assert_eq!(ctx.db.snapshot().epoch, before, "the design is not changed");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("*SPEF"), "{text}");
+    assert!(text.contains("*DESIGN \"top\""), "{text}");
+    let read = read_spef(&text);
+    assert_eq!(
+        read.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        ["a", "y", "z", "n1"]
+    );
+    assert_eq!(out["nets"], 4);
+
+    // The timer the command builds, from the same design and knobs.
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..TimingKnobs::default()
+    };
+    let snap = ctx.db.snapshot();
+    let (t, _) =
+        sc_timing::Timer::new(&snap, &k, &WireKnobs::default(), &sc_kernel::Job::new(None))
+            .unwrap();
+    let p = t.net_parasitics().unwrap().unwrap();
+    assert_eq!(p.nets.len(), 4);
+    let (mut res, mut caps) = (0, 0);
+    for (r, n) in read.iter().zip(&p.nets) {
+        assert_eq!(r.name, t.net_name(n.net));
+        // One capacitor per RC node and one resistor per edge, in RC tree order.
+        assert_eq!(r.caps.len(), n.rc.len(), "{}", r.name);
+        assert_eq!(r.res.len(), n.rc.len() - 1, "{}", r.name);
+        for (k, (_, c)) in r.caps.iter().enumerate() {
+            assert_eq!(c.to_bits(), n.rc.c[k].to_bits(), "{} cap {k}", r.name);
+            assert_eq!(n.rc.pin_c[k].to_bits(), 0.0_f64.to_bits());
+        }
+        for (k, (a, b, v)) in r.res.iter().enumerate() {
+            let child = k + 1;
+            assert_eq!(v.to_bits(), n.rc.r[child].to_bits(), "{} res {k}", r.name);
+            // The resistor joins the node of the parent capacitor to its own.
+            assert_eq!(*a, r.caps[n.rc.parent[child] as usize].0, "{}", r.name);
+            assert_eq!(*b, r.caps[child].0, "{}", r.name);
+        }
+        let sum: f64 = n.rc.c.iter().sum();
+        assert_eq!(r.total.to_bits(), sum.to_bits(), "{}", r.name);
+        res += r.res.len();
+        caps += r.caps.len();
+    }
+    assert_eq!(out["resistors"], res);
+    assert_eq!(out["capacitors"], caps);
+    // The metrics carry the counts and the unit RC.
+    let (_, m) = events(&mut ctx);
+    #[allow(clippy::cast_precision_loss, reason = "small counts")]
+    for (name, want) in [
+        ("timing.spef.nets", 4.0),
+        ("timing.spef.resistors", res as f64),
+        ("timing.spef.capacitors", caps as f64),
+        ("timing.spef.r_kohm_per_um.horizontal", p.unit.h.0),
+        ("timing.spef.c_ff_per_um.horizontal", p.unit.h.1),
+        ("timing.spef.r_kohm_per_um.vertical", p.unit.v.0),
+        ("timing.spef.c_ff_per_um.vertical", p.unit.v.1),
+    ] {
+        assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
+    }
+    assert_eq!(m.len(), 7, "{m:?}");
+    assert_eq!(read[0].conns, ["a", "u1:A"]);
+    assert_eq!(read[3].conns, ["u1:X", "u2:A", "u3:A"]);
+
+    // `y` by hand: the driver u2/X and the port y, joined by one edge of Manhattan length.
+    let unit = |dir: &str, what: &str| out[dir][what].as_f64().unwrap();
+    let (hr, hc) = (
+        unit("horizontal", "r_kohm_per_um"),
+        unit("horizontal", "c_ff_per_um"),
+    );
+    let (vr, vc) = (
+        unit("vertical", "r_kohm_per_um"),
+        unit("vertical", "c_ff_per_um"),
+    );
+    assert!(hr > 0.0 && hc > 0.0 && vr > 0.0 && vc > 0.0, "{out}");
+    let at = |name: &str| t.location(t.vertex(name).unwrap()).unwrap();
+    let (d, q) = (at("u2/X"), at("y"));
+    let dx = f64::from((d.x - q.x).abs()) / p.dbu_per_um;
+    let dy = f64::from((d.y - q.y).abs()) / p.dbu_per_um;
+    assert!(dx + dy > 0.0);
+    let y = &read[1];
+    assert_eq!(y.res.len(), 1, "{y:?}");
+    assert_eq!((y.res[0].0.as_str(), y.res[0].1.as_str()), ("u2:X", "y"));
+    assert!((y.res[0].2 - (hr * dx + vr * dy)).abs() < 1e-12, "{y:?}");
+    let wire_c = hc * dx + vc * dy;
+    for (_, c) in &y.caps {
+        assert!((c - wire_c / 2.0).abs() < 1e-12, "{y:?}");
+    }
+    // Without pin capacitances the total is the wire capacitance.
+    assert!((y.total - wire_c).abs() < 1e-12, "{y:?}");
+
+    // The same bytes again.
+    let again = dir.path().join("again.spef");
+    run(
+        &reg,
+        "timing.write_spef",
+        &mut ctx,
+        json!({"path": again.display().to_string()}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&again).unwrap()
+    );
+}
+
+/// A flow that writes SPEF before placement fails its contract on `placed`; run on an unplaced
+/// design the command is `TIM0404` and writes nothing.
+#[test]
+fn write_spef_without_placed_fails_contract() {
+    let reg = standard();
+    let m = reg.command("timing.write_spef").unwrap().meta();
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Placed]);
+    assert_eq!(m.provides, [Fact::Parasitics]);
+    assert_eq!(m.invalidates, [] as [Fact; 0]);
+    assert_eq!(m.outputs, ["path"]);
+    let flow = "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n\
+                params = { corner = \"tt\", sclib = [\"a.sclib\"] }\n\n\
+                [[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n\
+                params = { files = [\"a.v\"] }\n\n\
+                [[step]]\npath = \"spef\"\ncommand = \"timing.write_spef\"\n\
+                params = { path = \"a.spef\" }\n";
+    let flow = crate::flow::Flow::parse(flow, "f.toml", &reg).unwrap();
+    let e = crate::contract::check_contracts(&reg, &flow, &[2]).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0701");
+    assert!(
+        e.message.starts_with(
+            "step `spef` runs `timing.write_spef`, which requires fact `placed`, but it does \
+             not hold"
+        ),
+        "{}",
+        e.message
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = spef_session(&reg, dir.path(), false);
+    let path = dir.path().join("top.spef");
+    let e = run(
+        &reg,
+        "timing.write_spef",
+        &mut ctx,
+        json!({"path": path.display().to_string()}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0404");
+    assert!(!path.exists());
+}
+
+/// Every command that moves cells invalidates `parasitics`: after `timing.write_spef` the fact
+/// holds, and after any of them it does not.
+#[test]
+fn move_invalidates_parasitics() {
+    let reg = standard();
+    let head = "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n\
+                params = { corner = \"tt\", sclib = [\"a.sclib\"] }\n\n\
+                [[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n\
+                params = { files = [\"a.v\"] }\n\n\
+                [[step]]\npath = \"fp\"\ncommand = \"floorplan.init\"\n\
+                params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, \
+                io_layer = \"met2\" }\n\n\
+                [[step]]\npath = \"gp\"\ncommand = \"place.global\"\n\
+                params = { init = \"center\" }\n\n\
+                [[step]]\npath = \"lg\"\ncommand = \"place.legalize\"\n\
+                params = { scope = \"all\" }\n\n\
+                [[step]]\npath = \"spef\"\ncommand = \"timing.write_spef\"\n\
+                params = { path = \"a.spef\" }\n\n";
+    for (cmd, params) in [
+        ("place.global", "{ init = \"current\" }"),
+        ("place.legalize", "{ scope = \"illegal\" }"),
+        ("place.detailed", "{}"),
+        (
+            "floorplan.init",
+            "{ utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, io_layer = \"met2\" }",
+        ),
+    ] {
+        let text =
+            format!("{head}[[step]]\npath = \"move\"\ncommand = \"{cmd}\"\nparams = {params}\n");
+        let flow = crate::flow::Flow::parse(&text, "f.toml", &reg).unwrap();
+        let c = crate::contract::check_contracts(&reg, &flow, &[6]).unwrap();
+        assert!(c.out[5].unwrap().contains(Fact::Parasitics), "{cmd}");
+        assert!(!c.out[6].unwrap().contains(Fact::Parasitics), "{cmd}");
+    }
+}

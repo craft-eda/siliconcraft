@@ -1,0 +1,857 @@
+//! `cargo xtask bench timing-correlate [--design NAME]`: the timing correlation of the pinned
+//! designs with `OpenSTA` and `OpenROAD` (the M1a gate of the timer).
+//!
+//! For each design of `bench/designs.toml` (the netlist from `bench ref-synth --design`), the
+//! release `sc` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: it times the
+//! netlist before placement, places it, writes the Verilog, the DEF and the SPEF of its wire
+//! model, and times it after placement in the `correlate` and the `estimate` delay mode. Then:
+//!
+//! 1. Before placement: `OpenSTA` with our Verilog and the SDC, no parasitics, against `sc` in
+//!    `correlate` mode with lumped loads and no wires. Every correlation endpoint must agree
+//!    within the stored limit.
+//! 2. SPEF: `OpenSTA` with our Verilog, our SPEF and the SDC, against `sc` after placement.
+//!    Spearman's rho of the endpoint slacks must be at least 0.9 in `correlate` mode (the timing
+//!    engine design, section 11); the median absolute error is reported, and the same numbers
+//!    for `estimate` mode.
+//! 3. Independent extraction: `OpenROAD` reads the placed DEF, the LEF, the Liberty file and
+//!    the SDC, estimates its own trees and RC from the same unit RC (`set_wire_rc`,
+//!    `estimate_parasitics -placement`) and times them. Its endpoint slacks are compared like
+//!    the SPEF run, and per net its SPEF against ours: the total wire capacitance and the
+//!    largest Elmore delay to a sink (median and 99th percentile of the relative error, the 20
+//!    worst nets).
+//!
+//! The limits are in `bench/reference/timing.toml`, set from a measured run; a result beyond a
+//! limit fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
+//! limits are then not checked. `sc` does not resolve `set_clock_groups` yet (#201), so a
+//! design whose SDC has it runs on the copy without it that `bench ref-synth` writes. Every tool
+//! runs as a separate process. Not part of CI.
+
+pub mod correlate;
+pub mod extract;
+pub mod stats;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
+use self::extract::{Net, max_elmore, parse_spef};
+use self::stats::{Matched, match_by_name, median, quantile, spearman};
+use crate::ref_designs::{Pinned, pinned_designs, without_clock_groups};
+
+/// The flow `sc` runs.
+const FLOW: &str = "bench/flows/timing-correlate.toml";
+
+/// The stored limits.
+const LIMITS: &str = "bench/reference/timing.toml";
+
+/// The rank correlation the timing engine design requires (section 11).
+const RHO_MIN: f64 = 0.9;
+
+/// How many nets the extraction report lists.
+const WORST_NETS: usize = 20;
+
+/// The limits of one design. A rank correlation must be at least its limit, every other value
+/// at most its limit.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub name: String,
+    pub pre_max_abs_ps: f64,
+    pub pre_estimate_rho: f64,
+    pub pre_estimate_median_abs_ps: f64,
+    pub spef_rho: f64,
+    pub spef_median_abs_ps: f64,
+    pub estimate_rho: f64,
+    pub estimate_median_abs_ps: f64,
+    pub openroad_rho: f64,
+    pub openroad_median_abs_ps: f64,
+    pub net_c_median_rel: f64,
+    pub net_c_p99_rel: f64,
+    pub elmore_median_rel: f64,
+    pub elmore_p99_rel: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    design: Vec<Limits>,
+}
+
+/// The tools of a run.
+struct Tools {
+    root: PathBuf,
+    /// Knobs for every step of `sc`, as `NAME=VALUE`.
+    set: Vec<String>,
+    sc: PathBuf,
+    sclib: PathBuf,
+    sta: PathBuf,
+    openroad: PathBuf,
+    hd: PathBuf,
+}
+
+/// The numbers of one design.
+#[derive(Debug, Default)]
+pub struct Results {
+    pub endpoints: usize,
+    pub pre_max_abs_ps: f64,
+    pub pre_median_abs_ps: f64,
+    pub pre_estimate_rho: f64,
+    pub pre_estimate_median_abs_ps: f64,
+    pub spef_rho: f64,
+    pub spef_median_abs_ps: f64,
+    pub estimate_rho: f64,
+    pub estimate_median_abs_ps: f64,
+    pub openroad_rho: f64,
+    pub openroad_median_abs_ps: f64,
+    pub net_c_median_rel: f64,
+    pub net_c_p99_rel: f64,
+    pub elmore_median_rel: f64,
+    pub elmore_p99_rel: f64,
+}
+
+/// The checks of `r` against `l`, as failure lines.
+pub fn check(r: &Results, l: &Limits) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut at_least = |what: &str, v: f64, min: f64| {
+        if v.is_nan() || v < min {
+            bad.push(format!("{what} is {v:.4}, below {min}"));
+        }
+    };
+    at_least("rho (SPEF, correlate)", r.spef_rho, l.spef_rho.max(RHO_MIN));
+    at_least(
+        "rho (pre-placement, estimate)",
+        r.pre_estimate_rho,
+        l.pre_estimate_rho,
+    );
+    at_least("rho (SPEF, estimate)", r.estimate_rho, l.estimate_rho);
+    at_least("rho (OpenROAD)", r.openroad_rho, l.openroad_rho);
+    let mut at_most = |what: &str, v: f64, max: f64| {
+        if v.is_nan() || v > max {
+            bad.push(format!("{what} is {v:.4}, above {max}"));
+        }
+    };
+    at_most(
+        "pre-placement max |delta| (ps)",
+        r.pre_max_abs_ps,
+        l.pre_max_abs_ps,
+    );
+    at_most(
+        "median |error| (pre-placement, estimate, ps)",
+        r.pre_estimate_median_abs_ps,
+        l.pre_estimate_median_abs_ps,
+    );
+    at_most(
+        "median |error| (SPEF, correlate, ps)",
+        r.spef_median_abs_ps,
+        l.spef_median_abs_ps,
+    );
+    at_most(
+        "median |error| (SPEF, estimate, ps)",
+        r.estimate_median_abs_ps,
+        l.estimate_median_abs_ps,
+    );
+    at_most(
+        "median |error| (OpenROAD, ps)",
+        r.openroad_median_abs_ps,
+        l.openroad_median_abs_ps,
+    );
+    at_most(
+        "net wire C median relative error",
+        r.net_c_median_rel,
+        l.net_c_median_rel,
+    );
+    at_most(
+        "net wire C p99 relative error",
+        r.net_c_p99_rel,
+        l.net_c_p99_rel,
+    );
+    at_most(
+        "net Elmore median relative error",
+        r.elmore_median_rel,
+        l.elmore_median_rel,
+    );
+    at_most(
+        "net Elmore p99 relative error",
+        r.elmore_p99_rel,
+        l.elmore_p99_rel,
+    );
+    bad
+}
+
+/// Runs `bin` on the Tcl `script` in `dir` and returns standard output then standard error;
+/// the text is also kept in `<tag>.log`.
+fn run_tcl(bin: &Path, dir: &Path, tag: &str, text: &str) -> Result<String> {
+    let tcl = dir.join(format!("{tag}.tcl"));
+    std::fs::write(&tcl, text)?;
+    let out = Command::new(bin)
+        .args(["-no_init", "-no_splash", "-exit"])
+        .arg(&tcl)
+        .current_dir(dir)
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(dir.join(format!("{tag}.log")), &text)?;
+    if !out.status.success() {
+        bail!(
+            "{} exited with {} (see {tag}.log):\n{}",
+            bin.display(),
+            out.status,
+            text.lines().rev().take(20).collect::<Vec<_>>().join("\n")
+        );
+    }
+    Ok(text)
+}
+
+/// Runs the flow of `sc` in `work`.
+fn run_sc(t: &Tools, work: &Path) -> Result<()> {
+    let out = Command::new(&t.sc)
+        .args(["flow", "run"])
+        .arg(t.root.join(FLOW))
+        .args(["--run-dir", "run", "--color", "never"])
+        .args(t.set.iter().flat_map(|k| ["--set", k.as_str()]))
+        .current_dir(work)
+        .output()
+        .with_context(|| format!("cannot run {}", t.sc.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(work.join("sc.log"), &text)?;
+    if !out.status.success() {
+        bail!("sc failed ({}), see {}/sc.log", out.status, work.display());
+    }
+    Ok(())
+}
+
+/// The metric `name` of the run in `work`.
+fn metric(work: &Path, name: &str) -> Result<f64> {
+    let rows = crate::place::ispd::metrics(&work.join("run"))?;
+    rows.iter()
+        .rev()
+        .find(|r| r.0 == name)
+        .map(|r| r.2)
+        .with_context(|| format!("no metric {name} in the run"))
+}
+
+/// The tech LEF and the LEF of every cell the netlist uses.
+fn lefs(hd: &Path, netlist: &str) -> Vec<String> {
+    let cells: BTreeSet<&str> = netlist
+        .split_whitespace()
+        .filter(|w| w.starts_with("sky130_fd_sc_hd__"))
+        .collect();
+    std::iter::once(hd.join("sky130_fd_sc_hd__nom.tlef"))
+        .chain(
+            cells
+                .iter()
+                .map(|c| hd.join("cells").join(format!("{c}.lef"))),
+        )
+        .map(|p| p.display().to_string())
+        .collect()
+}
+
+/// Prints one comparison of endpoint slacks (with the worst slack of each side) and returns
+/// rho and the median absolute error.
+fn compare(label: &str, m: &Matched) -> (f64, f64) {
+    let (a, b) = m.columns();
+    let rho = spearman(&a, &b).unwrap_or(f64::NAN);
+    let err = m.abs_errors();
+    let med = median(&err).unwrap_or(f64::NAN);
+    let max = err.iter().copied().fold(0.0, f64::max);
+    let worst = m
+        .pairs
+        .iter()
+        .max_by(|x, y| (x.1 - x.2).abs().total_cmp(&(y.1 - y.2).abs()))
+        .map_or_else(String::new, |(n, a, b)| {
+            format!("; worst {n}: sc {a:.2}, reference {b:.2}")
+        });
+    let wns = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+    println!(
+        "  {label:<34} rho {rho:.4}  median |err| {med:8.2} ps  max |err| {max:8.2} ps  \
+         worst slack {:.2} / {:.2} ps{worst}",
+        wns(&a),
+        wns(&b)
+    );
+    (rho, med)
+}
+
+/// Relative errors of `ours` against `theirs` for every pair with a positive reference.
+fn rel(pairs: &[(f64, f64)]) -> Vec<f64> {
+    pairs
+        .iter()
+        .filter(|(_, t)| *t > 0.0)
+        .map(|(o, t)| (o - t).abs() / t)
+        .collect()
+}
+
+/// Per net the total wire capacitance and the largest Elmore delay of both SPEF files.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "c and e are the pairs, r the results"
+)]
+fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut Results) {
+    let by_name: BTreeMap<&str, &Net> = theirs.iter().map(|n| (n.name.as_str(), n)).collect();
+    let (mut c, mut e) = (Vec::new(), Vec::new());
+    let mut rows = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    let mut no_tree = 0;
+    for n in ours {
+        let Some(t) = by_name.get(n.name.as_str()) else {
+            missing.push(&n.name);
+            continue;
+        };
+        c.push((n.total_c(), t.total_c()));
+        match (max_elmore(n, pin_cap), max_elmore(t, pin_cap)) {
+            (Some(a), Some(b)) => {
+                e.push((a, b));
+                rows.push((n.name.clone(), n.total_c(), t.total_c(), a, b));
+            }
+            _ => no_tree += 1,
+        }
+    }
+    let (rc, re) = (rel(&c), rel(&e));
+    r.net_c_median_rel = median(&rc).unwrap_or(f64::NAN);
+    r.net_c_p99_rel = quantile(&rc, 0.99).unwrap_or(f64::NAN);
+    r.elmore_median_rel = median(&re).unwrap_or(f64::NAN);
+    r.elmore_p99_rel = quantile(&re, 0.99).unwrap_or(f64::NAN);
+    println!(
+        "  nets: {} of ours matched by name ({} not in the OpenROAD SPEF{}, {} only there), \
+         {no_tree} without a tree to every sink",
+        c.len(),
+        missing.len(),
+        if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ": {}",
+                missing
+                    .iter()
+                    .take(5)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+        theirs.len().saturating_sub(c.len())
+    );
+    println!(
+        "  wire C relative error: median {:.4}, p99 {:.4}; largest Elmore delay relative \
+         error: median {:.4}, p99 {:.4}",
+        r.net_c_median_rel, r.net_c_p99_rel, r.elmore_median_rel, r.elmore_p99_rel
+    );
+    rows.sort_by(|a, b| {
+        (b.3 - b.4)
+            .abs()
+            .total_cmp(&(a.3 - a.4).abs())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    println!(
+        "  {WORST_NETS} worst nets by the difference of the Elmore delay (C in fF, Elmore in \
+         ps, ours / OpenROAD):"
+    );
+    for (name, ca, cb, ea, eb) in rows.iter().take(WORST_NETS) {
+        println!("    {name:<48} C {ca:9.3} / {cb:9.3}  Elmore {ea:9.3} / {eb:9.3}");
+    }
+}
+
+/// The SDC that both timers read: the pinned SDC, or its copy without `set_clock_groups`.
+fn sdc(root: &Path, d: &Pinned, work: &Path) -> Result<(PathBuf, bool)> {
+    let text = std::fs::read_to_string(root.join(&d.sdc))
+        .with_context(|| format!("cannot read {}", d.sdc))?;
+    Ok(match without_clock_groups(&text) {
+        Some(stripped) => {
+            let p = work.join("without_clock_groups.sdc");
+            std::fs::write(&p, stripped)?;
+            (p, true)
+        }
+        None => (root.join(&d.sdc), false),
+    })
+}
+
+/// Correlates one design and returns its numbers.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one block per comparison, in the order of the report; m is each match"
+)]
+fn design(t: &Tools, d: &Pinned) -> Result<Results> {
+    let netlist = t.root.join("out/designs").join(&d.name).join("netlist.v");
+    if !netlist.is_file() {
+        bail!(
+            "{} does not exist: run `cargo xtask bench ref-synth --design {}` first",
+            netlist.display(),
+            d.name
+        );
+    }
+    let work = t.root.join("out/timing").join(&d.name);
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    std::fs::create_dir_all(work.join("in"))?;
+    std::fs::create_dir_all(work.join("out"))?;
+    let (sdc, stripped) = sdc(&t.root, d, &work)?;
+    std::os::unix::fs::symlink(&t.sclib, work.join("in/design.sclib"))?;
+    std::os::unix::fs::symlink(&netlist, work.join("in/netlist.v"))?;
+    std::os::unix::fs::symlink(&sdc, work.join("in/design.sdc"))?;
+    println!(
+        "{}: SDC {}{}",
+        d.name,
+        d.sdc,
+        if stripped {
+            " without set_clock_groups (sc does not resolve it yet, #201)"
+        } else {
+            ""
+        }
+    );
+    run_sc(t, &work)?;
+    let out = work.join("out");
+    let pre = sc_endpoints(&out.join("pre/paths.json"))?;
+    let pre_est = sc_endpoints(&out.join("pre_estimate/paths.json"))?;
+    let corr = sc_endpoints(&out.join("correlate/paths.json"))?;
+    let est = sc_endpoints(&out.join("estimate/paths.json"))?;
+    let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let ours_v = out.join("netlist.v");
+    let base = Script {
+        lefs: &[],
+        liberty: &liberty,
+        design: &ours_v,
+        top: &d.top,
+        sdc: &sdc,
+        spef: None,
+        estimate: None,
+        pin_caps: true,
+    };
+    let sta_pre = parse_tool(&run_tcl(&t.sta, &work, "sta-pre", &script(&base))?)?;
+    let spef = out.join("design.spef");
+    let sta_spef = parse_tool(&run_tcl(
+        &t.sta,
+        &work,
+        "sta-spef",
+        &script(&Script {
+            spef: Some(&spef),
+            pin_caps: false,
+            ..base
+        }),
+    )?)?;
+    let unit = [
+        metric(&work, "timing.spef.r_kohm_per_um.horizontal")?,
+        metric(&work, "timing.spef.c_ff_per_um.horizontal")?,
+        metric(&work, "timing.spef.r_kohm_per_um.vertical")?,
+        metric(&work, "timing.spef.c_ff_per_um.vertical")?,
+    ];
+    let or_spef = out.join("openroad.spef");
+    let lef = lefs(&t.hd, &std::fs::read_to_string(&ours_v)?);
+    let def = out.join("design.def");
+    let or = parse_tool(&run_tcl(
+        &t.openroad,
+        &work,
+        "openroad",
+        &script(&Script {
+            lefs: &lef,
+            design: &def,
+            spef: None,
+            estimate: Some((unit, &or_spef)),
+            pin_caps: false,
+            ..base
+        }),
+    )?)?;
+    for (tool, o) in [
+        ("OpenSTA (no parasitics)", &sta_pre),
+        ("OpenSTA (our SPEF)", &sta_spef),
+        ("OpenROAD", &or),
+    ] {
+        if !o.diagnostics.is_empty() {
+            bail!(
+                "{}: {tool} printed {} warnings or errors:\n{}",
+                d.name,
+                o.diagnostics.len(),
+                o.diagnostics
+                    .iter()
+                    .take(10)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+    }
+    if sta_spef.partial != Some(0) {
+        bail!(
+            "{}: OpenSTA finds {:?} partially annotated drivers with our SPEF",
+            d.name,
+            sta_spef.partial
+        );
+    }
+
+    let mut r = Results {
+        endpoints: corr.slack.len(),
+        ..Results::default()
+    };
+    let others: Vec<String> = corr.other.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    println!(
+        "  {} correlation endpoints (flip-flop data pins and output ports){}; unit RC \
+         kOhm/um, fF/um: horizontal {:.6e}, {:.6e}, vertical {:.6e}, {:.6e}",
+        r.endpoints,
+        if others.is_empty() {
+            String::new()
+        } else {
+            format!(", not compared: {}", others.join(", "))
+        },
+        unit[0],
+        unit[1],
+        unit[2],
+        unit[3]
+    );
+    println!(
+        "  OpenSTA with our SPEF: drivers without parasitics: {} ({})",
+        sta_spef.unannotated.len(),
+        sta_spef
+            .unannotated
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let need = |m: &Matched, what: &str| -> Result<()> {
+        if m.only_a.is_empty() {
+            Ok(())
+        } else {
+            bail!(
+                "{}: {} correlation endpoints of sc have no slack in {what}; first: {}",
+                d.name,
+                m.only_a.len(),
+                m.only_a
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    };
+
+    // 1. Before placement.
+    let m = match_by_name(&pre.slack, &sta_pre.slack);
+    need(&m, "OpenSTA without parasitics")?;
+    let err = m.abs_errors();
+    r.pre_max_abs_ps = err.iter().copied().fold(0.0, f64::max);
+    r.pre_median_abs_ps = median(&err).unwrap_or(f64::NAN);
+    let over: Vec<&(String, f64, f64)> = m
+        .pairs
+        .iter()
+        .filter(|(_, a, b)| (a - b).abs() > 1.0)
+        .collect();
+    println!(
+        "  pre-placement (lumped, no wires): max |delta| {:.4} ps, median {:.4} ps, {} of {} \
+         endpoints beyond 1 ps",
+        r.pre_max_abs_ps,
+        r.pre_median_abs_ps,
+        over.len(),
+        m.pairs.len()
+    );
+    for (n, a, b) in over.iter().take(5) {
+        println!("    {n}: sc {a:.4}, OpenSTA {b:.4}");
+    }
+    let m = match_by_name(&pre_est.slack, &sta_pre.slack);
+    (r.pre_estimate_rho, r.pre_estimate_median_abs_ps) =
+        compare("pre-placement, sc estimate vs OpenSTA", &m);
+    estimate_paths("pre-placement", &pre, &pre_est, &sta_pre);
+
+    // 2. With our SPEF.
+    let m = match_by_name(&corr.slack, &sta_spef.slack);
+    need(&m, "OpenSTA with our SPEF")?;
+    (r.spef_rho, r.spef_median_abs_ps) = compare("SPEF, sc correlate vs OpenSTA", &m);
+    let m = match_by_name(&est.slack, &sta_spef.slack);
+    (r.estimate_rho, r.estimate_median_abs_ps) = compare("SPEF, sc estimate vs OpenSTA", &m);
+
+    // 3. OpenROAD's own trees.
+    let m = match_by_name(&corr.slack, &or.slack);
+    need(&m, "OpenROAD")?;
+    (r.openroad_rho, r.openroad_median_abs_ps) = compare("OpenROAD trees vs sc correlate", &m);
+    // The same delay calculation on both sides: the difference is the wire model.
+    let m = match_by_name(&sta_spef.slack, &or.slack);
+    let _ = compare("OpenROAD trees vs OpenSTA our SPEF", &m);
+    let ours = parse_spef(&std::fs::read_to_string(&spef)?).context("our SPEF")?;
+    let theirs = parse_spef(&std::fs::read_to_string(&or_spef)?).context("OpenROAD SPEF")?;
+    nets(&ours, &theirs, &sta_pre.pin_cap, &mut r);
+
+    // Per endpoint, for the design pages and the issues.
+    let mut tsv = String::from(
+        "endpoint\tsc_pre\tsc_pre_estimate\tsta_pre\tsc_correlate\tsc_estimate\tsta_spef\topenroad\n",
+    );
+    for (n, v) in &corr.slack {
+        let g = |m: &BTreeMap<String, f64>| m.get(n).map_or_else(String::new, |x| format!("{x}"));
+        let _ = writeln!(
+            tsv,
+            "{n}\t{}\t{}\t{}\t{v}\t{}\t{}\t{}",
+            g(&pre.slack),
+            g(&pre_est.slack),
+            g(&sta_pre.slack),
+            g(&est.slack),
+            g(&sta_spef.slack),
+            g(&or.slack)
+        );
+    }
+    std::fs::write(work.join("endpoints.tsv"), tsv)?;
+    estimate_paths("SPEF", &corr, &est, &sta_spef);
+    Ok(r)
+}
+
+/// For the endpoint where `estimate` is most optimistic against `OpenSTA`, the cell arcs of its
+/// `correlate` path whose delay differs most between the two modes.
+fn estimate_paths(
+    label: &str,
+    corr: &correlate::ScEndpoints,
+    est: &correlate::ScEndpoints,
+    sta: &ToolOut,
+) {
+    let Some((name, _)) = est
+        .slack
+        .iter()
+        .filter_map(|(n, e)| sta.slack.get(n).map(|s| (n, e - s)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+    else {
+        return;
+    };
+    let (Some(cp), Some(ep)) = (corr.path.get(name), est.path.get(name)) else {
+        return;
+    };
+    let by_pin: BTreeMap<&str, &correlate::Point> = ep
+        .iter()
+        .filter(|p| p.kind == "pin")
+        .map(|p| (p.name.as_str(), p))
+        .collect();
+    let mut rows: Vec<(f64, String)> = cp
+        .iter()
+        .filter(|p| p.kind == "pin")
+        .filter_map(|p| {
+            by_pin.get(p.name.as_str()).map(|q| {
+                (
+                    p.incr - q.incr,
+                    format!(
+                        "{} ({}): delay {:.2} / {:.2} ps, slew {:.2} / {:.2} ps",
+                        p.name,
+                        p.cell.as_deref().unwrap_or("port"),
+                        p.incr,
+                        q.incr,
+                        p.slew.unwrap_or(f64::NAN),
+                        q.slew.unwrap_or(f64::NAN)
+                    ),
+                )
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    println!(
+        "  {label}: estimate is most optimistic at {name}: arcs of its correlate path that \
+         differ most (correlate / estimate):"
+    );
+    for (_, row) in rows.iter().take(5) {
+        println!("    {row}");
+    }
+}
+
+/// Runs the correlation of `names` (all pinned designs when empty).
+///
+/// # Errors
+/// A tool that is missing or fails, an endpoint without a match, a result beyond its limit.
+pub fn run(root: &Path, names: &[String], set: &[String]) -> Result<()> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+    let sc = crate::ref_designs::sc_binary(root)?;
+    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let t = Tools {
+        root: root.to_path_buf(),
+        set: set.to_vec(),
+        sta: crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?,
+        openroad: crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?,
+        sc,
+        sclib,
+        hd,
+    };
+    let limits: LimitsFile = toml::from_str(
+        &std::fs::read_to_string(root.join(LIMITS))
+            .with_context(|| format!("cannot read {LIMITS}"))?,
+    )
+    .with_context(|| format!("bad {LIMITS}"))?;
+    let designs = pinned_designs(root)?;
+    let rev = |nix: &str| -> String {
+        std::fs::read_to_string(root.join(nix))
+            .ok()
+            .and_then(|s| crate::ref_designs::nix_rev(&s).map(str::to_owned))
+            .unwrap_or_else(|| "unknown".to_owned())
+    };
+    // The OpenROAD commit is the only string of its own file.
+    let openroad_rev = std::fs::read_to_string(root.join("nix/openroad-rev.nix"))
+        .ok()
+        .and_then(|s| s.split('"').nth(1).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned());
+    println!(
+        "tools: sc {} (release build), OpenSTA {} (nix/opensta.nix), OpenROAD {openroad_rev} \
+         (nix/openroad-rev.nix)",
+        crate::ref_designs::repo_commit(root),
+        rev("nix/opensta.nix"),
+    );
+    let selected: Vec<&Pinned> = if names.is_empty() {
+        designs.iter().collect()
+    } else {
+        names
+            .iter()
+            .map(|n| {
+                designs
+                    .iter()
+                    .find(|d| d.name == *n)
+                    .with_context(|| format!("{n} is not in bench/designs.toml"))
+            })
+            .collect::<Result<_>>()?
+    };
+    let mut failed = Vec::new();
+    for d in selected {
+        let r = design(&t, d)?;
+        if !set.is_empty() {
+            println!("  limits not checked: knobs set ({})", set.join(", "));
+            continue;
+        }
+        if let Some(l) = limits.design.iter().find(|l| l.name == d.name) {
+            let bad = check(&r, l);
+            for b in &bad {
+                println!("  FAIL {b}");
+            }
+            if !bad.is_empty() {
+                failed.push(d.name.clone());
+            }
+        } else {
+            println!("  FAIL no limits for {} in {LIMITS}", d.name);
+            failed.push(d.name.clone());
+        }
+    }
+    if !failed.is_empty() {
+        bail!("beyond the limits of {LIMITS}: {}", failed.join(", "));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> Limits {
+        Limits {
+            name: "d".to_owned(),
+            pre_max_abs_ps: 1.0,
+            pre_estimate_rho: 0.8,
+            pre_estimate_median_abs_ps: 40.0,
+            spef_rho: 0.95,
+            spef_median_abs_ps: 2.0,
+            estimate_rho: 0.8,
+            estimate_median_abs_ps: 50.0,
+            openroad_rho: 0.9,
+            openroad_median_abs_ps: 10.0,
+            net_c_median_rel: 0.1,
+            net_c_p99_rel: 0.5,
+            elmore_median_rel: 0.2,
+            elmore_p99_rel: 1.0,
+        }
+    }
+
+    fn good() -> Results {
+        Results {
+            endpoints: 10,
+            pre_max_abs_ps: 0.5,
+            pre_median_abs_ps: 0.1,
+            pre_estimate_rho: 0.9,
+            pre_estimate_median_abs_ps: 30.0,
+            spef_rho: 0.99,
+            spef_median_abs_ps: 1.0,
+            estimate_rho: 0.9,
+            estimate_median_abs_ps: 20.0,
+            openroad_rho: 0.95,
+            openroad_median_abs_ps: 5.0,
+            net_c_median_rel: 0.05,
+            net_c_p99_rel: 0.4,
+            elmore_median_rel: 0.1,
+            elmore_p99_rel: 0.9,
+        }
+    }
+
+    #[test]
+    fn results_within_the_limits_pass_and_each_regression_fails() {
+        let l = limits();
+        assert_eq!(check(&good(), &l), Vec::<String>::new());
+        let r = Results {
+            spef_rho: 0.93,
+            ..good()
+        };
+        assert_eq!(
+            check(&r, &l),
+            ["rho (SPEF, correlate) is 0.9300, below 0.95"]
+        );
+        // The design rule of 0.9 holds even when the stored limit is lower.
+        let low = Limits {
+            spef_rho: 0.5,
+            ..limits()
+        };
+        let r = Results {
+            spef_rho: 0.85,
+            ..good()
+        };
+        assert_eq!(
+            check(&r, &low),
+            ["rho (SPEF, correlate) is 0.8500, below 0.9"]
+        );
+        let r = Results {
+            pre_max_abs_ps: 1.5,
+            elmore_p99_rel: f64::NAN,
+            ..good()
+        };
+        assert_eq!(
+            check(&r, &l),
+            [
+                "pre-placement max |delta| (ps) is 1.5000, above 1",
+                "net Elmore p99 relative error is NaN, above 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn limits_file_is_read() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let text = std::fs::read_to_string(root.join(LIMITS)).unwrap();
+        let f: LimitsFile = toml::from_str(&text).unwrap();
+        let names: Vec<&str> = f.design.iter().map(|d| d.name.as_str()).collect();
+        let pinned = pinned_designs(&root).unwrap();
+        for p in &pinned {
+            assert!(names.contains(&p.name.as_str()), "{} has no limits", p.name);
+        }
+        for d in &f.design {
+            assert!(d.spef_rho >= RHO_MIN, "{}", d.name);
+        }
+    }
+
+    #[test]
+    fn only_used_cells_have_their_lef_read() {
+        let l = lefs(
+            Path::new("/hd"),
+            "module m();\n  sky130_fd_sc_hd__buf_1 a (.A(x));\n  sky130_fd_sc_hd__buf_1 b \
+             (.A(x));\n  sky130_fd_sc_hd__inv_2 c (.A(x));\nendmodule\n",
+        );
+        assert_eq!(
+            l,
+            [
+                "/hd/sky130_fd_sc_hd__nom.tlef",
+                "/hd/cells/sky130_fd_sc_hd__buf_1.lef",
+                "/hd/cells/sky130_fd_sc_hd__inv_2.lef"
+            ]
+        );
+    }
+}

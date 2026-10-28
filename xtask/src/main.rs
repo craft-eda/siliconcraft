@@ -30,6 +30,7 @@ mod runner;
 mod sat_budget;
 mod spef_roundtrip;
 mod stats;
+mod timing;
 
 use std::path::PathBuf;
 

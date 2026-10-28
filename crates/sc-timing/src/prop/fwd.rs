@@ -10,8 +10,9 @@
 //!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
 //!   output. The data-to-output arc of a latch starts its output at the time its data leaves
 //!   the data pin in the round before (`checks::latch`): late when the latch borrows, early
-//!   always. An input port starts a path for each input delay, with the delay of its driving
-//!   cell (if any) added. A clock-network pin has no data arrival.
+//!   always. An input port starts a path for each input delay, with the incremental delay of
+//!   its driving cell (if any) added: the delay at the load of the port minus the delay at no
+//!   load. A clock-network pin has no data arrival.
 //! - Merge. Arrivals with equal tags merge into one slot (late takes the larger, early the
 //!   smaller). The slew of a vertex is one value per analysis kind and edge: the largest over
 //!   its fan-in arcs for late, the smallest for early.
@@ -161,6 +162,11 @@ fn net_eval(
 }
 
 /// The delay and slew an input port gets from its driving cell, or its slew when it has none.
+///
+/// The delay is the incremental delay of the driving cell: its delay at the load of the port
+/// minus its delay at no load, since the input delay already holds the delay of the cell
+/// itself (Bhasker and Chadha, *Static Timing Analysis for Nanometer Designs*, Springer 2009,
+/// section 7.7.1, p. 213). The slew is the slew of the cell at the load.
 pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
@@ -179,11 +185,12 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
                 if !out_edges(rec.sense, in_rf).contains(&rf) {
                     continue;
                 }
-                if let Some(r) = env
-                    .calc
-                    .arc(env.lib, rec, pd.in_slew[in_rf.idx()], load, rf)
-                {
-                    merge_into(el, &mut delay, r.delay);
+                let s = pd.in_slew[in_rf.idx()];
+                if let (Some(r), Some(r0)) = (
+                    env.calc.arc(env.lib, rec, s, load, rf),
+                    env.calc.arc(env.lib, rec, s, 0.0, rf),
+                ) {
+                    merge_into(el, &mut delay, r.delay - r0.delay);
                     merge_into(el, &mut slew, r.slew);
                 }
             }

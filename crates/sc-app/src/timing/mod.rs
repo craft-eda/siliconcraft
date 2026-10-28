@@ -1,7 +1,9 @@
-//! The timing commands: `timing.report`, `timing.slack` and `timing.paths`.
+//! The timing commands: `timing.report`, `timing.slack`, `timing.paths` and
+//! `timing.write_spef`.
 //!
-//! Each builds a timer on the committed design, runs one full update and reads it; none changes
-//! the design. A timer that lives across steps comes with the incremental update.
+//! The queries build a timer on the committed design, run one full update and read it.
+//! `timing.write_spef` builds the timer's wire model only and writes it. None changes the
+//! design. A timer that lives across steps comes with the incremental update.
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
@@ -12,6 +14,7 @@ use crate::registry::Registry;
 
 mod query;
 mod report;
+mod write_spef;
 
 /// The knob namespaces every timing command reads.
 const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta"];
@@ -20,6 +23,7 @@ const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 pub(crate) fn add_all(reg: &mut Registry) {
     report::add(reg);
     query::add(reg);
+    write_spef::add(reg);
 }
 
 /// A timer for the committed design, updated, with the notes of the build and of the update

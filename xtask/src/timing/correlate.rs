@@ -1,0 +1,326 @@
+//! The endpoint side of the correlation: the late slacks of `sc` (from `paths.json` of
+//! `timing.report`) and of `OpenSTA` and `OpenROAD` (from their Tcl output), and the scripts
+//! that make the tools print them.
+//!
+//! A correlation endpoint is the data pin of a flip-flop or an output port that `sc` times; the
+//! slack is the late (setup) slack, the worst of rise and fall. `timing.report` with one path
+//! per endpoint gives the worst path of every timed endpoint. `OpenSTA` prints
+//! `get_property <pin> slack_max` (the worst of rise and fall) for every pin of
+//! `sta::endpoints`; endpoints it does not constrain print `INF` and are left out. Names are
+//! matched after the escape characters are dropped.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+/// The setup paths of `paths.json`, only the fields used here.
+#[derive(Debug, Deserialize)]
+struct PathsFile {
+    setup: Vec<PathRec>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PathRec {
+    endpoint: String,
+    slack: f64,
+    capture: Option<Capture>,
+    points: Vec<Point>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Capture {
+    kind: String,
+}
+
+/// A point of a path: a pin with its delay and slew.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Point {
+    /// `pin` or `net`.
+    pub kind: String,
+    /// The pin or net name.
+    pub name: String,
+    /// The library cell of a cell pin.
+    pub cell: Option<String>,
+    /// The slew in ps.
+    pub slew: Option<f64>,
+    /// The delay added at the point in ps.
+    pub incr: f64,
+    /// The arrival in ps.
+    pub at: f64,
+}
+
+/// The endpoints of one `sc` report.
+#[derive(Debug, Default)]
+pub struct ScEndpoints {
+    /// Late slack in ps of each correlation endpoint.
+    pub slack: BTreeMap<String, f64>,
+    /// The worst path of each correlation endpoint.
+    pub path: BTreeMap<String, Vec<Point>>,
+    /// The endpoints of other kinds (latch, clock gate) that are left out, by kind.
+    pub other: BTreeMap<String, u64>,
+}
+
+/// Reads the worst setup path of every endpoint from `paths.json`.
+///
+/// # Errors
+/// A file that cannot be read or parsed, or an endpoint that appears twice.
+pub fn sc_endpoints(paths_json: &Path) -> Result<ScEndpoints> {
+    let text = std::fs::read_to_string(paths_json)
+        .with_context(|| format!("cannot read {}", paths_json.display()))?;
+    parse_sc(&text).with_context(|| paths_json.display().to_string())
+}
+
+fn parse_sc(text: &str) -> Result<ScEndpoints> {
+    let f: PathsFile = serde_json::from_str(text)?;
+    let mut out = ScEndpoints::default();
+    for p in f.setup {
+        let kind = p.capture.map_or_else(|| "none".to_owned(), |c| c.kind);
+        if kind == "flop" || kind == "output_port" {
+            if out.slack.insert(p.endpoint.clone(), p.slack).is_some() {
+                bail!("endpoint {} has two paths", p.endpoint);
+            }
+            out.path.insert(p.endpoint, p.points);
+        } else {
+            *out.other.entry(kind).or_default() += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Drops the escape characters of a name that a tool printed.
+pub fn plain(s: &str) -> String {
+    super::extract::unescape(s)
+}
+
+/// What a Tcl run of `OpenSTA` or `OpenROAD` printed.
+#[derive(Debug, Default)]
+pub struct ToolOut {
+    /// Late slack in ps of every endpoint with a finite slack.
+    pub slack: BTreeMap<String, f64>,
+    /// The input capacitance in fF of every cell input pin (`PINCAP` lines).
+    pub pin_cap: BTreeMap<String, f64>,
+    /// The drivers that `report_parasitic_annotation -report_unannotated` lists.
+    pub unannotated: Vec<String>,
+    /// The count of partially annotated drivers.
+    pub partial: Option<u64>,
+    /// The `Warning` and `Error` lines.
+    pub diagnostics: Vec<String>,
+}
+
+/// Reads the output of a script of [`script`]. Times and capacitances are scaled by the
+/// `UNITS` line (seconds and farads per library unit).
+///
+/// # Errors
+/// A number that cannot be read, or no `UNITS` line.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "w is a line's words, t and c its units"
+)]
+pub fn parse_tool(text: &str) -> Result<ToolOut> {
+    let mut out = ToolOut::default();
+    let (mut t, mut c) = (None, None);
+    let mut in_unannotated = false;
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.first()
+            .is_some_and(|f| f.starts_with("Warning") || f.starts_with("Error"))
+            || line.starts_with("[WARNING") && !line.contains("ORD-2056")
+            || line.starts_with("[ERROR")
+        {
+            out.diagnostics.push(line.to_owned());
+        }
+        match w.as_slice() {
+            ["UNITS", ts, cs] => {
+                t = Some(ts.parse::<f64>()? * 1e12);
+                c = Some(cs.parse::<f64>()? * 1e15);
+            }
+            ["EP", name, s] => {
+                let scale = t.context("EP before UNITS")?;
+                if *s != "INF" && *s != "-INF" {
+                    let v: f64 = s.parse().with_context(|| format!("bad slack {s}"))?;
+                    out.slack.insert(plain(name), v * scale);
+                }
+            }
+            ["PINCAP", name, v] => {
+                let scale = c.context("PINCAP before UNITS")?;
+                let v: f64 = v.parse().with_context(|| format!("bad capacitance {v}"))?;
+                out.pin_cap.insert(plain(name), v * scale);
+            }
+            ["Found", _, "unannotated", "drivers."] => in_unannotated = true,
+            ["Found", n, "partially", "unannotated", "drivers."] => {
+                in_unannotated = false;
+                out.partial = Some(n.parse()?);
+            }
+            [name] if in_unannotated => out.unannotated.push(plain(name)),
+            _ => in_unannotated = false,
+        }
+    }
+    if t.is_none() {
+        bail!("no UNITS line in the output");
+    }
+    Ok(out)
+}
+
+/// What a script reads and does.
+pub struct Script<'a> {
+    /// The tech LEF and the cell LEF files (`OpenROAD` only).
+    pub lefs: &'a [String],
+    /// The Liberty file.
+    pub liberty: &'a Path,
+    /// The Verilog netlist (`OpenSTA`) or the placed DEF (`OpenROAD`).
+    pub design: &'a Path,
+    /// The top module (`OpenSTA` only).
+    pub top: &'a str,
+    /// The SDC file.
+    pub sdc: &'a Path,
+    /// The SPEF to read (`OpenSTA`).
+    pub spef: Option<&'a Path>,
+    /// The unit RC to estimate with and the SPEF to write (`OpenROAD`): kOhm and fF per
+    /// micron, horizontal then vertical.
+    pub estimate: Option<([f64; 4], &'a Path)>,
+    /// Print the input capacitance of every cell input pin.
+    pub pin_caps: bool,
+}
+
+/// The Tcl script of one run. It prints `UNITS` (seconds and farads per library unit), then
+/// an `EP <pin> <slack>` line per endpoint, and with `pin_caps` a `PINCAP <pin> <cap>` line per
+/// cell input pin.
+pub fn script(s: &Script<'_>) -> String {
+    let mut t = String::new();
+    for l in s.lefs {
+        let _ = writeln!(t, "read_lef {l}");
+    }
+    let _ = writeln!(t, "read_liberty {}", s.liberty.display());
+    if s.lefs.is_empty() {
+        let _ = writeln!(
+            t,
+            "read_verilog {}\nlink_design {}",
+            s.design.display(),
+            s.top
+        );
+    } else {
+        let _ = writeln!(t, "read_def {}", s.design.display());
+    }
+    let _ = writeln!(t, "read_sdc {}", s.sdc.display());
+    if let Some(spef) = s.spef {
+        let _ = writeln!(
+            t,
+            "read_spef {}\nreport_parasitic_annotation -report_unannotated",
+            spef.display()
+        );
+    }
+    if let Some(([hr, hc, vr, vc], out)) = s.estimate {
+        // kOhm and fF per micron to library units per micron.
+        let _ = writeln!(
+            t,
+            "set rs [expr {{1000.0 / [sta::unit_scale resistance]}}]\n\
+             set cs [expr {{1e-15 / [sta::unit_scale capacitance]}}]\n\
+             foreach kind {{-signal -clock}} {{\n  \
+             set_wire_rc $kind -h_resistance [expr {{{hr:e} * $rs}}] \
+             -h_capacitance [expr {{{hc:e} * $cs}}] -v_resistance [expr {{{vr:e} * $rs}}] \
+             -v_capacitance [expr {{{vc:e} * $cs}}]\n}}\n\
+             estimate_parasitics -placement -spef_file {}",
+            out.display()
+        );
+    }
+    t.push_str(
+        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+         foreach p [sta::endpoints] {\n  \
+         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n",
+    );
+    if s.pin_caps {
+        t.push_str(
+            "foreach inst [get_cells *] {\n  \
+             foreach pin [get_pins -of_objects $inst] {\n    \
+             if {[get_property $pin direction] == \"input\"} {\n      \
+             set lp [get_lib_pins [get_property $inst ref_name]/[get_property $pin lib_pin_name]]\n      \
+             puts \"PINCAP [get_full_name $pin] [get_property $lp capacitance]\"\n    }\n  }\n}\n",
+        );
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sc_paths_give_flop_and_output_endpoints() {
+        let text = r#"{"setup": [
+            {"endpoint": "r/D", "slack": -1.5, "capture": {"kind": "flop"}, "points": [
+                {"kind": "pin", "name": "q/CLK", "cell": "dff", "fanout": null, "cap": null,
+                 "slew": 0.0, "incr": 0.0, "at": 0.0, "edge": "rise"}]},
+            {"endpoint": "y", "slack": 3.0, "capture": {"kind": "output_port"}, "points": []},
+            {"endpoint": "g/GATE", "slack": 1.0, "capture": {"kind": "clock_gate"}, "points": []}
+        ], "hold": []}"#;
+        let e = parse_sc(text).unwrap();
+        assert_eq!(
+            e.slack.into_iter().collect::<Vec<_>>(),
+            [("r/D".to_owned(), -1.5), ("y".to_owned(), 3.0)]
+        );
+        assert_eq!(e.path["r/D"][0].name, "q/CLK");
+        assert_eq!(e.other["clock_gate"], 1);
+        let twice = r#"{"setup": [
+            {"endpoint": "y", "slack": 3.0, "capture": {"kind": "output_port"}, "points": []},
+            {"endpoint": "y", "slack": 4.0, "capture": {"kind": "output_port"}, "points": []}
+        ]}"#;
+        assert!(parse_sc(twice).is_err());
+    }
+
+    #[test]
+    fn tool_output_is_scaled_and_unescaped() {
+        let text = "Warning 1650: x.spef line 3, net n not found.\n\
+                    Found 2 unannotated drivers.\n clk\n u\\[1\\]/GCLK\n\
+                    Found 0 partially unannotated drivers.\n\
+                    UNITS 1e-09 1e-12\nEP a\\[1\\]/D -0.25\nEP y INF\nPINCAP u/A 0.002\n";
+        let o = parse_tool(text).unwrap();
+        assert_eq!(o.slack.len(), 1);
+        assert!((o.slack["a[1]/D"] + 250.0).abs() < 1e-9);
+        assert!((o.pin_cap["u/A"] - 2.0).abs() < 1e-12);
+        assert_eq!(o.unannotated, ["clk", "u[1]/GCLK"]);
+        assert_eq!(o.partial, Some(0));
+        assert_eq!(o.diagnostics.len(), 1);
+        assert!(parse_tool("EP a 1\n").is_err());
+    }
+
+    #[test]
+    fn scripts_read_what_each_tool_needs() {
+        let p = Path::new;
+        let base = Script {
+            lefs: &[],
+            liberty: p("hd.lib"),
+            design: p("n.v"),
+            top: "top",
+            sdc: p("c.sdc"),
+            spef: Some(p("d.spef")),
+            estimate: None,
+            pin_caps: true,
+        };
+        let sta = script(&base);
+        assert!(sta.starts_with("read_liberty hd.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc\nread_spef d.spef\n"), "{sta}");
+        assert!(sta.contains("PINCAP"));
+        let lefs = ["t.tlef".to_owned()];
+        let or = script(&Script {
+            lefs: &lefs,
+            design: p("d.def"),
+            spef: None,
+            estimate: Some(([0.1, 0.2, 0.3, 0.4], p("or.spef"))),
+            pin_caps: false,
+            ..base
+        });
+        assert!(
+            or.starts_with("read_lef t.tlef\nread_liberty hd.lib\nread_def d.def\n"),
+            "{or}"
+        );
+        assert!(or.contains("-h_resistance [expr {1e-1 * $rs}]"), "{or}");
+        assert!(or.contains("-v_capacitance [expr {4e-1 * $cs}]"), "{or}");
+        assert!(
+            or.contains("estimate_parasitics -placement -spef_file or.spef"),
+            "{or}"
+        );
+        assert!(!or.contains("PINCAP") && !or.contains("read_spef"));
+    }
+}
