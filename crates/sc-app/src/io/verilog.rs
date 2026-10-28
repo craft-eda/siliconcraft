@@ -1,6 +1,6 @@
 //! `io.read_verilog` and `io.write_verilog`: structural Verilog netlists.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_io::IO0002;
@@ -48,15 +48,36 @@ impl Command<Ctx> for ReadVerilogCmd {
     type Output = VerilogRead;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Reads structural Verilog files into the design, using the loaded libraries for the cells. The design takes one netlist; a second read is an error. A failed read leaves the design as it was.";
         CommandMeta::new(
             "io.read_verilog",
-            DOC,
+            "Read structural Verilog into the design",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &["files"],
         )
+        .with_description(
+            "Reads structural Verilog files into the design and uses the loaded libraries for the cells. The modules of all files make one netlist.\n\n\
+            The top module is `top` if given. Otherwise it is the one module that no other module instantiates. An instance whose master is neither a module nor a library cell is an error.\n\n\
+            The design takes one netlist, so a second read is an error. A failed read leaves the design as it was. Constructs the reader ignores are reported as notes, one per kind.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Read a flat sky130 netlist",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.write_verilog", "lib.load", "io.read_def"])
+        .with_diagnostics(&["IO0002", "VLG0001", "VLG0101", "VLG0102", "VLG0103", "VLG0104", "VLG0106", "VLG0109", "VLG0111", "VLG0003", "VLG0112", "VLG0113"])
         .with_undoable(true)
         .with_facts(&[Fact::Library], &[Fact::Netlist], &[])
         .with_plain_strings(&["top"])
@@ -149,15 +170,41 @@ impl Command<Ctx> for WriteVerilogCmd {
     type Output = VerilogWritten;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries and the same `top` gives an equal design. Nets with partial buses reach a fixed point after one round.";
         CommandMeta::new(
             "io.write_verilog",
-            DOC,
+            "Write the design as structural Verilog",
             CommandKind::Query,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Writes the netlist of the design as structural Verilog. Reading the file again with the same libraries gives an equal netlist.\n\n\
+            The result names the top module. Pass it as `top` to `io.read_verilog` to get the same top back.\n\n\
+            It changes no design state. A name that cannot be written as a Verilog identifier, or a cell that is not in the library set, is an error.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Write a netlist back out",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "write"
+command = "io.write_verilog"
+params = { out = "out/help/flat.v" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.read_verilog", "io.write_def"])
+        .with_diagnostics(&["VLG0201", "VLG0202", "VLG0204"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist], &[], &[])
     }

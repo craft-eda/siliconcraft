@@ -266,6 +266,8 @@ mod tests {
                 self.namespaces(),
                 &[],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
             .with_facts(self.1, self.2, &[])
         }
 

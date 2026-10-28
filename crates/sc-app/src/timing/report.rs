@@ -2,7 +2,7 @@
 
 use std::path::Path as FsPath;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -134,15 +134,51 @@ impl Command<Ctx> for ReportCmd {
     type Output = Reported;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Runs the timer on the committed design and writes three files into `out_dir`: `summary.txt`, `paths.txt` and `paths.json`. `summary.txt` has the endpoint counts, then for setup and hold a table per capture clock with the worst slack (WNS), the total negative slack (TNS, summed in fixed point at 2^-20 ps) and the number of violating endpoints, for all paths and split into `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`, then a slack histogram with the bins `slack_bins`. The tag of a path says whether it started at an input port, so every launch clock, launch edge and start kind at an endpoint is a path of its own with its own class and capture clock. An endpoint is counted once in each class row it has a path in, with its worst slack there, and once in the row for all classes with its worst slack. `paths.txt` has the worst `paths` setup paths and `paths` hold paths in the classic static-timing layout, rounded to `digits` decimals; `fanout`, `cap` and `nets` switch the `Fanout` and `Cap` columns and the `(net)` rows. `paths.json` has the same paths as records with exact values. At most `timing.paths_per_endpoint` paths come from one endpoint. Endpoints that have no slack for a check are not timed for it: no capture clock (`TIM0501`), no launch (`TIM0505`), only the other check (`TIM0503`) or behind a latch whose time borrowing did not settle (`TIM0507`). They are counted as not timed in `summary.txt` and raised as notes, and they never enter WNS or TNS. Fewer paths than `paths` is a note (`TIM0706`), and a path whose endpoint has no check of its own for its required time has no capture (`TIM0705`). The metrics are `timing.wns.<check>.<clock>`, `timing.tns.<check>.<clock>` and `timing.violators.<check>.<clock>` for `setup` and `hold` and each capture clock that has a timed endpoint, and `timing.wns.<check>`, `timing.tns.<check>` and `timing.violators.<check>` for the whole design, with every endpoint once and its worst slack across the capture clocks, `timing.not_timed.<check>` and `timing.slack_hist.<check>.<bin>` (the bins of `slack_bins` from the lowest). A clock name in a metric name has each backslash written as two backslashes and each dot as a backslash and a dot, so that the name reads back unambiguously. The command builds the timer from the committed design (the knobs `timing.*` and `wire.*`) and changes nothing. With `timing.wire = steiner` the design must be placed (`TIM0404`). A parameter out of range is `TIM0704`; a directory or file that cannot be written is `TIM0701`.";
         CommandMeta::new(
             "timing.report",
-            DOC,
+            "Write the timing summary and the worst paths",
             CommandKind::Query,
             Stability::Experimental,
             KNOBS,
             &[],
         )
+        .with_description(
+            "Runs the timer on the committed design and writes three files into `out_dir`: `summary.txt`, `paths.txt` and `paths.json`.\n\n\
+            `summary.txt` has the endpoint counts, then for setup and hold a table per capture clock with the worst slack (WNS), the total negative slack (TNS) and the number of violating endpoints, split by path class, and a slack histogram with the bins `slack_bins`. `paths.txt` has the worst `paths` setup paths and hold paths, rounded to `digits` decimals. `fanout`, `cap` and `nets` switch columns and rows. `paths.json` has the same paths with exact values.\n\n\
+            Endpoints with no slack for a check are not timed for it. They are counted in `summary.txt` and raised as notes, and they never enter WNS or TNS. The metrics are `timing.wns`, `timing.tns` and `timing.violators` per check and clock, `timing.not_timed.<check>` and the histogram bins.\n\n\
+            The command reads the knobs `timing.*` and `wire.*` and changes no design state. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Report timing of a small design",
+                r#"[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "report"
+command = "timing.report"
+params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, cap = true, nets = false, slack_bins = [0.0, 1000.0] }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
+        .with_diagnostics(&["TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706"])
         .with_outputs(&["out_dir"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }

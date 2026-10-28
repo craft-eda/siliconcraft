@@ -608,8 +608,11 @@ mod tests {
 
     #[derive(Deserialize, schemars::JsonSchema)]
     struct Paths {
+        /// A path.
         path: Option<String>,
+        /// Paths.
         files: Option<Vec<String>>,
+        /// An output path.
         out: Option<String>,
     }
 
@@ -638,6 +641,8 @@ mod tests {
                 },
                 self.1,
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
             .with_outputs(self.2)
             .with_plain_strings(&["path", "files", "out"])
         }
@@ -666,8 +671,11 @@ mod tests {
 
     #[derive(Deserialize, schemars::JsonSchema)]
     struct NestedParams {
+        /// The design.
         design: Option<Design>,
+        /// The libraries.
         libs: Option<Vec<Lib>>,
+        /// The dumps.
         dumps: Vec<Dump>,
     }
 
@@ -687,6 +695,8 @@ mod tests {
                 &[],
                 &["design.sdc", "libs[].path"],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
             .with_outputs(&["dumps[].path"])
             .with_plain_strings(&["libs[].corner"])
         }

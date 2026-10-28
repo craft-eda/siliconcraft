@@ -136,7 +136,7 @@ fn replace_root(text: &str, root: &str) -> String {
 }
 
 /// Replaces the unstable parts of `text`; see the module documentation.
-fn normalise(text: &str, root: &str) -> String {
+pub(crate) fn normalise(text: &str, root: &str) -> String {
     let mut out = String::new();
     for line in replace_root(text, root).lines() {
         if let Some(pos) = line.find("\"input_hash\": \"") {
@@ -158,7 +158,7 @@ fn normalise(text: &str, root: &str) -> String {
 
 /// A line diff (`-` expected, `+` actual, two spaces for common lines) from the longest
 /// common subsequence.
-fn diff(expected: &str, actual: &str) -> String {
+pub(crate) fn diff(expected: &str, actual: &str) -> String {
     let old: Vec<&str> = expected.lines().collect();
     let new: Vec<&str> = actual.lines().collect();
     // `common[x][y]` is the length of the common subsequence of `old[x..]` and `new[y..]`.
@@ -279,7 +279,7 @@ fn select(list: Vec<Page>, only: Option<&str>) -> Result<Vec<Page>> {
 }
 
 /// Rejects a `run` block that does not follow the accident guard; see the module documentation.
-fn guard(script: &str) -> Result<()> {
+pub(crate) fn guard(script: &str) -> Result<()> {
     let mut logical = Vec::new();
     let mut cur = String::new();
     for l in script.lines() {
@@ -363,7 +363,7 @@ fn write_target(root: &Path, title: &str) -> Result<PathBuf> {
 
 /// Runs `script` from `root`; returns the merged output and the exit status (`None` when it
 /// was killed by a signal or by the timeout).
-fn run_script(root: &Path, script: &str) -> Result<(String, Option<i32>)> {
+pub(crate) fn run_script(root: &Path, script: &str) -> Result<(String, Option<i32>)> {
     let mut sink = tempfile::tempfile()?;
     let mut child = Command::new("sh")
         .arg("-c")
@@ -488,7 +488,7 @@ fn page(root: &Path, path: &Path, bless: bool) -> Result<(usize, Vec<String>)> {
 /// their output blocks with `bless`.
 /// The pages call `target/debug/sc`. When `CARGO_TARGET_DIR` puts the build elsewhere (the CI
 /// runner keeps it outside the checkout), that path becomes a link to the built binary.
-fn link_binary(root: &Path) -> Result<()> {
+pub(crate) fn link_binary(root: &Path) -> Result<()> {
     let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") else {
         return Ok(());
     };

@@ -27,6 +27,68 @@ pub enum Stability {
     Experimental,
 }
 
+/// How an example is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExampleKind {
+    /// The arguments of one `sc` command line, after `sc`, for example
+    /// `db stats`. `$HD` stands for the directory of the sky130 files (`SC_SKY130_HD`).
+    Command(&'static str),
+    /// The body of a flow file (`[[step]]` tables), run with `sc flow run`. A design lives
+    /// in one process, so a command that needs a design is shown in a flow.
+    Flow(&'static str),
+}
+
+/// What an example needs from the host, besides the repository files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExampleNeeds {
+    /// Nothing: it runs wherever `cargo xtask ci` runs.
+    Nothing,
+    /// The pinned slang worker (`SC_WORKERS`), which CI does not have. The recorded output
+    /// is checked only where the worker is present.
+    Worker,
+}
+
+/// One runnable example of a command. The expected output is never written here: it is
+/// recorded by running the example (`cargo xtask help-examples --bless`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Example {
+    /// A short title, for example `Legalise every cell`.
+    pub title: &'static str,
+    /// What to run.
+    pub kind: ExampleKind,
+    /// What it needs from the host.
+    pub needs: ExampleNeeds,
+}
+
+impl Example {
+    /// An example that is one command line (the arguments after `sc`).
+    #[must_use]
+    pub const fn command(title: &'static str, args: &'static str) -> Self {
+        Self {
+            title,
+            kind: ExampleKind::Command(args),
+            needs: ExampleNeeds::Nothing,
+        }
+    }
+
+    /// An example that is a flow file body.
+    #[must_use]
+    pub const fn flow(title: &'static str, body: &'static str) -> Self {
+        Self {
+            title,
+            kind: ExampleKind::Flow(body),
+            needs: ExampleNeeds::Nothing,
+        }
+    }
+
+    /// The same example, marked as needing the slang worker.
+    #[must_use]
+    pub const fn with_worker(mut self) -> Self {
+        self.needs = ExampleNeeds::Worker;
+        self
+    }
+}
+
 /// Static facts about a command.
 ///
 /// Other crates build it with [`CommandMeta::new`] and the `with_*` methods, so a new
@@ -36,8 +98,19 @@ pub enum Stability {
 pub struct CommandMeta {
     /// The command id, for example `place.global`. See [`valid_id`].
     pub id: &'static str,
-    /// One-line description.
-    pub doc: &'static str,
+    /// One-line summary.
+    pub summary: &'static str,
+    /// A few paragraphs of plain text: what the command does, when to use it and what it
+    /// changes. Paragraphs are separated by a blank line. The registry refuses an empty
+    /// description (`APP0020`).
+    pub description: &'static str,
+    /// Runnable examples. The registry refuses a command without one (`APP0021`).
+    pub examples: &'static [Example],
+    /// Ids of related commands. An unknown id is refused (`APP0024`).
+    pub see_also: &'static [&'static str],
+    /// The diagnostic codes the command can raise. An unregistered code is refused
+    /// (`APP0023`).
+    pub diagnostics: &'static [&'static str],
     /// Query or mutation.
     pub kind: CommandKind,
     /// True if the command can be undone.
@@ -91,11 +164,13 @@ impl CommandMeta {
     ///   file. The registry rejects a string param that is in none of `inputs`,
     ///   `outputs` and `plain_strings` (`APP0017`; `APP0018` for a string inside an object
     ///   or a list of objects, `APP0019` for a param shape that cannot be classified).
+    /// - `description` is empty, and `examples`, `see_also` and `diagnostics` are empty. The
+    ///   registry refuses a command with no description or no example (`APP0020`, `APP0021`).
     /// - the step contract is empty: it has no required, provided or invalidated fact.
     #[must_use]
     pub const fn new(
         id: &'static str,
-        doc: &'static str,
+        summary: &'static str,
         kind: CommandKind,
         stability: Stability,
         knobs: &'static [&'static str],
@@ -103,7 +178,11 @@ impl CommandMeta {
     ) -> Self {
         Self {
             id,
-            doc,
+            summary,
+            description: "",
+            examples: &[],
+            see_also: &[],
+            diagnostics: &[],
             kind,
             undoable: false,
             cancellable: false,
@@ -116,6 +195,34 @@ impl CommandMeta {
             provides: &[],
             invalidates: &[],
         }
+    }
+
+    /// Sets the description.
+    #[must_use]
+    pub const fn with_description(mut self, description: &'static str) -> Self {
+        self.description = description;
+        self
+    }
+
+    /// Sets the examples.
+    #[must_use]
+    pub const fn with_examples(mut self, examples: &'static [Example]) -> Self {
+        self.examples = examples;
+        self
+    }
+
+    /// Sets the related commands.
+    #[must_use]
+    pub const fn with_see_also(mut self, see_also: &'static [&'static str]) -> Self {
+        self.see_also = see_also;
+        self
+    }
+
+    /// Sets the diagnostic codes the command can raise.
+    #[must_use]
+    pub const fn with_diagnostics(mut self, diagnostics: &'static [&'static str]) -> Self {
+        self.diagnostics = diagnostics;
+        self
     }
 
     /// Sets whether the command can be undone.
@@ -307,7 +414,7 @@ mod tests {
             &["i"],
         );
         assert_eq!(
-            (m.id, m.doc, m.knobs, m.inputs),
+            (m.id, m.summary, m.knobs, m.inputs),
             ("a.b", "d", &["k"][..], &["i"][..])
         );
         assert!(!m.undoable);

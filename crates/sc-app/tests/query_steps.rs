@@ -38,6 +38,8 @@ fn query_meta(id: &'static str, kind: CommandKind, inputs: &'static [&'static st
         &["tst"],
         inputs,
     )
+    .with_description("A test command.")
+    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
 }
 
 /// Returns the instance count and changes nothing.
@@ -115,6 +117,7 @@ impl Command<Ctx> for Intern {
 /// The parameters of `t.intern_name`.
 #[derive(Deserialize, JsonSchema)]
 pub struct PathParams {
+    /// The file.
     path: String,
 }
 

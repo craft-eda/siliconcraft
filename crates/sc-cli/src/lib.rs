@@ -146,16 +146,42 @@ pub fn run(
 ) -> i32 {
     let host = Host {
         color_auto,
+        help_color_auto: false,
+        width: PLAIN_WIDTH,
         interactive: false,
     };
     run_on(reg, build, workers, host, args, out, err)
 }
 
+/// The line width of help text that is not written to a terminal.
+const PLAIN_WIDTH: usize = 80;
+
+/// The widest line of help text on a terminal, however wide the terminal is.
+const MAX_WIDTH: usize = 100;
+
+/// The width of the terminal on standard output, or `None` if it is not a terminal.
+#[must_use]
+fn terminal_width() -> Option<usize> {
+    terminal_size::terminal_size_of(std::io::stdout()).map(|(w, _)| usize::from(w.0))
+}
+
+/// The width for help text: the terminal width (at most [`MAX_WIDTH`], at least 40), or
+/// [`PLAIN_WIDTH`] when standard output is not a terminal.
+#[must_use]
+fn help_width(terminal: Option<usize>) -> usize {
+    terminal.map_or(PLAIN_WIDTH, |w| w.clamp(40, MAX_WIDTH))
+}
+
 /// What the program knows about the terminal it runs in.
 #[derive(Debug, Clone, Copy)]
 struct Host {
-    /// What `--color auto` means.
+    /// What `--color auto` means for standard error.
     color_auto: bool,
+    /// What `--color auto` means for help text on standard output: standard output is a
+    /// terminal and `NO_COLOR` is unset or empty.
+    help_color_auto: bool,
+    /// The line width of help text.
+    width: usize,
     /// True if standard input and output are a terminal, so `sc watch` and `sc shell` may run.
     #[cfg_attr(
         not(any(feature = "tui", feature = "shell")),
@@ -179,6 +205,16 @@ fn run_on(
         err: Shared(Arc::new(Mutex::new(err))),
         color: resolve_color(color_in_args(&args).as_deref(), color_auto),
     };
+    if let Some(id) = help_target(&reg, &args) {
+        let bold = resolve_color(color_in_args(&args).as_deref(), host.help_color_auto);
+        let fmt = sc_app::help::Format::Text {
+            width: host.width,
+            bold,
+        };
+        if let Some(t) = sc_app::help::command(&reg, &id, fmt) {
+            return io.write_out(t.as_bytes()).err().unwrap_or(0);
+        }
+    }
     let cmd = args::command(&reg, &build);
     let matches = match cmd.try_get_matches_from(args) {
         Ok(m) => m,
@@ -220,6 +256,12 @@ fn run_on(
             io.print(n);
         }
         return explain(&reg, leaf, &mut io);
+    }
+    if path == ["help"] {
+        for n in notes {
+            io.print(n);
+        }
+        return help_command(&reg, &build, leaf, &host, &mut io);
     }
     #[cfg(feature = "tui")]
     if path == ["watch"] {
@@ -290,6 +332,108 @@ enum Target {
 )]
 fn required(m: &ArgMatches, id: &str) -> String {
     text(m, id).expect("clap requires this argument")
+}
+
+/// The global options that take a value.
+const VALUE_OPTIONS: [&str; 4] = ["--run-dir", "--set", "--sarif", "--color"];
+
+/// The registry command whose full help `sc <command> --help` shows: `--help` is in `args`,
+/// and the words before the first option of the command, global options skipped, name a
+/// command. `-h` keeps the short help of the command tree.
+fn help_target(reg: &Registry, args: &[OsString]) -> Option<String> {
+    let strs: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .filter_map(|a| a.to_str())
+        .take_while(|a| *a != "--")
+        .collect();
+    if !strs.contains(&"--help") {
+        return None;
+    }
+    let mut words = Vec::new();
+    let mut i = 0;
+    while let Some(a) = strs.get(i).copied() {
+        if VALUE_OPTIONS.contains(&a) {
+            i += 2;
+        } else if a == "--hermetic"
+            || VALUE_OPTIONS
+                .iter()
+                .any(|o| a.strip_prefix(o).is_some_and(|r| r.starts_with('=')))
+        {
+            i += 1;
+        } else if a.starts_with('-') {
+            break;
+        } else {
+            words.push(a);
+            i += 1;
+        }
+    }
+    let id = words.join(".");
+    reg.command(&id).map(|_| id)
+}
+
+/// The help of a built-in command or a group of commands, from the command tree.
+fn tree_help(reg: &Registry, build: &BuildId, words: &[String]) -> Option<String> {
+    let root = args::command(reg, build);
+    let mut cmd = &root;
+    for w in words.iter().flat_map(|w| w.split('.')) {
+        cmd = cmd.find_subcommand(w)?;
+    }
+    let mut cmd = cmd.clone();
+    cmd = cmd.bin_name(format!("sc {}", words.join(" ").replace('.', " ")));
+    Some(cmd.render_long_help().to_string())
+}
+
+/// `sc help`: the commands, the knobs, or the full help of one of them.
+fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io: &mut Io) -> i32 {
+    use sc_app::help::{self, Format};
+    let words: Vec<String> = m
+        .get_many::<String>("topic")
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let bold = resolve_color(text(m, "color").as_deref(), host.help_color_auto);
+    let fmt = Format::Text {
+        width: host.width,
+        bold,
+    };
+    let unknown = |what: &str| {
+        Diagnostic::new(
+            sc_app::codes::HELP_TOPIC_UNKNOWN,
+            format!(
+                "`{what}` is not a command, a knob or a built-in command; `sc help` lists the \
+                 commands and `sc help knob` the knobs"
+            ),
+        )
+    };
+    let result = match words.first().map(String::as_str) {
+        None => Ok(format!(
+            "Usage: sc help <command>\n       sc help knob <name>\n\nThe commands. `sc help \
+             <command>` shows the full help of one; `sc <command> --help` shows the same.\n\n\
+             {}\nThe built-in commands `flow`, `explain` and `help` are described by `sc help \
+             <name>`.\n",
+            help::command_list(reg, fmt)
+        )),
+        Some("knob") => match words.get(1..) {
+            Some([]) | None => Ok(format!(
+                "The knobs. `sc help knob <name>` shows the full help of one.\n\n{}",
+                help::knob_list(reg, fmt)
+            )),
+            Some([name]) => help::knob(reg, name, fmt).ok_or_else(|| unknown(name)),
+            Some(rest) => Err(unknown(&rest.join(" "))),
+        },
+        Some(_) => {
+            let id = words.join(".");
+            help::command(reg, &id, fmt)
+                .or_else(|| tree_help(reg, build, &words))
+                .ok_or_else(|| unknown(&words.join(" ")))
+        }
+    };
+    match result {
+        Ok(t) => io.write_out(t.as_bytes()).err().unwrap_or(0),
+        Err(d) => io.fail(d),
+    }
 }
 
 fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
@@ -391,7 +535,14 @@ fn run_flow(
     };
     match execute(Arc::new(reg), inv) {
         Ok(report) => {
-            if matches!(target, Target::Command(_))
+            let print = matches!(target, Target::Command(_))
+                || m.try_get_one::<bool>("print_output")
+                    .ok()
+                    .flatten()
+                    .copied()
+                    .unwrap_or(false);
+            if print
+                && report.ok
                 && let Some((_, value)) = report.outputs.last()
                 && let Ok(pretty) = serde_json::to_string_pretty(value)
                 && let Err(code) = io.write_out(format!("{pretty}\n").as_bytes())
@@ -414,14 +565,15 @@ pub fn main_with(
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
 ) -> i32 {
-    let auto = color_auto(
-        std::io::stderr().is_terminal(),
-        std::env::var_os("NO_COLOR").as_deref(),
-    );
+    let no_color = std::env::var_os("NO_COLOR");
+    let auto = color_auto(std::io::stderr().is_terminal(), no_color.as_deref());
+    let terminal = terminal_width();
     match Registry::standard(&build) {
         Ok(reg) => {
             let host = Host {
                 color_auto: auto,
+                help_color_auto: color_auto(terminal.is_some(), no_color.as_deref()),
+                width: help_width(terminal),
                 interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             };
             run_on(reg, build, workers, host, args, out, err)

@@ -1,6 +1,6 @@
 //! `place.detailed`: global swap and local re-ordering on a legal placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -42,15 +42,55 @@ impl Command<Ctx> for PlaceDetailedCmd {
     type Output = PlaceDetailedOut;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets; local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment. A move is made only when the result is legal as it stands. Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first; two committed moves never share a net, so every gain is exact, and the result does not depend on the number of threads. The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength. Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`; run `place.legalize`). The metrics are `place.dp.gain.dbu`, `place.hpwl.dbu` and, for each pass, `place.dp.round.hpwl` tagged with the pass number. Moved cells are committed with status `Placed` and the orientation of their row. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.";
         CommandMeta::new(
             "place.detailed",
-            DOC,
+            "Improve the wirelength of a legal placement",
             CommandKind::Mutation,
             Stability::Experimental,
             &["place.dp"],
             &[],
         )
+        .with_description(
+            "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
+            Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first. Two committed moves never share a net, so every gain is exact and the result does not depend on the number of threads. The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength.\n\n\
+            Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Improve a legalised placement",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "detailed"
+command = "place.detailed"
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.legalize", "place.check"])
+        .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(

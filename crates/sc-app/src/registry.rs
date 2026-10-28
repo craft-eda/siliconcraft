@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{CommandKind, CommandMeta, ErasedCommand, valid_id};
+use sc_api::command::{CommandKind, CommandMeta, ErasedCommand, ExampleKind, valid_id};
 use sc_api::diag::{CodeInfo, Diagnostic};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobDef, Knobs};
@@ -61,6 +61,26 @@ impl Registry {
     /// # Errors
     /// The first problem of [`Registry::finish`].
     pub fn standard(build: &BuildId) -> Result<Registry, Diagnostic> {
+        Self::standard_with(build, |_| {})
+    }
+
+    /// [`Registry::standard`] with `extra` run on the registry before it is checked, so a test
+    /// can add a command that sees the whole standard set.
+    ///
+    /// # Errors
+    /// The first problem of [`Registry::finish`].
+    #[cfg(test)]
+    pub(crate) fn standard_with_extra(
+        build: &BuildId,
+        extra: impl FnOnce(&mut Registry),
+    ) -> Result<Registry, Diagnostic> {
+        Self::standard_with(build, extra)
+    }
+
+    fn standard_with(
+        build: &BuildId,
+        extra: impl FnOnce(&mut Registry),
+    ) -> Result<Registry, Diagnostic> {
         let mut reg = Registry::new();
         for krate in registered() {
             for table in krate.codes {
@@ -84,6 +104,7 @@ impl Registry {
         crate::floorplan::add(&mut reg);
         crate::place::add_all(&mut reg);
         crate::timing::add_all(&mut reg);
+        extra(&mut reg);
         reg.finish()
     }
 
@@ -181,6 +202,97 @@ impl Registry {
                         ),
                     ));
                 }
+            }
+        }
+        for (id, cmd) in &self.commands {
+            if let Some(d) = self.check_help(id, cmd.as_ref()) {
+                return Some(d);
+            }
+        }
+        for def in self.knobs.values() {
+            if def.doc.trim().is_empty() {
+                return Some(err(
+                    codes::HELP_KNOB_UNDOCUMENTED,
+                    format!("knob `{}` has no description", def.name),
+                ));
+            }
+        }
+        None
+    }
+
+    /// Checks the help text of one command: the description, the examples, the parameter
+    /// descriptions, the diagnostic codes and the related commands.
+    fn check_help(&self, id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic> {
+        let meta = cmd.meta();
+        if meta.summary.trim().is_empty() || meta.description.trim().is_empty() {
+            return Some(err(
+                codes::HELP_NO_DESCRIPTION,
+                format!("command `{id}` has no summary or no description"),
+            ));
+        }
+        if meta.examples.is_empty() {
+            return Some(err(
+                codes::HELP_NO_EXAMPLE,
+                format!("command `{id}` has no example"),
+            ));
+        }
+        for e in meta.examples {
+            let body = match e.kind {
+                ExampleKind::Command(b) | ExampleKind::Flow(b) => b,
+            };
+            if e.title.trim().is_empty() || body.trim().is_empty() {
+                return Some(err(
+                    codes::HELP_NO_EXAMPLE,
+                    format!("command `{id}` has an example with an empty title or body"),
+                ));
+            }
+        }
+        let schema = cmd.params_schema();
+        for (name, prop) in schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.iter())
+        {
+            if prop["description"]
+                .as_str()
+                .is_none_or(|d| d.trim().is_empty())
+            {
+                return Some(err(
+                    codes::HELP_PARAM_UNDOCUMENTED,
+                    format!("command `{id}` has a parameter `{name}` with no description"),
+                ));
+            }
+        }
+        for (i, code) in meta.diagnostics.iter().enumerate() {
+            if !self.codes.contains_key(*code) {
+                return Some(err(
+                    codes::HELP_CODE_UNKNOWN,
+                    format!(
+                        "command `{id}` lists diagnostic code `{code}`, which is not registered"
+                    ),
+                ));
+            }
+            if meta.diagnostics[..i].contains(code) {
+                return Some(err(
+                    codes::HELP_CODE_UNKNOWN,
+                    format!("command `{id}` lists diagnostic code `{code}` twice"),
+                ));
+            }
+        }
+        for (i, other) in meta.see_also.iter().enumerate() {
+            if *other == id || !self.commands.contains_key(*other) {
+                return Some(err(
+                    codes::HELP_SEE_ALSO_UNKNOWN,
+                    format!(
+                        "command `{id}` lists related command `{other}`, which is not another registered command"
+                    ),
+                ));
+            }
+            if meta.see_also[..i].contains(other) {
+                return Some(err(
+                    codes::HELP_SEE_ALSO_UNKNOWN,
+                    format!("command `{id}` lists related command `{other}` twice"),
+                ));
             }
         }
         None
@@ -400,24 +512,35 @@ mod tests {
 
     #[derive(Deserialize, JsonSchema)]
     struct P {
+        /// A file.
         file: String,
+        /// A count.
         count: i64,
+        /// An optional string.
         opt: Option<String>,
+        /// A list.
         list: Vec<String>,
+        /// A nested object.
         nested: Inner,
+        /// Libraries.
         libs: Vec<Lib>,
+        /// A maybe object.
         maybe: Option<Inner>,
     }
 
     #[derive(Deserialize, JsonSchema)]
     struct Inner {
+        /// A field.
         x: String,
     }
 
     #[derive(Deserialize, JsonSchema)]
     struct Lib {
+        /// A field.
         path: String,
+        /// A field.
         corners: Vec<String>,
+        /// A field.
         count: usize,
     }
 
@@ -457,6 +580,8 @@ mod tests {
             &[],
             &[],
         )
+        .with_description("A test command.")
+        .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
         .with_plain_strings(&[
             "file",
             "opt",
@@ -604,6 +729,123 @@ mod tests {
         reg.add_knobs(vec![knob("demo.x", KnobValue::Int(1))]);
         reg.add(Box::new(Cmd(ok)));
         assert!(reg.finish().is_ok());
+    }
+
+    /// A registry with the API codes, so a command can list `API0001`.
+    fn with_codes(cmds: Vec<CommandMeta>) -> Result<Registry, Diagnostic> {
+        let mut reg = Registry::new();
+        reg.add_codes(sc_api::diag::CODES);
+        for m in cmds {
+            reg.add(Box::new(Cmd(m)));
+        }
+        reg.finish()
+    }
+
+    #[test]
+    fn command_without_description_is_refused() {
+        let mut m = meta("a.b");
+        m.description = "";
+        let e = with(vec![m]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0020");
+        assert!(e.message.contains("`a.b`"), "{}", e.message);
+        let mut blank = meta("a.b");
+        blank.description = "  \n ";
+        assert_eq!(code_of(with(vec![blank])), "APP0020");
+        let mut no_summary = meta("a.b");
+        no_summary.summary = "";
+        assert_eq!(code_of(with(vec![no_summary])), "APP0020");
+    }
+
+    #[test]
+    fn command_without_example_is_refused() {
+        let mut m = meta("a.b");
+        m.examples = &[];
+        let e = with(vec![m]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0021");
+        assert!(e.message.contains("`a.b`"), "{}", e.message);
+        let mut empty = meta("a.b");
+        empty.examples = const { &[sc_api::command::Example::command("", "x")] };
+        assert_eq!(code_of(with(vec![empty])), "APP0021");
+        let mut empty_body = meta("a.b");
+        empty_body.examples = const { &[sc_api::command::Example::flow("Title", " ")] };
+        assert_eq!(code_of(with(vec![empty_body])), "APP0021");
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct Bare {
+        /// Documented.
+        said: i64,
+        silent: i64,
+    }
+
+    struct BareCmd;
+
+    impl Command<Ctx> for BareCmd {
+        type Params = Bare;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            meta("a.bare")
+        }
+
+        fn run(&self, _: &mut Ctx, p: Bare) -> Result<(), Diagnostic> {
+            drop((p.said, p.silent));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn undocumented_param_is_refused() {
+        let mut reg = Registry::new();
+        reg.add(Box::new(BareCmd));
+        let e = reg.finish().err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0022");
+        assert!(
+            e.message.contains("`a.bare`") && e.message.contains("`silent`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn unknown_diagnostic_code_is_refused() {
+        let mut ok = meta("a.b");
+        ok.diagnostics = &["API0001", "API0002"];
+        assert!(with_codes(vec![ok]).is_ok());
+        let mut bad = meta("a.b");
+        bad.diagnostics = &["API0001", "ZZZ9999"];
+        let e = with_codes(vec![bad]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0023");
+        assert!(e.message.contains("ZZZ9999"), "{}", e.message);
+        let mut twice = meta("a.b");
+        twice.diagnostics = &["API0001", "API0001"];
+        assert_eq!(code_of(with_codes(vec![twice])), "APP0023");
+    }
+
+    #[test]
+    fn unknown_see_also_is_refused() {
+        let mut ok = meta("a.b");
+        ok.see_also = &["c.d"];
+        assert!(with(vec![ok, meta("c.d")]).is_ok());
+        let mut bad = meta("a.b");
+        bad.see_also = &["c.zzz"];
+        let e = with(vec![bad, meta("c.d")]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0024");
+        assert!(e.message.contains("c.zzz"), "{}", e.message);
+        let mut itself = meta("a.b");
+        itself.see_also = &["a.b"];
+        assert_eq!(code_of(with(vec![itself])), "APP0024");
+    }
+
+    #[test]
+    fn knob_without_description_is_refused() {
+        let mut k = knob("demo.x", KnobValue::Int(1));
+        k.doc = " ".into();
+        let mut reg = Registry::new();
+        reg.add_knobs(vec![k]);
+        let e = reg.finish().err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0025");
+        assert!(e.message.contains("demo.x"), "{}", e.message);
     }
 
     #[test]
@@ -830,6 +1072,8 @@ mod tests {
                 &[],
                 &[],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
         }
 
         fn run(&self, _: &mut Ctx, _: T) -> Result<(), Diagnostic> {
@@ -869,6 +1113,8 @@ mod tests {
                 &[],
                 &[],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
             .with_plain_strings(self.1)
         }
 
@@ -898,36 +1144,43 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Item {
+            /// A field.
             path: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct OptList {
+            /// A field.
             libs: Option<Vec<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListOfOpt {
+            /// A field.
             libs: Vec<Option<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListOfList {
+            /// A field.
             libs: Vec<Vec<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct MapParam {
+            /// A field.
             by_name: std::collections::BTreeMap<String, String>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct MapOfObjects {
+            /// A field.
             by_name: std::collections::BTreeMap<String, Item>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TupleParam {
+            /// A field.
             pair: (String, u32),
         }
 
@@ -939,76 +1192,94 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct EnumParam {
+            /// A field.
             choice: Choice,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Flat {
+            /// A field.
             #[serde(flatten)]
             extra: std::collections::BTreeMap<String, String>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Tree {
+            /// A field.
             label: String,
+            /// A field.
             children: Vec<Tree>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TreeParam {
+            /// A field.
             root: Tree,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L7 {
+            /// A field.
             s: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L6 {
+            /// A field.
             n: L7,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L5 {
+            /// A field.
             n: L6,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L4 {
+            /// A field.
             n: L5,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L3 {
+            /// A field.
             n: L4,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L2 {
+            /// A field.
             n: L3,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L1 {
+            /// A field.
             n: L2,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L0 {
+            /// A field.
             n: L1,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Deep {
+            /// A field.
             n: L0,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NoStrings {
+            /// A field.
             counts: std::collections::BTreeMap<String, u32>,
+            /// A field.
             pair: (u32, u32),
+            /// A field.
             grid: Vec<Vec<u32>>,
+            /// A field.
             mode: Mode,
         }
 
@@ -1085,26 +1356,31 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopName {
+            /// A field.
             name: Name,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopOptName {
+            /// A field.
             name: Option<Name>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopNames {
+            /// A field.
             names: Vec<Name>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Inner {
+            /// A field.
             name: Name,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NestedName {
+            /// A field.
             inner: Inner,
         }
 
@@ -1126,62 +1402,79 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Enums {
+            /// A field.
             plain: Plain,
+            /// A field.
             documented: Documented,
+            /// A field.
             maybe: Option<Plain>,
+            /// A field.
             list: Vec<Documented>,
+            /// A field.
             inner: EnumInner,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct EnumInner {
+            /// A field.
             mode: Plain,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopValue {
+            /// A field.
             any: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopOptValue {
+            /// A field.
             any: Option<serde_json::Value>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListValue {
+            /// A field.
             any: Vec<serde_json::Value>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueInside {
+            /// A field.
             n: ValueField,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueField {
+            /// A field.
             any: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueInList {
+            /// A field.
             items: Vec<ValueField>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NestedFirst {
+            /// A field.
             a: Inner,
+            /// A field.
             z: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct StringThenValue {
+            /// A field.
             a: String,
+            /// A field.
             z: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueMap {
+            /// A field.
             any: std::collections::BTreeMap<String, serde_json::Value>,
         }
     }
@@ -1299,7 +1592,9 @@ mod tests {
                 Stability::Experimental,
                 &[],
                 &[],
-            ));
+            )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] }));
             reg.add(Box::new(MetaShaped::<refs::Enums>(
                 m,
                 std::marker::PhantomData,

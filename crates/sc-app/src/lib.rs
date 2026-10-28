@@ -13,6 +13,7 @@ pub mod config;
 pub mod contract;
 pub(crate) mod floorplan;
 pub mod flow;
+pub mod help;
 pub(crate) mod io;
 pub mod knobs;
 pub(crate) mod param_path;

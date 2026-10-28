@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -89,15 +89,31 @@ impl Command<Ctx> for ReadBookshelfCmd {
     type Output = BookshelfRead;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of corner `bookshelf`. The top module is named after the file stem of `nodes`. Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A checkpoint records the `sclib` path and the library digest: a resume reopens the file and fails with `DB0107` when it is missing or changed. The library identity covers the bytes of the input files. A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`) and changes nothing.";
         CommandMeta::new(
             "io.read_bookshelf",
-            DOC,
+            "Read a Bookshelf placement benchmark",
             CommandKind::Mutation,
             Stability::Experimental,
             &["lib.synthetic"],
             &["nodes", "nets", "pl", "scl", "wts"],
         )
+        .with_description(
+            "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read.\n\n\
+            A Bookshelf design has no cell library. The command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of the corner `bookshelf`. The top module is named after the file stem of `nodes`.\n\n\
+            A design takes one library set and one netlist, so a read into a design that has either is an error. A resume reopens the `sclib` file and fails if it is missing or changed.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Read the tiny benchmark",
+                r#"[[step]]
+path = "read"
+command = "io.read_bookshelf"
+params = { nodes = "crates/sc-io/testdata/bookshelf/tiny/tiny.nodes", nets = "crates/sc-io/testdata/bookshelf/tiny/tiny.nets", pl = "crates/sc-io/testdata/bookshelf/tiny/tiny.pl", scl = "crates/sc-io/testdata/bookshelf/tiny/tiny.scl", sclib = "out/help/tiny.sclib" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.write_bookshelf", "place.global"])
+        .with_diagnostics(&["BKS0001", "BKS0101", "BKS0106", "BKS0114", "BKS0115"])
         .with_undoable(true)
         .with_outputs(&["sclib"])
         .with_facts(
@@ -251,15 +267,36 @@ impl Command<Ctx> for WriteBookshelfCmd {
     type Output = BookshelfWritten;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Writes the flat design as Bookshelf files: `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`; there is no `.wts`. The `.aux` file lists base names, so all five files must be in one directory (`BKS0203`). Lengths are exact decimals in microns. It changes no design state. Notes of the writer, such as unplaced instances written as placed (`BKS0206`), are diagnostics of the step.";
         CommandMeta::new(
             "io.write_bookshelf",
-            DOC,
+            "Write the design as Bookshelf files",
             CommandKind::Query,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Writes the flat design as Bookshelf files: `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`. There is no `.wts`.\n\n\
+            The `.aux` file lists base names, so all five files must be in one directory (`BKS0203`). Lengths are exact decimals in microns.\n\n\
+            It changes no design state. Notes of the writer, such as unplaced instances written as placed, are diagnostics of the step.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Read a benchmark and write it again",
+                r#"[[step]]
+path = "read"
+command = "io.read_bookshelf"
+params = { nodes = "crates/sc-io/testdata/bookshelf/tiny/tiny.nodes", nets = "crates/sc-io/testdata/bookshelf/tiny/tiny.nets", pl = "crates/sc-io/testdata/bookshelf/tiny/tiny.pl", scl = "crates/sc-io/testdata/bookshelf/tiny/tiny.scl", sclib = "out/help/tiny-write.sclib" }
+
+[[step]]
+path = "write"
+command = "io.write_bookshelf"
+params = { aux = "out/help/bks/tiny.aux", nodes = "out/help/bks/tiny.nodes", nets = "out/help/bks/tiny.nets", pl = "out/help/bks/tiny.pl", scl = "out/help/bks/tiny.scl" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.read_bookshelf", "io.write_def"])
+        .with_diagnostics(&["BKS0203", "BKS0204", "BKS0206", "BKS0208"])
         .with_outputs(&["aux", "nodes", "nets", "pl", "scl"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }

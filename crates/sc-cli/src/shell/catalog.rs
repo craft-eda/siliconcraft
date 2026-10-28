@@ -4,7 +4,6 @@
 //! command added to the registry is in the shell with no change here. No terminal code.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use clap::builder::ValueRange;
 use clap::{ArgMatches, Command, ValueHint};
@@ -34,9 +33,10 @@ pub(crate) struct CmdInfo {
     pub id: String,
     /// The first sentence of the doc.
     pub summary: String,
-    pub doc: String,
     pub params: Vec<ParamInfo>,
     pub schema: Value,
+    /// The full help text, from the same renderer as `sc help`.
+    pub help: String,
 }
 
 /// One knob.
@@ -46,6 +46,8 @@ pub(crate) struct KnobInfo {
     pub doc: String,
     /// The default value as JSON text.
     pub default: String,
+    /// The full help text, from the same renderer as `sc help knob`.
+    pub help: String,
 }
 
 /// The commands and knobs of a registry.
@@ -93,6 +95,10 @@ impl Catalog {
     pub(crate) fn new(reg: &Registry, build: &BuildId) -> Catalog {
         let mut root = crate::args::command(reg, build);
         root.build();
+        let fmt = sc_app::help::Format::Text {
+            width: crate::help_width(crate::terminal_width()),
+            bold: false,
+        };
         let mut cmds = BTreeMap::new();
         for c in reg.commands() {
             let meta = c.meta();
@@ -106,10 +112,10 @@ impl Catalog {
                 meta.id.to_owned(),
                 CmdInfo {
                     id: meta.id.to_owned(),
-                    summary: summary(meta.doc),
-                    doc: meta.doc.to_owned(),
+                    summary: summary(meta.summary),
                     params,
                     schema: c.params_schema(),
+                    help: sc_app::help::command(reg, meta.id, fmt).unwrap_or_default(),
                 },
             );
         }
@@ -119,6 +125,7 @@ impl Catalog {
                 name: k.name.clone(),
                 doc: k.doc.clone(),
                 default: serde_json::to_string(&k.default).unwrap_or_default(),
+                help: sc_app::help::knob(reg, &k.name, fmt).unwrap_or_default(),
             })
             .collect();
         Catalog { cmds, knobs, root }
@@ -165,31 +172,17 @@ impl Catalog {
         self.root.clone().try_get_matches_from(argv)
     }
 
-    /// The help text of command `id`: its doc and its options.
+    /// The help text of command `id`, the same as `sc help <id>`.
     pub(crate) fn help(&self, id: &str) -> Option<String> {
-        let c = self.cmds.get(id)?;
-        let mut t = format!("{id}\n  {}\n", c.doc);
-        if c.params.is_empty() {
-            t.push_str("\nNo options.\n");
-            return Some(t);
-        }
-        t.push_str("\nOptions:\n");
-        for p in &c.params {
-            let value = if p.takes_value {
-                format!(" <{}>", p.flag.trim_start_matches('-').to_uppercase())
-            } else {
-                String::new()
-            };
-            let need = if p.required { " (required)" } else { "" };
-            let _ = writeln!(t, "  {}{value}", p.flag);
-            if !p.help.is_empty() || p.required {
-                let _ = writeln!(t, "      {}{need}", p.help);
-            }
-            if !p.values.is_empty() {
-                let _ = writeln!(t, "      one of: {}", p.values.join(", "));
-            }
-        }
-        Some(t)
+        self.cmds.get(id).map(|c| c.help.clone())
+    }
+
+    /// The help text of knob `name`, the same as `sc help knob <name>`.
+    pub(crate) fn knob_help(&self, name: &str) -> Option<String> {
+        self.knobs
+            .iter()
+            .find(|k| k.name == name)
+            .map(|k| k.help.clone())
     }
 }
 

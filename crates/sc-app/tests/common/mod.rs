@@ -78,12 +78,15 @@ fn meta(
         knobs,
         inputs,
     )
+    .with_description("A test command.")
+    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
     .with_facts(requires, provides, &[])
 }
 
 /// The parameters of `t.grow`.
 #[derive(Deserialize, JsonSchema)]
 pub struct GrowParams {
+    /// The number of instances.
     n: u32,
 }
 
@@ -135,6 +138,7 @@ impl Command<Ctx> for Grow {
 /// The parameters of `t.shuffle`.
 #[derive(Deserialize, JsonSchema)]
 pub struct ShuffleParams {
+    /// A field.
     iters: u32,
 }
 
@@ -180,6 +184,7 @@ impl Command<Ctx> for Shuffle {
 /// The parameters of `t.read`.
 #[derive(Deserialize, JsonSchema)]
 pub struct ReadParams {
+    /// The file to read.
     path: String,
 }
 
@@ -299,8 +304,11 @@ impl Command<Ctx> for Panic {
 /// What `t.env` saw in its environment.
 #[derive(Serialize, JsonSchema)]
 pub struct EnvSeen {
+    /// A field.
     pub scratch: String,
+    /// A field.
     pub identity: std::collections::BTreeMap<String, String>,
+    /// A field.
     pub stale: bool,
 }
 

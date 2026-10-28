@@ -42,6 +42,8 @@ fn meta(id: &'static str, knobs: &'static [&'static str]) -> CommandMeta {
         knobs,
         &[],
     )
+    .with_description("A test command.")
+    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -68,6 +70,7 @@ impl Command<Ctx> for BackendCmd {
 
 #[derive(Deserialize, JsonSchema)]
 struct FilesParams {
+    /// A field.
     files: Vec<String>,
 }
 
@@ -89,20 +92,27 @@ impl Command<Ctx> for FilesCmd {
 /// A typed object param. A `serde_json::Value` param is refused (`APP0019`).
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Cfg {
+    /// A field.
     a: u32,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct JsonParams {
+    /// A field.
     cfg: Cfg,
+    /// A field.
     n: Option<u32>,
+    /// A field.
     on: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct JsonOut {
+    /// A field.
     cfg: Cfg,
+    /// A field.
     n: Option<u32>,
+    /// A field.
     on: Option<bool>,
 }
 
@@ -143,11 +153,17 @@ enum Level {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct MapParams {
+    /// A field.
     mode: Mode,
+    /// A field.
     level: Option<Level>,
+    /// A field.
     neg: Option<i32>,
+    /// A field.
     count: Option<u32>,
+    /// A field.
     ratio: Option<f64>,
+    /// A field.
     name_list: Option<Vec<String>>,
 }
 
@@ -889,6 +905,7 @@ fn global_option_name_is_a_registry_error() {
 #[derive(Deserialize, JsonSchema)]
 #[allow(dead_code, reason = "only the schema matters")]
 struct ClashParams {
+    /// A field.
     run_dir: String,
 }
 

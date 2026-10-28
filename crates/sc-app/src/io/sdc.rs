@@ -1,6 +1,6 @@
 //! `io.read_sdc`: reads SDC files into the constraint model.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_io::sdc;
@@ -42,15 +42,41 @@ impl Command<Ctx> for ReadSdcCmd {
     type Output = SdcRead;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Reads SDC files into the design as typed constraint commands. Object queries stay unresolved; timing resolves them later. If any file fails, the design is unchanged; notes and warnings of the files read before the failure are still reported.";
         CommandMeta::new(
             "io.read_sdc",
-            DOC,
+            "Read SDC constraint files",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &["files"],
         )
+        .with_description(
+            "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here. The timing commands resolve them against the netlist later.\n\n\
+            Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
+            If any file fails, the design is unchanged. The notes and warnings of the files read before the failure are still reported.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Read the constraints of a small design",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.report", "io.read_verilog"])
+        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Constraints], &[])
     }

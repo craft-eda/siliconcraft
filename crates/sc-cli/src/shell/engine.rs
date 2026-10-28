@@ -203,14 +203,15 @@ impl Engine {
             }
             t.push_str(
                 "\nAny registry command runs as `db.stats` or `db stats`, with the options \
-                 of `sc <command>`. Tab completes; `help <command>` shows the options.\n",
+                 of `sc <command>`. Tab completes; `help <command>` shows the full help of a \
+                 command and `help <knob>` that of a knob.\n",
             );
             show(io, &t);
             return;
         };
         if let Some((_, usage, summary)) = BUILTINS.iter().find(|(n, _, _)| *n == what) {
             show(io, &format!("{usage}\n  {summary}\n"));
-        } else if let Some(h) = self.cat.help(what) {
+        } else if let Some(h) = self.cat.help(what).or_else(|| self.cat.knob_help(what)) {
             show(io, &h);
         } else {
             io.print(Diagnostic::new(
@@ -846,7 +847,16 @@ mod tests {
         let (out, _) = r.run("help");
         assert!(out.contains("undo") && out.contains("save FILE"), "{out}");
         let (out, _) = r.run("help db.stats");
-        assert!(out.contains("Counts the live rows"), "{out}");
+        assert!(out.contains("Count the live objects"), "{out}");
+        assert!(
+            out.contains("DESCRIPTION") && out.contains("EXAMPLES"),
+            "{out}"
+        );
+        let (out, _) = r.run("help run.seed");
+        assert!(
+            out.contains("run.seed") && out.contains("provenance"),
+            "{out}"
+        );
         let (out, _) = r.run("help undo");
         assert!(out.contains("take back"), "{out}");
         let (_, err) = r.run("help nothing");

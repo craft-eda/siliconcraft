@@ -218,6 +218,8 @@ mod tests {
                 &[],
                 &[],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
         }
 
         fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
@@ -245,6 +247,8 @@ mod tests {
                 &[],
                 &[],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
             .with_facts(self.requires, self.provides, self.invalidates)
         }
 

@@ -3,7 +3,7 @@
 //! The planning is in `sc-floorplan`; this command checks nothing itself. It applies the plan
 //! in one transaction, after the whole plan exists, so a failed run opens none.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::Rect;
@@ -93,15 +93,42 @@ impl Command<Ctx> for InitCmd {
     type Output = Floorplan;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Makes the die, the placement rows and the I/O pins of a netlist. The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom. There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner (a proposed spacing), on `io_layer` and snapped to its track pitch. Utilisation, aspect ratio and margin have no default. The site is the only `CORE` site of the library set, or `site`. A design with a die, rows or I/O pins, with an instance of a block, pad, cover or ring master or of a module, or with more rows than the cap is an error, and so is a failed check: nothing changes.";
         CommandMeta::new(
             "floorplan.init",
-            DOC,
+            "Make the die, placement rows and I/O pins",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
+            The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
+            There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner. The pins are on `io_layer` and snapped to its track pitch. The site is the only `CORE` site of the library set, or `site`.\n\n\
+            Utilisation, aspect ratio and margin have no default. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Plan a core at 50 percent utilisation",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.global", "io.read_verilog"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0015"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layer"])
         .with_facts(

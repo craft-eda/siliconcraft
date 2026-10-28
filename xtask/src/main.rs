@@ -16,6 +16,7 @@ mod docs;
 mod examples;
 mod frontend;
 mod fuzz;
+mod help_examples;
 mod labels;
 mod layers;
 mod lints;
@@ -91,6 +92,13 @@ enum Command {
         #[arg(long)]
         only: Option<String>,
     },
+    /// Run the examples of the command help and compare their output with the recorded output
+    /// (`crates/sc-app/help/examples.json`). Needs `SC_SKY130_HD` (run inside `nix develop`).
+    HelpExamples {
+        /// Record the output instead of failing on a difference.
+        #[arg(long)]
+        bless: bool,
+    },
     /// Compare a reader with the reference parser of its format.
     Oracle {
         #[command(subcommand)]
@@ -153,6 +161,7 @@ fn main() -> Result<()> {
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }
+        Command::HelpExamples { bless } => help_examples::run(&workspace_root(), bless),
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),

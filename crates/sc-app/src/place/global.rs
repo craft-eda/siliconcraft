@@ -1,7 +1,7 @@
 //! `place.global`: electrostatic global placement with Nesterov's method, and mixed-size
 //! placement with macro legalisation for a design with movable macros.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -64,10 +64,9 @@ impl Command<Ctx> for PlaceGlobalCmd {
     type Output = PlaceGlobalized;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units charged by the command (the solver, and with `place.timing.enabled` the timer) and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023): from iteration `place.timing.start_iter` on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; `timing.*` and `wire.*` knobs apply) and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the net's slack ratio to the worst slack; a weight stops at `place.timing.weight_max` (the paper has no bound); metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration (in mixed size the second phase has `place.timing.cgp.` in place of `place.timing.`, and the schedule restarts there), and `place.timing.work` is the work units of the timer, which `place.global.work` and the work budget include and the progress total of the solver does not. It needs constraints (`PLC0801`); `PLC0802` and `PLC0803` warn when no weight can change, and `PLC0804` notes that `timing.wire` is not used. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
         CommandMeta::new(
             "place.global",
-            DOC,
+            "Global placement of the movable cells",
             CommandKind::Mutation,
             Stability::Experimental,
             &[
@@ -81,6 +80,38 @@ impl Command<Ctx> for PlaceGlobalCmd {
             ],
             &[],
         )
+        .with_description(
+            "Places the movable standard cells by minimising a smooth wirelength plus a density penalty (ePlace, Lu et al., ACM TODAES 2015) with Nesterov's method. A design with a movable object taller than a row, a macro, is placed in mixed size (ePlace-MS, Lu et al., IEEE TCAD 2015): the macros are legalised by annealing and then fixed while the standard cells are placed again.\n\n\
+            `init` is `center` (every cell at the centre of the region with a little noise) or `current` (the committed positions). The run stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`).\n\n\
+            Positions are rounded to database units and committed with status `Placed`. Orientations do not change. The result is not legal: run `place.legalize` next. The run gives the same bits at any thread count. A failed or cancelled run changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Place a small design from the centre",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0502", "PLC0503", "PLC0504", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(

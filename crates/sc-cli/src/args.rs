@@ -233,7 +233,7 @@ fn node_command(name: &str, prefix: &str, node: &Node<'_>) -> Command {
     match node {
         Node::Leaf(cmd) => {
             let meta = cmd.meta();
-            let mut c = Command::new(name.to_owned()).about(meta.doc);
+            let mut c = Command::new(name.to_owned()).about(meta.summary);
             for p in params_of(&cmd.params_schema()) {
                 let io = if meta.inputs.contains(&p.name.as_str()) {
                     Some("input")
@@ -287,12 +287,38 @@ fn flow_command() -> Command {
                         .help("Stop after this step"),
                 )
                 .arg(
+                    Arg::new("print_output")
+                        .long("print-output")
+                        .action(ArgAction::SetTrue)
+                        .help(
+                            "Print the output of the last step as JSON, like a single command does",
+                        ),
+                )
+                .arg(
                     Arg::new("input_run")
                         .long("input-run")
                         .value_name("DIR")
                         .value_hint(ValueHint::DirPath)
                         .help("The run directory to resume from"),
                 ),
+        )
+}
+
+/// `sc help`, the full text of a command or a knob.
+fn help_command() -> Command {
+    Command::new("help")
+        .about("Show the full help of a command or a knob")
+        .long_about(
+            "Show the help of a command (`sc help place.legalize` or `sc help place legalize`) \
+             or of a knob (`sc help knob place.global.max_iters`). Without a topic it lists \
+             the commands; `sc help knob` lists the knobs. The text is the same as `sc <command> \
+             --help` and the generated command reference.",
+        )
+        .arg(
+            Arg::new("topic")
+                .value_name("TOPIC")
+                .num_args(0..)
+                .help("A command, `knob` and a knob name, or a built-in command such as `flow`"),
         )
 }
 
@@ -333,6 +359,7 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
     }
     let mut root = Command::new("sc")
         .bin_name("sc")
+        .disable_help_subcommand(true)
         .version(build.text.clone())
         .about("SiliconCraft")
         .subcommand_required(true)
@@ -381,6 +408,7 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                 .help("Write the diagnostics as a SARIF log"),
         )
         .subcommand(flow_command())
+        .subcommand(help_command())
         .subcommand(
             Command::new("explain")
                 .about("Explain a diagnostic code")

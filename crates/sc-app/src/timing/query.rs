@@ -1,6 +1,6 @@
 //! `timing.slack` and `timing.paths`, and the JSON form of a path.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -289,15 +289,50 @@ impl Command<Ctx> for SlackCmd {
     type Output = SlackOut;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Returns the setup and hold slack of one pin or port, for the rising and the falling edge, in ps. A slack is the minimum over the launch clocks that reach the pin. An edge that no constrained path reaches has a slack of `null`: the pin has no constraint there, which is not a pass. A pin that is no endpoint has the slack of the worst endpoint it feeds. The command builds the timer from the committed design (`timing.delay_calc`, `timing.net_model`, `timing.wire` and the other knobs of the timer) and changes nothing. A name that is no pin is `TIM0702`. With `timing.wire = steiner` the design must be placed (`TIM0404`).";
         CommandMeta::new(
             "timing.slack",
-            DOC,
+            "Give the setup and hold slack of one pin",
             CommandKind::Query,
             Stability::Experimental,
             KNOBS,
             &[],
         )
+        .with_description(
+            "Returns the setup and hold slack of one pin or port, for the rising and the falling edge, in ps. A slack is the minimum over the launch clocks that reach the pin.\n\n\
+            An edge that no constrained path reaches has a slack of `null`: the pin has no constraint there, which is not a pass. A pin that is not an endpoint has the slack of the worst endpoint it feeds.\n\n\
+            The command builds the timer from the committed design and changes nothing. A name that is no pin is `TIM0702`. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Ask for the slack at a register input",
+                r#"[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "slack"
+command = "timing.slack"
+params = { pin = "f0/D" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.paths", "timing.report"])
+        .with_diagnostics(&["TIM0702", "TIM0404"])
         .with_plain_strings(&["pin"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
@@ -352,15 +387,51 @@ impl Command<Ctx> for PathsCmd {
     type Output = PathsOut;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Returns the worst setup or hold paths as structured data: for each, the endpoint, the edge, the slack, the launch and capture sides and every point with its cell, fanout, load, slew, delay and arrival. Values are exact, in ps and fF. At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint; a path is the worst path of one launch clock, launch edge and data edge at its endpoint, or, with `through`, the worst path through that pin for each launch and edge at the pin (the walk back from the pin and then on to the endpoint that sets its required time). Fewer paths than `count` is a note (`TIM0706`); a path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`). They are ordered by slack, then the source ID of the endpoint pin, then the edge (rise first), then the launch tag. The optional `clock` (the capture clock), `endpoint` and `through` keep only the paths that match; with `through` and `endpoint`, it is the worst path from that pin to that endpoint, found by a search of its own. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. Endpoints without a capture clock or without a launch have no path and are reported as notes (`TIM0501`, `TIM0505`). The command builds the timer from the committed design and changes nothing.";
         CommandMeta::new(
             "timing.paths",
-            DOC,
+            "Return the worst setup or hold paths",
             CommandKind::Query,
             Stability::Experimental,
             KNOBS,
             &[],
         )
+        .with_description(
+            "Returns the worst setup or hold paths as structured data: for each path the endpoint, the edge, the slack, the launch and capture sides and every point with its cell, fanout, load, slew, delay and arrival. Values are exact, in ps and fF.\n\n\
+            At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint. Paths are ordered by slack, then the endpoint pin, then the edge, then the launch tag.\n\n\
+            `clock`, `endpoint` and `through` keep only the paths that match. Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
+            The command builds the timer from the committed design and changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Get the worst setup path to a register input",
+                r#"[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "paths"
+command = "timing.paths"
+params = { check = "setup", count = 1, endpoint = "f0/D" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.report", "timing.slack"])
+        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404"])
         .with_plain_strings(&["clock", "endpoint", "through"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }

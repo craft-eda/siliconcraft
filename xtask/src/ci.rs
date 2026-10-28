@@ -9,7 +9,9 @@
 use anyhow::Result;
 use clap::CommandFactory;
 
-use crate::{Cli, cache, cmd, coverage, docs, examples, layers, lints, workspace_root};
+use crate::{
+    Cli, cache, cmd, coverage, docs, examples, help_examples, layers, lints, workspace_root,
+};
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
@@ -114,6 +116,7 @@ pub fn run() -> Result<()> {
     coverage::run()?;
     lints::check(&root)?;
     examples::run(&root, false, None)?;
+    help_examples::run(&root, false)?;
     docs::run(&root, docs::Action::Build, &Cli::command())?;
     cache::stats()
 }

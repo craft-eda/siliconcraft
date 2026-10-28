@@ -1,6 +1,6 @@
 //! `io.read_def`, `io.read_placed_def` and `io.write_def`: DEF floorplans and placements.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_io::IO0002;
@@ -52,15 +52,36 @@ impl Command<Ctx> for ReadDefCmd {
 
     fn meta(&self) -> CommandMeta {
         if self.placed {
-            const DOC: &str = "Reads a DEF file like `io.read_def` and fails with `DEF0111` when an instance of the top module is not placed after the read. A failed read leaves the design as it was.";
             CommandMeta::new(
                 "io.read_placed_def",
-                DOC,
+                "Read a DEF file and require a complete placement",
                 CommandKind::Mutation,
                 Stability::Experimental,
                 &[],
                 &["def"],
             )
+            .with_description(
+                "Reads a DEF file like `io.read_def` and fails with `DEF0111` if an instance of the top module is not placed after the read. A failed read leaves the design as it was.\n\n\
+                Contracts are static, so the fact `placed` needs a command of its own: this one provides it, and `io.read_def` does not.\n\n\
+                Use it to start a flow from an existing placement, for example before `place.check` or `place.detailed`.",
+            )
+            .with_examples(const { &[
+                Example::flow(
+                    "Read a fully placed design",
+                    r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+"#,
+                ),
+            ]})
+            .with_see_also(&["io.read_def", "place.check", "place.legalize"])
+            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0113"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -68,15 +89,54 @@ impl Command<Ctx> for ReadDefCmd {
                 &[Fact::Legal, Fact::Parasitics],
             )
         } else {
-            const DOC: &str = "Reads a DEF file into the design, using the loaded libraries for the cells. Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). Routing is not read. A failed read leaves the design as it was.";
             CommandMeta::new(
                 "io.read_def",
-                DOC,
+                "Read a DEF file: netlist, floorplan and placement",
                 CommandKind::Mutation,
                 Stability::Experimental,
                 &[],
                 &["def"],
             )
+            .with_description(
+                "Reads a DEF file into the design and uses the loaded libraries for the cells. Routing is not read.\n\n\
+                Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). The result says which mode ran.\n\n\
+                Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.",
+            )
+            .with_examples(const { &[
+                Example::flow(
+                    "Build a design from a DEF file",
+                    r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "def"
+command = "io.read_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+"#,
+                ),
+                Example::flow(
+                    "Add the floorplan and placement to a netlist",
+                    r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "def"
+command = "io.read_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+"#,
+                ),
+            ]})
+            .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0106", "DEF0107", "DEF0113", "DEF0121"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -162,15 +222,41 @@ impl Command<Ctx> for WriteDefCmd {
     type Output = DefWritten;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower: see the design page DEF import. What the text does not carry is reported as notes. Routing is not written.";
         CommandMeta::new(
             "io.write_def",
-            DOC,
+            "Write the design as DEF",
             CommandKind::Query,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. Routing is not written.\n\n\
+            With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
+            It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Write a placed design as DEF 5.8",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+
+[[step]]
+path = "write"
+command = "io.write_def"
+params = { out = "out/help/flat.def", def_version = "5.8" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.read_def", "io.write_verilog"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }

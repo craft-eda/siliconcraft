@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
@@ -52,15 +52,41 @@ impl Command<Ctx> for ElaborateCmd {
     type Output = Elaborated;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR (modules with their drivers, registers, latches and instances; unpacked arrays become registers and muxes). Instances of modules that the RTL does not define call library cells of the loaded library set. Any error fails the command and leaves the design as it was; warnings and notes are reported.";
         CommandMeta::new(
             "synth.elaborate",
-            DOC,
+            "Elaborate the RTL and lower it to the Word IR",
             CommandKind::Mutation,
             Stability::Experimental,
             &["frontend", "worker", "word"],
             &[],
         )
+        .with_description(
+            "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
+            Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
+            Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Elaborate a small multiply-accumulate design",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["mac4"] }
+"#,
+            ).with_worker(),
+        ]})
+        .with_see_also(&["rtl.read", "lib.load"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "WRK0101"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(

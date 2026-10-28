@@ -1,6 +1,6 @@
 //! `lib.load`: loads compiled libraries into the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::LibSet;
@@ -43,15 +43,24 @@ impl Command<Ctx> for LibLoadCmd {
     type Output = LibLoaded;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Loads compiled libraries (`.sclib`) for one corner into the design. A design takes one library set; a second load is an error.";
         CommandMeta::new(
             "lib.load",
-            DOC,
+            "Load compiled libraries for one corner",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &["sclib"],
         )
+        .with_description(
+            "Loads compiled libraries (`.sclib` files) for one corner into the design. After it the design has masters with sizes, pins and timing, and the fact `library` holds.\n\n\
+            The design takes one library set. A second load is an error. The files are listed in cell ID order, and the cells of two libraries must not share a name.\n\n\
+            Every command that reads a netlist, a floorplan or a placement needs the library first.",
+        )
+        .with_examples(const { &[
+            Example::command("Load the library built by `lib.build`", "lib load --corner tt --sclib out/help/hd.sclib"),
+        ]})
+        .with_see_also(&["lib.build", "io.read_verilog"])
+        .with_diagnostics(&["DB0201", "DB0202", "DB0203", "DB0205", "DB0206", "SCL0001", "SCL0002", "SCL0004"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Library], &[])
         .with_plain_strings(&["corner"])

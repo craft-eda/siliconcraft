@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -61,12 +61,37 @@ impl Command<Ctx> for StatsCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "db.stats",
-            "Counts the live rows of the design and gives the step epoch.",
+            "Count the live objects of the design",
             CommandKind::Query,
             Stability::Stable,
             &[],
             &[],
         )
+        .with_description(
+            "Counts the live modules, instances, nets and pins of the design and gives the step epoch of the latest snapshot. Deleted rows are not counted.\n\n\
+            Use it to check what a read or a transformation did. It reads the design and changes nothing.\n\n\
+            A single `sc db stats` starts with an empty design and prints zeros. Run it as a step of a flow to count a design that earlier steps built.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Count a netlist after reading it",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "stats"
+command = "db.stats"
+"#,
+            ),
+        ]})
+        .with_see_also(&["design.uniquify", "io.read_verilog"])
     }
 
     fn run(&self, ctx: &mut Ctx, _: DbStatsParams) -> Result<DbStats, Diagnostic> {
@@ -101,15 +126,40 @@ impl Command<Ctx> for UniquifyCmd {
     type Output = DesignUniquified;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Copies shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original; a copy is named `<name>_<k>`.";
         CommandMeta::new(
             "design.uniquify",
-            DOC,
+            "Give every module exactly one instance",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Copies each module that is instantiated more than once, so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original module. The other instances get a copy named `<name>_<k>`.\n\n\
+            Use it before a step that needs a flat, unique netlist, such as timing. A design in which every module already has one instance is not changed, and the command reports zero copies.\n\n\
+            The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Copy a module that is used twice",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-app/help/data/hier.v"] }
+
+[[step]]
+path = "uniquify"
+command = "design.uniquify"
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.read_verilog", "db.stats"])
+        .with_diagnostics(&["DB0013"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],
@@ -155,15 +205,24 @@ impl Command<Ctx> for MigrateCmd {
     type Output = DbMigrated;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Brings a checkpoint to the current schema version. Only schema version 1 exists, so a valid checkpoint is verified and copied unchanged.";
         CommandMeta::new(
             "db.migrate",
-            DOC,
+            "Bring a checkpoint to the current schema version",
             CommandKind::Query,
             Stability::Stable,
             &[],
             &["path"],
         )
+        .with_description(
+            "Reads a checkpoint, brings it to the current schema version and writes the result. Only schema version 1 exists, so a valid checkpoint is verified and copied unchanged.\n\n\
+            Use it to check a checkpoint file or to upgrade one after the schema changed. The result goes to `out`. Without `out` the input file is replaced, and a flow with more than one step refuses that (`APP0306`).\n\n\
+            It does not use the design of the session.",
+        )
+        .with_examples(const { &[
+            Example::command("Check a checkpoint and copy it", "db migrate --path out/help/base/checkpoints/netlist.sckpt --out out/help/migrated.sckpt"),
+        ]})
+        .with_see_also(&["db.stats"])
+        .with_diagnostics(&["DB0101", "DB0102", "DB0103", "DB0104", "DB0105", "DB0106", "APP0306"])
         .with_outputs(&["out"])
     }
 
@@ -244,15 +303,24 @@ impl Command<Ctx> for LibBuildCmd {
     type Output = LibBuilt;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Builds a compiled library (`.sclib`) from a Liberty file, a technology LEF file and cell LEF files. It writes a file and changes no design state.";
         CommandMeta::new(
             "lib.build",
-            DOC,
+            "Build a compiled library from Liberty and LEF files",
             CommandKind::Query,
             Stability::Experimental,
             &["lib.fit"],
             &["liberty", "tech_lef", "cell_lefs"],
         )
+        .with_description(
+            "Builds a compiled library (a `.sclib` file) from a Liberty file, a technology LEF file and the cell LEF files. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
+            Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
+            It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
+        )
+        .with_examples(const { &[
+            Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
+        ]})
+        .with_see_also(&["lib.load"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012"])
         .with_outputs(&["out"])
     }
 
@@ -507,6 +575,7 @@ mod tests {
     /// The standard registry plus a `t.read` command that reads one input file.
     #[derive(serde::Deserialize, schemars::JsonSchema)]
     struct ReadParams {
+        /// The file to read.
         path: String,
     }
 
@@ -525,6 +594,8 @@ mod tests {
                 &[],
                 &["path"],
             )
+            .with_description("A test command.")
+            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
         }
 
         fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<(), Diagnostic> {
@@ -534,18 +605,7 @@ mod tests {
     }
 
     fn lib_reg() -> Registry {
-        let mut reg = Registry::new();
-        for krate in crate::codes::registered() {
-            for table in krate.codes {
-                reg.add_codes(table);
-            }
-        }
-        reg.add_knobs(crate::knobs::RunKnobs::defs());
-        reg.add_knobs(crate::knobs::DiagKnobs::defs());
-        reg.add_knobs(LibFitKnobs::defs());
-        add_all(&mut reg, &build_id());
-        reg.add(Box::new(ReadCmd));
-        reg.finish().unwrap()
+        Registry::standard_with_extra(&build_id(), |reg| reg.add(Box::new(ReadCmd))).unwrap()
     }
 
     fn lib_ctx() -> Ctx {

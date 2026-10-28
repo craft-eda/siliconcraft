@@ -1,6 +1,6 @@
 //! `place.legalize`: Abacus legalisation of the committed placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::PlaceStatus;
@@ -53,15 +53,51 @@ impl Command<Ctx> for PlaceLegalizeCmd {
     type Output = PlaceLegalized;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Legalises the committed placement: every movable cell goes to a site of a row, in the orientation of the row, with no overlap, by Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008). Cells are taken in order of x (then object order) and each goes to the row segment where its own squared movement is least, with the cells already in that row moved to their best positions; the run is serial, so the result depends only on the input. The required parameter `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones stay as obstacles). A movable object taller than a row that is already legal stays and splits the segments; any other is `PLC0602`. A cell that fits no segment is `PLC0601`. The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`. Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.";
         CommandMeta::new(
             "place.legalize",
-            DOC,
+            "Legalise the placement onto rows and sites",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The run is serial, so the result depends only on the input.\n\n\
+            `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones stay as obstacles). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
+            Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Legalise after global placement",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.global", "place.check", "place.detailed"])
+        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(

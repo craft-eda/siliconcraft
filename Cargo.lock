@@ -1656,6 +1656,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+ "terminal_size",
  "toml",
 ]
 

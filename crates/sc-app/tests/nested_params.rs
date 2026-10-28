@@ -21,17 +21,21 @@ use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema)]
 struct Design {
+    /// A field.
     sdc: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct Lib {
+    /// A field.
     path: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct BundleParams {
+    /// The design.
     design: Option<Design>,
+    /// The libraries.
     libs: Vec<Lib>,
 }
 
@@ -57,6 +61,8 @@ impl Command<Ctx> for Bundle {
             &[],
             &["design.sdc", "libs[].path"],
         )
+        .with_description("A test command.")
+        .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
     }
 
     fn run(&self, _: &mut Ctx, p: BundleParams) -> Result<u64, Diagnostic> {
@@ -75,11 +81,13 @@ impl Command<Ctx> for Bundle {
 
 #[derive(Deserialize, JsonSchema)]
 struct Dump {
+    /// A field.
     path: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct MakeParams {
+    /// The dumps.
     dumps: Vec<Dump>,
 }
 
@@ -99,6 +107,8 @@ impl Command<Ctx> for Make {
             &[],
             &[],
         )
+        .with_description("A test command.")
+        .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
         .with_outputs(&["dumps[].path"])
     }
 
@@ -114,11 +124,13 @@ impl Command<Ctx> for Make {
 
 #[derive(Deserialize, JsonSchema)]
 struct Loose {
+    /// A field.
     note: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct LooseParams {
+    /// A field.
     inner: Loose,
 }
 
@@ -138,6 +150,8 @@ impl Command<Ctx> for Forgetful {
             &[],
             &[],
         )
+        .with_description("A test command.")
+        .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
     }
 
     fn run(&self, _: &mut Ctx, p: LooseParams) -> Result<(), Diagnostic> {

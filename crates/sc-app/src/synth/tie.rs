@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -72,15 +72,40 @@ impl Command<Ctx> for InsertTiesCmd {
     type Output = TiesInserted;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first; `tie.cell` names cells instead. Each constant value of each module gets one tie cell, except that one cell serves both values of a module when the chosen cell gives both from two outputs, and a new one starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output pin (or `tie.max_fanout` loads). New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.";
         CommandMeta::new(
             "synth.insert_ties",
-            DOC,
+            "Replace constant nets with tie cells",
             CommandKind::Mutation,
             Stability::Experimental,
             &["tie"],
             &[],
         )
+        .with_description(
+            "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. The knob `tie.cell` names cells instead.\n\n\
+            Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
+            New cells are unplaced. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Tie a constant input",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-app/help/data/consts.v"] }
+
+[[step]]
+path = "ties"
+command = "synth.insert_ties"
+"#,
+            ),
+        ]})
+        .with_see_also(&["io.read_verilog", "place.global"])
+        .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist],

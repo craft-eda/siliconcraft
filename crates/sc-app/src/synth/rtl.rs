@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::SYNTH_CONTRACTS;
 use sc_frontend::codes::{ROOT_SPEC, RTL_ALREADY_READ, SOURCE_NOT_UTF8};
@@ -82,15 +82,31 @@ impl Command<Ctx> for RtlReadCmd {
     type Output = RtlRead;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Reads RTL source and header files into the design, with the include directories, defines and the compilation-unit mode. Paths are stored as logical paths: a path under a named root `NAME=DIR` is `NAME/<path relative to DIR>`, and no host directory is stored. The design takes RTL once; a second read is an error. A failed read leaves the design as it was.";
         CommandMeta::new(
             "rtl.read",
-            DOC,
+            "Read RTL source and header files",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &["sources", "headers"],
         )
+        .with_description(
+            "Reads RTL source and header files into the design, with the include directories, the defines and the compilation-unit mode. It does not parse them; `synth.elaborate` does.\n\n\
+            Paths are stored as logical paths. A path under a named root `NAME=DIR` is stored as `NAME/<path relative to DIR>`, and no host directory is stored, so the design does not depend on where the files were.\n\n\
+            The design takes RTL once; a second read is an error. A failed read leaves the design as it was. The `compilation_unit` mode has no default, because the language standard leaves it to the tool.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Read one SystemVerilog file",
+                r#"[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["synth.elaborate"])
+        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007"])
         .with_undoable(true)
         .with_facts(
             contract("rtl.read").requires,

@@ -1,6 +1,6 @@
 //! `place.check`: the wirelength and the legality of the committed placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -86,15 +86,84 @@ impl Command<Ctx> for PlaceCheckCmd {
     type Output = PlaceChecked;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Measures the half-perimeter wirelength of the committed placement and checks its legality. The required parameter `require` is `legal` or `report`. With `legal`, each kind of violation is one error diagnostic with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row boundary or a site (`PLC0103`), an overlap (`PLC0104`) and an orientation that is not the row's (`PLC0105`). With `report`, the kinds are not errors: an illegal placement raises one note `PLC0107` (placement not legal yet) with the count of each kind, and the step succeeds; a legal placement raises none. An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`. It changes no design state. A design the placement model cannot read (no rows, a shared module, regions) is an error.";
         CommandMeta::new(
             "place.check",
-            DOC,
+            "Measure the wirelength and check legality",
             CommandKind::Query,
             Stability::Experimental,
             &[],
             &[],
         )
+        .with_description(
+            "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
+            `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
+            An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Report the state of a global placement",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "check"
+command = "place.check"
+params = { require = "report" }
+"#,
+            ),
+            Example::flow(
+                "Require a legal placement",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "check"
+command = "place.check"
+params = { require = "legal" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
+        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0001"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
