@@ -242,6 +242,19 @@ fn one(
     };
     println!("{name}: backtracks per iteration (count: iterations) {hist:?}, mean {mean:.3}");
 
+    let legalised = metrics(&work.join("run-legalize"))?;
+    let detailed = metrics(&work.join("run-detailed"))?;
+    let lg_hpwl = last(&legalised, "place.hpwl.dbu").unwrap_or(f64::NAN);
+    let dp_hpwl = last(&detailed, "place.hpwl.dbu").unwrap_or(f64::NAN);
+    let dp_gain = last(&detailed, "place.dp.gain.dbu").unwrap_or(f64::NAN);
+    let dp_rounds = detailed
+        .iter()
+        .filter(|r| r.0 == "place.dp.round.hpwl")
+        .count();
+    println!(
+        "{name}: HPWL after legalisation {lg_hpwl:.0}, after detailed placement {dp_hpwl:.0} (gain {dp_gain:.0}, {dp_rounds} rounds)"
+    );
+
     let placed = work.join("out").join("design.pl");
     let bench = dir.join(name);
     let script = contest::hpwl(&bench, &placed)?;
@@ -337,7 +350,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert_eq!(
             steps(root).unwrap(),
-            ["read", "global", "legalize", "check", "write"]
+            ["read", "global", "legalize", "detailed", "check", "write"]
         );
     }
 }

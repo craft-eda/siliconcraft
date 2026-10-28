@@ -72,11 +72,13 @@ The gradient at the accepted `v_k+1` is reused in the next iteration (ePlaceMS15
 
 *The first steplength.* NES83 Eq. 3 needs an arbitrary second point `z`. We take `z = v_0 - z_step g(v_0)`, clamped, the form of OpenROAD `gpl` (`NesterovBase::updateInitialPrevSLPCoordi`, `initialPrevCoordiUpdateCoef`, which is 100 there), and evaluate its gradient once. The default `z_step = 10` is ours (proposed), from adaptec1 with all other knobs at their defaults:
 
-| `z_step` | Iterations | Final overflow | HPWL after legalisation (`hpwl.pl`) |
-| --- | --- | --- | --- |
-| 10 | 384 | 0.0996 | 75573314 |
-| 100 | 381 | 0.0995 | 75610690 |
-| 1000 | 375 | 0.0996 | 75755109 |
+| `z_step` | Iterations | Final overflow | HPWL after legalisation (`hpwl.pl`) | HPWL after detailed placement (`hpwl.pl`) |
+| --- | --- | --- | --- | --- |
+| 10 | 384 | 0.0996 | 75573314 | 74944825 |
+| 100 | 381 | 0.0995 | 75610690 | not measured |
+| 1000 | 375 | 0.0996 | 75755109 | not measured |
+
+The after-detailed number is the full flow with `place.detailed` at its default knobs (see the detailed placement page for the machine load).
 
 The spread is 0.24 percent and the iteration counts differ by 2.4 percent; 10 gave the lowest HPWL, so it is the default. The first steplength matters little because the prediction of Eq. 29 adapts within a few iterations.
 

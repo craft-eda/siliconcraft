@@ -18,6 +18,11 @@ command = "place.legalize"
 params = { scope = "all" }
 
 [[step]]
+path = "detailed"
+command = "place.detailed"
+params = {}
+
+[[step]]
 path = "check"
 command = "place.check"
 params = { require = "legal" }

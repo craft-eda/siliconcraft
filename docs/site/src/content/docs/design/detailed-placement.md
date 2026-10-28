@@ -57,10 +57,16 @@ A knob out of range is `PLC0703`. A placement that is not legal is `PLC0701` wit
 - `result_stays_legal`: 64 cases with a fixed seed. Each is a random design with site pitch 2 to 4, rows that start at an odd x and alternate `N` and `FS`, up to three fixed blocks, up to 23 cells, pins with offsets on random nets, and in some cases a legal tall movable object; legalised, then run with window 2, 3 and 4 and 4 passes. The result passes `check`, is never longer, the sum of the committed gains and the reported gain are both exactly the difference of the lengths, tall and fixed objects did not move, and a second run gives the same bits. At least 10 cases improve and at least 5 have a tall object.
 - `dp_bits_1_8_16`: 50,000 cells of width 2 and 4 on 700 rows, placed in a random order, on 60,000 random nets; three passes. In one run, 28,195 moves take the length from 40,424,389 to 28,318,550 DBU (a random start, so the gain says nothing about a real flow). Identical at 1, 8 and 16 threads.
 - In `sc-app`: `detailed_contract` (contract, parameters, the numbers and metrics of one pass), `the_default_knobs_run_to_a_fixed_point` (three passes, 170 to 120, and a second run changes nothing and leaves the epoch), `illegal_input_is_plc0701_and_leaves_epoch`, `a_legalised_design_stays_legal`, `cancel_leaves_epoch`, `budget_spent_leaves_epoch`, `a_knob_out_of_range_is_plc0703_and_leaves_epoch` and `undo_restores_columns`.
+- *The ISPD 2005 flow* (`cargo xtask bench ispd2005 --place adaptec1 bigblue1`, release build, `bench/flows/ispd2005.toml`: `place.global`, `place.legalize`, `place.detailed`, `place.check`, all knobs at their defaults). Inputs: the ISPD 2005 adaptec1 and bigblue1 files. The machine was shared; the one-minute load average was 10.4 at the start and 19.1 at the end, so the times are upper bounds. `hpwl.pl` agrees with our HPWL to the printed precision and `legal2.pl` reports 0 errors of every type, on both. The ratio is to DP19 Table 2 (p. 6), DREAMPlace after detailed placement (adaptec1 73.30e6, bigblue1 89.43e6):
+
+| Benchmark | HPWL after legalisation | HPWL after detailed (`hpwl.pl`) | Gain | Rounds | `detailed` time | Ratio to DREAMPlace |
+| --- | --- | --- | --- | --- | --- | --- |
+| adaptec1 | 75573314 | 74944825 | 0.83 percent | 4 | 3.5 s | 1.0224 (1.0310 before) |
+| bigblue1 | 90880680 | 90403318 | 0.53 percent | 3 | 2.6 s | 1.0109 (1.0162 before) |
 
 ## What would change it
 
-- A measurement on the ISPD 2005 designs after global placement and legalisation: the defaults of `rounds`, `min_gain`, `candidates` and `net_degree_max` are proposals until then; the paper gives none.
+- A sweep of `rounds`, `min_gain`, `candidates` and `net_degree_max` on the ISPD 2005 designs: the defaults are proposals, and only the defaults were measured (above); the paper gives none.
 - Vertical swap (section III-B, p. 4) and Single-Segment Clustering (section III-D, pp. 5 to 6) are tracked in issue #202; they come in if the gain they add to this flow is worth their cost.
 - A penalty instead of a ban on overlap (Eq. 1, p. 3) with a segment legalisation after the pass, if swaps into tight slots are too rare.
 - The first-good rule of the paper instead of the best of `candidates`, if the run time matters more than the gain.
