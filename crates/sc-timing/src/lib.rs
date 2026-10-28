@@ -11,6 +11,7 @@
 //!   drives, and the clock network (`cons::clocks`).
 //! - `prop`: tags and the forward and backward passes.
 //! - `checks`: the setup and hold relation of clock edges and the required times at endpoints.
+//! - `constants`: the constant nets of tie cells and tied nets, whose arcs are disabled.
 //! - `timer`: [`Timer`], which owns a graph with its constraints and values.
 //! - `incr`: [`Timer::sync`], the lazy incremental update from the change log of the database.
 //! - `path`: paths, endpoint summaries and cones of a [`Timer`].
@@ -21,6 +22,7 @@
 pub mod checks;
 pub mod codes;
 pub mod cons;
+pub mod constants;
 pub mod delay;
 pub mod graph;
 pub mod incr;

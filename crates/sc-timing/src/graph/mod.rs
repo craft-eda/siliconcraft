@@ -87,6 +87,9 @@ pub struct NetTable {
     pub driver: Vec<u32>,
     /// The sink vertices of each net, in ascending vertex order.
     pub sinks: Csr<u32>,
+    /// Whether each net is a constant: tied to 0 or 1, or driven by the output of a tie cell.
+    /// Its net arcs are disabled, so it has no arrival.
+    pub tie: Vec<bool>,
 }
 
 /// The timing graph. See the module comment.

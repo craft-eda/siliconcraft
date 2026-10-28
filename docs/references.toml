@@ -347,6 +347,7 @@ authors = ["J. Bhasker", "R. Chadha"]
 title = "Static Timing Analysis for Nanometer Designs: A Practical Approach"
 publisher = "Springer"
 year = 2009
+doi = "10.1007/978-0-387-93820-2"
 
 [sutherland99]
 authors = ["I. Sutherland", "B. Sproull", "D. Harris"]

@@ -214,7 +214,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
     let vi = v as usize;
     let mut out = VOut::new();
     let vid = VertexId(v);
-    if env.clk.is_member(vid) {
+    if env.clk.is_ideal(vid) {
         // Ideal clock: slew 0 at a clock pin, no data arrival anywhere in the network.
         if !env.clk.pins_at(vid).is_empty() {
             out.slew = [[0.0; 2]; 2];
@@ -314,10 +314,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                     borrow(env, rec, u, vi, a, &mut out);
                 } else if g.arcs.cut[ai] {
                     launch(env, rec, u, vi, a, &mut out);
-                } else if !env
-                    .clk
-                    .is_member(VertexId(u32::try_from(u).unwrap_or(NONE)))
-                {
+                } else if !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE))) {
                     comb(env, vals, tags, rec, u, vi, a, &mut out);
                 }
             }

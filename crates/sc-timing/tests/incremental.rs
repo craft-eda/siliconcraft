@@ -61,6 +61,29 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
 const LATCH_SDC: &str = "set_units -time ps -capacitance fF\n\
                          create_clock -name lclk -period 2000 -waveform {100 1100} [get_ports lclk]\n";
 
+/// The clocks of the designs with every clock construct: a generated clock `gclk` on the port
+/// `gclk` that clocks one flop in two, a generated clock `rdiv` on the output of the divider
+/// flop `div` that clocks one flop in four and that gates read as data, and `lclk`
+/// asynchronous to all three.
+const CLOCKS_SDC: &str = "set_units -time ps -capacitance fF\n\
+                          create_generated_clock -name gclk -source [get_ports clk] -divide_by 2 \
+                          [get_ports gclk]\n\
+                          create_generated_clock -name rdiv -source [get_ports clk] -divide_by 2 \
+                          [get_pins div/Q]\n\
+                          set_clock_groups -asynchronous -group {clk gclk rdiv} -group lclk\n";
+
+/// What a test design holds besides gates and flops on `clk`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extra {
+    /// Nothing.
+    None,
+    /// One cell in ten a latch on `lclk`.
+    Latches,
+    /// The latches, a generated clock on half of the flops, clock groups and a tie cell whose
+    /// constant nets the gates may read (`CLOCKS_SDC`).
+    Clocks,
+}
+
 const INPUTS: usize = 200;
 const OUTPUTS: usize = 100;
 const SIDE: i32 = 2_000_000;
@@ -81,16 +104,19 @@ struct Design {
 /// A random layered netlist of `cells` library cells, one in ten a flop, from `seed`, in the
 /// library set `libs`. Every gate reads nets made before it. All cells and I/O pins are placed.
 fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
-    design_with(cells, seed, libs, false)
+    design_with(cells, seed, libs, Extra::None)
 }
 
-/// [`design`], and with `latches` one cell in ten a latch on the clock `lclk` of
-/// `LATCH_SDC`.
+/// [`design`], and with `extra` the latches (one cell in ten a latch on the clock `lclk` of
+/// `LATCH_SDC`) and the clock constructs of [`Extra::Clocks`].
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
-fn design_with(cells: usize, seed: u64, libs: LibSet, latches: bool) -> Design {
+fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
+    let latches = extra != Extra::None;
+    let clocks = extra == Extra::Clocks;
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
+    let tie = libs.cell("sky130_fd_sc_hd__conb_1").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -133,7 +159,47 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, latches: bool) -> Design {
     } else {
         clk_net
     };
+    let gclk_net = if clocks {
+        let n = t.add_net("n_gclk", top).unwrap();
+        io.push(port(
+            &mut t,
+            "gclk",
+            PortDir::Input,
+            n,
+            Point { x: 0, y: 20 },
+        ));
+        n
+    } else {
+        clk_net
+    };
     let mut nets = Vec::new();
+    if clocks {
+        // A tie cell whose constant outputs the gates may read.
+        let inst = t.add_inst("tie", top, MasterRef::LibCell(tie)).unwrap();
+        for p in ["HI", "LO"] {
+            let n = t.add_net(&format!("n_{p}"), top).unwrap();
+            let pin = t.add_pin(inst, p).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+            nets.push(n);
+        }
+        t.place(inst, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    // A divider flop whose output is the generated clock `rdiv`; gates may read it as data.
+    let rdiv_net = if clocks {
+        let inst = t.add_inst("div", top, MasterRef::LibCell(flop)).unwrap();
+        let n = t.add_net("n_rdiv", top).unwrap();
+        for (p, net) in [("CLK", clk_net), ("D", nets[0]), ("Q", n)] {
+            let pin = t.add_pin(inst, p).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        t.place(inst, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        nets.push(n);
+        n
+    } else {
+        clk_net
+    };
     for i in 0..INPUTS {
         let n = t.add_net(&format!("n_in{i}"), top).unwrap();
         let y = i32::try_from(i).unwrap() * (SIDE / 200);
@@ -168,7 +234,14 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, latches: bool) -> Design {
                 .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
                 .unwrap();
             let d = nets[rng.below(nets.len())];
-            for (p, n) in [("CLK", clk_net), ("D", d), ("Q", out)] {
+            let ck = if clocks && i % 40 == 39 {
+                rdiv_net
+            } else if i % 20 == 19 {
+                gclk_net
+            } else {
+                clk_net
+            };
+            for (p, n) in [("CLK", ck), ("D", d), ("Q", out)] {
                 let pin = t.add_pin(inst, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
             }
@@ -207,6 +280,10 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, latches: bool) -> Design {
         .unwrap();
     if latches {
         t.add_constraints("l.sdc", common::sdc(LATCH_SDC, "l.sdc"))
+            .unwrap();
+    }
+    if clocks {
+        t.add_constraints("c.sdc", common::sdc(CLOCKS_SDC, "c.sdc"))
             .unwrap();
     }
     let _ = t.commit("netlist");
@@ -481,20 +558,36 @@ fn run_edits(
     correlate: bool,
     wires: bool,
     every: usize,
-    latches: bool,
+    extra: Extra,
 ) {
     // Without wires the loads of the nets set the delays; with them the wire model does.
     let k = TimingKnobs {
         wire: if wires { "steiner" } else { "none" }.to_owned(),
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
-    let mut d = design_with(cells, seed, libs(), latches);
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let mut d = design_with(cells, seed, libs(), extra);
+    let (mut t, notes) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
+    if extra == Extra::Clocks {
+        // The constructs are there: a generated clock, groups and constant nets.
+        assert_eq!(t.resolved().clocks[2].period, 4000.0);
+        assert_eq!(t.resolved().clocks[3].period, 4000.0);
+        let q = t.vertex("div/Q").unwrap();
+        assert!(t.clock_net().is_member(q) && !t.clock_net().is_ideal(q));
+        assert_eq!(t.resolved().groups.len(), 1);
+        assert_eq!(t.graph().nets.tie.iter().filter(|&&x| x).count(), 2);
+        assert!(
+            notes.iter().all(|n| n.code().as_str() != "TIM0274"),
+            "{notes:?}"
+        );
+    }
+    let latches = extra == Extra::Latches;
     // The latches borrow: the iteration has more than one round and some setup path starts at
     // a latch that borrowed.
     let rounds = t.latch_rounds().unwrap();
-    assert_eq!(latches, rounds > 1, "{rounds} rounds");
+    if extra != Extra::Clocks {
+        assert_eq!(latches, rounds > 1, "{rounds} rounds");
+    }
     let f = PathFilter {
         clock: None,
         endpoint: None,
@@ -507,7 +600,9 @@ fn run_edits(
         .unwrap()
         .iter()
         .any(|p| p.launch.kind == sc_timing::path::StartKind::LatchBorrow);
-    assert_eq!(latches, borrowed);
+    if extra != Extra::Clocks {
+        assert_eq!(latches, borrowed);
+    }
     for (i, &e) in edits.iter().enumerate() {
         apply(&mut d, e);
         t.sync(&d.db, &Job::new(None)).unwrap();
@@ -552,7 +647,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, false);
+        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::None);
     }
 }
 
@@ -568,7 +663,26 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, true);
+        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Latches);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+
+    /// The same with a generated clock, clock groups and a tie cell (`Extra::Clocks`): these
+    /// are made when the timer is built (a change of the constraints or of the netlist builds
+    /// again, and a resize keeps the tie outputs, `same_shape`), and the checks between
+    /// clocks of two groups are left out by the code of the full pass, so the timer still
+    /// reads what a fresh timer reads.
+    #[test]
+    fn incremental_equals_full_with_clock_constructs(
+        edits in prop::collection::vec(arb_edit(), 30),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Clocks);
     }
 }
 
@@ -584,7 +698,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(5_000, &edits, seed, correlate, wires, 1, false);
+        run_edits(5_000, &edits, seed, correlate, wires, 1, Extra::None);
     }
 }
 
@@ -652,7 +766,7 @@ fn measure_latch_rounds() {
                     latch_iterations: 64,
                     ..knobs(mode)
                 };
-                let d = design_with(cells, seed, libs(), true);
+                let d = design_with(cells, seed, libs(), Extra::Latches);
                 let mut t = fresh(&d.db, &k);
                 println!(
                     "cells {cells} seed {seed} {mode} {wire}: {} rounds",

@@ -7,8 +7,9 @@
 //! [`Timer::sync`] (in `incr`) brings a timer up to date with a later epoch of its database:
 //! it marks what changed, and the readers then propagate from there only as far as they need.
 //!
-//! Unconstrained endpoints (no capture clock, `TIM0501`; no launch reaches them, `TIM0505`)
-//! have no slack and never enter the worst or the total negative slack.
+//! Unconstrained endpoints (no capture clock, `TIM0501`; no launch reaches them, `TIM0505`;
+//! only constant nets reach them, `TIM0275`; only clocks of other clock groups reach them,
+//! `TIM0510`) have no slack and never enter the worst or the total negative slack.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -25,8 +26,8 @@ use crate::checks::latch::{
 };
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, CHECK_KIND_MISSING, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED,
-    LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, UNCONSTRAINED,
+    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, GROUPS_ONLY, INPUT_DELAY_DROPPED, INVARIANT,
+    LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{Resolved, resolve};
@@ -183,11 +184,12 @@ impl Timer {
     /// A timer for any source of timing graphs.
     ///
     /// The diagnostics are the notes and warnings of the build: arc kinds not timed, loops
-    /// broken, constraint notes, clock network findings and `TIM0501`.
+    /// broken, constraint notes, clock network findings, `TIM0275`, `TIM0501` and `TIM0509`.
     ///
     /// # Errors
-    /// The first error of constraint resolution; `TIM0277` and `TIM0278` for a clock that cannot
-    /// be used; `TIM0109` for a cell arc given as a line in gain; `TIM0404` and `TIM0401` for
+    /// The first error of constraint resolution; `TIM0270` and `TIM0271` for a generated clock
+    /// without one master that reaches its source; `TIM0277` and `TIM0278` for a clock that
+    /// cannot be used; `TIM0109` for a cell arc given as a line in gain; `TIM0404` and `TIM0401` for
     /// `timing.wire = steiner` on a design that is not placed; the errors of the graph build
     /// and of the source.
     #[allow(clippy::too_many_lines, reason = "one step per table the passes read")]
@@ -219,14 +221,9 @@ impl Timer {
                 format!("{lines} cell arcs are lines in gain, which have no input capacitance"),
             ));
         }
-        let (res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs))
+        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs))
             .map_err(|ds| first_error(&ds))?;
         diags.extend(rd);
-        if let Some(d) = check_waveforms(&res).into_iter().next() {
-            return Err(d);
-        }
-        let (rel, rn) = Relations::build(&res);
-        diags.extend(rn);
 
         // What each vertex is.
         let nv = graph.vertices();
@@ -251,8 +248,26 @@ impl Timer {
         }
 
         let kinds: Vec<PinKind> = info.iter().map(|i| i.kind).collect();
-        let (clk, cd) = trace(&graph, &lib, &res, src.names(), &kinds);
+        // The clock network, which also makes the waveforms of the generated clocks.
+        let (clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
+        if cd
+            .iter()
+            .any(|d| d.severity() == sc_api::diag::Severity::Error)
+        {
+            return Err(first_error(&cd));
+        }
         diags.extend(cd);
+        if let Some(d) = check_waveforms(&res).into_iter().next() {
+            return Err(d);
+        }
+        let (rel, rn) = Relations::build(&res);
+        if rn
+            .iter()
+            .any(|d| d.severity() == sc_api::diag::Severity::Error)
+        {
+            return Err(first_error(&rn));
+        }
+        diags.extend(rn);
 
         // Loads and drivers of the nets.
         let nn = graph.nets.driver.len();
@@ -322,14 +337,38 @@ impl Timer {
                 });
             }
         }
+        // Endpoints that only constant nets reach are not timed (`TIM0275`), and the others
+        // without a capture clock neither (`TIM0501`).
+        let tied = crate::constants::tied_vertices(&graph, &clk);
+        let tied_eps: Vec<String> = endpoints
+            .iter()
+            .filter(|e| tied[e.vertex.0 as usize])
+            .map(|e| {
+                format!(
+                    "`{}`",
+                    src.names().pin(graph.vertex_src[e.vertex.0 as usize])
+                )
+            })
+            .collect();
+        if !tied_eps.is_empty() {
+            diags.push(Diagnostic::new(
+                TIED_ONLY,
+                format!(
+                    "{} endpoints are reached only from constant nets and are not timed; \
+                     first: {}",
+                    tied_eps.len(),
+                    first_names(&tied_eps)
+                ),
+            ));
+        }
         let constrained: Vec<bool> = endpoints
             .iter()
-            .map(|e| has_capture_clock(&graph, &clk, &out_delays, e))
+            .map(|e| !tied[e.vertex.0 as usize] && has_capture_clock(&graph, &clk, &out_delays, e))
             .collect();
         let loose: Vec<String> = endpoints
             .iter()
             .zip(&constrained)
-            .filter(|(_, c)| !**c)
+            .filter(|(e, c)| !**c && !tied[e.vertex.0 as usize])
             .map(|(e, _)| {
                 format!(
                     "`{}`",
@@ -352,6 +391,8 @@ impl Timer {
                 ),
             ));
         }
+
+        diags.extend(checks_not_done(&lib, &info, &graph, src.names()));
 
         let latches = latches(&graph, &endpoints);
         let n_latches = latches.len();
@@ -599,7 +640,7 @@ impl Timer {
     }
 
     /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
-    /// `TIM0504`, `TIM0505` and `TIM0507`. Built from what each vertex found, in vertex order, so an
+    /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508` and `TIM0510`. Built from what each vertex found, in vertex order, so an
     /// incremental update gives the notes of a full one.
     #[allow(clippy::too_many_lines, reason = "one note per finding")]
     pub(crate) fn make_notes(&mut self) {
@@ -634,19 +675,21 @@ impl Timer {
                     .binary_search(&u32::try_from(i).unwrap_or(NONE))
                     .is_err()
         };
-        let unreached: Vec<String> = (0..self.endpoints.len())
-            .filter(|&i| timed(i))
-            .filter(|&i| {
-                let v = self.endpoints[i].vertex;
-                El::ALL.iter().all(|&el| self.slack_of(v, el).is_none())
-            })
-            .map(|i| {
-                format!(
-                    "`{}`",
-                    names.pin(self.graph.vertex_src[self.endpoints[i].vertex.0 as usize])
-                )
-            })
-            .collect();
+        // Endpoints with no slack: no launch reaches them, or only launches of clocks in other
+        // clock groups than every capture clock.
+        let (mut unreached, mut grouped): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for i in (0..self.endpoints.len()).filter(|&i| timed(i)) {
+            let v = self.endpoints[i].vertex;
+            if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
+                continue;
+            }
+            let name = format!("`{}`", names.pin(self.graph.vertex_src[v.0 as usize]));
+            if self.groups_only(i) {
+                grouped.push(name);
+            } else {
+                unreached.push(name);
+            }
+        }
         // An endpoint with a slack for one kind only.
         for (el, name, other) in [
             (El::Late, "setup", El::Early),
@@ -752,6 +795,17 @@ impl Timer {
                 ),
             ));
         }
+        if !grouped.is_empty() {
+            notes.push(Diagnostic::new(
+                GROUPS_ONLY,
+                format!(
+                    "{} endpoints are reached only by clocks in other clock groups than their \
+                     capture clocks and are not timed; first: {}",
+                    grouped.len(),
+                    first_names(&grouped)
+                ),
+            ));
+        }
         if !unreached.is_empty() {
             notes.push(Diagnostic::new(
                 NO_LAUNCH,
@@ -770,6 +824,37 @@ impl Timer {
         self.notes = notes;
     }
 
+    /// Whether endpoint `i` has launches and every one is of a clock in another clock group
+    /// than every capture clock of the endpoint.
+    fn groups_only(&self, i: usize) -> bool {
+        let ep = &self.endpoints[i];
+        let captures: Vec<crate::types::ClockId> = if ep.kind == EndKind::Output {
+            self.out_delays.get(&ep.vertex).map_or_else(Vec::new, |r| {
+                self.res.io_delays[r.clone()]
+                    .iter()
+                    .map(|d| d.clock)
+                    .collect()
+            })
+        } else {
+            ep.check
+                .iter()
+                .flat_map(|a| {
+                    self.clk
+                        .pins_at(VertexId(self.graph.arcs.from[a.0 as usize]))
+                        .iter()
+                        .map(|p| p.1)
+                })
+                .collect()
+        };
+        let slots = self.slots(ep.vertex);
+        !slots.is_empty()
+            && slots.into_iter().all(|s| {
+                self.tags
+                    .get(self.vals.tag_slots[s])
+                    .is_some_and(|t| captures.iter().all(|&c| self.rel.exclusive(t.clock, c)))
+            })
+    }
+
     /// Brings every value up to date: a full update when the state is stale, otherwise the
     /// propagation that a sync left pending.
     pub(crate) fn ensure(&mut self) -> Result<(), Diagnostic> {
@@ -784,7 +869,7 @@ impl Timer {
     }
 
     /// The notes of the values, once every value is up to date: `TIM0303`, the wire
-    /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505` and `TIM0507`.
+    /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508` and `TIM0510`.
     ///
     /// # Errors
     /// The errors of [`Timer::update`].
@@ -929,7 +1014,7 @@ impl Timer {
     pub fn arrival(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
         check_scenario(sc)?;
         self.forward_to(v)?;
-        if self.clk.is_member(v) {
+        if self.clk.is_ideal(v) {
             return Ok(self.clock_pin_arrival(v));
         }
         Ok(self.per_tag(v, &self.vals.arrival))
@@ -1033,6 +1118,73 @@ pub(crate) fn net_load(
     load
 }
 
+/// The first [`LISTED`] names of `names`, joined.
+fn first_names(names: &[String]) -> String {
+    names
+        .iter()
+        .take(LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One `TIM0509` per kind of library check the timer does not do, naming the pins that have
+/// one in vertex order: recovery and removal (#123), non-sequential setup and hold (#124) and
+/// minimum pulse width (#124). These pins are not endpoints and are never counted as passing.
+fn checks_not_done(
+    lib: &PackedLib,
+    info: &[VInfo],
+    graph: &Graph,
+    names: &dyn crate::source::Names,
+) -> Vec<Diagnostic> {
+    use sc_db::library::ArcKind as K;
+    let kinds: [(&str, &str, &[K]); 3] = [
+        (
+            "recovery or removal",
+            "#123",
+            &[
+                K::RecoveryRising,
+                K::RecoveryFalling,
+                K::RemovalRising,
+                K::RemovalFalling,
+            ],
+        ),
+        (
+            "non-sequential setup or hold",
+            "#124",
+            &[K::NonSeqSetupRising, K::NonSeqHoldRising],
+        ),
+        ("minimum pulse width", "#124", &[K::MinPulseWidth]),
+    ];
+    let mut out = Vec::new();
+    for (what, issue, ks) in kinds {
+        let pins: Vec<String> = info
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                i.cell.is_some_and(|c| {
+                    lib.arcs_of(c)
+                        .iter()
+                        .any(|r| r.to_pin == i.pin && ks.contains(&r.kind))
+                })
+            })
+            .map(|(v, _)| format!("`{}`", names.pin(graph.vertex_src[v])))
+            .collect();
+        if !pins.is_empty() {
+            out.push(Diagnostic::new(
+                CHECK_NOT_DONE,
+                format!(
+                    "{} pins have {what} checks, which the timer does not do ({issue}); they \
+                     are not checked; first: {}",
+                    pins.len(),
+                    first_names(&pins)
+                ),
+            ));
+        }
+    }
+    out
+}
+
 fn first_error(ds: &[Diagnostic]) -> Diagnostic {
     ds.iter()
         .find(|d| d.severity() == sc_api::diag::Severity::Error)
@@ -1044,3 +1196,7 @@ fn first_error(ds: &[Diagnostic]) -> Diagnostic {
 #[cfg(test)]
 #[path = "timer_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "clock_tests.rs"]
+mod clock_tests;

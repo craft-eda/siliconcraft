@@ -240,6 +240,40 @@ fn clock_gate() -> sc_db::library::Master {
     m
 }
 
+/// A tie cell: one output `HI` whose function is the constant 1, and no arc.
+fn tie_hi() -> sc_db::library::Master {
+    let mut hi = pin("HI", sc_db::library::PinDirection::Output, 0.0, None, None);
+    hi.function = Some(Function::TruthTable {
+        vars: vec![],
+        bits: 1,
+    });
+    master("TIEHI", vec![hi], vec![])
+}
+
+/// A flop with an asynchronous reset: `CK` (0), `D` (1), `Q` (2), `RB` (3), with recovery
+/// and removal checks on `RB` and a minimum pulse width check on `CK`, none of which the timer
+/// does.
+fn flop_reset() -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Input, Output};
+    master(
+        "DFFR",
+        vec![
+            pin("CK", Input, 1.0, None, None),
+            pin("D", Input, 1.5, None, None),
+            pin("Q", Output, 0.0, None, None),
+            pin("RB", Input, 1.5, None, None),
+        ],
+        vec![
+            arc(0, 2, ArcKind::RisingEdge, Sense::Non, ckq_tables()),
+            arc(0, 1, ArcKind::SetupRising, Sense::Non, setup_tables()),
+            arc(0, 1, ArcKind::HoldRising, Sense::Non, hold_tables()),
+            arc(0, 3, ArcKind::RecoveryRising, Sense::Non, setup_tables()),
+            arc(0, 3, ArcKind::RemovalRising, Sense::Non, hold_tables()),
+            arc(0, 0, ArcKind::MinPulseWidth, Sense::Non, hold_tables()),
+        ],
+    )
+}
+
 /// A two-input gate `A`, `B`, `Y` with positive-unate arcs from both inputs.
 fn gate2(name: &str) -> sc_db::library::Master {
     use sc_db::library::PinDirection::{Input, Output};
@@ -325,9 +359,10 @@ fn shaped(mut p: MasterPin) -> MasterPin {
     p
 }
 
-/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFS` (no hold arc), `ICG`, `INV`, `LAT`,
-/// `LATF` (a latch whose data-to-output delay falls with the slew), `NU`,
-/// `OR2`, `RO` (rising output edge only).
+/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFR` (recovery, removal and minimum
+/// pulse width checks), `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `LATF` (a latch whose
+/// data-to-output delay falls with the slew), `NU`, `OR2`, `RO` (rising output edge only),
+/// `TIEHI`.
 pub(crate) fn libs() -> LibSet {
     let inv = master(
         "INV",
@@ -353,6 +388,7 @@ pub(crate) fn libs() -> LibSet {
             gate2("AND2"),
             flop("DFF", false),
             flop("DFFN", true),
+            flop_reset(),
             flop_with("DFFS", false, false),
             clock_gate(),
             inv,
@@ -370,6 +406,7 @@ pub(crate) fn libs() -> LibSet {
             nu,
             gate2("OR2"),
             rise_only(),
+            tie_hi(),
         ],
     );
     // The flops' pins need shapes for the placed test.
@@ -408,7 +445,8 @@ pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
 pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let libs = libs();
     let cells: Vec<(String, LibCellId)> = [
-        "AND2", "DFF", "DFFN", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
+        "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
+        "TIEHI",
     ]
     .iter()
     .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))

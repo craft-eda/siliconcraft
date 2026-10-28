@@ -24,8 +24,8 @@
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::{RiseFall, SetupHold};
 
-use crate::codes::COMMON_PERIOD_LONG;
-use crate::cons::{Clock, Resolved, Target};
+use crate::codes::{COMMON_PERIOD_LONG, RELATION_TOO_FINE};
+use crate::cons::{Clock, Exact, Resolved, Target};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod flop;
@@ -86,6 +86,60 @@ fn to_fs(ps: f64) -> i64 {
 )]
 fn from_fs(fs: i64) -> f64 {
     fs as f64 / FS_PER_PS
+}
+
+/// A count of `1 / den` femtoseconds in ps.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a clock time is a few 2^53 at most; the result is a time in ps"
+)]
+pub(crate) fn to_ps(x: i128, den: i128) -> f64 {
+    x as f64 / (den as f64 * FS_PER_PS)
+}
+
+/// The period and the edges of `clock` exactly: those held by a generated clock, or else its
+/// values in whole femtoseconds.
+#[must_use]
+pub fn exact(clock: &Clock) -> Exact {
+    clock.exact.clone().unwrap_or_else(|| Exact {
+        den: 1,
+        period: i128::from(to_fs(clock.period)),
+        edges: clock.edges.iter().map(|&t| i128::from(to_fs(t))).collect(),
+    })
+}
+
+/// A period and its edge times as counts of one fraction of a femtosecond.
+type Times = (i128, Vec<i128>);
+
+/// The times of two exact waveforms on one fraction of a femtosecond, the least common one:
+/// `(period, edges)` of each and that denominator; `None` when a time does not fit 128 bits
+/// there. The denominator is that of two clocks of at most 2^40 each, so it fits 128 bits.
+fn common(a: &Exact, b: &Exact) -> Option<(Times, Times, i128)> {
+    let (da, db) = (i128::from(a.den), i128::from(b.den));
+    let d = (da / gcd(da, db)).checked_mul(db)?;
+    let scale = |x: &Exact, f: i128| -> Option<Times> {
+        Some((
+            x.period.checked_mul(f)?,
+            x.edges
+                .iter()
+                .map(|e| e.checked_mul(f))
+                .collect::<Option<Vec<i128>>>()?,
+        ))
+    };
+    Some((scale(a, d / da)?, scale(b, d / db)?, d))
+}
+
+/// The least common period `a * b` (counts of `1 / den` fs) in ps, in floating point when the
+/// product does not fit 128 bits: the number of a note only.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a note gives the common period to the precision of a float"
+)]
+fn lcm_ps(a: i128, b: i128, den: i128) -> f64 {
+    a.checked_mul(b).map_or_else(
+        || a as f64 * b as f64 / (den as f64 * FS_PER_PS),
+        |x| to_ps(x, den),
+    )
 }
 
 fn gcd(a: i128, b: i128) -> i128 {
@@ -155,58 +209,112 @@ pub fn setup_edge(capture: &Clock, c_edge: Rf, t: f64) -> f64 {
 /// `(e - c) mod g`, so the hold relation, `pc` less that, is `(e - c) mod g`. No launch edge is
 /// left out, however long the least common period is.
 ///
-/// All arithmetic is in integer femtoseconds, so the result does not depend on rounding order.
+/// All arithmetic is in integers (femtoseconds, or the fraction of one that the exact
+/// waveforms of generated clocks use, [`exact`]), so the result does not depend on rounding
+/// order and a period of a third of the master stays a third. `None` when the times of the two
+/// clocks on their common fraction of a femtosecond do not fit 128 bits (`TIM0282` in
+/// [`Relations::build`]).
 #[must_use]
-pub fn relation(launch: &Clock, l_edge: Rf, capture: &Clock, c_edge: Rf) -> Relation {
-    let (pl, pc) = (
-        i128::from(to_fs(launch.period)),
-        i128::from(to_fs(capture.period)),
-    );
-    let g = gcd(pl, pc);
-    let e = i128::from(to_fs(first_edge(launch, l_edge)));
-    let c = i128::from(to_fs(first_edge(capture, c_edge)));
-    let setup = match (c - e).rem_euclid(g) {
+pub fn relation(launch: &Clock, l_edge: Rf, capture: &Clock, c_edge: Rf) -> Option<Relation> {
+    relation_exact(&exact(launch), l_edge, &exact(capture), c_edge)
+}
+
+fn relation_exact(launch: &Exact, l_edge: Rf, capture: &Exact, c_edge: Rf) -> Option<Relation> {
+    let (lw, cw, den) = common(launch, capture)?;
+    let g = gcd(lw.0, cw.0);
+    let e = lw.1[l_edge.idx()];
+    let c = cw.1[c_edge.idx()];
+    let setup = match c.checked_sub(e)?.rem_euclid(g) {
         0 => g,
         r => r,
     };
-    let hold = (e - c).rem_euclid(g);
-    let clamp = |x: i128| i64::try_from(x).unwrap_or(i64::MAX);
-    Relation {
-        setup: from_fs(clamp(setup)),
-        hold: from_fs(clamp(hold)),
-    }
+    let hold = e.checked_sub(c)?.rem_euclid(g);
+    Some(Relation {
+        setup: to_ps(setup, den),
+        hold: to_ps(hold, den),
+    })
 }
 
-/// The relations of every pair of launch and capture clock edges, computed once.
+/// The relations of every pair of launch and capture clock edges, computed once, and the pairs
+/// of clocks in different groups of a `set_clock_groups`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     n: usize,
     table: Vec<Relation>,
+    /// `excl[l * n + c]`: no path from clock `l` to clock `c` is timed.
+    excl: Vec<bool>,
 }
 
 impl Relations {
     /// The relations among the clocks of `res`, and a `TIM0506` note for each pair of clocks
-    /// whose common period is more than [`COMMON_PERIOD_FACTOR`] times the larger period.
+    /// whose common period is more than [`COMMON_PERIOD_FACTOR`] times the larger period. A
+    /// pair whose relation cannot be exact is `TIM0282` (error), and its entries are NaN.
     #[must_use]
     pub fn build(res: &Resolved) -> (Relations, Vec<Diagnostic>) {
         let n = res.clocks.len();
+        let ex: Vec<Exact> = res.clocks.iter().map(exact).collect();
         let mut table = Vec::with_capacity(n * n * 4);
-        for l in &res.clocks {
+        for l in &ex {
             for l_edge in Rf::ALL {
-                for c in &res.clocks {
+                for c in &ex {
                     for c_edge in Rf::ALL {
-                        table.push(relation(l, l_edge, c, c_edge));
+                        table.push(relation_exact(l, l_edge, c, c_edge).unwrap_or(Relation {
+                            setup: f64::NAN,
+                            hold: f64::NAN,
+                        }));
+                    }
+                }
+            }
+        }
+        // Clocks in different groups of one command have no paths between them; a clock in
+        // two groups of one command is not exclusive with itself.
+        let mut excl = vec![false; n * n];
+        for set in &res.groups {
+            for (i, gi) in set.groups.iter().enumerate() {
+                for gj in &set.groups[i + 1..] {
+                    for &a in gi {
+                        for &b in gj {
+                            if a != b {
+                                excl[a.0 as usize * n + b.0 as usize] = true;
+                                excl[b.0 as usize * n + a.0 as usize] = true;
+                            }
+                        }
                     }
                 }
             }
         }
         let mut notes = Vec::new();
         for (i, l) in res.clocks.iter().enumerate() {
-            for c in &res.clocks[i + 1..] {
-                let (pl, pc) = (i128::from(to_fs(l.period)), i128::from(to_fs(c.period)));
+            for (j, c) in res.clocks.iter().enumerate().skip(i + 1) {
+                let exact_pair = common(&ex[i], &ex[j]).filter(|_| {
+                    Rf::ALL.iter().all(|&le| {
+                        Rf::ALL.iter().all(|&ce| {
+                            relation_exact(&ex[i], le, &ex[j], ce).is_some()
+                                && relation_exact(&ex[j], ce, &ex[i], le).is_some()
+                        })
+                    })
+                });
+                let Some((el, ec, d)) = exact_pair else {
+                    notes.push(Diagnostic::new(
+                        RELATION_TOO_FINE,
+                        format!(
+                            "clocks `{}` and `{}`: their edges on a common fraction of a \
+                             femtosecond do not fit 128 bits, so their setup and hold relation \
+                             cannot be exact",
+                            l.name, c.name
+                        ),
+                    ));
+                    continue;
+                };
+                let (pl, pc) = (el.0, ec.0);
                 let g = gcd(pl, pc);
-                let lcm = pl / g * pc;
-                if lcm > COMMON_PERIOD_FACTOR * pl.max(pc) {
+                let lcm = (pl / g).checked_mul(pc);
+                let long = lcm.is_none_or(|x| {
+                    COMMON_PERIOD_FACTOR
+                        .checked_mul(pl.max(pc))
+                        .is_some_and(|y| x > y)
+                });
+                if long {
                     notes.push(Diagnostic::new(
                         COMMON_PERIOD_LONG,
                         format!(
@@ -215,14 +323,24 @@ impl Relations {
                              edges are {} ps apart",
                             l.name,
                             c.name,
-                            from_fs(i64::try_from(lcm).unwrap_or(i64::MAX)),
-                            from_fs(i64::try_from(g).unwrap_or(i64::MAX)),
+                            lcm_ps(pl / g, pc, d),
+                            to_ps(g, d),
                         ),
                     ));
                 }
             }
         }
-        (Relations { n, table }, notes)
+        (Relations { n, table, excl }, notes)
+    }
+
+    /// Whether launch clock `l` and capture clock `c` are in different groups of a
+    /// `set_clock_groups`, so that no path between them is timed.
+    #[must_use]
+    pub fn exclusive(&self, l: ClockId, c: ClockId) -> bool {
+        self.excl
+            .get(l.0 as usize * self.n + c.0 as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// The relation from `(l, l_edge)` to `(c, c_edge)`.
@@ -237,24 +355,36 @@ impl Relations {
 }
 
 /// The source latency of `clock` for its source edge `edge` and analysis kind `el`, in ps.
-/// Without a `set_clock_latency -source` the latency is 0, the value of an ideal clock.
+/// Without a `set_clock_latency -source` the latency is 0, the value of an ideal clock. The
+/// source latency of a generated clock adds that of its master, for the master edge that makes
+/// `edge` (BC09 section 7.3, p. 200: the latency at a register of a generated clock is the
+/// source latency of the master, the source latency of the generated clock and its network
+/// latency).
 #[must_use]
 pub fn source_latency(res: &Resolved, clock: ClockId, edge: Rf, el: El) -> f64 {
     let c = &res.clocks[clock.0 as usize];
-    res.latency
-        .iter()
-        .rev()
-        .find(|l| {
-            l.source
-                && l.rf == edge
-                && l.el == el
-                && l.clock.is_none_or(|k| k == clock)
-                && match l.target {
-                    Target::Clock(k) => k == clock,
-                    Target::Pin(v) => c.sources.contains(&v),
-                }
-        })
-        .map_or(0.0, |l| l.value)
+    let master = c
+        .generated
+        .as_ref()
+        .and_then(|g| g.master.map(|m| (m, g.master_edge[edge.idx()])))
+        .filter(|&(m, _)| m.0 < clock.0)
+        .map_or(0.0, |(m, e)| source_latency(res, m, e, el));
+    master
+        + res
+            .latency
+            .iter()
+            .rev()
+            .find(|l| {
+                l.source
+                    && l.rf == edge
+                    && l.el == el
+                    && l.clock.is_none_or(|k| k == clock)
+                    && match l.target {
+                        Target::Clock(k) => k == clock,
+                        Target::Pin(v) => c.sources.contains(&v),
+                    }
+            })
+            .map_or(0.0, |l| l.value)
 }
 
 /// The network latency of `clock` in ps for edge `edge` at `pin` (or, with no pin, at the clock

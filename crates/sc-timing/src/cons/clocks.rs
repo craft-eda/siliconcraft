@@ -12,16 +12,26 @@
 //! (`TIM0276`). The trace follows nets, buffers, inverters and clock gates. At any other pin
 //! (a data pin, an asynchronous pin, an input of another gate, an output port) the clock stops
 //! being a clock: the pin is a start of the clock as data (`TIM0274`, except at an output
-//! port). See the design page `timing-graph`, section "Clock network".
+//! port).
+//!
+//! The clocks are traced one at a time in clock order. A generated clock finds its master
+//! among the clocks before it (those that reach its source pins) and takes its period and
+//! edges from it before it is traced from its own pins (BC09 section 7.3). A clock stops at a
+//! pin that another clock is defined on: the clocks of that pin are the ones defined there.
+//! See the design page `timing-graph`, section "Clock network".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_db::library::Sense;
 
-use super::Resolved;
-use crate::codes::{CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE, CLOCK_WAVEFORM_BAD};
+use super::{Clock, Exact, GenSpec, Resolved};
+use crate::checks::{exact, to_ps};
+use crate::codes::{
+    CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE, CLOCK_WAVEFORM_BAD, GEN_MASTER_UNCLEAR,
+    GEN_SOURCE_BOTH, GEN_SOURCE_OPPOSITE, GEN_SOURCE_UNREACHED, GEN_TOO_FINE, INVARIANT,
+};
 use crate::delay::{ArcModel, PackedLib};
 use crate::graph::{ArcKind, Graph};
 use crate::source::{Names, PinKind};
@@ -81,6 +91,10 @@ pub struct ClockNet {
     pub starts: Vec<(VertexId, ClockId, Rf)>,
     /// Every member with the clock and the polarity that reach it, sorted like `pins`.
     pub reach: Vec<(VertexId, ClockId, Rf)>,
+    /// The members that also carry data: the members of the network of a generated clock on
+    /// register outputs between its pins and its first clock pins (its pins and the buffers
+    /// between), which carry the data that the register launches with its master.
+    pub launches: BitSet,
 }
 
 impl ClockNet {
@@ -112,6 +126,13 @@ impl ClockNet {
     #[must_use]
     pub fn is_member(&self, v: VertexId) -> bool {
         self.members.contains(v)
+    }
+
+    /// Whether `v` is a member of the network that carries no data arrival: every member but
+    /// the [`ClockNet::launches`].
+    #[must_use]
+    pub fn is_ideal(&self, v: VertexId) -> bool {
+        self.members.contains(v) && !self.launches.contains(v)
     }
 }
 
@@ -206,14 +227,19 @@ fn transparent(lib: &PackedLib, a: u32) -> bool {
             == 1
 }
 
-/// Traces every clock of `res` through `g`. `kinds` is the kind of the pin of each vertex.
+/// Traces every clock of `res` through `g`, and makes the period and the edges of each
+/// generated clock. `kinds` is the kind of the pin of each vertex.
 ///
 /// A clock goes through nets, buffers, inverters and clock gates. At any other pin it stops
-/// being a clock and starts as data (see [`ClockNet::starts`]).
+/// being a clock and starts as data (see [`ClockNet::starts`]). At a pin that another clock
+/// is defined on (a source of `create_clock` or a pin of `create_generated_clock`) it stops.
 ///
-/// The diagnostics are `TIM0274` (one per such pin that is not an output port, in vertex
-/// order) and one folded `TIM0276`. Everything is visited in vertex order, so the result does
-/// not depend on anything but the design.
+/// The diagnostics are the errors of the generated clocks (`TIM0001`, `TIM0270`, `TIM0271`,
+/// `TIM0279`, `TIM0280`, `TIM0281`), `TIM0274` (one per pin where a clock starts as data that
+/// is not an output port, in vertex order) and one folded `TIM0276` for the non-unate arcs of
+/// the network. The waveforms of the clocks are checked after it (`check_waveforms`, `TIM0277`
+/// and `TIM0278`). Everything is visited in clock and vertex order, so the
+/// result does not depend on anything but the design.
 #[must_use]
 #[allow(
     clippy::too_many_lines,
@@ -222,24 +248,496 @@ fn transparent(lib: &PackedLib, a: u32) -> bool {
 pub fn trace(
     g: &Graph,
     lib: &PackedLib,
-    res: &Resolved,
+    res: &mut Resolved,
     names: &dyn Names,
     kinds: &[PinKind],
 ) -> (ClockNet, Vec<Diagnostic>) {
     let n = g.vertices();
-    let mut members = BitSet::new(n);
-    let mut pins: BTreeSet<(VertexId, ClockId, Rf)> = BTreeSet::new();
-    let mut starts: BTreeSet<(VertexId, ClockId, Rf)> = BTreeSet::new();
-    let mut seen: BTreeSet<(u32, ClockId, Rf)> = BTreeSet::new();
-    let mut non_unate: BTreeSet<ArcId> = BTreeSet::new();
-    let mut stack: Vec<(u32, ClockId, Rf)> = Vec::new();
+    let mut main = Found::new(n);
+    let mut diags = Vec::new();
+    // The clocks defined on each vertex: another clock stops there.
+    let mut defined: BTreeMap<u32, Vec<ClockId>> = BTreeMap::new();
     for &(v, c) in &res.clock_sources {
-        stack.push((v.0, c, Rf::Rise));
+        defined.entry(v.0).or_default().push(c);
     }
-    // Sources come in clock order; the stack pops the last, so reverse for source order.
-    stack.reverse();
+    let mut stack: Vec<(u32, ClockId, Rf)> = Vec::new();
+    // One clock at a time, in clock order, so a generated clock finds its master traced.
+    for ci in 0..res.clocks.len() {
+        let c = ClockId(u32::try_from(ci).unwrap_or(u32::MAX));
+        if res.clocks[ci].generated.is_some() && !generate(res, c, &main, names, g, &mut diags) {
+            continue;
+        }
+        // The stack pops the last, so reverse for source order.
+        stack.extend(
+            res.clocks[ci]
+                .sources
+                .iter()
+                .rev()
+                .map(|v| (v.0, c, Rf::Rise)),
+        );
+        let on_register = res.clocks[ci].generated.is_some()
+            && res.clocks[ci]
+                .sources
+                .iter()
+                .any(|v| register_output(g, lib, v.0));
+        if on_register {
+            let mut t = Found::new(n);
+            trace_from(g, lib, kinds, &defined, &mut stack, &mut t);
+            keep_clock_paths(g, &mut main, t, &res.clocks[ci].sources);
+        } else {
+            trace_from(g, lib, kinds, &defined, &mut stack, &mut main);
+            main.links.clear();
+        }
+    }
+    finish(g, res, names, kinds, main, diags)
+}
+
+/// What the trace has found.
+struct Found {
+    members: BitSet,
+    pins: BTreeSet<(VertexId, ClockId, Rf)>,
+    starts: BTreeSet<(VertexId, ClockId, Rf)>,
+    seen: BTreeSet<(u32, ClockId, Rf)>,
+    non_unate: BTreeSet<ArcId>,
+    /// The steps of the trace of the current clock: from a member to the next vertex.
+    links: Vec<(u32, u32)>,
+    /// The pins of generated clocks on register outputs that also carry data.
+    launches: BitSet,
+}
+
+impl Found {
+    fn new(n: usize) -> Self {
+        Found {
+            members: BitSet::new(n),
+            pins: BTreeSet::new(),
+            starts: BTreeSet::new(),
+            seen: BTreeSet::new(),
+            non_unate: BTreeSet::new(),
+            links: Vec::new(),
+            launches: BitSet::new(n),
+        }
+    }
+}
+
+/// Whether vertex `v` is the output of a register: a clock-to-output arc ends at it.
+fn register_output(g: &Graph, lib: &PackedLib, v: u32) -> bool {
+    g.fanin.row(v as usize).iter().any(|a| {
+        let ai = a.0 as usize;
+        g.arcs.cut[ai]
+            && match g.arcs.kind[ai] {
+                ArcKind::Cell(m) => matches!(
+                    lib_kind(g, lib, m),
+                    Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..))
+                ),
+                _ => false,
+            }
+    })
+}
+
+/// Merges the trace `t` of a generated clock on register outputs `sources` into `main`.
+///
+/// Between the sources and the first clock pins (the part that a clock-to-output arc of the
+/// register also drives), the trace keeps only the paths that lead to a clock pin: elsewhere
+/// the output is data that the register launches with its master (a toggle divider feeds its
+/// own output back to its data pin), so the clock does not start as data there, and every
+/// kept member of that part but a clock pin carries that data too (`ClockNet::launches`), so a
+/// buffer between the output and the feedback passes it on. Behind a clock pin (through a clock
+/// gate) the network is an ordinary one: all of it is kept, with no data, and a pin where the
+/// clock starts as data there is a start (`TIM0274`), as with a clock defined on a port.
+fn keep_clock_paths(g: &Graph, main: &mut Found, t: Found, sources: &[VertexId]) {
+    let clock_pins: BTreeSet<u32> = t.pins.iter().map(|p| p.0.0).collect();
+    let mut back: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut ahead: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &(from, to) in &t.links {
+        back.entry(to).or_default().push(from);
+        ahead.entry(from).or_default().push(to);
+    }
+    // The vertices from which a clock pin can be reached.
+    let mut leads: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = clock_pins.iter().copied().collect();
+    while let Some(v) = todo.pop() {
+        if leads.insert(v) {
+            todo.extend(back.get(&v).into_iter().flatten().copied());
+        }
+    }
+    // The vertices behind a clock pin, the clock pins among them.
+    let mut behind: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = clock_pins.iter().copied().collect();
+    while let Some(v) = todo.pop() {
+        if behind.insert(v) {
+            todo.extend(ahead.get(&v).into_iter().flatten().copied());
+        }
+    }
+    // The vertices between the sources and the first clock pins.
+    let mut before: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = sources.iter().map(|v| v.0).collect();
+    while let Some(v) = todo.pop() {
+        if before.insert(v) && !clock_pins.contains(&v) {
+            todo.extend(ahead.get(&v).into_iter().flatten().copied());
+        }
+    }
+    let kept: BTreeSet<u32> = leads.union(&behind).copied().collect();
+    for &v in &kept {
+        if t.members.contains(VertexId(v)) {
+            main.members.insert(VertexId(v));
+            if before.contains(&v) && !behind.contains(&v) {
+                main.launches.insert(VertexId(v));
+            }
+        }
+    }
+    main.pins.extend(t.pins.iter().copied());
+    // A start behind a clock pin stays a start; one that the register output reaches is data.
+    let starts: Vec<(VertexId, ClockId, Rf)> = t
+        .starts
+        .iter()
+        .copied()
+        .filter(|s| {
+            back.get(&s.0.0)
+                .is_some_and(|us| us.iter().any(|u| behind.contains(u)))
+        })
+        .collect();
+    let started: BTreeSet<u32> = starts.iter().map(|s| s.0.0).collect();
+    main.starts.extend(starts);
+    main.seen.extend(
+        t.seen
+            .iter()
+            .copied()
+            .filter(|e| kept.contains(&e.0) || started.contains(&e.0)),
+    );
+    // A non-unate arc counts only when the network keeps its output.
+    main.non_unate.extend(t.non_unate.into_iter().filter(|a| {
+        let to = g.arcs.to[a.0 as usize];
+        kept.contains(&to) || started.contains(&to)
+    }));
+}
+
+/// Faults of a derivation: one the SDC reader refuses, so only constraints built in memory
+/// have it, or one the exact arithmetic cannot hold.
+enum Fault {
+    Refused(String),
+    TooFine,
+}
+
+/// The finest fraction of a femtosecond that exact clock times count in.
+const MAX_DEN: u64 = 1 << 40;
+
+/// A derived clock: period and edges in ps, held exactly, and the master edge kind behind its
+/// rising and falling edge.
+struct Derived {
+    period: f64,
+    edges: Vec<f64>,
+    exact: Exact,
+    master_edge: [Rf; 2],
+}
+
+/// The period, the waveform and the master edge kinds of a generated clock with `spec` whose
+/// master is `master` (BC09 section 7.3, pp. 190 to 199), counted on the master as the source
+/// pin sees it: through an inverting path (`inverted`) its first edge is the falling edge of
+/// the master, so a divider clocked on the inverted master rises at the falling edge of the
+/// master. Edge 1 is the first rising edge at the source pin, edge 2 the first falling edge,
+/// and so on (p. 196). Then:
+///
+/// - `-edges {e1 e2 ... en}`: the waveform is the times of edges `e1` to `e(n-1)` and the
+///   period the time from `e1` to `en` (p. 196, Figure 7-15; p. 197, Figure 7-16);
+/// - `-divide_by N`: the edges `{1, N+1, 2N+1}`, which p. 198 gives as the divide-by-2 clock
+///   for `N = 2` (`-edges {1 3 5}`);
+/// - `-multiply_by N`: the period and every edge time divided by `N` (p. 193, Figure 7-13 at
+///   `N = 2`), held exactly in units of `1 / N` of those of the master;
+/// - `-invert` after the others (p. 199): the waveform starts at its second edge, and the
+///   first moves one period on.
+fn derive(master: &Clock, spec: &GenSpec, inverted: bool) -> Result<Derived, Fault> {
+    let refused = |m: &str| Err(Fault::Refused(m.to_owned()));
+    let given = [
+        spec.divide_by.is_some(),
+        spec.multiply_by.is_some(),
+        spec.edges.is_some(),
+    ];
+    if given.iter().filter(|&&b| b).count() != 1 {
+        return refused("it has not exactly one of `-divide_by`, `-multiply_by` and `-edges`");
+    }
+    let m = exact(master);
+    let n = m.edges.len();
+    // The master as the source pin sees it.
+    let (seen, first) = if inverted {
+        let mut e = m.edges[1..].to_vec();
+        e.push(m.edges[0].checked_add(m.period).ok_or(Fault::TooFine)?);
+        (e, Rf::Fall)
+    } else {
+        (m.edges.clone(), Rf::Rise)
+    };
+    let kind = |pos: usize| {
+        if pos.is_multiple_of(2) {
+            first
+        } else {
+            first.flip()
+        }
+    };
+    let (mut ex, mut kinds) = if let Some(f) = spec.multiply_by {
+        if f == 0 {
+            return refused("its `-multiply_by` factor is 0");
+        }
+        let den = m
+            .den
+            .checked_mul(u64::from(f))
+            .filter(|&d| d <= MAX_DEN)
+            .ok_or(Fault::TooFine)?;
+        (
+            Exact {
+                den,
+                period: m.period,
+                edges: seen,
+            },
+            (0..n).map(kind).collect::<Vec<Rf>>(),
+        )
+    } else {
+        let list: Vec<u64> = match (&spec.edges, spec.divide_by) {
+            (Some(e), _) => e.iter().map(|&x| u64::from(x)).collect(),
+            (None, Some(0)) => return refused("its `-divide_by` factor is 0"),
+            (None, Some(d)) => {
+                let d = u64::from(d);
+                vec![1, d + 1, 2 * d + 1]
+            }
+            (None, None) => return refused("it has no derivation"),
+        };
+        if list.len() < 3 || list.len().is_multiple_of(2) || list.contains(&0) {
+            return refused(
+                "its `-edges` list is not an odd number of at least three edges from 1",
+            );
+        }
+        let mut at = Vec::with_capacity(list.len());
+        for &k in &list {
+            let i = k - 1;
+            let pos = usize::try_from(i % n as u64).unwrap_or(0);
+            let t = i128::from(i / n as u64)
+                .checked_mul(m.period)
+                .and_then(|x| x.checked_add(seen[pos]))
+                .ok_or(Fault::TooFine)?;
+            at.push((t, kind(pos)));
+        }
+        let end = at[at.len() - 1].0;
+        let wave = &at[..at.len() - 1];
+        (
+            Exact {
+                den: m.den,
+                period: end - at[0].0,
+                edges: wave.iter().map(|e| e.0).collect(),
+            },
+            wave.iter().map(|e| e.1).collect(),
+        )
+    };
+    if spec.invert {
+        let head = ex.edges.remove(0);
+        ex.edges
+            .push(head.checked_add(ex.period).ok_or(Fault::TooFine)?);
+        kinds.rotate_left(1);
+    }
+    let den = i128::from(ex.den);
+    Ok(Derived {
+        period: to_ps(ex.period, den),
+        edges: ex.edges.iter().map(|&e| to_ps(e, den)).collect(),
+        master_edge: [kinds[0], kinds.get(1).copied().unwrap_or(kinds[0])],
+        exact: ex,
+    })
+}
+
+/// Finds the master of generated clock `c` among the clocks traced so far (those that reach
+/// every source pin through the clock network, of its `-master_clock` if it has one) and makes
+/// its period and edges, counted on the master as the source pins see it. `TIM0271` when no
+/// candidate reaches the source pins, `TIM0270` when more than one does, `TIM0279` when the
+/// master reaches a source pin with both polarities, `TIM0281` when it reaches two source pins
+/// with opposite polarities, `TIM0001` for a derivation the reader refuses and `TIM0280` when
+/// it cannot be held exactly. False after an error.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check after the other, each with its message"
+)]
+fn generate(
+    res: &mut Resolved,
+    c: ClockId,
+    found: &Found,
+    names: &dyn Names,
+    g: &Graph,
+    diags: &mut Vec<Diagnostic>,
+) -> bool {
+    let Some(spec) = res.clocks[c.0 as usize].generated.clone() else {
+        return true;
+    };
+    let name = res.clocks[c.0 as usize].name.clone();
+    let cands: Vec<ClockId> = if spec.candidates.is_empty() {
+        (0..c.0).map(ClockId).collect()
+    } else {
+        spec.candidates
+            .iter()
+            .copied()
+            .filter(|&m| m != c)
+            .collect()
+    };
+    // The polarities in which `m` reaches `v` through the clock network.
+    let pols = |m: ClockId, v: VertexId| -> [bool; 2] {
+        let on = |p: Rf| found.members.contains(v) && found.seen.contains(&(v.0, m, p));
+        [on(Rf::Rise), on(Rf::Fall)]
+    };
+    let hits: Vec<ClockId> = cands
+        .iter()
+        .copied()
+        .filter(|&m| spec.source.iter().all(|&v| pols(m, v) != [false, false]))
+        .collect();
+    let pin = |v: VertexId| names.pin(g.vertex_src[v.0 as usize]);
+    let clock_names = |cs: &[ClockId]| {
+        cs.iter()
+            .map(|m| format!("`{}`", res.clocks[m.0 as usize].name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let master = match hits.as_slice() {
+        [m] => *m,
+        [] => {
+            let who = if spec.candidates.is_empty() {
+                "no clock defined before it".to_owned()
+            } else {
+                format!("none of its master clocks {}", clock_names(&cands))
+            };
+            let first = spec.source.first().map_or_else(String::new, |&v| pin(v));
+            diags.push(
+                Diagnostic::new(
+                    GEN_SOURCE_UNREACHED,
+                    format!(
+                        "generated clock `{name}`: {who} reaches its source pin `{first}` \
+                         through the clock network"
+                    ),
+                )
+                .at(spec.at.clone()),
+            );
+            return false;
+        }
+        _ => {
+            diags.push(
+                Diagnostic::new(
+                    GEN_MASTER_UNCLEAR,
+                    format!(
+                        "generated clock `{name}`: the clocks {} all reach its source pins; \
+                         name one with `-master_clock`",
+                        clock_names(&hits)
+                    ),
+                )
+                .at(spec.at.clone()),
+            );
+            return false;
+        }
+    };
+    let master_name = res.clocks[master.0 as usize].name.clone();
+    let both = spec
+        .source
+        .iter()
+        .copied()
+        .find(|&v| pols(master, v) == [true, true]);
+    let rising = spec
+        .source
+        .iter()
+        .copied()
+        .find(|&v| pols(master, v) == [true, false]);
+    let falling = spec
+        .source
+        .iter()
+        .copied()
+        .find(|&v| pols(master, v) == [false, true]);
+    if both.is_none()
+        && let (Some(r), Some(f)) = (rising, falling)
+    {
+        // The two pins in the order of the `-source` list.
+        let at = |x: VertexId| spec.source.iter().position(|&v| v == x);
+        let (a, b) = if at(r) < at(f) { (r, f) } else { (f, r) };
+        diags.push(
+            Diagnostic::new(
+                GEN_SOURCE_OPPOSITE,
+                format!(
+                    "generated clock `{name}`: its master clock `{master_name}` reaches its \
+                     source pins `{}` and `{}` with opposite polarities",
+                    pin(a),
+                    pin(b)
+                ),
+            )
+            .at(spec.at.clone()),
+        );
+        return false;
+    }
+    let seen_pols = [rising.is_some(), falling.is_some()];
+    if let Some(at) = both {
+        diags.push(
+            Diagnostic::new(
+                GEN_SOURCE_BOTH,
+                format!(
+                    "generated clock `{name}`: its master clock `{master_name}` reaches its \
+                     source pin `{}` as both a rising and a falling clock",
+                    pin(at)
+                ),
+            )
+            .at(spec.at.clone()),
+        );
+        return false;
+    }
+    let m = &res.clocks[master.0 as usize];
+    if m.edges.is_empty()
+        || !m.edges.len().is_multiple_of(2)
+        || !(m.period.is_finite() && m.period > 0.0)
+    {
+        // The waveform of the master is `TIM0277` itself, which the timer reports after the
+        // clock network.
+        return true;
+    }
+    match derive(m, &spec, seen_pols == [false, true]) {
+        Ok(d) => {
+            let clock = &mut res.clocks[c.0 as usize];
+            clock.period = d.period;
+            clock.edges = d.edges;
+            clock.exact = Some(d.exact);
+            if let Some(s) = &mut clock.generated {
+                s.master = Some(master);
+                s.master_edge = d.master_edge;
+            }
+            true
+        }
+        Err(Fault::Refused(fault)) => {
+            diags.push(
+                Diagnostic::new(
+                    INVARIANT,
+                    format!("generated clock `{name}`: {fault}, which the SDC reader refuses"),
+                )
+                .at(spec.at.clone()),
+            );
+            false
+        }
+        Err(Fault::TooFine) => {
+            diags.push(
+                Diagnostic::new(
+                    GEN_TOO_FINE,
+                    format!(
+                        "generated clock `{name}`: its edges cannot be held exactly in \
+                         2^-40 fs and 128 bits"
+                    ),
+                )
+                .at(spec.at.clone()),
+            );
+            false
+        }
+    }
+}
+
+/// Follows the clock network from the entries of `stack` until it is empty.
+fn trace_from(
+    g: &Graph,
+    lib: &PackedLib,
+    kinds: &[PinKind],
+    defined: &BTreeMap<u32, Vec<ClockId>>,
+    stack: &mut Vec<(u32, ClockId, Rf)>,
+    f: &mut Found,
+) {
     while let Some((v, c, pol)) = stack.pop() {
-        if !seen.insert((v, c, pol)) {
+        // A pin that another clock is defined on: the clocks there are the ones defined on it.
+        if defined.get(&v).is_some_and(|cs| !cs.contains(&c)) {
+            continue;
+        }
+        if !f.seen.insert((v, c, pol)) {
             continue;
         }
         let mut roles = Roles::default();
@@ -268,7 +766,7 @@ pub fn trace(
                             Sense::Positive => next.push((to, c, pol)),
                             Sense::Negative => next.push((to, c, pol.flip())),
                             Sense::Non => {
-                                non_unate.insert(a);
+                                f.non_unate.insert(a);
                                 next.push((to, c, Rf::Rise));
                                 next.push((to, c, Rf::Fall));
                             }
@@ -284,17 +782,37 @@ pub fn trace(
             }
         }
         if roles.clock_pin {
-            pins.insert((VertexId(v), c, pol));
+            f.pins.insert((VertexId(v), c, pol));
         }
         let source_pin = matches!(kinds[v as usize], PinKind::InPort | PinKind::CellOut);
         if roles.clock_pin || roles.passes || (source_pin && !roles.stops) {
-            members.insert(VertexId(v));
+            f.members.insert(VertexId(v));
+            f.links.extend(next.iter().map(|x| (v, x.0)));
             stack.extend(next.into_iter().rev());
         } else {
-            starts.insert((VertexId(v), c, pol));
+            f.starts.insert((VertexId(v), c, pol));
         }
     }
-    let mut diags = Vec::new();
+}
+
+/// The notes on the clock network and the network itself from what the trace found.
+fn finish(
+    g: &Graph,
+    res: &Resolved,
+    names: &dyn Names,
+    kinds: &[PinKind],
+    f: Found,
+    mut diags: Vec<Diagnostic>,
+) -> (ClockNet, Vec<Diagnostic>) {
+    let Found {
+        members,
+        pins,
+        starts,
+        seen,
+        non_unate,
+        launches,
+        ..
+    } = f;
     let mut warned: BTreeSet<(VertexId, ClockId)> = BTreeSet::new();
     for &(v, c, _) in &starts {
         let port = matches!(kinds[v.0 as usize], PinKind::OutPort | PinKind::InOutPort);
@@ -342,6 +860,7 @@ pub fn trace(
             members,
             starts: starts.into_iter().collect(),
             reach,
+            launches,
         },
         diags,
     )

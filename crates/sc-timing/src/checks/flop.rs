@@ -136,6 +136,8 @@ pub struct Capture {
 /// The captures of endpoint `ep` for the launch tag `tag` in tag slot `slot` of its vertex,
 /// with the analysis kind and the edge at the endpoint each applies to, in the order
 /// [`required_at`] merges them. The setup check of a latch reads the late arrival of the slot.
+/// A capture clock in another group of a `set_clock_groups` than the launch clock gives none
+/// (the timing spec: clocks in different groups have no paths between them).
 #[must_use]
 pub fn captures(
     env: &CheckEnv<'_>,
@@ -194,6 +196,10 @@ fn output_required(
         return;
     };
     for d in &env.res.io_delays[range.clone()] {
+        // Clocks in different clock groups have no paths between them.
+        if env.rel.exclusive(launch.clock, d.clock) {
+            continue;
+        }
         let cap_edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
         let rel = env.rel.get(launch.clock, launch.edge, d.clock, cap_edge);
         let lat = |el| {
@@ -298,6 +304,9 @@ fn register_required(
         };
         let ck = VertexId(env.graph.arcs.from[arc.0 as usize]);
         for &(_, clock, pol) in env.clk.pins_at(ck) {
+            if env.rel.exclusive(launch.clock, clock) {
+                continue;
+            }
             // The edge of the clock at its source that is the active edge at the pin.
             let cap_edge = if pol == Rf::Rise {
                 pin_edge

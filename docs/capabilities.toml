@@ -765,7 +765,7 @@ need = "Clock network modelling"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [201, 130]
-note = "Read from SDC; the timer rejects generated clocks and clock groups with `TIM0203`"
+note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; no ideal networks; `all_registers` with a clock filter is `TIM0203`"
 
 [[capability]]
 area = "Timing"
@@ -824,14 +824,16 @@ need = "Async and pulse checks"
 reference = "OpenSTA"
 status = "planned"
 issues = [123, 124]
+note = "Pins with these checks are listed as not checked (`TIM0509`)"
 
 [[capability]]
 area = "Timing"
 name = "Path groups, case analysis, constant propagation"
 need = "Constraint semantics"
 reference = "OpenSTA"
-status = "planned"
+status = "in-progress"
 issues = [126, 127]
+note = "Nets of tie cells and tied nets have their arcs disabled (`TIM0275`); no propagation through logic"
 
 [[capability]]
 area = "Timing"

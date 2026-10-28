@@ -23,7 +23,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
-| Clock network | The pins a clock reaches from its sources through buffers, inverters, gates and the clock-to-gated-clock arc of a clock gate, up to the clock pins of registers, latches and clock gates. The trace stops at any other pin, where the clock is data. The timer treats the network as ideal: a clock pin has the edge time plus the constraint latency as its arrival and slew 0, and no pin of the network has a data arrival. | `sc_timing::cons::clocks::ClockNet` |
+| Clock network | The pins a clock reaches from its sources through buffers, inverters, gates and the clock-to-gated-clock arc of a clock gate, up to the clock pins of registers, latches and clock gates. The trace stops at any other pin, where the clock is data, and at a pin that another clock is defined on. The timer treats the network as ideal: a clock pin has the edge time plus the constraint latency as its arrival and slew 0, and no pin of the network has a data arrival, except the pins between a generated clock on register outputs and its clock pins, which also carry the data the register launches. | `sc_timing::cons::clocks::ClockNet` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
 | Constant net | A net tied to logic 0 or 1, either the shared net `<const0>` or `<const1>` of a module or a named net that an assignment ties. | `db::NetTable::constant` |
@@ -126,7 +126,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
-| Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`) or that no launch reaches (`TIM0505`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
+| Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`), that no launch reaches (`TIM0505`), that only constant nets reach (`TIM0275`) or that only clocks of other clock groups than its capture clocks reach (`TIM0510`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
@@ -144,6 +144,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
 | Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
+| Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
@@ -156,6 +157,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. |
 | GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). |
 | GCell | A cell of the global-routing grid, with per-layer track capacity. |
+| Generated clock | A clock derived from a master clock (`create_generated_clock`): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master. |
 | Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. |
 | HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
 | LEF | Library Exchange Format: technology layers and abstract cell geometry. |

@@ -39,7 +39,7 @@ Yosys 0.70, `sky130_fd_sc_hd__tt_025C_1v80`, no wires.
 
 ### Timing
 
-Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the reference for the timing correlation (T18). `sc` runs `lib.load` (a library rebuilt in each run), `io.read_verilog`, `io.read_sdc` and `timing.report` with `timing.wire = none` in the two delay modes. Nothing was tuned. The tools: OpenSTA at commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, kepler-formal at `48498cc5af5c42602d821ffb05d3f11a54a583e9`, Yosys 0.70, and `sc` at commit `73ba200d`. The commit that adds this page changes no crate, so `sc` behaves the same; the command prints the commit it ran with.
+Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the reference for the timing correlation (T18). `sc` runs `lib.load` (a library rebuilt in each run), `io.read_verilog`, `io.read_sdc` and `timing.report` with `timing.wire = none` in the two delay modes. Nothing was tuned. The tools: OpenSTA at commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, kepler-formal at `48498cc5af5c42602d821ffb05d3f11a54a583e9`, Yosys 0.70, and `sc` at commit `73ba200d` for Ibex and, for the FIFO, the commit that resolves `set_clock_groups` (`feat(timing): add generated clocks, clock groups, clock-gating checks and tie constants`); the command prints the commit it ran with.
 
 | Design | SDC | Tool | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold | Not timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -47,14 +47,12 @@ Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the r
 | `ibex-small` | full | `sc` correlate | -0.2688 | -22.3075 | 83 | 0.3886 | 2653 | 2482 / 2482 | 171 / 171 |
 | `ibex-small` | full | `sc` estimate | 1.9171 | 0.0000 | 0 | 0.3904 | 2653 | 2482 / 2482 | 171 / 171 |
 | `cdc-fifo-gray` | full | OpenSTA | -0.1509 | -7.4192 | | 0.3312 | 222 | 108 / 108 | 114 / 114 |
-| `cdc-fifo-gray` | full | `sc` | not timed: `TIM0203`, `set_clock_groups` is not resolved (#201) | | | | | | |
-| `cdc-fifo-gray` | without `set_clock_groups` | OpenSTA | -0.8193 | -13.0257 | | 0.3312 | 222 | 116 / 116 | 106 / 106 |
-| `cdc-fifo-gray` | without `set_clock_groups` | `sc` correlate | -0.8193 | -13.0257 | 64 | 0.3312 | 116 | 116 / 116 | 0 / 0 |
-| `cdc-fifo-gray` | without `set_clock_groups` | `sc` estimate | -0.8259 | -5.6138 | 8 | 0.3337 | 116 | 116 / 116 | 0 / 0 |
+| `cdc-fifo-gray` | full | `sc` correlate | -0.1509 | -7.4193 | 56 | 0.3312 | 116 | 108 / 108 | 8 / 8 |
+| `cdc-fifo-gray` | full | `sc` estimate | 0.2679 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 | 8 / 8 |
 
 The two tools count endpoints differently: each tool counts endpoints by its own definition, so the totals and the not timed counts do not compare. The timed counts do, and they are equal in every pair. `sc` prints its timing diagnostics in the run output. The ones that bear on the comparison: `TIM0304` (arcs of kind recovery, removal, non-sequential setup and hold, and minimum pulse width are not timed in M1a; recovery and removal are #123, the others #124), `TIM0505` (Ibex: 171 endpoints have a capture clock and no launch reaches them), `TIM0303` (in `estimate` mode 25080 delay queries lay outside the fit range of their arc and were clamped; the FIFO has 968) and `TIM0209` (the clock and reset inputs have no driving cell, so their slew is 0).
 
-`sc` does not resolve `set_clock_groups` yet, so for the FIFO both timers also run a copy of the SDC without that command, which `bench ref-synth` writes. Without the groups the paths between the two clocks are timed, which gives the larger negative slack. In `correlate` mode `sc` matches OpenSTA on that variant to the printed digit. On Ibex `correlate` is 83 ps more pessimistic on the worst setup slack and 6.9 ns more on TNS; `estimate` has no violation and is 2.1 ns more optimistic than OpenSTA on the worst setup slack (#237).
+On the FIFO both timers read the full SDC, so no path between the two asynchronous clocks is timed. In `correlate` mode `sc` matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps (-7.4193 against -7.4192 ns, the rounding of the sum), with the same 108 timed endpoints. The 8 endpoints `sc` does not time are the first flops of the synchronisers, which only the other clock reaches (`TIM0510`); the recovery and removal pins of the resets are listed as not checked (`TIM0509`). `estimate` has no violation on the FIFO and is 0.42 ns more optimistic than OpenSTA on the worst setup slack (#237). On Ibex `correlate` is 83 ps more pessimistic on the worst setup slack and 6.9 ns more on TNS; `estimate` has no violation and is 2.1 ns more optimistic than OpenSTA on the worst setup slack (#237).
 
 ### Equivalence
 
@@ -67,8 +65,8 @@ kepler-formal `-v sec` of the golden RTL form (`bench/reference/golden.ys`) agai
 
 - The runs are deterministic: two synthesis runs of each design write byte-identical netlists (checked by every run of the command).
 - The sources of the choices are in the script comments and in `bench/reference/synth.toml`: the pinned inputs, the commits, the parameters and the reasons for the clock gate stand-in, the initialiser patch and the delay targets.
-- The command fails on any OpenSTA warning (standard output and standard error); the allowed list is empty and the logs of a run are `out/designs/<name>/sta*.log`. Any `sc` failure fails the command, except `TIM0203` for `set_clock_groups`, which becomes the `not timed` row.
+- The command fails on any OpenSTA warning (standard output and standard error); the allowed list is empty and the logs of a run are `out/designs/<name>/sta*.log`. Any `sc` failure fails the command.
 
 ## Revisit when
 
-`sc` resolves `set_clock_groups` and `set_false_path` (#201, #200) and times recovery and removal (#123): the FIFO is then timed with its full SDC and the reset ports can get an input delay or a false path. Also when our frontend reads net initialisers (#236) and a clock gate built from a latch and a gate (#238). Also when kepler-formal models library clock gates or checks across clock domains, when nixpkgs moves Yosys past 0.70, or when the timing correlation (T18) needs larger designs.
+`sc` resolves `set_false_path` (#200) and times recovery and removal (#123): the reset ports can then get an input delay or a false path. Also when our frontend reads net initialisers (#236) and a clock gate built from a latch and a gate (#238). Also when kepler-formal models library clock gates or checks across clock domains, when nixpkgs moves Yosys past 0.70, or when the timing correlation (T18) needs larger designs.

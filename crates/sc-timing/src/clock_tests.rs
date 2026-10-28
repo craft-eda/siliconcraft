@@ -1,0 +1,1352 @@
+//! Tests of generated clocks, clock groups, clock gates, tie constants and the checks the
+//! timer does not do, on the hand library of `timer_tests` (linear tables, so every expected
+//! value is computed here from the formulas).
+
+#![allow(
+    clippy::float_cmp,
+    clippy::many_single_char_names,
+    reason = "hand values and short names in numeric tests"
+)]
+
+use sc_api::diag::{Diagnostic, Location, Severity};
+use sc_db::PortDir;
+
+use crate::checks::EndKind;
+use crate::codes::{
+    CHECK_NOT_DONE, CLOCK_AT_DATA, CLOCK_NON_UNATE, COMMON_PERIOD_LONG, GEN_MASTER_UNCLEAR,
+    GEN_SOURCE_BOTH, GEN_SOURCE_OPPOSITE, GEN_SOURCE_UNREACHED, GEN_TOO_FINE, GROUPS_ONLY,
+    INVARIANT, NO_LAUNCH, RELATION_TOO_FINE, TIED_ONLY, UNCONSTRAINED,
+};
+use crate::graph::ArcKind;
+use crate::timer::Timer;
+use crate::timer::tests::{
+    HEAD, SC, at, ckq_d, ckq_s, close, close2, design, design_db, hold, inv_d, inv_s, knobs, late,
+    only, setup, timer, timer_with,
+};
+use crate::types::{ClockId, El, Rf};
+
+fn codes(d: &[Diagnostic]) -> Vec<&str> {
+    d.iter().map(|d| d.code().as_str()).collect()
+}
+
+/// The arrival of the clock at clock pin `name` for the edge `pin_edge` at the pin, late.
+fn clock_at(t: &mut Timer, name: &str, pin_edge: Rf) -> f64 {
+    let v = at(t, name);
+    let arr = t.arrival(v, SC).unwrap();
+    let hits: Vec<f64> = arr
+        .iter()
+        .map(|(_, a)| a[El::Late.idx()][pin_edge.idx()])
+        .filter(|x| !x.is_nan())
+        .collect();
+    assert_eq!(hits.len(), 1, "{name}: {arr:?}");
+    hits[0]
+}
+
+/// `clk` clocks the divider `u_div` and the launching flop `u_src`; the clock `div` of the
+/// generated clock under test is on `u_div/Q` and clocks `u_ff`, which captures `u_src`.
+fn divider() -> sc_db::Snapshot {
+    design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+            (
+                "u_src",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_q")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_div"), ("D", "n_q"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+/// The clock `div` of `gen`, a `create_generated_clock` on `u_div/Q` after `HEAD` (`clk`:
+/// period 1000, rising at 0 and falling at 500).
+fn generated(how: &str, extra: &str) -> (Timer, Vec<Diagnostic>) {
+    timer(
+        &divider(),
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_ports clk] {how} \
+             [get_pins u_div/Q]\n{extra}"
+        ),
+    )
+}
+
+fn waveform(t: &Timer) -> (f64, Vec<f64>) {
+    let c = &t.resolved().clocks[1];
+    assert_eq!(c.name, "div");
+    (c.period, c.edges.clone())
+}
+
+/// `-divide_by 2`: the edges 1, 3 and 5 of the master, so the period is 2000 and the clock
+/// rises at 0 and falls at 1000. `u_ff` sees it, and captures `u_src` at the first edge of
+/// `div` strictly after the launch at 0 that both clocks share: 1000 apart, the closest rising
+/// edges of the two clocks (gcd of 1000 and 2000).
+#[test]
+fn divide_by_2_edges() {
+    let (mut t, _) = generated("-divide_by 2", "");
+    assert_eq!(waveform(&t), (2000.0, vec![0.0, 1000.0]));
+    let spec = t.resolved().clocks[1].generated.clone().unwrap();
+    assert_eq!(spec.master, Some(ClockId(0)));
+    assert_eq!(spec.master_edge, [Rf::Rise, Rf::Rise]);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 0.0);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Fall), 1000.0);
+    // The divider output is a pin of the clock network: no data arrival is timed from it.
+    let q = at(&mut t, "u_div/Q");
+    assert!(t.clock_net().is_member(q));
+    let d = at(&mut t, "u_ff/D");
+    let (ar, af) = (ckq_d(true, 0.0, 1.5), ckq_d(false, 0.0, 1.5));
+    let (sr, sf) = (ckq_s(true, 1.5), ckq_s(false, 1.5));
+    let slack = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            1000.0 - setup(true, sr, 0.0) - ar,
+            1000.0 - setup(false, sf, 0.0) - af,
+        ],
+    );
+}
+
+/// `-multiply_by 2`: the period and every edge time of the master divided by 2 (BC09 Figure
+/// 7-13).
+#[test]
+fn multiply_by_2_edges() {
+    let (mut t, _) = generated("-multiply_by 2", "");
+    assert_eq!(waveform(&t), (500.0, vec![0.0, 250.0]));
+    close(clock_at(&mut t, "u_ff/CK", Rf::Fall), 250.0);
+}
+
+/// `-edges {1 3 5}` is the divide-by-2 clock; `-edges {2 4 6}` starts at the falling edge of
+/// the master (BC09 Figure 7-15, `DCLKDIV2`), and `{2 3 4}` is the master inverted.
+#[test]
+fn edges_1_3_5() {
+    let (t, _) = generated("-edges {1 3 5}", "");
+    assert_eq!(waveform(&t), (2000.0, vec![0.0, 1000.0]));
+    let (t, _) = generated("-edges {2 4 6}", "");
+    assert_eq!(waveform(&t), (2000.0, vec![500.0, 1500.0]));
+    assert_eq!(
+        t.resolved().clocks[1]
+            .generated
+            .as_ref()
+            .unwrap()
+            .master_edge,
+        [Rf::Fall, Rf::Fall]
+    );
+    let (t, _) = generated("-edges {2 3 4}", "");
+    assert_eq!(waveform(&t), (1000.0, vec![500.0, 1000.0]));
+    assert_eq!(
+        t.resolved().clocks[1]
+            .generated
+            .as_ref()
+            .unwrap()
+            .master_edge,
+        [Rf::Fall, Rf::Rise]
+    );
+}
+
+/// `-invert` comes after the rest (BC09 p. 199): the divide-by-2 clock rises at 1000 and falls
+/// at 2000, and the master edges behind its edges swap.
+#[test]
+fn invert_flips() {
+    let (mut t, _) = generated("-divide_by 2 -invert", "");
+    assert_eq!(waveform(&t), (2000.0, vec![1000.0, 2000.0]));
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 1000.0);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Fall), 2000.0);
+    let (t, _) = generated("-multiply_by 2 -invert", "");
+    assert_eq!(waveform(&t), (500.0, vec![250.0, 500.0]));
+    assert_eq!(
+        t.resolved().clocks[1]
+            .generated
+            .as_ref()
+            .unwrap()
+            .master_edge,
+        [Rf::Fall, Rf::Rise]
+    );
+}
+
+/// BC09 p. 200: at a register of a generated clock the latency is the source latency of the
+/// master, the source latency of the generated clock and its network latency. The network
+/// latency of the master is not part of it. The master latency is that of the master edge
+/// behind the edge: with `-edges {2 4 6}` both edges of `div` come from falling edges of
+/// `clk`.
+#[test]
+fn generated_adds_master_latency() {
+    let lat = "set_clock_latency -source 30 [get_clocks clk]\n\
+               set_clock_latency 100 [get_clocks clk]\n\
+               set_clock_latency -source 7 [get_clocks div]\n\
+               set_clock_latency 5 [get_clocks div]\n";
+    let (mut t, _) = generated("-divide_by 2", lat);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 30.0 + 7.0 + 5.0);
+    close(
+        clock_at(&mut t, "u_ff/CK", Rf::Fall),
+        1000.0 + 30.0 + 7.0 + 5.0,
+    );
+    // The master clock pins keep their own latency.
+    close(clock_at(&mut t, "u_src/CK", Rf::Rise), 130.0);
+    let lat = "set_clock_latency -source -rise 30 [get_clocks clk]\n\
+               set_clock_latency -source -fall 40 [get_clocks clk]\n";
+    let (mut t, _) = generated("-edges {2 4 6}", lat);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 500.0 + 40.0);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Fall), 1500.0 + 40.0);
+    // A generated clock of a generated clock adds the source latency of both masters.
+    let snap = design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+            (
+                "u_div2",
+                "DFF",
+                &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_div2")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_div2"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
+             [get_pins u_div/Q]\n\
+             create_generated_clock -name div4 -source [get_pins u_div2/CK] -divide_by 2 \
+             [get_pins u_div2/Q]\n\
+             set_clock_latency -source 30 [get_clocks clk]\n\
+             set_clock_latency -source 7 [get_clocks div]\n\
+             set_clock_latency -source 2 [get_clocks div4]\n"
+        ),
+    );
+    assert_eq!(t.resolved().clocks[2].period, 4000.0);
+    assert_eq!(t.resolved().clocks[2].edges, [0.0, 2000.0]);
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 30.0 + 7.0 + 2.0);
+}
+
+/// A source pin that no clock reaches, or that the named master does not reach, is `TIM0271`
+/// with the span of the command; two clocks that both reach it without `-master_clock` are
+/// `TIM0270`.
+#[test]
+fn unreachable_source_is_tim0271() {
+    let text = format!(
+        "{HEAD}create_generated_clock -name div -source [get_ports din] -divide_by 2 \
+         [get_pins u_div/Q]\n"
+    );
+    let e = timer_with(&divider(), &text, &knobs()).err().unwrap();
+    assert_eq!(*e.code(), GEN_SOURCE_UNREACHED);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: no clock defined before it reaches its source pin `din` through \
+         the clock network"
+    );
+    let [Location::Span { start, end, .. }] = &e.locations[..] else {
+        panic!("{e:?}")
+    };
+    assert!(text[*start as usize..*end as usize].starts_with("create_generated_clock -name div"));
+    // The named master does not reach the source pin, though another clock does.
+    let text = format!(
+        "{HEAD}create_clock -name other -period 300 -waveform {{0 150}} [get_ports din]\n\
+         create_generated_clock -name div -source [get_ports clk] -master_clock other \
+         -divide_by 2 [get_pins u_div/Q]\n"
+    );
+    let e = timer_with(&divider(), &text, &knobs()).err().unwrap();
+    assert_eq!(*e.code(), GEN_SOURCE_UNREACHED);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: none of its master clocks `other` reaches its source pin `clk` \
+         through the clock network"
+    );
+    // Two clocks on the source and no master named.
+    let text = format!(
+        "{HEAD}create_clock -name fast -period 250 -waveform {{0 125}} -add [get_ports clk]\n\
+         create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
+         [get_pins u_div/Q]\n"
+    );
+    let e = timer_with(&divider(), &text, &knobs()).err().unwrap();
+    assert_eq!(*e.code(), GEN_MASTER_UNCLEAR);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: the clocks `clk`, `fast` all reach its source pins; name one \
+         with `-master_clock`"
+    );
+    // With the master named it is made from that one.
+    let text = format!(
+        "{HEAD}create_clock -name fast -period 250 -waveform {{0 125}} -add [get_ports clk]\n\
+         create_generated_clock -name div -source [get_ports clk] -master_clock fast \
+         -divide_by 2 [get_pins u_div/Q]\n"
+    );
+    let (t, _) = timer(&divider(), &text);
+    assert_eq!(t.resolved().clocks[2].period, 500.0);
+    // A derivation the reader would refuse, built in memory: `TIM0277`.
+    let mut cons = crate::timer::tests::parse(&format!(
+        "{HEAD}create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
+         [get_pins u_div/Q]\n"
+    ));
+    if let sc_db::constraints::Cmd::CreateGeneratedClock { divide_by, .. } = &mut cons.cmds[2].cmd {
+        *divide_by = Some(0);
+    }
+    let snap = divider();
+    let src = crate::source::netlist::NetlistSource::new(&snap).unwrap();
+    let e = Timer::with_source(
+        Box::new(src),
+        snap.design.libs.as_deref().unwrap(),
+        &cons,
+        &knobs(),
+        &crate::knobs::WireKnobs::default(),
+        &sc_kernel::Job::new(None),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), INVARIANT);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: its `-divide_by` factor is 0, which the SDC reader refuses"
+    );
+}
+
+/// A clock stops at a pin that another clock is defined on: behind the generated clock on the
+/// buffer output only that clock is seen, and the buffer input stays in the master network.
+#[test]
+fn a_clock_stops_at_the_pin_of_a_generated_clock() {
+    let snap = design(
+        &[
+            ("u_b", "INV", &[("A", "n_clk"), ("Y", "n_b")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_b"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name g -source [get_ports clk] -edges {{1 3 5}} \
+             [get_pins u_b/Y]\n"
+        ),
+    );
+    let ck = at(&mut t, "u_ff/CK");
+    let pins: Vec<_> = t.clock_net().pins_at(ck).to_vec();
+    assert_eq!(pins, [(ck, ClockId(1), Rf::Rise)]);
+    let a = at(&mut t, "u_b/A");
+    assert!(t.clock_net().is_member(a));
+    assert_eq!(
+        t.clock_net()
+            .reach_at(a)
+            .iter()
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
+        [ClockId(0)]
+    );
+}
+
+/// `src_*` on `ca`, `dst_*` on `cb`, in asynchronous groups. `u_s1 -> u_d1` crosses (no path
+/// is timed), `u_d1 -> u_d2` does not, and `u_and` joins a crossing and a local path into
+/// `u_d3`, which keeps the local one. `dout` is captured by `cb` from `u_s1`.
+fn crossing() -> sc_db::Snapshot {
+    design(
+        &[
+            (
+                "u_s1",
+                "DFF",
+                &[("CK", "n_ca"), ("D", "n_din"), ("Q", "n_s1")],
+            ),
+            (
+                "u_d1",
+                "DFF",
+                &[("CK", "n_cb"), ("D", "n_s1"), ("Q", "n_d1")],
+            ),
+            (
+                "u_d2",
+                "DFF",
+                &[("CK", "n_cb"), ("D", "n_d1"), ("Q", "n_d2")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_s1"), ("B", "n_d2"), ("Y", "n_y")],
+            ),
+            (
+                "u_d3",
+                "DFF",
+                &[("CK", "n_cb"), ("D", "n_y"), ("Q", "n_d3")],
+            ),
+            ("u_buf", "INV", &[("A", "n_s1"), ("Y", "n_o")]),
+        ],
+        &[
+            ("ca", PortDir::Input, "n_ca"),
+            ("cb", PortDir::Input, "n_cb"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+const CLOCKS: &str = "set_units -time ps -capacitance fF\n\
+                      create_clock -name ca -period 1000 -waveform {0 500} [get_ports ca]\n\
+                      create_clock -name cb -period 700 -waveform {0 350} [get_ports cb]\n\
+                      set_input_delay 100 -clock ca [get_ports din]\n\
+                      set_output_delay 50 -clock cb [get_ports dout]\n";
+
+#[test]
+fn async_groups_no_paths() {
+    let groups = "set_clock_groups -asynchronous -group ca -group cb\n";
+    let (mut t, _) = timer(&crossing(), &format!("{CLOCKS}{groups}"));
+    let (mut f, _) = timer(&crossing(), CLOCKS);
+    // The crossing endpoints have a slack without the groups and none with them.
+    for name in ["u_d1/D", "dout"] {
+        let v = at(&mut t, name);
+        for el in El::ALL {
+            assert!(t.slack(v, SC, el).unwrap().is_none(), "{name}");
+            let v = at(&mut f, name);
+            assert!(f.slack(v, SC, el).unwrap().is_some(), "{name}");
+        }
+    }
+    let notes = t.notes().unwrap().to_vec();
+    let n = only(&notes, GROUPS_ONLY.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert_eq!(
+        n.message,
+        "2 endpoints are reached only by clocks in other clock groups than their capture \
+         clocks and are not timed; first: `u_d1/D`, `dout`"
+    );
+    assert!(!codes(&notes).contains(&NO_LAUNCH.as_str()), "{notes:?}");
+    // A path inside one clock is timed as before.
+    let v = at(&mut t, "u_d2/D");
+    let w = at(&mut f, "u_d2/D");
+    assert_eq!(
+        t.slack(v, SC, El::Late).unwrap(),
+        f.slack(w, SC, El::Late).unwrap()
+    );
+    // `u_d3` keeps the path from `u_d2` and drops the one from `u_s1`: one launch tag of
+    // `cb`, with the slack of the path through `B`.
+    let v = at(&mut t, "u_d3/D");
+    let req = t.required(v, SC).unwrap();
+    let tags: Vec<_> = req
+        .iter()
+        .filter(|(_, r)| !r[El::Late.idx()][0].is_nan())
+        .map(|(id, _)| t.tags().unwrap().get(*id).unwrap().clock)
+        .collect();
+    assert_eq!(tags, [ClockId(1)]);
+    let s = t.slack(v, SC, El::Late).unwrap().unwrap();
+    let w = at(&mut f, "u_d3/D");
+    let s_all = f.slack(w, SC, El::Late).unwrap().unwrap();
+    assert!(s[0] >= s_all[0] && s[1] >= s_all[1], "{s:?} {s_all:?}");
+    // The worst slack leaves the crossings out.
+    let (wns, _) = t.wns_tns(SC, El::Late).unwrap();
+    let (wns_all, _) = f.wns_tns(SC, El::Late).unwrap();
+    assert!(wns.unwrap() > wns_all.unwrap());
+    // Every kind of group gives no paths.
+    for kind in ["-logically_exclusive", "-physically_exclusive"] {
+        let (mut t, _) = timer(
+            &crossing(),
+            &format!("{CLOCKS}set_clock_groups {kind} -group ca -group cb\n"),
+        );
+        let v = at(&mut t, "u_d1/D");
+        assert!(t.slack(v, SC, El::Late).unwrap().is_none(), "{kind}");
+    }
+}
+
+/// `clk` reaches `u_ff/CK` through the clock to gated clock arc of the clock gate: the gate
+/// output is a pin of the clock network and the flop captures on `clk`.
+#[test]
+fn clock_through_icg_is_clock_network() {
+    let snap = design(
+        &[
+            (
+                "u_g",
+                "ICG",
+                &[("CLK", "n_clk"), ("GATE", "n_en"), ("GCLK", "n_gclk")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_gclk"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "n_en"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, diags) = timer(
+        &snap,
+        &format!("{HEAD}set_input_delay 100 -clock clk [get_ports din]\n"),
+    );
+    assert!(!codes(&diags).contains(&"TIM0274"), "{diags:?}");
+    let gclk = at(&mut t, "u_g/GCLK");
+    assert!(t.clock_net().is_member(gclk));
+    let ck = at(&mut t, "u_ff/CK");
+    assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(0), Rf::Rise)]);
+    // No data arrival on the gated clock; the flop captures `din` at 1000.
+    let off = &t.values().unwrap().tag_off;
+    assert_eq!(off[gclk.0 as usize], off[gclk.0 as usize + 1]);
+    let d = at(&mut t, "u_ff/D");
+    let s = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, 0.0, 0.0) - 100.0,
+            1000.0 - setup(false, 0.0, 0.0) - 100.0,
+        ],
+    );
+}
+
+/// The enable of a clock gate is checked by the setup and hold arcs of the gate against its
+/// clock pin: `u_src/Q` drives `GATE` (1.5 fF), launched at 0 and captured at 1000 (setup)
+/// and 0 (hold).
+#[test]
+fn icg_enable_setup_hold_hand_values() {
+    let snap = design(
+        &[
+            (
+                "u_src",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_en")],
+            ),
+            (
+                "u_g",
+                "ICG",
+                &[("CLK", "n_clk"), ("GATE", "n_en"), ("GCLK", "n_gclk")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let (mut t, _) = timer(&snap, HEAD);
+    let g = at(&mut t, "u_g/GATE");
+    let ep = t.endpoints().iter().find(|e| e.vertex == g).unwrap();
+    assert_eq!(ep.kind, EndKind::IcgEnable);
+    assert_eq!(ep.check.len(), 2);
+    let (ar, af) = (ckq_d(true, 0.0, 1.5), ckq_d(false, 0.0, 1.5));
+    let (sr, sf) = (ckq_s(true, 1.5), ckq_s(false, 1.5));
+    let s = t.slack(g, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, sr, 0.0) - ar,
+            1000.0 - setup(false, sf, 0.0) - af,
+        ],
+    );
+    let h = t.slack(g, SC, El::Early).unwrap().unwrap();
+    close2(h, [ar - hold(true, sr), af - hold(false, sf)]);
+}
+
+/// `TIEHI` drives `u_ff/D` alone, `u_ff4/D` through an inverter and `u_and/A` next to a timed
+/// input: `u_ff/D` and `u_ff4/D` have no arrival and are not timed (`TIM0275`, not
+/// `TIM0505`), and `u_and` is timed through `B` only.
+fn tied() -> sc_db::Db {
+    design_db(
+        &[
+            ("u_t", "TIEHI", &[("HI", "n_hi")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_hi"), ("Q", "n_o")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_hi"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o2")],
+            ),
+            ("u_inv", "INV", &[("A", "n_c"), ("Y", "n_cy")]),
+            ("u_tinv", "INV", &[("A", "n_hi"), ("Y", "n_thi")]),
+            (
+                "u_ff4",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_thi"), ("Q", "n_o4")],
+            ),
+            (
+                "u_ff3",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_cy"), ("Q", "n_o3")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    )
+}
+
+#[test]
+fn tie_only_endpoint_unconstrained() {
+    let db = tied();
+    let (mut t, diags) = timer(
+        &db.snapshot(),
+        &format!("{HEAD}set_input_delay 100 -clock clk [get_ports din]\n"),
+    );
+    let n = only(&diags, TIED_ONLY.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert_eq!(
+        n.message,
+        "2 endpoints are reached only from constant nets and are not timed; first: `u_ff/D`, \
+         `u_ff4/D`"
+    );
+    let d = at(&mut t, "u_ff/D");
+    let i = t.endpoints().iter().position(|e| e.vertex == d).unwrap();
+    assert!(!t.is_constrained(i));
+    assert_eq!(t.arrival(d, SC).unwrap(), Vec::new());
+    assert!(t.slack(d, SC, El::Late).unwrap().is_none());
+    let notes = t.notes().unwrap().to_vec();
+    // `u_ff3/D` is behind a floating net, not a constant: it is `TIM0505`, not `TIM0275`.
+    let n = only(&notes, NO_LAUNCH.as_str());
+    assert!(n.message.ends_with("first: `u_ff3/D`"), "{}", n.message);
+    // The gate is timed from `din` alone: 100 plus the delay of B to Y.
+    let y = at(&mut t, "u_and/Y");
+    let arr = t.arrival(y, SC).unwrap();
+    assert_eq!(arr.len(), 1);
+    let ff2 = at(&mut t, "u_ff2/D");
+    assert!(t.slack(ff2, SC, El::Late).unwrap().is_some());
+    assert!(
+        !codes(&diags).contains(&UNCONSTRAINED.as_str()),
+        "{diags:?}"
+    );
+}
+
+/// The net arcs of a constant net are disabled: the net of a tie cell, and a net tied to a
+/// value in the database (`NetTable::constant`) that has a driver.
+#[test]
+fn const_net_disables_arcs() {
+    let mut db = tied();
+    let (t, _) = timer(&db.snapshot(), HEAD);
+    let net_arcs = |t: &Timer, sink: &str| {
+        let v = t.vertex(sink).unwrap();
+        t.graph()
+            .fanin
+            .row(v.0 as usize)
+            .iter()
+            .filter(|a| matches!(t.graph().arcs.kind[a.0 as usize], ArcKind::Net(_)))
+            .map(|a| t.graph().arcs.disabled[a.0 as usize])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(net_arcs(&t, "u_ff/D"), [true]);
+    assert_eq!(net_arcs(&t, "u_and/A"), [true]);
+    assert_eq!(net_arcs(&t, "u_and/B"), [false]);
+    assert_eq!(net_arcs(&t, "u_ff2/D"), [false]);
+    // Tie `n_y`, which `u_and` drives, to 0: its arc to `u_ff2/D` is disabled too, and
+    // `u_ff2/D` is reached only from constants.
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let n_y = (0..d.nets.len())
+        .map(sc_core::id::NetId::new)
+        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "n_y")
+        .unwrap();
+    let mut x = db.begin();
+    x.set_net_constant(n_y, Some(false)).unwrap();
+    let _ = x.commit("tie");
+    let (t, diags) = timer(&db.snapshot(), HEAD);
+    assert_eq!(net_arcs(&t, "u_ff2/D"), [true]);
+    let n = only(&diags, TIED_ONLY.as_str());
+    assert!(n.message.starts_with("3 endpoints"), "{}", n.message);
+}
+
+/// Pins with recovery, removal or minimum pulse width checks are listed as not checked, one
+/// note per kind with its issue; they are not endpoints and never pass.
+#[test]
+fn recovery_endpoint_unchecked_tim0509() {
+    let snap = design(
+        &[(
+            "u_r",
+            "DFFR",
+            &[
+                ("CK", "n_clk"),
+                ("D", "n_din"),
+                ("RB", "n_rb"),
+                ("Q", "n_o"),
+            ],
+        )],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("rb", PortDir::Input, "n_rb"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, diags) = timer(
+        &snap,
+        &format!("{HEAD}set_input_delay 100 -clock clk [get_ports {{din rb}}]\n"),
+    );
+    let msgs: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.code() == CHECK_NOT_DONE)
+        .map(|d| {
+            assert_eq!(d.severity(), Severity::Note);
+            d.message.as_str()
+        })
+        .collect();
+    assert_eq!(
+        msgs,
+        [
+            "1 pins have recovery or removal checks, which the timer does not do (#123); they \
+             are not checked; first: `u_r/RB`",
+            "1 pins have minimum pulse width checks, which the timer does not do (#124); they \
+             are not checked; first: `u_r/CK`",
+        ]
+    );
+    let rb = at(&mut t, "u_r/RB");
+    assert!(t.endpoints().iter().all(|e| e.vertex != rb));
+    assert!(t.slack(rb, SC, El::Late).unwrap().is_none());
+}
+
+/// `-multiply_by 3` of 1000 ps is 1000/3 ps, held exactly: the closest edges of the master and
+/// the generated clock are a third of the master period apart, not 1 fs.
+#[test]
+fn multiply_by_3_and_7_are_exact() {
+    for (master, n) in [(1000.0_f64, 3_u32), (10_000.0, 7)] {
+        let text = format!(
+            "set_units -time ps -capacitance fF\n\
+             create_clock -name clk -period {master} -waveform {{0 {}}} [get_ports clk]\n\
+             create_generated_clock -name div -source [get_ports clk] -multiply_by {n} \
+             [get_pins u_div/Q]\n",
+            master / 2.0
+        );
+        let (t, diags) = timer(&divider(), &text);
+        assert!(
+            !codes(&diags).contains(&COMMON_PERIOD_LONG.as_str()),
+            "{diags:?}"
+        );
+        let step = master / f64::from(n);
+        close(t.resolved().clocks[1].period, step);
+        let r = t.rel.get(ClockId(0), Rf::Rise, ClockId(1), Rf::Rise);
+        close(r.setup, step);
+        close(r.hold, 0.0);
+        let r = t.rel.get(ClockId(1), Rf::Rise, ClockId(0), Rf::Rise);
+        close(r.setup, step);
+        // The falling edge of the generated clock is half a step after its rising edge.
+        let r = t.rel.get(ClockId(0), Rf::Rise, ClockId(1), Rf::Fall);
+        close(r.setup, step / 2.0);
+    }
+}
+
+/// `-edges {5 7 10}` (BC09 Figure 7-16): edges beyond the first period of the master. With the
+/// master of 1000 ps the clock rises at 2000 and falls at 3000 with a period of 2500, so its
+/// falling edge one period earlier is at 500.
+#[test]
+fn edges_beyond_one_period() {
+    let (mut t, _) = generated("-edges {5 7 10}", "");
+    assert_eq!(waveform(&t), (2500.0, vec![2000.0, 3000.0]));
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 2000.0);
+    // The edges of the two clocks meet on a grid of 500 (gcd of 1000 and 2500), and the
+    // falling edge of `div` at 3000 is on it, so the closest falling edge after a rising edge
+    // of the master is 500 later.
+    let r = t.rel.get(ClockId(0), Rf::Rise, ClockId(1), Rf::Fall);
+    close(r.setup, 500.0);
+}
+
+/// A divider clocked by the inverted master counts the edges of the master as its clock pin
+/// sees them: it rises at the falling edge of `clk` (500) and falls one master period later.
+#[test]
+fn an_inverted_source_counts_the_inverted_master() {
+    let snap = design(
+        &[
+            ("u_ci", "INV", &[("A", "n_clk"), ("Y", "n_clkb")]),
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clkb"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_pins u_div/CK] -divide_by 2 \
+             [get_pins u_div/Q]\n"
+        ),
+    );
+    assert_eq!(waveform(&t), (2000.0, vec![500.0, 1500.0]));
+    assert_eq!(
+        t.resolved().clocks[1]
+            .generated
+            .as_ref()
+            .unwrap()
+            .master_edge,
+        [Rf::Fall, Rf::Fall]
+    );
+    close(clock_at(&mut t, "u_ff/CK", Rf::Rise), 500.0);
+    // Through a non-unate arc the source pin sees both polarities: `TIM0279`.
+    let snap = design(
+        &[
+            ("u_ci", "NU", &[("A", "n_clk"), ("Y", "n_clkb")]),
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clkb"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let e = timer_with(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_pins u_div/CK] -divide_by 2 \
+             [get_pins u_div/Q]\n"
+        ),
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), GEN_SOURCE_BOTH);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: its master clock `clk` reaches its source pin `u_div/CK` as both \
+         a rising and a falling clock"
+    );
+}
+
+/// A source pin that the master reaches only as data (an input of a gate that is not a buffer)
+/// is not reached through the clock network: `TIM0271`.
+#[test]
+fn a_source_the_master_reaches_as_data_is_tim0271() {
+    let snap = design(
+        &[
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_clk"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_y"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let e = timer_with(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_pins u_and/A] -divide_by 2 \
+             [get_pins u_div/Q]\n"
+        ),
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), GEN_SOURCE_UNREACHED);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: no clock defined before it reaches its source pin `u_and/A` \
+         through the clock network"
+    );
+}
+
+/// A toggle divider: `u_div/Q` is the generated clock and feeds its own `D` through an
+/// inverter. The feedback is data that the master launches at `u_div/CK` through the clock to
+/// output arc; the generated clock does not start as data at `D` and gives no `TIM0274`.
+#[test]
+fn a_toggle_divider_feedback_is_master_data() {
+    let snap = design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_db"), ("Q", "n_div")],
+            ),
+            ("u_dinv", "INV", &[("A", "n_div"), ("Y", "n_db")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, diags) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
+             [get_pins u_div/Q]\n"
+        ),
+    );
+    assert!(
+        !codes(&diags).contains(&CLOCK_AT_DATA.as_str()),
+        "{diags:?}"
+    );
+    let a = at(&mut t, "u_dinv/A");
+    assert!(!t.clock_net().is_member(a));
+    let ck = at(&mut t, "u_ff/CK");
+    assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(1), Rf::Rise)]);
+    // `u_div/Q` drives `u_dinv/A` (2 fF) and `u_ff/CK` (1 fF); the inverter drives `D` (1.5).
+    let (qr, qf) = (ckq_d(true, 0.0, 3.0), ckq_d(false, 0.0, 3.0));
+    let (sr, sf) = (ckq_s(true, 3.0), ckq_s(false, 3.0));
+    let (dr, df) = (qf + inv_d(true, sf, 1.5), qr + inv_d(false, sr, 1.5));
+    let (dsr, dsf) = (inv_s(true, sf, 1.5), inv_s(false, sr, 1.5));
+    let d = at(&mut t, "u_div/D");
+    let arr = t.arrival(d, SC).unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(t.tags().unwrap().get(arr[0].0).unwrap().clock, ClockId(0));
+    let s = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, dsr, 0.0) - dr,
+            1000.0 - setup(false, dsf, 0.0) - df,
+        ],
+    );
+}
+
+/// `TOGGLE_SDC` on [`buffered_toggle`].
+const TOGGLE_SDC: &str = "set_units -time ps -capacitance fF\n\
+    create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
+    create_generated_clock -name div -source [get_ports clk] -divide_by 2 [get_pins u_div/Q]\n";
+
+/// A toggle divider behind a buffer (two inverters): `u_div/Q -> u_b1 -> u_b2 -> {u_ff/CK,
+/// u_fb -> u_div/D}`.
+fn buffered_toggle() -> sc_db::Db {
+    design_db(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_db"), ("Q", "n_div")],
+            ),
+            ("u_b1", "INV", &[("A", "n_div"), ("Y", "n_b1")]),
+            ("u_b2", "INV", &[("A", "n_b1"), ("Y", "n_b2")]),
+            ("u_fb", "INV", &[("A", "n_b2"), ("Y", "n_db")]),
+            ("u_ff", "DFF", &[("CK", "n_b2"), ("D", "n_o"), ("Q", "n_o")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    )
+}
+
+/// Every kept pin of a generated clock on a register output carries the data the register
+/// launches: through the buffer the feedback still reaches `u_div/D`, from the formulas.
+#[test]
+fn a_buffered_toggle_divider_keeps_its_feedback() {
+    let db = buffered_toggle();
+    let (mut t, diags) = timer(&db.snapshot(), TOGGLE_SDC);
+    assert!(
+        !codes(&diags).contains(&CLOCK_AT_DATA.as_str()),
+        "{diags:?}"
+    );
+    let ck = at(&mut t, "u_ff/CK");
+    assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(1), Rf::Rise)]);
+    // u_div/Q drives u_b1/A (2 fF); u_b1 drives u_b2/A (2); u_b2 drives u_ff/CK (1) and u_fb/A
+    // (2); u_fb drives u_div/D (1.5).
+    let (q, qs) = (
+        [ckq_d(true, 0.0, 2.0), ckq_d(false, 0.0, 2.0)],
+        [ckq_s(true, 2.0), ckq_s(false, 2.0)],
+    );
+    let inv = |a: [f64; 2], s: [f64; 2], c: f64| {
+        (
+            [a[1] + inv_d(true, s[1], c), a[0] + inv_d(false, s[0], c)],
+            [inv_s(true, s[1], c), inv_s(false, s[0], c)],
+        )
+    };
+    let (a1, s1) = inv(q, qs, 2.0);
+    let (a2, s2) = inv(a1, s1, 3.0);
+    let (a3, s3) = inv(a2, s2, 1.5);
+    let d = at(&mut t, "u_div/D");
+    let s = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, s3[0], 0.0) - a3[0],
+            1000.0 - setup(false, s3[1], 0.0) - a3[1],
+        ],
+    );
+    // The buffer output is in the network and carries the data too; the clock pin does not.
+    let y = at(&mut t, "u_b2/Y");
+    assert!(t.clock_net().is_member(y) && !t.clock_net().is_ideal(y));
+    assert!(t.clock_net().is_ideal(ck));
+    close2(late(&mut t, "u_b2/Y"), a2);
+}
+
+/// A local edit of the buffered divider: a sync with `timing.check_full` agrees with a fresh
+/// timer, and after a netlist edit that builds again the feedback is still timed.
+#[test]
+fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
+    use sc_core::geom::{Orient, Point};
+    let mut db = buffered_toggle();
+    let k = crate::knobs::TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..knobs()
+    };
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", crate::timer::tests::parse(TOGGLE_SDC).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    let (mut t, _) = Timer::from_db(
+        &db,
+        &k,
+        &crate::knobs::WireKnobs::default(),
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    t.update(&sc_kernel::Job::new(None)).unwrap();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let inst = |name: &str| {
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+            .unwrap()
+    };
+    let (fb, ff) = (inst("u_fb"), inst("u_ff"));
+    let mut x = db.begin();
+    x.place(
+        fb,
+        Point { x: 90_000, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    t.sync(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 0);
+    let fresh = |db: &sc_db::Db| {
+        let (mut f, _) = Timer::from_db(
+            db,
+            &k,
+            &crate::knobs::WireKnobs::default(),
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+        let v = at(&mut f, "u_div/D");
+        f.slack(v, SC, El::Late).unwrap()
+    };
+    let v = at(&mut t, "u_div/D");
+    let got = t.slack(v, SC, El::Late).unwrap();
+    assert!(got.is_some());
+    assert_eq!(got, fresh(&db));
+    // A netlist edit that changes the kept network: `u_ff/CK` reads `u_b1`, so `u_b2` leaves
+    // the clock network and is only a data path to the feedback. The timer builds again, and
+    // `u_b2/Y` now carries data and no clock.
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let pin_ck = (0..d.pins.len())
+        .map(sc_core::id::PinId::new)
+        .find(|&p| *d.pins.inst.get(p.raw()) == ff && db.name(*d.pins.port.get(p.raw())) == "CK")
+        .unwrap();
+    let n_b1 = (0..d.nets.len())
+        .map(sc_core::id::NetId::new)
+        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "n_b1")
+        .unwrap();
+    let before = t.incr_stats().rebuilds;
+    let mut x = db.begin();
+    x.connect(pin_ck, Some(n_b1)).unwrap();
+    let _ = x.commit("rewire");
+    t.sync(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert!(t.incr_stats().rebuilds > before);
+    let y = at(&mut t, "u_b2/Y");
+    assert!(!t.clock_net().is_member(y));
+    let v = at(&mut t, "u_div/D");
+    let got = t.slack(v, SC, El::Late).unwrap();
+    assert!(got.is_some());
+    assert_eq!(got, fresh(&db));
+}
+
+/// Two `-source` pins that the master reaches with opposite polarities, each through unate
+/// arcs: `TIM0281` names the pair. A non-unate arc stays `TIM0279`.
+#[test]
+fn source_pins_of_opposite_polarity_are_tim0281() {
+    let snap = design(
+        &[
+            ("u_ci", "INV", &[("A", "n_clk"), ("Y", "n_clkb")]),
+            (
+                "u_a",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_qa")],
+            ),
+            (
+                "u_b",
+                "DFF",
+                &[("CK", "n_clkb"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let e = timer_with(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_pins {{u_a/CK u_b/CK}}] \
+             -divide_by 2 [get_pins u_b/Q]\n"
+        ),
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), GEN_SOURCE_OPPOSITE);
+    assert_eq!(
+        e.message,
+        "generated clock `div`: its master clock `clk` reaches its source pins `u_a/CK` and \
+         `u_b/CK` with opposite polarities"
+    );
+}
+
+/// A chain of `-multiply_by` factors whose product is finer than 2^-40 fs: `TIM0280`.
+#[test]
+fn a_too_fine_multiply_chain_is_tim0280() {
+    let e = timer_with(
+        &divider(),
+        &format!(
+            "{HEAD}create_generated_clock -name m1 -source [get_ports clk] -multiply_by 2097152 \
+             [get_pins u_div/Q]\n\
+             create_generated_clock -name m2 -source [get_pins u_ff/CK] -multiply_by 1048576 \
+             [get_pins u_ff/Q]\n"
+        ),
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), GEN_TOO_FINE);
+    assert_eq!(
+        e.message,
+        "generated clock `m2`: its edges cannot be held exactly in 2^-40 fs and 128 bits"
+    );
+}
+
+/// Two clocks that each fit but whose times on their common fraction of a femtosecond do not
+/// fit 128 bits: `TIM0282` names the pair, never a saturated relation.
+#[test]
+fn a_relation_that_cannot_be_exact_is_tim0282() {
+    let snap = design(
+        &[
+            (
+                "u_g1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_g1")],
+            ),
+            (
+                "u_g2",
+                "DFF",
+                &[("CK", "n_g1"), ("D", "n_din"), ("Q", "n_g2")],
+            ),
+            (
+                "u_g3",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_g3")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let e = timer_with(
+        &snap,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 1000000000000000 [get_ports clk]\n\
+         create_generated_clock -name a -source [get_ports clk] -multiply_by 1048576 \
+         [get_pins u_g1/Q]\n\
+         create_generated_clock -name b -source [get_pins u_g2/CK] -multiply_by 1048576 \
+         [get_pins u_g2/Q]\n\
+         create_generated_clock -name c -source [get_ports clk] -edges {1 2 4000000001} \
+         [get_pins u_g3/Q]\n",
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), RELATION_TOO_FINE);
+    assert_eq!(
+        e.message,
+        "clocks `b` and `c`: their edges on a common fraction of a femtosecond do not fit 128 \
+         bits, so their setup and hold relation cannot be exact"
+    );
+}
+
+/// `TIM0276` names non-unate arcs of the final clock network only: a non-unate arc on the
+/// feedback of a divider, which the trace drops, is not reported.
+#[test]
+fn a_dropped_non_unate_arc_is_not_tim0276() {
+    let snap = design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_db"), ("Q", "n_div")],
+            ),
+            ("u_fb", "NU", &[("A", "n_div"), ("Y", "n_db")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let (_, diags) = timer(&snap, TOGGLE_SDC);
+    assert!(
+        !codes(&diags).contains(&CLOCK_NON_UNATE.as_str()),
+        "{diags:?}"
+    );
+}
+
+/// A generated clock on a register output behind a clock gate: the gate output is in the
+/// network of the clock, not between its source and a clock pin, so it carries no data of the
+/// register and a clock that reaches a gate input from there starts as data (`TIM0274`), as it
+/// would from a clock defined on a port.
+#[test]
+fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
+    let snap = design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+            (
+                "u_g",
+                "ICG",
+                &[("CLK", "n_div"), ("GATE", "n_din"), ("GCLK", "n_gclk")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_gclk"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_gclk"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_x",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_ox")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let (mut t, diags) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
+             [get_pins u_div/Q]\n"
+        ),
+    );
+    let n = only(&diags, CLOCK_AT_DATA.as_str());
+    assert_eq!(
+        n.message,
+        "clock `div` reaches pin `u_and/A`, which is not a clock pin or an input of a buffer, \
+         inverter or clock gate; the clock is timed as data from there"
+    );
+    let gclk = at(&mut t, "u_g/GCLK");
+    assert!(t.clock_net().is_ideal(gclk));
+    let q = at(&mut t, "u_div/Q");
+    assert!(t.clock_net().is_member(q) && !t.clock_net().is_ideal(q));
+    // The clock reaches `u_x/D` as data from `u_and/A`.
+    let d = at(&mut t, "u_x/D");
+    let arr = t.arrival(d, SC).unwrap();
+    assert!(
+        arr.iter()
+            .any(|(id, _)| t.tags().unwrap().get(*id).unwrap().clock == ClockId(1)),
+        "{arr:?}"
+    );
+}
+
+/// Chains of `-multiply_by` to 2^40 and to 3^24 fit one by one, and their common fraction of a
+/// femtosecond (above 2^64) is no reason for `TIM0282`: the relation is exact.
+#[test]
+fn a_common_fraction_above_64_bits_is_exact() {
+    let snap = design(
+        &[
+            (
+                "u_a1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_a1")],
+            ),
+            (
+                "u_a2",
+                "DFF",
+                &[("CK", "n_a1"), ("D", "n_din"), ("Q", "n_a2")],
+            ),
+            (
+                "u_b1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_b1")],
+            ),
+            (
+                "u_b2",
+                "DFF",
+                &[("CK", "n_b1"), ("D", "n_din"), ("Q", "n_b2")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+        ],
+    );
+    let (t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name a1 -source [get_ports clk] -multiply_by 1048576 \
+             [get_pins u_a1/Q]\n\
+             create_generated_clock -name a2 -source [get_pins u_a2/CK] -multiply_by 1048576 \
+             [get_pins u_a2/Q]\n\
+             create_generated_clock -name b1 -source [get_ports clk] -multiply_by 531441 \
+             [get_pins u_b1/Q]\n\
+             create_generated_clock -name b2 -source [get_pins u_b2/CK] -multiply_by 531441 \
+             [get_pins u_b2/Q]\n"
+        ),
+    );
+    // Both rise at 0 and their periods are 1000 ps over 2^40 and over 3^24, so the closest
+    // rising edges are 1000 ps over 2^40 * 3^24 apart.
+    let r = t.rel.get(ClockId(2), Rf::Rise, ClockId(4), Rf::Rise);
+    close(r.setup * 2_f64.powi(40) * 3_f64.powi(24) / 1000.0, 1.0);
+    close(r.hold, 0.0);
+}

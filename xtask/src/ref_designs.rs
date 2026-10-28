@@ -559,14 +559,6 @@ fn print_notes(t: &Timing) {
     }
 }
 
-/// The error line of an unresolved `set_clock_groups` (`TIM0203`) in a failure of `sc`, which is
-/// the only failure that is a result in the table. Any other failure is returned as an error.
-pub fn unresolved_clock_groups(text: &str) -> Option<String> {
-    text.lines()
-        .find(|l| l.starts_with("error[TIM0203]") && l.contains("`set_clock_groups`"))
-        .map(str::to_owned)
-}
-
 /// The design `name` of the configuration, its SDC and its output folder (created empty).
 fn prepare<'a>(
     t: &Tools,
@@ -667,44 +659,23 @@ fn equivalence(
 }
 
 /// Times the netlist of `dir` with `OpenSTA` and `sc` for the SDC `sdc` (`sdc_rel` in the report).
-/// `sc` does not resolve `set_clock_groups` yet, so a design that has it is timed with the full
-/// SDC by `OpenSTA` and, for the comparison of the two timers, also with a copy of the SDC without
-/// that command by both.
 fn timing(t: &Tools, design: &Design, name: &str, sdc: (&str, &Path), dir: &Path) -> Result<()> {
     let (sdc_rel, sdc) = sdc;
     let netlist = dir.join("netlist.v");
-    let mut variants = vec![(sdc_rel.to_owned(), sdc.to_path_buf(), true)];
-    if let Some(stripped) = without_clock_groups(&std::fs::read_to_string(sdc)?) {
-        let copy = dir.join("without_clock_groups.sdc");
-        std::fs::write(&copy, stripped)?;
-        variants.push((format!("{sdc_rel} without set_clock_groups"), copy, false));
-    }
     let lib = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     println!("  timing, no wires (ns; TNS is the sum of the negative slacks):");
     println!("{HEADER}");
-    for (n, (label, file, full)) in variants.iter().enumerate() {
-        let script = dir.join(format!("sta{n}.tcl"));
-        std::fs::write(&script, sta_script(&lib, &netlist, &design.top, file))?;
-        let sta_text = run_sta(&t.sta, &script, &dir.join(format!("sta{n}.log")))?;
-        let sta = parse_sta(&sta_text)
-            .with_context(|| format!("no slack in the OpenSTA output:\n{sta_text}"))?;
-        println!("  SDC: {label}");
-        println!("{}", row(name, "OpenSTA", &sta));
-        for (who, mode) in [("sc correlate", "correlate"), ("sc estimate", "estimate")] {
-            let work = dir.join(format!("v{n}"));
-            match ours(&t.sc, &t.sclib, &work, &netlist, file, mode) {
-                Ok(r) => {
-                    println!("{}", row(name, who, &r));
-                    print_notes(&r);
-                }
-                Err(e) => match unresolved_clock_groups(&format!("{e:#}")) {
-                    Some(line) if *full => {
-                        println!("{name:<14} {who:<18} not timed: {line}");
-                    }
-                    _ => return Err(e),
-                },
-            }
-        }
+    let script = dir.join("sta.tcl");
+    std::fs::write(&script, sta_script(&lib, &netlist, &design.top, sdc))?;
+    let sta_text = run_sta(&t.sta, &script, &dir.join("sta.log"))?;
+    let sta = parse_sta(&sta_text)
+        .with_context(|| format!("no slack in the OpenSTA output:\n{sta_text}"))?;
+    println!("  SDC: {sdc_rel}");
+    println!("{}", row(name, "OpenSTA", &sta));
+    for (who, mode) in [("sc correlate", "correlate"), ("sc estimate", "estimate")] {
+        let r = ours(&t.sc, &t.sclib, dir, &netlist, sdc, mode)?;
+        println!("{}", row(name, who, &r));
+        print_notes(&r);
     }
     Ok(())
 }
@@ -715,24 +686,6 @@ fn pinned(t: &Tools, cfg: &Config, listed: &[Pinned], name: &str, limit: u64) ->
     let text = synthesise_twice(t, cfg, name, &dir)?;
     equivalence(t, cfg, name, &text, &dir, limit)?;
     timing(t, design, name, (&sdc_rel, &sdc), &dir)
-}
-
-/// The SDC text without its `set_clock_groups` commands, or `None` when it has none. A command
-/// is one line here.
-pub fn without_clock_groups(sdc: &str) -> Option<String> {
-    if !sdc
-        .lines()
-        .any(|l| l.trim_start().starts_with("set_clock_groups"))
-    {
-        return None;
-    }
-    let mut out: String = sdc
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("set_clock_groups"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    out.push('\n');
-    Some(out)
 }
 
 /// The clocks that an SDC creates with `create_clock -name N -period P [get_ports X]`. `P` is a
@@ -1000,16 +953,6 @@ mod tests {
         let _: toml::Value = toml::from_str(&f).unwrap();
     }
 
-    #[test]
-    fn clock_groups_are_stripped_only_when_present() {
-        let s = "create_clock -name a -period 1 x\nset_clock_groups -asynchronous -group a -group b\nset_load 1 y\n";
-        assert_eq!(
-            without_clock_groups(s).as_deref(),
-            Some("create_clock -name a -period 1 x\nset_load 1 y\n")
-        );
-        assert_eq!(without_clock_groups("set_load 1 y\n"), None);
-    }
-
     fn listed() -> PinnedFile {
         toml::from_str(include_str!("../../bench/designs.toml")).unwrap()
     }
@@ -1074,15 +1017,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("shortest period"), "{e}");
-    }
-
-    #[test]
-    fn only_the_unresolved_clock_groups_error_is_a_result() {
-        let ok = "step report\nerror[TIM0203]: `set_clock_groups` is not resolved yet; issue #201 adds it\n";
-        assert!(unresolved_clock_groups(ok).is_some());
-        let other = "error[TIM0203]: `set_false_path` is not resolved yet; issue #200 adds it\n";
-        assert_eq!(unresolved_clock_groups(other), None);
-        assert_eq!(unresolved_clock_groups("error[VLG0001]: bad\n"), None);
     }
 
     #[test]

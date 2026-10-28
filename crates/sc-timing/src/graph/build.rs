@@ -201,9 +201,11 @@ impl Graph {
 
         // Net arcs.
         let mut floating = Vec::new();
+        let mut ties = vec![false; input.nets.len()];
         for (i, net) in input.nets.iter().enumerate() {
             let idx = NetIdx(to_u32(i, "nets")?);
             let Some(driver) = net.driver else {
+                ties[i] = net.constant.is_some();
                 // A net tied to a constant has a value, so its sinks are not startpoints
                 // without one.
                 if !net.sinks.is_empty() && net.constant.is_none() {
@@ -212,8 +214,23 @@ impl Graph {
                 continue;
             };
             let f = pos(driver)?;
+            // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
+            // (the arc enable of scenario 0; case analysis will disable more, #127).
+            let rec = &input.pins[f as usize];
+            let tie = net.constant.is_some()
+                || match (rec.cell, rec.lib_pin) {
+                    (Some(c), Some(k)) => match &input.cells[c as usize].model {
+                        CellModel::Lib(id) => lib.pin_tie(*id, k),
+                        CellModel::Arcs(_) => false,
+                    },
+                    _ => false,
+                };
+            ties[i] = tie;
             for &s in &net.sinks {
                 push(&mut arcs, f, pos(s)?, ArcKind::Net(idx), false);
+                if let Some(d) = arcs.disabled.last_mut() {
+                    *d = tie;
+                }
             }
         }
         to_u32(arcs.len(), "arcs")?;
@@ -290,6 +307,7 @@ impl Graph {
             name_id: input.nets.iter().map(|x| x.name_id).collect(),
             driver,
             sinks,
+            tie: ties,
         };
 
         let vertex_src: Vec<SrcPin> = order.iter().map(|&p| src[p as usize]).collect();

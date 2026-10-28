@@ -20,7 +20,8 @@ fn clock(name: &str, period: f64, edges: &[f64]) -> Clock {
         period,
         edges: edges.to_vec(),
         sources: vec![VertexId(7)],
-        master: None,
+        generated: None,
+        exact: None,
     }
 }
 
@@ -51,14 +52,14 @@ fn the_setup_edge_is_the_nearest_capture_edge_strictly_after_the_launch() {
 #[test]
 fn one_clock_has_a_full_period_for_setup_and_a_zero_hold_gap() {
     let c = clock("c", 10.0, &[0.0, 5.0]);
-    let r = relation(&c, Rf::Rise, &c, Rf::Rise);
+    let r = relation(&c, Rf::Rise, &c, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (10.0, 0.0));
     // Rising launch, falling capture: half a period to setup, and the hold edge is the falling
     // edge before the launch, 5 ps earlier.
-    let r = relation(&c, Rf::Rise, &c, Rf::Fall);
+    let r = relation(&c, Rf::Rise, &c, Rf::Fall).unwrap();
     assert_eq!((r.setup, r.hold), (5.0, 5.0));
     // Falling launch, rising capture: the next rising edge is 5 ps later.
-    let r = relation(&c, Rf::Fall, &c, Rf::Rise);
+    let r = relation(&c, Rf::Fall, &c, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (5.0, 5.0));
 }
 
@@ -69,11 +70,11 @@ fn one_clock_has_a_full_period_for_setup_and_a_zero_hold_gap() {
 fn the_relation_takes_the_tightest_launch_over_the_common_period() {
     let slow = clock("slow", 10.0, &[0.0, 5.0]);
     let fast = clock("fast", 4.0, &[0.0, 2.0]);
-    let r = relation(&slow, Rf::Rise, &fast, Rf::Rise);
+    let r = relation(&slow, Rf::Rise, &fast, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (2.0, 0.0));
     // The 4 ps clock launches at 0, 4, 8, 12, 16 and the 10 ps clock captures at 10 and 20:
     // gaps 10, 6, 2, 8, 4. Setup 2 (the launch at 8). Hold: 10 - 10 = 0.
-    let r = relation(&fast, Rf::Rise, &slow, Rf::Rise);
+    let r = relation(&fast, Rf::Rise, &slow, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (2.0, 0.0));
 }
 
@@ -82,7 +83,7 @@ fn a_waveform_with_a_late_edge_shifts_the_relation() {
     // Launch rises at 3, capture rises at 1 (period 10 both): the capture edge after 3 is 11.
     let l = clock("l", 10.0, &[3.0, 8.0]);
     let c = clock("c", 10.0, &[1.0, 6.0]);
-    let r = relation(&l, Rf::Rise, &c, Rf::Rise);
+    let r = relation(&l, Rf::Rise, &c, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (8.0, 2.0));
 }
 
@@ -92,10 +93,10 @@ fn a_waveform_with_a_late_edge_shifts_the_relation() {
 fn a_long_common_period_is_exact() {
     let a = clock("a", 1.0, &[0.0, 0.5]);
     let b = clock("b", 5000.001, &[0.0, 2500.0]);
-    let r = relation(&a, Rf::Rise, &b, Rf::Rise);
+    let r = relation(&a, Rf::Rise, &b, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (0.001, 0.0));
     // The falling edge of `b` at 2500 ps: (2500 - 0) mod 0.001 ps is 0 again.
-    let r = relation(&a, Rf::Rise, &b, Rf::Fall);
+    let r = relation(&a, Rf::Rise, &b, Rf::Fall).unwrap();
     assert_eq!(r.setup, 0.001);
     let res = Resolved {
         clocks: vec![a, b],
@@ -142,10 +143,10 @@ fn a_very_long_common_period_is_a_note() {
 fn clocks_that_are_not_commensurate_in_picoseconds() {
     let a = clock("a", 3000.0, &[0.0, 1500.0]);
     let b = clock("b", 3333.3, &[0.0, 1666.65]);
-    let r = relation(&a, Rf::Rise, &b, Rf::Rise);
+    let r = relation(&a, Rf::Rise, &b, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (0.3, 0.0));
     let late = clock("late", 3333.3, &[0.1, 1666.65]);
-    let r = relation(&a, Rf::Rise, &late, Rf::Rise);
+    let r = relation(&a, Rf::Rise, &late, Rf::Rise).unwrap();
     assert_eq!((r.setup, r.hold), (0.1, 0.2));
 }
 
@@ -190,7 +191,7 @@ mod brute {
             let (want_setup, want_hold) = by_definition(
                 i64::from(pl), i64::from(first(le, rl, wl)), i64::from(pc), i64::from(first(ce, rc, wc)),
             );
-            let got = relation(&l, le, &c, ce);
+            let got = relation(&l, le, &c, ce).unwrap();
             let exact = |x: i64| f64::from(i32::try_from(x).unwrap());
             prop_assert_eq!((got.setup, got.hold), (exact(want_setup), exact(want_hold)));
         }

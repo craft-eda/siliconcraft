@@ -608,7 +608,7 @@ impl Timer {
                                 }));
                             }
                         }
-                    } else if !self.clk.is_member(uid) {
+                    } else if !self.clk.is_ideal(uid) {
                         for in_rf in Rf::ALL {
                             if !out_edges(rec.sense, in_rf).contains(&rf) {
                                 continue;

@@ -89,6 +89,9 @@ pub struct PinRec {
     pub cap_ff: [f64; 2],
     /// The thresholds of the pin.
     pub thresholds: PinThr,
+    /// The pin is the output of a tie cell: an output whose function has no variable and
+    /// that has no three-state condition, so its net is a constant.
+    pub tie: bool,
 }
 
 /// A cell of a packed library.
@@ -181,6 +184,19 @@ const UNTIMED: [(ArcKind, &str); 7] = [
     (ArcKind::MinPulseWidth, "#124"),
 ];
 
+/// Whether `pin` is the output of a tie cell: an output pin whose function has no variable (a
+/// constant 0 or 1) and that has no three-state condition.
+fn is_tie(pin: &sc_db::library::MasterPin) -> bool {
+    use sc_db::library::{Function, PinDirection};
+    pin.direction == PinDirection::Output
+        && pin.three_state.is_none()
+        && match &pin.function {
+            Some(Function::TruthTable { vars, .. }) => vars.is_empty(),
+            Some(Function::Aig(a)) => a.vars.is_empty(),
+            None => false,
+        }
+}
+
 impl PackedLib {
     /// Packs the timing data of every cell of `libs`.
     ///
@@ -210,6 +226,7 @@ impl PackedLib {
                             pin.fall_cap_ff.unwrap_or(pin.cap_ff),
                         ],
                         thresholds: PinThr::new(&lib.thresholds, &pin.thresholds),
+                        tie: is_tie(pin),
                     });
                 }
                 let arc_start = to_u32(p.arcs.len())?;
@@ -450,6 +467,14 @@ impl PackedLib {
     #[must_use]
     pub fn pin_cap_ff(&self, id: LibCellId, pin: u16, rf: Rf) -> f64 {
         self.pins_of(id)[usize::from(pin)].cap_ff[rf.idx()]
+    }
+
+    /// Whether pin `pin` of cell `id` is the output of a tie cell ([`PinRec::tie`]).
+    #[must_use]
+    pub fn pin_tie(&self, id: LibCellId, pin: u16) -> bool {
+        self.pins_of(id)
+            .get(usize::from(pin))
+            .is_some_and(|p| p.tie)
     }
 
     /// The fit of `a`, if it has one.

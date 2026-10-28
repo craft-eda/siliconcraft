@@ -104,14 +104,32 @@ pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
 /// A table uses a variable that its table kind does not allow.
 pub const TABLE_VAR_NOT_ALLOWED: Code = Code::error("TIM0306");
 
+/// More than one candidate master clock reaches the source pins of a generated clock.
+pub const GEN_MASTER_UNCLEAR: Code = Code::error("TIM0270");
+/// No candidate master clock reaches the source pins of a generated clock.
+pub const GEN_SOURCE_UNREACHED: Code = Code::error("TIM0271");
+/// A `set_clock_groups` has a single group.
+pub const GROUPS_SINGLE: Code = Code::error("TIM0272");
+/// A `set_clock_groups` has `-allow_paths`.
+pub const GROUPS_ALLOW_PATHS: Code = Code::error("TIM0273");
 /// A clock reaches a pin that is not a clock pin and not a buffer, inverter or clock gate input.
 pub const CLOCK_AT_DATA: Code = Code::warning("TIM0274");
+/// Endpoints that only constant nets reach are not timed.
+pub const TIED_ONLY: Code = Code::note("TIM0275");
 /// A clock goes through a non-unate arc, so its polarity at the pins behind it is both edges.
 pub const CLOCK_NON_UNATE: Code = Code::note("TIM0276");
 /// A clock has a period or a waveform the timer cannot use.
 pub const CLOCK_WAVEFORM_BAD: Code = Code::error("TIM0277");
 /// A clock has more than one pulse per period.
 pub const CLOCK_MULTI_PULSE: Code = Code::error("TIM0278");
+/// The master of a generated clock reaches its source pin with both polarities.
+pub const GEN_SOURCE_BOTH: Code = Code::error("TIM0279");
+/// The edges of a generated clock cannot be held exactly.
+pub const GEN_TOO_FINE: Code = Code::error("TIM0280");
+/// The master of a generated clock reaches two of its source pins with opposite polarities.
+pub const GEN_SOURCE_OPPOSITE: Code = Code::error("TIM0281");
+/// The setup and hold relation of two clocks cannot be computed exactly.
+pub const RELATION_TOO_FINE: Code = Code::error("TIM0282");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 // `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
@@ -129,6 +147,10 @@ pub const LATCH_UNSETTLED: Code = Code::warning("TIM0507");
 /// Latches on a loop of latches with no fixed point have their borrow clipped at the end of the
 /// window.
 pub const LATCH_LOOP_CLIPPED: Code = Code::warning("TIM0508");
+/// Pins with a check of a kind the timer does not do are not checked.
+pub const CHECK_NOT_DONE: Code = Code::note("TIM0509");
+/// Endpoints that only paths between clocks of exclusive clock groups reach are not timed.
+pub const GROUPS_ONLY: Code = Code::note("TIM0510");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -254,8 +276,8 @@ pub const CODES: &[CodeInfo] = &[
         code: CMD_NOT_YET,
         summary: "constraint command not resolved yet",
         explanation: "The constraint file has a command or an argument form that the timer \
-                      does not resolve yet: generated clocks and clock groups, and false \
-                      paths, multicycle paths and maximum delays. The message names the \
+                      does not resolve yet: false paths, multicycle paths and maximum delays, \
+                      and `all_registers` with a clock filter. The message names the \
                       command and the work that adds it. The command is never ignored. \
                       Remove it to time the rest. Severity: error.",
     },
@@ -333,9 +355,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CLOCK_TWICE,
         summary: "clock defined twice",
-        explanation: "A `create_clock` reuses the name of an earlier clock, or puts a clock on \
-                      a source that already has one without `-add`. The timer does not replace \
-                      clocks. The message names the clock and the earlier definition. Give the \
+        explanation: "A `create_clock` or `create_generated_clock` reuses the name of an \
+                      earlier clock, or puts a clock on pins or ports that already have one \
+                      without `-add`. The timer does not replace clocks. The message names the clock and the earlier definition. Give the \
                       clock a new name and `-add`, or remove the earlier command. \
                       Severity: error.",
     },
@@ -531,6 +553,41 @@ pub const CODES: &[CodeInfo] = &[
                       layers to the technology file. Severity: error.",
     },
     CodeInfo {
+        code: GEN_MASTER_UNCLEAR,
+        summary: "generated clock with several candidate master clocks",
+        explanation: "More than one clock that could be the master of a generated clock (the \
+                      clocks of its `-master_clock`, or every clock defined before it when it \
+                      has none) reaches its `-source` pins, so the clock its edges come from \
+                      is not known. The message names the generated clock and the clocks. \
+                      Name one clock with `-master_clock`. Severity: error.",
+    },
+    CodeInfo {
+        code: GEN_SOURCE_UNREACHED,
+        summary: "master clock does not reach the source of a generated clock",
+        explanation: "No clock that could be the master of a generated clock (the clocks of \
+                      its `-master_clock`, or every clock defined before it when it has none) \
+                      reaches all its `-source` pins through the clock network: nets, \
+                      buffers, inverters and clock gates. The edges of a generated clock come \
+                      from its master, read at the source pin, so the clock cannot be made. \
+                      The message names the generated clock and the first source pin. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: GROUPS_SINGLE,
+        summary: "clock groups command with one group",
+        explanation: "A `set_clock_groups` names one `-group`. The timer reads two or more \
+                      groups as clocks with no paths between groups and has no held source for \
+                      the meaning of a single group, so it does not guess it. Name the other \
+                      clocks in a second group. Severity: error.",
+    },
+    CodeInfo {
+        code: GROUPS_ALLOW_PATHS,
+        summary: "clock groups with `-allow_paths`",
+        explanation: "A `set_clock_groups` has `-allow_paths`, which the timing spec does not \
+                      support. The timer refuses it instead of dropping the groups or the \
+                      paths. Remove the option or the command. Severity: error.",
+    },
+    CodeInfo {
         code: CLOCK_AT_DATA,
         summary: "clock reaches a pin that is not a clock pin or a buffer",
         explanation: "The clock network follows buffers, inverters and the clock to gated \
@@ -550,6 +607,16 @@ pub const CODES: &[CodeInfo] = &[
                       pins. Severity: note.",
     },
     CodeInfo {
+        code: TIED_ONLY,
+        summary: "endpoints not timed: only constant nets reach them",
+        explanation: "Every path into these endpoints starts at a constant: a net tied to 0 or \
+                      1, or a net driven by a tie cell (an output whose function has no \
+                      variable). The arcs of such a net are disabled, so the endpoints have no \
+                      arrival and no slack, and they never enter the worst or total negative \
+                      slack. Constants are not propagated through logic. The message gives the \
+                      count and names the first ten. Severity: note.",
+    },
+    CodeInfo {
         code: CLOCK_WAVEFORM_BAD,
         summary: "clock period or waveform not usable",
         explanation: "The period of the clock is not a positive finite number, or its waveform \
@@ -564,6 +631,44 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The waveform of the clock has more than two edges. The timer supports \
                       one rising and one falling edge per period. The message names the \
                       clock and the number of edges. Severity: error.",
+    },
+    CodeInfo {
+        code: GEN_SOURCE_BOTH,
+        summary: "master clock reaches a generated clock source with both polarities",
+        explanation: "The master of a generated clock reaches one of its `-source` pins \
+                      through a non-unate arc, so a rising edge of the master is both a rising and a \
+                      falling edge at the pin. The edges of a generated clock are counted on the \
+                      master as the source pin sees it, so they are not known. The message names \
+                      the generated clock and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: GEN_TOO_FINE,
+        summary: "generated clock edges too fine to hold exactly",
+        explanation: "The timer holds the period and the edges of every clock exactly, as whole \
+                      multiples of a fraction of a femtosecond that the `-multiply_by` factors \
+                      of the chain of masters set. Here that fraction would be finer than \
+                      2^-40 fs, or a time would not fit 128 bits, so the setup and hold \
+                      relations could not be exact. The message names the generated clock. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: GEN_SOURCE_OPPOSITE,
+        summary: "master clock reaches two generated clock sources with opposite polarities",
+        explanation: "A generated clock has several `-source` pins, and its master reaches one \
+                      of them through a path that keeps its edges and another through a path \
+                      that inverts them. The edges of a generated clock are counted on the \
+                      master as the source pins see it, so they are not known. The message \
+                      names the generated clock, the master and the two pins. Severity: error.",
+    },
+    CodeInfo {
+        code: RELATION_TOO_FINE,
+        summary: "clock pair relation cannot be exact",
+        explanation: "The setup and hold relation of two clocks is computed on the finest \
+                      fraction of a femtosecond that either clock is held in. For this pair \
+                      the times on that fraction do not fit 128 bits, for example a very long \
+                      period against a clock multiplied many times, so the relation cannot \
+                      be exact and the timer stops. The message names the two clocks. \
+                      Severity: error.",
     },
     CodeInfo {
         code: UNCONSTRAINED,
@@ -642,6 +747,25 @@ pub const CODES: &[CodeInfo] = &[
                       Section 5), so the setup check of the latch fails, and goes on. The \
                       failure is in the worst and total negative slack. The message gives the \
                       count and names the first ten latches. Severity: warning.",
+    },
+    CodeInfo {
+        code: CHECK_NOT_DONE,
+        summary: "pins with checks the timer does not do",
+        explanation: "These pins have library checks of a kind the timer does not do: \
+                      recovery and removal (#123), or minimum pulse width and non-sequential \
+                      checks (#124). The checks are not done, so the pins are not checked \
+                      and never count as passing. One message per kind names the issue, \
+                      gives the count and names the first ten pins. Severity: note.",
+    },
+    CodeInfo {
+        code: GROUPS_ONLY,
+        summary: "endpoints not timed: only paths between exclusive clocks reach them",
+        explanation: "Every launch that reaches these endpoints is of a clock in another \
+                      group of a `set_clock_groups` than every capture clock of the endpoint, \
+                      so no path into them is timed (for example the first flop of a \
+                      synchroniser between asynchronous clocks). They have no slack and never \
+                      enter the worst or total negative slack. The message gives the count \
+                      and names the first ten. Severity: note.",
     },
     CodeInfo {
         code: REPORT_DIR,
@@ -750,12 +874,14 @@ mod tests {
                 "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0203",
                 "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
                 "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
-                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0274", "TIM0276",
-                "TIM0277", "TIM0278", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
-                "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
-                "TIM0506", "TIM0507", "TIM0508", "TIM0601", "TIM0602", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706"
+                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0270", "TIM0271",
+                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
+                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0601", "TIM0602", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706"
             ]
         );
     }

@@ -149,7 +149,7 @@ fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, D
     let g = w.graph;
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
-    if driver == NONE || sinks.is_empty() || w.clk.is_member(VertexId(driver)) {
+    if driver == NONE || sinks.is_empty() || w.clk.is_ideal(VertexId(driver)) {
         return Ok(None);
     }
     let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };

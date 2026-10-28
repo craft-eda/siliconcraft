@@ -10,8 +10,8 @@
 //! - `io`: I/O delays, loads, driving cells and input transitions.
 //! - `clocks`: the clock network, a pass after [`resolve`].
 //!
-//! A command that the timer does not resolve yet (generated clocks and clock groups, and the
-//! exceptions) is `TIM0203`, never ignored. See the design page `constraint-resolution`.
+//! A command that the timer does not resolve yet (the exceptions) is `TIM0203`, never ignored.
+//! See the design page `constraint-resolution`.
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_core::id::LibCellId;
@@ -20,7 +20,10 @@ use sc_db::constraints::{
     Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, RiseFall, SetupHold,
 };
 
-use crate::codes::{CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, INVARIANT, OPTIONS_CONTRADICT};
+use crate::codes::{
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
+    OPTIONS_CONTRADICT,
+};
 use crate::delay::PackedLib;
 use crate::graph::Graph;
 use crate::source::{ObjRef, ObjectIndex};
@@ -39,9 +42,20 @@ use query::{Obj, Want};
 /// resolution to a few seconds; it is a limit on hostile patterns, not a default of the model.
 const LOOKUP_STEPS: u64 = 1 << 30;
 
-/// How a generated clock derives from its master. Filled by #201.
+/// How a generated clock derives from its master (BC09 section 7.3, pp. 190 to 200).
+///
+/// The period and the edges of the clock are made from the master by the clock network pass
+/// ([`clocks::trace`]), which also finds the master when the command names none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenSpec {
+    /// The `-source` pins: where the master clock is read.
+    pub source: Vec<VertexId>,
+    /// The clocks of `-master_clock`, sorted; empty when the command names none, and then
+    /// every clock defined before this one is a candidate.
+    pub candidates: Vec<ClockId>,
+    /// The master clock: the one candidate that reaches the source pins, which the clock
+    /// network pass sets.
+    pub master: Option<ClockId>,
     /// The division factor.
     pub divide_by: Option<u32>,
     /// The multiplication factor.
@@ -50,6 +64,11 @@ pub struct GenSpec {
     pub edges: Option<Vec<u32>>,
     /// The clock is inverted.
     pub invert: bool,
+    /// The kind of the master edge that makes the rising and the falling edge of this clock
+    /// (`Rf` index): the source latency of the master is that of this edge. Set with the edges.
+    pub master_edge: [Rf; 2],
+    /// Where the command is, for the diagnostics of the clock network pass.
+    pub at: sc_api::diag::Location,
 }
 
 /// A clock of the constraints.
@@ -61,10 +80,27 @@ pub struct Clock {
     pub period: f64,
     /// The edge times in ps within the period: rise, fall, and so on.
     pub edges: Vec<f64>,
-    /// The vertices the clock is defined on; empty for a virtual clock.
+    /// The vertices the clock is defined on; empty for a virtual clock. For a generated clock,
+    /// the pins of the clock (its targets), not its `-source` pins.
     pub sources: Vec<VertexId>,
-    /// The master clock and the derivation of a generated clock (#201).
-    pub master: Option<(ClockId, GenSpec)>,
+    /// The derivation of a generated clock. Its period and edges are NaN and empty until the
+    /// clock network pass makes them.
+    pub generated: Option<GenSpec>,
+    /// The period and the edges held exactly, for a generated clock; `None` for a clock of
+    /// `create_clock`, whose values count in whole femtoseconds.
+    pub exact: Option<Exact>,
+}
+
+/// The period and the edges of a clock held exactly, as counts of `1 / den` femtoseconds: a
+/// `-multiply_by` factor that does not divide the period of the master stays exact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exact {
+    /// The fraction of a femtosecond that the counts are in.
+    pub den: u64,
+    /// The period.
+    pub period: i128,
+    /// The edge times, as `Clock::edges`.
+    pub edges: Vec<i128>,
 }
 
 /// An input or output delay of one port, for one clock edge and one analysis kind.
@@ -181,9 +217,13 @@ pub struct Uncertainty {
     pub pairs: Vec<UncertaintyPair>,
 }
 
-/// Clock groups. Filled by #201.
+/// One `set_clock_groups`: no path between clocks of two different groups is timed, whatever
+/// the kind of the command.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClockGroups;
+pub struct ClockGroups {
+    /// The groups, each a sorted list of clocks; at least two.
+    pub groups: Vec<Vec<ClockId>>,
+}
 
 /// A timing exception. Filled by #200.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,7 +249,7 @@ pub struct Resolved {
     pub uncertainty: Uncertainty,
     /// The clock latencies.
     pub latency: Vec<Latency>,
-    /// The clock groups (#201).
+    /// The clock groups, in command order.
     pub groups: Vec<ClockGroups>,
     /// The exceptions (#200).
     pub exceptions: Vec<Exception>,
@@ -345,10 +385,40 @@ impl Cx<'_> {
                 sources,
                 *add,
             ),
-            Cmd::CreateGeneratedClock { .. } => {
-                self.not_yet(k, "create_generated_clock", "#201");
-            }
-            Cmd::SetClockGroups { .. } => self.not_yet(k, "set_clock_groups", "#201"),
+            Cmd::CreateGeneratedClock {
+                name,
+                source,
+                master,
+                divide_by,
+                multiply_by,
+                edges,
+                invert,
+                add,
+                targets,
+            } => self.generated_clock(
+                k,
+                name.as_deref(),
+                source,
+                master.as_ref(),
+                GenSpec {
+                    source: Vec::new(),
+                    candidates: Vec::new(),
+                    master: None,
+                    divide_by: *divide_by,
+                    multiply_by: *multiply_by,
+                    edges: edges.clone(),
+                    invert: *invert,
+                    master_edge: [Rf::Rise, Rf::Fall],
+                    at: self.loc_of(k),
+                },
+                targets,
+                *add,
+            ),
+            Cmd::SetClockGroups {
+                groups,
+                allow_paths,
+                ..
+            } => self.clock_groups(k, r, groups, *allow_paths),
             Cmd::SetFalsePath { .. } => self.not_yet(k, "set_false_path", "#200"),
             Cmd::SetMulticyclePath { .. } => self.not_yet(k, "set_multicycle_path", "#200"),
             Cmd::SetMaxDelay { .. } => self.not_yet(k, "set_max_delay", "#200"),
@@ -477,53 +547,12 @@ impl Cx<'_> {
         let (Some(period_ps), Some(objs)) = (period_ps, objs) else {
             return;
         };
-        let mut verts = Vec::new();
-        for &o in &objs {
-            match self.vertex_of(o, k) {
-                Some(v) => verts.push(v),
-                None => return,
-            }
-        }
-        let name = match (name, objs.first()) {
-            (Some(n), _) => n.to_owned(),
-            (None, Some(Obj::Src(first))) => self.src.name(*first),
-            (None, _) => {
-                self.diags.push(
-                    Diagnostic::new(INVARIANT, "a clock has neither a name nor a source")
-                        .at(self.loc_of(k)),
-                );
-                return;
-            }
+        let Some(verts) = self.vertices_of(&objs, k) else {
+            return;
         };
-        if let Some(i) = self.clocks.iter().position(|c| c.name == name) {
-            self.diags.push(
-                Diagnostic::new(
-                    CLOCK_TWICE,
-                    format!("clock `{name}` is already defined (clock {i} of the file order)"),
-                )
-                .at(self.loc_of(k)),
-            );
+        let Some(name) = self.new_clock_name(k, name, &objs, &verts, add) else {
             return;
-        }
-        if !add
-            && let Some(c) = self
-                .clocks
-                .iter()
-                .find(|c| c.sources.iter().any(|s| verts.contains(s)))
-        {
-            let other = c.name.clone();
-            self.diags.push(
-                Diagnostic::new(
-                    CLOCK_TWICE,
-                    format!(
-                        "clock `{name}` is on a source that clock `{other}` is on, and has no \
-                         `-add`"
-                    ),
-                )
-                .at(self.loc_of(k)),
-            );
-            return;
-        }
+        };
         let edges = if let Some(w) = waveform {
             let mut edges = Vec::with_capacity(w.len());
             for &t in w {
@@ -551,8 +580,190 @@ impl Cx<'_> {
             period: period_ps,
             edges,
             sources: verts,
-            master: None,
+            generated: None,
+            exact: None,
         });
+    }
+
+    /// The name of a new clock on `verts` (the vertices of `objs`): `name`, or the name of the
+    /// first object. `TIM0214` when the name is taken or, without `add`, a source has a clock.
+    fn new_clock_name(
+        &mut self,
+        k: &Constraint,
+        name: Option<&str>,
+        objs: &[Obj],
+        verts: &[VertexId],
+        add: bool,
+    ) -> Option<String> {
+        let name = match (name, objs.first()) {
+            (Some(n), _) => n.to_owned(),
+            (None, Some(Obj::Src(first))) => self.src.name(*first),
+            (None, _) => {
+                self.diags.push(
+                    Diagnostic::new(INVARIANT, "a clock has neither a name nor a source")
+                        .at(self.loc_of(k)),
+                );
+                return None;
+            }
+        };
+        if let Some(i) = self.clocks.iter().position(|c| c.name == name) {
+            self.diags.push(
+                Diagnostic::new(
+                    CLOCK_TWICE,
+                    format!("clock `{name}` is already defined (clock {i} of the file order)"),
+                )
+                .at(self.loc_of(k)),
+            );
+            return None;
+        }
+        if !add
+            && let Some(c) = self
+                .clocks
+                .iter()
+                .find(|c| c.sources.iter().any(|s| verts.contains(s)))
+        {
+            let other = c.name.clone();
+            self.diags.push(
+                Diagnostic::new(
+                    CLOCK_TWICE,
+                    format!(
+                        "clock `{name}` is on a source that clock `{other}` is on, and has no \
+                         `-add`"
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+            return None;
+        }
+        Some(name)
+    }
+
+    /// The vertices of port and pin objects; `None` after a `TIM0001`.
+    fn vertices_of(&mut self, objs: &[Obj], k: &Constraint) -> Option<Vec<VertexId>> {
+        let mut verts = Vec::with_capacity(objs.len());
+        for &o in objs {
+            verts.push(self.vertex_of(o, k)?);
+        }
+        Some(verts)
+    }
+
+    /// A `create_generated_clock`: the clock with its pins and its derivation. The period and
+    /// the edges are made by the clock network pass, which reads the master at the source pin
+    /// (BC09 section 7.3, p. 190) and so needs the clocks before it traced.
+    #[allow(clippy::too_many_arguments, reason = "the fields of one command")]
+    fn generated_clock(
+        &mut self,
+        k: &Constraint,
+        name: Option<&str>,
+        source: &[ObjSpec],
+        master: Option<&ObjSpec>,
+        mut spec: GenSpec,
+        targets: &[ObjSpec],
+        add: bool,
+    ) {
+        let src = self.object_list(
+            source,
+            k.file,
+            "create_generated_clock -source",
+            &[&[Want::Port, Want::Pin]],
+        );
+        let candidates = match master {
+            None => Some(Vec::new()),
+            Some(m) => self
+                .object_list(
+                    std::slice::from_ref(m),
+                    k.file,
+                    "create_generated_clock -master_clock",
+                    &[&[Want::Clock]],
+                )
+                .map(|v| {
+                    v.into_iter()
+                        .filter_map(|o| match o {
+                            Obj::Clock(c) => Some(c),
+                            Obj::Src(_) => None,
+                        })
+                        .collect()
+                }),
+        };
+        let objs = self.object_list(
+            targets,
+            k.file,
+            "create_generated_clock source list",
+            &[&[Want::Port, Want::Pin]],
+        );
+        let (Some(src), Some(candidates), Some(objs)) = (src, candidates, objs) else {
+            return;
+        };
+        let (Some(src), Some(verts)) = (self.vertices_of(&src, k), self.vertices_of(&objs, k))
+        else {
+            return;
+        };
+        let Some(name) = self.new_clock_name(k, name, &objs, &verts, add) else {
+            return;
+        };
+        spec.source = src;
+        spec.candidates = candidates;
+        self.clocks.push(Clock {
+            name,
+            period: f64::NAN,
+            edges: Vec::new(),
+            sources: verts,
+            generated: Some(spec),
+            exact: None,
+        });
+    }
+
+    /// A `set_clock_groups`. `-allow_paths` is `TIM0273` and a single group `TIM0272`.
+    fn clock_groups(
+        &mut self,
+        k: &Constraint,
+        r: &mut Resolved,
+        groups: &[Vec<ObjSpec>],
+        allow_paths: bool,
+    ) {
+        if allow_paths {
+            self.diags.push(
+                Diagnostic::new(
+                    GROUPS_ALLOW_PATHS,
+                    "`set_clock_groups -allow_paths` is not supported: the timing spec gives \
+                     clocks in different groups no paths",
+                )
+                .at(self.loc_of(k)),
+            );
+            return;
+        }
+        if groups.len() < 2 {
+            self.diags.push(
+                Diagnostic::new(
+                    GROUPS_SINGLE,
+                    format!(
+                        "`set_clock_groups` has {} group; the timer reads two or more groups, \
+                         between which no path is timed, and has no source for one",
+                        groups.len()
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+            return;
+        }
+        let mut out = Vec::with_capacity(groups.len());
+        let mut ok = true;
+        for g in groups {
+            match self.object_list(g, k.file, "set_clock_groups -group", &[&[Want::Clock]]) {
+                Some(v) => out.push(
+                    v.into_iter()
+                        .filter_map(|o| match o {
+                            Obj::Clock(c) => Some(c),
+                            Obj::Src(_) => None,
+                        })
+                        .collect(),
+                ),
+                None => ok = false,
+            }
+        }
+        if ok {
+            r.groups.push(ClockGroups { groups: out });
+        }
     }
 
     /// The analysis kinds of `-min`/`-max` and `-early`/`-late` together.

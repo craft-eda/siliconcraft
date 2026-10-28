@@ -719,7 +719,7 @@ impl Timer {
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes.
-            if driver != NONE && self.clk.is_member(VertexId(driver)) {
+            if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
                 continue;
             }
             if driver != NONE {

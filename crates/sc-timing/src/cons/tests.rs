@@ -13,9 +13,10 @@ use sc_kernel::Job;
 use super::{Resolved, Target, resolve};
 use crate::codes::{
     CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
-    DRIVING_PIN_UNCLEAR, INVARIANT, LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS,
-    OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG,
-    REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+    DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, LIBS_REQUIRED, LOAD_NOT_PIN,
+    LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW,
+    QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY,
+    UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -844,54 +845,152 @@ fn contradicting_latency_options_are_tim0219() {
     assert_eq!(codes(&d), [OPTIONS_CONTRADICT.as_str()]);
 }
 
+/// The exceptions are refused by name and issue, never ignored.
 #[test]
-fn generated_clock_before_issue_201_is_tim0203() {
+fn exceptions_before_issue_200_are_tim0203() {
     let fx = design();
-    let text = format!(
-        "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 2 [get_pins u1/g/Y]\n"
-    );
-    let d = err(run(&fx, &text));
-    assert_eq!(codes(&d), [CMD_NOT_YET.as_str()]);
-    assert!(
-        d[0].message.contains("create_generated_clock") && d[0].message.contains("#201"),
-        "{}",
-        d[0].message
-    );
-    assert_eq!(
-        span_text(&text, &d[0]).split_whitespace().next(),
-        Some("create_generated_clock")
-    );
-    // Each command that Tasks 12 and 13 add is refused by name, never ignored.
-    for (cmd, name, task) in [
-        (
-            "set_false_path -from [get_ports i]",
-            "set_false_path",
-            "#200",
-        ),
+    for (cmd, name) in [
+        ("set_false_path -from [get_ports i]", "set_false_path"),
         (
             "set_multicycle_path 2 -setup -from [get_ports i]",
             "set_multicycle_path",
-            "#200",
         ),
-        (
-            "set_max_delay 3 -from [get_ports i]",
-            "set_max_delay",
-            "#200",
-        ),
-        (
-            "set_clock_groups -asynchronous -group [get_clocks clk] -group [get_clocks clk]",
-            "set_clock_groups",
-            "#201",
-        ),
+        ("set_max_delay 3 -from [get_ports i]", "set_max_delay"),
     ] {
-        let d = err(run(&fx, &format!("{U}{CLK}{cmd}\n")));
+        let text = format!("{U}{CLK}{cmd}\n");
+        let d = err(run(&fx, &text));
         assert_eq!(codes(&d), [CMD_NOT_YET.as_str()], "{cmd}");
-        assert!(
-            d[0].message.contains(name) && d[0].message.contains(task),
-            "{}",
-            d[0].message
+        assert_eq!(
+            d[0].message,
+            format!("`{name}` is not resolved yet; issue #200 adds it")
+        );
+        assert_eq!(
+            span_text(&text, &d[0]).split_whitespace().next(),
+            Some(name)
         );
     }
+}
+
+/// A generated clock is a clock on its pins with its derivation; the period and the edges wait
+/// for the clock network pass.
+#[test]
+fn generated_clock_resolves_its_pins_source_and_master() {
+    let fx = design();
+    let text = format!(
+        "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -master_clock clk \
+         -divide_by 2 -invert [get_pins u1/g/Y]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.clocks.len(), 2);
+    let g = &r.clocks[1];
+    assert_eq!(g.name, "g");
+    assert_eq!(g.sources, [vertex(&fx, "u1/g/Y")]);
+    assert!(g.period.is_nan() && g.edges.is_empty());
+    let spec = g.generated.as_ref().unwrap();
+    assert_eq!(spec.source, [vertex(&fx, "clk")]);
+    assert_eq!(spec.candidates, [ClockId(0)]);
+    assert_eq!(spec.master, None);
+    assert_eq!(
+        (
+            spec.divide_by,
+            spec.multiply_by,
+            spec.edges.clone(),
+            spec.invert
+        ),
+        (Some(2), None, None, true)
+    );
+    // Its pins are clock sources like those of `create_clock`.
+    assert_eq!(
+        r.clock_sources,
+        [
+            (vertex(&fx, "clk"), ClockId(0)),
+            (vertex(&fx, "u1/g/Y"), ClockId(1))
+        ]
+    );
+}
+
+/// A generated clock on a pin that has a clock needs `-add`, and its name must be new.
+#[test]
+fn generated_clock_twice_is_tim0214() {
+    let fx = design();
+    let text = format!(
+        "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 2 \
+         [get_ports clk]\n"
+    );
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [CLOCK_TWICE.as_str()]);
+    assert_eq!(
+        d[0].message,
+        "clock `g` is on a source that clock `clk` is on, and has no `-add`"
+    );
+    let text = format!(
+        "{U}{CLK}create_generated_clock -name clk -source [get_ports clk] -divide_by 2 -add \
+         [get_pins u1/g/Y]\n"
+    );
+    let d = err(run(&fx, &text));
+    assert_eq!(
+        d[0].message,
+        "clock `clk` is already defined (clock 0 of the file order)"
+    );
+    // With `-add` and a new name it is a second clock on the pin.
+    let text = format!(
+        "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 2 -add \
+         [get_ports clk]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.clocks.len(), 2);
+}
+
+/// Each `-group` is a list of clocks; the groups of one command are kept in order.
+#[test]
+fn clock_groups_resolve_to_clock_lists() {
+    let fx = design();
+    let text = format!(
+        "{U}{CLK}create_clock -name v -period 7\n\
+         create_clock -name w -period 9\n\
+         set_clock_groups -name cdc -asynchronous -group {{clk w}} -group [get_clocks v]\n\
+         set_clock_groups -physically_exclusive -group v -group w\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.groups.len(), 2);
+    assert_eq!(
+        r.groups[0].groups,
+        [vec![ClockId(0), ClockId(2)], vec![ClockId(1)]]
+    );
+    assert_eq!(r.groups[1].groups, [vec![ClockId(1)], vec![ClockId(2)]]);
+}
+
+/// `-allow_paths` and a single group are refused with the span of the command.
+#[test]
+fn allow_paths_is_tim0273_and_one_group_is_tim0272() {
+    let fx = design();
+    let text = format!(
+        "{U}{CLK}create_clock -name v -period 7\n\
+         set_clock_groups -asynchronous -allow_paths -group clk -group v\n"
+    );
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [GROUPS_ALLOW_PATHS.as_str()]);
+    assert_eq!(
+        d[0].message,
+        "`set_clock_groups -allow_paths` is not supported: the timing spec gives clocks in \
+         different groups no paths"
+    );
+    assert_eq!(
+        span_text(&text, &d[0]).split_whitespace().next(),
+        Some("set_clock_groups")
+    );
+    let text = format!("{U}{CLK}set_clock_groups -logically_exclusive -group clk\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [GROUPS_SINGLE.as_str()]);
+    assert_eq!(
+        d[0].message,
+        "`set_clock_groups` has 1 group; the timer reads two or more groups, between which no \
+         path is timed, and has no source for one"
+    );
+    // A group that names no clock is `TIM0201`, never an empty group.
+    let text = format!("{U}{CLK}set_clock_groups -asynchronous -group clk -group nope\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
 }
 
 #[test]
