@@ -67,7 +67,7 @@ Loops are the strongly connected components of the counting arcs with more than 
 | models | 24 bytes | per cell arc | 24 |
 | vertex source, source vertex | `u32` | 1 each | 8 |
 
-The bytes per pin with real arc counts are not measured yet; the budget is 320 bytes per pin at two tag slots.
+The budget is 320 bytes per pin. Measured with the counting allocator (page [Timing speed](/design/timing/timing-speed/)): 333 bytes per pin on `ibex-small` and 406 on a generated netlist of a million cells, the database excluded.
 
 ### Clock network
 

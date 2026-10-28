@@ -102,11 +102,13 @@ pub struct HighWater {
     pub dp_regions: u32,
 }
 
-/// The most epochs the change log of [`Db::changes_since`] keeps: the undo limit's default,
-/// which is no bound, so the log keeps what the journal keeps. A lower undo limit
-/// ([`Db::set_undo_limit`]) bounds the log to as many epochs. Not measured: the edit-trace
-/// measurement of how far back a reader asks is #204.
-pub const CHANGE_LOG_LEN: usize = usize::MAX;
+/// The most epochs the change log of [`Db::changes_since`] keeps. Measured with `cargo xtask
+/// bench timing --change-log` on `ibex-small`: a timer that is 256 epochs behind updates in 0.8
+/// of the time a new timer needs, one 1024 epochs behind in 1.3 of it, so a reader further back
+/// than 1024 epochs does better to build again, and the log need not reach back further. A
+/// lower undo limit ([`Db::set_undo_limit`]) bounds the log to as many epochs. See the page
+/// `design/timing/timing-speed`.
+pub const CHANGE_LOG_LEN: usize = 1024;
 
 /// The next [`Db::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -275,10 +277,6 @@ impl Db {
     pub fn set_undo_limit(&mut self, groups: usize) {
         self.undo_limit = groups;
         self.trim();
-        #[allow(
-            clippy::unnecessary_min_or_max,
-            reason = "`CHANGE_LOG_LEN` is no bound until a measurement sets one"
-        )]
         let len = groups.min(CHANGE_LOG_LEN);
         self.log_len = len;
         self.trim_log();
@@ -636,6 +634,25 @@ mod tests {
         assert_eq!(db.changes_since(epochs[0]), None);
         assert_eq!(db.changes_since(epochs[1]).unwrap().insts, vec![a]);
         assert_eq!(db.changes_since(epochs[3]), Some(Dirty::default()));
+    }
+
+    #[test]
+    fn the_change_log_keeps_change_log_len_epochs_by_default() {
+        let mut db = Db::new();
+        let (a, _, _, _) = two_insts(&mut db);
+        let first = db.snapshot().epoch;
+        let mut epochs = Vec::new();
+        for k in 0..=i32::try_from(CHANGE_LOG_LEN).unwrap() {
+            epochs.push(move_to(&mut db, a, k).epoch);
+        }
+        // The log keeps the last `CHANGE_LOG_LEN` of the `CHANGE_LOG_LEN + 1` epochs.
+        assert_eq!(db.changes_since(first), None);
+        assert_eq!(db.changes_since(epochs[0]).unwrap().insts, vec![a]);
+        assert_eq!(db.changes_since(epochs[1]).unwrap().insts, vec![a]);
+        assert_eq!(
+            db.changes_since(epochs[CHANGE_LOG_LEN]),
+            Some(Dirty::default())
+        );
     }
 
     #[test]

@@ -51,12 +51,15 @@ sc_api::knobs! {
         /// The spare slots of each level of the graph, as a fraction of its vertices: a level
         /// of `n` vertices gets `ceil(n * level_spare)`. A vertex that a topology edit adds
         /// (a buffer insertion) takes a spare slot of its level; without one it goes to the
-        /// overflow list of its level. Proposed; to be measured on an edit trace.
+        /// overflow list of its level. Proposed: on an edit trace of `ibex-small` the step times
+        /// and the rebuilds do not change between 0 and 0.25, see the design page.
         level_spare: f64 = 0.125, range(0.0, 1.0), proposed, experimental, non_semantic;
         /// The overflow, as a fraction of the vertices of the graph, past which a sync builds
         /// the timer again and so renumbers the graph: the vertices that topology edits added
         /// without a spare slot or moved to another level. `update_full` renumbers a graph
-        /// with any overflow. Proposed; to be measured on an edit trace.
+        /// with any overflow. Proposed: on an edit trace of `ibex-small` 0.001 rebuilds eight
+        /// times in 400 steps, 0.01 twice and 0.05 never, with the same step times, see the
+        /// design page.
         overflow_rebuild: f64 = 0.01, range(0.0, 1.0), proposed, experimental, non_semantic;
         /// The most vertices the cone of one `Timer::evaluate` computes before it stops and
         /// says it is truncated (cut in the order of level, then source pin). A larger cone
@@ -67,11 +70,13 @@ sc_api::knobs! {
         /// pin) reads the required times behind it as they are; a buffer with Steiner wires
         /// may differ where equal trees tie, in the levels behind the buffer and in the wire
         /// fallbacks of its two nets. This is the default
-        /// of the callers of `evaluate`, which take the cone limit as an argument. Proposed;
-        /// to be measured on an optimisation run from `Timer::cone_stats` (which compares the
-        /// endpoints a cone reached only, and counts the truncated samples apart) and the share
-        /// of truncated answers.
-        cone_limit: i64 = 2000, range(1, i64::MAX), proposed, experimental, non_semantic;
+        /// of the callers of `evaluate`, which take the cone limit as an argument. Measured on
+        /// the cones of resizes of `ibex-small` and of a generated netlist of 200 000 cells: the
+        /// share of truncated answers falls from 9.4 percent at 2000 to 1.2 percent at 10 000
+        /// (0.4 to 0 percent on the generated netlist), the median time of `evaluate` does not
+        /// grow with the limit, and the cones agree with the commits on every endpoint they
+        /// reached, see the design page.
+        cone_limit: i64 = 10000, range(1, i64::MAX), measured("ibex-small and a generated 200k-cell netlist, release build, resizes evaluated then committed, docs/design/timing/timing-speed"), experimental, non_semantic;
     }
 }
 
@@ -115,6 +120,28 @@ mod tests {
         assert_eq!((k.pd_degree, k.pd_alpha), (11, 0.45));
         assert!(d.check(&KnobValue::Int(1)).is_err());
         assert!(a.check(&KnobValue::Float(1.5)).is_err());
+    }
+
+    #[test]
+    fn speed_knob_provenance_follows_the_measurements() {
+        use sc_api::knob::Provenance;
+        let defs = TimingKnobs::defs();
+        let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
+        // Measured, with the evidence on `design/timing/timing-speed`.
+        for (n, v) in [
+            ("timing.cone_limit", KnobValue::Int(10000)),
+            ("timing.grain", KnobValue::Int(4)),
+        ] {
+            let d = get(n);
+            assert_eq!(d.default, v, "{n}");
+            assert!(matches!(d.provenance, Provenance::Measured(_)), "{n}");
+        }
+        // The edit trace did not tell the values apart: they stay proposed.
+        for n in ["timing.level_spare", "timing.overflow_rebuild"] {
+            assert_eq!(get(n).provenance, Provenance::Proposed, "{n}");
+        }
+        // `timing.f32` is registered only when it is measured faster.
+        assert!(defs.iter().all(|d| d.name != "timing.f32"));
     }
 
     #[test]
