@@ -12,10 +12,11 @@ The synthesis benchmarks compare our flow with an open reference: Yosys with ABC
 
 The tools are only run as separate processes by `cargo xtask bench`, never linked. They are not in the default shell, so `cargo xtask ci` never builds them. `cargo xtask cache --gcroots --ref` keeps them in the nix store.
 
-The reference script is `bench/reference/synth.ys`. Its inputs, the library entries (Liberty file, dont_use patterns, tie cells, driving cell and output load for the constraint file) and the design entries (sources, top, parameters, delay target in ps), are in `bench/reference/synth.toml`. `cargo xtask bench ref-synth` fills the `{fields}` of the script, writes the constraint file and runs Yosys. The script:
+The reference script is `bench/reference/synth.ys`. Its inputs, the library entries (Liberty file, dont_use patterns, tie cells, driving cell and output load for the constraint file) and the design entries (sources, top, `read_slang` options, delay target in ps), are in `bench/reference/synth.toml`. `read_liberty -lib` declares the library cells as blackboxes so that a design can instantiate one; `{options}` are the include directories, defines, parameter overrides and further options of `read_slang`. The gate-level designs that the benchmarks pin are on [Pinned designs](../pinned-designs/). `cargo xtask bench ref-synth` fills the `{fields}` of the script, writes the constraint file and runs Yosys. The script:
 
 ```
-read_slang {sources} --top {top} {parameters}
+read_liberty -overwrite -setattr liberty_cell -lib {lib}
+read_slang {sources} --top {top} {options}
 hierarchy -check -top {top}
 synth -flatten -booth -arith_tree -noabc -top {top}
 dfflibmap -liberty {lib} {dont_use_flags}
@@ -38,7 +39,8 @@ kepler-formal reads the golden side with the Naja Verilog parser. Two forms fail
 With `-sv` both designs must be SystemVerilog, and the sky130 cells cannot be given to that side. So the check uses `-verilog` and a golden form that is a structural netlist of library cells, which Naja accepts. `bench/reference/golden.ys` builds it from the same RTL:
 
 ```
-read_slang {sources} --top {top} {parameters}
+read_liberty -overwrite -setattr liberty_cell -lib {lib}
+read_slang {sources} --top {top} {options}
 hierarchy -check -top {top}
 synth -flatten -noabc -top {top}
 dfflibmap -liberty {lib} {dont_use_flags}
@@ -66,7 +68,7 @@ The proof is under kepler's dual-rail steady-state abstraction after one reset c
 Where the entries come from:
 
 - **dont_use list.** The 36 cells of `DONT_USE_CELLS` in `flow/platforms/sky130hd/config.mk` of `The-OpenROAD-Project/OpenROAD-flow-scripts`, commit `64939f3717ad7c694199ba04cb98924b98022868` (the probe cells and the multi-power-domain `lpflow` cells), copied exactly into `bench/reference/synth.toml`. The tie cell `sky130_fd_sc_hd__conb_1` with pins `HI` and `LO` is the `TIEHI_CELL_AND_PORT` and `TIELO_CELL_AND_PORT` of the same file.
-- **Driving cell and output load** (`sky130_fd_sc_hd__buf_2`, 10 fF): `proposed` placeholders until a design SDC exists. The same file sets `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` for its own ABC call; they are not adopted.
+- **Driving cell and output load** (`sky130_fd_sc_hd__buf_2`, 10 fF): `proposed` placeholders. The SDCs of the pinned designs state the same values. The same file sets `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` for its own ABC call; they are not adopted.
 
 ## Evidence
 

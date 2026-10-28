@@ -52,10 +52,52 @@ tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
 
-# Source paths are relative to the workspace root.
+# A design lists its sources (relative to the workspace root, or to the nix input named by
+# `root`; `BENCH/` is `bench/frontend`) or names an entry of a frontend corpus manifest.
 [design.mac4]
 library = "sky130_hd"
 sources = ["bench/reference/smoke/mac4.sv"]
 top = "mac4"
-parameters = []
 target_ps = 2000
+reset = ["rst_n=0"]
+
+# The pinned gate-level designs of the M1a gates (`cargo xtask bench ref-synth --design NAME`,
+# listed in `bench/designs.toml`).
+# Ibex: the `ibex-small` entry of the frontend corpus, with its files, defines and parameters.
+# The abc delay target is the shortest clock period of the SDC (a test checks it).
+[design.ibex-small]
+library = "sky130_hd"
+manifest = { file = "bench/frontend/ibex.toml", id = "ibex-small" }
+top = "ibex_top"
+# The clock gate is the library cell (#238 tracks timing through the behavioural stand-in), not the behavioural latch of the frontend corpus.
+replace = [
+  { from = "BENCH/ibex/prim_clock_gating.sv", to = "bench/reference/ibex/prim_clock_gating.sv" },
+]
+# The initialiser of `unused_scramble_inputs` in ibex_top reads nets; `read_slang` rejects that
+# ("reading net during design initialization", #236 tracks net initialisers in our frontend). The variable is unused (lint only), so the
+# initialiser becomes a continuous assignment.
+patches = [
+  { file = "rtl/ibex_top.sv", from = "logic unused_scramble_inputs =", to = "logic unused_scramble_inputs; assign unused_scramble_inputs =" },
+]
+target_ps = 17500
+reset = ["rst_ni=0"]
+
+# pulp-platform/common_cells v1.40.0: the gray-coded clock domain crossing FIFO, 8 bit data
+# (WIDTH) and 2**3 = 8 entries (LOG_DEPTH), two synchroniser stages (the default).
+[design.cdc-fifo-gray]
+library = "sky130_hd"
+root = "SC_COMMON_CELLS"
+sources = [
+  "src/binary_to_gray.sv",
+  "src/gray_to_binary.sv",
+  "src/sync.sv",
+  "src/spill_register_flushable.sv",
+  "src/spill_register.sv",
+  "src/cdc_fifo_gray.sv",
+]
+include_dirs = ["include"]
+defines = ["COMMON_CELLS_ASSERTS_OFF"]
+parameters = ["WIDTH=8", "LOG_DEPTH=3"]
+top = "cdc_fifo_gray"
+target_ps = 2400
+reset = ["src_rst_ni=0", "dst_rst_ni=0"]

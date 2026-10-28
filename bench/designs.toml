@@ -1,0 +1,33 @@
+# The pinned gate-level designs of the M1a gates (issue #16). Each is synthesised from public RTL
+# by `cargo xtask bench ref-synth --design <name>` (inputs in `bench/reference/synth.toml`, the
+# design entry of the same name); no netlist is stored in the repository. Page: `design/pinned-designs`.
+#
+# `source` pins the RTL: the repository, the commit (the same text as in the nix file), the nix
+# file that fetches it and the environment variable of the `ref` shell that points at it.
+# `sdc` is relative to the workspace root. `clocks` are the clocks the SDC creates; a test
+# reads the SDC and requires the same names, ports and periods, and requires the `abc` delay
+# target of `synth.toml` to equal the shortest period.
+
+[[design]]
+name = "ibex-small"
+top = "ibex_top"
+# Files, defines, include directories and parameters of this entry of the frontend corpus.
+manifest = { file = "bench/frontend/ibex.toml", id = "ibex-small" }
+source = { repository = "https://github.com/lowRISC/ibex", commit = "a896ef22777a40ad3f5a2a3b97fecd5116480c4c", nix = "nix/ibex-src.nix", env = "SC_IBEX", licence = "Apache-2.0" }
+parameters = []
+sdc = "bench/designs/ibex-small/ibex-small.sdc"
+clocks = [{ name = "clk", port = "clk_i", period_ns = 17.5 }]
+
+[[design]]
+name = "cdc-fifo-gray"
+top = "cdc_fifo_gray"
+source = { repository = "https://github.com/pulp-platform/common_cells", commit = "1281545696eb3fcba50ec5b4275993476a3c710e", nix = "nix/common-cells-src.nix", env = "SC_COMMON_CELLS", licence = "Solderpad Hardware License 0.51" }
+# The release tag v1.40.0. WIDTH is the data width in bits, LOG_DEPTH the base 2 logarithm of the
+# number of entries (8). `cdc_fifo_gray` does not pass SYNC_STAGES to the modules that hold the
+# synchronisers, which always use their default of 2 stages.
+parameters = ["WIDTH=8", "LOG_DEPTH=3"]
+sdc = "bench/designs/cdc-fifo-gray/cdc-fifo-gray.sdc"
+clocks = [
+  { name = "src_clk", port = "src_clk_i", period_ns = 2.4 },
+  { name = "dst_clk", port = "dst_clk_i", period_ns = 3.0 },
+]

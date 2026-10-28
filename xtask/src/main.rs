@@ -18,6 +18,7 @@ mod layers;
 mod lints;
 mod oracle;
 mod place;
+mod ref_designs;
 mod ref_synth;
 mod reference;
 mod runner;
@@ -123,7 +124,8 @@ enum Command {
         /// `nix develop .#synth` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         synth: bool,
-        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys and kepler-formal, which only
+        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys, kepler-formal and the RTL of the pinned
+        /// gate-level designs (`.#ibex-src`, `.#common-cells-src`), which only
         /// `nix develop .#ref` needs. CI does not use it.
         #[arg(long = "ref", requires = "gcroots")]
         reference: bool,

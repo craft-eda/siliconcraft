@@ -188,7 +188,7 @@ struct Job {
 }
 
 /// The host path of `entry`: under `bench` when it starts with `BENCH/`, else under `root`.
-fn host_path(root: &Path, bench: &Path, entry: &str) -> PathBuf {
+pub(crate) fn host_path(root: &Path, bench: &Path, entry: &str) -> PathBuf {
     match entry.strip_prefix("BENCH/") {
         Some(rest) => bench.join(rest),
         None => root.join(entry),

@@ -1,0 +1,1124 @@
+//! `cargo xtask bench ref-synth --design NAME`: the pinned gate-level designs of the M1a gates.
+//!
+//! A design of `bench/designs.toml` (inputs in the entry of the same name in
+//! `bench/reference/synth.toml`) is synthesised twice with the
+//! reference script (the netlists must be byte-identical) into `out/designs/<name>/netlist.v`.
+//! The golden form of the RTL is checked against the netlist with kepler-formal (`-v sec`,
+//! within a time limit; a timeout is a result, not an error). `OpenSTA` times the netlist with the
+//! SDC of `bench/designs/<name>/`, and the release `sc` binary times it in the `estimate` and the
+//! `correlate` delay mode with `timing.report`, without wires. Nothing is tuned: the numbers are
+//! printed side by side. Every tool runs as a separate process. Netlists and logs stay under
+//! `out/`, which is not tracked.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use serde::Deserialize;
+
+use crate::ref_synth::{
+    CONFIG, Config, Design, GOLDEN, ManifestRef, perturb, run_script, sec_reset_args, synthesise,
+    yosys,
+};
+
+/// The list of the pinned designs, relative to the workspace root.
+const PINNED: &str = "bench/designs.toml";
+
+/// A clock the SDC of a pinned design creates.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    pub name: String,
+    pub port: String,
+    pub period_ns: f64,
+}
+
+/// The pin of the RTL of a pinned design.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePin {
+    pub repository: String,
+    pub commit: String,
+    /// The nix file that fetches it; it holds the same commit.
+    pub nix: String,
+    pub env: String,
+    pub licence: String,
+}
+
+/// One entry of `bench/designs.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinned {
+    pub name: String,
+    pub top: String,
+    pub manifest: Option<ManifestRef>,
+    pub source: SourcePin,
+    pub parameters: Vec<String>,
+    pub sdc: String,
+    pub clocks: Vec<Clock>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedFile {
+    design: Vec<Pinned>,
+}
+
+/// The environment of the run.
+struct Tools {
+    root: PathBuf,
+    yosys: PathBuf,
+    kepler: PathBuf,
+    sta: PathBuf,
+    hd: PathBuf,
+    /// The release `sc` and the library it loads, rebuilt in this run.
+    sc: PathBuf,
+    sclib: PathBuf,
+}
+
+/// Cell counts of a netlist: all cells, flip-flops, latches and clock gates.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cells {
+    pub total: u64,
+    pub flops: u64,
+    pub latches: u64,
+    pub clock_gates: u64,
+}
+
+/// The cells of a Yosys netlist: one instance per line that starts with a sky130 cell name.
+pub fn count_cells(netlist: &str) -> Cells {
+    let mut c = Cells {
+        total: 0,
+        flops: 0,
+        latches: 0,
+        clock_gates: 0,
+    };
+    for l in netlist.lines() {
+        let Some(kind) = l.trim_start().strip_prefix("sky130_fd_sc_hd__") else {
+            continue;
+        };
+        let kind = kind.split_whitespace().next().unwrap_or("");
+        c.total += 1;
+        if kind.starts_with("dlclkp") {
+            c.clock_gates += 1;
+        } else if kind.starts_with("dlx") {
+            c.latches += 1;
+        } else if kind.starts_with("df") || kind.starts_with("edf") || kind.starts_with("sdf") {
+            c.flops += 1;
+        }
+    }
+    c
+}
+
+/// Endpoint counts of one timer: all endpoints and those with a setup and with a hold slack.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Counts {
+    pub endpoints: u64,
+    pub timed_setup: u64,
+    pub timed_hold: u64,
+}
+
+/// The slacks of one timer in ns, its endpoint counts and its timing diagnostics.
+#[derive(Debug, PartialEq)]
+pub struct Timing {
+    pub setup_worst: f64,
+    pub setup_tns: f64,
+    pub setup_violators: Option<u64>,
+    pub hold_worst: f64,
+    pub counts: Counts,
+    /// The header lines of the `note[TIM...]` and `warning[TIM...]` diagnostics, once each.
+    pub notes: Vec<String>,
+}
+
+fn number(line: &str, prefix: &str) -> Option<f64> {
+    line.trim().strip_prefix(prefix)?.trim().parse().ok()
+}
+
+/// The endpoints of the `report_checks -format end` tables of `OpenSTA`: the number of different
+/// endpoints in the setup tables and in the hold tables.
+fn sta_timed(text: &str) -> (u64, u64) {
+    let mut sets = [BTreeSet::new(), BTreeSet::new()];
+    let mut which = None;
+    for l in text.lines() {
+        if l.starts_with("max_delay/setup") {
+            which = Some(0);
+        } else if l.starts_with("min_delay/hold") {
+            which = Some(1);
+        } else if let Some(i) = which
+            && (l.trim_end().ends_with("(MET)") || l.trim_end().ends_with("(VIOLATED)"))
+            && let Some(pin) = l.split_whitespace().next()
+        {
+            sets[i].insert(pin.to_owned());
+        }
+    }
+    (sets[0].len() as u64, sets[1].len() as u64)
+}
+
+/// The numbers of the `OpenSTA` script: `worst slack max|min`, `tns max`, `ENDPOINTS n` and the
+/// end tables.
+pub fn parse_sta(text: &str) -> Option<Timing> {
+    let find = |prefix: &str| text.lines().find_map(|l| number(l, prefix));
+    let (timed_setup, timed_hold) = sta_timed(text);
+    Some(Timing {
+        setup_worst: find("worst slack max")?,
+        setup_tns: find("tns max")?,
+        setup_violators: None,
+        hold_worst: find("worst slack min")?,
+        counts: Counts {
+            endpoints: text
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("ENDPOINTS ")?.parse().ok())?,
+            timed_setup,
+            timed_hold,
+        },
+        notes: Vec::new(),
+    })
+}
+
+/// The `Endpoints:` and `Timed:` lines of `summary.txt`.
+fn summary_counts(text: &str) -> Option<Counts> {
+    let after = |p: &str| text.lines().find_map(|l| l.trim().strip_prefix(p));
+    let endpoints = after("Endpoints:")?.trim().parse().ok()?;
+    let timed = after("Timed:")?;
+    let part = |key: &str| -> Option<u64> {
+        timed
+            .split(',')
+            .find_map(|x| x.trim().strip_prefix(key)?.trim().parse().ok())
+    };
+    Some(Counts {
+        endpoints,
+        timed_setup: part("setup")?,
+        timed_hold: part("hold")?,
+    })
+}
+
+/// The first line of each `note[TIM...]` and `warning[TIM...]` diagnostic of an `sc` run, once.
+pub fn timing_notes(output: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for l in output.lines() {
+        if (l.starts_with("note[TIM") || l.starts_with("warning[TIM")) && !v.iter().any(|x| x == l)
+        {
+            v.push(l.to_owned());
+        }
+    }
+    v
+}
+
+/// The `(total)` rows of `summary.txt` of `timing.report` (ps) as ns.
+pub fn parse_summary(text: &str) -> Option<Timing> {
+    let mut rows: Vec<(f64, f64, u64)> = Vec::new();
+    for l in text.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() == 5 && f[0] == "(total)" && f[1] == "all" {
+            rows.push((f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?));
+        }
+    }
+    let [setup, hold] = rows[..] else {
+        return None;
+    };
+    Some(Timing {
+        setup_worst: setup.0 / 1000.0,
+        setup_tns: setup.1 / 1000.0,
+        setup_violators: Some(setup.2),
+        hold_worst: hold.0 / 1000.0,
+        counts: summary_counts(text)?,
+        notes: Vec::new(),
+    })
+}
+
+/// How a sequential equivalence run ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sec {
+    Proved(String),
+    Difference,
+    /// Some outputs proved, the rest inconclusive; the text says how many and, when the tool
+    /// names it, that it cannot model a cell.
+    Partial(String),
+    TimedOut(u64),
+    Other(String),
+}
+
+/// The verdict in the text of kepler-formal's sequential check.
+pub fn sec_verdict(text: &str) -> Sec {
+    if let Some(l) = text
+        .lines()
+        .find(|l| l.contains("No binary-defined difference was found"))
+    {
+        return Sec::Proved(l.rsplit("] ").next().unwrap_or(l).trim().to_owned());
+    }
+    if text.contains("] Difference was found") {
+        return Sec::Difference;
+    }
+    if let Some(l) = text.lines().find(|l| l.contains("SEC partially proved")) {
+        let mut why = l.rsplit("] ").next().unwrap_or(l).trim().to_owned();
+        if text.contains("opaque internal cell") {
+            why.push_str(" (the tool has no model of a library cell, see its log)");
+        }
+        return Sec::Partial(why);
+    }
+    let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut why = last.rsplit("] ").next().unwrap_or(last).trim().to_owned();
+    if text.contains("cone crosses clock domains") {
+        why.push_str(" (a next-state cone crosses clock domains)");
+    }
+    Sec::Other(why)
+}
+
+/// Runs `cmd` with its output in `log`, killing it after `limit`. Returns the log text, or
+/// `None` on a timeout.
+fn run_limited(mut cmd: Command, log: &Path, limit: Duration) -> Result<Option<String>> {
+    let file = std::fs::File::create(log)?;
+    let mut child = cmd
+        .stdout(Stdio::from(file.try_clone()?))
+        .stderr(Stdio::from(file))
+        .spawn()
+        .context("cannot start the process")?;
+    #[allow(clippy::disallowed_methods, reason = "a time limit, not a result")]
+    let start = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(Some(
+                String::from_utf8_lossy(&std::fs::read(log)?).into_owned(),
+            ));
+        }
+        if start.elapsed() >= limit {
+            child.kill()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Sequential equivalence of `a` against `b`.
+fn sec(t: &Tools, d: &Design, dir: &Path, a: &Path, b: &Path, limit: u64) -> Result<Sec> {
+    let lib = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let mut cmd = Command::new(&t.kepler);
+    cmd.current_dir(dir)
+        .args(["-verilog", "-v", "sec", "--sec-reset-cycles", "1"])
+        .args(sec_reset_args(&d.reset))
+        .args([a, b, &lib]);
+    let log = dir.join("kepler.log");
+    Ok(match run_limited(cmd, &log, Duration::from_secs(limit))? {
+        Some(text) => sec_verdict(&text),
+        None => Sec::TimedOut(limit),
+    })
+}
+
+/// The Tcl script of `OpenSTA`.
+fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> String {
+    format!(
+        "read_liberty {lib}\nread_verilog {nl}\nlink_design {top}\nread_sdc {sdc}\n\
+         report_worst_slack -max -digits 4\nreport_worst_slack -min -digits 4\n\
+         report_wns -digits 4\nreport_tns -digits 4\n\
+         puts \"ENDPOINTS [llength [sta::endpoints]]\"\n\
+         report_checks -path_delay max -group_path_count 1000000 -unique_paths_to_endpoint \
+         -format end -digits 3\n\
+         report_checks -path_delay min -group_path_count 1000000 -unique_paths_to_endpoint \
+         -format end -digits 3\n",
+        lib = lib.display(),
+        nl = netlist.display(),
+        sdc = sdc.display(),
+    )
+}
+
+/// The flow file of `sc`: library, netlist, constraints, report.
+fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String {
+    format!(
+        "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\nparams = {{ corner = \"tt\", \
+         sclib = [\"{sclib}\"] }}\n\n\
+         [[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\nparams = {{ files = \
+         [\"{nl}\"] }}\n\n\
+         [[step]]\npath = \"constraints\"\ncommand = \"io.read_sdc\"\nparams = {{ files = \
+         [\"{sdc}\"] }}\n\n\
+         [[step]]\npath = \"report\"\ncommand = \"timing.report\"\nparams = {{ out_dir = \
+         \"{rep}\", paths = 1, digits = 4, fanout = false, cap = false, nets = false, \
+         slack_bins = [] }}\n",
+        sclib = sclib.display(),
+        nl = netlist.display(),
+        sdc = sdc.display(),
+        rep = report.display(),
+    )
+}
+
+/// The release `sc` binary, built now.
+fn sc_binary(root: &Path) -> Result<PathBuf> {
+    crate::cmd::run("cargo", &["build", "--release", "-p", "sc-cli", "--locked"])?;
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
+    let bin = target.join("release").join("sc");
+    if !bin.is_file() {
+        bail!("{} was not built", bin.display());
+    }
+    Ok(bin)
+}
+
+/// Runs `sc` with `args` and returns its output, or an error with it when `sc` fails.
+fn sc(bin: &Path, args: &[String]) -> Result<String> {
+    let out = Command::new(bin)
+        .args(args)
+        .args(["--color", "never"])
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    if !out.status.success() {
+        bail!(
+            "sc {} failed ({}):\n{}{}",
+            args.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
+}
+
+/// The compiled sky130 library under `out/designs`, always rebuilt with `bin`, so it never
+/// outlives a change of its inputs or of the build id of `sc`.
+fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
+    let out = root.join("out/designs/sky130_fd_sc_hd.sclib");
+    std::fs::create_dir_all(root.join("out/designs"))?;
+    if out.exists() {
+        std::fs::remove_file(&out)?;
+    }
+    let t = hd;
+    let mut lefs: Vec<PathBuf> = std::fs::read_dir(t.join("cells"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "lef"))
+        .collect();
+    lefs.sort();
+    let mut args: Vec<String> = vec!["lib".into(), "build".into()];
+    args.extend([
+        "--liberty".into(),
+        t.join("sky130_fd_sc_hd__tt_025C_1v80.lib")
+            .display()
+            .to_string(),
+        "--tech-lef".into(),
+        t.join("sky130_fd_sc_hd__nom.tlef").display().to_string(),
+        "--cell-lefs".into(),
+    ]);
+    args.extend(lefs.iter().map(|p| p.display().to_string()));
+    args.extend(["--out".into(), out.display().to_string()]);
+    sc(bin, &args)?;
+    Ok(out)
+}
+
+/// The timing of `sc` in one delay mode.
+fn ours(
+    bin: &Path,
+    sclib: &Path,
+    dir: &Path,
+    netlist: &Path,
+    sdc: &Path,
+    mode: &str,
+) -> Result<Timing> {
+    let work = dir.join(format!("sc-{mode}"));
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    std::fs::create_dir_all(&work)?;
+    let report = work.join("report");
+    let flow = work.join("flow.toml");
+    std::fs::write(&flow, flow_text(sclib, netlist, sdc, &report))?;
+    let output = sc(
+        bin,
+        &[
+            "flow".into(),
+            "run".into(),
+            flow.display().to_string(),
+            "--run-dir".into(),
+            work.join("run").display().to_string(),
+            "--set".into(),
+            format!("timing.delay_calc={mode}"),
+        ],
+    )?;
+    std::fs::write(work.join("sc.log"), &output)?;
+    let text = std::fs::read_to_string(report.join("summary.txt"))?;
+    let mut timing = parse_summary(&text)
+        .with_context(|| format!("no (total) rows or counts in the summary:\n{text}"))?;
+    timing.notes = timing_notes(&output);
+    Ok(timing)
+}
+
+fn tools(root: &Path) -> Result<Tools> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+    let sc = sc_binary(root)?;
+    let sclib = build_sclib(root, &hd, &sc)?;
+    Ok(Tools {
+        root: root.to_path_buf(),
+        yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
+        kepler: crate::reference::binary("kepler-formal", "SC_KEPLER", "bin/kepler-formal")?,
+        sta: crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?,
+        hd,
+        sc,
+        sclib,
+    })
+}
+
+/// The commit text of the first `rev = "..."` of a nix file.
+pub fn nix_rev(nix: &str) -> Option<&str> {
+    let rest = nix.split("rev = \"").nth(1)?;
+    rest.split('"').next()
+}
+
+/// The commit of the repository at `root`, `+dirty` when the tree has changes.
+fn repo_commit(root: &Path) -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let head = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+    match git(&["status", "--porcelain"]) {
+        Some(s) if !s.is_empty() => format!("{head}+dirty"),
+        _ => head,
+    }
+}
+
+/// The `OpenSTA` output lines that are warnings and not in `ALLOWED_STA_WARNINGS`.
+pub fn unexpected_warnings(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Warning"))
+        .filter(|l| !ALLOWED_STA_WARNINGS.iter().any(|a| l.contains(a)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Text of `OpenSTA` warnings that a run may print, each with the reason. None so far.
+const ALLOWED_STA_WARNINGS: &[&str] = &[];
+
+/// Runs `OpenSTA` on `script`; any warning outside `ALLOWED_STA_WARNINGS` is an error. The output
+/// of both streams is kept in `log`.
+fn run_sta(bin: &Path, script: &Path, log: &Path) -> Result<String> {
+    let out = Command::new(bin)
+        .args(["-no_init", "-no_splash", "-exit"])
+        .arg(script)
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(log, &text)?;
+    if !out.status.success() {
+        bail!("OpenSTA exited with {}:\n{text}", out.status);
+    }
+    let bad = unexpected_warnings(&text);
+    if !bad.is_empty() {
+        bail!(
+            "OpenSTA printed {} unexpected warnings (see {}):\n{}",
+            bad.len(),
+            log.display(),
+            bad.iter().take(10).cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
+    Ok(text)
+}
+
+const HEADER: &str = "design         tool                setup worst    setup TNS  violators   \
+                      hold worst  endpoints  timed s/h      not timed s/h";
+
+fn row(name: &str, who: &str, t: &Timing) -> String {
+    let viol = t
+        .setup_violators
+        .map_or_else(String::new, |v| format!("{v}"));
+    let c = &t.counts;
+    format!(
+        "{name:<14} {who:<18} {:>12.4} {:>12.4} {viol:>10} {:>12.4} {:>10} {:>9}/{:<9} {:>9}/{}",
+        t.setup_worst,
+        t.setup_tns,
+        t.hold_worst,
+        c.endpoints,
+        c.timed_setup,
+        c.timed_hold,
+        c.endpoints.saturating_sub(c.timed_setup),
+        c.endpoints.saturating_sub(c.timed_hold),
+    )
+}
+
+/// The `sc` diagnostics of a row, one indented line each.
+fn print_notes(t: &Timing) {
+    for n in &t.notes {
+        let short: String = n.chars().take(240).collect();
+        println!("    {short}");
+    }
+}
+
+/// The error line of an unresolved `set_clock_groups` (`TIM0203`) in a failure of `sc`, which is
+/// the only failure that is a result in the table. Any other failure is returned as an error.
+pub fn unresolved_clock_groups(text: &str) -> Option<String> {
+    text.lines()
+        .find(|l| l.starts_with("error[TIM0203]") && l.contains("`set_clock_groups`"))
+        .map(str::to_owned)
+}
+
+/// The design `name` of the configuration, its SDC and its output folder (created empty).
+fn prepare<'a>(
+    t: &Tools,
+    cfg: &'a Config,
+    pinned: &'a [Pinned],
+    name: &str,
+) -> Result<(&'a Design, String, PathBuf, PathBuf)> {
+    let listed = pinned
+        .iter()
+        .find(|p| p.name == name)
+        .with_context(|| format!("{PINNED}: no design `{name}`"))?;
+    let design = cfg
+        .design
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
+    let sdc_rel = listed.sdc.clone();
+    let sdc = t.root.join(&sdc_rel);
+    if !sdc.is_file() {
+        bail!("{} does not exist", sdc.display());
+    }
+    let dir = t.root.join("out/designs").join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok((design, sdc_rel, sdc, dir))
+}
+
+/// Synthesises `name` twice, requires identical netlists, writes `netlist.v` into `dir`,
+/// prints the counts and returns the netlist text.
+fn synthesise_twice(t: &Tools, cfg: &Config, name: &str, dir: &Path) -> Result<String> {
+    let mut netlists = Vec::new();
+    let mut stat = None;
+    for run in 0..2 {
+        let rdir = dir.join(format!("run{run}"));
+        std::fs::create_dir(&rdir)?;
+        let out = rdir.join("netlist.v");
+        stat = Some(synthesise(
+            &t.root, &t.yosys, cfg, name, &t.hd, &rdir, &out,
+        )?);
+        netlists.push(std::fs::read(&out)?);
+        std::fs::remove_dir_all(&rdir)?;
+    }
+    if netlists[0] != netlists[1] {
+        bail!("{name}: two runs of the reference script wrote different netlists");
+    }
+    let (_, area) = stat.context("no run")?;
+    std::fs::write(dir.join("netlist.v"), &netlists[0])?;
+    let text = String::from_utf8_lossy(&netlists[0]).into_owned();
+    let c = count_cells(&text);
+    println!(
+        "{name}: netlist out/designs/{name}/netlist.v, 2 runs byte-identical\n  \
+         {} cells ({} flip-flops, {} latches, {} clock gates), area {area} um^2",
+        c.total, c.flops, c.latches, c.clock_gates
+    );
+    Ok(text)
+}
+
+/// Sequential equivalence of the golden form of the RTL against the netlist of `dir`, printed.
+/// A proof gets the negative control.
+fn equivalence(
+    t: &Tools,
+    cfg: &Config,
+    name: &str,
+    text: &str,
+    dir: &Path,
+    limit: u64,
+) -> Result<()> {
+    let design = &cfg.design[name];
+    let netlist = dir.join("netlist.v");
+    let golden = dir.join("golden.v");
+    run_script(&t.root, &t.yosys, cfg, name, GOLDEN, &t.hd, dir, &golden)?;
+    let kdir = dir.join("kepler");
+    std::fs::create_dir(&kdir)?;
+    let what = "kepler-formal sec, golden RTL against netlist";
+    let log = format!("log: out/designs/{name}/kepler/kepler.log");
+    match sec(t, design, &kdir, &golden, &netlist, limit)? {
+        Sec::Proved(l) => {
+            let bad = kdir.join("perturbed.v");
+            std::fs::write(&bad, perturb(text)?)?;
+            let control = sec(t, design, &kdir, &golden, &bad, limit)?;
+            println!(
+                "  {what}: {l}\n  negative control (one xor2_1 swapped for or2_1): {control:?}"
+            );
+            if control != Sec::Difference {
+                bail!("{name}: the negative control was not found: {control:?}");
+            }
+        }
+        Sec::Partial(l) => println!("  {what}: {l}\n  {log}"),
+        Sec::Difference => bail!(
+            "{name}: kepler-formal found a difference (see {})",
+            kdir.display()
+        ),
+        Sec::TimedOut(s) => println!("  {what}: no verdict within {s} s ({log})"),
+        Sec::Other(l) => println!("  {what}: no verdict, last line `{l}` ({log})"),
+    }
+    Ok(())
+}
+
+/// Times the netlist of `dir` with `OpenSTA` and `sc` for the SDC `sdc` (`sdc_rel` in the report).
+/// `sc` does not resolve `set_clock_groups` yet, so a design that has it is timed with the full
+/// SDC by `OpenSTA` and, for the comparison of the two timers, also with a copy of the SDC without
+/// that command by both.
+fn timing(t: &Tools, design: &Design, name: &str, sdc: (&str, &Path), dir: &Path) -> Result<()> {
+    let (sdc_rel, sdc) = sdc;
+    let netlist = dir.join("netlist.v");
+    let mut variants = vec![(sdc_rel.to_owned(), sdc.to_path_buf(), true)];
+    if let Some(stripped) = without_clock_groups(&std::fs::read_to_string(sdc)?) {
+        let copy = dir.join("without_clock_groups.sdc");
+        std::fs::write(&copy, stripped)?;
+        variants.push((format!("{sdc_rel} without set_clock_groups"), copy, false));
+    }
+    let lib = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    println!("  timing, no wires (ns; TNS is the sum of the negative slacks):");
+    println!("{HEADER}");
+    for (n, (label, file, full)) in variants.iter().enumerate() {
+        let script = dir.join(format!("sta{n}.tcl"));
+        std::fs::write(&script, sta_script(&lib, &netlist, &design.top, file))?;
+        let sta_text = run_sta(&t.sta, &script, &dir.join(format!("sta{n}.log")))?;
+        let sta = parse_sta(&sta_text)
+            .with_context(|| format!("no slack in the OpenSTA output:\n{sta_text}"))?;
+        println!("  SDC: {label}");
+        println!("{}", row(name, "OpenSTA", &sta));
+        for (who, mode) in [("sc correlate", "correlate"), ("sc estimate", "estimate")] {
+            let work = dir.join(format!("v{n}"));
+            match ours(&t.sc, &t.sclib, &work, &netlist, file, mode) {
+                Ok(r) => {
+                    println!("{}", row(name, who, &r));
+                    print_notes(&r);
+                }
+                Err(e) => match unresolved_clock_groups(&format!("{e:#}")) {
+                    Some(line) if *full => {
+                        println!("{name:<14} {who:<18} not timed: {line}");
+                    }
+                    _ => return Err(e),
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Synthesises, checks and times the design `name`.
+fn pinned(t: &Tools, cfg: &Config, listed: &[Pinned], name: &str, limit: u64) -> Result<()> {
+    let (design, sdc_rel, sdc, dir) = prepare(t, cfg, listed, name)?;
+    let text = synthesise_twice(t, cfg, name, &dir)?;
+    equivalence(t, cfg, name, &text, &dir, limit)?;
+    timing(t, design, name, (&sdc_rel, &sdc), &dir)
+}
+
+/// The SDC text without its `set_clock_groups` commands, or `None` when it has none. A command
+/// is one line here.
+pub fn without_clock_groups(sdc: &str) -> Option<String> {
+    if !sdc
+        .lines()
+        .any(|l| l.trim_start().starts_with("set_clock_groups"))
+    {
+        return None;
+    }
+    let mut out: String = sdc
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("set_clock_groups"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push('\n');
+    Some(out)
+}
+
+/// The clocks that an SDC creates with `create_clock -name N -period P [get_ports X]`. `P` is a
+/// number or a `$variable` set by `set variable number`.
+pub fn sdc_clocks(sdc: &str) -> Result<Vec<Clock>> {
+    let mut vars: Vec<(String, f64)> = Vec::new();
+    let mut clocks = Vec::new();
+    for l in sdc.lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let value = |x: &str| -> Option<f64> {
+            match x.strip_prefix('$') {
+                Some(v) => vars.iter().find(|(n, _)| n == v).map(|(_, f)| *f),
+                None => x.parse().ok(),
+            }
+        };
+        if w.first() == Some(&"set")
+            && w.len() == 3
+            && let Some(f) = value(w[2])
+        {
+            vars.push((w[1].to_owned(), f));
+        } else if w.first() == Some(&"create_clock") {
+            let after = |key: &str| w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1));
+            let name = after("-name").context("create_clock without -name")?;
+            let period = after("-period")
+                .and_then(|x| value(x))
+                .with_context(|| format!("create_clock {name}: no numeric -period"))?;
+            let port = after("get_ports]")
+                .or_else(|| w.last())
+                .map(|x| x.trim_matches(|c| c == ']' || c == '{' || c == '}'))
+                .context("create_clock without a port")?;
+            let port = w
+                .iter()
+                .position(|x| x.starts_with("[get_ports"))
+                .and_then(|i| w.get(i + 1))
+                .map_or(port, |x| {
+                    x.trim_matches(|c| c == ']' || c == '{' || c == '}')
+                });
+            clocks.push(Clock {
+                name: (*name).to_owned(),
+                port: port.to_owned(),
+                period_ns: period,
+            });
+        }
+    }
+    Ok(clocks)
+}
+
+/// Checks an entry of `bench/designs.toml` against the files it names: the clocks of the SDC,
+/// the commit of the nix file, the top and the parameters of the synthesis entry, and the `abc`
+/// delay target, which is the shortest clock period.
+pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
+    let name = &d.name;
+    let sdc = std::fs::read_to_string(root.join(&d.sdc))
+        .with_context(|| format!("{name}: cannot read {}", d.sdc))?;
+    if sdc_clocks(&sdc)? != d.clocks {
+        bail!("{name}: the clocks of the SDC differ from {PINNED}");
+    }
+    let nix = std::fs::read_to_string(root.join(&d.source.nix))
+        .with_context(|| format!("{name}: cannot read {}", d.source.nix))?;
+    if nix_rev(&nix) != Some(d.source.commit.as_str()) {
+        bail!(
+            "{name}: the pin {} is not the commit of {}",
+            d.source.commit,
+            d.source.nix
+        );
+    }
+    let s = cfg
+        .design
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
+    if s.top != d.top {
+        bail!(
+            "{name}: top `{}` in {CONFIG}, `{}` in {PINNED}",
+            s.top,
+            d.top
+        );
+    }
+    if s.reset.is_empty() {
+        bail!("{name}: no reset port for the sequential check");
+    }
+    if s.manifest.as_ref().map(|m| (&m.file, &m.id))
+        != d.manifest.as_ref().map(|m| (&m.file, &m.id))
+    {
+        bail!("{name}: the manifest differs between {CONFIG} and {PINNED}");
+    }
+    if d.manifest.is_none() && s.parameters != d.parameters {
+        bail!("{name}: the parameters differ between {CONFIG} and {PINNED}");
+    }
+    let shortest = d
+        .clocks
+        .iter()
+        .map(|c| c.period_ns)
+        .fold(f64::MAX, f64::min);
+    let target = f64::from(u32::try_from(s.target_ps).context("abc delay target")?);
+    if (target - shortest * 1000.0).abs() > 1e-6 {
+        bail!(
+            "{name}: the abc delay target is {} ps, the shortest period {shortest} ns",
+            s.target_ps
+        );
+    }
+    Ok(())
+}
+
+/// Runs the pinned designs `names`.
+pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
+    let t = tools(root)?;
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(root.join(CONFIG))
+            .with_context(|| format!("cannot read {CONFIG}"))?,
+    )
+    .with_context(|| format!("bad {CONFIG}"))?;
+    let listed: PinnedFile = toml::from_str(
+        &std::fs::read_to_string(root.join(PINNED))
+            .with_context(|| format!("cannot read {PINNED}"))?,
+    )
+    .with_context(|| format!("bad {PINNED}"))?;
+    println!("{}", yosys(&t.yosys, &["-V"])?.trim());
+    let rev = |nix: &str| -> String {
+        std::fs::read_to_string(root.join(nix))
+            .ok()
+            .and_then(|s| nix_rev(&s).map(str::to_owned))
+            .unwrap_or_else(|| "unknown".to_owned())
+    };
+    println!(
+        "tools: sc {} (release build), OpenSTA {} (nix/opensta.nix), kepler-formal {} \
+         (nix/kepler-formal.nix)",
+        repo_commit(root),
+        rev("nix/opensta.nix"),
+        rev("nix/kepler-formal.nix")
+    );
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for name in names {
+        if !done.insert(name) {
+            continue;
+        }
+        if let Some(d) = listed.design.iter().find(|d| d.name == *name) {
+            check_listed(root, d, &cfg)?;
+            if std::env::var_os(&d.source.env).is_none() {
+                bail!(
+                    "{} is not set (run inside `nix develop .#ref`)",
+                    d.source.env
+                );
+            }
+            println!(
+                "{name}: {} at {} ({}), top {}, parameters {:?}, SDC {}",
+                d.source.repository, d.source.commit, d.source.licence, d.top, d.parameters, d.sdc
+            );
+        }
+        pinned(&t, &cfg, &listed.design, name, sec_limit)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_are_counted_by_kind() {
+        let n = "module m();\n  sky130_fd_sc_hd__dfrtp_1 _1_ (.D(a));\n  \
+                 sky130_fd_sc_hd__edfxtp_1 _2_ ();\n  sky130_fd_sc_hd__dlxtn_1 _3_ ();\n  \
+                 sky130_fd_sc_hd__dlclkp_1 _4_ ();\n  sky130_fd_sc_hd__nand2_1 _5_ ();\n\
+                 endmodule\n";
+        assert_eq!(
+            count_cells(n),
+            Cells {
+                total: 5,
+                flops: 2,
+                latches: 1,
+                clock_gates: 1
+            }
+        );
+    }
+
+    #[test]
+    fn opensta_numbers_are_read() {
+        let t = "worst slack max -0.1509\nworst slack min 0.3312\nwns max -0.1509\n\
+                 tns max -7.4192\nENDPOINTS 222\n\
+                 max_delay/setup group clk\nEndpoint Required Actual Slack\n----\n\
+                 a/D (c)  2.8  2.3  0.5 (MET)\nb/D (c)  2.8  2.9  -0.1 (VIOLATED)\n\
+                 a/D (c)  2.8  2.3  0.5 (MET)\n\
+                 min_delay/hold group clk\na/D (c)  0.1  0.5  0.4 (MET)\n";
+        assert_eq!(
+            parse_sta(t),
+            Some(Timing {
+                setup_worst: -0.1509,
+                setup_tns: -7.4192,
+                setup_violators: None,
+                hold_worst: 0.3312,
+                counts: Counts {
+                    endpoints: 222,
+                    timed_setup: 2,
+                    timed_hold: 1
+                },
+                notes: Vec::new()
+            })
+        );
+        assert_eq!(parse_sta("worst slack max 1\n"), None);
+    }
+
+    #[test]
+    fn summary_total_rows_are_read_in_ns() {
+        let s = "Setup\nGroup Class WNS TNS V\nclk all 1.0 2.0 3\n\
+                 (total)  all     -268.7654  -22307.5268          83\n\nHold\n\
+                 (total)  all      388.5741      0.0000           0\n\
+                 Endpoints: 2653\nTimed: setup 2482, hold 2480\nNot timed: setup 171, hold 173\n";
+        let t = parse_summary(s).unwrap();
+        assert!((t.setup_worst + 0.268_765_4).abs() < 1e-12, "{t:?}");
+        assert!((t.setup_tns + 22.307_526_8).abs() < 1e-12, "{t:?}");
+        assert_eq!(t.setup_violators, Some(83));
+        assert_eq!(
+            t.counts,
+            Counts {
+                endpoints: 2653,
+                timed_setup: 2482,
+                timed_hold: 2480
+            }
+        );
+        assert!((t.hold_worst - 0.388_574_1).abs() < 1e-12, "{t:?}");
+        assert_eq!(parse_summary("(total)  all  1 2 3\n"), None);
+        // Without the counts the summary is rejected, not defaulted.
+        assert_eq!(
+            parse_summary("(total)  all  1 2 3\n(total)  all  1 2 3\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn sec_verdicts_are_told_apart() {
+        assert_eq!(
+            sec_verdict("[x] No binary-defined difference was found. SEC proved.\n"),
+            Sec::Proved("No binary-defined difference was found. SEC proved.".to_owned())
+        );
+        assert_eq!(sec_verdict("[x] Difference was found\n"), Sec::Difference);
+        assert_eq!(
+            sec_verdict(
+                "opaque internal cell x\n[t] SEC partially proved equivalence at k = 0: 169/428 outputs proved.\n"
+            ),
+            Sec::Partial(
+                "SEC partially proved equivalence at k = 0: 169/428 outputs proved. \
+                 (the tool has no model of a library cell, see its log)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            sec_verdict("a\nfailed to parse\n\n"),
+            Sec::Other("failed to parse".to_owned())
+        );
+    }
+
+    #[test]
+    fn flow_names_every_file() {
+        let f = flow_text(
+            Path::new("/l.sclib"),
+            Path::new("/n.v"),
+            Path::new("/c.sdc"),
+            Path::new("/r"),
+        );
+        assert!(f.contains("sclib = [\"/l.sclib\"]"), "{f}");
+        assert!(
+            f.contains("files = [\"/n.v\"]") && f.contains("files = [\"/c.sdc\"]"),
+            "{f}"
+        );
+        assert!(f.contains("out_dir = \"/r\""), "{f}");
+        let _: toml::Value = toml::from_str(&f).unwrap();
+    }
+
+    #[test]
+    fn clock_groups_are_stripped_only_when_present() {
+        let s = "create_clock -name a -period 1 x\nset_clock_groups -asynchronous -group a -group b\nset_load 1 y\n";
+        assert_eq!(
+            without_clock_groups(s).as_deref(),
+            Some("create_clock -name a -period 1 x\nset_load 1 y\n")
+        );
+        assert_eq!(without_clock_groups("set_load 1 y\n"), None);
+    }
+
+    fn listed() -> PinnedFile {
+        toml::from_str(include_str!("../../bench/designs.toml")).unwrap()
+    }
+
+    fn workspace() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    #[test]
+    fn sdc_clocks_resolve_variables_and_ports() {
+        let s = "set p 2.5\ncreate_clock -name a -period $p [get_ports a_i]\n\
+                 create_clock -name b -period 4 [get_ports {b_i}]\n";
+        assert_eq!(
+            sdc_clocks(s).unwrap(),
+            [
+                Clock {
+                    name: "a".into(),
+                    port: "a_i".into(),
+                    period_ns: 2.5
+                },
+                Clock {
+                    name: "b".into(),
+                    port: "b_i".into(),
+                    period_ns: 4.0
+                },
+            ]
+        );
+        assert!(sdc_clocks("create_clock -name a -period $nope [get_ports x]\n").is_err());
+    }
+
+    #[test]
+    fn the_listed_designs_match_their_sdc_sources_and_synthesis_inputs() {
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(workspace().join(CONFIG)).unwrap()).unwrap();
+        let all = listed().design;
+        assert_eq!(all.len(), 2);
+        for d in &all {
+            check_listed(&workspace(), d, &cfg).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_wrong_period_or_target_is_found() {
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(workspace().join(CONFIG)).unwrap()).unwrap();
+        let mut d = listed().design.remove(1);
+        d.clocks[0].period_ns += 0.1;
+        let e = check_listed(&workspace(), &d, &cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("clocks of the SDC"), "{e}");
+        let mut d = listed().design.remove(1);
+        d.source.commit.push('0');
+        let e = check_listed(&workspace(), &d, &cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pin"), "{e}");
+        let mut cfg = cfg;
+        cfg.design.get_mut("cdc-fifo-gray").unwrap().target_ps += 1;
+        let d = listed().design.remove(1);
+        let e = check_listed(&workspace(), &d, &cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("shortest period"), "{e}");
+    }
+
+    #[test]
+    fn only_the_unresolved_clock_groups_error_is_a_result() {
+        let ok = "step report\nerror[TIM0203]: `set_clock_groups` is not resolved yet; issue #201 adds it\n";
+        assert!(unresolved_clock_groups(ok).is_some());
+        let other = "error[TIM0203]: `set_false_path` is not resolved yet; issue #200 adds it\n";
+        assert_eq!(unresolved_clock_groups(other), None);
+        assert_eq!(unresolved_clock_groups("error[VLG0001]: bad\n"), None);
+    }
+
+    #[test]
+    fn opensta_warnings_are_found_on_either_stream() {
+        let t = "worst slack max 1\nWarning: 1 unannotated\n  Warning: indented\nnot a Warning\n";
+        assert_eq!(unexpected_warnings(t).len(), 2);
+        assert_eq!(
+            unexpected_warnings("worst slack max 1\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn nix_revisions_are_read() {
+        assert_eq!(nix_rev("a { rev = \"abc\"; }"), Some("abc"));
+        assert_eq!(nix_rev("none"), None);
+    }
+
+    #[test]
+    fn sc_notes_are_kept_once() {
+        let o = "step x\nnote[TIM0501]: 5 endpoints\nsrc\nwarning[TIM0502]: latch\nnote[TIM0501]: 5 endpoints\nerror[X]: no\n";
+        assert_eq!(
+            timing_notes(o),
+            ["note[TIM0501]: 5 endpoints", "warning[TIM0502]: latch"]
+        );
+    }
+
+    #[test]
+    fn script_reads_the_sdc_after_linking() {
+        let s = sta_script(
+            Path::new("/l.lib"),
+            Path::new("/n.v"),
+            "top",
+            Path::new("/c.sdc"),
+        );
+        let link = s.find("link_design top").unwrap();
+        assert!(link < s.find("read_sdc /c.sdc").unwrap());
+    }
+}

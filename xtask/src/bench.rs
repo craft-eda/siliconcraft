@@ -55,8 +55,18 @@ pub enum Suite {
     RefTools,
     /// Runs the reference synthesis script (`bench/reference/synth.ys`) with Yosys on a small
     /// sky130 design twice and reports cell count and area. The netlists must be identical.
-    /// Needs `SC_YOSYS` (run inside `nix develop .#ref`).
-    RefSynth,
+    /// Needs `SC_YOSYS` (run inside `nix develop .#ref`). With `--design` it instead synthesises
+    /// the pinned gate-level designs (`ibex-small`, `cdc-fifo-gray`) into `out/designs/<name>/`,
+    /// checks sequential equivalence and reports the timing of `OpenSTA` and of `sc`.
+    RefSynth {
+        /// A pinned design of `bench/reference/synth.toml`; repeatable.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// The time limit of the sequential equivalence check of one pinned design, in seconds.
+        /// A check that does not finish is reported, not an error.
+        #[arg(long, value_name = "SECONDS", default_value_t = 900)]
+        sec_timeout: u64,
+    },
     /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -443,7 +453,10 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             place: None,
         } => (load, only, contest_check),
         Suite::RefTools => return crate::reference::run(),
-        Suite::RefSynth => return crate::ref_synth::run(root),
+        Suite::RefSynth {
+            designs,
+            sec_timeout,
+        } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
     };
     if let Some(name) = contest {

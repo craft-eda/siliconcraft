@@ -8,7 +8,10 @@
 # area recovery, no Booth, no carry-save tree) and the flops of `dfflibmap`, each gate
 # mapped to one sky130 cell by bench/reference/golden_map.v. It is structurally far from the
 # optimised reference netlist, so the sequential check has real work.
-read_slang {sources} --top {top} {parameters}
+# The library cells are declared as blackboxes (`read_liberty -lib`) like in `synth.ys`; an
+# instantiated cell such as the clock gate stays as it is.
+read_liberty -overwrite -setattr liberty_cell -lib {lib}
+read_slang {sources} --top {top} {options}
 hierarchy -check -top {top}
 synth -flatten -noabc -top {top}
 dfflibmap -liberty {lib} {dont_use_flags}

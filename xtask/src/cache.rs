@@ -33,12 +33,15 @@ const BENCH_PACKAGES: [(&str, &str); 4] = [
 ];
 
 /// The packages that only `nix develop .#ref` needs: the external timing references
-/// (`OpenSTA`, `OpenROAD`) and the reference synthesis tools (Yosys, kepler-formal).
-const REF_PACKAGES: [(&str, &str); 4] = [
+/// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal) and the RTL
+/// of the pinned gate-level designs (Ibex and `common_cells`).
+const REF_PACKAGES: [(&str, &str); 6] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
     (".#kepler-formal", "kepler-formal"),
+    (".#ibex-src", "ibex-src"),
+    (".#common-cells-src", "common-cells-src"),
 ];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
@@ -138,7 +141,15 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["sky130-hd", "opensta", "openroad", "yosys", "kepler-formal"]
+            [
+                "sky130-hd",
+                "opensta",
+                "openroad",
+                "yosys",
+                "kepler-formal",
+                "ibex-src",
+                "common-cells-src"
+            ]
         );
     }
 

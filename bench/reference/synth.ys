@@ -13,7 +13,11 @@
 #  - `-dont_use` takes cell names with simple glob patterns, for `dfflibmap` and `abc`.
 #  - The constraint file holds the two lines `set_driving_cell <cell>` and
 #    `set_load <fF>` (`help abc` of Yosys 0.70).
-read_slang {sources} --top {top} {parameters}
+#  - `read_liberty -lib` declares the library cells as blackboxes, so a design can instantiate
+#    one (the clock gate of Ibex). `{options}` are the include directories (`-I`), defines
+#    (`-D`), parameter overrides (`-G`) and further options of `read_slang`.
+read_liberty -overwrite -setattr liberty_cell -lib {lib}
+read_slang {sources} --top {top} {options}
 hierarchy -check -top {top}
 synth -flatten -booth -arith_tree -noabc -top {top}
 dfflibmap -liberty {lib} {dont_use_flags}

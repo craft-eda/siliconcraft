@@ -8,6 +8,9 @@
 //! the two netlists against each other, which proves that the pinned binary runs. Last, the
 //! golden form of the RTL (`bench/reference/golden.ys`) is checked against the netlist with the
 //! sequential check (`-v sec`), with a negative control.
+//!
+//! The pinned gate-level designs (`--design`, module `ref_designs`) use the same script, inputs
+//! and helpers.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,12 +22,10 @@ use serde::Deserialize;
 /// The script, relative to the workspace root.
 const SCRIPT: &str = "bench/reference/synth.ys";
 /// The script of the golden form of the RTL and its gate map, relative to the workspace root.
-const GOLDEN: &str = "bench/reference/golden.ys";
+pub(crate) const GOLDEN: &str = "bench/reference/golden.ys";
 const GOLDEN_MAP: &str = "bench/reference/golden_map.v";
-/// The reset of the sequential check: the port and the active level.
-const SEC_RESET: &str = "rst_n=0";
 /// The library and design entries, relative to the workspace root.
-const CONFIG: &str = "bench/reference/synth.toml";
+pub(crate) const CONFIG: &str = "bench/reference/synth.toml";
 /// The design of the smoke test.
 const SMOKE: &str = "mac4";
 /// Cell count and area (um^2) of the smoke design as the pinned Yosys 0.70 maps it with the
@@ -48,13 +49,77 @@ pub struct Library {
     pub load_ff: f64,
 }
 
+/// The source of a design in a frontend corpus manifest (`bench/frontend/*.toml`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestRef {
+    /// The manifest, relative to the workspace root.
+    pub file: String,
+    /// The `id` of the design in it. Its sources, include directories, defines, compilation
+    /// unit and parameters are the ones of the frontend corpus.
+    pub id: String,
+}
+
+/// A source replaced by another file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replace {
+    pub from: String,
+    pub to: String,
+}
+
+/// A text replacement in one source of a design. The file is copied with the replacement into the
+/// output folder and read from there; the original stays as fetched.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Patch {
+    /// The source, as listed (before `BENCH/` and root resolution).
+    pub file: String,
+    /// Text that occurs exactly once in the file.
+    pub from: String,
+    pub to: String,
+}
+
+/// A design of `synth.toml`. A design either names a corpus manifest entry (`manifest`) or lists
+/// its own sources; a path starts with `BENCH/` for a file under `bench/frontend`, else it is
+/// relative to the root.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Design {
     pub library: String,
-    pub sources: Vec<String>,
     pub top: String,
-    pub parameters: Vec<String>,
     pub target_ps: u64,
+    /// The environment variable of the nix input that holds the sources; the workspace root
+    /// when absent. A `manifest` design takes the root of its manifest.
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub manifest: Option<ManifestRef>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub include_dirs: Vec<String>,
+    /// Macro definitions, `NAME` or `NAME=VALUE`.
+    #[serde(default)]
+    pub defines: Vec<String>,
+    /// Parameter overrides of the top module, `NAME=VALUE` (`-G`).
+    #[serde(default)]
+    pub parameters: Vec<String>,
+    #[serde(default)]
+    pub single_unit: bool,
+    /// Sources replaced by a file of the repository (`from` as listed, `to` relative to the
+    /// workspace root).
+    #[serde(default)]
+    pub replace: Vec<Replace>,
+    /// Replacements in sources, for constructs the Yosys frontend does not read.
+    #[serde(default)]
+    pub patches: Vec<Patch>,
+    /// Further `read_slang` options, verbatim.
+    #[serde(default)]
+    pub slang_options: Vec<String>,
+    /// The reset ports of the sequential equivalence check, `port=level`.
+    #[serde(default)]
+    pub reset: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +131,8 @@ pub struct Config {
 /// The files and paths that fill the fields of the script.
 pub struct Paths<'a> {
     pub sources: &'a [PathBuf],
+    /// The `read_slang` options after `--top`: include directories, defines, parameters.
+    pub options: &'a [String],
     pub lib: &'a Path,
     pub constr_file: &'a Path,
     pub out: &'a Path,
@@ -78,6 +145,114 @@ pub fn constr_text(lib: &Library) -> String {
         "set_driving_cell {}\nset_load {}\n",
         lib.driving_cell, lib.load_ff
     )
+}
+
+/// The sources and `read_slang` options of a design.
+#[derive(Debug)]
+pub struct Inputs {
+    pub sources: Vec<PathBuf>,
+    pub options: Vec<String>,
+}
+
+/// The directory of the nix input named by environment variable `var`.
+pub(crate) fn env_dir(var: &str) -> Result<PathBuf> {
+    let v = std::env::var_os(var)
+        .with_context(|| format!("{var} is not set (run inside `nix develop .#ref`)"))?;
+    let p = PathBuf::from(v);
+    if !p.is_dir() {
+        bail!("{var} = {} is not a directory", p.display());
+    }
+    Ok(p)
+}
+
+/// The host paths and the `read_slang` options of `design`. `env` gives the directory of a
+/// nix input by its variable.
+pub fn inputs(
+    root: &Path,
+    design: &Design,
+    env: &dyn Fn(&str) -> Result<PathBuf>,
+    scratch: &Path,
+) -> Result<Inputs> {
+    let bench = root.join("bench/frontend");
+    let (base, entries, include_dirs, defines, parameters, single_unit) = match &design.manifest {
+        Some(r) => {
+            let text = std::fs::read_to_string(root.join(&r.file))
+                .with_context(|| format!("cannot read {}", r.file))?;
+            let m = crate::corpus::Manifest::parse(&text)?;
+            let d = m
+                .design
+                .iter()
+                .find(|d| d.id == r.id)
+                .with_context(|| format!("{}: no design `{}`", r.file, r.id))?;
+            let entries: Vec<String> = m.rtl.sources.iter().chain(&d.sources).cloned().collect();
+            let parameters: Vec<String> = m
+                .rtl
+                .parameters
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            (
+                env(&m.root)?,
+                entries,
+                m.rtl.include_dirs.clone(),
+                m.rtl.defines.clone(),
+                parameters,
+                m.rtl.compilation_unit == "single",
+            )
+        }
+        None => (
+            match &design.root {
+                Some(v) => env(v)?,
+                None => root.to_path_buf(),
+            },
+            design.sources.clone(),
+            design.include_dirs.clone(),
+            design.defines.clone(),
+            design.parameters.clone(),
+            design.single_unit,
+        ),
+    };
+    let host = |e: &String| crate::corpus::host_path(&base, &bench, e);
+    let mut options = Vec::new();
+    if single_unit {
+        options.push("--single-unit".to_owned());
+    }
+    for d in &include_dirs {
+        options.push(format!("-I {}", host(d).display()));
+    }
+    for d in &defines {
+        options.push(format!("-D {d}"));
+    }
+    for p in &parameters {
+        options.push(format!("-G {p}"));
+    }
+    options.extend(design.slang_options.iter().cloned());
+    let mut sources = Vec::new();
+    for e in &entries {
+        let path = match design.replace.iter().find(|r| r.from == *e) {
+            Some(r) => root.join(&r.to),
+            None => host(e),
+        };
+        let patches: Vec<&Patch> = design.patches.iter().filter(|p| p.file == *e).collect();
+        if patches.is_empty() {
+            sources.push(path);
+            continue;
+        }
+        let mut text = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        for p in patches {
+            if text.matches(&p.from).count() != 1 {
+                bail!("{e}: the patch text `{}` is not found exactly once", p.from);
+            }
+            text = text.replacen(&p.from, &p.to, 1);
+        }
+        let dir = scratch.join("patched");
+        std::fs::create_dir_all(&dir)?;
+        let copy = dir.join(e.replace('/', "_"));
+        std::fs::write(&copy, text)?;
+        sources.push(copy);
+    }
+    Ok(Inputs { sources, options })
 }
 
 /// The script with every `{field}` replaced. A field left over is an error.
@@ -96,7 +271,7 @@ pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Re
     let fields = [
         ("sources", join(&sources)),
         ("top", design.top.clone()),
-        ("parameters", join(&design.parameters)),
+        ("options", join(paths.options)),
         ("lib", paths.lib.display().to_string()),
         ("dont_use_flags", join(&dont_use)),
         ("target_ps", design.target_ps.to_string()),
@@ -151,7 +326,7 @@ pub fn parse_stat(report: &str) -> Option<(u64, String)> {
 }
 
 /// Runs `yosys -q -p <script>` and returns the standard output.
-fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new(bin)
         .args(args)
         .output()
@@ -170,7 +345,7 @@ fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
 /// Runs the script `script_rel` for design `name` into `out` and returns the design and the
 /// path of its Liberty file.
 #[allow(clippy::too_many_arguments)]
-fn run_script<'a>(
+pub(crate) fn run_script<'a>(
     root: &Path,
     bin: &Path,
     cfg: &'a Config,
@@ -194,7 +369,7 @@ fn run_script<'a>(
     }
     let constr = dir.join("constr.txt");
     std::fs::write(&constr, constr_text(lib))?;
-    let sources: Vec<PathBuf> = design.sources.iter().map(|s| root.join(s)).collect();
+    let Inputs { sources, options } = inputs(root, design, &env_dir, dir)?;
     let template = std::fs::read_to_string(root.join(script_rel))
         .with_context(|| format!("cannot read {script_rel}"))?;
     let golden_map = root.join(GOLDEN_MAP);
@@ -204,6 +379,7 @@ fn run_script<'a>(
         lib,
         &Paths {
             sources: &sources,
+            options: &options,
             lib: &lib_file,
             constr_file: &constr,
             out,
@@ -217,7 +393,7 @@ fn run_script<'a>(
 }
 
 /// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
-fn synthesise(
+pub(crate) fn synthesise(
     root: &Path,
     bin: &Path,
     cfg: &Config,
@@ -260,11 +436,18 @@ fn kepler(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<Stri
 
 /// Runs kepler-formal sequential equivalence (`-v sec`) of the golden netlist `a` against the
 /// netlist `b`, with one reset cycle on `rst_n`, and returns its combined output.
-fn kepler_sec(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<String> {
+fn kepler_sec(
+    bin: &Path,
+    dir: &Path,
+    reset: &[String],
+    a: &Path,
+    b: &Path,
+    lib: &Path,
+) -> Result<String> {
     let out = Command::new(bin)
         .current_dir(dir)
         .args(["-verilog", "-v", "sec", "--sec-reset-cycles", "1"])
-        .args(["--sec-reset-port", SEC_RESET])
+        .args(sec_reset_args(reset))
         .args([a, b, lib])
         .output()
         .with_context(|| format!("cannot run {}", bin.display()))?;
@@ -278,6 +461,14 @@ fn kepler_sec(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<
     Ok(text)
 }
 
+/// The `--sec-reset-port` options of the reset ports `port=level`.
+pub(crate) fn sec_reset_args(reset: &[String]) -> Vec<String> {
+    reset
+        .iter()
+        .flat_map(|r| ["--sec-reset-port".to_owned(), r.clone()])
+        .collect()
+}
+
 /// The netlist with its first `xor2_1` cell replaced by an `or2_1`, which has the same pins.
 pub fn perturb(netlist: &str) -> Result<String> {
     const XOR: &str = "sky130_fd_sc_hd__xor2_1 ";
@@ -289,7 +480,10 @@ pub fn perturb(netlist: &str) -> Result<String> {
 
 /// Runs the reference script twice on the smoke design, prints area and cell count, and
 /// checks that both netlists are identical and match the expected result.
-pub fn run(root: &Path) -> Result<()> {
+pub fn run(root: &Path, designs: &[String], sec_limit: u64) -> Result<()> {
+    if !designs.is_empty() {
+        return crate::ref_designs::run(root, designs, sec_limit);
+    }
     let hd = std::env::var_os("SC_SKY130_HD")
         .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
     let yroot = std::env::var_os("SC_YOSYS")
@@ -397,12 +591,13 @@ fn golden_sec(t: &Tools, tmp: &Path, netlist: &Path, bad: &Path) -> Result<()> {
     let (root, bin, cfg, lib_root) = (t.root, t.yosys, t.cfg, t.lib_root);
     run_script(root, bin, cfg, SMOKE, GOLDEN, lib_root, &gdir, &golden)?;
     let (kbin, lib) = (t.kepler, t.lib);
-    let sec = kepler_sec(kbin, tmp, &golden, netlist, lib)?;
+    let reset = &cfg.design[SMOKE].reset;
+    let sec = kepler_sec(kbin, tmp, reset, &golden, netlist, lib)?;
     let proof = sec
         .lines()
         .find(|l| l.contains("No binary-defined difference was found"))
         .with_context(|| format!("kepler-formal did not prove the golden form:\n{sec}"))?;
-    let bad_sec = kepler_sec(kbin, tmp, &golden, bad, lib)?;
+    let bad_sec = kepler_sec(kbin, tmp, reset, &golden, bad, lib)?;
     if !bad_sec.contains("] Difference was found") {
         bail!("kepler-formal sec did not find the swapped cell:\n{bad_sec}");
     }
@@ -435,6 +630,7 @@ mod tests {
             l,
             &Paths {
                 sources: &[PathBuf::from("/s/a.sv")],
+                options: &["-G N=3".to_owned()],
                 lib: Path::new("/l/x.lib"),
                 constr_file: Path::new("/c.txt"),
                 out: Path::new("/o.v"),
@@ -446,7 +642,10 @@ mod tests {
     #[test]
     fn checked_in_script_fills_completely() {
         let text = filled(include_str!("../../bench/reference/synth.ys")).unwrap();
-        assert!(text.contains("read_slang /s/a.sv --top mac4 \n"), "{text}");
+        assert!(
+            text.contains("read_slang /s/a.sv --top mac4 -G N=3\n"),
+            "{text}"
+        );
         assert!(
             text.contains(
                 "abc -D 2000 -constr /c.txt -liberty /l/x.lib -dont_use sky130_fd_sc_hd__probe_p_8"
@@ -494,6 +693,112 @@ mod tests {
         assert!(perturb("none").is_err());
     }
 
+    fn workspace() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    #[test]
+    fn ibex_inputs_come_from_the_manifest_with_the_clock_gate_and_the_patch() {
+        let cfg = config();
+        let nix = tempfile::tempdir().unwrap();
+        let rtl = nix.path().join("rtl");
+        std::fs::create_dir_all(&rtl).unwrap();
+        std::fs::write(
+            rtl.join("ibex_top.sv"),
+            "a\nlogic unused_scramble_inputs = x;\nb\n",
+        )
+        .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let env = |v: &str| {
+            assert_eq!(v, "SC_IBEX");
+            Ok(nix.path().to_path_buf())
+        };
+        let got = inputs(
+            &workspace(),
+            &cfg.design["ibex-small"],
+            &env,
+            scratch.path(),
+        )
+        .unwrap();
+        let patched = scratch.path().join("patched/rtl_ibex_top.sv");
+        assert_eq!(
+            std::fs::read_to_string(&patched).unwrap(),
+            "a\nlogic unused_scramble_inputs; assign unused_scramble_inputs = x;\nb\n"
+        );
+        assert!(got.sources.contains(&patched), "{:?}", got.sources);
+        assert!(!got.sources.contains(&nix.path().join("rtl/ibex_top.sv")));
+        let gate = workspace().join("bench/reference/ibex/prim_clock_gating.sv");
+        assert!(got.sources.contains(&gate), "{:?}", got.sources);
+        assert!(
+            got.sources
+                .iter()
+                .all(|p| !p.ends_with("bench/frontend/ibex/prim_clock_gating.sv"))
+        );
+        let prim = nix.path().join("vendor/lowrisc_ip/ip/prim/rtl");
+        for want in [
+            "--single-unit".to_owned(),
+            "-D SYNTHESIS".to_owned(),
+            "-G RV32M=ibex_pkg::RV32MFast".to_owned(),
+            "-G MHPMCounterNum=0".to_owned(),
+            format!("-I {}", prim.display()),
+        ] {
+            assert!(got.options.contains(&want), "{want}: {:?}", got.options);
+        }
+    }
+
+    #[test]
+    fn a_patch_that_does_not_match_once_is_an_error() {
+        let cfg = config();
+        let nix = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(nix.path().join("rtl")).unwrap();
+        std::fs::write(nix.path().join("rtl/ibex_top.sv"), "no such text\n").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let env = |_: &str| Ok(nix.path().to_path_buf());
+        let e = inputs(
+            &workspace(),
+            &cfg.design["ibex-small"],
+            &env,
+            scratch.path(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("rtl/ibex_top.sv") && e.contains("not found exactly once"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn fifo_inputs_have_the_parameters_defines_and_include_directory() {
+        let cfg = config();
+        let nix = tempfile::tempdir().unwrap();
+        let env = |v: &str| {
+            assert_eq!(v, "SC_COMMON_CELLS");
+            Ok(nix.path().to_path_buf())
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let got = inputs(
+            &workspace(),
+            &cfg.design["cdc-fifo-gray"],
+            &env,
+            scratch.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            got.sources.last(),
+            Some(&nix.path().join("src/cdc_fifo_gray.sv"))
+        );
+        assert_eq!(
+            got.options,
+            [
+                format!("-I {}", nix.path().join("include").display()),
+                "-D COMMON_CELLS_ASSERTS_OFF".to_owned(),
+                "-G WIDTH=8".to_owned(),
+                "-G LOG_DEPTH=3".to_owned(),
+            ]
+        );
+    }
+
     #[test]
     fn unknown_field_is_an_error() {
         let e = filled("read {nope}\n").unwrap_err().to_string();
@@ -520,7 +825,7 @@ mod tests {
     fn missing_variable_is_named() {
         // SC_YOSYS is not set in the unit test environment of CI.
         if std::env::var_os("SC_YOSYS").is_none() {
-            let e = run(Path::new(".")).unwrap_err().to_string();
+            let e = run(Path::new("."), &[], 0).unwrap_err().to_string();
             assert!(e.contains("is not set"), "{e}");
         }
     }

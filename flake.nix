@@ -26,6 +26,8 @@
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
+        # The clock domain crossing FIFO of the pinned gate-level designs (`bench/designs`).
+        common-cells-src = pkgs.callPackage ./nix/common-cells-src.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
         # External timing references (GPL-3.0 OpenSTA, BSD-3-Clause OpenROAD). Only the
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
@@ -89,6 +91,8 @@
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
+          SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
+          SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
         });
         # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`.
