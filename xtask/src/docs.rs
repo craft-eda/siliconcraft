@@ -1917,15 +1917,24 @@ mod tests {
     fn no_file_names_a_design_page_without_its_group() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut slugs = Vec::new();
+        // `design/<group>/<page>.<ext>` with the extension the file does not have.
+        let mut wrong_ext = Vec::new();
         for g in std::fs::read_dir(root.join("docs/site/src/content/docs/design")).unwrap() {
             let g = g.unwrap().path();
             if !g.is_dir() {
                 continue;
             }
-            for p in std::fs::read_dir(g).unwrap() {
+            let group = g.file_name().unwrap().to_string_lossy().into_owned();
+            for p in std::fs::read_dir(&g).unwrap() {
                 let p = p.unwrap().path();
                 let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
                 if stem != "index" {
+                    let other = if p.extension().is_some_and(|e| e == "mdx") {
+                        "md"
+                    } else {
+                        "mdx"
+                    };
+                    wrong_ext.push(format!("design/{group}/{stem}.{other}"));
                     slugs.push(stem);
                 }
             }
@@ -1956,6 +1965,13 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(&p) else {
                 continue;
             };
+            for bad in &wrong_ext {
+                assert!(
+                    !text.contains(&format!("{bad}`")) && !text.contains(&format!("{bad} ")),
+                    "{} names `{bad}`, which does not exist (wrong extension)",
+                    p.display()
+                );
+            }
             for s in &slugs {
                 for tail in [".md", ".mdx", "/", "`", "\"", " "] {
                     let bad = format!("design/{s}{tail}");

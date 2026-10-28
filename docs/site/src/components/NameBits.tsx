@@ -42,6 +42,7 @@ export default function NameBits() {
 
   return (
     <figure className="figure not-content">
+      <div className="figure-scroll">
       <table>
         <caption className="sr-only">Spellings in a file and the name and bit that are stored</caption>
         <thead>
@@ -91,14 +92,13 @@ export default function NameBits() {
           ))}
         </tbody>
       </table>
-      {ready && (
-        <p className="figure-stats" aria-live="polite">
+      </div>
+      <p className="figure-stats" aria-live="polite">
           {row.format} <code>{shown(row.spelling)}</code> becomes one row of the net table with{" "}
           <code>name = {row.name}</code> and{" "}
           <code>bit = {row.bit === null ? NO_BIT : row.bit}</code>
           {row.bit === null ? " (no bit)" : ""}.
         </p>
-      )}
       <figcaption>
         The trailing space of a Verilog escaped name is drawn as {SPACE}; it is part of the
         spelling. The bit <code>a[0]</code> and the scalar named <code>a[0]</code> are different

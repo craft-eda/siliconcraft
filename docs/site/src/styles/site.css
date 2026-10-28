@@ -327,3 +327,6 @@
 .figure code {
   white-space: pre;
 }
+.figure .figure-scroll {
+  overflow-x: auto;
+}

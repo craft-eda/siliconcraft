@@ -4,7 +4,7 @@
 // holds the segment IDs of `layers[i]` in ID order. The server renders all segments live; a
 // checkbox per segment appears when the script runs and recomputes the derived arrays.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 
 interface Seg {
   net: number;
@@ -51,7 +51,6 @@ const STYLE = [
 export default function SegLayers() {
   const [live, setLive] = useState<boolean[]>(SEGS.map(() => true));
   const [ready, setReady] = useState(false);
-  const id = useId();
   useEffect(() => setReady(true), []);
 
   const d = byLayer(live);
@@ -124,7 +123,6 @@ export default function SegLayers() {
                 {ready ? (
                   <input
                     type="checkbox"
-                    id={`${id}-${i}`}
                     checked={live[i]}
                     aria-label={`Segment ${i} is alive`}
                     onChange={() => flip(i)}

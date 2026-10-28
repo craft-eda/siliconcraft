@@ -13,7 +13,7 @@ flowchart TD
   call["solve(assumptions, budget, job)"] --> pre{"Job cancelled?"}
   pre -- yes --> c1["KRN0003, no search"]
   pre -- no --> lim["Limits: budget conflicts, units left in the job"]
-  lim --> search["Search, one callback per step"]
+  lim --> search["Search, with two hooks: on_new_clause counts learnt clauses, stop is checked once per step"]
   search --> stop{"What ended the search?"}
   stop -- "answer" --> ans["Sat(model) or Unsat(core)"]
   stop -- "conflicts reached the budget" --> ex["Exhausted"]

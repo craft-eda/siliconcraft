@@ -6,7 +6,7 @@
 // script runs. The columns are built from `pins.inst` in pin-ID order, as `rebuild_pin_links`
 // does, which gives the same columns as `Txn::add_pin` calls in that order.
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 const NONE = 4294967295; // u32::MAX
 const INSTS = ["u0", "u1", "u2"];
@@ -18,19 +18,18 @@ interface Links {
   prev: number[];
 }
 
-function links(alive: boolean[]): Links {
+/** The columns, built before any deletion (all pins alive). */
+function links(): Links {
   const last = INSTS.map(() => NONE);
   const prev: number[] = [];
   PIN_INST.forEach((inst, p) => {
-    if (alive[p]) {
-      prev.push(last[inst]);
-      last[inst] = p;
-    } else {
-      prev.push(NONE);
-    }
+    prev.push(last[inst]);
+    last[inst] = p;
   });
   return { last, prev };
 }
+
+const BASE = links();
 
 /** The pins a walk visits, newest first, and the live ones in ascending order. */
 function walk(l: Links, alive: boolean[], inst: number) {
@@ -48,8 +47,8 @@ export default function PinList() {
   const id = useId();
   useEffect(() => setReady(true), []);
 
-  // The columns were built before any deletion; a delete only clears `alive`.
-  const base = useMemo(() => links(PIN_INST.map(() => true)), []);
+  // A delete only clears `alive`; the links stay as they were built.
+  const base = BASE;
   const alive = PIN_INST.map((i) => !deleted[i]);
   const w = walk(base, alive, inst);
   const onList = new Set(w.visited);

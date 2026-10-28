@@ -11,7 +11,7 @@ One job goes through the runner like this:
 ```mermaid
 sequenceDiagram
   participant C as Command
-  participant R as Runner (sc-worker::run)
+  participant R as Runner
   participant W as Worker process
   C->>R: Exchange, input, budgets, task name
   R->>R: Job check (KRN0003), verified pin (WRK0001, WRK0003, WRK0101)
@@ -22,7 +22,7 @@ sequenceDiagram
     R->>W: Poll. On cancel or hang guard: SIGKILL the group (KRN0003, WRK0103)
   end
   W-->>R: Exit status, stdout, stderr and output files in the job directory
-  R->>R: Signal exit is WRK0102, read outputs up to their caps (WRK0104)
+  R->>R: Signal exit is WRK0102, read outputs up to their caps, a missing output is WRK0104
   R->>R: Exchange maps the response, a budget stop is Outcome::Exhausted
   R->>R: Success removes the job directory, a failure keeps it
   R-->>C: Outcome or diagnostic
