@@ -167,6 +167,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Mixed-size placement | Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015). | `sc_place::mixed` |
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. |
 | Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
+| Net criticality | The ratio of the slack at the driver of a net to the worst slack of the design, zero for a net with a non-negative slack and when the worst slack is not negative (DREAMPlace 4.0). The timing-driven weights of global placement grow with it. | `sc_place::weights::criticality` |
+| Net weight | The factor of a net in the wirelength term of global placement. Timing-driven placement raises it for critical nets; it is never below 1. | `sc_place::NetWeigher` |
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |
 | Path class | The kind of endpoints a summary row counts: register to register, input to register, register to output, input to output. An endpoint is counted in every class it has a path in, with its worst slack there. | `sc_timing::path::PathClass` |
 | Path group | A set of paths reported together with one worst slack. Today the group is the capture clock. | `sc_timing::path::PathGroup` |
