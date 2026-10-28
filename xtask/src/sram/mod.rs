@@ -29,10 +29,12 @@ pub use views::{Tech, generate, parse_spec};
 pub enum Action {
     /// Fit the model to the efabless macros and write the profile. Needs `SC_SKY130_SRAM`.
     Fit {
-        /// A tab separated file of extra points for the fit (not stored in the repository).
+        /// A tab separated file of further rows (older `OpenRAM` macros) that replaces the
+        /// further rows of the stored profile. Without it the fit uses the stored ones.
         #[arg(long)]
         extra: Option<PathBuf>,
-        /// The profile file to write. Default: the built-in one in `xtask/data/sram`.
+        /// The profile file to read the further rows from and to write. Default: the built-in
+        /// one in `xtask/data/sram`.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Fit again and fail if the profile file differs, instead of writing it.
@@ -143,46 +145,32 @@ fn fit_cmd(
     check: bool,
     report: Option<&Path>,
 ) -> Result<()> {
-    let extra_given = extra.is_some();
-    let extra = match extra {
-        Some(p) => {
-            data::read_extra(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?)?
-        }
-        None => Vec::new(),
-    };
     let path = out.map_or_else(
         || data_dir(root).join("sky130-openram-v1.toml"),
         Path::to_path_buf,
     );
-    if check && !extra_given {
-        let have = std::fs::read_to_string(&path)?;
-        let stored: Profile = toml::from_str(&have)?;
-        let again = calibrate::reproduce(&sky130_sram()?, &stored)?;
-        if again.profile != stored {
-            bail!(
-                "{} differs from what the efabless macros give (rows, constants, tables, envelope); run `cargo xtask sram fit` with the extra points",
-                path.display()
-            );
+    let further = match extra {
+        Some(p) => {
+            data::read_extra(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?)?
         }
-        println!(
-            "{} is current as far as the repository can tell: checked the efabless rows, the constants, the tables, the envelope and the errors of the constants.",
-            path.display()
-        );
-        println!(
-            "not checked, because the extra points are not given (--extra): the coefficients and fit errors of area, height, clock_to_q and leakage."
-        );
-        return Ok(());
-    }
-    let fitted = calibrate::run(&sky130_sram()?, &extra)?;
+        None => match std::fs::read_to_string(&path) {
+            Ok(t) => {
+                toml::from_str::<Profile>(&t)
+                    .with_context(|| path.display().to_string())?
+                    .further
+            }
+            Err(_) => Vec::new(),
+        },
+    };
+    let fitted = calibrate::run(&sky130_sram()?, &further)?;
     print!("{}", fitted.report);
     if let Some(p) = report {
         std::fs::write(p, &fitted.report)?;
     }
     let text = format!(
         "# The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see\n\
-         # design/library-and-delay/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of\n\
-         # efabless/sky130_sram_macros; the fit also used {} further points that are not stored.\n{}",
-        extra.len(),
+         # design/library-and-delay/sram-abstract-views. The [[efabless]] rows are data of\n\
+         # efabless/sky130_sram_macros; the [[further]] rows are older OpenRAM macros.\n{}",
         inline_arrays(&toml::to_string_pretty(&fitted.profile)?)
     );
     if check {
@@ -193,10 +181,7 @@ fn fit_cmd(
                 path.display()
             );
         }
-        println!(
-            "{} is current (full fit, with the extra points)",
-            path.display()
-        );
+        println!("{} is current", path.display());
     } else {
         std::fs::write(&path, text)?;
         println!("wrote {}", path.display());
@@ -293,12 +278,13 @@ mod tests {
     }
 
     #[test]
-    fn the_efabless_part_of_the_profile_is_reproducible_without_the_extra_points() {
+    fn the_stored_profile_is_the_fit_of_its_own_rows() {
         let stored = Profile::builtin();
-        let again = calibrate::reproduce(&sky130_sram().unwrap(), &stored).unwrap();
+        assert_eq!(stored.further.len(), 4);
+        let again = calibrate::run(&sky130_sram().unwrap(), &stored.further).unwrap();
         assert!(
             again.profile == stored,
-            "the stored profile differs from the efabless macros"
+            "the stored profile differs from the fit; run `cargo xtask sram fit`"
         );
     }
 

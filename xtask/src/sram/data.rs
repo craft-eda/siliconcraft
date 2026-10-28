@@ -7,6 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use sc_io::liberty::{Cell, TableKind};
 
+use super::profile::FurtherRow;
+
 /// The three efabless macros, in the order of the profile rows.
 pub const MACROS: [&str; 3] = [
     "sky130_sram_1kbyte_1rw1r_32x256_8",
@@ -347,12 +349,34 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     })
 }
 
-/// Reads the extra points from a tab separated file: `name words bits mux width_um height_um
-/// area_um2 tcq_ns leakage_mw`, a header line, then one point per line. `#` lines are skipped.
+/// Where the further rows come from, for the profile.
+pub const FURTHER_SOURCE: &str = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro";
+
+/// How the words per row of a further row were obtained.
+pub const FURTHER_MUX_NOTE: &str = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show";
+
+impl From<&FurtherRow> for Point {
+    fn from(r: &FurtherRow) -> Point {
+        Point {
+            name: r.name.clone(),
+            words: r.words,
+            bits: r.bits,
+            mux: r.mux,
+            width_um: r.width_um,
+            height_um: r.height_um,
+            area_um2: r.area_um2,
+            tcq_ns: r.tcq_ns,
+            leakage_mw: r.leakage_mw,
+        }
+    }
+}
+
+/// Reads further rows from a tab separated file: `name words bits mux width_um height_um
+/// area_um2 tcq_ns leakage_mw`, a header line, then one row per line. `#` lines are skipped.
 ///
 /// # Errors
 /// A line has the wrong number of fields or a number that does not parse.
-pub fn read_extra(text: &str) -> Result<Vec<Point>> {
+pub fn read_extra(text: &str) -> Result<Vec<FurtherRow>> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.starts_with("name\t") || line.trim().is_empty() {
@@ -362,8 +386,10 @@ pub fn read_extra(text: &str) -> Result<Vec<Point>> {
         if f.len() < 9 {
             bail!("line {}: expected 9 fields", n + 1);
         }
-        out.push(Point {
+        out.push(FurtherRow {
             name: f[0].to_owned(),
+            source: FURTHER_SOURCE.to_owned(),
+            mux_note: FURTHER_MUX_NOTE.to_owned(),
             words: f[1].parse()?,
             bits: f[2].parse()?,
             mux: f[3].parse()?,
@@ -428,6 +454,7 @@ mod tests {
         let p = read_extra(t).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!((p[0].words, p[0].bits, p[0].mux), (64, 40, 1));
+        assert_eq!(p[0].source, FURTHER_SOURCE);
         assert_eq!(p[0].width_um.to_bits(), 100.5_f64.to_bits());
         assert!(read_extra("a\t1\n").is_err());
     }

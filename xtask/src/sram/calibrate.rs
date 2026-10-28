@@ -1,4 +1,4 @@
-//! `sram fit`: fits the model to the efabless macros (and extra points) and writes the profile.
+//! `sram fit`: fits the model to the efabless macros (and further rows) and writes the profile.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use super::data::{self, MACROS, Macro, Point, SOURCE};
 use super::fit::{self, Fitted, Quantity, Term};
 use super::profile::{
-    Area, DataRow, Envelope, FitError, Leakage, Meta, Profile, Tables, Tech, Timing,
+    Area, DataRow, Envelope, FitError, FurtherRow, Leakage, Meta, Profile, Tables, Tech, Timing,
 };
 
 /// The factor by which the envelope of the generator is wider than the data, each way.
@@ -102,8 +102,7 @@ fn chosen(points: &[Point], q: Quantity, want: &[Term]) -> Result<Fitted> {
 }
 
 /// The coefficients and fit errors of the modelled quantities (area, height, clock to q,
-/// leakage). They depend on the points that are not redistributed, so they are fitted by
-/// [`run`] and only copied by [`reproduce`].
+/// leakage).
 struct Model {
     area: [f64; 2],
     height: [f64; 2],
@@ -113,55 +112,22 @@ struct Model {
     provenance: String,
 }
 
-/// Fits the profile.
+/// Fits the profile on the efabless macros and the further rows.
 ///
 /// # Errors
 /// A data file is missing or odd, or the best form of a quantity is not the one the profile
 /// has fields for.
-pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
-    build(dir, extra, None)
-}
-
-/// The profile that the repository alone can reproduce: everything derived from the three
-/// efabless macros (rows, constants, tables, envelope and the errors of the constants) is
-/// computed again, and the coefficients and errors of the four modelled quantities, which were
-/// fitted with points that are not redistributed, are copied from `stored`.
-///
-/// # Errors
-/// A data file is missing or odd.
-pub fn reproduce(dir: &Path, stored: &Profile) -> Result<Fit> {
-    let model = Model {
-        area: [stored.area.bit_um2, stored.area.bit_column_um2],
-        height: [stored.area.row_um, stored.area.base_um],
-        tcq: [
-            stored.timing.tcq_per_log2_words_ns,
-            stored.timing.tcq_per_log2_bits_ns,
-            stored.timing.tcq_offset_ns,
-        ],
-        leak: stored.leakage.per_bit_mw,
-        provenance: stored.profile.provenance.clone(),
-        rows: ["area", "height", "clock_to_q", "leakage"]
-            .iter()
-            .filter_map(|q| stored.error(q).cloned())
-            .collect(),
-    };
-    build(dir, &[], Some(model))
-}
-
 #[allow(clippy::too_many_lines, reason = "one block per quantity")]
-fn build(dir: &Path, extra: &[Point], given: Option<Model>) -> Result<Fit> {
+pub fn run(dir: &Path, further: &[FurtherRow]) -> Result<Fit> {
     let macros: Vec<Macro> = MACROS
         .iter()
         .map(|m| data::read_macro(dir, m))
         .collect::<Result<_>>()?;
     let mut points: Vec<Point> = macros.iter().map(|m| m.point.clone()).collect();
-    points.extend(extra.iter().cloned());
+    points.extend(further.iter().map(Point::from));
     let n = points.len();
     let mut report = String::new();
-    let model = match given {
-        Some(m) => m,
-        None => fit_model(&points, n, extra.len(), &mut report)?,
-    };
+    let model = fit_model(&points, n, further.len(), &mut report)?;
 
     // The constants, from the three efabless macros of one OpenRAM release.
     let col = |f: &dyn Fn(&Macro) -> f64| -> Vec<f64> { macros.iter().map(f).collect() };
@@ -305,7 +271,7 @@ fn build(dir: &Path, extra: &[Point], given: Option<Model>) -> Result<Fit> {
         profile: Meta {
             name: "sky130-openram-v1".to_owned(),
             corner: "tt_1p8v_25c".to_owned(),
-            data_licence: "Apache-2.0".to_owned(),
+            data_licence: "Apache-2.0 (the efabless rows)".to_owned(),
             data_source: SOURCE.to_owned(),
             provenance: model.provenance.clone(),
         },
@@ -349,6 +315,7 @@ fn build(dir: &Path, extra: &[Point], given: Option<Model>) -> Result<Fit> {
         },
         fit: rows,
         efabless: data_rows,
+        further: further.to_vec(),
     };
     Ok(Fit { profile, report })
 }
@@ -446,8 +413,8 @@ fn fit_model(points: &[Point], n: usize, extra: usize, report: &mut String) -> R
         rows,
         provenance: format!(
             "the coefficients and errors of area, height, clock_to_q and leakage were fitted on the \
-             {} efabless rows and {extra} further points that are not redistributed; every other \
-             value comes from the efabless rows",
+             {} efabless rows and {extra} further rows of an older OpenRAM release (both are in this \
+             file); every other value comes from the efabless rows",
             MACROS.len()
         ),
     })

@@ -32,6 +32,8 @@ pub struct Profile {
     pub fit: Vec<FitError>,
     /// The efabless rows the fit used.
     pub efabless: Vec<DataRow>,
+    /// The further rows the area, height, clock-to-q and leakage fits used.
+    pub further: Vec<FurtherRow>,
 }
 
 /// Name and corner.
@@ -45,7 +47,7 @@ pub struct Meta {
     pub data_licence: String,
     /// Where the rows come from.
     pub data_source: String,
-    /// Which points the coefficients were fitted on, and which of them are not stored.
+    /// Which points the coefficients were fitted on.
     pub provenance: String,
 }
 
@@ -172,6 +174,34 @@ pub struct FitError {
     pub met: bool,
     /// Where the data miss the bound or cover little.
     pub note: String,
+}
+
+/// A further macro of an older `OpenRAM` release, used by the fits of area, height, clock to q
+/// and leakage only (its setup, hold and other constants differ from the efabless release).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FurtherRow {
+    /// The macro name.
+    pub name: String,
+    /// Where the numbers were read from.
+    pub source: String,
+    /// How the words per row were obtained.
+    pub mux_note: String,
+    /// Words.
+    pub words: u32,
+    /// Bits per word.
+    pub bits: u32,
+    /// Words per row.
+    pub mux: u32,
+    /// LEF width in microns.
+    pub width_um: f64,
+    /// LEF height in microns.
+    pub height_um: f64,
+    /// Liberty area in square microns.
+    pub area_um2: f64,
+    /// Clock to output at the smallest load in ns.
+    pub tcq_ns: f64,
+    /// Liberty cell leakage in mW.
+    pub leakage_mw: f64,
 }
 
 /// One efabless macro: the inputs of the fit and the numbers it was read from.

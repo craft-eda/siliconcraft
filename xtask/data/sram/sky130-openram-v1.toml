@@ -1,12 +1,12 @@
 # The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see
-# design/library-and-delay/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of
-# efabless/sky130_sram_macros; the fit also used 4 further points that are not stored.
+# design/library-and-delay/sram-abstract-views. The [[efabless]] rows are data of
+# efabless/sky130_sram_macros; the [[further]] rows are older OpenRAM macros.
 [profile]
 name = "sky130-openram-v1"
 corner = "tt_1p8v_25c"
-data_licence = "Apache-2.0"
+data_licence = "Apache-2.0 (the efabless rows)"
 data_source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511"
-provenance = "the coefficients and errors of area, height, clock_to_q and leakage were fitted on the 3 efabless rows and 4 further points that are not redistributed; every other value comes from the efabless rows"
+provenance = "the coefficients and errors of area, height, clock_to_q and leakage were fitted on the 3 efabless rows and 4 further rows of an older OpenRAM release (both are in this file); every other value comes from the efabless rows"
 
 [envelope]
 rule = "the range of the efabless rows widened by a factor of 4 each way (proposed)"
@@ -191,3 +191,55 @@ area_um2 = 284538.474
 tcq_ns = 0.383
 leakage_mw = 0.017726
 min_period_ns = 1.956
+
+[[further]]
+name = "sky130_sram_1rw1r_128x256_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 256
+bits = 128
+mux = 1
+width_um = 1141.72
+height_um = 632.475
+area_um2 = 722109.357
+tcq_ns = 0.366
+leakage_mw = 0.039892
+
+[[further]]
+name = "sky130_sram_1rw1r_44x64_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 64
+bits = 44
+mux = 1
+width_um = 445.24
+height_um = 237.415
+area_um2 = 105706.6546
+tcq_ns = 0.317
+leakage_mw = 0.003998
+
+[[further]]
+name = "sky130_sram_1rw1r_64x256_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 256
+bits = 64
+mux = 2
+width_um = 1040.76
+height_um = 403.035
+area_um2 = 419462.7066
+tcq_ns = 0.38
+leakage_mw = 0.020078
+
+[[further]]
+name = "sky130_sram_1rw1r_80x64_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 64
+bits = 80
+mux = 1
+width_um = 758.67
+height_um = 239.855
+area_um2 = 181970.79285
+tcq_ns = 0.327
+leakage_mw = 0.006744
