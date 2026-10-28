@@ -20,7 +20,7 @@ A phase that never reaches `start_iter` is `PLC0803`; one that reaches it but ne
 
 **The solver.** `NetWeigher` is called before the first gradient (`iter` 0) and at each iteration its `due(iter, overflow)` accepts; `due` is asked once per iteration, in order, and may keep state. Between calls the solver keeps the last weights. The preconditioned gradient and the wirelength use the same weights, so a run is a function of the weights.
 
-**The timer.** `sc-app` `place/timing_weights.rs` builds one `Timer` with `Timer::with_source` before any work, on a `PlacedSource`: the netlist source, with pin locations read from a `PositionBuf` that the weigher fills. At a due iteration the weigher writes the positions of the solver, rounded to DBU, plus the pin offsets of the model (rounded down to a DBU as the netlist source does, tested against it), then calls `Timer::locations_changed` and `Timer::update`, and reads `pin_slack_all` and `wns_tns` (setup, scenario 0). The buffer is a `RwLock` around the array of locations: the weigher replaces the whole array between timer calls, while the timer is idle, so the wire model sees one consistent set. `locations_changed` marks every net, so an update re-evaluates every wire and propagates everything it reaches; it saves the graph build, the constraint resolution and the library packing, not the propagation. The timer uses the Steiner wire model whatever `timing.wire` says: with no wire model the slacks do not depend on the positions. `timing.delay_calc` and the other `timing.*` and `wire.*` knobs apply and are in the step hash. The paper builds an RC tree from a FLUTE tree and uses Elmore delay with a pi model (sections III-A and III-B, [@dp4-22, p. 941]); the timer's Steiner trees and effective capacitance take the place of that.
+**The timer.** `sc-app` `place/timing_weights.rs` builds one `Timer` with `Timer::with_source` before any work, on a `PlacedSource`: the netlist source, with pin locations read from a `PositionBuf` that the weigher fills. At a due iteration the weigher writes the positions of the solver, rounded to DBU, plus the pin offsets of the model (rounded down to a DBU as the netlist source does, tested against it), then calls `Timer::locations_changed` and `Timer::update_full`, and reads `pin_slack_all` and `wns_tns` (setup, scenario 0). The buffer is a `RwLock` around the array of locations: the weigher replaces the whole array between timer calls, while the timer is idle, so the wire model sees one consistent set. `locations_changed` builds the load and the wire model (Steiner tree, RC tree, pi model, Elmore delays) of every net again; the graph, the constraint resolution and the library packing are kept from the build. Between two updates every cell moves, so every net changes and the dirty frontier of the incremental update (`Timer::update`, see [Incremental timing](/design/timing/incremental-timing/)) is the whole graph: on `ibex-small` it computes all 51 714 vertices the change marks (7.5 % give their old values bit for bit, too few to save work) and is slower than the full passes by the cost of its frontier, so the weigher runs `update_full`. Both give the same values bit for bit (the invariant of the incremental update), and `full_update_equals_the_incremental_update_1_8_16` checks the weights and the placement against it (see "Runtime" below). The timer uses the Steiner wire model whatever `timing.wire` says: with no wire model the slacks do not depend on the positions. `timing.delay_calc` and the other `timing.*` and `wire.*` knobs apply and are in the step hash. The paper builds an RC tree from a FLUTE tree and uses Elmore delay with a pi model (sections III-A and III-B, [@dp4-22, p. 941]); the timer's Steiner trees and effective capacitance take the place of that.
 
 **Where this reads the paper, and where it is ours.**
 
@@ -31,7 +31,7 @@ A phase that never reaches `start_iter` is `PLC0803`; one that reaches it but ne
 
 **Work.** The timer charges its work units to the job of the solver: the build once (a charge per graph phase) and every update (a charge per level and pass). `place.global.work` and the work budget include them, `place.timing.work` is the part that is the timer's (build and updates), and `place.global.work` minus it is the solver's. The expected total that progress reports (`work_per_iter` times `max_iters`) is the solver's alone, so with `place.timing.enabled` the work done can pass it; the timer's share is not estimated.
 
-**Determinism.** The weights are a function of timer values, which are bit-identical at any thread count, and of `libm` `exp`, `log` and `log1p`. The solver's sums are fixed trees. `timing_driven_bits_1_8_16` compares the committed positions, the slack series and the HPWL at 1, 8 and 16 threads on a 3000-cell sky130 design.
+**Determinism.** The weights are a function of timer values, which are bit-identical at any thread count, and of `libm` `exp`, `log` and `log1p`. The solver's sums are fixed trees. `timing_driven_bits_1_8_16` compares the committed positions, the slack series and the HPWL at 1, 8 and 16 threads on a 3000-cell sky130 design. `full_update_equals_the_incremental_update_1_8_16` (unit test of `place/timing_weights.rs`) runs global placement on the same design twice per thread count, once with the full update at the default `timing.grain` and once with the incremental update at `timing.grain` 1024, and compares the weights of every call, the updates and the positions bit for bit, at 1, 8 and 16 threads.
 
 **Codes.** `PLC0801` (no constraints, error, before any work), `PLC0802` (no constrained endpoint: every weight stays 1, warning), `PLC0803` (no phase of global placement reached `place.timing.start_iter`, warning), `PLC0805` (a phase reached `start_iter` but no iteration from there on started at an overflow of at most `place.timing.start_overflow`, warning), `PLC0804` (`timing.wire` is not `steiner` and is not used, note; the message names its value, and the default `none` raises it). Metrics per update, tagged with the iteration: `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` (nets above 1) and `place.timing.capped`; in the second phase of a mixed-size run `place.timing.cgp.` replaces `place.timing.`. `place.timing.work` is one value for the run.
 
@@ -41,38 +41,38 @@ A phase that never reaches `start_iter` is `PLC0803`; one that reaches it but ne
 
 ### Pinned designs
 
-The netlists are those of `cargo xtask bench ref-synth` (`out/designs/<name>/netlist.v`) and the SDC files of `bench/designs/` as they are (the clock groups of `cdc-fifo-gray` are resolved, so the paths between its two clocks are not timed). Floorplan: `floorplan.init` with utilisation 0.5, aspect ratio 1, margin 2 um, site `unithd`, layer `met2`. Flow: `place.global` (`init = center`), `place.legalize` (`scope = all`), `place.detailed` (defaults). WNS and TNS are those of the setup check on the final placement, from a `Timer` with `timing.wire = steiner` and `timing.delay_calc = correlate` (the mode that matches OpenSTA in the pinned designs page); the weights use the same mode. HPWL is the one `place.detailed` reports. A change is given as a share of the absolute value of the figure with the weights off; a positive change of WNS or TNS is an improvement, and a positive change of HPWL is a longer wirelength. `start_iter` 1, `interval` 15 and `alpha` 0.5 unless the row says otherwise. "First" is the iteration of the first update, "Time" the seconds of `place.global`.
+The netlists are those of `cargo xtask bench ref-synth` (`out/designs/<name>/netlist.v`) and the SDC files of `bench/designs/` as they are (the clock groups of `cdc-fifo-gray` are resolved, so the paths between its two clocks are not timed). Floorplan: `floorplan.init` with utilisation 0.5, aspect ratio 1, margin 2 um, site `unithd`, layer `met2`. Flow: `place.global` (`init = center`), `place.legalize` (`scope = all`), `place.detailed` (defaults). WNS and TNS are those of the setup check on the final placement, from a `Timer` with `timing.wire = steiner` and `timing.delay_calc = correlate` (the mode that matches OpenSTA in the pinned designs page); the weights use the same mode. HPWL is the one `place.detailed` reports. A change is given as a share of the absolute value of the figure with the weights off; a positive change of WNS or TNS is an improvement, and a positive change of HPWL is a longer wirelength. `start_iter` 1, `interval` 15 and `alpha` 0.5 unless the row says otherwise. "First" is the iteration of the first update.
 
 *`ibex-small`* (14 019 cells, one clock of 17.5 ns). Off: 268 iterations, 0.9 s, WNS -4874.0 ps, TNS -583 046 ps, HPWL 476 647 955 DBU. The overflow is 0.87 at iteration 10, 0.61 at 100, 0.47 at 130, 0.31 at 170, 0.20 at 210 and 0.0998 at the end. With `start_iter` 500 (the papers' count) and `start_overflow` 1 no update runs (`PLC0803`) and the result equals off.
 
-| `start_overflow` | `weight_max` | First | Updates | Iterations | Time | WNS | TNS | HPWL |
-|---|---|---|---|---|---|---|---|---|
-| 1 (iteration 1) | 3 | 1 | 18 | 265 | 20.7 s | +30.6 % | +42.9 % | +2.83 % |
-| 0.6 | 3 | 103 | 12 | 269 | 14.3 s | +26.8 % | +45.7 % | +2.94 % |
-| 0.6 | 5 | 103 | 12 | 268 | 14.4 s | +28.6 % | +47.7 % | +5.45 % |
-| 0.6 | 10 | 103 | 12 | 271 | 18.9 s | +35.4 % | +49.0 % | +9.43 % |
-| 0.55 | 3 | 115 | 11 | 272 | 13.1 s | +26.4 % | +46.6 % | +3.10 % |
-| 0.55 | 5 | 115 | 11 | 271 | 13.0 s | +29.8 % | +49.1 % | +5.46 % |
-| **0.5** | **3** | 126 | 10 | 271 | 13.9 s | +26.5 % | +44.9 % | +2.87 % |
-| 0.5 | 5 | 126 | 10 | 270 | 12.0 s | +31.8 % | +51.4 % | +5.46 % |
-| 0.5 | 10 | 126 | 11 | 276 | 13.1 s | +35.8 % | +53.2 % | +9.92 % |
-| 0.45 | 3 | 138 | 9 | 272 | 10.8 s | +22.7 % | +41.7 % | +2.87 % |
-| 0.45 | 5 | 138 | 9 | 272 | 10.8 s | +28.5 % | +46.7 % | +5.73 % |
-| 0.4 | 3 | 150 | 9 | 271 | 10.7 s | +17.6 % | +38.8 % | +2.85 % |
-| 0.4 | 5 | 150 | 9 | 272 | 10.8 s | +23.2 % | +42.8 % | +5.60 % |
-| 0.4 | 10 | 150 | 9 | 276 | 10.8 s | +26.3 % | +44.8 % | +9.46 % |
-| 0.3 | 3 | 176 | 7 | 274 | 8.4 s | +23.8 % | +43.2 % | +2.30 % |
-| 0.3 | 5 | 176 | 7 | 276 | 8.6 s | +26.4 % | +46.5 % | +4.69 % |
-| 0.3 | 10 | 176 | 8 | 282 | 9.7 s | +24.4 % | +44.6 % | +8.42 % |
-| 0.2 | 3 | 213 | 5 | 276 | 6.2 s | +18.7 % | +35.1 % | +1.36 % |
-| 0.2 | 5 | 213 | 5 | 281 | 6.2 s | +22.2 % | +39.4 % | +2.77 % |
-| 0.2 | 10 | 213 | 5 | 287 | 6.3 s | +23.1 % | +41.4 % | +4.85 % |
-| 0.5, `interval` 5 | 3 | 126 | 29 | 270 | 39.5 s | +27.0 % | +47.4 % | +3.74 % |
-| 1, `start_iter` 100 | 5 | 100 | 12 | 269 | 14.3 s | +28.7 % | +48.4 % | +5.09 % |
+| `start_overflow` | `weight_max` | First | Updates | Iterations | WNS | TNS | HPWL |
+|---|---|---|---|---|---|---|---|
+| 1 (iteration 1) | 3 | 1 | 18 | 265 | +30.6 % | +42.9 % | +2.83 % |
+| 0.6 | 3 | 103 | 12 | 269 | +26.8 % | +45.7 % | +2.94 % |
+| 0.6 | 5 | 103 | 12 | 268 | +28.6 % | +47.7 % | +5.45 % |
+| 0.6 | 10 | 103 | 12 | 271 | +35.4 % | +49.0 % | +9.43 % |
+| 0.55 | 3 | 115 | 11 | 272 | +26.4 % | +46.6 % | +3.10 % |
+| 0.55 | 5 | 115 | 11 | 271 | +29.8 % | +49.1 % | +5.46 % |
+| **0.5** | **3** | 126 | 10 | 271 | +26.5 % | +44.9 % | +2.87 % |
+| 0.5 | 5 | 126 | 10 | 270 | +31.8 % | +51.4 % | +5.46 % |
+| 0.5 | 10 | 126 | 11 | 276 | +35.8 % | +53.2 % | +9.92 % |
+| 0.45 | 3 | 138 | 9 | 272 | +22.7 % | +41.7 % | +2.87 % |
+| 0.45 | 5 | 138 | 9 | 272 | +28.5 % | +46.7 % | +5.73 % |
+| 0.4 | 3 | 150 | 9 | 271 | +17.6 % | +38.8 % | +2.85 % |
+| 0.4 | 5 | 150 | 9 | 272 | +23.2 % | +42.8 % | +5.60 % |
+| 0.4 | 10 | 150 | 9 | 276 | +26.3 % | +44.8 % | +9.46 % |
+| 0.3 | 3 | 176 | 7 | 274 | +23.8 % | +43.2 % | +2.30 % |
+| 0.3 | 5 | 176 | 7 | 276 | +26.4 % | +46.5 % | +4.69 % |
+| 0.3 | 10 | 176 | 8 | 282 | +24.4 % | +44.6 % | +8.42 % |
+| 0.2 | 3 | 213 | 5 | 276 | +18.7 % | +35.1 % | +1.36 % |
+| 0.2 | 5 | 213 | 5 | 281 | +22.2 % | +39.4 % | +2.77 % |
+| 0.2 | 10 | 213 | 5 | 287 | +23.1 % | +41.4 % | +4.85 % |
+| 0.5, `interval` 5 | 3 | 126 | 29 | 270 | +27.0 % | +47.4 % | +3.74 % |
+| 1, `start_iter` 100 | 5 | 100 | 12 | 269 | +28.7 % | +48.4 % | +5.09 % |
 
-A due iteration costs a full timing propagation of 14 019 cells (about 1.3 s here), so the time follows the number of updates: at the defaults `place.global` on `ibex-small` is about 15 times slower with the weights (13.9 s against 0.9 s), against about 5 times in the papers ("we roughly take 5 times runtime", [@dp4-23, p. 3384]). The slacks stay far from the wire-free slacks of the pinned designs page (-0.27 ns worst): most endpoints are late with or without the weights.
+The time of `place.global` with the weights is in "Runtime" below. The slacks stay far from the wire-free slacks of the pinned designs page (-0.27 ns worst): most endpoints are late with or without the weights.
 
-*`cdc-fifo-gray`* (306 cells, two clocks of 2.4 and 3.0 ns in separate clock groups). Off: 208 iterations, 0.1 s, WNS -444.9 ps, TNS -24 066.2 ps, HPWL 5 773 625 DBU. The overflow is 0.71 at iteration 10, 0.51 at 60, 0.36 at 100, 0.20 at 150 and 0.099 at the end. With `start_iter` 500 no update runs (`PLC0803`). `place.global` takes 0.2 s to 0.8 s with the weights.
+*`cdc-fifo-gray`* (306 cells, two clocks of 2.4 and 3.0 ns in separate clock groups). Off: 208 iterations, 0.1 s, WNS -444.9 ps, TNS -24 066.2 ps, HPWL 5 773 625 DBU. The overflow is 0.71 at iteration 10, 0.51 at 60, 0.36 at 100, 0.20 at 150 and 0.099 at the end. With `start_iter` 500 no update runs (`PLC0803`).
 
 | `start_overflow` | `weight_max` | First | Updates | Iterations | WNS | TNS | HPWL |
 |---|---|---|---|---|---|---|---|
@@ -99,9 +99,50 @@ A due iteration costs a full timing propagation of 14 019 cells (about 1.3 s her
 | 0.5, `interval` 5 | 3 | 64 | 30 | 212 | +18.1 % | +19.1 % | +3.43 % |
 | 1, `start_iter` 100 | 5 | 100 | 8 | 217 | +18.8 % | +23.1 % | +3.10 % |
 
-*The choice of `start_overflow`.* On both designs the slack gain is about flat from a start at iteration 1 down to 0.5 (`weight_max` 3: `ibex-small` WNS +26.4 % to +30.6 %, TNS +42.9 % to +46.6 %; `cdc-fifo-gray` WNS +22.5 % to +24.4 %, TNS +24.1 % to +27.2 %); the best WNS of the `weight_max` 3 rows is `ibex-small` at iteration 1 (+30.6 %). 0.45 is not distinguishable from 0.5 (`ibex-small` +22.7 % WNS, `cdc-fifo-gray` +23.6 %), and the gain drops from 0.4 down (`weight_max` 3: `ibex-small` WNS +17.6 % to +23.8 %, `cdc-fifo-gray` +10.2 % to +17.6 %). An earlier start costs time (18 updates at iteration 1 against 10 at 0.5 on `ibex-small`, 20.7 s against 13.9 s) and does not change the wirelength cost. 0.5 is a late start that keeps the gain of the earliest on both designs, so it is the default. Two designs and one seed each: neighbouring rows are within the spread, so the measurement places the start between 0.6 and 0.45, not at 0.5 exactly. This agrees with the reason of the papers: the start waits until the cells are spread, and the overflow says when that is, whatever the length of the run. `interval` 5 in place of 15 gives about the same slack on `ibex-small` (+27.0 % WNS, +47.4 % TNS) and less on `cdc-fifo-gray` (+18.1 %, +19.1 %) for three times the updates, so the papers' 15 stays.
+*The choice of `start_overflow`.* On both designs the slack gain is about flat from a start at iteration 1 down to 0.5 (`weight_max` 3: `ibex-small` WNS +26.4 % to +30.6 %, TNS +42.9 % to +46.6 %; `cdc-fifo-gray` WNS +22.5 % to +24.4 %, TNS +24.1 % to +27.2 %); the best WNS of the `weight_max` 3 rows is `ibex-small` at iteration 1 (+30.6 %). 0.45 is not distinguishable from 0.5 (`ibex-small` +22.7 % WNS, `cdc-fifo-gray` +23.6 %), and the gain drops from 0.4 down (`weight_max` 3: `ibex-small` WNS +17.6 % to +23.8 %, `cdc-fifo-gray` +10.2 % to +17.6 %). An earlier start costs time (18 updates at iteration 1 against 10 at 0.5 on `ibex-small`) and does not change the wirelength cost. 0.5 is a late start that keeps the gain of the earliest on both designs, so it is the default. Two designs and one seed each: neighbouring rows are within the spread, so the measurement places the start between 0.6 and 0.45, not at 0.5 exactly. This agrees with the reason of the papers: the start waits until the cells are spread, and the overflow says when that is, whatever the length of the run. `interval` 5 in place of 15 gives about the same slack on `ibex-small` (+27.0 % WNS, +47.4 % TNS) and less on `cdc-fifo-gray` (+18.1 %, +19.1 %) for three times the updates, so the papers' 15 stays.
 
 *The choice of `weight_max`.* At 0.5, 5 in place of 3 gives `ibex-small` +5.3 points WNS and +6.5 points TNS for +2.6 points HPWL (+5.46 % against +2.87 %), and `cdc-fifo-gray` +8.1 and +10.9 points for +7.7 points HPWL (+11.00 % against +3.29 %); 10 costs +9.9 % and +14.0 % HPWL. 3 gives the most slack per percent of wirelength on both designs at every start from 0.6 to 0.2, so it is the default. Two designs and one seed each: neighbouring rows are within the spread of the starts. The generated design below gains more from a higher bound at a low wirelength cost; it is a random netlist, and the default follows the pinned designs.
+
+### Runtime
+
+The logs of this section are in `.scratch/experiments/td-runtime/`.
+
+*Where one update spends its time.* One update on `ibex-small` at the defaults, timed by hand in a dev build (stopwatch around each step, CPU time summed over the threads inside the forward pass), with the incremental update and `timing.grain` 1024:
+
+| Step | Time |
+|---|---|
+| Timer build (once per run: graph, constraints, library, wire model) | 49 ms |
+| Positions into the buffer | 1 ms |
+| `locations_changed`: loads of 14 540 nets | 5 ms |
+| `locations_changed`: wire model of every net (Steiner trees, RC trees, pi models, Elmore delays) | 12 ms |
+| Forward pass (51 714 vertices in 113 levels) | 1.26 s |
+| Endpoint checks (2482 endpoints) | 1 ms |
+| Backward pass | 13 ms |
+| Net slack and criticality | 1 ms |
+
+The forward pass is all of it, and it ran on one thread: the CPU time inside its vertex evaluations (1.42 s, half in the effective-capacitance solves of the cell arcs, 149 696 of them, and half in the sink delays of the net arcs) was the wall time. A level has about 460 vertices on average and `timing.grain` was 1024, so most levels were one chunk. The Steiner trees and the wire model are parallel per net and cost 1 % of the update.
+
+*The choice of the update and the grain.* `place.global` on `ibex-small` at the defaults (dev build, best of three runs, logs `grain-sweep-ibex-small.log` and `grain-mode-reps-ibex-small.log`), with the incremental update and with the full update after `locations_changed`:
+
+| `timing.grain` | Incremental | Full |
+|---|---|---|
+| 1024 | 13.8 s | 13.5 s |
+| 256 | 9.8 s | 9.6 s |
+| 64 | 5.0 s | 4.8 s |
+| 16 | 3.3 s | 3.1 s |
+| 4 | 3.0 s | 2.8 s |
+| 1 | 3.0 s | 2.8 s |
+
+The rows at 1024 and 256 are one run each. The grain is the whole gain; the full update is 0.2 s faster than the incremental one at every grain (about 20 ms per update: the frontier bookkeeping of 51 714 vertices, with no early stop to pay for it). `timing.grain` is 4, the smallest grain where the curve is flat (see [Timing engine](/design/timing/timing-engine/)), and the weigher runs `update_full`. Neither changes a bit: the passes are grain-invariant and the incremental update equals the full one.
+
+*Before and after.* `place.global` at the defaults (`start_overflow` 0.5, `weight_max` 3, `interval` 15), release builds of `b31114c5` (before: the incremental update at `timing.grain` 1024) and of the current code (after), `measure_timing_driven` with `SC_TD_DELAY_CALC=correlate`. The host was shared and its load went from 9 to 145 during the runs, so each figure is the best of 15 runs (logs `before-after-2dp.log`); the slower runs are load, not the method.
+
+| Design | Updates | Off | On, before | On, after | Per update, before | Per update, after |
+|---|---|---|---|---|---|---|
+| `ibex-small` | 10 | 1.01 s | 12.76 s (12.6 times off) | 2.72 s (2.7 times off) | 1.18 s | 0.17 s |
+| `cdc-fifo-gray` | 10 | 0.07 s | 0.36 s (5.1 times off) | 0.14 s (2.0 times off) | 29 ms | 7 ms |
+
+All 36 runs with the weights on gave the same WNS, TNS, HPWL and iterations per design before and after. DREAMPlace 4.0 reports about 5 times the runtime of placement without timing ("we roughly take 5 times runtime", [@dp4-23, p. 3384]); here it is 2.7 times on `ibex-small` and 2.0 times on `cdc-fifo-gray`. At about 0.17 s per update on `ibex-small`, an earlier start (18 updates at iteration 1) or `interval` 5 (29 updates) now costs a few seconds, not tens.
 
 ### Generated design
 
@@ -153,6 +194,8 @@ What this shows: with few violating paths the scheme closes most of the violatio
 ## Revisit when
 
 - More pinned designs are placed: repeat the pinned-design sweep of `start_overflow` and `weight_max` there and check that 0.5 keeps the gain of the earliest start and that 3 keeps the best slack per wirelength.
-- The timer update costs less than a full propagation per due iteration (today it makes `place.global` on `ibex-small` about 15 times slower, against about 5 times in [@dp4-23, p. 3384]): an earlier start or a shorter `interval` then costs little, and the start can move up to where it stops paying.
+- An update costs little next to the solver (0.17 s on `ibex-small`, 2.7 times the time of `place.global` without weights at the defaults): repeat the sweep of `start_overflow` and `interval` with the time as a cost, since an earlier start or a shorter `interval` gives about the same slack today and could move once more designs say otherwise.
+- Only part of the cells move between updates (an incremental placer, or the detailed placement of [@dp4-23]): the incremental update then stops early on most of the graph, so measure it against `update_full` again.
+- A design has few vertices per level against the threads, or far more: measure `timing.grain` there.
 - A design runs much longer than these (thousands of iterations, or a stall above the stop): check that the overflow start still falls where the cells are spread, against the papers' iteration 500.
 - The detailed placement of [@dp4-23] (Lagrangian refinement, section IV) is wanted.

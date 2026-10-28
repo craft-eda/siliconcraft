@@ -22,7 +22,7 @@ A timer follows the epochs of its database. After an edit it marks what changed 
 
 The sync charges the job one unit per marked vertex and net and computes no value. `IncrStats` counts the rebuilds by reason (`rebuilds_no_log`, `rebuilds_library`, `rebuilds_constraints`, `rebuilds_topology`).
 
-`Timer::locations_changed()` marks every net as a bulk placement change does (load, wire model, driver and sinks), without reading a new design. It is for a source that is not the netlist and whose pin locations changed, such as placement moving cells before it commits them. After an error (an unplaced pin under `timing.wire = steiner`, `TIM0401`; a check below; a spent job) every reader returns the error until the next sync, which builds again.
+`Timer::locations_changed()` marks every net as a bulk placement change does (load, wire model, driver and sinks), without reading a new design. It is for a source that is not the netlist and whose pin locations changed, such as placement moving cells before it commits them. Timing-driven placement follows it with `update_full`, not the incremental update: every cell moves between its updates, so the frontier is the whole graph and the full passes are faster on it (see [Timing-driven placement](/design/floorplan-and-placement/timing-driven-placement/), "Runtime"). After an error (an unplaced pin under `timing.wire = steiner`, `TIM0401`; a check below; a spent job) every reader returns the error until the next sync, which builds again.
 
 ### The dirty frontier and lazy reads
 
