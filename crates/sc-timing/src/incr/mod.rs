@@ -171,8 +171,8 @@ impl Timer {
     ///
     /// # Errors
     /// The errors of [`Timer::new`] on a rebuild; `TIM0401` when a changed net has a pin
-    /// without a location under `timing.wire = steiner`; `TIM0601` and `TIM0602` from
-    /// `timing.check_full`; `KRN0002` or `KRN0003` from the job. After an error the next sync
+    /// without a location under `timing.wire = steiner`; `TIM0601`, `TIM0602` and `TIM0603`
+    /// from `timing.check_full`; `TIM0106` for a new pin that is not a pin of its cell; `KRN0002` or `KRN0003` from the job. After an error the next sync
     /// builds again, and until then every reader returns the error.
     pub fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
         let r = self.sync_inner(db, job);
@@ -332,6 +332,8 @@ impl Timer {
             self.forward_until(u32::MAX, job)?;
         }
         if self.pending.tag_check && !self.stale {
+            // A walk over every tag slot.
+            job.charge(self.graph.live() as u64)?;
             if !self.tags_in_order() {
                 self.stats.tag_changes += 1;
                 return self.update_values(job);
@@ -786,7 +788,11 @@ impl Timer {
     }
 
     /// The vertices of the pins of instance `inst` in `snap`.
+    /// An instance whose row an undo took away has none.
     fn inst_vertices(&self, snap: &Snapshot, inst: sc_core::id::InstId) -> Vec<u32> {
+        if inst.raw() >= snap.design.insts.len() {
+            return Vec::new();
+        }
         snap.design
             .pins_of(inst)
             .into_iter()
@@ -1301,6 +1307,14 @@ impl Timer {
         let s = self.slots(v).start;
         let id = self.vals.tag_slots[s].0;
         self.vals.tag_slots[s] = TagId(u32::from(id == 0));
+    }
+
+    /// Reverses the fan-out of vertex `v`, as a patch that put a new arc in the wrong place
+    /// would.
+    pub(crate) fn corrupt_fanout_order(&mut self, v: VertexId) {
+        let mut row = self.graph.fanout.row(v.0 as usize).to_vec();
+        row.reverse();
+        self.graph.fanout.set(v.0 as usize, row);
     }
 
     /// Adds 1 ps to every delay of arc `a`, as a stale cache entry would. With `read`, the

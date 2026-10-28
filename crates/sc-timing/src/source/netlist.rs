@@ -208,30 +208,55 @@ impl NetlistSource {
     }
 
     /// Reads the design of `snap` after a topology edit that the caller has classified
-    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of the top module, above every
-    /// instance before) and `removed`, and the nets `nets_added` (of the top module, above
-    /// every net before). A removed cell keeps its index, which no query finds any more, and
-    /// a new cell or net takes the next index, so the order of indices is the order of a
-    /// fresh source. The ports keep their order; their IDs move up with the number of pin
-    /// rows.
+    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of the top module, new or
+    /// alive again) and `removed` (dead, or with their rows taken away by an undo), the nets
+    /// `nets_added` and the nets `nets_removed` whose rows an undo took away. A removed cell
+    /// keeps its index, which no query finds, until its row goes; a cell alive again takes its
+    /// index back; a new cell or net takes the next index; so the order of indices is the
+    /// order of a fresh source. The ports keep their order; their IDs follow the number of
+    /// pin rows. `false` when the indices cannot keep that order (a cell alive again that had
+    /// no index, a row taken away that is not the last), and the caller builds again.
     pub(crate) fn patch(
         &mut self,
         snap: &Snapshot,
         added: &[InstId],
         removed: &[InstId],
         nets_added: &[NetId],
-    ) {
+        nets_removed: &[NetId],
+    ) -> bool {
         self.d = snap.design.clone();
-        self.inst_cell.resize(self.d.insts.len() as usize, NONE);
+        let (ni, nn) = (self.d.insts.len(), self.d.nets.len());
         for &i in removed {
-            self.inst_cell[i.index()] = NONE;
+            if let Some(c) = self.inst_cell.get_mut(i.index()) {
+                *c = NONE;
+            }
         }
+        // Rows taken away: the last cells and nets.
+        while self.cell_inst.last().is_some_and(|&i| i >= ni) {
+            self.cell_inst.pop();
+        }
+        self.inst_cell.resize(ni as usize, NONE);
         for &i in added {
-            self.inst_cell[i.index()] = count(self.cell_inst.len());
-            self.cell_inst.push(i.raw());
+            if self.cell_inst.last().is_none_or(|&l| i.raw() > l) {
+                self.inst_cell[i.index()] = count(self.cell_inst.len());
+                self.cell_inst.push(i.raw());
+            } else if let Ok(c) = self.cell_inst.binary_search(&i.raw()) {
+                self.inst_cell[i.index()] = count(c);
+            } else {
+                return false;
+            }
         }
-        self.flat_net.resize(self.d.nets.len() as usize, NONE);
+        for &n in nets_removed {
+            if self.net_root.last() != Some(&n.raw()) {
+                return false;
+            }
+            self.net_root.pop();
+        }
+        self.flat_net.resize(nn as usize, NONE);
         for &n in nets_added {
+            if self.net_root.last().is_some_and(|&l| n.raw() <= l) {
+                return false;
+            }
             self.flat_net[n.index()] = count(self.net_root.len());
             self.net_root.push(n.raw());
         }
@@ -239,6 +264,12 @@ impl NetlistSource {
         self.port_io = port_io(&self.d);
         self.literal = Default::default();
         self.members = OnceLock::new();
+        true
+    }
+
+    /// The number of flat nets.
+    pub(crate) fn net_count(&self) -> usize {
+        self.net_root.len()
     }
 
     /// The ID of the first top port: the number of pin rows.

@@ -471,9 +471,13 @@ impl Timer {
             .collect())
     }
 
-    /// The slack of every vertex for `el` in vertex order: the minimum over its tags and edges.
-    /// A vertex with no constrained path has `f64::INFINITY`, which means no constraint. It is
-    /// never NaN. Callers that weight by slack must treat infinity as such.
+    /// The slack of every vertex for `el`, indexed by vertex ID: the minimum over its tags and
+    /// edges. A vertex with no constrained path has `f64::INFINITY`, which means no
+    /// constraint. It is never NaN. Callers that weight by slack must treat infinity as such.
+    /// The vector has an entry for every vertex ID, spare slots included (`f64::INFINITY`), so
+    /// its length is [`Graph::vertices`](crate::graph::Graph::vertices) and changes when a
+    /// topology edit or a renumbering changes the layout; index it only with IDs read from
+    /// the timer since.
     ///
     /// # Errors
     /// As [`Timer::slack`].
@@ -496,8 +500,10 @@ impl Timer {
     }
 
     /// The vertices reached from `v` along the fan-in arcs (`backward`) or the fan-out arcs,
-    /// `v` included, in ascending order. A clock-to-output arc (a cut arc) is crossed only with
-    /// `cross_cut`: the public cones cross it, the search of `walks_to` never does.
+    /// `v` included, in the order of `Graph::key` (level, then source pin), which is a
+    /// topological order and the vertex order of a graph as built. A clock-to-output arc (a
+    /// cut arc) is crossed only with `cross_cut`: the public cones cross it, the search of
+    /// `walks_to` never does.
     fn cone(&self, v: VertexId, backward: bool, cross_cut: bool) -> Vec<VertexId> {
         let g = &self.graph;
         let mut seen = vec![false; g.vertices()];
@@ -524,22 +530,28 @@ impl Timer {
                 }
             }
         }
-        seen.iter()
+        let mut out: Vec<VertexId> = seen
+            .iter()
             .enumerate()
             .filter(|(_, s)| **s)
             .map(|(i, _)| VertexId(u32::try_from(i).unwrap_or(u32::MAX)))
-            .collect()
+            .collect();
+        if g.edited {
+            out.sort_by_key(|v| g.key(v.0));
+        }
+        out
     }
 
-    /// The vertices from which a path of timed arcs leads to `v`, `v` included, in ascending
-    /// vertex order. Check arcs are not followed.
+    /// The vertices from which a path of timed arcs leads to `v`, `v` included, in the order
+    /// of `Graph::key` (ascending vertex order in a graph as built). Check arcs are not
+    /// followed.
     #[must_use]
     pub fn fanin_cone(&self, v: VertexId) -> Vec<VertexId> {
         self.cone(v, true, true)
     }
 
-    /// The vertices that a path of timed arcs from `v` leads to, `v` included, in ascending
-    /// vertex order. Check arcs are not followed.
+    /// The vertices that a path of timed arcs from `v` leads to, `v` included, in the order of
+    /// `Graph::key` (ascending vertex order in a graph as built). Check arcs are not followed.
     #[must_use]
     pub fn fanout_cone(&self, v: VertexId) -> Vec<VertexId> {
         self.cone(v, false, true)
@@ -1219,7 +1231,8 @@ impl Timer {
         Ok(paths)
     }
 
-    /// The vertices that lie on a path of arcs from pin `t` to pin `y`, in ascending order.
+    /// The vertices that lie on a path of arcs from pin `t` to pin `y`, in the order of
+    /// `Graph::key`.
     /// The search of [`Timer::walks_to`] never crosses a clock-to-output arc, since a path
     /// from a data pin to an endpoint does not (those arcs start paths), so the cones stop
     /// there.
@@ -1228,7 +1241,7 @@ impl Timer {
         for v in self.cone(y, true, false) {
             in_fanin[v.0 as usize] = true;
         }
-        // Vertices are numbered by level, so ascending order is a topological order.
+        // The order of `Graph::key` is a topological order.
         let members: Vec<usize> = self
             .cone(t, false, false)
             .into_iter()

@@ -1,6 +1,6 @@
 //! Topology edits on the small sky130 design of `incr::tests` (needs `SC_SKY130_HD`): every
 //! sync runs with `timing.check_full`, so it equals a fresh timer bit for bit or fails with
-//! `TIM0601` or `TIM0602`.
+//! `TIM0601`, `TIM0602` or `TIM0603`.
 
 #![allow(
     clippy::many_single_char_names,
@@ -292,4 +292,200 @@ fn tag_ids_follow_the_levels_a_topology_edit_moves() {
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert!(s.tag_changes >= 1, "{s:?}");
     assert_fresh(&mut t, &db);
+}
+
+/// The text of the worst paths through pin `through` to endpoint `end`, both checks.
+fn through_text(t: &mut Timer, through: &str, end: &str) -> String {
+    let mut text = String::new();
+    for el in El::ALL {
+        let f = crate::PathFilter {
+            clock: None,
+            endpoint: Some(t.vertex(end).unwrap()),
+            through: Some(t.vertex(through).unwrap()),
+            tag: None,
+            el,
+        };
+        let paths = t.critical_paths(5, &f).unwrap();
+        text += &crate::report::text::paths_text(
+            &paths,
+            &crate::report::ReportOpts {
+                digits: 6,
+                fanout: true,
+                cap: true,
+                nets: true,
+            },
+        );
+    }
+    text
+}
+
+/// The search from a pin to an endpoint runs over the cone in the order of the levels: after a
+/// buffer takes spare slots, vertex order is no longer that order, and the paths are those of
+/// a fresh timer all the same.
+#[test]
+fn paths_through_an_inserted_buffer_equal_a_fresh_timer() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync(&db, &Job::new(None)).unwrap();
+    let mut f = timer(&db, &TimingKnobs::default());
+    for (through, end) in [("in0", "out0"), ("g1/Y", "out0"), ("b1/X", "out0")] {
+        let a = through_text(&mut t, through, end);
+        assert!(a.contains("b1/X"), "{a}");
+        assert_eq!(a, through_text(&mut f, through, end), "{through} to {end}");
+    }
+}
+
+/// A sync that patches a topology edit charges the job for the vertices it walks (the checks
+/// of the kept tables and the levels it counts), not only for what it marks.
+#[test]
+fn a_topology_sync_charges_the_job() {
+    let (mut db, _) = chain();
+    // Without `timing.check_full`, whose fresh timer would charge the job too.
+    let k = TimingKnobs {
+        check_full: false,
+        ..knobs(0.125, 1.0)
+    };
+    let mut t = timer(&db, &k);
+    let live = u64::try_from(t.graph().live()).unwrap();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    let job = Job::new(None);
+    t.sync(&db, &job).unwrap();
+    assert_eq!(t.incr_stats().topology, 1);
+    assert!(
+        job.progress().done >= live,
+        "{} < {live}",
+        job.progress().done
+    );
+    // A budget too small for it stops the sync; the next one builds again.
+    insert_buffer(&mut db, "b2", &[("g2", "A")]);
+    let e = t.sync(&db, &Job::new(Some(3))).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0002");
+    t.sync(&db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds_no_log, 1);
+    assert_fresh(&mut t, &db);
+}
+
+/// A connection that closes a loop is found by counting the levels, which stops after a
+/// bounded number of steps; the timer builds again and its build notes have the `TIM0103`
+/// of the loop broken.
+#[test]
+fn a_loop_made_by_a_topology_edit_rebuilds_with_tim0103() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    // `g1/A` on the output of `g3`, which `g1` drives through `n1`.
+    let (a, y) = (pin(&db, "g1", "A"), pin(&db, "g3", "Y"));
+    let n = net(&db, y);
+    let mut x = db.begin();
+    x.connect(a, Some(n)).unwrap();
+    let _ = x.commit("loop");
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
+    let notes: Vec<&str> = t.build_notes().iter().map(|d| d.code().as_str()).collect();
+    assert!(notes.contains(&"TIM0103"), "{notes:?}");
+    assert_fresh(&mut t, &db);
+}
+
+/// A fan-out out of source order is a graph that differs from a fresh build: `TIM0603`
+/// names the vertex and both orders.
+#[test]
+fn check_full_reports_tim0603_on_a_corrupted_graph() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    let v = t.vertex("g1/Y").unwrap();
+    t.corrupt_fanout_order(v);
+    let flop = inst(&db, "f1");
+    let mut x = db.begin();
+    x.place(flop, Point { x: 460, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = x.commit("move");
+    let e = t.sync(&db, &Job::new(None)).unwrap_err();
+    assert_eq!(*e.code(), crate::codes::GRAPH_MISMATCH);
+    let m = &e.message;
+    assert!(m.starts_with("the fan-out of vertex `g1/Y` is "), "{m}");
+    assert!(
+        m.contains(" in the patched graph and ") && m.ends_with(" in a fresh build"),
+        "{m}"
+    );
+}
+
+/// Undoing a buffer insertion takes its rows away: the instance, its pins and its net are
+/// gone, not dead. The timer patches it like a removal.
+#[test]
+fn undo_of_a_buffer_insert_is_patched() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync(&db, &Job::new(None)).unwrap();
+    db.undo().unwrap();
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    assert!(t.vertex("b1/A").is_none());
+    assert_fresh(&mut t, &db);
+    db.redo().unwrap();
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 3), "{s:?}");
+    assert_fresh(&mut t, &db);
+}
+
+/// Undoing a buffer removal brings the instance and its pins back to life: the timer patches
+/// it like an insertion.
+#[test]
+fn undo_of_a_buffer_removal_is_patched() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    remove_buf(&mut db, "g2");
+    t.sync(&db, &Job::new(None)).unwrap();
+    db.undo().unwrap();
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    assert!(t.vertex("g2/X").is_some());
+    assert_fresh(&mut t, &db);
+}
+
+/// A bidirectional sink with an arc into it has a level of its own, so a buffer in front of
+/// that arc moves it behind the other sink of its net: the sinks of the net are sorted again
+/// (`Graph::key`) though the net did not change, as `timing.check_full` checks.
+#[test]
+fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
+    use crate::testdb::{Fixture, leaf};
+    let mut fx = Fixture::new();
+    let (buf, zio) = (fx.cell("BUF"), fx.cell("ZIO"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let (n0, n1, n2) = (
+            t.add_net("n0", top).unwrap(),
+            t.add_net("n1", top).unwrap(),
+            t.add_net("n2", top).unwrap(),
+        );
+        let p = t.add_port(top, "in", None, sc_db::PortDir::Input).unwrap();
+        t.connect_port(p, Some(n0)).unwrap();
+        leaf(t, top, "g0", buf, &[("A", n0), ("Y", n1)]);
+        // `z/IO` has a lower source ID than `s/A`, and both are at the level of `n1`.
+        leaf(t, top, "z", zio, &[("A", n0), ("IO", n1)]);
+        leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
+    });
+    let mut t = timer(&fx.db, &knobs(0.125, 1.0));
+    let (io, a) = (t.vertex("z/IO").unwrap(), t.vertex("s/A").unwrap());
+    let level = |t: &Timer, v: crate::VertexId| t.graph().vlevel[v.0 as usize];
+    assert_eq!(level(&t, io), level(&t, a));
+    let za = pin(&fx.db, "z", "A");
+    let n0 = net(&fx.db, za);
+    fx.edit(|t| {
+        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
+        let out = t.add_net("b1_y", top).unwrap();
+        let pa = t.add_pin(b, "A").unwrap();
+        t.connect(pa, Some(n0)).unwrap();
+        let py = t.add_pin(b, "Y").unwrap();
+        t.connect(py, Some(out)).unwrap();
+        t.connect(za, Some(out)).unwrap();
+    });
+    t.sync(&fx.db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert!(level(&t, io) > level(&t, a));
 }

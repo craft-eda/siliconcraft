@@ -41,15 +41,20 @@ pub enum Rebuild {
 /// A topology edit: what a local update patches into the graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topo {
-    /// Instances added, ascending: [`plain`] cells of the top module.
+    /// Instances added or alive again (an undo of a removal), ascending: [`plain`] cells of
+    /// the top module.
     pub added: Vec<InstId>,
-    /// Instances removed, ascending: [`plain`] cells of the top module.
+    /// Instances removed, ascending: [`plain`] cells of the top module. An undo of an
+    /// insertion takes their rows away; a deletion leaves them dead.
     pub removed: Vec<InstId>,
     /// Instances of library cells, there before and after, whose pins are connected otherwise,
     /// ascending.
     pub reconnected: Vec<InstId>,
     /// Nets added, ascending: nets of the top module that are no constant.
     pub nets_added: Vec<NetId>,
+    /// Nets whose rows an undo took away, ascending: nets of the top module that were no
+    /// constant.
+    pub nets_removed: Vec<NetId>,
 }
 
 /// The changes of a local update.
@@ -177,9 +182,6 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
     if old.generation != new.generation
         || old.top != new.top
         || old.modules.len() != new.modules.len()
-        || old.insts.len() > new.insts.len()
-        || old.pins.len() > new.pins.len()
-        || old.nets.len() > new.nets.len()
         || old.ports.len() != new.ports.len()
         || !same_ports(old, new)
     {
@@ -205,9 +207,10 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
     for &i in &d.insts {
         let r = i.raw();
         let was = r < old.insts.len() && old.insts.is_alive(i);
-        match (was, new.insts.is_alive(i)) {
+        let is = r < new.insts.len() && new.insts.is_alive(i);
+        match (was, is) {
             (false, false) => continue,
-            (false, true) if r >= old.insts.len() && plain_in(new, i) => {
+            (false, true) if plain_in(new, i) => {
                 topo.added.push(i);
                 continue;
             }
@@ -254,6 +257,20 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
     }
     for &n in &d.nets {
         let r = n.raw();
+        if r >= old.nets.len() && r >= new.nets.len() {
+            // Added and taken away again.
+            continue;
+        }
+        if r >= new.nets.len() {
+            if !old.nets.is_alive(n)
+                || Some(*old.nets.parent.get(r)) != top
+                || old.nets.constant_of(n).is_some()
+            {
+                return Plan::Rebuild(Rebuild::Topology);
+            }
+            topo.nets_removed.push(n);
+            continue;
+        }
         if r >= old.nets.len() {
             if !new.nets.is_alive(n)
                 || Some(*new.nets.parent.get(r)) != top

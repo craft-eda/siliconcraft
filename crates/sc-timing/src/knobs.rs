@@ -44,7 +44,8 @@ sc_api::knobs! {
         /// bounds the tag slots that timing exceptions add. Proposed; not measured.
         exc_states: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
         /// A debug mode: after each incremental update, a full recompute runs and every value
-        /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
+        /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit, and a
+        /// graph patched by topology edits must be that of a fresh build (`TIM0603`). Not
         /// measured: a debug switch.
         check_full: bool = false, any, proposed, experimental, non_semantic;
         /// The spare slots of each level of the graph, as a fraction of its vertices: a level

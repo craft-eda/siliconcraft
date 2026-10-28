@@ -150,7 +150,7 @@ fn seq(kind: SeqKind, clock: u16, data: u16) -> Sequential {
 }
 
 /// Cells in name order: `BUF` (A, Y), `DFF` (CK, D, Q), `INV` (A, Y; Y has a shape), `LAT`
-/// (D, G, Q) and `PAD` (IO inout, Y). A flop has a clock-to-output arc and a setup and a hold check; a latch has a
+/// (D, G, Q), `PAD` (IO inout, Y) and `ZIO` (A, IO inout, with an arc from A to IO). A flop has a clock-to-output arc and a setup and a hold check; a latch has a
 /// gate-to-output arc and a data-to-output arc. Cells are 460 x 2720 DBU.
 pub(crate) fn libs() -> LibSet {
     // Pins are in name order.
@@ -196,6 +196,15 @@ pub(crate) fn libs() -> LibSet {
         ],
         vec![],
     );
+    // A cell whose bidirectional pin has an arc into it: as a sink it has fan-in of its own.
+    let zio = master(
+        "ZIO",
+        vec![
+            pin("A", PinDirection::Input, 1.0, None, None),
+            pin("IO", PinDirection::Inout, 1.0, None, None),
+        ],
+        vec![arc(0, 1, ArcKind::Combinational, Sense::Positive)],
+    );
     let mut lat = master(
         "LAT",
         reg_pins(["D", "G"]),
@@ -209,7 +218,7 @@ pub(crate) fn libs() -> LibSet {
         "lib",
         DelayKind::Liberty,
         Thresholds::default(),
-        vec![buf, dff, inv, lat, pad],
+        vec![buf, dff, inv, lat, pad, zio],
     );
     l.layers = vec![Layer {
         name: "met1".to_owned(),

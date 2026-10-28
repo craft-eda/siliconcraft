@@ -124,6 +124,10 @@ struct Design {
     buffers: Vec<InstId>,
     /// The buffers inserted so far, for their names.
     added: usize,
+    /// The clock pins of the flops on `clk`.
+    clock_pins: Vec<PinId>,
+    /// The nets of the tie cell and of the generated clock `rdiv`, which no forced edit uses.
+    special: Vec<NetId>,
 }
 
 /// A random layered netlist of `cells` library cells, one in ten a flop, from `seed`, in the
@@ -237,7 +241,9 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         ));
         nets.push(n);
     }
-    let (mut insts, mut inputs) = (Vec::new(), Vec::new());
+    let (mut insts, mut inputs, mut clock_pins) = (Vec::new(), Vec::new(), Vec::new());
+    // The nets that are no plain data: the tie outputs and the generated clock `rdiv`.
+    let special = nets.clone();
     for i in 0..cells {
         let out = t.add_net(&format!("n{i}"), top).unwrap();
         let at = Point {
@@ -269,6 +275,9 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             for (p, n) in [("CLK", ck), ("D", d), ("Q", out)] {
                 let pin = t.add_pin(inst, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
+                if p == "CLK" && ck == clk_net {
+                    clock_pins.push(pin);
+                }
             }
             inst
         } else {
@@ -324,6 +333,8 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         io,
         buffers: Vec::new(),
         added: 0,
+        clock_pins,
+        special,
     }
 }
 
@@ -513,16 +524,30 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
             tag: None,
             el,
         };
+        let opts = sc_timing::report::ReportOpts {
+            digits: 6,
+            fanout: true,
+            cap: true,
+            nets: true,
+        };
         let paths = t.critical_paths(20, &f).unwrap();
-        text += &sc_timing::report::text::paths_text(
-            &paths,
-            &sc_timing::report::ReportOpts {
-                digits: 6,
-                fanout: true,
-                cap: true,
-                nets: true,
-            },
-        );
+        text += &sc_timing::report::text::paths_text(&paths, &opts);
+        // The search through a pin of the worst path in the middle, to its endpoint, and the
+        // walk through that pin to any endpoint.
+        if let Some(p) = paths.first()
+            && p.points.len() > 2
+        {
+            let through = p.points[p.points.len() / 2].vertex;
+            for endpoint in [Some(p.endpoint), None] {
+                let g = PathFilter {
+                    through: Some(through),
+                    endpoint,
+                    ..f
+                };
+                let more = t.critical_paths(5, &g).unwrap();
+                text += &sc_timing::report::text::paths_text(&more, &opts);
+            }
+        }
     }
     for r in t.summary(SC).unwrap() {
         bits.extend([r.wns.to_bits(), r.tns.to_bits(), u64::from(r.violators)]);
@@ -1396,85 +1421,211 @@ fn locations_changed_equals_a_fresh_timer() {
     );
 }
 
-/// A topology edit, from two random numbers: `insert` puts a buffer in front of a gate input
-/// (its input on the net of the pin, its output on a new net that the pin moves to); else one
-/// of the buffers inserted before is removed (the pins on its output move to the net of its
-/// input). One commit.
-fn apply_topology(d: &mut Design, insert: bool, a: u64, b: u64) {
-    let snap = d.db.snapshot();
-    let mut t = d.db.begin();
+/// What a topology edit does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Topology {
+    /// A buffer in front of a gate input (its input on the net of the pin, its output on a
+    /// new net that the pin moves to).
+    Insert,
+    /// The removal of a buffer inserted before: the pins on its output move to the net of its
+    /// input.
+    Remove,
+    /// An insertion, synced, then its undo: the rows of the buffer and its net go.
+    InsertUndo,
+    /// A removal, synced, then its undo: the buffer comes back to life.
+    RemoveUndo,
+    /// A buffer whose name a `-through` list of `EXC_SDC` matches (`g2*/X`), in front of a
+    /// gate input on a plain data net: the exception changes, so the timer builds again.
+    Through,
+    /// A buffer in front of the clock pin of a flop on `clk`: the clock network changes, so
+    /// the timer builds again.
+    Clock,
+}
+
+/// Inserts the buffer `name` in front of `p` in the open transaction `t`. False when `p` is
+/// on no net.
+fn insert_in(t: &mut sc_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<InstId> {
+    let n = (*t.design().pins.net.get(p.raw()))?;
     let top = t.design().top.unwrap();
-    if insert {
-        let p = pick(&d.inputs, a);
-        if let Some(n) = *snap.design.pins.net.get(p.raw()) {
-            let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
-            let k = d.added;
-            d.added += 1;
-            let inst = t
-                .add_inst(&format!("buf{k}"), top, MasterRef::LibCell(buf))
-                .unwrap();
-            let out = t.add_net(&format!("n_buf{k}"), top).unwrap();
-            let pa = t.add_pin(inst, "A").unwrap();
-            t.connect(pa, Some(n)).unwrap();
-            let px = t.add_pin(inst, "X").unwrap();
-            t.connect(px, Some(out)).unwrap();
-            t.connect(p, Some(out)).unwrap();
-            let at = Point {
-                x: i32::try_from(b % 2_000_000).unwrap(),
-                y: i32::try_from((b >> 32) % 2_000_000).unwrap(),
-            };
-            t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
-            d.buffers.push(inst);
-        }
-    } else if !d.buffers.is_empty() {
-        let i = usize::try_from(a % u64::try_from(d.buffers.len()).unwrap()).unwrap();
-        let inst = d.buffers.remove(i);
-        let pins = snap.design.pins_of(inst);
-        let (pa, px) = (pins[0], pins[1]);
-        let nin = *snap.design.pins.net.get(pa.raw());
-        if let Some(nout) = *snap.design.pins.net.get(px.raw()) {
-            for &p in snap.design.net_pins().row(nout.index()) {
-                if p != px {
-                    t.connect(p, nin).unwrap();
-                }
+    let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
+    let inst = t.add_inst(name, top, MasterRef::LibCell(buf)).unwrap();
+    let out = t.add_net(&format!("n_{name}"), top).unwrap();
+    let pa = t.add_pin(inst, "A").unwrap();
+    t.connect(pa, Some(n)).unwrap();
+    let px = t.add_pin(inst, "X").unwrap();
+    t.connect(px, Some(out)).unwrap();
+    t.connect(p, Some(out)).unwrap();
+    let xy = Point {
+        x: i32::try_from(at % 2_000_000).unwrap(),
+        y: i32::try_from((at >> 32) % 2_000_000).unwrap(),
+    };
+    t.place(inst, xy, Orient::N, PlaceStatus::Placed).unwrap();
+    Some(inst)
+}
+
+/// Removes buffer `inst` in the open transaction `t`.
+fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
+    let design = t.design().clone();
+    let pins = design.pins_of(inst);
+    let (pa, px) = (pins[0], pins[1]);
+    let nin = *design.pins.net.get(pa.raw());
+    if let Some(nout) = *design.pins.net.get(px.raw()) {
+        for &p in design.net_pins().row(nout.index()) {
+            if p != px {
+                t.connect(p, nin).unwrap();
             }
         }
-        t.delete_inst(inst).unwrap();
     }
-    let _ = t.commit("topology");
+    t.delete_inst(inst).unwrap();
 }
 
-/// Edits with topology edits among them: kinds 10 to 12 insert a buffer, 13 removes one.
+/// Applies the topology edit `kind`, from two random numbers, in one commit. For the kinds
+/// with an undo, `t` syncs after the commit and the undo follows it. Returns whether the
+/// design changed.
+fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64) -> bool {
+    let k = d.added;
+    match kind {
+        Topology::Insert | Topology::InsertUndo | Topology::Through => {
+            let p = if kind == Topology::Through {
+                // A gate input on a plain data net.
+                let snap = d.db.snapshot();
+                let plain: Vec<PinId> = d
+                    .inputs
+                    .iter()
+                    .copied()
+                    .filter(|p| {
+                        snap.design
+                            .pins
+                            .net
+                            .get(p.raw())
+                            .is_some_and(|n| !d.special.contains(&n))
+                    })
+                    .collect();
+                pick(&plain, a)
+            } else {
+                pick(&d.inputs, a)
+            };
+            let name = if kind == Topology::Through {
+                format!("g2buf{k}")
+            } else {
+                format!("buf{k}")
+            };
+            d.added += 1;
+            let mut x = d.db.begin();
+            let inst = insert_in(&mut x, &name, p, b);
+            let _ = x.commit("insert");
+            let Some(inst) = inst else {
+                return false;
+            };
+            if kind == Topology::InsertUndo {
+                t.sync(&d.db, &Job::new(None)).unwrap();
+                d.db.undo().unwrap();
+            } else {
+                d.buffers.push(inst);
+            }
+            true
+        }
+        Topology::Clock => {
+            let p = pick(&d.clock_pins, a);
+            d.added += 1;
+            let mut x = d.db.begin();
+            let _ = insert_in(&mut x, &format!("cbuf{k}"), p, b);
+            let _ = x.commit("clock buffer");
+            true
+        }
+        Topology::Remove | Topology::RemoveUndo => {
+            if d.buffers.is_empty() {
+                return false;
+            }
+            let i = usize::try_from(a % u64::try_from(d.buffers.len()).unwrap()).unwrap();
+            let inst = d.buffers[i];
+            let mut x = d.db.begin();
+            remove_in(&mut x, inst);
+            let _ = x.commit("remove");
+            if kind == Topology::RemoveUndo {
+                t.sync(&d.db, &Job::new(None)).unwrap();
+                d.db.undo().unwrap();
+            } else {
+                d.buffers.remove(i);
+            }
+            true
+        }
+    }
+}
+
+/// Edits with topology edits among them: kinds 10 and 11 insert a buffer, 12 removes one, 13
+/// inserts one and undoes it, 14 removes one and undoes it.
 fn arb_topology_edit() -> impl Strategy<Value = Edit> {
-    (0_u8..14, any::<u64>(), any::<u64>()).prop_map(|(kind, a, b)| Edit { kind, a, b })
+    (0_u8..15, any::<u64>(), any::<u64>()).prop_map(|(kind, a, b)| Edit { kind, a, b })
 }
 
-/// Runs `edits` with topology edits on a design with every construct (`Extra::All`), as
-/// `run_edits` does: a lazy query after each sync, every value against a fresh timer after
-/// every fifth edit and at the end. Returns every value through the readers.
+/// What a run of [`run_topology`] gives: every value through the readers, the statistics,
+/// the topology edits made, and whether one was patched after an overflow built the timer
+/// again.
+struct TopoRun {
+    bits: Vec<u64>,
+    text: String,
+    stats: sc_timing::incr::IncrStats,
+    topology_edits: u64,
+    patched_after_overflow: bool,
+}
+
+/// Runs `edits` with topology edits on a design with every construct (`Extra::All`) and
+/// the bound `rebuild` of the overflow, as `run_edits` does: a lazy query after each sync,
+/// the graph and every value against a fresh timer after every fifth edit and at the end.
+/// The seventh edit is forced to be a buffer that a `-through` list matches, the thirteenth
+/// one on a clock net, and the third, fifth, fourteenth, fifteenth and seventeenth plain
+/// buffer insertions; a full update after the fifteenth renumbers the graph. With `check`, every sync runs
+/// `timing.check_full`.
 fn run_topology(
     edits: &[Edit],
     seed: u64,
     correlate: bool,
     wires: bool,
-) -> (Vec<u64>, String, sc_timing::incr::IncrStats) {
+    rebuild: f64,
+    check: bool,
+) -> TopoRun {
     let k = TimingKnobs {
         wire: if wires { "steiner" } else { "none" }.to_owned(),
-        // The edits stay patched: the bound of the overflow is not reached.
-        overflow_rebuild: 1.0,
+        overflow_rebuild: rebuild,
+        check_full: check,
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
-    let mut d = design_with(2_000, seed, libs(), Extra::All);
+    let mut d = design_with(1_000, seed, libs(), Extra::All);
     let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(t.tags().unwrap().states().len() > 1);
+    let (mut topology_edits, mut patched_after_overflow) = (0, false);
     for (i, &e) in edits.iter().enumerate() {
-        match e.kind {
-            10..=12 => apply_topology(&mut d, true, e.a, e.b),
-            13 => apply_topology(&mut d, false, e.a, e.b),
-            _ => apply(&mut d, e),
+        let kind = match (i, e.kind) {
+            (6, _) => Some(Topology::Through),
+            (12, _) => Some(Topology::Clock),
+            (2 | 4 | 13 | 14 | 16, _) | (_, 10 | 11) => Some(Topology::Insert),
+            (_, 12) => Some(Topology::Remove),
+            (_, 13) => Some(Topology::InsertUndo),
+            (_, 14) => Some(Topology::RemoveUndo),
+            _ => None,
+        };
+        let before = t.incr_stats();
+        match kind {
+            Some(kind) => {
+                // The forced edits build again; the others count.
+                let changed = apply_topology(&mut d, &mut t, kind, e.a, e.b);
+                if changed && !matches!(kind, Topology::Through | Topology::Clock) {
+                    topology_edits += 1;
+                }
+            }
+            None => apply(&mut d, e),
         }
         t.sync(&d.db, &Job::new(None)).unwrap();
+        if i == 14 {
+            // A full update renumbers a graph with overflow.
+            t.update_full(&Job::new(None)).unwrap();
+        }
+        let after = t.incr_stats();
+        if before.rebuilds_overflow > 0 && after.topology > before.topology {
+            patched_after_overflow = true;
+        }
         if (i + 1) % 5 == 0 || i + 1 == edits.len() {
             let mut f = fresh(&d.db, &k);
             // The patched graph is the graph of a fresh build, in another layout.
@@ -1487,32 +1638,60 @@ fn run_topology(
     }
     assert_equal_full(&mut t, &d.db, &k, "after the last edit");
     let (bits, text) = everything(&mut t);
-    (bits, text, t.incr_stats())
+    TopoRun {
+        bits,
+        text,
+        stats: t.incr_stats(),
+        topology_edits,
+        patched_after_overflow,
+    }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 3, ..ProptestConfig::default() })]
 
-    /// Buffer insertions and removals among the edits of `incremental_equals_full`, on a
-    /// design with latches, generated clocks, clock groups, tie cells and exceptions: the
-    /// timer patches them into the graph and reads what a fresh timer reads, bit for bit, at
-    /// 1, 8 and 16 threads.
+    /// Buffer insertions and removals, their undos, a buffer that a `-through` list matches
+    /// and one on a clock net among the edits of `incremental_equals_full`, on a design with
+    /// latches, generated clocks, clock groups, a tie cell and exceptions, with every sync
+    /// checked by `timing.check_full`: the timer patches most of them into the graph, builds
+    /// again for the exception and the clock net, and reads what a fresh timer reads, bit for
+    /// bit, at 1, 8 and 16 threads with the default bound of the overflow. A full update in
+    /// the middle renumbers the graph and the edits after it are patched again; with a bound
+    /// so low that the overflow passes it, a sync builds again.
     #[test]
     fn topology_edits_equal_full(
-        edits in prop::collection::vec(arb_topology_edit(), 24),
+        edits in prop::collection::vec(arb_topology_edit(), 20),
         seed in any::<u64>(),
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        let one = run_at(1, || run_topology(&edits, seed, correlate, wires)).unwrap();
-        let topo = edits.iter().filter(|e| e.kind >= 10).count();
-        // Most topology edits are patched in place; a buffer on a clock or constant
-        // network, or one whose tags move, may build again or update fully.
-        prop_assert!(topo == 0 || one.2.topology > 0, "{:?}", one.2);
-        for threads in [8, 16] {
-            let other = run_at(threads, || run_topology(&edits, seed, correlate, wires)).unwrap();
-            prop_assert!(other.0 == one.0, "{threads} threads differ from 1 thread");
-            prop_assert_eq!(&other.1, &one.1);
+        let default = TimingKnobs::default().overflow_rebuild;
+        // No bound, the default one, and one so low that the overflow passes it.
+        for (rebuild, threads_too) in [(1.0, false), (default, true), (0.0005, false)] {
+            let one = run_at(1, || run_topology(&edits, seed, correlate, wires, rebuild, true))
+                .unwrap();
+            let s = one.stats;
+            prop_assert!(s.rebuilds_resolution >= 1 && s.rebuilds_clock_network >= 1, "{s:?}");
+            // A meaningful share of the topology edits is patched in place, unless the bound
+            // of the overflow builds again at each.
+            prop_assert!(rebuild < default || 4 * s.topology >= one.topology_edits,
+                "{} of {}: {s:?}", s.topology, one.topology_edits);
+            // An overflow builds again or renumbers, and edits after it are patched again.
+            prop_assert!(s.rebuilds_overflow >= 1, "{s:?}");
+            if rebuild >= 1.0 {
+                prop_assert!(one.patched_after_overflow, "{s:?}");
+            }
+            if !threads_too {
+                continue;
+            }
+            for threads in [8, 16] {
+                let other = run_at(threads, || {
+                    run_topology(&edits, seed, correlate, wires, rebuild, false)
+                })
+                .unwrap();
+                prop_assert!(other.bits == one.bits, "{threads} threads differ from 1 thread");
+                prop_assert_eq!(&other.text, &one.text);
+            }
         }
     }
 }

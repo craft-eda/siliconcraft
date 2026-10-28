@@ -1,6 +1,7 @@
-//! Topology edits patched into the graph in place: instances of plain cells added or removed
-//! (a buffer insertion or removal), nets added and pins of library cells connected otherwise
-//! (the timer's own formulation; see the design page `incremental-timing`).
+//! Topology edits patched into the graph in place: instances of plain cells added, removed or
+//! alive again (a buffer insertion or removal, and the undo of either), nets added or taken
+//! away by an undo, and pins of library cells connected otherwise (the timer's own
+//! formulation; see the design page `incremental-timing`).
 //!
 //! A new pin becomes a vertex at the end of the graph, the arcs of its cell are made in
 //! `.sclib` order, and the nets that changed get their driver, sinks and net arcs again. The
@@ -14,8 +15,7 @@
 //! The patch keeps the clock network, the resolved constraints and the endpoints as they
 //! were: it traces and resolves them again on the new graph and builds the timer again when
 //! they differ (`Rebuild::ClockNetwork`, `Rebuild::Resolution`, `Rebuild::Topology`), as it
-//! does for a graph with a broken loop, an edit that makes a loop, a net with two drivers or
-//! one with a bidirectional pin. When the vertices in overflow lists pass
+//! does for a graph with a broken loop, an edit that makes a loop or a net with two drivers. When the vertices in overflow lists pass
 //! `timing.overflow_rebuild` of the live vertices, the timer is built again
 //! (`Rebuild::Overflow`), which renumbers the graph; `Timer::update_full` renumbers a graph
 //! with any overflow.
@@ -210,10 +210,18 @@ impl Graph {
     /// Counts the levels again from `seeds` as far as a level changes, and returns the
     /// vertices whose level changed. A vertex is taken in the order of its level, its level
     /// is one more than the highest level of its counting fan-in (0 with none), and a change
-    /// queues its counting fan-out. `None` when a level grows past the number of vertices: the
-    /// edit made a loop.
-    fn relevel(&mut self, seeds: &BTreeSet<u32>) -> Option<BTreeSet<u32>> {
-        let limit = id32(self.vertices());
+    /// queues its counting fan-out. Without a loop a vertex is taken about once; `None` when
+    /// the steps pass twice the number of live vertices and seeds, which a loop the edit made
+    /// does (its levels climb round it). One charge of `job` per step.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job.
+    fn relevel(
+        &mut self,
+        seeds: &BTreeSet<u32>,
+        job: &Job,
+    ) -> Result<Option<BTreeSet<u32>>, Diagnostic> {
+        let mut steps = 2 * (self.live() + seeds.len());
         let mut work: BTreeSet<(u32, u32)> = seeds
             .iter()
             .filter(|&&v| self.is_live(v))
@@ -224,6 +232,11 @@ impl Graph {
             if self.vlevel[v as usize] != l {
                 continue;
             }
+            job.charge(1)?;
+            let Some(left) = steps.checked_sub(1) else {
+                return Ok(None);
+            };
+            steps = left;
             let new = self
                 .fanin
                 .row(v as usize)
@@ -236,9 +249,6 @@ impl Graph {
             if new == l {
                 continue;
             }
-            if new > limit {
-                return None;
-            }
             self.set_level(v, new);
             moved.insert(v);
             for &a in self.fanout.row(v as usize) {
@@ -249,7 +259,7 @@ impl Graph {
                 }
             }
         }
-        Some(moved)
+        Ok(Some(moved))
     }
 }
 
@@ -349,9 +359,10 @@ impl Timer {
         &mut self,
         snap: &Snapshot,
         topo: &Topo,
-        _job: &Job,
+        job: &Job,
     ) -> Result<Patched, Diagnostic> {
-        if self.graph.loops {
+        job.check()?;
+        if self.graph.loops || (!topo.nets_added.is_empty() && !topo.nets_removed.is_empty()) {
             // Loop breaking depends on the whole graph.
             return Ok(Patched::Rebuild(Rebuild::Topology));
         }
@@ -373,14 +384,18 @@ impl Timer {
                     gone.extend(self.graph.vertex(SrcPin(p.raw())));
                 }
             }
+            nets.extend(topo.nets_removed.iter().filter_map(|&n| nl.flat_net_of(n)));
             nl.pin_base()
         };
-        self.src.as_netlist_mut().ok_or_else(not_netlist)?.patch(
+        if !self.src.as_netlist_mut().ok_or_else(not_netlist)?.patch(
             snap,
             &topo.added,
             &topo.removed,
             &topo.nets_added,
-        );
+            &topo.nets_removed,
+        ) {
+            return Ok(Patched::Rebuild(Rebuild::Topology));
+        }
         let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
         let new_base = nl.pin_base();
         // The pins of the new cells, and the pins that may have changed nets.
@@ -418,41 +433,11 @@ impl Timer {
         nets.extend(added_nets.iter().map(|x| x.0));
 
         self.graph.edited = true;
-        // The ports move up with the number of pin rows.
-        if new_base != old_base {
-            let g = &mut self.graph;
-            let shift = new_base - old_base;
-            let at = (old_base as usize).min(g.src_vertex.len());
-            g.src_vertex
-                .splice(at..at, std::iter::repeat_n(NONE, shift as usize));
-            for i in (new_base as usize).min(g.src_vertex.len())..g.src_vertex.len() {
-                let v = g.src_vertex[i];
-                if v != NONE {
-                    g.vertex_src[v as usize] = SrcPin(id32(i));
-                }
-            }
-        }
-
-        // New nets take the next indices, as the source gives them.
-        for &(f, root) in &added_nets {
-            if f as usize != self.graph.nets.driver.len() {
-                return Err(invariant(format!(
-                    "a new net has index {f} in the source and {} in the graph",
-                    self.graph.nets.driver.len()
-                )));
-            }
-            self.graph.nets.name_id.push(root);
-            self.graph.nets.driver.push(NONE);
-            self.graph.nets.tie.push(false);
-            self.loads.push(NetLoad::default());
-            if let Some(w) = &mut self.wire {
-                w.nets.push(None);
-            }
-        }
         // A net that was a constant before its driver changed: tied, or tied and driven by a
         // tie cell. The classification keeps the constant of every net.
         let constant: BTreeMap<u32, bool> = nets
             .iter()
+            .filter(|&&n| (n as usize) < self.graph.nets.driver.len())
             .map(|&n| {
                 let d = self.graph.nets.driver[n as usize];
                 let tie_out = d != NONE && self.is_tie_output(d);
@@ -482,6 +467,47 @@ impl Timer {
             self.info[v as usize] = SPARE_INFO;
         }
 
+        // The ports follow the number of pin rows: up when pins were added, down when an undo
+        // took pin rows away (their vertices are gone by now).
+        if new_base != old_base {
+            let g = &mut self.graph;
+            if new_base > old_base {
+                let at = (old_base as usize).min(g.src_vertex.len());
+                g.src_vertex.splice(
+                    at..at,
+                    std::iter::repeat_n(NONE, (new_base - old_base) as usize),
+                );
+            } else {
+                let (lo, hi) = (
+                    (new_base as usize).min(g.src_vertex.len()),
+                    (old_base as usize).min(g.src_vertex.len()),
+                );
+                if g.src_vertex[lo..hi].iter().any(|&v| v != NONE) {
+                    return Ok(Patched::Rebuild(Rebuild::Topology));
+                }
+                g.src_vertex.drain(lo..hi);
+            }
+            for i in (new_base as usize).min(g.src_vertex.len())..g.src_vertex.len() {
+                let v = g.src_vertex[i];
+                if v != NONE {
+                    g.vertex_src[v as usize] = SrcPin(id32(i));
+                }
+            }
+        }
+
+        // New nets take the next indices, as the source gives them.
+        for &(f, root) in &added_nets {
+            if f as usize != self.graph.nets.driver.len() {
+                return Ok(Patched::Rebuild(Rebuild::Topology));
+            }
+            self.graph.nets.name_id.push(root);
+            self.graph.nets.driver.push(NONE);
+            self.graph.nets.tie.push(false);
+            self.loads.push(NetLoad::default());
+            if let Some(w) = &mut self.wire {
+                w.nets.push(None);
+            }
+        }
         // The new pins become vertices at the end, at level 0 for now.
         let base = self.graph.vertices();
         let mut fresh: Vec<u32> = Vec::with_capacity(recs.len());
@@ -555,15 +581,17 @@ impl Timer {
                 sinks: Vec::new(),
                 tie: constant.get(&n).copied().unwrap_or(false),
             };
+            // A bidirectional pin drives only a net that nothing else drives, the lowest of
+            // them; otherwise it is a sink (`TimingSource::input`).
+            let mut weak = Vec::new();
             for &p in pins {
                 let Some(v) = g.vertex(p) else {
                     continue;
                 };
                 let kind = self.info[v as usize].kind;
                 if kind.drives_if_alone() {
-                    return Ok(Patched::Rebuild(Rebuild::Topology));
-                }
-                if kind.drives() {
+                    weak.push(v);
+                } else if kind.drives() {
                     if np.driver.is_some() {
                         // Two drivers: a fresh build reports it.
                         return Ok(Patched::Rebuild(Rebuild::Topology));
@@ -576,6 +604,11 @@ impl Timer {
                     net_of_fresh.insert(v, n);
                 }
             }
+            if np.driver.is_none() && !weak.is_empty() {
+                np.driver = Some(weak.remove(0));
+            }
+            np.sinks.extend(weak);
+            np.sinks.sort_by_key(|&v| g.vertex_src[v as usize]);
             np.tie |= np.driver.is_some_and(|d| self.is_tie_output(d));
             set_net(
                 &mut self.graph,
@@ -590,10 +623,30 @@ impl Timer {
             );
         }
 
+        // Nets whose rows an undo took away are the last ones; they have no pins now.
+        let count = self.src.as_netlist().ok_or_else(not_netlist)?.net_count();
+        if count < self.graph.nets.driver.len() {
+            let g = &mut self.graph;
+            if (count..g.nets.driver.len())
+                .any(|n| g.nets.driver[n] != NONE || !g.nets.sinks.row(n).is_empty())
+            {
+                return Ok(Patched::Rebuild(Rebuild::Topology));
+            }
+            g.nets.name_id.truncate(count);
+            g.nets.driver.truncate(count);
+            g.nets.tie.truncate(count);
+            self.loads.truncate(count);
+            if let Some(w) = &mut self.wire {
+                w.nets.truncate(count);
+                w.fallbacks.retain(|f| (f.0 as usize) < count);
+            }
+            nets.retain(|&n| (n as usize) < count);
+        }
+
         // Levels, then the new vertices into spare slots.
         let mut seeds: BTreeSet<u32> = fanin_changed.clone();
         seeds.extend(&fresh);
-        let Some(mut moved) = self.graph.relevel(&seeds) else {
+        let Some(mut moved) = self.graph.relevel(&seeds, job)? else {
             return Ok(Patched::Rebuild(Rebuild::Topology));
         };
         let mut place: BTreeMap<u32, u32> = BTreeMap::new();
@@ -678,7 +731,8 @@ impl Timer {
             self.arc_delay[a.0 as usize] = NAN_DELAY;
         }
 
-        // What must stay as it was.
+        // What must stay as it was: walks over the whole graph, charged as such.
+        job.charge(self.graph.live() as u64)?;
         if let Some(why) = self.kept(snap)? {
             return Ok(Patched::Rebuild(why));
         }
