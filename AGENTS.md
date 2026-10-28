@@ -12,6 +12,8 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Docs describe the current state only: no history, no plans. Git is the history. Outstanding work and roadmap live in GitHub issues and milestones. Working specs and plans stay in `.scratch/` (ignored).
 - Generate docs from schemas and code where possible; write prose for the rest.
 - Record design decisions in `docs/site/src/content/docs/design/`: the decision, its evidence (published sources, our measurements with inputs and key numbers) and what would change it. Rewrite in place.
+- Docs cite published sources as `[@key]` or `[@key, p. 12]` from `docs/references.toml` (fields copied from the source, unknown fields left out). Diagrams are ```` ```mermaid ```` blocks; interactive figures are React components in `docs/site/src/components/` on `.mdx` pages, readable without JavaScript, in both themes and with reduced motion respected. See the "Writing design pages" contributing page.
+- `docs/capabilities.toml` is the capability matrix. The change that implements a capability sets its status in the same commit. Issue numbers stay in its data and never appear on a page.
 - No silent defaults: a missing or unknown value takes a default published in the format's reference (reported as a note) or gives a diagnostic.
 - Readers classify every construct of their format's published reference (supported, ignored with a note, or error). No unknown constructs; coverage is generated and checked in CI.
 - CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.

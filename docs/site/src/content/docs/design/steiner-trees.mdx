@@ -2,18 +2,36 @@
 title: Steiner trees
 ---
 
+import PrimDijkstra from "../../../components/PrimDijkstra.tsx";
+
 ## Decision
 
 `sc_timing::wire::steiner::steiner(pins, knobs, lut)` builds the routing tree of one net. `pins[0]` is the driver; the tree is rooted at it. Pins are sorted by `(x, y, pin ID)` before the build, so the tree does not depend on the input order. The result is a `Tree`: the pins first in input order, then the Steiner points, and `(parent, child)` edges in depth-first preorder from node 0.
 
-- **FLUTE** for nets with at most `timing.pd_degree` pins (11, `proposed`). It follows FLUTE08 (Chu and Wong, IEEE TCAD 27(1), 2008): degree 2 and 3 are solved directly, degree 4 to 9 come from the lookup tables (exact), and larger nets are broken. Net breaking follows FLUTE08 section VI: the optimal break of theorems 3 and 4 if a corner cluster exists, else the heuristic score of section VI-B with accuracy `A = 3` (section VI-C). The two sub-trees are joined at the breaking pin, the redundant edges at the pin are removed, and the tree around the pin is rebuilt from the tables if it has at most 9 pins. `A` is a constant of the code, not a knob. Where the paper is open, the code chooses:
+```mermaid
+flowchart LR
+  net["Net: pins, pins[0] the driver"] --> sort["Sort by x, y, pin ID"]
+  sort --> deg{"pins <= timing.pd_degree?"}
+  deg -- yes --> flute["FLUTE: tables up to 9 pins, net breaking above"]
+  deg -- no --> pd["Prim-Dijkstra with timing.pd_alpha, then Steinerisation"]
+  flute --> tree["Tree: pins, Steiner points, edges in preorder"]
+  pd --> tree
+```
+
+- **FLUTE** for nets with at most `timing.pd_degree` pins (11, `proposed`). It follows FLUTE08 [@flute08]: degree 2 and 3 are solved directly, degree 4 to 9 come from the lookup tables (exact), and larger nets are broken. Net breaking follows FLUTE08 [@flute08, section VI]: the optimal break of theorems 3 and 4 if a corner cluster exists, else the heuristic score of section VI-B with accuracy `A = 3` (section VI-C). The two sub-trees are joined at the breaking pin, the redundant edges at the pin are removed, and the tree around the pin is rebuilt from the tables if it has at most 9 pins. `A` is a constant of the code, not a knob. Where the paper is open, the code chooses:
   - The pins at which a net may be broken are `delta n <= r <= n - delta n + 1`, the range of section VI-B, with `delta = 1/4` (measured below), and never below pin 3 or above pin `n - 2` (the range of the experiments of section VII).
   - Of several optimal breaks (theorems 3 and 4) the most even split is taken, the lower one if two are equal.
   - The local refinement at the breaking pin runs at every accuracy. The paper's implementation skips it for `A <= 4` to save time.
-- **Prim-Dijkstra** for larger nets, with `timing.pd_alpha` (0.45, `proposed`): the PD18 rule `alpha * path length + distance` (Alpert et al., ISPD 2018), ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). PD18 section 5 and FLUTE08 section VI-B describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of PD18 are not implemented, nor its sparsified neighbour graph, so a net of `n` pins takes `O(n^2)` work.
-- **BI1S** (`bi1s.rs`, Kahng and Robins, IEEE TCAD 11(7), 1992) is the length oracle of the tests and is built only for tests. The exact reference of the optimality tests is a Dreyfus-Wagner search on the Hanan grid (Networks 1(3), 1971; Hanan, SIAM J. Appl. Math. 14(2), 1966).
+- **Prim-Dijkstra** for larger nets, with `timing.pd_alpha` (0.45, `proposed`): the PD18 rule `alpha * path length + distance` [@pd18], ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). PD18 section 5 and FLUTE08 section VI-B describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of PD18 are not implemented, nor its sparsified neighbour graph, so a net of `n` pins takes `O(n^2)` work.
+- **BI1S** (`bi1s.rs`) [@kr92] is the length oracle of the tests and is built only for tests. The exact reference of the optimality tests is a Dreyfus-Wagner search [@dw71] on the Hanan grid [@hanan66].
 
 `steiner_counted` also returns the work: sorting steps, table solutions evaluated, nodes scanned and edge pairs compared. It depends on the pins only; the caller charges it to the job. Nothing here reads a clock or a thread count.
+
+### The Prim-Dijkstra rule
+
+Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its parent `u` in the tree with the smallest `alpha * path length(u) + distance(u, v)`, where the path length runs from the driver to `u` in the tree and the distance is Manhattan. `alpha` trades the two measures of the evidence below: 0 gives the shortest spanning tree, 1 the shortest path to every pin. The figure builds the tree of twelve pins at `timing.pd_alpha` and lets the slider change `alpha`.
+
+<PrimDijkstra client:visible />
 
 ### The FLUTE tables
 
@@ -46,7 +64,7 @@ The data cannot separate `delta = 1/5` from 1/4 (degree 40 is equal, and each is
 | mean FLUTE / BI1S | 0.9970 | 0.9973 | 0.9988 | 1.0012 | 1.0064 | 1.0088 | 1.0151 |
 | max FLUTE / BI1S | 1.0286 | 1.0618 | 1.0534 | 1.0805 | 1.0643 | 1.0767 | 1.0723 |
 
-BI1S is 0.35 to 0.56 percent above the optimum at these degrees (FLUTE08 Table IX), so the means agree with the 0.1 to 2.4 percent above optimum that FLUTE08 gives for degree 10 to 40 at accuracy 3. Without the range the worst of the sample was 18 percent above BI1S at degree 40; the same net with `delta = 1/4` is 7.2 percent above, as OpenROAD's FLUTE gives on it. The tests are one net at most 1.10 times BI1S and the mean of 56 fixed nets between 0.98 and 1.02.
+BI1S is 0.35 to 0.56 percent above the optimum at these degrees [@flute08, Table IX], so the means agree with the 0.1 to 2.4 percent above optimum that FLUTE08 gives for degree 10 to 40 at accuracy 3. Without the range the worst of the sample was 18 percent above BI1S at degree 40; the same net with `delta = 1/4` is 7.2 percent above, as OpenROAD's FLUTE gives on it. The tests are one net at most 1.10 times BI1S and the mean of 56 fixed nets between 0.98 and 1.02.
 
 **Prim-Dijkstra against FLUTE** (`measure_pd_tradeoff`, ignored test). This evidence is provisional: the placement is a stand-in and the decision rule is our own. Inputs: the eight ISPD 2005 benchmarks `adaptec1` to `adaptec4` and `bigblue1` to `bigblue4` (`SC_ISPD2005`, read with the Bookshelf reader of `sc-io`), 5.7 million nets. They ship no placement of the movable cells, and no placer is on the branch, so the nets are placed by a stand-in: random start, 20 sweeps that move each cell to the mean of the centres of its nets (nets of at most 100 pins), then x and y spread to a uniform distribution by rank, with the fixed cells unmoved. Nets of degree 4 to 9 are sampled every fourth net. Path length (PL) is the sum over sinks of the tree path from the driver, over the sum of the Manhattan distances; work is in the units of `steiner_counted`. Costs are PL(FLUTE) - 1 for FLUTE, whose wirelength is the reference, and (WL(PD) / WL(FLUTE) - 1) + (PL(PD) - 1) for PD at `alpha = 0.45`.
 

@@ -1,0 +1,77 @@
+---
+title: Writing design pages
+description: Citations, diagrams, interactive figures and the capability matrix.
+---
+
+Design pages live in `docs/site/src/content/docs/design/`. A page is Markdown (`.md`), or MDX (`.mdx`) when it uses a component. `cargo xtask docs` checks the citations and the capability matrix; `cargo xtask ci` runs it as part of the docs build.
+
+## Citations
+
+Every published source is an entry of `docs/references.toml`, one table per key:
+
+```toml
+[flute08]
+authors = ["Chris Chu", "Yiu-Chung Wong"]
+title = "FLUTE: Fast Lookup Table Based Rectilinear Steiner Minimal Tree Algorithm for VLSI Design"
+venue = "IEEE TCAD"
+volume = "27(1)"
+pages = "70-83"
+year = 2008
+doi = "10.1109/TCAD.2007.907068"
+```
+
+- Keys are short and stable: lower-case letters, digits and `-` (`eplace15`, `ieee1800-2023`).
+- Copy the fields from the source itself. Leave out a field that is not known; never guess one.
+- Citation data only. The texts are not redistributed.
+
+A page cites an entry in its text:
+
+| Write | Shows |
+|---|---|
+| `[@flute08]` | `[1]` |
+| `[@flute08, section VI]` | `[1, section VI]` |
+| `[@flute08; @pd18]` | `[1, 2]` |
+| `[@flute08, Table IX; @pd18]` | `[1, Table IX; 2]` |
+
+Numbers count in the order of first citation on the page, and each links to the "References" list that the site adds at the end of the page. The [Bibliography](/reference/bibliography/) lists every entry. Citations in code spans and code blocks are text.
+
+The check fails on an unknown key, on a `[@` that is not a valid citation, and on an entry that no page cites. An entry that is kept without a citation carries `uncited = true`; the check also fails when such an entry is cited, so the flag goes when the first citation comes.
+
+## Diagrams
+
+A fenced block with the language `mermaid` is a diagram:
+
+````md
+```mermaid
+flowchart LR
+  read["Read"] --> place["Place"] --> write["Write"]
+```
+````
+
+The diagram is drawn in the browser, in the colours of the current theme. Without JavaScript the reader sees its source text, so keep the labels readable as text.
+
+## Interactive figures
+
+Components are React files in `docs/site/src/components/`. A page that uses one is `.mdx`, imports it below the front matter and renders it with a client directive:
+
+```mdx
+import PrimDijkstra from "../../../components/PrimDijkstra.tsx";
+
+<PrimDijkstra client:visible />
+```
+
+A component:
+
+- renders a useful static figure on the server, so the page reads without JavaScript, and shows its controls only once it runs in the browser;
+- uses the Starlight colour variables (`--sl-color-*`), so both themes work;
+- offers no animation to readers who ask for reduced motion (`prefers-reduced-motion`);
+- shows what the code does: the same rule, the same defaults, and a caption that says what is left out.
+
+The page text states the decision on its own; the figure helps to understand it. In MDX, `<` and `{` in prose start markup: put them in code spans.
+
+## Capabilities
+
+`docs/capabilities.toml` holds one row per capability, with an area, a status (`done`, `in-progress`, `planned` or `missing`), the issues of the work and a short note. The [Capabilities](/overview/capabilities/) page is generated from it, with a status pill per row, grouped by area, with a filter.
+
+- The change that implements a capability sets its status in the same commit.
+- A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.
