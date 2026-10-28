@@ -1,0 +1,199 @@
+# The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see
+# design/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of
+# efabless/sky130_sram_macros; the fit also used 4 further points that are not stored.
+[profile]
+name = "sky130-openram-v1"
+corner = "tt_1p8v_25c"
+data_licence = "Apache-2.0"
+data_source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511"
+
+[envelope]
+words_min = 64
+words_max = 1024
+bits_min = 8
+bits_max = 128
+total_bits_min = 2816
+total_bits_max = 32768
+
+[tech]
+site = "unithd"
+vertical_pin_layer = "met4"
+horizontal_pin_layer = "met3"
+pin_pitch_tracks = 2
+pin_margin_um = 12.0
+
+[area]
+bit_um2 = 17.76187738437374
+bit_column_um2 = 1215.293919307151
+row_um = 2.0512500000000005
+base_um = 133.62285714285704
+mux_max_aspect = 2.0
+
+[timing]
+tcq_offset_ns = 0.11711348036668014
+tcq_per_log2_words_ns = 0.020975840885514425
+tcq_per_log2_bits_ns = 0.01327465164125395
+load_slope_ns_per_pf = 5.62489920980487
+transition_ns = [
+    0.002,
+    0.005,
+    0.016,
+]
+setup_ns = 0.103
+hold_ns = -0.056
+input_cap_pf = 0.006889999999999999
+period_per_tcq = 5.1906845436270785
+pulse_per_period = 0.5
+
+[leakage]
+per_bit_mw = 0.0000011963451487382576
+
+[tables]
+slew_ns = [
+    0.00125,
+    0.005,
+    0.04,
+]
+load_pf = [
+    0.0017224999999999999,
+    0.006889999999999999,
+    0.027559999999999998,
+]
+
+[[fit]]
+quantity = "area"
+model = "1.776188e1 * bits + 1.215294e3 * width"
+points = 7
+in_sample_max_pct = 23.6
+loo_max_pct = 26.8
+bound_pct = 25.0
+met = false
+note = "bit cells and per-output-bit periphery; the array organisation (rows, columns) does not reduce the leave-one-out error further with seven points"
+
+[[fit]]
+quantity = "height"
+model = "2.051250e0 * rows + 1.336229e2 * 1"
+points = 7
+in_sample_max_pct = 11.6
+loo_max_pct = 21.8
+bound_pct = 25.0
+met = true
+note = "linear in array rows; the width follows from area over height"
+
+[[fit]]
+quantity = "clock_to_q"
+model = "2.097584e-2 * log2(words) + 1.327465e-2 * log2(width) + 1.171135e-1 * 1"
+points = 7
+in_sample_max_pct = 4.1
+loo_max_pct = 8.7
+bound_pct = 10.0
+met = true
+note = "at the smallest load; the load slope is separate"
+
+[[fit]]
+quantity = "leakage"
+model = "1.196345e-6 * bits"
+points = 7
+in_sample_max_pct = 15.7
+loo_max_pct = 15.8
+bound_pct = 20.0
+met = true
+note = "proportional to stored bits"
+
+[[fit]]
+quantity = "setup"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros of one release; the four older files give 0.165 ns, 60 percent more, so the constant holds for the current release only"
+
+[[fit]]
+quantity = "hold"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros; the four older files give -0.052 ns"
+
+[[fit]]
+quantity = "input_cap"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros and in the four older files"
+
+[[fit]]
+quantity = "load_slope"
+model = "mean slope between the smallest and the largest load"
+points = 3
+in_sample_max_pct = 0.5
+loo_max_pct = 0.7
+bound_pct = 10.0
+met = true
+note = "the middle load point is 0.4 percent off the straight line at most"
+
+[[fit]]
+quantity = "min_period"
+model = "ratio to the clock-to-output time"
+points = 3
+in_sample_max_pct = 1.8
+loo_max_pct = 2.6
+bound_pct = 10.0
+met = true
+note = "three macros; the older files give unrelated values and are not used"
+
+[[efabless]]
+name = "sky130_sram_1kbyte_1rw1r_32x256_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_1kbyte_1rw1r_32x256_8/sky130_sram_1kbyte_1rw1r_32x256_8.lef, sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib, sky130_sram_1kbyte_1rw1r_32x256_8.log"
+licence = "Apache-2.0"
+words = 256
+bits = 32
+mux = 2
+rows = 128
+cols = 64
+width_um = 479.78
+height_um = 397.5
+area_um2 = 190712.55
+tcq_ns = 0.339
+leakage_mw = 0.009516
+min_period_ns = 1.791
+
+[[efabless]]
+name = "sky130_sram_1kbyte_1rw1r_8x1024_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_1kbyte_1rw1r_8x1024_8/sky130_sram_1kbyte_1rw1r_8x1024_8.lef, sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C.lib, sky130_sram_1kbyte_1rw1r_8x1024_8.log"
+licence = "Apache-2.0"
+words = 1024
+bits = 8
+mux = 8
+rows = 128
+cols = 64
+width_um = 455.3
+height_um = 446.46
+area_um2 = 203273.238
+tcq_ns = 0.363
+leakage_mw = 0.009517
+min_period_ns = 1.881
+
+[[efabless]]
+name = "sky130_sram_2kbyte_1rw1r_32x512_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_2kbyte_1rw1r_32x512_8/sky130_sram_2kbyte_1rw1r_32x512_8.lef, sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.lib, sky130_sram_2kbyte_1rw1r_32x512_8.log"
+licence = "Apache-2.0"
+words = 512
+bits = 32
+mux = 4
+rows = 128
+cols = 128
+width_um = 683.1
+height_um = 416.54
+area_um2 = 284538.474
+tcq_ns = 0.383
+leakage_mw = 0.017726
+min_period_ns = 1.956

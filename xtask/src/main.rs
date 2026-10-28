@@ -28,6 +28,7 @@ mod ref_synth;
 mod reference;
 mod runner;
 mod sat_budget;
+mod sram;
 mod spef_roundtrip;
 mod stats;
 mod timing;
@@ -140,6 +141,11 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
+    Sram {
+        #[command(subcommand)]
+        action: sram::Action,
+    },
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -229,6 +235,7 @@ fn main() -> Result<()> {
         Command::SatBudget { out } => sat_budget::run(
             &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
         ),
+        Command::Sram { action } => sram::run(&workspace_root(), &action),
         Command::Cache {
             clean_target,
             gcroots,

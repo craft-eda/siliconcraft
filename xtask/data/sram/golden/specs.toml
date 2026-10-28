@@ -1,0 +1,22 @@
+# The specs of the golden files next to this one. `cargo xtask sram golden` compares the
+# generator output with them; `--bless` rewrites them.
+
+[profile]
+name = "sky130-openram-v1"
+
+# The shape of the efabless 32x256 macro: two ports, a write mask of four lanes.
+[[macro]]
+name = "sc_sram_256x32_1rw1r"
+words = 256
+bits = 32
+mux = 2
+ports = "1rw1r"
+write_mask = 8
+
+# One port, no write mask, the mux chosen by the generator.
+[[macro]]
+name = "sc_sram_64x48_1rw"
+words = 64
+bits = 48
+ports = "1rw"
+write_mask = 0
