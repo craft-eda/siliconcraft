@@ -32,10 +32,13 @@
 //! every step of `sc` for a measurement; the limits are then not checked. Every tool runs as a
 //! separate process. Not part of CI.
 
+pub mod bench;
 pub mod correlate;
+pub mod design;
 pub mod extract;
 pub mod stages;
 pub mod stats;
+pub mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

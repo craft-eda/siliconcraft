@@ -14,16 +14,19 @@ clap = { version = "4.6.7", features = ["derive"] }
 nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
 parquet = { version = "60.0.0", default-features = false }
 pulldown-cmark = { version = "0.13.4", default-features = false }
+sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-api = { path = "../crates/sc-api" }
 sc-app = { path = "../crates/sc-app" }
 sc-bit = { path = "../crates/sc-bit" }
 sc-cli = { path = "../crates/sc-cli" }
+sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
 sc-frontend = { path = "../crates/sc-frontend" }
 sc-io = { path = "../crates/sc-io" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
 sc-sat = { path = "../crates/sc-sat" }
+sc-timing = { path = "../crates/sc-timing" }
 sc-word = { path = "../crates/sc-word" }
 sc-worker = { path = "../crates/sc-worker" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }

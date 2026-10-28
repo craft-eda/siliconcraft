@@ -109,6 +109,7 @@ export default defineConfig({
                 "design/timing/constraint-resolution",
                 "design/timing/steiner-trees",
                 "design/timing/incremental-timing",
+                "design/timing/timing-speed",
                 "design/timing/timing-correlation",
               ],
             },

@@ -1,0 +1,49 @@
+# The speed targets of the timer and the numbers pinned by `cargo xtask bench timing`.
+# Page: `design/timing/timing-speed`.
+#
+# Targets: spec section 10, through the Rust API, 16 threads. `bytes_per_pin` is the budget per
+# pin per scenario excluding the database (the owner raised it from 300 to 320).
+
+[targets]
+full_estimate_s = 2.0
+correlate_ceff_s = 5.0
+resize_slack_us = 100.0
+evaluate_us = 10.0
+bytes_per_pin = 320.0
+
+# A time above its pinned value times `time_factor` fails the command, and so do bytes above
+# the pinned value times `bytes_factor`. Both are `proposed`: the machine is shared and loaded,
+# so the time factor is wide. A target missed that a design does not list under `known_misses`
+# fails too.
+[regression]
+time_factor = 2.0
+bytes_factor = 1.02
+
+# Measured by `cargo xtask bench timing --pin` in a release build at 16 threads. The load
+# average is that of the end of the run: the machine is shared.
+
+[[design]]
+name = "ibex-small"
+cells = 14019
+pins = 109746
+steps = 1000
+load_average = 55.0
+full_estimate_s = 0.165
+correlate_ceff_s = 0.181
+resize_slack_us = 2610.8
+evaluate_us = 2962.4
+bytes_per_pin = 333.4
+known_misses = ["resize_slack_us", "evaluate_us", "bytes_per_pin"]
+
+[[design]]
+name = "synth-1m"
+cells = 1000000
+pins = 2870683
+steps = 300
+load_average = 30.3
+full_estimate_s = 5.299
+correlate_ceff_s = 8.196
+resize_slack_us = 1103.6
+evaluate_us = 1540.27
+bytes_per_pin = 406.0
+known_misses = ["full_estimate_s", "correlate_ceff_s", "resize_slack_us", "evaluate_us", "bytes_per_pin"]

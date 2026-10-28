@@ -1,6 +1,6 @@
 # sc-alloc-probe
 
-Test-only crate (`publish = false`, a dev-dependency only). It holds `Counting`, a global
+Test and benchmark crate (`publish = false`; a dev-dependency, and a dependency of `xtask`). It holds `Live`, a global allocator that counts the live bytes between `start` and `stop` for `xtask bench timing` (one relaxed load per call while off), and `Counting`, a global
 allocator that forwards to the system allocator and records the largest single allocation, so
 a reader test can assert that a hostile header does not allocate by its counts.
 

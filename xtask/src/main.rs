@@ -35,6 +35,10 @@ mod sram;
 mod stats;
 mod timing;
 
+/// The counting allocator for the memory measurement of `bench timing`; off outside it.
+#[global_allocator]
+static ALLOC: sc_alloc_probe::Live = sc_alloc_probe::Live::new();
+
 use std::path::PathBuf;
 
 use anyhow::Result;

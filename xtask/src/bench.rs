@@ -129,6 +129,47 @@ pub enum Suite {
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
     },
+    /// The speed of the timer through its Rust API on the largest pinned design and a generated
+    /// netlist of a million cells: the full updates, an edit trace through the incremental
+    /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
+    /// pinned in `bench/reference/timing-speed.toml`. Needs the netlist of `bench ref-synth
+    /// --design ibex-small` for that design (`nix develop .#ref`); run in a release build.
+    Timing {
+        /// A design: `ibex-small`, `synth-1m` or `synth-<n>k`; repeatable. The pinned designs
+        /// when none is given.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// `gen` generates a trace from `--seed`; otherwise the path of a trace file.
+        #[arg(long, default_value = "gen")]
+        trace: String,
+        /// The seed of a generated trace.
+        #[arg(long, default_value_t = crate::timing::bench::SEED)]
+        seed: u64,
+        /// The steps of a generated trace. The pinned number of the design, or 1000.
+        #[arg(long)]
+        steps: Option<usize>,
+        /// Runs of each measurement; the best counts.
+        #[arg(long, default_value_t = 3)]
+        repeat: usize,
+        /// A knob for the measurement, `NAME=VALUE`; repeatable. The reference is not checked.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// One measurement per value of a knob, `NAME=V1,V2,...`. The reference is not checked.
+        #[arg(long, value_name = "NAME=V1,V2")]
+        sweep: Option<String>,
+        /// Threads of the pool (the targets are for 16).
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// Write the generated trace here.
+        #[arg(long, value_name = "FILE")]
+        write_trace: Option<PathBuf>,
+        /// Print the `[[design]]` blocks of the measured numbers, for the reference file.
+        #[arg(long)]
+        pin: bool,
+        /// Measure how far back a reader of the change log asks before a rebuild is cheaper.
+        #[arg(long)]
+        change_log: bool,
+    },
     /// The PULP benchmark suite as a corpus (`bench/corpus/pulp.toml`, `SC_PULP_BENCH`):
     /// generate or check the manifest, and run the elaboration targets. Results are tracking
     /// only and go to `bench/results/corpus/pulp/`.
@@ -529,6 +570,7 @@ fn sec(root: &Path, suite: &Suite) -> Result<()> {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per suite")]
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only, contest) = match suite {
         Suite::Ispd2005 {
@@ -556,6 +598,34 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::Corpus { action } => return crate::pulp::run(root, action),
+        Suite::Timing {
+            designs,
+            trace,
+            seed,
+            steps,
+            repeat,
+            set,
+            sweep,
+            write_trace,
+            threads,
+            pin,
+            change_log,
+        } => {
+            let o = crate::timing::bench::Opts {
+                designs: designs.clone(),
+                trace: trace.clone(),
+                seed: *seed,
+                steps: *steps,
+                repeat: *repeat,
+                set: set.clone(),
+                sweep: sweep.clone(),
+                write_trace: write_trace.clone(),
+                threads: *threads,
+                pin: *pin,
+                change_log: *change_log,
+            };
+            return crate::timing::bench::run(root, &o, &crate::ALLOC);
+        }
         Suite::TimingCorrelate { designs, set } => {
             return crate::timing::run(root, designs, set);
         }

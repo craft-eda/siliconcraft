@@ -1,0 +1,142 @@
+---
+title: Timing speed
+---
+
+## Decision
+
+The speed of the timer is measured through its Rust API by `cargo xtask bench timing` on two designs, against five targets, and the numbers that set a knob default are recorded here with their inputs. The measurement is our own; no held source gives targets for a timer. The targets are the speed requirement of the platform specification (section 10), on 16 threads:
+
+| Target | Value |
+| --- | --- |
+| Full update, `estimate` delay mode | at most 2 s |
+| Full update, `correlate` delay mode with the effective capacitance (Ceff) | at most 5 s |
+| One resize, then one lazy slack query (median) | at most 100 us |
+| `Timer::evaluate` (median) | at most 10 us |
+| Memory per pin per scenario, the database excluded | at most 320 bytes |
+
+The memory budget is 320 bytes, raised from 300. `timing.f32` is not registered: it would be registered only if f32 value arrays were measured faster with acceptable error, and the timer stores f64 values.
+
+### Designs
+
+- `ibex-small`, the largest pinned design (14 019 cells, 109 746 pins and ports), netlist from `bench ref-synth --design ibex-small`, placed in process by the commands of `bench/flows/timing-correlate.toml`.
+- `synth-1m`, a generated netlist of 1 000 000 cells (2 870 683 pins and ports). The platform has no 1M-instance design in a performance set: the largest generator the repository has is the one of this command (`xtask/src/timing/design.rs`), so the trace is built on it. It makes a layered random netlist of sky130 cells: one cell in ten a flop on one clock, the others gates in 20 levels, each gate reading nets of the level before it at indices near its own (a few from lower levels), cells placed on a raster that covers the die at each level, 200 input ports and 100 output ports, a clock period of 2400 ps. `synth-<n>k` makes a smaller one. The seed is 20261025.
+
+### Method
+
+- A release build (`cargo run --release -p xtask -- bench timing`); a debug build refuses to run. 16 threads (`--threads`), delay mode `estimate` with Steiner wires unless the line says otherwise, `timing.grain` at its default.
+- Each time is the best of `--repeat` runs: a full update is timed on one timer repeatedly; a trace replay is undone and run again, and the best of the medians counts. The load average is read before and after each design and printed with its numbers. The machine is shared and its load was between 15 and 80 on 16 cores during the runs below, so a time is an upper bound on what a quiet machine gives, and two runs of one setting differ by a factor of up to 4 (the full update of the 200 000 cell netlist took 1.0 s and 3.8 s at grain 4 in two runs).
+- Bytes per pin are the live bytes of the counting allocator of `sc-alloc-probe` (`Live`) after a first timer built and updated in full (the FLUTE tables are static and are loaded by that first timer) minus before, divided by the pins and ports of the design.
+- After each replay the incremental timer must give the worst slack and the total negative slack of a fresh timer bit for bit, or the command fails.
+
+### Trace format
+
+A trace is JSON lines, one object per step: an edit of the design and one query of the timer after it, in the style of the operations of the TAU 2015 contest [@tau15]. The format is our own.
+
+```text
+{"edit":{"resize":{"inst":"g17","to":"sky130_fd_sc_hd__nand2_2"}},"query":{"slack":"f9/D"}}
+{"edit":{"insert_buffer":{"pin":"g5/A","cell":"sky130_fd_sc_hd__buf_2","name":"tbuf0","at":[1000,2000]}},"query":{"slack":"f3/D"}}
+{"edit":{"remove_buffer":{"inst":"tbuf0"}},"query":{"slack":"f3/D"}}
+{"edit":{"move":{"inst":"g3","at":[500,700]}},"query":{"slack":"out4"}}
+```
+
+Names are flat names (`inst`, `inst/pin`, port); positions are database units; unknown fields and operations are errors. `--trace gen --seed S --steps N` generates a trace from a design: the instance of each step comes from the seed (a combinational instance), and the pin of the query is the end of a random walk from it along its fan-out cone to a register pin, so the query asks about something the edit can change. The mix is 60 percent resizes within the cell family, 15 percent moves (up to 40 um), 20 percent buffer insertions in front of a gate input and the rest removals of a buffer an earlier step inserted. The same design, seed and step count give the same bytes. `--trace FILE` replays a file, `--write-trace FILE` saves the generated one.
+
+A step is committed to the database as one change, then `Timer::sync`, then one `Timer::slack` of the queried pin: the median of the steps that resize is "resize then one lazy slack". A second replay calls `Timer::update` and times `Timer::evaluate` of each resize before it commits it, then reads `Timer::cone_stats`. A third runs a fresh timer and a full update after each of the first three steps.
+
+## Evidence
+
+### Targets
+
+Measured at 16 threads, `--repeat` 5 (`ibex-small`, 1000 steps, load average 21.6 before and 55.0 after) and 3 (`synth-1m`, 300 steps, load average 78.1 before and 30.3 after).
+
+| Target | `ibex-small` | met | `synth-1m` | met |
+| --- | --- | --- | --- | --- |
+| Full update, `estimate` | 0.165 s | yes | 5.30 s | no |
+| Full update, `correlate` + Ceff | 0.181 s | yes | 8.20 s | no |
+| Resize then one lazy slack, median | 2611 us | no | 1104 us | no |
+| `Timer::evaluate`, median | 2962 us | no | 1540 us | no |
+| Bytes per pin | 333.4 | no | 406.0 | no |
+
+The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only. The benchmark job of the continuous integration does not exist, so no job runs it.
+
+### Profile of the misses
+
+- **Full update on `synth-1m`.** 5.3 s in `estimate` mode and 8.2 s with Ceff (the Ceff solve adds 2.9 s), for 2.87 million pins. `ibex-small` takes 0.165 s for 110 000 pins, so the time per pin is 1.5 us there and 1.8 us on `synth-1m`: the cost is linear in the pins and the target needs 2.7 times less per pin at the million (1.6 times less with Ceff). Building the timer takes 1.3 s (0.05 s on `ibex-small`).
+- **Resize then one lazy slack.** On `ibex-small` a step computes 434 vertices forward and 77 backward (36 endpoints) on average over the trace, on `synth-1m` 135 forward; the sync alone is 39 us (`synth-1m`) to 101 us (`ibex-small`), so the rest is the lazy propagation and the wire model of the nets of the changed cell. A resize alone is 1.1 ms against 100 us.
+- **`Timer::evaluate`.** 1.5 to 3.0 ms; the cones agree with the commits on every endpoint they reached (see below), so the cost is the size of the cone and the work per vertex, not a failed cut.
+- **Memory.** 333 bytes per pin on `ibex-small` and 406 on `synth-1m`: the graph, the value arrays with their tag slots, the per-net wire caches and the arc delays.
+- **Topology edits.** A buffer insertion takes 62 ms and a removal 104 ms (median) on `synth-1m`, 11 to 12 ms on `ibex-small`: the patch is linear in the graph (it resolves the constraints, traces the clock network and finds the endpoints again over the whole graph). They are not in the targets.
+
+### `timing.grain`
+
+Release build, edit trace and full updates, two runs per setting in opposite orders; the lazy resize median (us) and the full update (s), each the best of the two orders.
+
+| grain | `ibex-small` resize | `ibex-small` full | 200k resize | 200k full | `synth-1m` resize | `synth-1m` full |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1578 | 0.129 | 838 | 0.98 | 1062 | 4.72 |
+| 2 | 2077 | 0.150 | | | | |
+| 4 | 3635 | 0.152 | 1231 | 1.03 | 1309 | 4.41 |
+| 8 | 2728 | 0.147 | | | | |
+| 16 | | | 1585 | 1.08 | | |
+
+The default stays 4, `measured` on the weight updates of timing-driven placement, which are full updates. A grain of 1 makes the lazy update faster by 19 to 57 percent on the three designs in both orders and the full update the same within the noise on `ibex-small` and the 200 000 cell netlist, and 7 percent slower on `synth-1m` (4.72 s against 4.41 s; the other pair, at load 36 to 45, gave 15.1 s against 12.1 s). The two uses disagree, so no value is changed here.
+
+### `timing.level_spare` and `timing.overflow_rebuild`
+
+`ibex-small`, 400 steps (80 buffer insertions, 20 removals), best of 3.
+
+| `level_spare` | resize (us) | insert (us) | remove (us) | syncs that rebuilt |
+| --- | --- | --- | --- | --- |
+| 0 | 2268 | 8544 | 10041 | 2 |
+| 0.0625 | 2344 | 8944 | 10206 | 2 |
+| 0.125 | 2363 | 8998 | 10380 | 2 |
+| 0.25 | 2268 | 8682 | 10072 | 2 |
+
+| `overflow_rebuild` | resize (us) | insert (us) | remove (us) | syncs that rebuilt |
+| --- | --- | --- | --- | --- |
+| 0.001 | 2277 | 8873 | 10514 | 8 |
+| 0.005 | 2430 | 9304 | 10924 | 3 |
+| 0.01 | 2493 | 9161 | 10620 | 2 |
+| 0.05 | 2476 | 9526 | 10716 | 0 |
+| 0.2 | 3069 | 11846 | 16639 | 0 |
+
+The step times do not tell the spare fraction apart between 0 and 0.25 (the same rebuilds, times within the load noise), and the rebuild count falls with the bound while the step times stay equal up to 0.05. Both defaults stay `proposed`: the trace does not separate the values, and the cost of a rebuild at a million cells (1.3 s plus a full update) is not measured against the saving.
+
+### `timing.cone_limit`
+
+255 resizes of `ibex-small` (400 steps) and of the 200 000 cell netlist, each evaluated, then committed; "truncated" counts the evaluations cut at the limit, "disagreed" the compared endpoints of the cones that differ from the commit in some bit.
+
+| limit | `ibex-small` truncated | median (us) | 200k truncated | median (us) |
+| --- | --- | --- | --- | --- |
+| 100 | 150 (59 %) | 1814 | | |
+| 500 | 49 (19 %) | 2502 | 7 (2.7 %) | 1240 |
+| 2000 | 24 (9.4 %) | 2738 | 1 (0.4 %) | 1326 |
+| 10000 | 3 (1.2 %) | 2583 | 0 | 1623 |
+| 50000 | | | 0 | 1972 |
+
+No cone disagreed with its commit on the endpoints it reached (762 compared on `ibex-small`, 765 on the 200 000 cell netlist, 3065 in the 1000 step trace). The median does not follow the limit on `ibex-small`; on the 200 000 cell netlist the runs were at a load of 36 to 83 and the medians rise with it. The default is 10 000: the share of truncated answers is 1.2 percent on a real design and a cone of that many vertices bounds the worst case at tens of milliseconds.
+
+### `CHANGE_LOG_LEN`
+
+`ibex-small`, load average 52.9, a fresh timer and full update 0.317 s. Batches of resizes and moves, one commit each, are synced and read in full (the best of two); a batch is as many epochs as the timer is behind.
+
+| epochs behind | incremental (s) | against a new timer |
+| --- | --- | --- |
+| 1 | 0.0013 | 0.00 |
+| 4 | 0.0071 | 0.02 |
+| 16 | 0.0643 | 0.20 |
+| 64 | 0.1743 | 0.55 |
+| 256 | 0.2543 | 0.80 |
+| 1024 | 0.4011 | 1.27 |
+
+A timer more than about 600 epochs behind does better to build again, so the log keeps 1024 epochs (`CHANGE_LOG_LEN`), at most as many as the undo limit. A reader further back gets `None` and rebuilds.
+
+### `timing.f32`
+
+Not measured. The value arrays are f64; storing them as f32 changes every array and the code that fills it, and it would be registered only if it were faster with an acceptable error. The memory per pin and the full update time above are the budget it would be measured against.
+
+## What would change it
+
+- A quiet machine, or the benchmark job, would replace the loaded numbers and let the regression factor be tightened.
+- A different performance set (a 1M-instance design that the platform adopts) would replace the generated netlist.
+- A grain chosen by the width of the level, or a different default, would follow from the table above.
