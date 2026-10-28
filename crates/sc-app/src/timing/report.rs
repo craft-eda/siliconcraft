@@ -179,7 +179,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             ),
         ]})
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
-        .with_diagnostics(&["TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706"])
+        .with_diagnostics(&["TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510"])
         .with_outputs(&["out_dir"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
