@@ -96,9 +96,11 @@ pub(crate) struct Row {
     /// The cell count estimate of the manifest.
     pub cells_estimate: u64,
     pub status: Status,
-    /// The Slang options of the package for this variant.
+    /// The Slang options of the variant (`yosys-slang.args`); the options of the package for
+    /// every variant (`common/yosys.tcl`) come on top of them.
     pub slang_args: Vec<String>,
-    /// Whether the tool read the variant with them (our frontend has no form of them).
+    /// Whether the tool read the variant with all of them. For our frontend each option is a
+    /// knob, or is already the behaviour of the frontend (the log gives the reason).
     pub slang_args_applied: bool,
     /// What the measured process reported.
     pub outcome: Outcome,

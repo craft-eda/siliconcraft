@@ -10,6 +10,7 @@ pub(crate) mod filelist;
 pub(crate) mod manifest;
 mod proctree;
 pub(crate) mod results;
+pub(crate) mod slang_args;
 
 use std::path::{Path, PathBuf};
 

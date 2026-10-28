@@ -25,6 +25,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{
     Machine, Outcome, RESULTS_DIR, Row, SCHEMA_VERSION, Skipped, Status, Sweep, WordSize, utc_stamp,
 };
+use super::slang_args;
 use crate::corpus::{Runner, unsupported_constructs};
 
 /// The tool of an elaboration target.
@@ -122,19 +123,29 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path) -> Result<()> {
     let (family, name) = id.split_once('.').context("id is not design.variant")?;
     let dir = pkg.join(family).join("variants").join(name);
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
-    let job = filelist::job(&pkg, &list, &v.top)?;
+    let mut job = filelist::job(&pkg, &list, &v.top)?;
+    slang_args::check_package_args(&read(&pkg.join("common/yosys.tcl"))?)?;
+    let applied = slang_args::translate(&v.slang_args)?;
+    job.knobs.clone_from(&applied.knobs);
     eprintln!(
-        "{id}: {} sources, {} headers, {} include dirs, {} defines; Slang options of the package not applied: {}",
+        "{id}: {} sources, {} headers, {} include dirs, {} defines; Slang options of the package: {}",
         job.sources.len(),
         job.headers.len(),
         job.include_dirs.len(),
         job.defines.len(),
-        if v.slang_args.is_empty() {
-            "-".to_owned()
-        } else {
-            v.slang_args.join(" ")
-        }
+        slang_args::PACKAGE_ARGS
+            .iter()
+            .map(|a| (*a).to_owned())
+            .chain(v.slang_args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ")
     );
+    for (name, value) in &applied.knobs {
+        eprintln!("  knob {name} = {value:?}");
+    }
+    for (arg, why) in &applied.inherent {
+        eprintln!("  {arg}: {why}");
+    }
     let runner = Runner::new()?;
     let run = runner.run(&job)?;
     for d in &run.diags {
@@ -384,6 +395,8 @@ fn run_variant(
     exe: &Path,
     yosys_dir: Option<&(String, PathBuf)>,
 ) -> Result<Row> {
+    // An option without a meaning for our frontend stops the sweep, not the variant.
+    slang_args::translate(&v.slang_args).with_context(|| v.id.clone())?;
     let log = logs.join(format!("{}.log", v.id));
     let json = logs.join(format!("{}.json", v.id));
     let measured = logs.join(format!("{}.measure.json", v.id));
@@ -458,7 +471,7 @@ fn run_variant(
         cells_estimate: v.cells,
         status,
         slang_args: v.slang_args.clone(),
-        slang_args_applied: o.tool == Tool::Yosys,
+        slang_args_applied: true,
         outcome,
         exit_code: got.exit_code,
         signal: got.signal,
