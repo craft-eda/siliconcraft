@@ -1308,6 +1308,27 @@ fn register_without_a_library_cell_is_tim0222() {
         .collect();
     assert_eq!(codes(&d), [REGISTER_NO_LIB_CELL.as_str()]);
     assert!(d[0].message.contains("`r_reg`"), "{}", d[0].message);
+    // The cells form with a clock filter reads the pins of the cell too.
+    let text = format!(
+        "{U}create_clock -name c -period 10 [get_pins r_reg/CK]\n\
+         set_false_path -to [all_registers -clock c]\n"
+    );
+    let cons = parse(&[("t.sdc", &text)]);
+    let d = resolve(
+        &cons,
+        &NoLibCell(src.objects()),
+        &g,
+        &lib,
+        libs.as_deref(),
+        clk_of(&src, &pin_kinds(&input, &g)),
+    )
+    .unwrap_err();
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(codes(&d), [REGISTER_NO_LIB_CELL.as_str()]);
+    assert!(d[0].message.contains("`r_reg`"), "{}", d[0].message);
 }
 
 #[test]

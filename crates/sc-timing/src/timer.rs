@@ -31,7 +31,7 @@ use crate::codes::{
     TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
-use crate::cons::{ClockCx, Resolved, pin_kinds, resolve};
+use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
 use crate::graph::{ArcKind, Graph, NONE, Values};
 use crate::incr::{IncrStats, Pending};
@@ -222,7 +222,8 @@ impl Timer {
                 format!("{lines} cell arcs are lines in gain, which have no input capacitance"),
             ));
         }
-        let kinds = pin_kinds(&input, &graph);
+        let vertex_pins = pin_recs(&input, &graph);
+        let kinds: Vec<PinKind> = vertex_pins.iter().map(|r| r.kind).collect();
         let clk_cx = ClockCx {
             names: src.names(),
             kinds: &kinds,
@@ -234,14 +235,7 @@ impl Timer {
         // What each vertex is.
         let nv = graph.vertices();
         let mut info = Vec::with_capacity(nv);
-        let pin_rec: BTreeMap<u32, usize> = input
-            .pins
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.id.0, i))
-            .collect();
-        for &p in &graph.vertex_src {
-            let rec = &input.pins[pin_rec[&p.0]];
+        for rec in vertex_pins {
             let cell = rec.cell.and_then(|c| match input.cells[c as usize].model {
                 CellModel::Lib(id) => Some(id),
                 CellModel::Arcs(_) => None,

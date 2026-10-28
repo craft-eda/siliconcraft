@@ -603,6 +603,18 @@ impl Cx<'_> {
         let mut out = Vec::new();
         for c in cells {
             let ObjRef::Cell(idx) = c else { continue };
+            if self.src.lib_cell(idx).is_none() {
+                let cell_name = self.src.name(c);
+                let loc = self.loc(file, q.at);
+                self.diags.push(
+                    Diagnostic::new(
+                        REGISTER_NO_LIB_CELL,
+                        format!("{what}: cell `{cell_name}` has no library cell for its pins"),
+                    )
+                    .at(loc),
+                );
+                return None;
+            }
             let mut reached = Vec::new();
             for pin in self.cell_pins(idx, file, q.at)? {
                 let ObjRef::Pin(p) = pin else { continue };

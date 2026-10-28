@@ -30,7 +30,7 @@ use crate::codes::{
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
-use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind};
+use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind, SrcPinRec};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
@@ -294,9 +294,9 @@ pub struct ClockCx<'a> {
     pub kinds: &'a [PinKind],
 }
 
-/// The kind of the pin of every vertex of `g`, which `input` was made into.
+/// The pin record of every vertex of `g`, which `input` was made into, in vertex order.
 #[must_use]
-pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
+pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<&'a SrcPinRec> {
     let rec: std::collections::BTreeMap<u32, usize> = input
         .pins
         .iter()
@@ -305,8 +305,14 @@ pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
         .collect();
     g.vertex_src
         .iter()
-        .map(|p| input.pins[rec[&p.0]].kind)
+        .map(|p| &input.pins[rec[&p.0]])
         .collect()
+}
+
+/// The kind of the pin of every vertex of `g`, which `input` was made into.
+#[must_use]
+pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
+    pin_recs(input, g).into_iter().map(|r| r.kind).collect()
 }
 
 /// The edges a `-rise`/`-fall` selection stands for.
@@ -399,8 +405,8 @@ fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>
 /// registers of a clock are those of the whole file whatever the place of the query.
 ///
 /// # Errors
-/// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201` to `TIM0205`,
-/// `TIM0211` to `TIM0223`, `TIM0251`, `TIM0253` and `TIM0283`.
+/// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201`, `TIM0202`, `TIM0204`,
+/// `TIM0205`, `TIM0211` to `TIM0223`, `TIM0251`, `TIM0253` and `TIM0283`.
 pub fn resolve(
     cons: &Constraints,
     src: &dyn ObjectIndex,
