@@ -258,12 +258,7 @@ impl Timer {
             return Err(first_error(&cd));
         }
         diags.extend(cd);
-        diags.extend(crate::cons::paths::through_clock_pins(
-            &res,
-            &clk,
-            &graph,
-            src.names(),
-        ));
+        diags.extend(crate::cons::paths::through_clock_pins(&res, &clk));
         if let Some(d) = check_waveforms(&res).into_iter().next() {
             return Err(d);
         }
@@ -373,7 +368,9 @@ impl Timer {
             .map(|e| {
                 !tied[e.vertex.0 as usize]
                     && (has_capture_clock(&graph, &clk, &out_delays, e)
-                        || (e.kind == EndKind::Output && res.exc_index.is_unclocked_to(e.vertex)))
+                        || (e.kind == EndKind::Output
+                            && !out_delays.contains_key(&e.vertex)
+                            && res.exc_index.max_may_end(e.vertex)))
             })
             .collect();
         let loose: Vec<String> = endpoints
@@ -708,13 +705,19 @@ impl Timer {
         // clock groups than every capture clock, or only false paths.
         let (mut unreached, mut grouped, mut falsed): (Vec<String>, Vec<String>, Vec<String>) =
             (Vec::new(), Vec::new(), Vec::new());
+        let mut loose: Vec<String> = Vec::new();
         for i in (0..self.endpoints.len()).filter(|&i| timed(i)) {
             let v = self.endpoints[i].vertex;
             if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
                 continue;
             }
             let name = format!("`{}`", names.pin(self.graph.vertex_src[v.0 as usize]));
-            if self.groups_only(i) {
+            let ep = &self.endpoints[i];
+            if ep.kind == EndKind::Output && !self.out_delays.contains_key(&ep.vertex) {
+                // An output port without an output delay has only the checks of maximum
+                // delays; with none that applies it has no capture clock.
+                loose.push(name);
+            } else if self.groups_only(i) {
                 grouped.push(name);
             } else if El::ALL.iter().any(|&el| self.dropped(i, el)) {
                 falsed.push(name);
@@ -840,6 +843,16 @@ impl Timer {
                 ),
             ));
         }
+        if !loose.is_empty() {
+            notes.push(Diagnostic::new(
+                UNCONSTRAINED,
+                format!(
+                    "{} endpoints have no capture clock and are not timed; first: {}",
+                    loose.len(),
+                    first_names(&loose)
+                ),
+            ));
+        }
         if !falsed.is_empty() {
             notes.push(Diagnostic::new(
                 FALSE_ONLY,
@@ -915,6 +928,7 @@ impl Timer {
         };
         let slots = self.slots(ep.vertex);
         !slots.is_empty()
+            && !captures.is_empty()
             && slots.into_iter().all(|s| {
                 self.tags
                     .get(self.vals.tag_slots[s])

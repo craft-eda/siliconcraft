@@ -146,7 +146,7 @@ impl Command<Ctx> for ReportCmd {
             "Runs the timer on the committed design and writes three files into `out_dir`: `summary.txt`, `paths.txt` and `paths.json`.\n\n\
             `summary.txt` has the endpoint counts, then for setup and hold a table per capture clock with the worst slack (WNS), the total negative slack (TNS, summed in fixed point at 2^-20 ps) and the number of violating endpoints, for all paths and split into `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`, and a slack histogram with the bins `slack_bins`. The tag of a path says whether it started at an input port, so every launch clock, launch edge and start kind at an endpoint is a path of its own with its own class and capture clock. An endpoint is counted once in each class row it has a path in, with its worst slack there, and once in the row for all classes with its worst slack. `paths.txt` has the worst `paths` setup paths and hold paths, rounded to `digits` decimals. `fanout`, `cap` and `nets` switch columns and rows. `paths.json` has the same paths with exact values.\n\n\
             Endpoints with no slack for a check are not timed for it: no capture clock (`TIM0501`), no launch (`TIM0505`), only the other check (`TIM0503`) or behind a latch whose time borrowing did not settle (`TIM0507`). They are counted in `summary.txt` and raised as notes, and they never enter WNS or TNS. Fewer paths than `paths` is a note (`TIM0706`), and a path whose endpoint has no check of its own for its required time has no capture (`TIM0705`). At most `timing.paths_per_endpoint` paths come from one endpoint.\n\n\
-            The metrics are `timing.wns.<check>.<clock>`, `timing.tns.<check>.<clock>` and `timing.violators.<check>.<clock>` for `setup` and `hold` and each capture clock that has a timed endpoint, and `timing.wns.<check>`, `timing.tns.<check>` and `timing.violators.<check>` for the whole design, where every endpoint counts once with its worst slack across the capture clocks. Also `timing.not_timed.<check>` and `timing.slack_hist.<check>.<bin>` (the bins of `slack_bins` from the lowest). A clock name in a metric name has each backslash written as two and each dot as a backslash and a dot, so that the name reads back unambiguously.\n\n\
+            The metrics are `timing.wns.<check>.<clock>`, `timing.tns.<check>.<clock>` and `timing.violators.<check>.<clock>` for `setup` and `hold` and each capture clock that has a timed endpoint, and `timing.wns.<check>`, `timing.tns.<check>` and `timing.violators.<check>` for the whole design, where every endpoint counts once with its worst slack across the capture clocks. The checks with no capture clock (maximum delays at output ports without an output delay) are the group `timing.wns_unclocked.<check>`, `timing.tns_unclocked.<check>` and `timing.violators_unclocked.<check>`, named `(unclocked)` in `summary.txt`; no clock name gives these metric names. Also `timing.not_timed.<check>` and `timing.slack_hist.<check>.<bin>` (the bins of `slack_bins` from the lowest). A clock name in a metric name has each backslash written as two and each dot as a backslash and a dot, so that the name reads back unambiguously.\n\n\
             The command reads the knobs `timing.*` and `wire.*` and changes no design state. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
@@ -226,15 +226,22 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
         // The metrics.
         let mut metric = |name: String, v: f64| ctx.env.events.metric(None, &name, v);
         for r in rows.iter().filter(|r| r.class == PathClass::All) {
-            let key = match r.group {
-                PathGroup::Clock(c) => {
-                    format!("{}.{}", r.check.name(), escape(&names[c.0 as usize]))
-                }
-                PathGroup::Total => r.check.name().to_owned(),
+            // The checks with no capture clock have metric names of their own, which no
+            // clock name can give.
+            let (kind, key) = match r.group {
+                PathGroup::Clock(c) => (
+                    "",
+                    format!("{}.{}", r.check.name(), escape(&names[c.0 as usize])),
+                ),
+                PathGroup::Unclocked => ("_unclocked", r.check.name().to_owned()),
+                PathGroup::Total => ("", r.check.name().to_owned()),
             };
-            metric(format!("timing.wns.{key}"), r.wns);
-            metric(format!("timing.tns.{key}"), r.tns);
-            metric(format!("timing.violators.{key}"), f64::from(r.violators));
+            metric(format!("timing.wns{kind}.{key}"), r.wns);
+            metric(format!("timing.tns{kind}.{key}"), r.tns);
+            metric(
+                format!("timing.violators{kind}.{key}"),
+                f64::from(r.violators),
+            );
         }
         for (i, check) in [Check::Setup, Check::Hold].into_iter().enumerate() {
             metric(

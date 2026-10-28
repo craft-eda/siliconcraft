@@ -32,12 +32,12 @@ use sc_db::constraints::{SetupHold, StartEnd};
 use sc_db::library::ArcKind as LibArcKind;
 
 use super::{
-    EndKind, Endpoint, Relations, exact, first_edge, network_latency, source_latency, to_ps,
-    uncertainty,
+    EndKind, Endpoint, Relation, Relations, exact, first_edge, network_latency, source_latency,
+    to_ps, uncertainty,
 };
 use crate::cons::clocks::ClockNet;
 use crate::cons::paths::Entry;
-use crate::cons::{ExcKind, Resolved};
+use crate::cons::{ExcKind, Resolved, UNCLOCKED};
 use crate::delay::{ArcModel, DelayCalc, PackedLib};
 use crate::graph::{ArcKind, Graph, Values};
 use crate::prop::Arr;
@@ -108,6 +108,9 @@ pub enum CheckLabel {
     /// The time a latch borrowed after its opening edge: the setup check of a latch is
     /// reported against the opening edge plus that time (BC09).
     TimeBorrowed,
+    /// A maximum delay at an output port without an output delay: the check has no capture
+    /// clock and adds nothing to the launch edge plus the delay.
+    MaxDelay,
 }
 
 /// One way the data at an endpoint is captured: the capture clock, its edge and the parts of the
@@ -175,13 +178,19 @@ fn collect(
     slot: usize,
     apply: bool,
 ) -> Vec<(El, Rf, Capture)> {
+    let unclocked = tag.clock == UNCLOCKED;
     let launch = Launch {
         clock: tag.clock,
         edge: tag.edge,
-        t0: first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge),
+        // A path with no launch clock starts at 0.
+        t0: if unclocked {
+            0.0
+        } else {
+            first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge)
+        },
         state: (apply && !env.res.exceptions.is_empty())
             .then(|| env.tags.states().get(tag.exc).unwrap_or(&[])),
-        unclocked: env.res.unclocked == Some(tag.clock),
+        unclocked,
     };
     if launch.unclocked && !apply {
         // A path of the unclocked clock has no check but that of a maximum delay.
@@ -230,9 +239,7 @@ fn output_required(
     out: &mut Vec<(El, Rf, Capture)>,
 ) {
     let Some(range) = env.out_delays.get(&ep.vertex) else {
-        if launch.unclocked {
-            unclocked_output(env, ep, launch, out);
-        }
+        no_delay_output(env, ep, launch, out);
         return;
     };
     for d in &env.res.io_delays[range.clone()] {
@@ -241,7 +248,7 @@ fn output_required(
             continue;
         }
         let cap_edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
-        let rel = env.rel.get(launch.clock, launch.edge, d.clock, cap_edge);
+        let rel = relation_of(env, launch, d.clock, cap_edge);
         let lat = |el| {
             source_latency(env.res, d.clock, cap_edge, el)
                 + network_latency(env.res, None, d.clock, cap_edge, el)
@@ -303,26 +310,39 @@ struct Launch<'a> {
     unclocked: bool,
 }
 
-/// The setup check of an output port without an output delay for a path of the unclocked
-/// clock: a maximum delay `d` from an input port without an input delay, which starts the
-/// path at 0, requires it at `d` (BC09 p. 222: the delay constrains the path from the
-/// `-from` to the `-to` pin). Nothing else is checked there.
-fn unclocked_output(
+/// The setup and hold relation of `launch` to edge `edge` of `capture`; NaN for a path with no
+/// launch clock, which only a maximum delay checks.
+fn relation_of(env: &CheckEnv<'_>, launch: &Launch<'_>, capture: ClockId, edge: Rf) -> Relation {
+    if launch.unclocked {
+        Relation {
+            setup: f64::NAN,
+            hold: f64::NAN,
+        }
+    } else {
+        env.rel.get(launch.clock, launch.edge, capture, edge)
+    }
+}
+
+/// The setup check of an output port without an output delay, which has no capture clock: a
+/// maximum delay `d` that applies to the path requires it at the launch edge plus `d` (BC09
+/// p. 222: the delay constrains the path from the `-from` to the `-to` pin), with no latency,
+/// output delay or uncertainty. The capture is of no clock (`UNCLOCKED`). Nothing else is
+/// checked there.
+fn no_delay_output(
     env: &CheckEnv<'_>,
     ep: &Endpoint,
     launch: &Launch<'_>,
     out: &mut Vec<(El, Rf, Capture)>,
 ) {
     for rf in Rf::ALL {
-        let Effect::Max(t) = effect(env, launch, ep.vertex, launch.clock, rf, SetupHold::Setup)
-        else {
+        let Effect::Max(t) = effect(env, launch, ep.vertex, UNCLOCKED, rf, SetupHold::Setup) else {
             continue;
         };
         out.push((
             El::Late,
             rf,
             Capture {
-                clock: launch.clock,
+                clock: UNCLOCKED,
                 edge: launch.edge,
                 pin_edge: launch.edge,
                 ck: None,
@@ -330,7 +350,7 @@ fn unclocked_output(
                 latency: 0.0,
                 check_delta: 0.0,
                 unc_delta: 0.0,
-                label: CheckLabel::OutputDelay,
+                label: CheckLabel::MaxDelay,
                 required: t,
                 window_end: None,
             },
@@ -389,6 +409,15 @@ fn effect(
     };
     let (x, list) = (&env.res.exc_index, &env.res.exceptions);
     let kind = |c| x.winner(list, state, ep, capture, rf, c).map(|e| e.kind);
+    if launch.unclocked || capture == UNCLOCKED {
+        // No clock at one end: only a maximum delay (or a false path) acts; there are no
+        // periods to count.
+        return match (check, kind(check)) {
+            (_, Some(ExcKind::False)) => Effect::Drop,
+            (SetupHold::Setup, Some(ExcKind::MaxDelay(v))) => Effect::Max(launch.t0 + v),
+            _ => Effect::Shift(0.0),
+        };
+    }
     let setup_shift = |k: Option<ExcKind>| match k {
         Some(ExcKind::Multicycle { mult, reference }) => {
             periods(env, launch, capture, reference, i64::from(mult) - 1)
@@ -421,7 +450,10 @@ fn borrowed(env: &CheckEnv<'_>, c: Capture, open_time: f64, arrival: f64) -> Cap
     let latency = source_latency(env.res, c.clock, open_edge, El::Late)
         + network_latency(env.res, ck, c.clock, open_pin, El::Late);
     let opens = open_time + latency;
-    let borrow = (arrival - opens).max(0.0).min(c.required - opens);
+    // The window never ends before the opening edge, so a borrow is never negative.
+    let borrow = (arrival - opens)
+        .max(0.0)
+        .min((c.required - opens).max(0.0));
     Capture {
         edge: open_edge,
         pin_edge: open_pin,
@@ -476,7 +508,9 @@ fn register_required(
             // phase `j`, a full period for the same phase), and checks setup at the closing
             // edge of that pulse, `width` after its opening; hold is one period before. A flop
             // captures at the next capture edge strictly after the launch.
-            let (rel, width) = if ep.kind == EndKind::LatchD {
+            let (rel, width) = if launch.unclocked {
+                (relation_of(env, launch, clock, cap_edge), 0.0)
+            } else if ep.kind == EndKind::LatchD {
                 let c = &env.res.clocks[clock.0 as usize];
                 let open = cap_edge.flip();
                 (
@@ -516,7 +550,7 @@ fn register_required(
                     Effect::Drop => continue,
                     // At a latch the window of a maximum delay never ends before the opening
                     // edge.
-                    Effect::Max(t) if ep.kind == EndKind::LatchD => {
+                    Effect::Max(t) if ep.kind == EndKind::LatchD && !launch.unclocked => {
                         (0.0, Some(t.max(launch.t0 + rel.setup)))
                     }
                     Effect::Max(t) => (0.0, Some(t)),
@@ -554,7 +588,9 @@ fn register_required(
                     required: edge_time + latency + check_delta + unc_delta,
                     window_end: None,
                 };
-                let c = if ep.kind == EndKind::LatchD && is_setup {
+                // A path with no launch clock is checked at a latch like at a flop: it has no
+                // pulse to borrow in, and does not pass the latch.
+                let c = if ep.kind == EndKind::LatchD && is_setup && !launch.unclocked {
                     let arrival = env.vals.arrival[Values::time_ix(slot, El::Late, rf)];
                     borrowed(env, c, plus(launch.t0 + rel.setup, shift), arrival)
                 } else {

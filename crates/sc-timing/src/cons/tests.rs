@@ -878,7 +878,10 @@ fn exceptions_resolve_to_records() {
         ]
     );
     assert_eq!(x[0].kind, ExcKind::False);
-    assert_eq!((&x[0].from, &x[0].to), (&pins(i), &pins(o)));
+    assert_eq!(
+        (&x[0].from.pins, &x[0].to.pins),
+        (&pins(i).pins, &pins(o).pins)
+    );
     assert_eq!(x[0].through.len(), 0);
     // The setup multicycle counts capture cycles by default; `-hold -end` capture cycles too.
     assert_eq!(
@@ -888,8 +891,13 @@ fn exceptions_resolve_to_records() {
             reference: StartEnd::End
         }
     );
-    assert_eq!(x[2].through, [pins(y)]);
-    assert_eq!(x[2].to, pins(o));
+    assert_eq!(x[2].through.len(), 1);
+    assert_eq!(x[2].through[0].pins, pins(y).pins);
+    assert_eq!(
+        x[2].through[0].objects,
+        [("pin `u1/g/Y`".to_owned(), vec![y])]
+    );
+    assert_eq!(x[2].to.pins, pins(o).pins);
     assert_eq!(x[3].kind, ExcKind::MaxDelay(3.0));
     assert_eq!(x[3].rf, RiseFall::Rise);
     assert_eq!(x[3].from.clocks, [ClockId(0)]);

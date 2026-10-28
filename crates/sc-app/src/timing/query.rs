@@ -128,8 +128,9 @@ pub struct CaptureOut {
     pub name: String,
     /// The library cell of a register.
     pub cell: Option<String>,
-    /// `lib_setup`, `lib_hold`, `output_delay` or `time_borrowed` (the setup check of a latch,
-    /// against the opening edge plus the time borrowed).
+    /// `lib_setup`, `lib_hold`, `output_delay`, `time_borrowed` (the setup check of a latch,
+    /// against the opening edge plus the time borrowed) or `max_delay` (a maximum delay at an
+    /// output port without an output delay, with no capture clock).
     pub check: String,
     /// The time of the capture edge in ps, without latency.
     pub edge_time: f64,
@@ -215,6 +216,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
                     CheckLabel::LibHold => "lib_hold",
                     CheckLabel::OutputDelay => "output_delay",
                     CheckLabel::TimeBorrowed => "time_borrowed",
+                    CheckLabel::MaxDelay => "max_delay",
                 }
                 .to_owned(),
                 edge_time: z(cap.edge_time),

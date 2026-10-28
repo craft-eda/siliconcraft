@@ -39,7 +39,7 @@ mod query;
 mod tests;
 mod units;
 
-pub use paths::{ExcIndex, ExcKind, Exception, PointSet};
+pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 
 /// Glob steps one resolution may spend in all. A step is a few nanoseconds, so this bounds a
@@ -255,10 +255,6 @@ pub struct Resolved {
     pub exceptions: Vec<Exception>,
     /// The exceptions as the propagation reads them.
     pub exc_index: ExcIndex,
-    /// The clock of the paths that a maximum delay names from an input port without an input
-    /// delay: added last, only when there are such paths, and never named by a constraint.
-    /// Its tags are checked only by a maximum delay (`checks::flop`).
-    pub unclocked: Option<ClockId>,
 }
 
 /// The state of one resolution.
@@ -276,10 +272,6 @@ pub(crate) struct Cx<'a> {
     /// The number of exception commands so far: the order of the next.
     exc_order: u32,
 }
-
-/// The name of the unclocked clock of maximum delays between ports without I/O delays. It
-/// cannot be written as a clock name in a constraint file.
-pub const UNCLOCKED: &str = "(unclocked)";
 
 /// The edges a `-rise`/`-fall` selection stands for.
 pub(crate) fn rfs(rf: RiseFall) -> &'static [Rf] {
@@ -366,20 +358,9 @@ pub fn resolve(
         .collect();
     r.clocks = cx.clocks;
     cx.diags.extend(paths::from_clock_ports(&r, src, g));
-    let (from, to) = paths::unclocked_ports(&r, src, g);
-    if !from.is_empty() {
-        r.unclocked = Some(ClockId(u32::try_from(r.clocks.len()).unwrap_or(u32::MAX)));
-        r.clocks.push(Clock {
-            name: UNCLOCKED.to_owned(),
-            period: 1.0,
-            edges: vec![0.0, 0.5],
-            sources: Vec::new(),
-            generated: None,
-            exact: None,
-        });
-    }
+    let from = paths::unclocked_ports(&r, src, g);
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
-    r.exc_index.set_unclocked(from, to);
+    r.exc_index.set_unclocked(from);
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
     if failed {
         Err(cx.diags)

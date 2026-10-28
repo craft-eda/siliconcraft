@@ -523,6 +523,48 @@ fn a_clock_name_with_a_dot_is_escaped_in_the_metric_names() {
     assert!(paths.contains("Path Group: core.fast"));
 }
 
+/// A maximum delay to `z` with no output delay is a check with no capture clock: its metrics
+/// are `timing.*_unclocked.<check>`, apart from those of a clock of the constraints named
+/// `(unclocked)`, which has no metric and whose path query finds none of those paths.
+#[test]
+fn checks_with_no_capture_clock_have_metrics_of_their_own() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = std::fs::read_to_string(testdata("small.sdc"))
+        .unwrap()
+        .replace("[get_ports {y z}]\nset_load", "[get_ports y]\nset_load")
+        + "create_clock -name {(unclocked)} -period 1000\nset_max_delay 900 -to [get_ports z]\n";
+    assert!(
+        sdc.contains("set_output_delay 200 -clock clk [get_ports y]\n"),
+        "{sdc}"
+    );
+    let file = dir.path().join("unclocked.sdc");
+    std::fs::write(&file, sdc).unwrap();
+    let mut ctx = session_with(&reg, dir.path(), &file.display().to_string());
+    run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    let (_, m) = events(&mut ctx);
+    let wns = metric(&m, "timing.wns_unclocked.setup");
+    assert!(wns.is_finite());
+    assert_eq!(
+        metric(&m, "timing.violators_unclocked.setup"),
+        f64::from(u8::from(wns < 0.0))
+    );
+    assert!(m.iter().all(|(n, _)| !n.contains("(unclocked)")), "{m:?}");
+    let mut names: Vec<&str> = m.iter().map(|(n, _)| n.as_str()).collect();
+    let all = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all, "{m:?}");
+    let out = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "clock": "(unclocked)"}),
+    )
+    .unwrap();
+    assert!(out["paths"].as_array().unwrap().is_empty(), "{out}");
+}
+
 /// Seven nets of sky130 buffers: `a` from a port, `n1` to three loads (a tree), `y`, `z` and
 /// `w` to ports, bit 1 of the bus `b` and the scalar `\s[0] ` whose name has brackets.
 const SPEF_NETLIST: &str = "module top (a, y, z, w);\n  input a;\n  output y, z, w;\n  \

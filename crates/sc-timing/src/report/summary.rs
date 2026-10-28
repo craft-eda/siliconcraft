@@ -107,6 +107,7 @@ pub fn summary_text(v: &SummaryView<'_>, o: &ReportOpts) -> String {
         }
         let name = |r: &SummaryRow| match r.group {
             PathGroup::Clock(c) => v.clock_names[c.0 as usize].as_str(),
+            PathGroup::Unclocked => crate::path::UNCLOCKED_NAME,
             PathGroup::Total => "(total)",
         };
         let gw = rows

@@ -69,6 +69,9 @@ pub struct PointSet {
     pub cell_pins: Vec<VertexId>,
     /// The clocks, sorted.
     pub clocks: Vec<ClockId>,
+    /// Each pin, net or cell of the list as written, for messages: its name with its kind
+    /// (``pin `u1/A` ``) and its pins in the set.
+    pub objects: Vec<(String, Vec<VertexId>)>,
 }
 
 impl PointSet {
@@ -188,12 +191,19 @@ pub struct ExcIndex {
     /// The other exceptions by the clocks of their `-to`.
     to_clock: Vec<Vec<u32>>,
     /// The input ports without an input delay in the `-from` of a maximum delay: they launch
-    /// paths of the unclocked clock (`Resolved::unclocked`).
+    /// paths with no launch clock ([`UNCLOCKED`]).
     unclocked_from: BTreeSet<VertexId>,
-    /// The output ports in the `-to` of such a maximum delay: endpoints with a check even
-    /// without an output delay.
-    unclocked_to: BTreeSet<VertexId>,
+    /// Whether a maximum delay has no `-to`, so that it may end at any output port.
+    max_to_all: bool,
+    /// The pins in the `-to` of a maximum delay.
+    max_to_pins: BTreeSet<VertexId>,
 }
+
+/// The clock of a tag or a capture that has none: a path from an input port without an input
+/// delay that a maximum delay starts, or the check of a maximum delay at an output port
+/// without an output delay. It is outside the clock list, so no clock of the constraints can
+/// be it, and its paths have a path group of their own.
+pub const UNCLOCKED: ClockId = ClockId(u32::MAX);
 
 impl ExcIndex {
     /// The index of `list` on a graph of `vertices` vertices with `clocks` clocks.
@@ -207,6 +217,13 @@ impl ExcIndex {
         };
         for (i, e) in list.iter().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
+            if matches!(e.kind, ExcKind::MaxDelay(_)) {
+                if e.to.is_empty() {
+                    x.max_to_all = true;
+                }
+                x.max_to_pins
+                    .extend(e.to.pins.iter().chain(&e.to.cell_pins));
+            }
             if e.is_tracked() {
                 if e.from.is_empty() {
                     x.from_all.push(i);
@@ -243,16 +260,17 @@ impl ExcIndex {
         self.thru.get(v as usize).copied().unwrap_or(false)
     }
 
-    /// Whether input port `v` launches a path of the unclocked clock.
+    /// Whether input port `v` launches a path with no launch clock.
     #[must_use]
     pub fn is_unclocked_from(&self, v: VertexId) -> bool {
         self.unclocked_from.contains(&v)
     }
 
-    /// Whether output port `v` is checked for paths of the unclocked clock.
+    /// Whether a maximum delay may end at output port `v`: one has no `-to` or names `v`.
+    /// Such a port is checked even without an output delay.
     #[must_use]
-    pub fn is_unclocked_to(&self, v: VertexId) -> bool {
-        self.unclocked_to.contains(&v)
+    pub fn max_may_end(&self, v: VertexId) -> bool {
+        self.max_to_all || self.max_to_pins.contains(&v)
     }
 
     /// The state a path launched by `clock` at the pins `pins` (its startpoint: the clock pin
@@ -510,6 +528,7 @@ impl Cx<'_> {
                         continue;
                     }
                     out.pins.push(v);
+                    out.objects.push((format!("pin `{name}`"), vec![v]));
                 }
                 Obj::Src(ObjRef::Net(n)) => {
                     let n = n as usize;
@@ -520,9 +539,12 @@ impl Cx<'_> {
                     }
                     out.pins
                         .extend(self.g.nets.sinks.row(n).iter().map(|&s| VertexId(s)));
+                    let name = self.src.name(ObjRef::Net(u32::try_from(n).unwrap_or(0)));
                     if out.pins.len() == before {
-                        let name = self.src.name(ObjRef::Net(u32::try_from(n).unwrap_or(0)));
                         self.off_graph(k, c, role, &format!("net `{name}`"));
+                    } else {
+                        let pins = out.pins[before..].to_vec();
+                        out.objects.push((format!("net `{name}`"), pins));
                     }
                 }
                 Obj::Src(ObjRef::Cell(cell)) => {
@@ -550,6 +572,7 @@ impl Cx<'_> {
                         continue;
                     }
                     out.cells.push(cell);
+                    out.objects.push((format!("cell `{name}`"), fit.clone()));
                     out.cell_pins.extend(fit);
                 }
             }
@@ -711,32 +734,28 @@ pub(super) fn from_clock_ports(
 /// `TIM0255` for each exception (once per command) with a `-through` pin of the ideal clock
 /// network, which carries no data: no path passes there. Checked after the clock trace.
 #[must_use]
-pub fn through_clock_pins(
-    r: &Resolved,
-    clk: &super::clocks::ClockNet,
-    g: &crate::graph::Graph,
-    names: &dyn crate::source::Names,
-) -> Vec<Diagnostic> {
+pub fn through_clock_pins(r: &Resolved, clk: &super::clocks::ClockNet) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let mut done = BTreeSet::new();
     for e in &r.exceptions {
         if !done.insert(e.order) {
             continue;
         }
+        // A pin, or a cell or net whose pins are all on the network: a cell with a data pin
+        // (such as the enable of a clock gate) still matches there.
         let hit = e
             .through
             .iter()
-            .flat_map(|t| t.pins.iter().chain(&t.cell_pins))
-            .find(|&&v| clk.is_ideal(v));
-        if let Some(&v) = hit {
+            .flat_map(|t| &t.objects)
+            .find(|(_, pins)| !pins.is_empty() && pins.iter().all(|&v| clk.is_ideal(v)));
+        if let Some((what, _)) = hit {
             out.push(
                 Diagnostic::new(
                     EXC_THROUGH_CLOCK,
                     format!(
-                        "`{} -through`: pin `{}` is on the ideal clock network, which carries no \
+                        "`{} -through`: {what} is on the ideal clock network, which carries no \
                          data, so no path of the exception passes there",
                         e.command(),
-                        names.pin(g.vertex_src[v.0 as usize])
                     ),
                 )
                 .at(e.at.clone()),
@@ -746,15 +765,14 @@ pub fn through_clock_pins(
     out
 }
 
-/// The input ports without an input delay in the `-from` of a maximum delay, and the output
-/// ports in the `-to` of those: the paths between them are checked against the value with no
-/// clock (`Resolved::unclocked`).
+/// The input ports without an input delay (and no clock source) in the `-from` of a maximum
+/// delay: they start paths with no launch clock ([`UNCLOCKED`]).
 pub(super) fn unclocked_ports(
     r: &Resolved,
     src: &dyn crate::source::ObjectIndex,
     g: &crate::graph::Graph,
-) -> (BTreeSet<VertexId>, BTreeSet<VertexId>) {
-    let (mut from, mut to) = (BTreeSet::new(), BTreeSet::new());
+) -> BTreeSet<VertexId> {
+    let mut from = BTreeSet::new();
     let kind = |v: VertexId| src.port_kind(g.vertex_src[v.0 as usize]);
     for e in &r.exceptions {
         if !matches!(e.kind, ExcKind::MaxDelay(_)) {
@@ -773,24 +791,14 @@ pub(super) fn unclocked_ports(
             })
             .filter(|&v| !r.clock_sources.iter().any(|s| s.0 == v))
             .collect();
-        if starts.is_empty() {
-            continue;
-        }
         from.extend(starts);
-        to.extend(
-            e.to.pins
-                .iter()
-                .copied()
-                .filter(|&v| matches!(kind(v), Some(PinKind::OutPort | PinKind::InOutPort))),
-        );
     }
-    (from, to)
+    from
 }
 
 impl ExcIndex {
-    /// Sets the ports of the unclocked maximum delays.
-    pub(super) fn set_unclocked(&mut self, from: BTreeSet<VertexId>, to: BTreeSet<VertexId>) {
+    /// Sets the input ports that start paths with no launch clock.
+    pub(super) fn set_unclocked(&mut self, from: BTreeSet<VertexId>) {
         self.unclocked_from = from;
-        self.unclocked_to = to;
     }
 }

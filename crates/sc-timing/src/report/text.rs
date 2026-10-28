@@ -194,6 +194,7 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
             CheckLabel::LibHold => "library hold time",
             CheckLabel::OutputDelay => "output external delay",
             CheckLabel::TimeBorrowed => "time borrowed from endpoint",
+            CheckLabel::MaxDelay => "maximum delay, no capture clock",
         };
         rows.push(Row::timed(label, Some(c.check_delta), t));
     }

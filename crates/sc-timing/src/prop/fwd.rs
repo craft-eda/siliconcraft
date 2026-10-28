@@ -276,13 +276,12 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             );
             merge_into(d.el, &mut out.slew[d.el.idx()][d.rf.idx()], slew);
         }
-    } else if let Some(u) = env.res.unclocked
-        && env.res.exc_index.is_unclocked_from(vid)
-    {
+    } else if env.res.exc_index.is_unclocked_from(vid) {
+        let u = crate::cons::UNCLOCKED;
         // A port without an input delay in the `-from` of a maximum delay starts a path at 0,
         // checked only against the maximum delay.
         let exc = exc::launch(env, tags, &mut out, u, &[v]);
-        let base = first_edge(&env.res.clocks[u.0 as usize], Rf::Rise);
+        let base = 0.0;
         for el in El::ALL {
             for rf in Rf::ALL {
                 let Some((drive, slew, clamped)) = port_start(env, vi, el, rf) else {

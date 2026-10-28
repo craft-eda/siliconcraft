@@ -63,7 +63,7 @@ The `-from`, `-to` and each `-through` list resolve to a `PointSet`: pins and po
 
 `ExcIndex` is built from the records at the end of the resolution: the tracked exceptions (with a `-from` or a `-through`) by the clocks and pins of their `-from` and the vertices of their `-through` lists, the others by the pins and clocks of their `-to`.
 
-A maximum delay `-from` an input port without an input delay (and not a clock source) names paths that no clock launches. For these the resolution adds a clock of its own, `(unclocked)`, last and only when needed (a name no constraint can write), and records the ports, with the output ports of the `-to` of those maximum delays. The ports launch paths of that clock at 0, and the checks time them against the maximum delay only (see [Timing engine crate](/design/timing/timing-engine/)).
+A maximum delay `-from` an input port without an input delay (and not a clock source) names paths that no clock launches; the index records those ports, and the pins of the `-to` lists of maximum delays (or that one has none). The ports launch paths with no launch clock, and an output port without an output delay that a maximum delay may end at is an endpoint with a check (see "No clock at an end" on [Timing engine crate](/design/timing/timing-engine/)). No clock is added to the clock list for them.
 
 ### I/O delays
 

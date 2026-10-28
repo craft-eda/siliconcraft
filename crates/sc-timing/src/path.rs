@@ -262,6 +262,9 @@ impl PathClass {
 pub enum PathGroup {
     /// The paths captured by this clock.
     Clock(ClockId),
+    /// The checks with no capture clock: maximum delays at output ports without an output
+    /// delay.
+    Unclocked,
     /// The whole design: every endpoint once, with its worst slack across the capture clocks.
     /// Only the row of all classes exists for it.
     Total,
@@ -314,6 +317,12 @@ pub(crate) fn cmp_cand(a: &Cand, b: &Cand) -> std::cmp::Ordering {
 fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits()
 }
+
+/// The name in reports of the clock of a path with no launch clock or of a check with no
+/// capture clock (`cons::UNCLOCKED`). Only a report shows it: the path group and the metrics
+/// of such checks are of their own ([`PathGroup::Unclocked`]), so a clock of the constraints
+/// with this name is never mixed up with it.
+pub const UNCLOCKED_NAME: &str = "(unclocked)";
 
 /// Where a walk back ends.
 #[derive(Clone, Copy, Debug)]
@@ -546,6 +555,16 @@ impl Timer {
         }
     }
 
+    /// The name of clock `c` for reports: [`UNCLOCKED_NAME`] for a path or check with no clock.
+    #[must_use]
+    pub fn clock_name(&self, c: ClockId) -> String {
+        if c == crate::cons::UNCLOCKED {
+            UNCLOCKED_NAME.to_owned()
+        } else {
+            self.res.clocks[c.0 as usize].name.clone()
+        }
+    }
+
     /// The slots of vertex `u` whose tag the path has as `tag` at vertex `v`, the end of an arc
     /// from `u`: the slot of `tag` itself unless `v` is in a `-through` list, which moves the
     /// exception state on. In slot order.
@@ -655,13 +674,10 @@ impl Timer {
             return Some(Step::Start(Start::Port { index, drive }));
         }
         if tag.from == Origin::Port
-            && Some(tag.clock) == self.res.unclocked
+            && tag.clock == crate::cons::UNCLOCKED
             && !self.in_delays.contains_key(&v)
             && let Some((drive, _, _)) = port_start(&self.env(), v.0 as usize, el, rf)
-            && same(
-                first_edge(&self.res.clocks[tag.clock.0 as usize], Rf::Rise) + drive,
-                x,
-            )
+            && same(0.0 + drive, x)
         {
             return Some(Step::Start(Start::Unclocked { drive }));
         }
@@ -984,8 +1000,12 @@ impl Timer {
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
         let arrival = last.at;
         let required = self.vals.required[Values::time_ix(slot, el, rf)];
-        let clock = &self.res.clocks[tag.clock.0 as usize];
-        let clock_time = first_edge(clock, tag.edge);
+        let launch_clock = self.clock_name(tag.clock);
+        let clock_time = if tag.clock == crate::cons::UNCLOCKED {
+            0.0
+        } else {
+            first_edge(&self.res.clocks[tag.clock.0 as usize], tag.edge)
+        };
 
         let mut points: Vec<PathPoint> = Vec::new();
         let mut launch = None;
@@ -1000,7 +1020,7 @@ impl Timer {
                         points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
-                            clock_name: clock.name.clone(),
+                            clock_name: launch_clock.clone(),
                             edge: tag.edge,
                             start: hop.v,
                             kind: StartKind::InputPort,
@@ -1016,7 +1036,7 @@ impl Timer {
                         points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
-                            clock_name: clock.name.clone(),
+                            clock_name: launch_clock.clone(),
                             edge: tag.edge,
                             start: hop.v,
                             kind: StartKind::InputPort,
@@ -1040,7 +1060,7 @@ impl Timer {
                         points.push(self.pin_point(hop.v, el, hop.rf, d, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
-                            clock_name: clock.name.clone(),
+                            clock_name: launch_clock.clone(),
                             edge: tag.edge,
                             start: ck,
                             kind: StartKind::Register(pin_edge),
@@ -1065,7 +1085,7 @@ impl Timer {
                         points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
-                            clock_name: clock.name.clone(),
+                            clock_name: launch_clock.clone(),
                             edge: tag.edge,
                             start: d,
                             kind: StartKind::LatchBorrow,
@@ -1081,7 +1101,7 @@ impl Timer {
                         points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
-                            clock_name: clock.name.clone(),
+                            clock_name: launch_clock.clone(),
                             edge: tag.edge,
                             start: hop.v,
                             kind: StartKind::ClockData,
@@ -1132,7 +1152,7 @@ impl Timer {
         let end_name = self.name(ep.vertex);
         let capture = self.capture_of(ei, slot, el, rf)?.map(|cap| CaptureInfo {
             capture: cap,
-            clock_name: self.res.clocks[cap.clock.0 as usize].name.clone(),
+            clock_name: self.clock_name(cap.clock),
             kind: ep.kind,
             name: if ep.kind == EndKind::Output {
                 end_name.clone()
@@ -1528,7 +1548,10 @@ impl Timer {
                         (false, true) => PathClass::RegToOut,
                         (true, true) => PathClass::InToOut,
                     };
-                    let group = PathGroup::Clock(self.capture_clock(ei, c.slot, el, c.rf)?);
+                    let group = match self.capture_clock(ei, c.slot, el, c.rf)? {
+                        crate::cons::UNCLOCKED => PathGroup::Unclocked,
+                        clock => PathGroup::Clock(clock),
+                    };
                     worst = worst.min(c.slack + 0.0);
                     for class in [class, PathClass::All] {
                         let s = rows.entry((group, class)).or_insert(f64::INFINITY);

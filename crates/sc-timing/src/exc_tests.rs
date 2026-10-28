@@ -501,6 +501,7 @@ fn many_point_to_point_exceptions() {
     };
     assert_eq!(e.code().as_str(), "TIM0512");
     assert_eq!(e.severity(), Severity::Error);
+    assert!(e.message.contains("need at least "), "{}", e.message);
     assert!(
         e.message.contains("`timing.exc_states` (100)"),
         "{}",
@@ -693,7 +694,9 @@ fn latch_multicycle_moves_the_window() {
 
 /// A maximum delay at a latch bounds its borrow window: launched at 500 with 700 ps the window
 /// ends at 1200 less setup, so the latch borrows up to 200 less setup. A value that would end
-/// the window before the opening edge (300: 800) ends it at the opening edge.
+/// the window before the opening edge (300: 800) ends it at the opening edge, so the latch
+/// borrows nothing (never a negative time) and the slack is that of the opening edge: 1000
+/// against the arrival at 1600.
 #[test]
 fn latch_max_delay_bounds_the_borrow_window() {
     let setup = crate::timer::tests::setup;
@@ -702,11 +705,334 @@ fn latch_max_delay_bounds_the_borrow_window() {
     close(s[0], -400.0 - setup(true, 20.0, 0.0));
     close(s[1], -400.0 - setup(false, 20.0, 0.0));
     let mut t = latch_timer("set_max_delay 300 -to [get_pins u_l/D]\n");
-    let s = slack(&mut t, "u_l/D", El::Late).unwrap();
-    close(s[0], -600.0 - setup(true, 20.0, 0.0));
-    close(s[1], -600.0 - setup(false, 20.0, 0.0));
+    close2(slack(&mut t, "u_l/D", El::Late).unwrap(), -600.0);
+    let f = PathFilter {
+        clock: None,
+        endpoint: Some(at(&mut t, "u_l/D")),
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    let p = t.critical_paths(1, &f).unwrap().remove(0);
+    let c = p.capture.unwrap().capture;
+    assert_eq!(c.label, crate::checks::flop::CheckLabel::TimeBorrowed);
+    assert_eq!(c.check_delta, 0.0);
 }
 
+/// A path with no launch clock (from an input port without an input delay that a maximum
+/// delay starts) at the data pin of a latch is checked like at a flop: against the delay less
+/// the setup time, with no pulse to borrow in; it does not pass the latch, whose output keeps
+/// the paths of the latch clock only.
+#[test]
+fn an_unclocked_path_ends_at_a_latch_data_pin() {
+    let snap = design(
+        &[("u_l", "LAT", &[("D", "n_d"), ("G", "n_ck"), ("Q", "n_q")])],
+        &[
+            ("ck", PortDir::Input, "n_ck"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let base = "set_units -time ps -capacitance fF\n\
+                create_clock -name p -period 1000 -waveform {0 500} [get_ports ck]\n\
+                set_input_transition 20 [get_ports din]\n\
+                set_output_delay 100 -clock p [get_ports dout]\n\
+                set_load 4 [get_ports dout]\n";
+    let (mut f, _) = timer(&snap, base);
+    assert!(slack(&mut f, "u_l/D", El::Late).is_none());
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{base}set_max_delay 300 -from [get_ports din] -to [get_pins u_l/D]\n"),
+    );
+    let setup = crate::timer::tests::setup;
+    let s = slack(&mut t, "u_l/D", El::Late).unwrap();
+    close(s[0], 300.0 - setup(true, 20.0, 0.0));
+    close(s[1], 300.0 - setup(false, 20.0, 0.0));
+    assert!(slack(&mut t, "u_l/D", El::Early).is_none());
+    // The latch output carries what it carried without the maximum delay.
+    let q = at(&mut t, "u_l/Q");
+    let w = at(&mut f, "u_l/Q");
+    let bits = |a: Vec<(crate::types::TagId, [[f64; 2]; 2])>| -> Vec<u64> {
+        a.iter()
+            .flat_map(|r| r.1.iter().flatten().map(|x| x.to_bits()))
+            .collect()
+    };
+    assert_eq!(
+        bits(t.arrival(q, SC).unwrap()),
+        bits(f.arrival(w, SC).unwrap())
+    );
+}
+
+/// `u_ff -> u_x -> dout` and `u_ff -> dout2`, no output delay on either port.
+fn reg_to_outputs() -> sc_db::Snapshot {
+    design(
+        &[
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q")],
+            ),
+            ("u_x", "INV", &[("A", "n_q"), ("Y", "n_o")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+            ("dout2", PortDir::Output, "n_q"),
+        ],
+    )
+}
+
+/// The setup slack of `name` by edge and whether WNS counts it, with `TIM0501` in neither the
+/// build notes nor the notes of the update for it.
+fn checked(t: &mut Timer, notes: &[Diagnostic], name: &str) -> [f64; 2] {
+    let s = slack(t, name, El::Late).unwrap();
+    let (wns, _) = t.wns_tns(SC, El::Late).unwrap();
+    assert!(wns.unwrap() <= s[0].min(s[1]), "{wns:?} {s:?}");
+    let later = t.notes().unwrap().to_vec();
+    for d in notes.iter().chain(&later) {
+        if d.code().as_str() == "TIM0501" {
+            assert!(!d.message.contains(&format!("`{name}`")), "{}", d.message);
+        }
+    }
+    s
+}
+
+/// An output port without an output delay is an endpoint with a check when a maximum delay
+/// applies to a path to it: from a port with no `-to`, through a pin only, or from a clock.
+/// The check is the launch edge plus the value; it counts in WNS and is not `TIM0501`. An
+/// output that a maximum delay could end at and that no matching path reaches is `TIM0501`.
+#[test]
+fn max_delays_make_outputs_without_delay_endpoints() {
+    // From a port, with no `-to`.
+    let snap = port_to_port();
+    let env =
+        format!("{HEAD}set_input_transition 20 [get_ports din]\nset_load 4 [get_ports dout]\n");
+    let (mut t, notes) = timer(
+        &snap,
+        &format!("{env}set_max_delay 100 -from [get_ports din]\n"),
+    );
+    let s = checked(&mut t, &notes, "dout");
+    close(s[0], 100.0 - crate::timer::tests::inv_d(true, 20.0, 4.0));
+    // Through a pin only, and from a clock to the port: against the arrival from the clock
+    // edge at 0.
+    let snap = reg_to_outputs();
+    for (cmd, d) in [
+        ("set_max_delay 300 -through [get_pins u_x/Y]", 300.0),
+        (
+            "set_max_delay 400 -from [get_clocks clk] -to [get_ports dout]",
+            400.0,
+        ),
+    ] {
+        let (mut t, notes) = timer(&snap, &format!("{HEAD}{cmd}\n"));
+        let a = crate::timer::tests::late(&mut t, "dout");
+        let s = checked(&mut t, &notes, "dout");
+        close(s[0], d - a[0]);
+        close(s[1], d - a[1]);
+        let rows = t.summary(SC).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.group == crate::path::PathGroup::Unclocked),
+            "{cmd}"
+        );
+    }
+    // `dout2` could end the maximum delay with no `-to` but no path through `u_x` reaches it.
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}set_max_delay 300 -through [get_pins u_x/Y]\n"),
+    );
+    assert!(slack(&mut t, "dout2", El::Late).is_none());
+    let notes = t.notes().unwrap().to_vec();
+    let d = only(&notes, "TIM0501");
+    assert!(d.message.contains("`dout2`"), "{}", d.message);
+    assert!(!d.message.contains("`dout`"), "{}", d.message);
+}
+
+/// A clock of the constraints named like the group of the checks with no capture clock is
+/// another clock: it has no row of its own, and a path query for it finds none of those
+/// paths.
+#[test]
+fn a_clock_named_unclocked_is_not_the_unclocked_group() {
+    let snap = port_to_port();
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_clock -name {{(unclocked)}} -period 1000\n\
+             set_input_transition 20 [get_ports din]\n\
+             set_max_delay 100 -from [get_ports din] -to [get_ports dout]\n"
+        ),
+    );
+    let user = t
+        .resolved()
+        .clocks
+        .iter()
+        .position(|c| c.name == "(unclocked)")
+        .unwrap();
+    let user = crate::types::ClockId(u32::try_from(user).unwrap());
+    let rows = t.summary(SC).unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.group == crate::path::PathGroup::Unclocked)
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.group == crate::path::PathGroup::Clock(user))
+    );
+    let f = PathFilter {
+        clock: Some(user),
+        endpoint: None,
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    assert_eq!(t.critical_paths(10, &f).unwrap().len(), 0);
+    let f = PathFilter { clock: None, ..f };
+    assert_eq!(t.critical_paths(10, &f).unwrap().len(), 1);
+}
+
+/// `-through` a clock gate cell: its enable pin is a data pin, so paths pass the cell and
+/// there is no `TIM0255`; `-through` its clock pin is.
+#[test]
+fn through_a_clock_gate_cell_is_not_tim0255() {
+    let snap = design(
+        &[
+            (
+                "u_g",
+                "ICG",
+                &[("CLK", "n_clk"), ("GATE", "n_en"), ("GCLK", "n_gclk")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_gclk"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "n_en"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (_, notes) = timer(
+        &snap,
+        &format!("{HEAD}set_false_path -through [get_cells u_g]\n"),
+    );
+    assert!(
+        !notes.iter().any(|d| d.code().as_str() == "TIM0255"),
+        "{notes:?}"
+    );
+    let (_, notes) = timer(
+        &snap,
+        &format!("{HEAD}set_false_path -through [get_pins u_g/CLK]\n"),
+    );
+    let d = only(&notes, "TIM0255");
+    assert!(d.message.contains("pin `u_g/CLK`"), "{}", d.message);
+}
+
+/// An instance with owned names: name, cell and `(pin, net)`.
+type Owned = (String, &'static str, Vec<(String, String)>);
+
+/// 64 flops `s<i>` into an OR tree, through `u_x`, into `d`: one tag per launching flop
+/// reaches `u_x/Y`, each in its own state.
+fn or_tree(n: usize) -> sc_db::Snapshot {
+    let mut owned: Vec<Owned> = Vec::new();
+    let mut level: Vec<String> = Vec::new();
+    for i in 0..n {
+        owned.push((
+            format!("s{i}"),
+            "DFF",
+            vec![
+                ("CK".into(), "n_clk".into()),
+                ("D".into(), "n_d".into()),
+                ("Q".into(), format!("n_s{i}")),
+            ],
+        ));
+        level.push(format!("n_s{i}"));
+    }
+    let mut k = 0;
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        for pair in level.chunks(2) {
+            let out = format!("n_t{k}");
+            owned.push((
+                format!("u_or{k}"),
+                "OR2",
+                vec![
+                    ("A".into(), pair[0].clone()),
+                    ("B".into(), pair[1].clone()),
+                    ("Y".into(), out.clone()),
+                ],
+            ));
+            next.push(out);
+            k += 1;
+        }
+        level = next;
+    }
+    owned.push((
+        "u_x".into(),
+        "INV",
+        vec![("A".into(), level[0].clone()), ("Y".into(), "n_x".into())],
+    ));
+    owned.push((
+        "d".into(),
+        "DFF",
+        vec![
+            ("CK".into(), "n_clk".into()),
+            ("D".into(), "n_x".into()),
+            ("Q".into(), "n_o".into()),
+        ],
+    ));
+    let pins: Vec<Vec<(&str, &str)>> = owned
+        .iter()
+        .map(|x| x.2.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect())
+        .collect();
+    let insts: Vec<Inst<'_>> = owned
+        .iter()
+        .zip(&pins)
+        .map(|(x, p)| (x.0.as_str(), x.1, &p[..]))
+        .collect();
+    design(
+        &insts,
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+        ],
+    )
+}
+
+/// Many `-through` exceptions meet at one vertex: 64 tags of 64 launch states reach `u_x/Y`,
+/// which moves each on and merges none. A maximum delay through it (in every state) wins over
+/// the multicycles, and a multicycle of `s7` only is set where its state alone completes.
+#[test]
+fn many_through_states_meet_at_one_vertex() {
+    let n = 64;
+    let snap = or_tree(n);
+    let mut sdc = HEAD.to_owned();
+    for i in 0..n {
+        let _ = writeln!(
+            sdc,
+            "set_multicycle_path 2 -setup -from [get_pins s{i}/CK] -through [get_pins u_x/Y]"
+        );
+    }
+    let (mut f, _) = timer(&snap, HEAD);
+    let (mut m, _) = timer(&snap, &sdc);
+    // Every path has its multicycle: the slack moves by one period.
+    let a = slack(&mut m, "d/D", El::Late).unwrap();
+    let b = slack(&mut f, "d/D", El::Late).unwrap();
+    close(a[0] - b[0], 1000.0);
+    close(a[1] - b[1], 1000.0);
+    let x = at(&mut m, "u_x/Y");
+    assert_eq!(m.arrival(x, SC).unwrap().len(), n);
+    let _ = writeln!(sdc, "set_max_delay 300 -through [get_pins u_x/Y]");
+    let (mut t, _) = timer(&snap, &sdc);
+    let a = slack(&mut t, "d/D", El::Late).unwrap();
+    close(a[0] - b[0], -700.0);
+    close(a[1] - b[1], -700.0);
+    let x = at(&mut t, "u_x/Y");
+    assert_eq!(t.arrival(x, SC).unwrap().len(), n);
+}
 /// `-rise_to` and `-fall_to` select the edge of the data at the endpoint.
 #[test]
 fn rise_to_and_fall_to_select_the_data_edge() {

@@ -256,7 +256,7 @@ fn seed(env: &CheckEnv<'_>, ep: &Endpoint) -> Option<Seed> {
             let (setup, open_edge, open_pin) = match c.label {
                 CheckLabel::TimeBorrowed => (true, c.edge, c.pin_edge),
                 CheckLabel::LibHold => (false, c.edge.flip(), c.pin_edge.flip()),
-                CheckLabel::LibSetup | CheckLabel::OutputDelay => continue,
+                CheckLabel::LibSetup | CheckLabel::OutputDelay | CheckLabel::MaxDelay => continue,
             };
             let open = first_edge(clock, open_edge);
             let width = (first_edge(clock, open_edge.flip()) - open).rem_euclid(clock.period);

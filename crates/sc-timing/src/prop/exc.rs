@@ -203,7 +203,7 @@ pub(crate) fn intern_states(
         return Err(Diagnostic::new(
             EXC_STATES_OVER,
             format!(
-                "the timing exceptions need {total} exception states, more than \
+                "the timing exceptions need at least {total} exception states, more than \
                  `timing.exc_states` ({limit}) allows"
             ),
         ));
