@@ -1314,3 +1314,67 @@ fn resolution_is_deterministic() {
     let b = ok(run(&fx, &text)).0;
     assert_eq!(a, b);
 }
+
+/// A source that also names `ghost`, a pin that is not in the graph.
+struct Ghost<'a>(&'a dyn crate::source::ObjectIndex);
+
+const GHOST: crate::source::SrcPin = crate::source::SrcPin(1_000_000);
+
+impl crate::source::ObjectIndex for Ghost<'_> {
+    fn kinds(&self) -> crate::source::ObjKinds {
+        self.0.kinds()
+    }
+    fn find(
+        &self,
+        kind: crate::source::QueryKind,
+        p: &sc_io::glob::Pattern,
+        budget: &mut u64,
+    ) -> Result<Vec<ObjRef>, Diagnostic> {
+        if kind == crate::source::QueryKind::Pin && p.as_str() == "ghost" {
+            return Ok(vec![ObjRef::Pin(GHOST)]);
+        }
+        self.0.find(kind, p, budget)
+    }
+    fn name(&self, o: ObjRef) -> String {
+        if o == ObjRef::Pin(GHOST) {
+            return "ghost".to_owned();
+        }
+        self.0.name(o)
+    }
+    fn all_names(&self, o: ObjRef) -> Vec<String> {
+        self.0.all_names(o)
+    }
+    fn port_kind(&self, p: crate::source::SrcPin) -> Option<crate::source::PinKind> {
+        self.0.port_kind(p)
+    }
+    fn lib_cell(&self, c: u32) -> Option<sc_core::id::LibCellId> {
+        self.0.lib_cell(c)
+    }
+}
+
+/// A list of only a pin that is not in the graph matches nothing, never every path: the
+/// warning `TIM0254` names the pin and the exception is left out.
+#[test]
+fn a_list_of_pins_off_the_graph_matches_nothing() {
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let libs = snap.design.libs.clone();
+    for cmd in [
+        "set_false_path -from [get_pins ghost]",
+        "set_false_path -to [get_pins ghost]",
+        "set_false_path -through [get_pins ghost]",
+    ] {
+        let text = format!("{U}{CLK}{cmd}\n");
+        let cons = parse(&[("t.sdc", &text)]);
+        let (r, d) = resolve(&cons, &Ghost(src.objects()), &g, &lib, libs.as_deref()).unwrap();
+        let hit = only(&d, "TIM0254");
+        assert_eq!(hit.severity(), Severity::Warning);
+        assert!(hit.message.contains("`ghost`"), "{}", hit.message);
+        assert_eq!(span_text(&text, &hit), cmd);
+        assert_eq!(r.exceptions.len(), 0, "{cmd}");
+    }
+}

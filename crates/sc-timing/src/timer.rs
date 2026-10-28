@@ -26,7 +26,7 @@ use crate::checks::latch::{
 };
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, FALSE_ONLY, GROUPS_ONLY,
+    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, EXC_STATES, FALSE_ONLY, GROUPS_ONLY,
     INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY,
     TIED_ONLY, UNCONSTRAINED,
 };
@@ -258,6 +258,12 @@ impl Timer {
             return Err(first_error(&cd));
         }
         diags.extend(cd);
+        diags.extend(crate::cons::paths::through_clock_pins(
+            &res,
+            &clk,
+            &graph,
+            src.names(),
+        ));
         if let Some(d) = check_waveforms(&res).into_iter().next() {
             return Err(d);
         }
@@ -364,7 +370,11 @@ impl Timer {
         }
         let constrained: Vec<bool> = endpoints
             .iter()
-            .map(|e| !tied[e.vertex.0 as usize] && has_capture_clock(&graph, &clk, &out_delays, e))
+            .map(|e| {
+                !tied[e.vertex.0 as usize]
+                    && (has_capture_clock(&graph, &clk, &out_delays, e)
+                        || (e.kind == EndKind::Output && res.exc_index.is_unclocked_to(e.vertex)))
+            })
             .collect();
         let loose: Vec<String> = endpoints
             .iter()
@@ -641,12 +651,14 @@ impl Timer {
             names: self.src.names(),
             in_delays: &self.in_delays,
             seeds: &self.seeds,
+            exc_states: usize::try_from(self.knobs.exc_states).unwrap_or(usize::MAX),
         }
     }
 
     /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
-    /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510` and `TIM0511`. Built from what each vertex found, in vertex order, so an
-    /// incremental update gives the notes of a full one.
+    /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510`, `TIM0511` and `TIM0513`. Built
+    /// from what each vertex found, in vertex order, so an incremental update gives the notes
+    /// of a full one.
     #[allow(clippy::too_many_lines, reason = "one note per finding")]
     pub(crate) fn make_notes(&mut self) {
         let names = self.src.names();
@@ -671,6 +683,18 @@ impl Timer {
         }
         let clamped: u64 = self.v_clamped.iter().map(|&c| u64::from(c)).sum();
         let mut notes = Vec::new();
+        if self.tags.states().len() > 1 {
+            notes.push(Diagnostic::new(
+                EXC_STATES,
+                format!(
+                    "{} exception states (the empty one included) split the {} tags of the \
+                     design; `timing.exc_states` allows {}",
+                    self.tags.states().len(),
+                    self.tags.len(),
+                    self.knobs.exc_states
+                ),
+            ));
+        }
         notes.extend(out_of_range_note(clamped));
         notes.extend(log.notes());
         let timed = |i: usize| {

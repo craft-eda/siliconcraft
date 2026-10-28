@@ -9,6 +9,8 @@
               without the exception"
 )]
 
+use std::fmt::Write as _;
+
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::PortDir;
 
@@ -368,16 +370,395 @@ fn max_delay_internal_pin_is_tim0251() {
     }
 }
 
-/// A false path or multicycle from a pin that starts no path matches nothing: `TIM0253`.
+/// A false path or multicycle from a pin that starts no path: the warning `TIM0253`, and the
+/// pin is left out. A list left empty matches nothing, so no check is dropped or moved.
 #[test]
 fn false_path_from_internal_pin_is_tim0253() {
     let snap = reg_to_reg("DFF");
-    let text = format!("{HEAD}set_false_path -from [get_pins u_inv/Y]\n");
+    let fp = "set_false_path -from [get_pins u_inv/Y]";
+    let text = format!("{HEAD}{fp}\n");
+    let (mut t, notes) = timer(&snap, &text);
+    let d = only(&notes, "TIM0253");
+    assert_eq!(d.severity(), Severity::Warning);
+    assert!(d.message.contains("`u_inv/Y`"), "{}", d.message);
+    assert!(d.message.contains("-from` the clock"), "{}", d.message);
+    assert_eq!(span_text(&text, &d), fp);
+    assert_eq!(t.resolved().exceptions.len(), 0);
+    let (mut f, _) = timer(&snap, HEAD);
+    for el in El::ALL {
+        assert_eq!(
+            slack(&mut t, "u_ff2/D", el).map(|s| s.map(f64::to_bits)),
+            slack(&mut f, "u_ff2/D", el).map(|s| s.map(f64::to_bits))
+        );
+    }
+}
+
+/// Two maximum delays on one path: the smaller is checked (BC09 p. 223), whatever their
+/// specificity or order. A wide one of 300 ps from the clock and a local one of 500 ps to the
+/// pin: the wide one wins.
+#[test]
+fn two_max_delays_the_smaller_is_checked() {
+    let wide = "set_max_delay 300 -from [get_clocks clk]\n";
+    let local = "set_max_delay 500 -to [get_pins u_ff2/D]\n";
+    close2(
+        moved(&format!("{wide}{local}"), "u_ff2/D", El::Late),
+        -700.0,
+    );
+    close2(
+        moved(&format!("{local}{wide}"), "u_ff2/D", El::Late),
+        -700.0,
+    );
+    let local = "set_max_delay 200 -to [get_pins u_ff2/D]\n";
+    close2(
+        moved(&format!("{wide}{local}"), "u_ff2/D", El::Late),
+        -800.0,
+    );
+}
+
+/// One instance: name, cell and pins.
+type Inst<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+/// `n` independent flop pairs `s<i> -> d<i>` on `clk`.
+fn pairs(n: usize) -> sc_db::Snapshot {
+    let names: Vec<[String; 6]> = (0..n)
+        .map(|i| {
+            [
+                format!("s{i}"),
+                format!("d{i}"),
+                format!("n_q{i}"),
+                format!("n_o{i}"),
+                format!("n_x{i}"),
+                String::new(),
+            ]
+        })
+        .collect();
+    let pins: Vec<[[(&str, &str); 3]; 2]> = names
+        .iter()
+        .map(|x| {
+            [
+                [("CK", "n_clk"), ("D", "n_d"), ("Q", x[2].as_str())],
+                [("CK", "n_clk"), ("D", x[2].as_str()), ("Q", x[4].as_str())],
+            ]
+        })
+        .collect();
+    let mut insts: Vec<Inst<'_>> = Vec::new();
+    for (x, p) in names.iter().zip(&pins) {
+        insts.push((x[0].as_str(), "DFF", &p[0][..]));
+        insts.push((x[1].as_str(), "DFF", &p[1][..]));
+    }
+    design(
+        &insts,
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+        ],
+    )
+}
+
+/// 500 point-to-point maximum delays: each pair is checked against its own value, the
+/// launches start in 500 states (the empty state makes 501), the note `TIM0513` gives the
+/// count, and a smaller `timing.exc_states` than the states needed is `TIM0512`.
+#[test]
+fn many_point_to_point_exceptions() {
+    let n = 500;
+    let snap = pairs(n);
+    let mut sdc = HEAD.to_owned();
+    for i in 0..n {
+        let _ = writeln!(
+            sdc,
+            "set_max_delay {} -from [get_pins s{i}/CK] -to [get_pins d{i}/D]",
+            100 + i
+        );
+    }
+    let (mut t, _) = timer(&snap, &sdc);
+    let (mut f, _) = timer(&snap, HEAD);
+    for i in [0, 1, 250, n - 1] {
+        let name = format!("d{i}/D");
+        let a = slack(&mut t, &name, El::Late).unwrap();
+        let b = slack(&mut f, &name, El::Late).unwrap();
+        #[allow(clippy::cast_precision_loss, reason = "a small count")]
+        let want = (100 + i) as f64 - 1000.0;
+        close(a[0] - b[0], want);
+        close(a[1] - b[1], want);
+    }
+    assert_eq!(t.tags().unwrap().states().len(), n + 1);
+    let notes = t.notes().unwrap().to_vec();
+    let d = only(&notes, "TIM0513");
+    assert_eq!(d.severity(), Severity::Note);
+    assert!(
+        d.message.starts_with("501 exception states"),
+        "{}",
+        d.message
+    );
+    // Beyond the knob.
+    let k = crate::knobs::TimingKnobs {
+        exc_states: 100,
+        ..knobs()
+    };
+    let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
+    let Err(e) = t.update(&sc_kernel::Job::new(None)) else {
+        panic!("more states than the knob allows");
+    };
+    assert_eq!(e.code().as_str(), "TIM0512");
+    assert_eq!(e.severity(), Severity::Error);
+    assert!(
+        e.message.contains("`timing.exc_states` (100)"),
+        "{}",
+        e.message
+    );
+}
+
+/// A `-through` pin of the ideal clock network carries no data, so the exception never
+/// matches there: the warning `TIM0255`, and the checks stay.
+#[test]
+fn through_a_clock_network_pin_is_tim0255() {
+    let snap = reg_to_reg("DFF");
+    let fp = "set_false_path -through [get_pins u_ff2/CK]";
+    let text = format!("{HEAD}{fp}\n");
+    let (mut t, notes) = timer(&snap, &text);
+    let d = only(&notes, "TIM0255");
+    assert_eq!(d.severity(), Severity::Warning);
+    assert!(d.message.contains("`u_ff2/CK`"), "{}", d.message);
+    assert_eq!(span_text(&text, &d), fp);
+    assert!(slack(&mut t, "u_ff2/D", El::Late).is_some());
+}
+
+/// `-from` the port a clock is defined on starts no data path: the warning `TIM0256`, which
+/// advises `-from` the clock.
+#[test]
+fn from_a_clock_port_is_tim0256() {
+    let snap = reg_to_reg("DFF");
+    let fp = "set_false_path -from [get_ports clk]";
+    let text = format!("{HEAD}{fp}\n");
+    let (mut t, notes) = timer(&snap, &text);
+    let d = only(&notes, "TIM0256");
+    assert_eq!(d.severity(), Severity::Warning);
+    assert!(d.message.contains("`clk`"), "{}", d.message);
+    assert!(
+        d.message.contains("-from [get_clocks clk]"),
+        "{}",
+        d.message
+    );
+    assert!(slack(&mut t, "u_ff2/D", El::Late).is_some());
+}
+
+/// `din -> u_inv -> dout` with no I/O delay.
+fn port_to_port() -> sc_db::Snapshot {
+    design(
+        &[("u_inv", "INV", &[("A", "n_d"), ("Y", "n_o")])],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+/// A maximum delay from an input port to an output port with no I/O delay: the path starts at
+/// 0 at the port and is checked against the value at the output.
+#[test]
+fn unclocked_max_delay_port_to_port() {
+    let snap = port_to_port();
+    let env =
+        format!("{HEAD}set_input_transition 20 [get_ports din]\nset_load 4 [get_ports dout]\n");
+    let (mut f, notes) = timer(&snap, &env);
+    assert!(slack(&mut f, "dout", El::Late).is_none());
+    assert!(notes.iter().any(|d| d.code().as_str() == "TIM0501"));
+    let (mut t, notes) = timer(
+        &snap,
+        &format!("{env}set_max_delay 100 -from [get_ports din] -to [get_ports dout]\n"),
+    );
+    assert!(
+        !notes.iter().any(|d| d.code().as_str() == "TIM0501"),
+        "{notes:?}"
+    );
+    let s = slack(&mut t, "dout", El::Late).unwrap();
+    close(s[0], 100.0 - crate::timer::tests::inv_d(true, 20.0, 4.0));
+    close(s[1], 100.0 - crate::timer::tests::inv_d(false, 20.0, 4.0));
+    // The path walks back to the port.
+    let f = PathFilter {
+        clock: None,
+        endpoint: Some(at(&mut t, "dout")),
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    let p = t.critical_paths(1, &f).unwrap().remove(0);
+    close(p.slack, s[0].min(s[1]));
+    assert_eq!(p.launch.kind, crate::path::StartKind::InputPort);
+    assert_eq!(p.launch.name, "din");
+}
+
+/// The clocks of the BC09 section 8.8 examples: `clk` launches at `u_ff1`, `clk2` captures
+/// at `u_ff2`.
+fn bc09_clocks(launch: u32, capture: u32) -> String {
+    format!(
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period {launch} -waveform {{0 {}}} [get_ports clk]\n\
+         create_clock -name clk2 -period {capture} -waveform {{0 {}}} [get_ports clk2]\n",
+        launch / 2,
+        capture / 2
+    )
+}
+
+/// The capture edge time of the worst path to `u_ff2/D` for `el`.
+fn capture_edge(t: &mut Timer, el: El) -> f64 {
+    let f = PathFilter {
+        clock: None,
+        endpoint: Some(at(t, "u_ff2/D")),
+        through: None,
+        tag: None,
+        el,
+    };
+    t.critical_paths(1, &f).unwrap()[0]
+        .capture
+        .as_ref()
+        .unwrap()
+        .capture
+        .edge_time
+}
+
+/// BC09 section 8.8.1, pp. 285 to 288: from a 20 ns clock to a 5 ns clock, a setup multicycle
+/// of 4 with `-end` puts the setup edge at 20 ns, the default hold edge at 15 ns, and a hold
+/// multicycle of 3 with `-end` moves it back to 0.
+#[test]
+fn bc09_slow_to_fast_end_4_3() {
+    let base = bc09_clocks(20_000, 5_000);
+    let mcp = format!(
+        "{base}set_multicycle_path 4 -setup -end -from [get_clocks clk] -to [get_clocks clk2]\n"
+    );
+    let (mut t, _) = timer(&two_clocks(), &mcp);
+    close(capture_edge(&mut t, El::Late), 20_000.0);
+    close(capture_edge(&mut t, El::Early), 15_000.0);
+    let (mut t, _) = timer(
+        &two_clocks(),
+        &format!(
+            "{mcp}set_multicycle_path 3 -hold -end -from [get_clocks clk] -to [get_clocks clk2]\n"
+        ),
+    );
+    close(capture_edge(&mut t, El::Late), 20_000.0);
+    close(capture_edge(&mut t, El::Early), 0.0);
+}
+
+/// BC09 section 8.8.2, pp. 289 to 294: from a 5 ns clock to a 20 ns clock the closest setup
+/// is 5 ns (launch at 15, capture at 20); a setup multicycle of 2 with `-start` moves the
+/// launch to 10 ns, 10 ns before the capture, and a hold multicycle of 1 with `-start` puts
+/// the hold edge back at 0.
+#[test]
+fn bc09_fast_to_slow_start_2_1() {
+    let base = bc09_clocks(5_000, 20_000);
+    let (mut f, _) = timer(&two_clocks(), &base);
+    close(capture_edge(&mut f, El::Late), 5_000.0);
+    close(capture_edge(&mut f, El::Early), 0.0);
+    let (mut t, _) = timer(
+        &two_clocks(),
+        &format!(
+            "{base}set_multicycle_path 2 -setup -start -from [get_clocks clk] -to [get_clocks clk2]\n\
+             set_multicycle_path 1 -hold -start -from [get_clocks clk] -to [get_clocks clk2]\n"
+        ),
+    );
+    close(capture_edge(&mut t, El::Late), 10_000.0);
+    close(capture_edge(&mut t, El::Early), 0.0);
+}
+
+/// One latch on clock `p`, open from 0 to 500, between `din` and `dout`; the input delay
+/// launches at 500 and arrives at 1600, for the pulse that opens at 1000 and closes at 1500.
+fn latch_timer(extra: &str) -> Timer {
+    let snap = design(
+        &[("u_l", "LAT", &[("D", "n_d"), ("G", "n_ck"), ("Q", "n_q")])],
+        &[
+            ("ck", PortDir::Input, "n_ck"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name p -period 1000 -waveform {{0 500}} [get_ports ck]\n\
+         set_input_delay 1100 -clock p -clock_fall [get_ports din]\n\
+         set_input_transition 20 [get_ports din]\n\
+         set_output_delay 100 -clock p [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n{extra}"
+    );
+    timer(&snap, &sdc).0
+}
+
+/// A setup multicycle of 2 at a latch moves its pulse a period on: it opens at 2000, after the
+/// data at 1600, so nothing is borrowed and the slack is 400.
+#[test]
+fn latch_multicycle_moves_the_window() {
+    let mut t = latch_timer("set_multicycle_path 2 -setup -to [get_pins u_l/D]\n");
+    close2(slack(&mut t, "u_l/D", El::Late).unwrap(), 400.0);
+}
+
+/// A maximum delay at a latch bounds its borrow window: launched at 500 with 700 ps the window
+/// ends at 1200 less setup, so the latch borrows up to 200 less setup. A value that would end
+/// the window before the opening edge (300: 800) ends it at the opening edge.
+#[test]
+fn latch_max_delay_bounds_the_borrow_window() {
+    let setup = crate::timer::tests::setup;
+    let mut t = latch_timer("set_max_delay 700 -to [get_pins u_l/D]\n");
+    let s = slack(&mut t, "u_l/D", El::Late).unwrap();
+    close(s[0], -400.0 - setup(true, 20.0, 0.0));
+    close(s[1], -400.0 - setup(false, 20.0, 0.0));
+    let mut t = latch_timer("set_max_delay 300 -to [get_pins u_l/D]\n");
+    let s = slack(&mut t, "u_l/D", El::Late).unwrap();
+    close(s[0], -600.0 - setup(true, 20.0, 0.0));
+    close(s[1], -600.0 - setup(false, 20.0, 0.0));
+}
+
+/// `-rise_to` and `-fall_to` select the edge of the data at the endpoint.
+#[test]
+fn rise_to_and_fall_to_select_the_data_edge() {
+    let snap = reg_to_reg("DFF");
+    let (mut f, _) = timer(&snap, HEAD);
+    let base = slack(&mut f, "u_ff2/D", El::Late).unwrap();
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}set_false_path -rise_to [get_pins u_ff2/D]\n"),
+    );
+    let s = slack(&mut t, "u_ff2/D", El::Late).unwrap();
+    assert_eq!(s[0], f64::INFINITY);
+    assert_eq!(s[1].to_bits(), base[1].to_bits());
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}set_max_delay 300 -fall_to [get_pins u_ff2/D]\n"),
+    );
+    let s = slack(&mut t, "u_ff2/D", El::Late).unwrap();
+    assert_eq!(s[0].to_bits(), base[0].to_bits());
+    close(s[1] - base[1], -700.0);
+}
+
+/// `-to` a clock on an exception with a `-from`: it applies where that clock captures.
+#[test]
+fn to_clock_on_a_tracked_exception() {
+    let snap = reg_to_reg("DFF");
+    let virt = "create_clock -name v -period 500\n";
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{virt}set_false_path -from [get_pins u_ff1/CK] -to [get_clocks clk]\n"),
+    );
+    assert!(slack(&mut t, "u_ff2/D", El::Late).is_none());
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{virt}set_false_path -from [get_pins u_ff1/CK] -to [get_clocks v]\n"),
+    );
+    assert!(slack(&mut t, "u_ff2/D", El::Late).is_some());
+}
+
+/// `-rise_to` or `-fall_to` with a clock: no held source says whether the edge is that of the
+/// clock or of the data, so the timer refuses it (`TIM0257`).
+#[test]
+fn rise_to_a_clock_is_tim0257() {
+    let snap = reg_to_reg("DFF");
+    let fp = "set_false_path -rise_to [get_clocks clk]";
+    let text = format!("{HEAD}{fp}\n");
     let Err(d) = timer_with(&snap, &text, &knobs()) else {
         panic!("resolves");
     };
-    assert_eq!(d.code().as_str(), "TIM0253");
-    assert!(d.message.contains("`u_inv/Y`"), "{}", d.message);
+    assert_eq!(d.code().as_str(), "TIM0257");
+    assert_eq!(d.severity(), Severity::Error);
+    assert_eq!(span_text(&text, &d), fp);
 }
 
 /// A multicycle without `-setup` or `-hold` applies to setup, with the note `TIM0252`.

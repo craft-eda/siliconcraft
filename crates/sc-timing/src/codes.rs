@@ -95,9 +95,17 @@ pub const UNITS_CONFLICT: Code = Code::error("TIM0223");
 pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
 /// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
 pub const MCP_DEFAULT_SETUP: Code = Code::note("TIM0252");
-/// A false path or multicycle names a `-from` pin that starts no path or a `-to` pin that ends
-/// none.
-pub const EXC_POINT_NOT_END: Code = Code::error("TIM0253");
+/// A false path or multicycle names a `-from` pin or cell that starts no path or a `-to` pin or
+/// cell that ends none; it is left out.
+pub const EXC_POINT_NOT_END: Code = Code::warning("TIM0253");
+/// An object of an exception list has no pin in the timing graph; it is left out.
+pub const EXC_OFF_GRAPH: Code = Code::warning("TIM0254");
+/// A `-through` pin of an exception is on the ideal clock network, which carries no data.
+pub const EXC_THROUGH_CLOCK: Code = Code::warning("TIM0255");
+/// A `-from` of an exception names the port a clock is defined on.
+pub const EXC_FROM_CLOCK_PORT: Code = Code::warning("TIM0256");
+/// `-rise_to` or `-fall_to` of an exception names a clock.
+pub const EXC_EDGE_CLOCK: Code = Code::error("TIM0257");
 
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
@@ -160,6 +168,10 @@ pub const CHECK_NOT_DONE: Code = Code::note("TIM0509");
 pub const GROUPS_ONLY: Code = Code::note("TIM0510");
 /// Endpoints that only false paths reach are not timed.
 pub const FALSE_ONLY: Code = Code::note("TIM0511");
+/// The exception states of an update are more than `timing.exc_states` allows.
+pub const EXC_STATES_OVER: Code = Code::error("TIM0512");
+/// The number of exception states and tags of an update.
+pub const EXC_STATES: Code = Code::note("TIM0513");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -443,12 +455,13 @@ pub const CODES: &[CodeInfo] = &[
         code: MAX_DELAY_INTERNAL,
         summary: "set_max_delay on a pin that is no startpoint or endpoint",
         explanation: "A `set_max_delay` names, in `-from`, a pin that starts no path (an input \
-                      port, or the clock pin or output of a register) or, in `-to`, a pin \
-                      that ends none (an output port, or a data pin with a check). Such a pin \
-                      would cut the paths through it into two (path segmentation), which the \
-                      timer does not do; the message names the pin and the issue that adds \
-                      it. Name the startpoints and endpoints of the paths, or use `-through` \
-                      for the pin. Severity: error.",
+                      port, or the clock pin or output of a register) or a cell with no such \
+                      pin, or, in `-to`, a pin that ends none (an output port, or a data pin \
+                      with a check) or a cell with no such pin. The pin would have to cut the \
+                      paths through it into two (path segmentation), which the timer does not \
+                      do; the message names the pin or cell and the issue that adds it. Name \
+                      the startpoints and endpoints of the paths, or use `-through` for the \
+                      pin. Severity: error.",
     },
     CodeInfo {
         code: MCP_DEFAULT_SETUP,
@@ -464,9 +477,47 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `set_false_path` or `set_multicycle_path` names, in `-from`, a pin \
                       that starts no path (an input port, or the clock pin or output of a \
                       register) or, in `-to`, a pin that ends none (an output port, or a data \
-                      pin with a check), or a cell with no such pin. The exception would \
-                      match nothing there. The message names the pin or cell. Use \
-                      `-through` for a pin inside a path. Severity: error.",
+                      pin with a check), or a cell with no such pin. It is left out of the \
+                      list, since the exception would match nothing there; a list left empty \
+                      matches nothing, so the exception is dropped and no check changes. The \
+                      message names the pin or cell. Use `-through` for a pin inside a path, \
+                      and `-from` the clock for a pin where a clock starts as data. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: EXC_OFF_GRAPH,
+        summary: "exception list names an object on no path",
+        explanation: "A `-from`, `-through` or `-to` list of an exception names a pin that is \
+                      not in the timing graph (it is not connected), or a cell or net with no \
+                      pin in it. No path passes the object, so it is left out of the list; a \
+                      list left empty matches nothing, so the exception is dropped and no \
+                      check changes. The message names the object. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXC_THROUGH_CLOCK,
+        summary: "exception -through names a pin of the ideal clock network",
+        explanation: "A `-through` list of an exception names a pin of the ideal clock network \
+                      (found after the clock network is traced). The network carries no data, \
+                      so no path of the exception passes the pin. The message names the first \
+                      such pin. Name a data pin, or `-from` the clock. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXC_FROM_CLOCK_PORT,
+        summary: "exception -from names the port of a clock",
+        explanation: "A `-from` list of an exception names an input port that a clock is \
+                      defined on. The clock network is ideal and carries no data, so no path \
+                      starts at the port and the exception never matches there. The message \
+                      names the port and the clock; write `-from` the clock for the paths it \
+                      launches. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXC_EDGE_CLOCK,
+        summary: "-rise_to or -fall_to names a clock",
+        explanation: "The `-rise_to` or `-fall_to` list of an exception names a clock. The \
+                      edge could be that of the capture clock or that of the data at the \
+                      endpoint, and no held source says which, so the timer does not guess. \
+                      Name the endpoint pins with `-rise_to` or `-fall_to`, or the clock with \
+                      `-to`. Severity: error.",
     },
     CodeInfo {
         code: NO_FIT,
@@ -813,6 +864,24 @@ pub const CODES: &[CodeInfo] = &[
                       gives the count and names the first ten. Severity: note.",
     },
     CodeInfo {
+        code: EXC_STATES_OVER,
+        summary: "more exception states than timing.exc_states allows",
+        explanation: "Timing exceptions split the tags of the paths they track into exception \
+                      states, and an update needed more of them than the knob \
+                      `timing.exc_states` allows. The update stops. The message gives the \
+                      limit. Use clocks or cells in the `-from` lists instead of many pins, \
+                      fewer `-through` lists, or raise the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: EXC_STATES,
+        summary: "exception states and tags of an update",
+        explanation: "The timing exceptions of the design split the tags of the paths they \
+                      track: the message gives the number of exception states (the empty one \
+                      included), the number of tags and the limit of `timing.exc_states`. \
+                      Given once per update when there is an exception state other than the \
+                      empty one. Severity: note.",
+    },
+    CodeInfo {
         code: REPORT_DIR,
         summary: "report directory or file cannot be written",
         explanation: "`timing.report` could not create its output directory or write one of \
@@ -920,13 +989,14 @@ mod tests {
                 "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
                 "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
                 "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
-                "TIM0253", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274", "TIM0275",
-                "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282",
-                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0401", "TIM0402",
-                "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
-                "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0601", "TIM0602", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706"
+                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
+                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
+                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706"
             ]
         );
     }

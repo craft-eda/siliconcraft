@@ -38,6 +38,10 @@ sc_api::knobs! {
         /// design whose departures still change then is `TIM0507`. Proposed; measured on the
         /// test pipelines, see the design page.
         latch_iterations: i64 = 16, range(1, i64::MAX), proposed, experimental, semantic;
+        /// The most exception states the tags of one update may name, the empty state
+        /// included; more is `TIM0512`. Each state splits the tags of the paths in it, so this
+        /// bounds the tag slots that timing exceptions add. Proposed; not measured.
+        exc_states: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
         /// A debug mode: after each incremental update, a full recompute runs and every value
         /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
         /// measured: a debug switch.

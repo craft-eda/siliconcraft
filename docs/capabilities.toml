@@ -756,7 +756,7 @@ need = "Exception handling through tags"
 reference = "OpenSTA"
 status = "done"
 issues = [200]
-note = "False paths, multicycle paths and maximum delays with `-from`, `-through` and `-to` are timed exactly through the exception states of tags; a maximum delay from or to an internal pin needs path segmentation and is `TIM0251`"
+note = "False paths, multicycle paths and maximum delays with `-from`, `-through` and `-to` are timed exactly through the exception states of tags, a maximum delay between ports without I/O delays too; a maximum delay from or to an internal pin needs path segmentation and is `TIM0251`"
 
 [[capability]]
 area = "Timing"

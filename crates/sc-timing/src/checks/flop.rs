@@ -181,7 +181,12 @@ fn collect(
         t0: first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge),
         state: (apply && !env.res.exceptions.is_empty())
             .then(|| env.tags.states().get(tag.exc).unwrap_or(&[])),
+        unclocked: env.res.unclocked == Some(tag.clock),
     };
+    if launch.unclocked && !apply {
+        // A path of the unclocked clock has no check but that of a maximum delay.
+        return Vec::new();
+    }
     let mut out = Vec::new();
     if ep.kind == EndKind::Output {
         output_required(env, ep, &launch, &mut out);
@@ -225,6 +230,9 @@ fn output_required(
     out: &mut Vec<(El, Rf, Capture)>,
 ) {
     let Some(range) = env.out_delays.get(&ep.vertex) else {
+        if launch.unclocked {
+            unclocked_output(env, ep, launch, out);
+        }
         return;
     };
     for d in &env.res.io_delays[range.clone()] {
@@ -260,6 +268,7 @@ fn output_required(
         let (edge_time, unc_delta) = match effect(env, launch, ep.vertex, d.clock, d.rf, kind) {
             Effect::Drop => continue,
             Effect::Max(t) => (t, unc_delta),
+            Effect::Shift(_) if launch.unclocked => continue,
             Effect::Shift(s) => (plus(edge_time, s), unc_delta),
         };
         let latency = lat(lat_el);
@@ -283,13 +292,50 @@ fn output_required(
     }
 }
 
-/// The launch a required time is for: the clock, its source edge, the nominal edge time and
-/// the exception state of the path (`None` when no exception applies).
+/// The launch a required time is for: the clock, its source edge, the nominal edge time, the
+/// exception state of the path (`None` when no exception applies) and whether the clock is
+/// the unclocked clock of maximum delays between ports (`Resolved::unclocked`).
 struct Launch<'a> {
     clock: ClockId,
     edge: Rf,
     t0: f64,
     state: Option<&'a [Entry]>,
+    unclocked: bool,
+}
+
+/// The setup check of an output port without an output delay for a path of the unclocked
+/// clock: a maximum delay `d` from an input port without an input delay, which starts the
+/// path at 0, requires it at `d` (BC09 p. 222: the delay constrains the path from the
+/// `-from` to the `-to` pin). Nothing else is checked there.
+fn unclocked_output(
+    env: &CheckEnv<'_>,
+    ep: &Endpoint,
+    launch: &Launch<'_>,
+    out: &mut Vec<(El, Rf, Capture)>,
+) {
+    for rf in Rf::ALL {
+        let Effect::Max(t) = effect(env, launch, ep.vertex, launch.clock, rf, SetupHold::Setup)
+        else {
+            continue;
+        };
+        out.push((
+            El::Late,
+            rf,
+            Capture {
+                clock: launch.clock,
+                edge: launch.edge,
+                pin_edge: launch.edge,
+                ck: None,
+                edge_time: t,
+                latency: 0.0,
+                check_delta: 0.0,
+                unc_delta: 0.0,
+                label: CheckLabel::OutputDelay,
+                required: t,
+                window_end: None,
+            },
+        ));
+    }
 }
 
 /// What the exceptions do to one check.
@@ -468,7 +514,13 @@ fn register_required(
                 };
                 let (shift, max) = match effect(env, launch, ep.vertex, clock, rf, kind) {
                     Effect::Drop => continue,
+                    // At a latch the window of a maximum delay never ends before the opening
+                    // edge.
+                    Effect::Max(t) if ep.kind == EndKind::LatchD => {
+                        (0.0, Some(t.max(launch.t0 + rel.setup)))
+                    }
                     Effect::Max(t) => (0.0, Some(t)),
+                    Effect::Shift(_) if launch.unclocked => continue,
                     Effect::Shift(s) => (s, None),
                 };
                 let (edge_time, check_delta, unc_delta, label, lat_el) = if is_setup {

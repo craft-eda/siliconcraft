@@ -15,8 +15,11 @@
 
 use std::collections::BTreeMap;
 
+use sc_api::diag::Diagnostic;
+
 use super::tags::{ExcState, Tag, TagTable};
 use super::{Arr, Env, VOut, merge_into};
+use crate::codes::EXC_STATES_OVER;
 use crate::cons::Resolved;
 use crate::cons::paths::Entry;
 use crate::types::{El, Rf, TagId};
@@ -123,25 +126,49 @@ pub(crate) fn launch(
 }
 
 /// Moves the states of the tags of the result `out` of vertex `v` past `v`; tags that become
-/// equal merge (late the larger, early the smaller arrival).
+/// equal merge (late the larger, early the smaller arrival). The moved states and the merged
+/// tags are found by maps, so a vertex with many tags costs `n log n`.
 pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
     let x = &env.res.exc_index;
     if !x.is_through(v) {
         return;
     }
     let old = std::mem::take(&mut out.tags);
+    let mut moved: BTreeMap<ExcState, ExcState> = BTreeMap::new();
+    let mut pending: BTreeMap<Vec<Entry>, ExcState> = out
+        .states
+        .iter()
+        .enumerate()
+        .map(|(k, e)| (e.clone(), ExcState(PENDING | u32::try_from(k).unwrap_or(0))))
+        .collect();
     let mut new: Vec<(Tag, Arr)> = Vec::with_capacity(old.len());
+    let mut at: BTreeMap<Tag, usize> = BTreeMap::new();
     for (mut t, a) in old {
-        if let Some(e) = x.step(&env.res.exceptions, entries(tags, out, t.exc), v) {
-            t.exc = put(tags, out, e);
-        }
-        if let Some((_, cur)) = new.iter_mut().find(|(n, _)| *n == t) {
+        t.exc = if let Some(&s) = moved.get(&t.exc) {
+            s
+        } else {
+            let s = match x.step(&env.res.exceptions, entries(tags, out, t.exc), v) {
+                None => t.exc,
+                Some(e) => match tags.states().id_of(&e) {
+                    Some(s) => s,
+                    None => *pending.entry(e.clone()).or_insert_with(|| {
+                        out.states.push(e);
+                        ExcState(PENDING | u32::try_from(out.states.len() - 1).unwrap_or(0))
+                    }),
+                },
+            };
+            moved.insert(t.exc, s);
+            s
+        };
+        if let Some(&i) = at.get(&t) {
+            let cur = &mut new[i].1;
             for el in El::ALL {
                 for rf in Rf::ALL {
                     merge_into(el, &mut cur[el.idx()][rf.idx()], a[el.idx()][rf.idx()]);
                 }
             }
         } else {
+            at.insert(t, new.len());
             new.push((t, a));
         }
     }
@@ -150,7 +177,14 @@ pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
 
 /// Interns the pending states of the results `outs` of one level, sorted by their entries, and
 /// gives their tags the IDs.
-pub(crate) fn intern_states(tags: &mut TagTable, outs: &mut [VOut]) {
+///
+/// # Errors
+/// `TIM0512` when the table would hold more than `limit` states (`timing.exc_states`).
+pub(crate) fn intern_states(
+    tags: &mut TagTable,
+    outs: &mut [VOut],
+    limit: usize,
+) -> Result<(), Diagnostic> {
     let mut fresh: Vec<Vec<Entry>> = Vec::new();
     for o in outs.iter() {
         for (t, _) in &o.tags {
@@ -160,10 +194,20 @@ pub(crate) fn intern_states(tags: &mut TagTable, outs: &mut [VOut]) {
         }
     }
     if fresh.is_empty() {
-        return;
+        return Ok(());
     }
     fresh.sort_unstable();
     fresh.dedup();
+    let total = tags.states().len() + fresh.len();
+    if total > limit {
+        return Err(Diagnostic::new(
+            EXC_STATES_OVER,
+            format!(
+                "the timing exceptions need {total} exception states, more than \
+                 `timing.exc_states` ({limit}) allows"
+            ),
+        ));
+    }
     for e in fresh {
         tags.states_mut().intern(e);
     }
@@ -186,6 +230,7 @@ pub(crate) fn intern_states(tags: &mut TagTable, outs: &mut [VOut]) {
         }
         o.states.clear();
     }
+    Ok(())
 }
 
 /// The tag of a path at a vertex from the tag it has one arc before.

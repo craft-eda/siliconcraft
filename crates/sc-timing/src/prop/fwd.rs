@@ -276,6 +276,33 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             );
             merge_into(d.el, &mut out.slew[d.el.idx()][d.rf.idx()], slew);
         }
+    } else if let Some(u) = env.res.unclocked
+        && env.res.exc_index.is_unclocked_from(vid)
+    {
+        // A port without an input delay in the `-from` of a maximum delay starts a path at 0,
+        // checked only against the maximum delay.
+        let exc = exc::launch(env, tags, &mut out, u, &[v]);
+        let base = first_edge(&env.res.clocks[u.0 as usize], Rf::Rise);
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                let Some((drive, slew, clamped)) = port_start(env, vi, el, rf) else {
+                    continue;
+                };
+                out.clamped += clamped;
+                let tag = Tag {
+                    clock: u,
+                    edge: Rf::Rise,
+                    from: Origin::Port,
+                    exc,
+                };
+                merge_into(
+                    el,
+                    &mut entry(&mut out, tag)[el.idx()][rf.idx()],
+                    base + drive,
+                );
+                merge_into(el, &mut out.slew[el.idx()][rf.idx()], slew);
+            }
+        }
     }
     for &a in g.fanin.row(vi) {
         let ai = a.0 as usize;
@@ -664,7 +691,7 @@ pub fn forward(
         let verts: Vec<u32> = range.clone().collect();
         let mut outs = eval(env, vals, tags, &verts, grain);
         // The barrier. New exception states first, then new tags, each in sorted order.
-        exc::intern_states(tags, &mut outs);
+        exc::intern_states(tags, &mut outs, env.exc_states)?;
         tags.intern_level(
             outs.iter()
                 .flat_map(|o| o.tags.iter().map(|t| t.0))

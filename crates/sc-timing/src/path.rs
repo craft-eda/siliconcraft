@@ -321,6 +321,9 @@ enum Start {
     /// An input port: the index of the input delay in the resolved constraints and the delay
     /// of its driving cell.
     Port { index: usize, drive: f64 },
+    /// An input port without an input delay that a maximum delay starts a path at, at 0: the
+    /// delay of its driving cell.
+    Unclocked { drive: f64 },
     /// The clock-to-output arc of a register.
     Launch {
         arc: ArcId,
@@ -650,6 +653,17 @@ impl Timer {
             && let Some((index, drive)) = self.port_start_of(v, tag, el, rf, x)
         {
             return Some(Step::Start(Start::Port { index, drive }));
+        }
+        if tag.from == Origin::Port
+            && Some(tag.clock) == self.res.unclocked
+            && !self.in_delays.contains_key(&v)
+            && let Some((drive, _, _)) = port_start(&self.env(), v.0 as usize, el, rf)
+            && same(
+                first_edge(&self.res.clocks[tag.clock.0 as usize], Rf::Rise) + drive,
+                x,
+            )
+        {
+            return Some(Step::Start(Start::Unclocked { drive }));
         }
         for &(_, c, pol) in self.clk.starts_at(v) {
             if tag.from != Origin::Internal {
@@ -995,6 +1009,22 @@ impl Timer {
                             clock_time,
                             latency,
                             ext_delay: Some(d.value),
+                            borrow: None,
+                        });
+                    }
+                    Start::Unclocked { drive } => {
+                        points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: clock.name.clone(),
+                            edge: tag.edge,
+                            start: hop.v,
+                            kind: StartKind::InputPort,
+                            name: self.name(hop.v),
+                            cell: None,
+                            clock_time,
+                            latency: 0.0,
+                            ext_delay: None,
                             borrow: None,
                         });
                     }

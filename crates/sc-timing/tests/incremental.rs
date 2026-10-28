@@ -92,7 +92,7 @@ enum Extra {
     /// The latches, a generated clock on half of the flops, clock groups and a tie cell whose
     /// constant nets the gates may read (`CLOCKS_SDC`).
     Clocks,
-    /// The exceptions of `EXC_SDC`.
+    /// The latches and the exceptions of `EXC_SDC`.
     Exceptions,
 }
 
@@ -123,7 +123,7 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
 /// `LATCH_SDC`) and the clock constructs of [`Extra::Clocks`].
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
-    let latches = matches!(extra, Extra::Latches | Extra::Clocks);
+    let latches = extra != Extra::None;
     let clocks = extra == Extra::Clocks;
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
@@ -600,8 +600,10 @@ fn run_edits(
     if extra == Extra::Exceptions {
         // The exceptions are there: two records for each false path, one for the rest.
         assert_eq!(t.resolved().exceptions.len(), 8);
+        // And they split tags: states other than the empty one exist.
+        assert!(t.tags().unwrap().states().len() > 1);
     }
-    let latches = extra == Extra::Latches;
+    let latches = matches!(extra, Extra::Latches | Extra::Exceptions);
     // The latches borrow: the iteration has more than one round and some setup path starts at
     // a latch that borrowed.
     let rounds = t.latch_rounds().unwrap();

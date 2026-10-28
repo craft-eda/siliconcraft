@@ -92,6 +92,8 @@ pub struct Env<'a> {
     /// The time the data of each latch that borrows leaves its data pin, by the vertex of
     /// the data pin: the borrows of the round before (`checks::latch`).
     pub seeds: &'a crate::checks::latch::Seeds,
+    /// `timing.exc_states`: the most exception states the tags may name.
+    pub exc_states: usize,
 }
 
 impl Env<'_> {
