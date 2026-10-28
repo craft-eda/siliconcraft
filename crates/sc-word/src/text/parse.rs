@@ -30,7 +30,8 @@ enum Extra {
     Hex(Span),
     Pred(crate::op::Pred),
     Num(u32),
-    Flags(u32),
+    /// The name and the flags of a register, latch or clock gate.
+    Seq(String, u32),
     Inst {
         callee: String,
         callee_span: Span,
@@ -431,8 +432,16 @@ impl<'a> P<'a> {
                 (vec![a], Extra::Num(n))
             }
             OpKind::Zext | OpKind::Sext => (self.values_n(1)?, Extra::None),
-            OpKind::Mux | OpKind::ClockGate => (self.values_n(3)?, Extra::None),
-            OpKind::Tristate | OpKind::Latch => (self.values_n(2)?, Extra::None),
+            OpKind::Mux => (self.values_n(3)?, Extra::None),
+            OpKind::ClockGate => {
+                let (name, _) = self.string("the clock gate name")?;
+                (self.values_n(3)?, Extra::Seq(name, 0))
+            }
+            OpKind::Tristate => (self.values_n(2)?, Extra::None),
+            OpKind::Latch => {
+                let (name, _) = self.string("the latch name")?;
+                (self.values_n(2)?, Extra::Seq(name, 0))
+            }
             OpKind::Reg => self.reg()?,
             OpKind::Inst => {
                 let (callee, callee_span) = self.string("the module name")?;
@@ -458,6 +467,7 @@ impl<'a> P<'a> {
     }
 
     fn reg(&mut self) -> R<(Vec<Name<'a>>, Extra)> {
+        let (name, _) = self.string("the register name")?;
         let mut args = self.values_n(2)?;
         let mut flags = 0;
         if self.is_ident("en") {
@@ -481,7 +491,7 @@ impl<'a> P<'a> {
             args.extend(self.values_n(2)?);
             flags |= REG_RESET;
         }
-        Ok((args, Extra::Flags(flags)))
+        Ok((args, Extra::Seq(name, flags)))
     }
 }
 
@@ -719,7 +729,7 @@ fn build(
                 }
                 Extra::Pred(p) => [u32::from(p.code()), 0],
                 Extra::Num(n) => [*n, 0],
-                Extra::Flags(f) => [*f, 0],
+                Extra::Seq(name, f) => [*f, ir.intern(name)],
                 Extra::Inst { name, .. } => {
                     [r.callee.map_or(NONE, WModuleId::raw), ir.intern(name)]
                 }

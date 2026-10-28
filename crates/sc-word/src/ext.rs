@@ -278,6 +278,12 @@ fn load(
                     "an instance names a module or string out of range",
                 ));
             }
+            OpKind::Reg | OpKind::Latch | OpKind::ClockGate if a1 >= n_str => {
+                return Err(r.malformed(
+                    n(OPS_ATTR),
+                    "the name of a register, latch or clock gate is not a string of the pool",
+                ));
+            }
             OpKind::Icmp if Pred::from_code(a0).is_none() => {
                 return Err(r.malformed(n(OPS_ATTR), "a comparison has an unknown predicate"));
             }

@@ -93,6 +93,10 @@ impl Printer<'_> {
             out.push_str(" = ");
         }
         out.push_str(kind_text(kind));
+        if matches!(kind, OpKind::Reg | OpKind::Latch | OpKind::ClockGate) {
+            out.push(' ');
+            quote(string(ir, attr[1]), out);
+        }
         match kind {
             OpKind::Input => {
                 out.push(' ');

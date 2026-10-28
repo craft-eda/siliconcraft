@@ -372,6 +372,7 @@ fn async_reset_value_not_const_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r1",
                 clk,
                 d,
                 en: None,
@@ -406,6 +407,7 @@ fn sync_reset_value_may_be_any_value() {
     ir.add_op(
         m,
         OpSpec::Reg {
+            name: "r2",
             clk,
             d,
             en: None,
@@ -432,6 +434,7 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r3",
                 clk,
                 d,
                 en: None,
@@ -528,6 +531,7 @@ fn reg_breaks_cycle() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r4",
                 clk,
                 d,
                 en: None,
@@ -549,7 +553,9 @@ fn latch_cycle_allowed() {
     let m = ir.add_module("top").unwrap();
     let en = input(&mut ir, m, "en", 1);
     let d = input(&mut ir, m, "d", 8);
-    let latch = ir.add_op(m, OpSpec::Latch { en, d }, None, None).unwrap();
+    let latch = ir
+        .add_op(m, OpSpec::Latch { name: "l1", en, d }, None, None)
+        .unwrap();
     let lv = val(&ir, latch);
     let not = nary(&mut ir, m, OpKind::Not, &[lv]);
     ir.set_arg(latch, 1, val(&ir, not)).unwrap();
@@ -564,7 +570,17 @@ fn clock_gate_enable_cuts_cycle() {
     let en = input(&mut ir, m, "en", 1);
     let te = konst(&mut ir, m, 1, 0);
     let cg = ir
-        .add_op(m, OpSpec::ClockGate { clk, en, te }, None, None)
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "c1",
+                clk,
+                en,
+                te,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let q = val(&ir, cg);
     ir.set_arg(cg, 1, q).unwrap();
@@ -594,6 +610,7 @@ fn callee(ir: &mut WordIr, registered: bool) -> WModuleId {
             .add_op(
                 c,
                 OpSpec::Reg {
+                    name: "r5",
                     clk,
                     d: val(ir, na),
                     en: None,
@@ -839,6 +856,7 @@ fn library_instance_in_loop_is_wrd0104() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r6",
                 clk,
                 d: g,
                 en: None,
@@ -1240,6 +1258,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
             let wa = ir.value_width(a);
             let b = pick(&ir, &pool, j, wa).unwrap();
             let one = pick(&ir, &pool, k, 1).unwrap();
+            let nm = format!("s{}", ir.op_count());
             let spec = match kind % 18 {
                 0 => OpSpec::Nary {
                     kind: OpKind::Add,
@@ -1316,6 +1335,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                         cw
                     };
                     OpSpec::Reg {
+                        name: &nm,
                         clk: pick_any(&pool, 0),
                         d: a,
                         en: (x & 4 != 0).then_some(one),
@@ -1330,8 +1350,13 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                         }),
                     }
                 }
-                11 => OpSpec::Latch { en: one, d: a },
+                11 => OpSpec::Latch {
+                    name: &nm,
+                    en: one,
+                    d: a,
+                },
                 12 => OpSpec::ClockGate {
+                    name: &nm,
                     clk: one,
                     en: one,
                     te: pick_any(&pool, 1),
@@ -1484,4 +1509,107 @@ fn value_level_diagnostics_name_the_op() {
         .unwrap();
     assert_eq!(d.payload["op"], op.raw());
     assert_eq!(d.payload["module"], "top");
+}
+
+/// A module with a register `q`, a latch `l` and a clock gate `g`, and its inputs.
+fn named_seqs() -> (WordIr, WModuleId, [OpId; 3]) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let latch = ir
+        .add_op(m, OpSpec::Latch { name: "l", en, d }, None, None)
+        .unwrap();
+    let gate = ir
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "g",
+                clk,
+                en,
+                te: en,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    (ir, m, [reg, latch, gate])
+}
+
+#[test]
+fn sequential_names_are_wrd0121() {
+    let (ir, _, [reg, latch, gate]) = named_seqs();
+    ok(&ir);
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(reg)[1])), "q");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(latch)[1])), "l");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(gate)[1])), "g");
+
+    // A repeated name: a latch called like the register.
+    let (mut ir, m, [reg, ..]) = named_seqs();
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let twin = ir
+        .add_op(m, OpSpec::Latch { name: "q", en, d }, None, None)
+        .unwrap();
+    bad(
+        &ir,
+        "WRD0121",
+        twin,
+        &format!("the name \"q\" of {twin} is already the name of {reg}"),
+    );
+
+    // An empty name.
+    let (mut ir, m, _) = named_seqs();
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let blank = ir
+        .add_op(m, OpSpec::Latch { name: "", en, d }, None, None)
+        .unwrap();
+    bad(&ir, "WRD0121", blank, &format!("{blank} has no name"));
+
+    // A name outside the string pool.
+    let (mut ir, _, [reg, ..]) = named_seqs();
+    ir.ops_attr.set(reg.raw(), [0, 9_999]);
+    bad(&ir, "WRD0121", reg, "is not a string of the pool");
+
+    // The same name in another module is fine; so is the name of a killed op.
+    let (mut ir, _, [reg, ..]) = named_seqs();
+    let other = ir.add_module("other").unwrap();
+    let clk = input(&mut ir, other, "clk", 1);
+    let d = input(&mut ir, other, "d", 8);
+    ir.add_op(
+        other,
+        OpSpec::Reg {
+            name: "q",
+            clk,
+            d,
+            en: None,
+            reset: None,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ok(&ir);
+    ir.ops_alive.set(reg.raw(), false);
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let m = ir.op_module(OpId::new(1));
+    ir.add_op(m, OpSpec::Latch { name: "q", en, d }, None, None)
+        .unwrap();
 }

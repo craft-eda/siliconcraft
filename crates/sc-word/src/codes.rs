@@ -54,6 +54,8 @@ pub const WRD0118: Code = Code::error("WRD0118");
 pub const WRD0119: Code = Code::error("WRD0119");
 /// A port op is killed.
 pub const WRD0120: Code = Code::error("WRD0120");
+/// The name of a register, latch or clock gate is not valid.
+pub const WRD0121: Code = Code::error("WRD0121");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -222,6 +224,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `input` or `output` op of a module is dead. Port indices count the ports of a module, and input `i` must be operand `i` of every instance, so a port cannot leave the module while its row stays. The message names the port. Build the module again without the port. Severity: error.",
     },
     CodeInfo {
+        code: WRD0121,
+        summary: "sequential name not valid",
+        explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, or is the name of another live register, latch or clock gate of the same module. Lowering names the bits of the element `<name>[<bit>]` and later passes pair elements by these names, so they must be non-empty and unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0201,
         summary: "syntax error in the text form",
         explanation: "The text does not follow the grammar of the Word IR text form: a stray \
@@ -318,6 +325,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 34);
+        assert_eq!(seen.len(), 35);
     }
 }

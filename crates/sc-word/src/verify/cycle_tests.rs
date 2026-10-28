@@ -82,6 +82,7 @@ fn register_and_clock_gate_cut_summary_paths() {
     let en = input(&mut ir, m, "en");
     let te = input(&mut ir, m, "te");
     let spec = OpSpec::Reg {
+        name: "r1",
         clk,
         d,
         en: None,
@@ -89,7 +90,17 @@ fn register_and_clock_gate_cut_summary_paths() {
     };
     let r = ir.add_op(m, spec, None, None).unwrap();
     let cg = ir
-        .add_op(m, OpSpec::ClockGate { clk, en, te }, None, None)
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "c1",
+                clk,
+                en,
+                te,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let g = nary(&mut ir, m, OpKind::And, &[d, en]);
     let v = val(&ir, r);
@@ -223,6 +234,7 @@ fn build(specs: &[Spec]) -> WordIr {
                 2 => nary(&mut ir, m, OpKind::Not, &[x]),
                 3 => {
                     let spec = OpSpec::Reg {
+                        name: "r2",
                         clk: pool[0],
                         d: x,
                         en: None,
@@ -232,6 +244,7 @@ fn build(specs: &[Spec]) -> WordIr {
                 }
                 _ => {
                     let spec = OpSpec::ClockGate {
+                        name: "c2",
                         clk: x,
                         en: y,
                         te: pool[0],

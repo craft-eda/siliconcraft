@@ -178,7 +178,18 @@ fn reg_checks() {
     let zero = konst(&mut ir, m, 8, 0);
     let dyn_value = input(&mut ir, m, "v", 8);
     let reg = |ir: &mut WordIr, clk, d, en, reset| {
-        ir.add_op(m, OpSpec::Reg { clk, d, en, reset }, None, None)
+        ir.add_op(
+            m,
+            OpSpec::Reg {
+                name: "r1",
+                clk,
+                d,
+                en,
+                reset,
+            },
+            None,
+            None,
+        )
     };
     let rs = |kind, signal, value| {
         Some(Reset {
@@ -189,17 +200,17 @@ fn reg_checks() {
     };
 
     let r = reg(&mut ir, clk, d, Some(en), rs(ResetKind::Async, rst, zero)).unwrap();
-    assert_eq!(ir.op_attr(r), [0b111, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0b111);
     assert_eq!(ir.op_args(r), [clk, d, en, rst, zero]);
     assert_eq!(ir.value_width(val(&ir, r)), 8);
     let r = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, rst, dyn_value)).unwrap();
-    assert_eq!(ir.op_attr(r), [0b010, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0b010);
     assert_eq!(ir.op_args(r), [clk, d, rst, dyn_value]);
     let r = reg(&mut ir, clk, d, None, None).unwrap();
-    assert_eq!(ir.op_attr(r), [0, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0);
     assert_eq!(ir.op_args(r), [clk, d]);
     let r = reg(&mut ir, clk, d, Some(en), None).unwrap();
-    assert_eq!(ir.op_attr(r), [1, 0]);
+    assert_eq!(ir.op_attr(r)[0], 1);
 
     // Widths.
     assert_eq!(code(reg(&mut ir, d, d, None, None)), "WRD0101");
@@ -231,6 +242,7 @@ fn async_reset_value_not_const_is_wrd0109() {
         let r = ir.add_op(
             m,
             OpSpec::Reg {
+                name: "r2",
                 clk,
                 d,
                 en: None,
@@ -244,6 +256,7 @@ fn async_reset_value_not_const_is_wrd0109() {
     let good = ir.add_op(
         m,
         OpSpec::Reg {
+            name: "r3",
             clk,
             d,
             en: None,
@@ -457,6 +470,7 @@ fn kill_used_op_is_wrd0001() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r4",
                 clk,
                 d,
                 en: None,
@@ -588,6 +602,7 @@ fn replace_uses_map_rejects_chain() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r5",
                 clk,
                 d: a,
                 en: None,
@@ -664,6 +679,7 @@ fn kill_ops_checks_users() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r6",
                 clk,
                 d,
                 en: None,
@@ -831,6 +847,7 @@ fn sample() -> WordIr {
         .unwrap();
     let y = val(&ir, u);
     let reg = OpSpec::Reg {
+        name: "r7",
         clk,
         d: y,
         en: Some(en),
@@ -1748,4 +1765,47 @@ fn set_extension_refuses_tags_outside_the_region_table() {
         "extension \"word\" tags datapath regions below 6, but the region table has 0 rows"
     );
     assert!(!t.design().extensions.contains_key("word"));
+}
+
+#[test]
+fn word_load_rejects_a_sequential_name_outside_the_pool() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    // The untouched value loads and keeps the name.
+    let db = db_with(vec![Arc::new(ir.clone())], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.content_eq(&ir));
+    assert_eq!(got.str(crate::StrId::new(got.op_attr(reg)[1])), "q");
+    // A name that is not a string of the pool is malformed.
+    ir.ops_attr.set(reg.raw(), [0, 9_999]);
+    let db = db_with(vec![Arc::new(ir)], 1);
+    let w = write_db(&db, &dir.path().join("b"));
+    let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("word.ops.attr"), "{}", d.message);
+    assert!(
+        d.message.contains("register, latch or clock gate"),
+        "{}",
+        d.message
+    );
 }

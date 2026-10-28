@@ -359,6 +359,11 @@ pub enum OpSpec<'a> {
     },
     /// A rising-edge register.
     Reg {
+        /// The name of the register in its module: the name of the RTL variable, with its
+        /// bit range when the register is not the whole variable. Unique among the
+        /// registers, latches and clock gates of the module; lowering names bit `i` of the
+        /// register `<name>[<i>]`, or `<name>` for a one-bit register.
+        name: &'a str,
         /// The clock, one bit.
         clk: ValueId,
         /// The data input.
@@ -370,6 +375,8 @@ pub enum OpSpec<'a> {
     },
     /// A latch.
     Latch {
+        /// The name, as for a register.
+        name: &'a str,
         /// The enable, one bit.
         en: ValueId,
         /// The data input.
@@ -377,6 +384,8 @@ pub enum OpSpec<'a> {
     },
     /// A clock gate.
     ClockGate {
+        /// The name, as for a register.
+        name: &'a str,
         /// The clock.
         clk: ValueId,
         /// The enable.

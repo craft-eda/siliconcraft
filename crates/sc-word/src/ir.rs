@@ -78,6 +78,8 @@ enum Attr<'a> {
     Port(&'a str, OpKind),
     Const(&'a Bits),
     Inst(WModuleId, &'a str),
+    /// The flags (registers only) and the name of a register, latch or clock gate.
+    Seq(u32, &'a str),
 }
 
 /// An op that passed the local rules.
@@ -459,6 +461,7 @@ impl WordIr {
                 [start, self.consts_words.len() - start]
             }
             Attr::Inst(callee, name) => [callee.raw(), self.intern(name)],
+            Attr::Seq(flags, name) => [flags, self.intern(name)],
         };
         Ok(self.add_op_unchecked(
             m,
@@ -746,8 +749,14 @@ impl WordIr {
                 }
                 Ok(Shape::plain(OpKind::Tristate, vec![en, data], [0, 0], wd))
             }
-            OpSpec::Reg { clk, d, en, reset } => self.plan_reg(m, clk, d, en, reset),
-            OpSpec::Latch { en, d } => {
+            OpSpec::Reg {
+                name,
+                clk,
+                d,
+                en,
+                reset,
+            } => self.plan_reg(m, name, clk, d, en, reset),
+            OpSpec::Latch { name, en, d } => {
                 let (we, wd) = (self.live_in(m, en)?, self.live_in(m, d)?);
                 if we != 1 {
                     return Err(err(
@@ -755,21 +764,26 @@ impl WordIr {
                         format!("word.latch: the enable has width {we}"),
                     ));
                 }
-                Ok(Shape::plain(OpKind::Latch, vec![en, d], [0, 0], wd))
+                Ok(Shape {
+                    kind: OpKind::Latch,
+                    args: vec![en, d],
+                    attr: Attr::Seq(0, name),
+                    results: vec![wd],
+                })
             }
-            OpSpec::ClockGate { clk, en, te } => {
+            OpSpec::ClockGate { name, clk, en, te } => {
                 for (n, v) in [("clk", clk), ("en", en), ("te", te)] {
                     let w = self.live_in(m, v)?;
                     if w != 1 {
                         return Err(err(WRD0101, format!("word.clock_gate: {n} has width {w}")));
                     }
                 }
-                Ok(Shape::plain(
-                    OpKind::ClockGate,
-                    vec![clk, en, te],
-                    [0, 0],
-                    1,
-                ))
+                Ok(Shape {
+                    kind: OpKind::ClockGate,
+                    args: vec![clk, en, te],
+                    attr: Attr::Seq(0, name),
+                    results: vec![1],
+                })
             }
             OpSpec::Inst { callee, name, args } => self.plan_inst(m, callee, name, args),
         }
@@ -843,6 +857,7 @@ impl WordIr {
     fn plan_reg<'s>(
         &self,
         m: WModuleId,
+        name: &'s str,
         clk: ValueId,
         d: ValueId,
         en: Option<ValueId>,
@@ -889,7 +904,12 @@ impl WordIr {
                 flags |= REG_ASYNC;
             }
         }
-        Ok(Shape::plain(OpKind::Reg, args, [flags, 0], wd))
+        Ok(Shape {
+            kind: OpKind::Reg,
+            args,
+            attr: Attr::Seq(flags, name),
+            results: vec![wd],
+        })
     }
 
     fn plan_inst<'s>(
@@ -1249,7 +1269,7 @@ impl WordIr {
                 a[1] == b[1] && self.str(StrId::new(a[0])) == o.str(StrId::new(b[0]))
             }
             OpKind::Const => self.const_bits(op) == o.const_bits(op),
-            OpKind::Inst => {
+            OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
                 let (a, b) = (self.op_attr(op), o.op_attr(op));
                 a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))
             }

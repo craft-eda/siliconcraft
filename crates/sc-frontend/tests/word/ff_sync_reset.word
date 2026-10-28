@@ -9,10 +9,10 @@ module "ff_sync_reset" {
   %6 = add %10, %5 : i4 loc "ff_sync_reset.sv" 433..445
   %7 = mux %1, %3, %2 : i8 loc "ff_sync_reset.sv" 332..454
   %8 = mux %1, %4, %6 : i4 loc "ff_sync_reset.sv" 332..454
-  %9 = reg %0, %7 : i8 loc "ff_sync_reset.sv" 297..460
-  %10 = reg %0, %8 : i4 loc "ff_sync_reset.sv" 297..460
-  %11 = reg %0, %12 : i8 loc "ff_sync_reset.sv" 464..536
-  %12 = reg %0, %2 : i8 loc "ff_sync_reset.sv" 464..536
+  %9 = reg "q" %0, %7 : i8 loc "ff_sync_reset.sv" 297..460
+  %10 = reg "count" %0, %8 : i4 loc "ff_sync_reset.sv" 297..460
+  %11 = reg "stage2" %0, %12 : i8 loc "ff_sync_reset.sv" 464..536
+  %12 = reg "stage1" %0, %2 : i8 loc "ff_sync_reset.sv" 464..536
   output "q" %9 loc "ff_sync_reset.sv" 206..207
   output "count" %10 loc "ff_sync_reset.sv" 232..237
   output "stage2" %11 loc "ff_sync_reset.sv" 262..268

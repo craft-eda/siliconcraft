@@ -25,7 +25,7 @@ module "top" {
   %1 = input "x" : i8
   %2 = const 0x2a : i8
   %3 = inst "sub" "u0" (%1, %2) : i8
-  %4 = reg %0, %3 en %5 rst async %6, %2 : i8 loc "top.sv" 120..131
+  %4 = reg "q" %0, %3 en %5 rst async %6, %2 : i8 loc "top.sv" 120..131
   %5 = input "en" : i1
   %6 = input "rst" : i1
   output "q" %4
@@ -78,12 +78,12 @@ module "ops" {
   %40 = concat %2, %2 : i2
   %41 = onehot_mux %40, %0, %1 : i8
   %42 = tristate %2, %0 : i8
-  %43 = reg %2, %0 : i8
-  %44 = reg %2, %0 en %2 : i8
-  %45 = reg %2, %0 rst sync %2, %4 : i8
-  %46 = reg %2, %0 en %2 rst async %2, %4 : i8
-  %47 = latch %2, %0 : i8
-  %48 = clock_gate %2, %2, %2 : i1
+  %43 = reg "r1" %2, %0 : i8
+  %44 = reg "r2" %2, %0 en %2 : i8
+  %45 = reg "r3" %2, %0 rst sync %2, %4 : i8
+  %46 = reg "r4" %2, %0 en %2 rst async %2, %4 : i8
+  %47 = latch "l1" %2, %0 : i8
+  %48 = clock_gate "g1" %2, %2, %2 : i1
   output "y" %6
   output "z" %39
 }
@@ -114,7 +114,7 @@ const FORWARD: &str = r#"sc.word 1
 module "fw" {
   %0 = input "clk" : i1
   %1 = input "x" : i8
-  %2 = reg %0, %3 : i8
+  %2 = reg "q" %0, %3 : i8
   %3 = add %2, %1 : i8
   output "q" %2
 }
@@ -1010,4 +1010,22 @@ proptest! {
     fn mutated_examples_never_panic(d in mutated()) {
         crate::fuzz::text(&d);
     }
+}
+
+#[test]
+fn sequential_ops_carry_their_names_in_the_text() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i8\n  %2 = reg \"cnt[7:4]\" %0, %1 : i8\n  %3 = latch \"hold\" %0, %1 : i8\n  %4 = clock_gate \"icg\" %0, %0, %0 : i1\n  output \"o\" %2\n}\n";
+    let (ir, _) = read(text).unwrap();
+    let m = ir.modules()[0];
+    let ops = ir.ops_of(m);
+    let names: Vec<&str> = ops[2..5]
+        .iter()
+        .map(|o| ir.str(crate::StrId::new(ir.op_attr(*o)[1])))
+        .collect();
+    assert_eq!(names, ["cnt[7:4]", "hold", "icg"]);
+    assert_eq!(round(text), text);
+    // A register without a name is a syntax error.
+    let bad = text.replace("reg \"cnt[7:4]\" ", "reg ");
+    let d = read(&bad).unwrap_err();
+    assert_eq!(d[0].code().as_str(), "WRD0201");
 }

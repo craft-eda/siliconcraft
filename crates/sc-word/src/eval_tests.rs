@@ -1124,6 +1124,7 @@ fn state(en: bool, reset: Option<ResetKind>) -> State {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r1",
                 clk: ins[0],
                 d: ins[1],
                 en: en.then_some(ins[2]),
@@ -1141,6 +1142,7 @@ fn state(en: bool, reset: Option<ResetKind>) -> State {
         .add_op(
             m,
             OpSpec::Latch {
+                name: "l1",
                 en: ins[2],
                 d: ins[1],
             },
@@ -1427,6 +1429,7 @@ fn gate() -> (WordIr, WModuleId, Vec<ValueId>, OpId) {
         .add_op(
             m,
             OpSpec::ClockGate {
+                name: "c1",
                 clk: ins[0],
                 en: ins[1],
                 te: ins[2],

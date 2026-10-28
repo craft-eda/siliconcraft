@@ -95,6 +95,21 @@ fn var_name(cx: &Cx<'_>, var: u32) -> String {
         .map_or_else(|| format!("variable {var}"), |v| v.name.clone())
 }
 
+/// The name of the sequential element that holds bits `a..b` of `var`: the name of the
+/// variable when the element is all of it, else with its bit range, `q[3]` or `q[7:4]`. Bit
+/// `i` of the element is later named `<name>[<i>]`.
+fn seq_name(cx: &Cx<'_>, d: &mut Drivers<'_>, var: u32, a: u32, b: u32) -> R<String> {
+    let base = var_name(cx, var);
+    let width = d.width(cx, var)?;
+    Ok(if a == 0 && b == width {
+        base
+    } else if b - a == 1 {
+        format!("{base}[{a}]")
+    } else {
+        format!("{base}[{}:{a}]", b - 1)
+    })
+}
+
 /// The variables that expression `root` reads.
 fn refs(cx: &Cx<'_>, root: u32) -> R<BTreeSet<u32>> {
     let mut out = BTreeSet::new();
@@ -614,7 +629,16 @@ fn comb(
                 parts.push(v);
             } else {
                 let en = asg.unwrap_or(Cond::Never).value(cx, &span)?;
-                parts.push(op(cx, OpSpec::Latch { en, d: v }, &span)?);
+                let name = seq_name(cx, d, var, a, b)?;
+                parts.push(op(
+                    cx,
+                    OpSpec::Latch {
+                        name: &name,
+                        en,
+                        d: v,
+                    },
+                    &span,
+                )?);
                 latched.entry(var).or_default().push((a, b));
             }
         }
@@ -1252,9 +1276,11 @@ fn ff(
                 }
                 (None, _) => (next, None),
             };
+            let name = seq_name(cx, d, var, ga, gb)?;
             outs.push(op(
                 cx,
                 OpSpec::Reg {
+                    name: &name,
                     clk,
                     d: din,
                     en: None,

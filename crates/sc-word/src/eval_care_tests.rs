@@ -644,6 +644,7 @@ fn seq(w: u32, en: bool, reset: Option<ResetKind>) -> Seq {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r1",
                 clk: ins[0],
                 d: ins[1],
                 en: en.then_some(ins[2]),
@@ -661,6 +662,7 @@ fn seq(w: u32, en: bool, reset: Option<ResetKind>) -> Seq {
         .add_op(
             m,
             OpSpec::Latch {
+                name: "l1",
                 en: ins[2],
                 d: ins[1],
             },
@@ -672,6 +674,7 @@ fn seq(w: u32, en: bool, reset: Option<ResetKind>) -> Seq {
         .add_op(
             m,
             OpSpec::ClockGate {
+                name: "c1",
                 clk: ins[0],
                 en: ins[2],
                 te: ins[4],

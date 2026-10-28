@@ -3,12 +3,12 @@ module "static_generate" {
   %0 = input "clk" : i1 loc "static_generate.sv" 174..177
   %1 = const 0x1 : i4 loc "static_generate.sv" 345..349
   %2 = add %4, %1 : i4 loc "static_generate.sv" 341..349
-  %3 = reg %0, %2 : i4 loc "static_generate.sv" 273..372
-  %4 = reg %0, %2 : i4 loc "static_generate.sv" 273..372
+  %3 = reg "g[0].o" %0, %2 : i4 loc "static_generate.sv" 273..372
+  %4 = reg "g[0].cnt.c" %0, %2 : i4 loc "static_generate.sv" 273..372
   %5 = const 0x1 : i4 loc "static_generate.sv" 345..349
   %6 = add %8, %5 : i4 loc "static_generate.sv" 341..349
-  %7 = reg %0, %6 : i4 loc "static_generate.sv" 273..372
-  %8 = reg %0, %6 : i4 loc "static_generate.sv" 273..372
+  %7 = reg "g[1].o" %0, %6 : i4 loc "static_generate.sv" 273..372
+  %8 = reg "g[1].cnt.c" %0, %6 : i4 loc "static_generate.sv" 273..372
   %9 = concat %7, %3 : i8 loc "static_generate.sv" 202..203
   output "q" %9 loc "static_generate.sv" 202..203
 }
