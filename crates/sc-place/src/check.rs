@@ -35,6 +35,10 @@ pub const NAMES_KEPT: usize = 10;
 /// A count of exactly this many pairs is not truncated.
 pub const OVERLAP_PAIR_CAP: u64 = 1 << 22;
 
+/// Height classes of the overlap sweep: class `k` holds items up to `2^k` rows tall, so the
+/// last class reaches `2^41` rows.
+const HEIGHT_CLASSES: usize = 42;
+
 /// All violations of one kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
@@ -454,7 +458,7 @@ fn sweep(
     let items = &*items;
     // Items still to the right of the sweep line, by right edge.
     let mut ends: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
-    let mut classes: Vec<BTreeSet<(i64, usize)>> = vec![BTreeSet::new(); 42];
+    let mut classes: Vec<BTreeSet<(i64, usize)>> = vec![BTreeSet::new(); HEIGHT_CLASSES];
     for (q, it) in items.iter().enumerate() {
         while let Some(&Reverse((x1, a))) = ends.peek() {
             if x1 > it.x0 {

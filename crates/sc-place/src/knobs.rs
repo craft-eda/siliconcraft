@@ -1,8 +1,8 @@
-//! The knob namespaces of placement: `place.global`, `place.mlg` and `place.dp`.
+//! The knob namespaces of placement: `place.global`, `place.mlg`, `place.dp` and `place.timing`.
 //! [`PlaceGlobalKnobs`] and [`PlaceMlgKnobs`] declare the first two to the registry;
 //! [`PlaceGlobalKnobs::global_knobs`] and [`PlaceMlgKnobs::mlg_knobs`] convert them to
 //! [`GlobalKnobs`] and [`MlgKnobs`], which the engine reads and checks. [`DpKnobs`]
-//! declares the third and checks its ranges.
+//! declares the third and checks its ranges, and [`PlaceTimingKnobs`] declares the fourth.
 
 use sc_api::diag::Diagnostic;
 
@@ -577,10 +577,6 @@ impl PlaceTimingKnobs {
         (count(self.start_iter), count(self.interval).max(1))
     }
 }
-
-/// Knobs of `place.legalize` (namespace `place.lg`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LgKnobs;
 
 #[cfg(test)]
 mod tests {
