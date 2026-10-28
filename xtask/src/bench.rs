@@ -45,9 +45,23 @@ pub enum Suite {
         /// benchmarks (all when none is named), then `hpwl.pl` and `legal2.pl` on the written
         /// `.pl`. Prints the HPWL (the script and ours), its ratio to the reference table, the
         /// legality, the global placement iterations, overflow, backtracks and work units, and
-        /// the wall time and peak memory of every step. Needs `SC_ISPD2005_SCRIPTS`.
-        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check"])]
+        /// the wall time and peak memory of every step. Ends with the gate: every placement legal
+        /// by `legal2.pl`, the geometric mean of the ratios to the reference table at most 1.05
+        /// and each ratio at most 1.10; a miss is a non-zero exit. Needs `SC_ISPD2005_SCRIPTS`.
+        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place_determinism", "place_sweep"])]
         place: Option<Vec<String>>,
+        /// Run the determinism gate on this benchmark: the placement flow at 1 and 16 threads and
+        /// resumed from each step that stores a checkpoint, with equal checkpoint hashes per step
+        /// and the same written `.pl`. Builds the release `sc`.
+        #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only", "contest_check", "place", "place_sweep"])]
+        place_determinism: Option<String>,
+        /// Measure the `place.dp` defaults: the flow up to legalisation on these benchmarks (all
+        /// when none is named), then detailed placement once per setting, one knob changed at a
+        /// time. A name with `=` is a combined setting, a comma separated list of `place.dp`
+        /// `knob=value`; with any, only the default and those settings run. Prints HPWL, wall time
+        /// and the load average of each.
+        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place", "place_determinism"])]
+        place_sweep: Option<Vec<String>>,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -447,10 +461,18 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             place: Some(names), ..
         } => return crate::place::ispd::run(root, names),
         Suite::Ispd2005 {
+            place_determinism: Some(name),
+            ..
+        } => return crate::place::ispd::determinism(root, name),
+        Suite::Ispd2005 {
+            place_sweep: Some(names),
+            ..
+        } => return crate::place::ispd::sweep(root, names),
+        Suite::Ispd2005 {
             load,
             only,
             contest_check,
-            place: None,
+            ..
         } => (load, only, contest_check),
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth {

@@ -691,9 +691,9 @@ area = "Placement"
 name = "ISPD 2005 HPWL and legality gate"
 need = "Benchmark-driven QoR"
 reference = "none"
-status = "in-progress"
+status = "done"
 issues = [193, 184]
-note = "`cargo xtask bench ispd2005 --place` checks HPWL and legality on the eight benchmarks, outside CI"
+note = "`cargo xtask bench ispd2005 --place` enforces legality by `legal2.pl`, a geometric mean of the HPWL ratios of at most 1.05 and each ratio at most 1.10 against DP19 Table 2, outside CI"
 
 [[capability]]
 area = "Timing"
@@ -1440,7 +1440,7 @@ need = "QoR regression"
 reference = "ORFS designs"
 status = "in-progress"
 issues = [193, 69, 109, 88]
-note = "`cargo xtask bench ispd2005` runs; synthesis and macro gates do not exist"
+note = "The ISPD 2005 placement gate and its determinism gate run (`cargo xtask bench ispd2005`), outside CI; synthesis and macro gates do not exist"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"

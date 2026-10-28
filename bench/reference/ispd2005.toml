@@ -6,8 +6,7 @@ doi = "10.1145/3316781.3317803"
 table = "Table 2: Experimental results on ISPD 2005 benchmarks [22]."
 metric = "HPWL after detailed placement (DREAMPlace column)"
 unit = "not printed in the table; hpwl.pl prints the table value times scale"
-# Provisional; confirmed by the HPWL gate (the placement quality task). Evidence so far:
-# hpwl.pl gives 104924229 on the unplaced adaptec1 .pl (104.92 at this scale, against 73.30
+# Evidence: hpwl.pl gives 104924229 on the unplaced adaptec1 .pl (104.92 at this scale, against 73.30
 # for the placed result); see `cargo xtask bench ispd2005 --contest-check adaptec1`.
 scale = 1e6
 

@@ -629,7 +629,12 @@ fn dp_bits_1_8_16() {
     let db = big();
     let (m, _) = model(&db);
     assert_legal(&m, &m.objs.at, &m.objs.orient);
-    let k = knobs(|k| k.rounds = 3);
+    // The window is fixed here: the number of sets this random design gives depends on it, and
+    // the test needs many.
+    let k = knobs(|k| {
+        k.rounds = 3;
+        k.ism_window = 8;
+    });
     let go = || {
         let (pos, orient, stats) = detailed(&m, &m.objs.at, &k, &Job::new(None)).unwrap();
         (

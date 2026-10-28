@@ -465,7 +465,8 @@ sc_api::knobs! {
     /// Knobs of `place.detailed` (namespace `place.dp`). The paper (Pan, Viswanathan, Chu,
     /// ICCAD 2005) prints the window size of local re-ordering and no other default: it
     /// repeats the passes "until no significant improvement" (Fig. 1, p. 2). The other
-    /// defaults are `proposed` until measured on the benchmark designs.
+    /// defaults are swept on ISPD 2005 adaptec1 to adaptec4 (`placement-quality`); `rounds`,
+    /// `min_gain`, `candidates` and `ism_window` keep fast values (the owner prefers run time).
     pub struct DpKnobs in "place.dp" {
         /// The most passes. A pass proposes moves in parallel against the placement at its
         /// start and commits those that do not conflict; 0 changes nothing.
@@ -480,22 +481,22 @@ sc_api::knobs! {
         /// Nets with more pins than this are left out of the optimal region, of the gain and
         /// of the conflicts between moves, so one clock net does not serialise a pass. The
         /// reported gain is exact for the other nets.
-        net_degree_max: i64 = 1000, range(2, 1_000_000_000), proposed, experimental, semantic;
+        net_degree_max: i64 = 1000, range(2, 1_000_000_000), measured("ISPD 2005 adaptec1 to adaptec4, placement-quality"), experimental, semantic;
         /// Whether a pass runs global swap.
-        swap: bool = true, any, proposed, experimental, semantic;
+        swap: bool = true, any, measured("ISPD 2005 adaptec1 to adaptec4, placement-quality"), experimental, semantic;
         /// Whether a pass runs local re-ordering.
-        reorder: bool = true, any, proposed, experimental, semantic;
+        reorder: bool = true, any, measured("ISPD 2005 adaptec1 to adaptec4, placement-quality"), experimental, semantic;
         /// The number of consecutive cells of a segment that local re-ordering permutes: the
         /// paper sets 3 (page 4, section III-C) and finds 2 too constrained and 4 four times
         /// slower with little more gain.
         window: i64 = 3, range(2, 4), literature("Pan, Viswanathan, Chu, ICCAD 2005, section III-C, page 4"), experimental, semantic;
         /// Whether a pass runs independent-set matching (cells of one width with no net in
         /// common are matched to each other's places by a linear assignment).
-        ism: bool = true, any, proposed, experimental, semantic;
+        ism: bool = true, any, measured("ISPD 2005 adaptec1 to adaptec4, placement-quality"), experimental, semantic;
         /// The most cells in one independent set. ABCDPlace (Lin et al., TCAD 2020, page 3)
         /// limits the set "usually" to around 100; NTUplace3 (Chen et al., TCAD 2008, page
         /// 1235) finds the matching fast below 100 cells.
-        ism_size: i64 = 100, range(2, 1024), proposed, experimental, semantic;
+        ism_size: i64 = 100, range(2, 1024), measured("ISPD 2005 adaptec1 to adaptec4, placement-quality"), experimental, semantic;
         /// The side of the window that gathers the cells of a set, in row heights. A set
         /// takes cells of the seed's window and the eight next to it.
         ism_window: i64 = 8, range(1, 1000), proposed, experimental, semantic;

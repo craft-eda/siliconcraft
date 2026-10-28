@@ -107,6 +107,7 @@ export default defineConfig({
                 "design/floorplan-and-placement/global-placement",
                 "design/floorplan-and-placement/legalisation",
                 "design/floorplan-and-placement/detailed-placement",
+                "design/floorplan-and-placement/placement-quality",
               ],
             },
             {

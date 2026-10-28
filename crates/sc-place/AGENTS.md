@@ -6,7 +6,7 @@ Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placeme
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`, and `rustfft` (pinned) and `libm` for the transforms, and `pathfinding` (pinned, `kuhn_munkres` for the assignment of matching). `sc-io` and `sc-libbuild` are dev-dependencies of the tests (Bookshelf fixtures).
 - Codes use the prefix `PLC`, in `CODES`. Ranges: `PLC00xx` model, `PLC01xx` checker, `PLC0201` to `PLC0203` wirelength, `PLC0301` spectral (bin count), `PLC0311` to `PLC0315` density, `PLC0401` to `PLC0406` solver (`PLC0404` retired, never reused), `PLC0501` to `PLC0504` mixed size, `PLC0601` to `PLC0604` legalisation, `PLC0701` to `PLC0703` swap and reordering, `PLC0751` and `PLC0752` matching; later work takes more of `04xx`, more of `05xx`, more of `06xx`, more of `070x`, more of `075x`, `08xx` timing weights.
-- Design pages: `design/floorplan-and-placement/placement-model.md`, `design/floorplan-and-placement/global-placement.md`, `design/floorplan-and-placement/legalisation.md`, `design/floorplan-and-placement/detailed-placement.md`. Test: `nix develop -c cargo nextest run -p sc-place`.
+- Design pages: `design/floorplan-and-placement/placement-model.md`, `design/floorplan-and-placement/global-placement.md`, `design/floorplan-and-placement/legalisation.md`, `design/floorplan-and-placement/detailed-placement.md`, `design/floorplan-and-placement/placement-quality.md` (the ISPD 2005 gate, the determinism gate and the measured defaults). Test: `nix develop -c cargo nextest run -p sc-place`.
 
 ## Invariants
 
