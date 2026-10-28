@@ -198,7 +198,7 @@ pub(super) fn reads(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.insert(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out.into_iter().collect())
 }

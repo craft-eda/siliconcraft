@@ -359,7 +359,7 @@ pub(crate) fn effects(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
             Step::Enter(i, cond) => {
                 let e = expr_node(cx, i)?;
                 steps.push(Step::Exit(i, cond));
-                let kids = expr_kids(e);
+                let kids = expr_kids(cx, e);
                 // The operands that may not run.
                 let from = match e {
                     Expr::Cond { .. }
@@ -425,7 +425,7 @@ fn refs(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.push(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out)
 }

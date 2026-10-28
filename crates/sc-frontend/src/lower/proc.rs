@@ -104,7 +104,7 @@ fn refs(cx: &Cx<'_>, root: u32) -> R<BTreeSet<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.insert(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out)
 }
@@ -237,7 +237,7 @@ fn scan_expr(
             }
             _ => {}
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(())
 }

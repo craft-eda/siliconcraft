@@ -1508,9 +1508,9 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
         // A constant condition without x or z bits takes one operand and the other is not
         // lowered, so a read in the operand that is never selected makes no path (IEEE
         // 1800-2023 11.4.11).
-        Expr::Cond { c, a, b, .. } => match cval(cx, *c)? {
-            Some(k) if !k.has_xz() => Plan::Kids(vec![if any_set(&k.v) { *a } else { *b }]),
-            _ => Plan::Kids(vec![*c, *a, *b]),
+        Expr::Cond { c, a, b, .. } => match support::taken_arm(cx, *c, *a, *b) {
+            Some(arm) => Plan::Kids(vec![arm]),
+            None => Plan::Kids(vec![*c, *a, *b]),
         },
         Expr::Inside { a, items, .. } => {
             let mut kids = vec![*a];

@@ -51,6 +51,7 @@
 #include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/types/AllTypes.h"
 #include "slang/ast/types/NetType.h"
+#include "slang/ast/types/TypePrinter.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
 #include "slang/diagnostics/Diagnostics.h"
 #include "slang/diagnostics/LookupDiags.h"
@@ -1196,10 +1197,18 @@ uint32_t Emitter::exprInner(const Expression& e) {
                 widths.assign(base.elements().size(),
                               static_cast<uint32_t>(ct.as<PackedArrayType>().elementType.getBitWidth()));
             }
+            // An invalid element whose member width is unknown (a packed union, or a count that
+            // differs) cannot be sized alone: the whole pattern stands in as a zero of the width
+            // of its type, which no width check can fault.
+            for (size_t k = 0; k < base.elements().size(); k++) {
+                if (base.elements()[k]->bad() && (k >= widths.size() || widths[k] == 0))
+                    return pushConst(SVInt(static_cast<bitwidth_t>(e.type->getBitWidth()), 0, false),
+                                     *ty, sp);
+            }
             for (uint64_t t = 0; t < times; t++) {
                 size_t k = 0;
                 for (auto* el : base.elements()) {
-                    if (el->bad() && k < widths.size() && widths[k] > 0) {
+                    if (el->bad()) {
                         items.push_back(pushConst(SVInt(widths[k], 0, false),
                                                   bitsType(widths[k], false, e.type->isFourState()),
                                                   spanOf(el->sourceRange)));
@@ -2404,6 +2413,16 @@ void Emitter::walkInstances(const InstanceBodySymbol& body,
     });
 }
 
+// The key of a type parameter value: the type with every typedef expanded, at every depth, so
+// that two typedefs of the same name and path but different content differ. Two identical
+// anonymous types of different places may get different keys; that only splits a module.
+static std::string typeKey(const Type& t) {
+    TypePrinter printer;
+    printer.options.skipTypeDefs = true;
+    printer.append(t.getCanonicalType());
+    return printer.toString();
+}
+
 std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
     std::string key(body.getDefinition().name);
     key += "(";
@@ -2416,7 +2435,7 @@ std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
         if (p->symbol.kind == SymbolKind::Parameter)
             key += p->symbol.as<ParameterSymbol>().getValue().toString();
         else if (p->symbol.kind == SymbolKind::TypeParameter)
-            key += p->symbol.as<TypeParameterSymbol>().targetType.getType().getCanonicalType().toString();
+            key += typeKey(p->symbol.as<TypeParameterSymbol>().targetType.getType());
     }
     return key + ")";
 }

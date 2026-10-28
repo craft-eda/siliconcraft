@@ -958,7 +958,10 @@ pub(crate) fn expr_span(e: &Expr) -> Span {
 }
 
 /// Every operand of an expression node, in evaluation order.
-pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
+///
+/// A conditional with a constant condition without x or z bits has only the operand it takes
+/// (see [`taken_arm`]); the dead operand is no read.
+pub(crate) fn expr_kids(cx: &Cx<'_>, e: &Expr) -> Vec<u32> {
     match e {
         Expr::Const { .. } | Expr::Ref { .. } | Expr::Unsupported { .. } => Vec::new(),
         Expr::Unary { a, .. }
@@ -975,7 +978,10 @@ pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
             base: a, start: b, ..
         }
         | Expr::Assign { lhs: a, rhs: b, .. } => vec![*a, *b],
-        Expr::Cond { c, a, b, .. } => vec![*c, *a, *b],
+        Expr::Cond { c, a, b, .. } => match taken_arm(cx, *c, *a, *b) {
+            Some(arm) => vec![arm],
+            None => vec![*c, *a, *b],
+        },
         Expr::Inside { a, items, .. } => {
             let mut v = vec![*a];
             for it in items {
@@ -986,5 +992,14 @@ pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
         }
         Expr::Concat { items, .. } | Expr::Pattern { items, .. } => items.clone(),
         Expr::Call { args, .. } | Expr::Sys { args, .. } => args.clone(),
+    }
+}
+
+/// The operand that a conditional with the condition `c` takes when `c` is a constant without x
+/// or z bits (IEEE 1800-2023 11.4.11), else `None`.
+pub(crate) fn taken_arm(cx: &Cx<'_>, c: u32, a: u32, b: u32) -> Option<u32> {
+    match super::cval(cx, c) {
+        Ok(Some(k)) if !k.has_xz() => Some(if super::any_set(&k.v) { a } else { b }),
+        _ => None,
     }
 }

@@ -1,5 +1,7 @@
-// A struct pattern with `default: '0` fills an enum member with the width of the enum, not of
-// the unbased unsized literal.
+// An error case, kept to check that the diagnostic of slang survives. `default: '0` assigns an
+// integer to an enum member, which slang rejects (NoImplicitConversion). The stand-in of the
+// invalid element has the width of the member, so that no width check of the exchange fires
+// before that diagnostic is reported.
 package pk;
   typedef enum logic [1:0] {
     Bist = 2'b00,

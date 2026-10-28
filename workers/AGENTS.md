@@ -16,6 +16,7 @@ Worker binaries: pinned programs that run as separate processes, one job each, b
 - The 12 slang limits come from the request and equal slang's defaults at the pin.
 - Exit 0 when the exchange is written, also when slang reports errors. Exit 2 with a message on standard error when the request is not valid. The output file exists, empty, before any other work.
 - A construct record names a row that is not supported (`useKind` throws otherwise, and `no_record_names_a_supported_row` scans `emit.cpp`); a value with no row is the worker error `UnsupportedByWorker`.
+- A module is the pair (definition, parameter values); a type parameter counts by its type with every typedef expanded at every depth (`typeKey`), never by a typedef name. Identical anonymous types of different places may get different keys: that only splits a module, never merges two.
 - A static variable of a procedural block is a variable of the module, named by its block path. A subroutine is sent when a call reaches it.
 - A struct member with an initial assignment carries it (`init` of the field); a variable of such a type with no initial value of its own gets the default value of the type as its `init` (IEEE 1800-2023 7.2.2), except a net and an input port.
 - A construct outside the schema is a construct record; where a node is needed it is an `unsupported` node, and its subtree is not sent. A node that slang marks invalid is a placeholder (constant 0, empty statement); the error is in the diagnostics.
