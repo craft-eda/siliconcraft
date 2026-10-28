@@ -5,6 +5,6 @@ module "ff" {
   %2 = input "d" : i4 loc "test.sv" 0..0
   %3 = const 0x0 : i4 loc "test.sv" 0..0
   %4 = not %1 : i1 loc "test.sv" 0..0
-  %5 = reg "q" %0, %2 rst async %4, %3 : i4 loc "test.sv" 0..0
+  %5 = reg "q[3:0]" %0, %2 rst async %4, %3 : i4 loc "test.sv" 0..0
   output "q" %5 loc "test.sv" 0..0
 }

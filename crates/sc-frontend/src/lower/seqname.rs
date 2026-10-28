@@ -6,6 +6,8 @@
 //! of element 3 of an unpacked array of vectors, `s.f[2]` for a bit of a struct member. The
 //! form is that of `sc_word::bit_names`.
 
+use std::fmt::Write as _;
+
 use sc_word::MAX_WIDTH;
 
 use super::name::Layouts;
@@ -74,7 +76,9 @@ impl Piece {
         let mut out = base.to_owned();
         for s in &self.prefix {
             match s {
-                Step::Index(i) => out.push_str(&format!("[{i}]")),
+                Step::Index(i) => {
+                    let _ = write!(out, "[{i}]");
+                }
                 Step::Field(f) => {
                     out.push('.');
                     out.push_str(f);
@@ -83,8 +87,12 @@ impl Piece {
         }
         for s in &self.sels {
             match s {
-                Sel::Index(i) => out.push_str(&format!("[{i}]")),
-                Sel::Range(a, b) => out.push_str(&format!("[{a}:{b}]")),
+                Sel::Index(i) => {
+                    let _ = write!(out, "[{i}]");
+                }
+                Sel::Range(a, b) => {
+                    let _ = write!(out, "[{a}:{b}]");
+                }
             }
         }
         out

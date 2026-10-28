@@ -11,6 +11,8 @@
 //! Examples: `q[7:4]` names `q[7]`, `q[6]`, `q[5]` and `q[4]`; for `logic [0:7] q`, `q[0:3]`
 //! names `q[0]` to `q[3]`; `s.f[3:0],s.g` names five bits.
 
+use std::fmt::Write as _;
+
 /// A selector of a piece.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Sel {
@@ -36,19 +38,6 @@ impl Sel {
             }
         }
     }
-}
-
-/// The text of a selector list.
-#[must_use]
-pub fn selectors_text(sels: &[(i64, Option<i64>)]) -> String {
-    let mut out = String::new();
-    for (a, b) in sels {
-        match b {
-            Some(b) => out.push_str(&format!("[{a}:{b}]")),
-            None => out.push_str(&format!("[{a}]")),
-        }
-    }
-    out
 }
 
 fn parse_sel(text: &str) -> Option<Sel> {
@@ -124,7 +113,7 @@ pub fn bit_names(name: &str, width: u32) -> Option<Vec<String>> {
             }
             let mut label = (*prefix).to_owned();
             for (s, i) in sels.iter().zip(&idx) {
-                label.push_str(&format!("[{}]", s.at(*i)));
+                let _ = write!(label, "[{}]", s.at(*i));
             }
             out.push(label);
         }
@@ -198,12 +187,5 @@ mod tests {
             bit_names("q[9223372036854775807:-9223372036854775807]", 8),
             None
         );
-    }
-
-    #[test]
-    fn selectors_text_writes_the_form_that_parses() {
-        let text = format!("m{}", selectors_text(&[(3, Some(0)), (7, None)]));
-        assert_eq!(text, "m[3:0][7]");
-        assert_eq!(names(&text, 4)[0], "m[0][7]");
     }
 }

@@ -776,8 +776,8 @@ fn nonblocking_reads_old_value() {
     assert_eq!(count(&l, OpKind::Reg), 2);
     assert_eq!(
         text(&l),
-        "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = reg \"p\" %0, %2 : i4\n  \
-         %2 = reg \"q\" %0, %1 : i4\n  output \"p\" %1\n  output \"q\" %2\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = reg \"p[3:0]\" %0, %2 : i4\n  \
+         %2 = reg \"q[3:0]\" %0, %1 : i4\n  output \"p\" %1\n  output \"q\" %2\n}\n"
     );
     let regs = storage(&l, OpKind::Reg);
     let mut state = Storage::new();
@@ -819,7 +819,7 @@ fn incomplete_comb_is_latch_rtl0204() {
     assert_eq!(
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"a\" : i4\n  %1 = input \"en\" : i1\n  \
-         %2 = latch \"y\" %1, %0 : i4\n  output \"y\" %2\n}\n"
+         %2 = latch \"y[3:0]\" %1, %0 : i4\n  output \"y\" %2\n}\n"
     );
     assert_clean(&l);
     let latch = storage(&l, OpKind::Latch);
@@ -995,7 +995,7 @@ fn async_reset_active_low() {
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
          %5 = input \"dw\" : i8\n  %6 = const 0x0 : i4\n  %7 = not %2 : i1\n  \
-         %8 = reg \"q\" %0, %4 rst async %7, %6 : i4\n  output \"q\" %8\n}\n"
+         %8 = reg \"q[3:0]\" %0, %4 rst async %7, %6 : i4\n  output \"q\" %8\n}\n"
     );
 
     // The reset is asynchronous: the output shows the reset value at once, and the edge keeps it.
@@ -1027,7 +1027,7 @@ fn async_reset_active_high() {
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
          %5 = input \"dw\" : i8\n  %6 = const 0x0 : i4\n  \
-         %7 = reg \"q\" %0, %4 rst async %1, %6 : i4\n  output \"q\" %7\n}\n"
+         %7 = reg \"q[3:0]\" %0, %4 rst async %1, %6 : i4\n  output \"q\" %7\n}\n"
     );
     // `rst == 1` is the same test.
     let ex = async_ff(
@@ -1394,7 +1394,7 @@ fn negedge_clock_is_not_on_clock() {
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
-         %5 = input \"dw\" : i8\n  %6 = not %0 : i1\n  %7 = reg \"q\" %6, %4 : i4\n  \
+         %5 = input \"dw\" : i8\n  %6 = not %0 : i1\n  %7 = reg \"q[3:0]\" %6, %4 : i4\n  \
          output \"q\" %7\n}\n"
     );
 }
@@ -4872,7 +4872,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "5f647d841f6adb02e907ee922fa57611b8a0995cab80b5faf9f60120e68441f7";
+const DIGEST: &str = "b92f2fabe0ae913b354dcd5aa439f0692238e0862d353bb2a738080d05c1b984";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

@@ -718,7 +718,7 @@ const PINNED: &str = concat!(
     r#""diags":[{"severity":"warning","name":"unused","msg":"x","span":{"file":0,"start":1,"end":2}},"#,
     r#"{"severity":"note","name":"n","msg":"","span":null}],"#,
     r#""constructs":[{"context":"module","name":"initial","span":{"file":0,"start":3,"end":4}}],"#,
-    r#""types":[{"k":"bits","width":8,"signed":false,"four_state":false}],"modules":["#,
+    r#""types":[{"k":"bits","width":8,"signed":false,"four_state":false,"packed":[]}],"modules":["#,
     r#"{"def":"l\u0001af","params":[{"name":"W","value":"8"}],"span":{"file":0,"start":0,"end":9},"#,
     r#""ports":[{"name":"a","dir":"in","var":0},{"name":"y","dir":"out","var":1}],"#,
     r#""vars":[{"name":"a","kind":"wire","ty":0,"init":null,"span":{"file":0,"start":0,"end":1}},"#,

@@ -13,6 +13,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 ## Invariants
 
 - A slang option is a knob that defaults to off, is part of the request, and has a note when it is on. An option that the frontend already honours (initial procedures, assertions and delays are ignored with `RTL0301`; the hierarchy is always kept) gets no knob. A fixture case `opt_*` with a `<case>.options.json` sidecar (a `SlangOptions` in JSON) is read with the options; `cargo xtask frontend record` passes it to the worker.
+- A register, latch or clock gate gets the Word IR name of its bits from the declared packed dimensions of the exchange and the unpacked bounds (`lower::seqname`): each bit by its absolute declared index, so a part `q[7:4]` has bit 1 named `q[5]`; the name is in the form of `sc_word::bit_names`.
 - The exchange reader never panics on its input.
 - Every construct record is classified: supported, ignored with a note, or error.
 - Lowering writes nothing to the design when it fails.
