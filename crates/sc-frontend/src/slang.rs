@@ -6,9 +6,10 @@ use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{
-    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
-    SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, TIMESCALE_APPLIED,
-    USE_BEFORE_DECLARE, WORKER_CANNOT,
+    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, HIER_REF, INCLUDE_CHAIN, INCLUDE_OUTSIDE,
+    NO_SANDBOX, SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING,
+    SYNTHESIS_DEFINE_APPLIED, TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, USE_BEFORE_DECLARE,
+    WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, SlangOptions, bundle};
@@ -137,6 +138,7 @@ fn error_code(name: &str) -> sc_api::diag::Code {
         "WildcardToUndefinedModule" | "PositionalConnectionToUndefinedModule" => CELL_NO_PINS,
         "ParameterOnLibraryCell" => CELL_PARAMS,
         "UnsupportedByWorker" => WORKER_CANNOT,
+        "HierarchicalReference" => HIER_REF,
         _ => SLANG_ERROR,
     }
 }
@@ -148,6 +150,8 @@ fn note_code(name: &str) -> sc_api::diag::Code {
         "CompatModeApplied" => COMPAT_APPLIED,
         "UseBeforeDeclareAllowed" => USE_BEFORE_DECLARE,
         "DefaultTimeScaleApplied" => TIMESCALE_APPLIED,
+        "TranslateOffApplied" => TRANSLATE_OFF_APPLIED,
+        "SynthesisDefineApplied" => SYNTHESIS_DEFINE_APPLIED,
         _ => SLANG_NOTE,
     }
 }

@@ -1,0 +1,13 @@
+sc.word 1
+module "hier_ref_ignored_leaf" {
+  %0 = input "clk" : i1 loc "hier_ref_ignored.leaf.sv" 84..87
+  %1 = input "d" : i1 loc "hier_ref_ignored.leaf.sv" 106..107
+  %2 = reg "q" %0, %1 : i1 loc "hier_ref_ignored.leaf.sv" 144..176
+  output "o" %2 loc "hier_ref_ignored.leaf.sv" 126..127
+}
+module "hier_ref_ignored" {
+  %0 = input "clk" : i1 loc "hier_ref_ignored.sv" 251..254
+  %1 = input "d" : i1 loc "hier_ref_ignored.sv" 273..274
+  %2 = inst "hier_ref_ignored_leaf" "u" (%0, %1) : i1 loc "hier_ref_ignored.sv" 322..349
+  output "y" %2 loc "hier_ref_ignored.sv" 293..294
+}

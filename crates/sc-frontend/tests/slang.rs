@@ -202,6 +202,8 @@ fn the_notes_of_the_options_have_their_own_codes() {
         ("CompatModeApplied", "RTL0411"),
         ("UseBeforeDeclareAllowed", "RTL0412"),
         ("DefaultTimeScaleApplied", "RTL0413"),
+        ("TranslateOffApplied", "RTL0414"),
+        ("SynthesisDefineApplied", "RTL0415"),
         ("NoteDeclarationHere", "RTL0403"),
     ] {
         let mut ex = good_exchange();
@@ -250,6 +252,7 @@ fn each_worker_diagnostic_has_its_own_code() {
         ("PositionalConnectionToUndefinedModule", "RTL0406"),
         ("ParameterOnLibraryCell", "RTL0407"),
         ("UnsupportedByWorker", "RTL0408"),
+        ("HierarchicalReference", "RTL0416"),
     ] {
         let mut ex = good_exchange();
         ex.diags.push(SlangDiag {

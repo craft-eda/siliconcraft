@@ -1024,6 +1024,29 @@ std::optional<int64_t> Emitter::evalInt(const Expression& e) {
     return cv.integer().as<int64_t>();
 }
 
+// The path of a hierarchical reference as slang resolved it: `^.` for each step up, then the
+// names of the scopes and the target, with the index of an array element in brackets.
+static std::string hierPath(const HierarchicalReference& ref) {
+    std::string out;
+    for (size_t i = 0; i < ref.upwardCount; i++) out += "^.";
+    bool first = true;
+    for (auto& el : ref.path) {
+        if (auto* idx = std::get_if<int32_t>(&el.selector)) {
+            out += "[" + std::to_string(*idx) + "]";
+            continue;
+        }
+        if (auto* range = std::get_if<std::pair<int32_t, int32_t>>(&el.selector)) {
+            out += "[" + std::to_string(range->first) + ":" + std::to_string(range->second) + "]";
+            continue;
+        }
+        if (el.symbol->name.empty()) continue;
+        if (!first) out += ".";
+        first = false;
+        out += std::string(el.symbol->name);
+    }
+    return out;
+}
+
 uint32_t Emitter::exprInner(const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
     // A constant that slang can evaluate.
@@ -1046,8 +1069,21 @@ uint32_t Emitter::exprInner(const Expression& e) {
     case ExpressionKind::UnboundedLiteral:
     case ExpressionKind::StringLiteral: return unsupExpr(e, "ExpressionKind", toString(e.kind), true);
     case ExpressionKind::NamedValue: return emitNamed(e.as<NamedValueExpression>(), e);
-    case ExpressionKind::HierarchicalValue:
-        return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+    case ExpressionKind::HierarchicalValue: {
+        // A member of an interface, read through a port or an instance of the interface, is a
+        // row of the construct table. Any other hierarchical name is a read into another
+        // instance, up or down, and an error of its own.
+        auto& hv = e.as<HierarchicalValueExpression>();
+        bool viaInterface = hv.ref.isViaIfacePort();
+        for (auto& el : hv.ref.path)
+            if (el.symbol->kind == SymbolKind::Instance &&
+                el.symbol->as<InstanceSymbol>().isInterface())
+                viaInterface = true;
+        if (viaInterface) return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+        return bail(e, "HierarchicalReference",
+                    "hierarchical reference `" + hierPath(hv.ref) +
+                        "` in synthesised logic is not supported; connect the signal through a port");
+    }
     case ExpressionKind::UnaryOp: return emitUnary(e.as<UnaryExpression>(), e);
     case ExpressionKind::BinaryOp: {
         auto& b = e.as<BinaryExpression>();

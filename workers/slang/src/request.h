@@ -51,6 +51,11 @@ struct Options {
     bool allowUseBeforeDeclare = false;
     // `--timescale`: the time scale of a design element that has none, as `1ns/1ns`.
     std::optional<std::string> defaultTimescale;
+    // The comment directives `translate_off` and `translate_on` (and the other spellings of
+    // `read_slang`) mark text that is skipped.
+    bool translateOff = true;
+    // The macro `SYNTHESIS` is defined as `1`.
+    bool synthesisDefine = true;
 };
 
 struct Request {

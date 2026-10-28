@@ -9,6 +9,7 @@
 // system sandbox cannot be set up.
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -30,6 +31,7 @@
 #include "slang/ast/Compilation.h"
 #include "slang/parsing/Preprocessor.h"
 #include "slang/syntax/SyntaxTree.h"
+#include "slang/syntax/SyntaxVisitor.h"
 #include "slang/text/SourceManager.h"
 #include "slang/util/Bag.h"
 
@@ -67,6 +69,49 @@ bool readFile(const std::string& path, std::string& out) {
     out = ss.str();
     return true;
 }
+
+// The formats of `fixup_options` of read_slang: a common word, then the words that start and
+// end a skipped region, as `--translate-off-format` of slang takes them.
+const char* const kTranslateOff[][3] = {
+    {"pragma", "synthesis_off", "synthesis_on"},
+    {"pragma", "translate_off", "translate_on"},
+    {"synopsys", "synthesis_off", "synthesis_on"},
+    {"synopsys", "translate_off", "translate_on"},
+    {"synthesis", "translate_off", "translate_on"},
+    {"xilinx", "translate_off", "translate_on"},
+};
+
+// Counts the regions that a translate-off comment skipped. The lexer keeps a region, the
+// comment that starts it included, as one disabled-text trivia; the text that an inactive
+// `ifdef branch skips is the same kind of trivia, so the count looks at the first two words
+// of the comment, as the lexer does.
+struct SkippedRegions : slang::syntax::SyntaxVisitor<SkippedRegions> {
+    size_t count = 0;
+    void visitToken(slang::parsing::Token t) {
+        using slang::parsing::TriviaKind;
+        for (auto& tr : t.trivia())
+            if (tr.kind == TriviaKind::DisabledText && startsRegion(tr.getRawText())) count++;
+    }
+
+private:
+    static bool startsRegion(std::string_view text) {
+        if (text.size() < 2 || text[0] != '/' || (text[1] != '/' && text[1] != '*')) return false;
+        size_t i = 2;
+        auto word = [&]() {
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
+            size_t start = i;
+            while (i < text.size() &&
+                   (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_' || text[i] == '-'))
+                i++;
+            return text.substr(start, i - start);
+        };
+        std::string_view first = word();
+        std::string_view second = word();
+        for (auto& f : kTranslateOff)
+            if (first == f[0] && second == f[1]) return true;
+        return false;
+    }
+};
 
 // One definition text: "NAME=VALUE", with an empty value for a define that has none.
 std::string predefine(const sc::Define& d) { return d.name + "=" + d.value.value_or(""); }
@@ -239,12 +284,20 @@ int run(const std::string& requestPath, const std::string& outPath) {
     parsing::PreprocessorOptions pp;
     pp.languageVersion = LanguageVersion::v1800_2023;
     for (auto& d : req.defines) pp.predefines.push_back(predefine(d));
+    // `read_slang` defines SYNTHESIS=1 unless told not to; a define of the request wins.
+    bool synthesisByRequest = false;
+    for (auto& d : req.defines)
+        if (d.name == "SYNTHESIS") synthesisByRequest = true;
+    if (req.options.synthesisDefine && !synthesisByRequest) pp.predefines.push_back("SYNTHESIS=1");
     for (auto& d : req.includeDirs) pp.additionalIncludePaths.emplace_back(d);
     bag.set(pp);
     parsing::LexerOptions lo;
     lo.languageVersion = LanguageVersion::v1800_2023;
     // `--compat=vcs` of the slang driver also lets a macro continuation have a trailing space.
     lo.allowMacroTrailingSpace = req.options.compatVcs;
+    if (req.options.translateOff)
+        for (auto& f : kTranslateOff)
+            lo.commentHandlers[f[0]][f[1]] = parsing::CommentHandler(parsing::CommentHandler::TranslateOff, f[2]);
     bag.set(lo);
     parsing::ParserOptions po;
     po.languageVersion = LanguageVersion::v1800_2023;
@@ -399,6 +452,35 @@ int run(const std::string& requestPath, const std::string& outPath) {
                           "; only files of the request can be included";
         spanAt(w, m.at);
         extra.push_back(std::move(w));
+    }
+
+    if (req.options.translateOff) {
+        SkippedRegions regions;
+        for (auto& t : parsed.trees) t->root().visit(regions);
+        sc::WorkerDiag w;
+        w.name = "TranslateOffApplied";
+        w.sev = "note";
+        w.msg = "text between a start and an end comment is skipped, as read_slang does "
+                "(--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then "
+                "translate_off or synthesis_off): " + std::to_string(regions.count) +
+                (regions.count == 1 ? " region" : " regions") +
+                " skipped, an included file once for each inclusion";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.synthesisDefine) {
+        std::string list;
+        for (auto& d : req.defines) {
+            if (!list.empty()) list += ", ";
+            list += d.name + (d.value ? "=" + *d.value : "");
+        }
+        if (!synthesisByRequest) list += (list.empty() ? "" : ", ") + std::string("SYNTHESIS=1");
+        sc::WorkerDiag w;
+        w.name = "SynthesisDefineApplied";
+        w.sev = "note";
+        w.msg = synthesisByRequest
+                    ? "the macro SYNTHESIS is defined by the request, which wins; defines in effect: " + list
+                    : "the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: " + list;
+        notes.push_back(std::move(w));
     }
 
     ast::Compilation compilation(bag);

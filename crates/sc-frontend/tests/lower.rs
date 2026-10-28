@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 88] = [
+const RECORDED: [&str; 96] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -38,6 +38,10 @@ const RECORDED: [&str; 88] = [
     "ff_sync_reset",
     "functions",
     "gen_names",
+    "hier_ref_down",
+    "hier_ref_ignored",
+    "hier_ref_interface",
+    "hier_ref_up",
     "hier_uniquify",
     "ignored_blocks",
     "include_abs",
@@ -69,8 +73,10 @@ const RECORDED: [&str; 88] = [
     "ops_shift",
     "opt_enum_conv",
     "opt_enum_conv_vcs",
+    "opt_synthesis_define_off",
     "opt_timescale",
     "opt_timescale_default",
+    "opt_translate_off_off",
     "opt_use_before_decl",
     "opt_use_before_decl_allowed",
     "opt_use_before_decl_outer",
@@ -98,7 +104,9 @@ const RECORDED: [&str; 88] = [
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
+    "synthesis_define",
     "too_many_errors",
+    "translate_off_regions",
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
@@ -116,11 +124,14 @@ const RECORDED: [&str; 88] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 41] = [
+const NO_GOLDEN: [(&str, &str); 45] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
     ("enum_default_pattern", "exchange:NoImplicitConversion"),
+    ("hier_ref_down", "exchange:HierarchicalReference"),
+    ("hier_ref_interface", "RTL0302"),
+    ("hier_ref_up", "exchange:HierarchicalReference"),
     ("include_abs", "exchange:IncludeOutsideBundle"),
     ("include_abs_here", "exchange:IncludeOutsideBundle"),
     ("include_abs_nope", "exchange:IncludeOutsideBundle"),
@@ -140,6 +151,7 @@ const NO_GOLDEN: [(&str, &str); 41] = [
     ("library_params", "exchange:ParameterOnLibraryCell"),
     ("opt_enum_conv", "exchange:NoImplicitConversion"),
     ("opt_timescale", "exchange:MissingTimeScale"),
+    ("opt_translate_off_off", "RTL0302"),
     ("opt_use_before_decl", "exchange:UsedBeforeDeclared"),
     (
         "positional_cell",

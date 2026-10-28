@@ -98,8 +98,9 @@ impl Compat {
 }
 
 /// The slang options that change what is read. The worker writes a note for each one that is
-/// on, so a design read with them says so.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
+/// on, so a design read with them says so. `translate_off` and `synthesis_define` are on by
+/// default, as in a synthesis read (`read_slang` of Yosys); the others are off.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SlangOptions {
     /// The compatibility mode (`--compat`).
@@ -108,6 +109,23 @@ pub struct SlangOptions {
     pub allow_use_before_declare: bool,
     /// `--timescale`: the time scale of a design element that has none, such as `1ns/1ns`.
     pub default_timescale: Option<String>,
+    /// Skip the text between the comment directives `translate_off` and `translate_on`
+    /// (`--translate-off-format` of slang, the six formats that `read_slang` gives by default).
+    pub translate_off: bool,
+    /// Define the macro `SYNTHESIS` as `1` (`read_slang` does, unless told not to).
+    pub synthesis_define: bool,
+}
+
+impl Default for SlangOptions {
+    fn default() -> SlangOptions {
+        SlangOptions {
+            compat: Compat::Default,
+            allow_use_before_declare: false,
+            default_timescale: None,
+            translate_off: true,
+            synthesis_define: true,
+        }
+    }
 }
 
 /// What to elaborate and how.

@@ -202,6 +202,11 @@ fn frontend_knobs_are_registered() {
     assert_eq!(before.default, KnobValue::Bool(false));
     let scale = reg.knob("frontend.default_timescale").unwrap();
     assert_eq!(scale.default, KnobValue::Str("none".into()));
+    // A synthesis read skips translate-off regions and defines SYNTHESIS, so both are on.
+    let off = reg.knob("frontend.translate_off").unwrap();
+    assert_eq!(off.default, KnobValue::Bool(true));
+    let define = reg.knob("frontend.synthesis_define").unwrap();
+    assert_eq!(define.default, KnobValue::Bool(true));
     // A value outside the choices is refused.
     assert!(compat.check(&KnobValue::Str("all".into())).is_err());
     assert!(scale.check(&KnobValue::Str("1ps/1ps".into())).is_err());
@@ -651,8 +656,8 @@ fn parameter_overrides_reach_the_worker_bundle() {
 }
 
 /// The knobs `frontend.compat`, `frontend.allow_use_before_declare` and
-/// `frontend.default_timescale` reach the request bundle of the worker as its `options`, and
-/// off by default. The probe worker prints the `options` of its bundle to stderr and exits
+/// `frontend.default_timescale`, `frontend.translate_off` and `frontend.synthesis_define` reach
+/// the request bundle of the worker as its `options`, with the defaults of the knobs. The probe worker prints the `options` of its bundle to stderr and exits
 /// with code 3; the message of `RTL0110` carries that text.
 #[test]
 fn slang_option_knobs_reach_the_worker_bundle() {
@@ -694,7 +699,7 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     let off = options(&[], 0);
     assert!(
         off.contains(
-            r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null}"#
+            r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true}"#
         ),
         "{off}"
     );
@@ -706,12 +711,14 @@ fn slang_option_knobs_reach_the_worker_bundle() {
                 "frontend.default_timescale",
                 KnobValue::Str("1ns/1ns".into()),
             ),
+            ("frontend.translate_off", KnobValue::Bool(false)),
+            ("frontend.synthesis_define", KnobValue::Bool(false)),
         ],
         1,
     );
     assert!(
         on.contains(
-            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns"}"#
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false}"#
         ),
         "{on}"
     );

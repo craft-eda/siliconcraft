@@ -2119,7 +2119,7 @@ fn bundle_is_canonical() {
         r#""max_constant_size":8388608,"max_defparam_steps":128,"max_defparam_blocks":4294967295,"#,
         r#""max_instance_array":65535,"max_enum_values":65535,"#,
         r#""max_recursive_class_specialization":8,"error_limit":64},"#,
-        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null}}"#
+        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));
@@ -2136,6 +2136,8 @@ fn bundle_is_canonical() {
         compat: Compat::Vcs,
         allow_use_before_declare: true,
         default_timescale: Some("1ns/1ns".to_owned()),
+        translate_off: false,
+        synthesis_define: false,
     };
     let text = String::from_utf8(bundle(&BundleInput {
         options: &on,
@@ -2144,7 +2146,7 @@ fn bundle_is_canonical() {
     .unwrap_or_default();
     assert!(
         text.ends_with(
-            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns"}}"#
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false}}"#
         ),
         "{text}"
     );

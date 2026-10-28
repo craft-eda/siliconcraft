@@ -197,8 +197,11 @@ errors of its own, each with a name that is not a slang name: `IncludeOutsideBun
 `include` of an absolute path or of a path that leaves the bundle), `IncludeChainTooDeep` (an
 `include` beyond the 8 re-parses), `WildcardToUndefinedModule`
 and `PositionalConnectionToUndefinedModule` (a connection to an undefined module that has no
-pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module) and
-`UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
+pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module),
+`HierarchicalReference` (a read by a hierarchical name into another instance, up or down, in
+logic that is not ignored; the message names the path, with `^.` for each step up; a name
+through an interface port or instance is the construct record `hierarchical name` instead)
+and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.
 
@@ -244,15 +247,24 @@ the same values.
 | `max_recursive_class_specialization` | `maxRecursiveClassSpecialization` | 8 |
 | `error_limit` | `errorLimit` | 64 |
 
-The members of `options` are the slang options that change what is read. All are required and
-all are off in the default request.
+The members of `options` are the slang options that change what is read. All are required.
+`compat`, `allow_use_before_declare` and `default_timescale` are off in the default request;
+`translate_off` and `synthesis_define` are on, because a synthesis read does both. The six
+formats are `pragma`, `synopsys`, `synthesis` or `xilinx` as the common word with the words
+`translate_off` and `translate_on` (and `pragma` and `synopsys` also with `synthesis_off` and
+`synthesis_on`), as slang takes them: all text between the start comment and the end comment is
+skipped as if it had been commented out (slang command-line reference, `--translate-off-format`). A define of the request named `SYNTHESIS`
+wins over the implicit one.
 
 | Member | Value | slang option |
 |---|---|---|
 | `compat` | `default` or `vcs` | `--compat`: `vcs` sets the compilation flags and diagnostic severities of `CompatSettings` for `vcs`, the trailing space of a macro continuation and the search of the include directories before the directory of the including file |
 | `allow_use_before_declare` | boolean | `--allow-use-before-declare` |
 | `default_timescale` | `null` or a time scale such as `1ns/1ns` | `--timescale` |
+| `translate_off` | boolean, on in the default request | `--translate-off-format`, with the six formats that `read_slang` gives by default |
+| `synthesis_define` | boolean, on in the default request | `--define-macro SYNTHESIS=1`, as `read_slang` does |
 
 Each option that is on adds one note to `diags`, without a span, named `CompatModeApplied`,
-`UseBeforeDeclareAllowed` (not written when `compat` is `vcs`, which sets the same flag) and
-`DefaultTimeScaleApplied`. A value that the worker cannot read is an invalid request (exit 2).
+`UseBeforeDeclareAllowed` (not written when `compat` is `vcs`, which sets the same flag),
+`DefaultTimeScaleApplied`, `TranslateOffApplied` (it counts the regions skipped) and
+`SynthesisDefineApplied` (it lists the defines in effect). A value that the worker cannot read is an invalid request (exit 2).

@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 88] = [
+const CASES: [&str; 96] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -30,6 +30,10 @@ const CASES: [&str; 88] = [
     "ff_sync_reset",
     "functions",
     "gen_names",
+    "hier_ref_down",
+    "hier_ref_ignored",
+    "hier_ref_interface",
+    "hier_ref_up",
     "hier_uniquify",
     "ignored_blocks",
     "include_abs",
@@ -61,8 +65,10 @@ const CASES: [&str; 88] = [
     "ops_shift",
     "opt_enum_conv",
     "opt_enum_conv_vcs",
+    "opt_synthesis_define_off",
     "opt_timescale",
     "opt_timescale_default",
+    "opt_translate_off_off",
     "opt_use_before_decl",
     "opt_use_before_decl_allowed",
     "opt_use_before_decl_outer",
@@ -90,7 +96,9 @@ const CASES: [&str; 88] = [
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
+    "synthesis_define",
     "too_many_errors",
+    "translate_off_regions",
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
@@ -106,8 +114,10 @@ const CASES: [&str; 88] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 24] = [
+const ERROR_CASES: [&str; 26] = [
     "enum_default_pattern",
+    "hier_ref_down",
+    "hier_ref_up",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -336,9 +346,8 @@ fn redefinition_is_an_error_and_names_stay_unique() {
     use sc_frontend::exchange::model::DiagSeverity;
     let bytes = fs::read(crate_dir().join("tests/exchange/redefinition.json")).expect("fixture");
     let ex = read(&bytes).expect("the exchange reads");
-    let d: Vec<_> = ex
-        .diags
-        .iter()
+    let d: Vec<_> = own_diags(&ex)
+        .into_iter()
         .map(|d| (d.severity, d.name.as_str()))
         .collect();
     assert_eq!(d, [(DiagSeverity::Error, "Redefinition")]);
@@ -430,6 +439,7 @@ fn elaborate_refuses_the_invalid_design() {
     assert!(
         cut[..cut.len() - 1]
             .iter()
+            .filter(|d| d.severity() == Severity::Error)
             .all(|d| d.code().as_str() == "RTL0401")
     );
     let stopped = run("recursive_instance").unwrap_err();
@@ -446,6 +456,10 @@ fn elaborate_refuses_the_invalid_design() {
     );
     for case in ["include_abs", "include_abs_here", "include_escape"] {
         let inc = run(case).unwrap_err();
+        let inc: Vec<_> = inc
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
         assert_eq!(inc.len(), 1, "{case}");
         assert_eq!(inc[0].code().as_str(), "RTL0405", "{case}");
     }
@@ -460,6 +474,22 @@ fn elaborate_refuses_the_invalid_design() {
 fn fixture(case: &str) -> sc_frontend::exchange::model::Exchange {
     let bytes = fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
     read(&bytes).unwrap_or_else(|d| panic!("{case}: {}", d.message))
+}
+
+/// The diagnostics of an exchange without the notes of the two options that are on by default
+/// (`TranslateOffApplied`, `SynthesisDefineApplied`), which every case has.
+fn own_diags(
+    ex: &sc_frontend::exchange::model::Exchange,
+) -> Vec<&sc_frontend::exchange::model::SlangDiag> {
+    ex.diags
+        .iter()
+        .filter(|d| {
+            !matches!(
+                d.name.as_str(),
+                "TranslateOffApplied" | "SynthesisDefineApplied"
+            )
+        })
+        .collect()
 }
 
 /// A record names a construct that the exchange cannot hold: a row of the table that is not
@@ -514,7 +544,8 @@ fn no_record_names_a_supported_row() {
 
 /// The names of the diagnostics of a case, in the order of the exchange.
 fn diag_names(case: &str) -> Vec<String> {
-    fixture(case).diags.into_iter().map(|d| d.name).collect()
+    let ex = fixture(case);
+    own_diags(&ex).into_iter().map(|d| d.name.clone()).collect()
 }
 
 /// The worker cannot open a file once it has the request, whatever the spelling of the include
@@ -533,26 +564,24 @@ fn includes_never_leave_the_bundle() {
     ] {
         assert_eq!(diag_names(case), ["IncludeOutsideBundle"], "{case}");
         let ex = fixture(case);
-        assert!(
-            ex.diags[0].msg.contains("an absolute path"),
-            "{}",
-            ex.diags[0].msg
-        );
-        assert!(!ex.diags[0].msg.contains("/etc"), "{}", ex.diags[0].msg);
-        assert!(ex.diags[0].span.is_some());
+        let own = own_diags(&ex);
+        assert!(own[0].msg.contains("an absolute path"), "{}", own[0].msg);
+        assert!(!own[0].msg.contains("/etc"), "{}", own[0].msg);
+        assert!(own[0].span.is_some());
     }
     // A file of the host that exists and one that does not look the same.
     let (here, nope) = (fixture("include_abs_here"), fixture("include_abs_nope"));
     assert_eq!(
-        serde_json::to_string(&here.diags).unwrap(),
-        serde_json::to_string(&nope.diags).unwrap()
+        serde_json::to_string(&own_diags(&here)).unwrap(),
+        serde_json::to_string(&own_diags(&nope)).unwrap()
     );
     let ex = fixture("include_escape");
     assert_eq!(diag_names("include_escape"), ["IncludeOutsideBundle"]);
+    let own = own_diags(&ex);
     assert!(
-        ex.diags[0].msg.contains("a path that leaves the bundle"),
+        own[0].msg.contains("a path that leaves the bundle"),
         "{}",
-        ex.diags[0].msg
+        own[0].msg
     );
     // A name that the bundle does not hold is slang's own error, and nothing was read: the file
     // next to the worker would have been read without error.
@@ -581,7 +610,7 @@ fn includes_never_leave_the_bundle() {
     // the widths.
     for (case, want) in [("include_dotdot", 6), ("include_define", 5)] {
         let ex = fixture(case);
-        assert_eq!(ex.diags.len(), 0, "{case}");
+        assert_eq!(own_diags(&ex).len(), 0, "{case}");
         let m = &ex.modules[0];
         match &ex.types[m.vars[0].ty as usize] {
             sc_frontend::exchange::model::Type::Bits { width, .. } => assert_eq!(*width, want),
@@ -593,17 +622,17 @@ fn includes_never_leave_the_bundle() {
 #[test]
 fn the_error_limit_cuts_the_list_and_says_so() {
     let ex = fixture("too_many_errors");
-    let last = ex.diags.last().expect("diagnostics");
+    let own = own_diags(&ex);
+    let last = own.last().expect("diagnostics");
     assert_eq!(last.name, "ErrorLimitReached");
     assert!(last.msg.contains("error limit of 64"), "{}", last.msg);
     assert!(last.span.is_none());
-    let errors = ex
-        .diags
+    let errors = own
         .iter()
         .filter(|d| d.name == "UndeclaredIdentifier")
         .count();
     assert_eq!(errors, 65);
-    assert_eq!(ex.diags.len(), errors + 1);
+    assert_eq!(own.len(), errors + 1);
 }
 
 #[test]
@@ -656,7 +685,7 @@ fn the_rom_idiom_is_a_constant_pattern() {
 fn an_oversized_table_gives_only_the_error_of_slang() {
     // No second error `UnsupportedByWorker` for the read of the table that slang refused.
     let ex = fixture("rom_param_big");
-    let names: Vec<_> = ex.diags.iter().map(|d| d.name.as_str()).collect();
+    let names: Vec<_> = own_diags(&ex).iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["ConstEvalExceededMaxSize"]);
 }
 
@@ -747,9 +776,10 @@ fn a_static_block_variable_is_a_register() {
 #[test]
 fn a_parameter_on_a_library_cell_is_an_error() {
     let ex = fixture("library_params");
-    assert_eq!(ex.diags.len(), 1);
-    assert_eq!(ex.diags[0].name, "ParameterOnLibraryCell");
-    assert!(ex.diags[0].msg.contains("BUF_X1"), "{}", ex.diags[0].msg);
+    let own = own_diags(&ex);
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].name, "ParameterOnLibraryCell");
+    assert!(own[0].msg.contains("BUF_X1"), "{}", own[0].msg);
     assert_eq!(ex.modules[0].insts.len(), 0);
 }
 
@@ -799,7 +829,7 @@ fn a_static_variable_in_a_loop_generate_is_one_register_per_iteration() {
 fn a_zero_replication_is_ignored_in_a_concatenation() {
     use sc_frontend::exchange::model::Expr;
     let ex = fixture("zero_repl");
-    assert_eq!(ex.diags.len(), 0);
+    assert_eq!(own_diags(&ex).len(), 0);
     assert_eq!(ex.constructs.len(), 0);
     // `{{0{1'b0}}, a}` is `a`: no `concat` of one and no replication node.
     let m = &ex.modules[0];
@@ -939,9 +969,9 @@ fn generate_names_are_unique() {
 /// The (severity, name) of the diagnostics of a case.
 fn diag_kinds(case: &str) -> Vec<(&'static str, String)> {
     use sc_frontend::exchange::model::DiagSeverity;
-    fixture(case)
-        .diags
-        .iter()
+    let ex = fixture(case);
+    own_diags(&ex)
+        .into_iter()
         .map(|d| {
             let sev = match d.severity {
                 DiagSeverity::Error => "error",
@@ -1045,4 +1075,110 @@ fn use_before_declare_binds_to_the_later_declaration() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The diagnostic of a case by slang name, with its severity.
+fn diag(case: &str, name: &str) -> Option<(sc_frontend::exchange::model::DiagSeverity, String)> {
+    fixture(case)
+        .diags
+        .into_iter()
+        .find(|d| d.name == name)
+        .map(|d| (d.severity, d.msg))
+}
+
+/// A hierarchical name into another instance, down or up, in logic that is synthesised is an
+/// error of the worker with the path in the message (`RTL0416`), not a construct record.
+#[test]
+fn a_hierarchical_reference_into_an_instance_names_its_path() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let (sev, msg) = diag("hier_ref_down", "HierarchicalReference").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("`u.q`"), "{msg}");
+    let (sev, msg) = diag("hier_ref_up", "HierarchicalReference").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("`^.hier_ref_up.s`"), "{msg}");
+    for case in ["hier_ref_down", "hier_ref_up"] {
+        assert!(
+            !fixture(case)
+                .constructs
+                .iter()
+                .any(|c| c.name == "hierarchical name"),
+            "{case}"
+        );
+    }
+}
+
+/// The same name in an assertion, an `initial` or `final` procedure or the arguments of a system
+/// task raises nothing: those are ignored, with their records, and not read.
+#[test]
+fn a_hierarchical_reference_in_ignored_code_raises_nothing() {
+    assert!(diag("hier_ref_ignored", "HierarchicalReference").is_none());
+    let names: Vec<_> = fixture("hier_ref_ignored")
+        .constructs
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    for want in [
+        "assert property",
+        "immediate assert",
+        "initial",
+        "final",
+        "$display",
+    ] {
+        assert!(
+            names.iter().any(|n| n == want),
+            "no record `{want}`: {names:?}"
+        );
+    }
+    assert!(!names.iter().any(|n| n == "hierarchical name"), "{names:?}");
+}
+
+/// A member of an interface keeps the construct `hierarchical name`; it is not the error for a
+/// read into another instance.
+#[test]
+fn an_interface_member_is_still_the_construct() {
+    assert!(diag("hier_ref_interface", "HierarchicalReference").is_none());
+    let n = fixture("hier_ref_interface")
+        .constructs
+        .iter()
+        .filter(|c| c.name == "hierarchical name")
+        .count();
+    assert_eq!(n, 2);
+}
+
+/// The regions between translate-off comments are not read and are counted in a note; with the
+/// option off they are read, and their constructs are records.
+#[test]
+fn translate_off_regions_are_skipped_and_counted() {
+    let on = fixture("translate_off_regions");
+    assert!(on.constructs.is_empty(), "{:?}", on.constructs);
+    let (_, msg) = diag("translate_off_regions", "TranslateOffApplied").expect("the note");
+    assert!(msg.contains("4 regions skipped"), "{msg}");
+    let off = fixture("opt_translate_off_off");
+    let names: Vec<_> = off.constructs.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["string", "real", "$fopen"]);
+    assert!(diag("opt_translate_off_off", "TranslateOffApplied").is_none());
+}
+
+/// `SYNTHESIS` is defined by default and the note lists the defines in effect; with the option
+/// off the `else` branch is read.
+#[test]
+fn the_synthesis_define_selects_the_ifdef_branch() {
+    use sc_frontend::exchange::model::{BinOp, Expr};
+    let op = |case: &str| {
+        fixture(case)
+            .modules
+            .iter()
+            .flat_map(|m| m.exprs.iter())
+            .find_map(|e| match e {
+                Expr::Binary { op, .. } => Some(*op),
+                _ => None,
+            })
+            .expect("a binary op")
+    };
+    assert_eq!(op("synthesis_define"), BinOp::And);
+    assert_eq!(op("opt_synthesis_define_off"), BinOp::Or);
+    let (_, msg) = diag("synthesis_define", "SynthesisDefineApplied").expect("the note");
+    assert!(msg.ends_with("defines in effect: SYNTHESIS=1"), "{msg}");
+    assert!(diag("opt_synthesis_define_off", "SynthesisDefineApplied").is_none());
 }

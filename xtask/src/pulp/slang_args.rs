@@ -74,8 +74,8 @@ fn meaning(arg: &str) -> Result<Meaning> {
     })
 }
 
-/// The meaning of the options of the package and of a variant (`args`), plus the default time
-/// scale of `read_slang`. Knob settings come in the order of the options; a repeated knob
+/// The meaning of the options of the package and of a variant (`args`), plus the defaults of
+/// `read_slang` (the time scale, the translate-off regions and the `SYNTHESIS` define). Knob settings come in the order of the options; a repeated knob
 /// keeps the last value, as the command line does.
 pub(crate) fn translate(args: &[String]) -> Result<Applied> {
     let mut knobs: Vec<(String, KnobValue)> = Vec::new();
@@ -96,6 +96,13 @@ pub(crate) fn translate(args: &[String]) -> Result<Applied> {
     knobs.push((
         "frontend.default_timescale".to_owned(),
         KnobValue::Str(READ_SLANG_TIMESCALE.into()),
+    ));
+    // `read_slang` also skips the translate-off comment regions and defines SYNTHESIS, unless
+    // told not to; the package does not tell it not to.
+    knobs.push(("frontend.translate_off".to_owned(), KnobValue::Bool(true)));
+    knobs.push((
+        "frontend.synthesis_define".to_owned(),
+        KnobValue::Bool(true),
     ));
     Ok(Applied { knobs, inherent })
 }
@@ -141,6 +148,15 @@ mod tests {
         assert_eq!(
             knob(&a, "frontend.default_timescale"),
             Some(KnobValue::Str("1ns/1ns".into()))
+        );
+        // Nor are the translate-off regions and the SYNTHESIS define: read_slang does both.
+        assert_eq!(
+            knob(&a, "frontend.translate_off"),
+            Some(KnobValue::Bool(true))
+        );
+        assert_eq!(
+            knob(&a, "frontend.synthesis_define"),
+            Some(KnobValue::Bool(true))
         );
         assert_eq!(knob(&a, "frontend.unroll_limit"), None);
         let named: Vec<&str> = a.inherent.iter().map(|(n, _)| n.as_str()).collect();

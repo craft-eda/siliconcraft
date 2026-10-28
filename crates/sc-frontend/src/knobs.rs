@@ -21,6 +21,10 @@ sc_api::knobs! {
         allow_use_before_declare: bool = false, any, literature("slang command-line reference, --allow-use-before-declare"), experimental, semantic;
         /// The time scale of a design element that has none (`--timescale` of slang): `none` leaves slang's `MissingTimeScale` error for an element without one when another has one, `1ns/1ns` gives such elements that time scale (note `RTL0413`).
         default_timescale: String = "none", one_of("none", "1ns/1ns"), literature("slang command-line reference, --timescale"), experimental, semantic;
+        /// Skip the text between the comment directives `translate_off` and `translate_on` (the six spellings that `read_slang` of Yosys reads by default: `pragma`, `synopsys`, `synthesis` or `xilinx`, then `translate_off` or `synthesis_off`). On, as in a synthesis read; the note `RTL0414` counts the regions skipped.
+        translate_off: bool = true, any, literature("sv-elab, fixup_options and slang command-line reference, --translate-off-format"), experimental, semantic;
+        /// Define the macro `SYNTHESIS` as `1` (`read_slang` of Yosys does, unless `--no-synthesis-define`), so `ifdef SYNTHESIS` code is selected the way a synthesis flow selects it. On; the note `RTL0415` lists the defines in effect.
+        synthesis_define: bool = true, any, literature("sv-elab, fixup_options"), experimental, semantic;
     }
 }
 
@@ -50,6 +54,8 @@ impl SlangOptions {
                 scale @ "1ns/1ns" => Some(scale.to_owned()),
                 other => return Err(bad("default_timescale", other)),
             },
+            translate_off: k.translate_off,
+            synthesis_define: k.synthesis_define,
         })
     }
 }
@@ -102,7 +108,7 @@ mod tests {
     #[test]
     fn knob_defaults_match_spec() {
         let defs = FrontendKnobs::defs();
-        assert_eq!(defs.len(), 5);
+        assert_eq!(defs.len(), 7);
         assert_eq!(defs[0].name, "frontend.array_warn_bits");
         assert_eq!(defs[0].default, KnobValue::Int(4096));
         assert_eq!(defs[0].class, KnobClass::Semantic);
@@ -118,6 +124,11 @@ mod tests {
         assert_eq!(defs[3].default, KnobValue::Bool(false));
         assert_eq!(defs[4].name, "frontend.default_timescale");
         assert_eq!(defs[4].default, KnobValue::Str("none".into()));
+        // Read as a synthesis flow reads: both are on, and each has its note.
+        assert_eq!(defs[5].name, "frontend.translate_off");
+        assert_eq!(defs[5].default, KnobValue::Bool(true));
+        assert_eq!(defs[6].name, "frontend.synthesis_define");
+        assert_eq!(defs[6].default, KnobValue::Bool(true));
         for d in &defs[2..] {
             assert_eq!(d.class, KnobClass::Semantic, "{}", d.name);
             assert!(
@@ -136,6 +147,8 @@ mod tests {
                 compat: Compat::Default,
                 allow_use_before_declare: false,
                 default_timescale: None,
+                translate_off: true,
+                synthesis_define: true,
             }
         );
     }
@@ -177,12 +190,16 @@ mod tests {
             "frontend.default_timescale".into(),
             KnobValue::Str("1ns/1ns".into()),
         );
+        v.insert("frontend.translate_off".into(), KnobValue::Bool(false));
+        v.insert("frontend.synthesis_define".into(), KnobValue::Bool(false));
         assert_eq!(
             SlangOptions::from_knobs(&v).unwrap(),
             SlangOptions {
                 compat: Compat::Vcs,
                 allow_use_before_declare: true,
                 default_timescale: Some("1ns/1ns".into()),
+                translate_off: false,
+                synthesis_define: false,
             }
         );
         // A value that is not a choice is an error, not a default.

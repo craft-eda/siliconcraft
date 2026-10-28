@@ -117,6 +117,8 @@ Request parseRequest(std::string_view bytes) {
     if (ts->kind == Json::Kind::String) r.options.defaultTimescale = ts->s;
     else if (ts->kind != Json::Kind::Null)
         throw RequestError("option `default_timescale` is not a string or null");
+    r.options.translateOff = need(opt, "translate_off", Json::Kind::Bool, "a boolean").b;
+    r.options.synthesisDefine = need(opt, "synthesis_define", Json::Kind::Bool, "a boolean").b;
     return r;
 }
 

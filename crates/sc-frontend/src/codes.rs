@@ -242,6 +242,12 @@ pub const COMPAT_APPLIED: Code = Code::note("RTL0411");
 pub const USE_BEFORE_DECLARE: Code = Code::note("RTL0412");
 /// Design elements without a time scale have a default one.
 pub const TIMESCALE_APPLIED: Code = Code::note("RTL0413");
+/// Comment regions between `translate_off` and `translate_on` are skipped.
+pub const TRANSLATE_OFF_APPLIED: Code = Code::note("RTL0414");
+/// The macro `SYNTHESIS` is defined.
+pub const SYNTHESIS_DEFINE_APPLIED: Code = Code::note("RTL0415");
+/// A hierarchical reference in logic that is synthesised.
+pub const HIER_REF: Code = Code::error("RTL0416");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -919,6 +925,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `frontend.default_timescale` is not `none`, so a design element that has no `timescale` directive and no time unit declaration has the time scale of the knob. Without it, slang reports `MissingTimeScale` (`RTL0401`) for an element without a time scale when another element has one. A time scale gives the unit of delays, which the lowering ignores, so the synthesised logic does not change. Severity: note.",
     },
     CodeInfo {
+        code: TRANSLATE_OFF_APPLIED,
+        summary: "text between translate_off and translate_on is skipped",
+        explanation: "The knob `frontend.translate_off` is on, so slang skips the text between a comment that starts a region (`// pragma translate_off`, `// pragma synthesis_off`, `// synopsys translate_off`, `// synopsys synthesis_off`, `// synthesis translate_off` or `// xilinx translate_off`) and the comment that ends it (the same word with `_on`), as if it had been commented out. The text is not read, so a construct in it raises nothing and drives nothing. These are the formats that `read_slang` of Yosys reads by default. The message lists them and counts the regions skipped, an included file once for each inclusion. An unclosed region is slang's own warning. Switch the knob off to read the regions. Severity: note.",
+    },
+    CodeInfo {
+        code: SYNTHESIS_DEFINE_APPLIED,
+        summary: "the macro SYNTHESIS is defined",
+        explanation: "The knob `frontend.synthesis_define` is on, so the macro `SYNTHESIS` has the value `1`, as in a synthesis flow (`read_slang` of Yosys defines it unless told not to). Code under `` `ifdef SYNTHESIS `` is read and code under `` `ifndef SYNTHESIS `` is not. A define of the same name in the request wins and the macro is not defined again. The message lists the defines in effect. Switch the knob off to leave the macro undefined. Severity: note.",
+    },
+    CodeInfo {
+        code: HIER_REF,
+        summary: "hierarchical reference in synthesised logic is not supported",
+        explanation: "A synthesised expression reads a signal by a hierarchical name: a signal inside an instance (`u.sig`, `u.v[3].sig`), a signal of an enclosing instance or a signal reached from the root (IEEE 1800-2023 23.6 to 23.8). Hierarchical references are not synthesisable hardware, and the lowering works on one module and its ports, so the read is refused. The message names the path as slang resolved it. Connect the signal through a port of the instance. A reference inside an assertion, an `initial` or `final` procedure, a system task call or a region that is not read (`translate_off`) raises nothing. A name through an interface port or an interface instance is the construct `hierarchical name`, `RTL0302`. Severity: error.",
+    },
+    CodeInfo {
         code: DUP_VAR_NAME,
         summary: "two variables of a module have one name",
         explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
@@ -1077,6 +1098,9 @@ mod tests {
             (COMPAT_APPLIED, "note"),
             (USE_BEFORE_DECLARE, "note"),
             (TIMESCALE_APPLIED, "note"),
+            (TRANSLATE_OFF_APPLIED, "note"),
+            (SYNTHESIS_DEFINE_APPLIED, "note"),
+            (HIER_REF, "error"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),
