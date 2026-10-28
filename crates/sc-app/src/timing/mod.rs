@@ -1,0 +1,48 @@
+//! The timing commands: `timing.report`, `timing.slack` and `timing.paths`.
+//!
+//! Each builds a timer on the committed design, runs one full update and reads it; none changes
+//! the design. A timer that lives across steps comes with the incremental update.
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs;
+use sc_kernel::{Backend, Ctx};
+use sc_timing::{Timer, TimingKnobs, WireKnobs};
+
+use crate::registry::Registry;
+
+mod query;
+mod report;
+
+/// The knob namespaces every timing command reads.
+const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta"];
+
+/// Adds the timing commands to `reg`.
+pub(crate) fn add_all(reg: &mut Registry) {
+    report::add(reg);
+    query::add(reg);
+}
+
+/// A timer for the committed design, updated, with the notes of the build and of the update
+/// emitted.
+///
+/// # Errors
+/// The errors of `Timer::new` (`TIM0404` for `timing.wire = steiner` on a design that is not
+/// placed, among others) and of the update.
+fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+    ctx.env.backend("sta", &[Backend::Cpu])?;
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let snap = ctx.db.snapshot();
+    let (mut t, notes) = Timer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    t.update_full(&ctx.env.job)?;
+    for n in t.notes() {
+        ctx.env.emit(n.clone());
+    }
+    Ok(t)
+}
+
+#[cfg(test)]
+mod tests;

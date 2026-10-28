@@ -27,6 +27,10 @@ sc_api::knobs! {
         /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
         /// needs a placed design.
         wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
+        /// The most paths a path query returns for one endpoint. A path is the worst path of one
+        /// launch tag and one edge at the endpoint, so the number cannot exceed what the endpoint
+        /// has. Fixed by convention, not measured.
+        paths_per_endpoint: i64 = 1, range(1, i64::MAX), proposed, experimental, semantic;
     }
 }
 

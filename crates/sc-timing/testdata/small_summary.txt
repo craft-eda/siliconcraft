@@ -1,0 +1,32 @@
+Endpoints: 5
+Timed: setup 5, hold 5
+Not timed: setup 0, hold 0
+WNS: worst slack. TNS: sum of the negative slacks. Violators: endpoints with a negative slack. A class row counts an endpoint with its worst slack among its paths of that class; the row `all` counts each endpoint once. The group `(total)` counts each endpoint once across the capture clocks.
+
+Setup
+Group    Class         WNS (ps)    TNS (ps)   Violators
+clk      all            -122.93     -122.93           1
+clk      reg_to_reg      373.21        0.00           0
+clk      in_to_reg      -122.93     -122.93           1
+clk      reg_to_out      203.12        0.00           0
+(total)  all            -122.93     -122.93           1
+
+Hold
+Group    Class         WNS (ps)    TNS (ps)   Violators
+clk      all             231.83        0.00           0
+clk      reg_to_reg      382.72        0.00           0
+clk      in_to_reg       231.83        0.00           0
+clk      reg_to_out      632.59        0.00           0
+(total)  all             231.83        0.00           0
+
+Setup slack histogram (endpoints, ps)
+< 0.00                   1
+[0.00, 100.00)           0
+[100.00, 300.00)         2
+>= 300.00                2
+
+Hold slack histogram (endpoints, ps)
+< 0.00                   0
+[0.00, 100.00)           0
+[100.00, 300.00)         1
+>= 300.00                4

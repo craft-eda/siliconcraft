@@ -15,7 +15,7 @@ use std::ops::Range;
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::IoDir;
 use sc_db::{LibSet, Snapshot};
-use sc_kernel::{Job, tree_reduce};
+use sc_kernel::Job;
 
 use crate::checks::clock_arrival;
 use crate::checks::flop::{CheckEnv, has_capture_clock};
@@ -29,9 +29,10 @@ use crate::cons::{Resolved, resolve};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
 use crate::graph::{ArcKind, Graph, NONE, Values};
 use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::fwd::forward;
-use crate::prop::tags::{ExcState, Tag, TagTable};
+use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{WireIn, WireModel, any_placed, build};
 use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
@@ -45,40 +46,43 @@ use crate::wire::{FallbackLog, require_placed};
 pub type PerTag = Vec<(TagId, Arr)>;
 
 /// The most endpoint names a note lists.
-const LISTED: usize = 10;
+pub(crate) const LISTED: usize = 10;
 
 /// A timer for one design and one set of constraints.
 pub struct Timer {
-    src: Box<dyn TimingSource>,
-    lib: PackedLib,
-    graph: Graph,
-    res: Resolved,
-    clk: ClockNet,
-    info: Vec<VInfo>,
-    loads: Vec<NetLoad>,
-    drives: Vec<u32>,
-    in_delays: BTreeMap<VertexId, Range<usize>>,
-    out_delays: BTreeMap<VertexId, Range<usize>>,
-    rel: Relations,
-    endpoints: Vec<Endpoint>,
-    constrained: Vec<bool>,
-    wire: Option<WireModel>,
-    mode: DelayMode,
-    ceff: bool,
-    iters: u32,
-    grain: usize,
-    vals: Values,
-    tags: TagTable,
-    arc_delay: Vec<ArcDelay>,
-    stale: bool,
-    notes: Vec<Diagnostic>,
+    pub(crate) src: Box<dyn TimingSource>,
+    pub(crate) lib: PackedLib,
+    pub(crate) graph: Graph,
+    pub(crate) res: Resolved,
+    pub(crate) clk: ClockNet,
+    pub(crate) info: Vec<VInfo>,
+    pub(crate) loads: Vec<NetLoad>,
+    pub(crate) drives: Vec<u32>,
+    pub(crate) in_delays: BTreeMap<VertexId, Range<usize>>,
+    pub(crate) out_delays: BTreeMap<VertexId, Range<usize>>,
+    pub(crate) rel: Relations,
+    pub(crate) endpoints: Vec<Endpoint>,
+    pub(crate) constrained: Vec<bool>,
+    pub(crate) wire: Option<WireModel>,
+    pub(crate) mode: DelayMode,
+    pub(crate) ceff: bool,
+    pub(crate) iters: u32,
+    pub(crate) grain: usize,
+    pub(crate) paths_per_endpoint: usize,
+    pub(crate) vals: Values,
+    pub(crate) tags: TagTable,
+    pub(crate) arc_delay: Vec<ArcDelay>,
+    pub(crate) stale: bool,
+    pub(crate) notes: Vec<Diagnostic>,
+    pub(crate) path_notes: Vec<Diagnostic>,
+    pub(crate) walked: std::sync::atomic::AtomicU64,
 }
 
-fn invariant(msg: impl Into<String>) -> Diagnostic {
+pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(INVARIANT, msg)
 }
 
-fn check_scenario(sc: Scenario) -> Result<(), Diagnostic> {
+pub(crate) fn check_scenario(sc: Scenario) -> Result<(), Diagnostic> {
     if sc == Scenario(0) {
         Ok(())
     } else {
@@ -375,11 +379,14 @@ impl Timer {
             ceff: knobs.net_model == "ceff",
             iters: u32::try_from(knobs.ceff_iterations).unwrap_or(1),
             grain: usize::try_from(knobs.grain).unwrap_or(1),
+            paths_per_endpoint: usize::try_from(knobs.paths_per_endpoint).unwrap_or(1),
             vals: values,
             tags: TagTable::new(),
             arc_delay: Vec::new(),
             stale: true,
             notes: Vec::new(),
+            path_notes: Vec::new(),
+            walked: std::sync::atomic::AtomicU64::new(0),
         };
         Ok((timer, diags))
     }
@@ -540,7 +547,7 @@ impl Timer {
         Ok(())
     }
 
-    fn ensure(&mut self) -> Result<(), Diagnostic> {
+    pub(crate) fn ensure(&mut self) -> Result<(), Diagnostic> {
         if self.stale {
             self.update_full(&Job::new(None))?;
         }
@@ -612,11 +619,11 @@ impl Timer {
         self.src.names().pin(self.graph.vertex_src[v.0 as usize])
     }
 
-    fn slots(&self, v: VertexId) -> Range<usize> {
+    pub(crate) fn slots(&self, v: VertexId) -> Range<usize> {
         self.vals.tag_off[v.0 as usize] as usize..self.vals.tag_off[v.0 as usize + 1] as usize
     }
 
-    fn slack_of(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
+    pub(crate) fn slack_of(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
         let mut best = [f64::INFINITY; 2];
         for s in self.slots(v) {
             for rf in Rf::ALL {
@@ -689,6 +696,7 @@ impl Timer {
                     let tag = Tag {
                         clock,
                         edge,
+                        from: Origin::Internal,
                         exc: ExcState::NONE,
                     };
                     if let Some(id) = self.tags.id_of(&tag) {
@@ -729,36 +737,24 @@ impl Timer {
 
     /// The worst slack and the total negative slack of the constrained endpoints for `el`.
     /// Endpoints without a capture clock or without a launch are left out of both. The worst
-    /// slack is `None` when no endpoint has a slack. The total is summed in a fixed tree.
+    /// slack is `None` when no endpoint has a slack. The total is summed in fixed point at
+    /// `TNS_SCALE`, as in the summary.
     ///
     /// # Errors
     /// As [`Timer::slack`].
     pub fn wns_tns(&mut self, sc: Scenario, el: El) -> Result<(Option<f64>, f64), Diagnostic> {
         check_scenario(sc)?;
         self.ensure()?;
-        let slacks: Vec<f64> = self
-            .endpoints
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.constrained[*i])
-            .filter_map(|(_, e)| self.slack_of(e.vertex, el))
-            .map(|s| s[0].min(s[1]))
-            .collect();
-        let r = tree_reduce(
-            &slacks,
-            sc_kernel::GRAIN,
-            |c| {
-                (
-                    c.iter().copied().fold(f64::INFINITY, f64::min),
-                    c.iter().filter(|&&s| s < 0.0).sum::<f64>(),
-                )
-            },
-            |a, b| (a.0.min(b.0), a.1 + b.1),
-        );
-        Ok(match r {
-            Some((w, t)) => (Some(w), t),
-            None => (None, 0.0),
-        })
+        let mut acc = Acc::new(TNS_SCALE);
+        for (i, e) in self.endpoints.iter().enumerate() {
+            if !self.constrained[i] {
+                continue;
+            }
+            if let Some(s) = self.slack_of(e.vertex, el) {
+                acc.add(s[0].min(s[1]) + 0.0)?;
+            }
+        }
+        Ok(((acc.wns.is_finite()).then_some(acc.wns), acc.tns_ps()))
     }
 }
 
@@ -772,4 +768,4 @@ fn first_error(ds: &[Diagnostic]) -> Diagnostic {
 
 #[cfg(test)]
 #[path = "timer_tests.rs"]
-mod tests;
+pub(crate) mod tests;

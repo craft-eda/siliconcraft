@@ -49,6 +49,11 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
 /// gate reads nets made before it, so the combinational part is acyclic. All cells are placed
 /// at random positions.
 fn netlist(cells: usize, seed: u64) -> Snapshot {
+    netlist_with(cells, seed, SDC)
+}
+
+/// [`netlist`] with the constraints `sdc`.
+fn netlist_with(cells: usize, seed: u64, sdc: &str) -> Snapshot {
     let libs = common::sky130().clone();
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
@@ -110,7 +115,7 @@ fn netlist(cells: usize, seed: u64) -> Snapshot {
             .unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+    t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
         .unwrap();
     let _ = t.commit("netlist");
     db.snapshot()
@@ -187,4 +192,139 @@ fn tag_ids_independent_of_threads() {
     };
     let wide_run = run_at(8, || everything(&snap, &wide)).unwrap();
     assert!(wide_run == one, "a grain of 100000 changes a value");
+}
+
+/// A clock so fast that many endpoints fail: the paths, the summary and the text of the report
+/// do not depend on the thread count, with a small and with a large grain.
+#[test]
+fn paths_and_summary_bit_identical_1_8_16() {
+    let sdc = SDC.replace(
+        "-period 2000 -waveform {0 1000}",
+        "-period 400 -waveform {0 200}",
+    );
+    let snap = netlist_with(8_000, 11, &sdc);
+    let run = |threads: usize, grain: i64| {
+        run_at(threads, || {
+            let knobs = TimingKnobs {
+                grain,
+                paths_per_endpoint: 2,
+                ..TimingKnobs::default()
+            };
+            let (mut t, _) =
+                Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
+            let mut bits = Vec::new();
+            for r in t.summary(SC).unwrap() {
+                bits.extend([r.wns.to_bits(), r.tns.to_bits(), u64::from(r.violators)]);
+            }
+            let mut text = String::new();
+            for el in El::ALL {
+                let f = sc_timing::PathFilter {
+                    clock: None,
+                    endpoint: None,
+                    through: None,
+                    tag: None,
+                    el,
+                };
+                let paths = t.critical_paths(200, &f).unwrap();
+                assert_eq!(paths.len(), 200);
+                for p in &paths {
+                    bits.push(u64::from(p.tag.0));
+                    bits.extend(
+                        p.points
+                            .iter()
+                            .flat_map(|x| [x.at.to_bits(), x.incr.to_bits()]),
+                    );
+                }
+                text += &sc_timing::report::text::paths_text(
+                    &paths,
+                    &sc_timing::report::ReportOpts {
+                        digits: 6,
+                        fanout: true,
+                        cap: true,
+                        nets: true,
+                    },
+                );
+            }
+            (bits, text)
+        })
+        .unwrap()
+    };
+    let one = run(1, 1024);
+    // Setup fails somewhere, so the total negative slack is not an empty sum.
+    assert!(f64::from_bits(one.0[1]) < 0.0);
+    assert!(one.0.len() > 10_000);
+    for threads in [8, 16] {
+        assert!(run(threads, 1024) == one, "{threads} threads differ");
+    }
+    assert!(run(8, 3) == one, "a grain of 3 differs");
+}
+
+/// FNV-1a over the bits of the setup and hold slack of every endpoint, by edge.
+fn endpoint_slack_hash(t: &mut Timer) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |x: u64| {
+        for b in x.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let eps: Vec<VertexId> = t.endpoints().iter().map(|e| e.vertex).collect();
+    for v in eps {
+        for el in El::ALL {
+            match t.slack(v, SC, el).unwrap() {
+                Some(s) => {
+                    eat(s[0].to_bits());
+                    eat(s[1].to_bits());
+                }
+                None => eat(u64::MAX),
+            }
+        }
+    }
+    h
+}
+
+/// Paths that start at an input port and paths that start inside the design have tags of their
+/// own, so an endpoint reached by both has two slots. Its slack is the minimum over the slots,
+/// which is the slack the merged slot gave: every endpoint slack of the design is what it was.
+/// The hash was recorded with the origin left out of the tag (all tags `Internal`).
+#[test]
+fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
+    let snap = netlist(20_000, 20_261_027);
+    for mode in ["estimate", "correlate"] {
+        let knobs = TimingKnobs {
+            delay_calc: mode.to_owned(),
+            ..TimingKnobs::default()
+        };
+        let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
+        let want = match mode {
+            "estimate" => 13_572_929_138_173_803_278,
+            _ => 17_513_665_108_057_702_668,
+        };
+        assert_eq!(endpoint_slack_hash(&mut t), want, "{mode}");
+    }
+}
+
+/// Ten paths of a design of 20 000 cells need ten walks, not one for each of its candidates.
+#[test]
+fn a_query_for_ten_paths_walks_ten_times() {
+    let snap = netlist(20_000, 20_261_027);
+    let (mut t, _) = Timer::new(
+        &snap,
+        &TimingKnobs::default(),
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    let f = sc_timing::PathFilter {
+        clock: None,
+        endpoint: None,
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    let before = t.walks();
+    assert_eq!(t.critical_paths(10, &f).unwrap().len(), 10);
+    assert_eq!(t.walks() - before, 10);
+    // There were thousands of candidates.
+    assert!(t.endpoints().len() > 1_000);
 }

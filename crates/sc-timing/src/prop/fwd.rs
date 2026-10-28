@@ -28,7 +28,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 
-use super::tags::{ExcState, Tag, TagTable};
+use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
 use crate::codes::INVARIANT;
@@ -155,7 +155,7 @@ fn net_eval(
 }
 
 /// The delay and slew an input port gets from its driving cell, or its slew when it has none.
-fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
+pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
         .res
@@ -224,6 +224,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                 let tag = Tag {
                     clock: c,
                     edge,
+                    from: Origin::Internal,
                     exc: ExcState::NONE,
                 };
                 merge_into(el, &mut entry(&mut out, tag)[el.idx()][pin_edge.idx()], at);
@@ -245,6 +246,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             let tag = Tag {
                 clock: d.clock,
                 edge,
+                from: Origin::Port,
                 exc: ExcState::NONE,
             };
             merge_into(
@@ -332,6 +334,7 @@ fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut V
             let tag = Tag {
                 clock: c,
                 edge,
+                from: Origin::Internal,
                 exc: ExcState::NONE,
             };
             for &out_rf in out_edges(rec.sense, pin_edge) {
@@ -444,6 +447,7 @@ pub fn forward(
             Rf::ALL.map(|edge| Tag {
                 clock: crate::types::ClockId(u32::try_from(c).unwrap_or(u32::MAX)),
                 edge,
+                from: Origin::Internal,
                 exc: ExcState::NONE,
             })
         })

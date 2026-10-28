@@ -162,6 +162,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. |
 | Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |
+| Path class | The kind of endpoints a summary row counts: register to register, input to register, register to output, input to output. An endpoint is counted in every class it has a path in, with its worst slack there. | `sc_timing::path::PathClass` |
+| Path group | A set of paths reported together with one worst slack. Today the group is the capture clock. | `sc_timing::path::PathGroup` |
 | PDK | Process design kit. |
 | Pi model | A reduced load of a net: a capacitor `C2` at the driver, a resistor `R` and a capacitor `C1` behind it, matching the first three terms of the driving-point admittance (O'Brien and Savarino, 1989). | `sc_timing::wire::pi` |
 | POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |

@@ -1,0 +1,148 @@
+//! The summary table and the slack histogram.
+
+use std::fmt::Write as _;
+
+use super::ReportOpts;
+use super::text::number;
+use crate::path::{Check, PathClass, PathGroup, SummaryRow};
+
+/// The counts of endpoint slacks in the bins between ascending `edges`: bin 0 holds the slacks
+/// below `edges[0]`, bin `i` the slacks from `edges[i - 1]` up to but not including `edges[i]`
+/// and the last bin those from the last edge up. Without edges there is one bin with all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histogram {
+    /// Setup or hold.
+    pub check: Check,
+    /// The bin edges in ps.
+    pub edges: Vec<f64>,
+    /// One more count than edges.
+    pub counts: Vec<u64>,
+}
+
+/// The histogram of `slacks`. `edges` must be ascending; a slack on an edge is in the bin that
+/// starts there.
+#[must_use]
+pub fn histogram(check: Check, slacks: &[f64], edges: &[f64]) -> Histogram {
+    let mut counts = vec![0_u64; edges.len() + 1];
+    for &s in slacks {
+        counts[edges.partition_point(|e| *e <= s)] += 1;
+    }
+    Histogram {
+        check,
+        edges: edges.to_vec(),
+        counts,
+    }
+}
+
+impl Histogram {
+    /// The label of bin `i`: `all`, `< e0`, `[e0, e1)` or `>= en`, with the edges rounded to
+    /// `digits` decimals.
+    #[must_use]
+    pub fn label(&self, i: usize, digits: u32) -> String {
+        let n = self.edges.len();
+        let e = |k: usize| number(self.edges[k], digits);
+        if n == 0 {
+            "all".to_owned()
+        } else if i == 0 {
+            format!("< {}", e(0))
+        } else if i == n {
+            format!(">= {}", e(n - 1))
+        } else {
+            format!("[{}, {})", e(i - 1), e(i))
+        }
+    }
+}
+
+/// What the text of a summary shows.
+pub struct SummaryView<'a> {
+    /// The rows of [`crate::Timer::summary`].
+    pub rows: &'a [SummaryRow],
+    /// The names of the clocks by ID.
+    pub clock_names: &'a [String],
+    /// The number of endpoints of the design.
+    pub endpoints: usize,
+    /// The number of endpoints with a setup slack and with a hold slack. The others are not
+    /// timed for that check: no capture clock (`TIM0501`), no launch (`TIM0505`) or only the
+    /// other check (`TIM0503`).
+    pub timed: [usize; 2],
+    /// The histograms.
+    pub histograms: &'a [Histogram],
+}
+
+/// The text of the summary: the endpoint counts, then per check a table with a row for each
+/// capture clock and class (the row for all classes first), then the histograms.
+///
+/// Endpoints that are not timed for a check (see [`SummaryView::timed`]) are counted here and
+/// in no other figure.
+#[must_use]
+pub fn summary_text(v: &SummaryView<'_>, o: &ReportOpts) -> String {
+    let d = o.digits;
+    let mut out = String::new();
+    let _ = writeln!(out, "Endpoints: {}", v.endpoints);
+    let _ = writeln!(out, "Timed: setup {}, hold {}", v.timed[0], v.timed[1]);
+    let _ = writeln!(
+        out,
+        "Not timed: setup {}, hold {}",
+        v.endpoints.saturating_sub(v.timed[0]),
+        v.endpoints.saturating_sub(v.timed[1])
+    );
+    let _ = writeln!(
+        out,
+        "WNS: worst slack. TNS: sum of the negative slacks. Violators: endpoints with a negative \
+         slack. A class row counts an endpoint with its worst slack among its paths of that \
+         class; the row `all` counts each endpoint once. The group `(total)` counts each endpoint once across the capture clocks."
+    );
+    for check in [Check::Setup, Check::Hold] {
+        let mut rows: Vec<&SummaryRow> = v.rows.iter().filter(|r| r.check == check).collect();
+        // The row for all classes leads its group.
+        rows.sort_by_key(|r| (r.group, r.class != PathClass::All, r.class));
+        let title = match check {
+            Check::Setup => "Setup",
+            Check::Hold => "Hold",
+        };
+        let _ = writeln!(out, "\n{title}");
+        if rows.is_empty() {
+            let _ = writeln!(out, "no timed endpoint");
+            continue;
+        }
+        let name = |r: &SummaryRow| match r.group {
+            PathGroup::Clock(c) => v.clock_names[c.0 as usize].as_str(),
+            PathGroup::Total => "(total)",
+        };
+        let gw = rows
+            .iter()
+            .map(|r| name(r).len())
+            .chain(["Group".len()])
+            .max()
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "{:<gw$}  {:<10}  {:>10}  {:>10}  {:>10}",
+            "Group", "Class", "WNS (ps)", "TNS (ps)", "Violators"
+        );
+        for r in rows {
+            let line = format!(
+                "{:<gw$}  {:<10}  {:>10}  {:>10}  {:>10}",
+                name(r),
+                r.class.name(),
+                number(r.wns, d),
+                number(r.tns, d),
+                r.violators
+            );
+            let _ = writeln!(out, "{}", line.trim_end());
+        }
+    }
+    for h in v.histograms {
+        let title = match h.check {
+            Check::Setup => "Setup",
+            Check::Hold => "Hold",
+        };
+        let _ = writeln!(out, "\n{title} slack histogram (endpoints, ps)");
+        let labels: Vec<String> = (0..h.counts.len()).map(|i| h.label(i, d)).collect();
+        let w = labels.iter().map(String::len).max().unwrap_or(0);
+        for (l, c) in labels.iter().zip(&h.counts) {
+            let _ = writeln!(out, "{l:<w$}  {c:>8}");
+        }
+    }
+    out
+}

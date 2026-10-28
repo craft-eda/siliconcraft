@@ -6,7 +6,7 @@
 //! the exceptions arrive (#200).
 //!
 //! Tags get their IDs at the barrier of a level: the tags that are new in the level are
-//! collected from all of its vertices, sorted by `(clock, edge, exception)` and numbered in that
+//! collected from all of its vertices, sorted by `(clock, edge, origin, exception)` and numbered in that
 //! order. Equal tags from different vertices are one tag, so the IDs depend on the design and
 //! never on the thread count or on which vertex finished first.
 
@@ -23,13 +23,26 @@ impl ExcState {
     pub const NONE: ExcState = ExcState(0);
 }
 
-/// The launch clock, its launching edge at the clock source and the exception state.
+/// Where the path of an arrival started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Origin {
+    /// A register, or a pin where a clock stops being a clock and starts as data.
+    Internal,
+    /// An input port with an input delay.
+    Port,
+}
+
+/// The launch clock, its launching edge at the clock source, where the path started and the
+/// exception state. Paths that start at an input port and paths that start inside the design
+/// never merge, so the class of a path (and its startpoint kind) is known from its tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tag {
     /// The launch clock.
     pub clock: ClockId,
     /// The edge of the clock at its source that launched the data.
     pub edge: Rf,
+    /// Where the path started.
+    pub from: Origin,
     /// The exception state.
     pub exc: ExcState,
 }
@@ -96,6 +109,7 @@ mod tests {
         Tag {
             clock: ClockId(c),
             edge,
+            from: Origin::Internal,
             exc: ExcState::NONE,
         }
     }

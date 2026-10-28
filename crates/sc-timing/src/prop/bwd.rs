@@ -29,7 +29,7 @@ fn slot_vertex(vals: &Values, vertices: usize) -> Vec<u32> {
 }
 
 /// The slot of `tag` at vertex `v`, if it has one. The slots of a vertex are sorted by tag ID.
-fn find_slot(
+pub(crate) fn find_slot(
     tag_off: &[u32],
     tag_slots: &[crate::types::TagId],
     v: usize,

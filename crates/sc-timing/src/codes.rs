@@ -125,6 +125,20 @@ pub const COMMON_PERIOD_LONG: Code = Code::note("TIM0506");
 /// Endpoints with a capture clock that no launch reaches have no slack.
 pub const NO_LAUNCH: Code = Code::note("TIM0505");
 
+/// A report directory or one of its files cannot be written.
+pub const REPORT_DIR: Code = Code::error("TIM0701");
+/// A pin named in a query is not in the timing graph.
+pub const QUERY_NO_PIN: Code = Code::error("TIM0702");
+/// A clock named in a query is not defined by the constraints.
+pub const QUERY_NO_CLOCK: Code = Code::error("TIM0703");
+
+/// A parameter of a report has a value that the report cannot use.
+pub const REPORT_PARAM: Code = Code::error("TIM0704");
+/// Paths end at pins whose required time is set by the logic behind them.
+pub const NO_OWN_CHECK: Code = Code::note("TIM0705");
+/// A path query found fewer paths than it was asked for.
+pub const FEWER_PATHS: Code = Code::note("TIM0706");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -605,6 +619,52 @@ pub const CODES: &[CodeInfo] = &[
                       the count and names the first ten. Severity: note.",
     },
     CodeInfo {
+        code: REPORT_DIR,
+        summary: "report directory or file cannot be written",
+        explanation: "`timing.report` could not create its output directory or write one of \
+                      its files (`summary.txt`, `paths.txt`, `paths.json`). The message names \
+                      the file and the system error. Nothing of the design changes. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: REPORT_PARAM,
+        summary: "report parameter out of range",
+        explanation: "A parameter of `timing.report` has a value the report cannot use: more \
+                      decimals than 12, or slack bins that are not finite numbers in ascending \
+                      order. The message names the parameter and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_OWN_CHECK,
+        summary: "paths without a capture: the logic behind the endpoint sets the required time",
+        explanation: "These paths end at a pin that has a check or an output delay, but the \
+                      required time of the path is set by logic behind the pin (a bidirectional \
+                      port that also drives other cells), not by the check. The path is shown \
+                      without a capture side. The message gives the number of paths and of pins \
+                      and names the first ten pins. Severity: note.",
+    },
+    CodeInfo {
+        code: FEWER_PATHS,
+        summary: "fewer paths than asked for",
+        explanation: "A path query asked for more paths than the design has under the filters \
+                      and `timing.paths_per_endpoint`. A path is the worst path of one launch \
+                      tag and edge at an endpoint, or, with a through pin, at that pin. The \
+                      message gives the number asked and the number found. Severity: note.",
+    },
+    CodeInfo {
+        code: QUERY_NO_PIN,
+        summary: "pin of a query not in the timing graph",
+        explanation: "A timing query names a pin or port by its flat name, and the timing \
+                      graph has no such pin. The message gives the name. Names are the flat \
+                      names the netlist gives: instance path, `/`, pin name, or the port \
+                      name. Severity: error.",
+    },
+    CodeInfo {
+        code: QUERY_NO_CLOCK,
+        summary: "clock of a query not defined",
+        explanation: "A timing query names a clock, and the constraints define no clock with \
+                      that name. The message gives the name. Severity: error.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -648,7 +708,8 @@ mod tests {
                 "TIM0277", "TIM0278", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
                 "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
                 "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0502", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506"
+                "TIM0505", "TIM0506", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706"
             ]
         );
     }

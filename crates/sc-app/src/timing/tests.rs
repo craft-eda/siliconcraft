@@ -1,0 +1,524 @@
+//! Tests of the timing commands on the small sky130 design of `sc-timing`.
+//!
+//! The expected slacks are the bits that `crates/sc-timing/tests/golden.rs` pins for this
+//! design (they were recorded from the timer, so these tests say the commands report what the
+//! timer reads, not that the timer is right; the hand formulas are in `sc-timing`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::assert_is_empty,
+    clippy::too_many_lines,
+    reason = "test code"
+)]
+
+use sc_api::command::CommandKind;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::{KnobValue, Knobs};
+use sc_kernel::Ctx;
+use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+use sc_timing::{TimingKnobs, WireKnobs};
+use serde_json::{Value, json};
+
+use crate::{BuildId, Registry};
+
+/// `(setup rise, setup fall, hold rise, hold fall)` of the endpoints of `small.v`, in the
+/// order `u_f3/D`, `u_f1/D`, `u_f2/D`, `y`, `z`, as in `sc-timing/tests/golden.rs`.
+const GOLDEN: [[u64; 4]; 5] = [
+    [
+        0x407e_7f00_8bef_acda,
+        0x407b_506d_3e13_d1ea,
+        0x4078_3623_884c_fcfe,
+        0x4079_87be_e77d_03b6,
+    ],
+    [
+        0x4084_31bb_e7ce_d5a7,
+        0x4082_9c35_537e_7307,
+        0x406d_7e12_d504_78d6,
+        0x4070_a5e8_8d0f_eb98,
+    ],
+    [
+        0xc05c_8189_999c_c650,
+        0xc05f_d095_d107_bfe8,
+        0x4078_ded0_ab3f_580f,
+        0x4079_09f8_9e06_86b8,
+    ],
+    [
+        0x406e_7656_c8cc_bf3c,
+        0x4070_4157_959c_79fe,
+        0x4084_9a38_00c3_b902,
+        0x4083_f9d8_9464_597e,
+    ],
+    [
+        0x406b_634e_9d20_ae68,
+        0x406d_fe6f_391a_52d8,
+        0x4086_d72c_58b7_d466,
+        0x4086_3064_31b9_6b4a,
+    ],
+];
+
+fn standard() -> Registry {
+    Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+}
+
+fn ctx() -> Ctx {
+    let mut ctx = Ctx::new(sc_db::Db::new());
+    for d in LibFitKnobs::defs()
+        .into_iter()
+        .chain(LibSyntheticKnobs::defs())
+        .chain(TimingKnobs::defs())
+        .chain(WireKnobs::defs())
+        .chain([sc_kernel::backend_knob("sta")])
+    {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    ctx
+}
+
+fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(ctx, p)
+}
+
+fn testdata(name: &str) -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sc-timing/testdata")
+        .join(name)
+        .display()
+        .to_string()
+}
+
+/// A session with sky130 loaded and `small.v` with `small.sdc` read.
+fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+    session_with(reg, dir, &testdata("small.sdc"))
+}
+
+/// A session with sky130 loaded and `small.v` with the SDC file `sdc` read.
+fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let sclib = dir.join("hd.sclib").display().to_string();
+    let mut ctx = ctx();
+    let p = json!({
+        "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+        "cell_lefs": cells,
+        "out": sclib,
+    });
+    run(reg, "lib.build", &mut ctx, p).unwrap();
+    run(
+        reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib]}),
+    )
+    .unwrap();
+    run(
+        reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({"files": [testdata("small.v")]}),
+    )
+    .unwrap();
+    run(reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    ctx
+}
+
+fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<(String, f64)>) {
+    let (d, m) = ctx.env.events.take_sorted();
+    (
+        d.into_iter().map(|(_, _, d)| d).collect(),
+        m.into_iter().map(|m| (m.name, m.value)).collect(),
+    )
+}
+
+fn metric(all: &[(String, f64)], name: &str) -> f64 {
+    all.iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no metric {name} in {all:?}"))
+        .1
+}
+
+fn report_params(dir: &std::path::Path) -> Value {
+    json!({
+        "out_dir": dir.join("rpt").display().to_string(),
+        "paths": 3, "digits": 3, "fanout": true, "cap": true, "nets": true,
+        "slack_bins": [0.0, 100.0, 300.0],
+    })
+}
+
+/// The worst slack of an endpoint of [`GOLDEN`] for setup (`first = 0`) or hold (`first = 2`).
+fn worst(row: &[u64; 4], first: usize) -> f64 {
+    f64::from_bits(row[first]).min(f64::from_bits(row[first + 1]))
+}
+
+#[test]
+fn timing_report_writes_files_and_metrics() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let before = ctx.db.snapshot();
+    let out = run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    assert_eq!(
+        out["files"],
+        json!(["summary.txt", "paths.txt", "paths.json"])
+    );
+    assert_eq!(out["endpoints"], 5);
+    assert_eq!(out["timed_setup"], 5);
+    assert_eq!(out["timed_hold"], 5);
+    assert_eq!(out["setup_paths"], 3);
+    assert_eq!(out["hold_paths"], 3);
+    // The design is the same one: the command is a query.
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+
+    let (diags, m) = events(&mut ctx);
+    assert!(
+        diags.iter().all(|d| d.code().as_str().starts_with("TIM")),
+        "{diags:?}"
+    );
+    // Setup: only u_f2/D fails. WNS is its worse edge, exactly.
+    let setup: Vec<f64> = GOLDEN.iter().map(|r| worst(r, 0)).collect();
+    let hold: Vec<f64> = GOLDEN.iter().map(|r| worst(r, 2)).collect();
+    let wns = setup.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(wns < 0.0);
+    assert_eq!(metric(&m, "timing.wns.setup.clk").to_bits(), wns.to_bits());
+    // TNS is summed in fixed point at 2^-20 ps.
+    let tns: f64 = setup.iter().filter(|s| **s < 0.0).sum();
+    assert!((metric(&m, "timing.tns.setup.clk") - tns).abs() < 1e-6);
+    assert_eq!(metric(&m, "timing.violators.setup.clk"), 1.0);
+    let hold_wns = hold.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(hold_wns > 0.0);
+    assert_eq!(
+        metric(&m, "timing.wns.hold.clk").to_bits(),
+        hold_wns.to_bits()
+    );
+    assert_eq!(metric(&m, "timing.tns.hold.clk"), 0.0);
+    assert_eq!(metric(&m, "timing.violators.hold.clk"), 0.0);
+    // The whole design: every endpoint once, the same figures here (one clock).
+    for (name, want) in [
+        ("timing.wns.setup", wns),
+        ("timing.wns.hold", hold_wns),
+        ("timing.tns.setup", metric(&m, "timing.tns.setup.clk")),
+        ("timing.tns.hold", 0.0),
+        ("timing.violators.setup", 1.0),
+        ("timing.violators.hold", 0.0),
+    ] {
+        assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
+    }
+    assert_eq!(metric(&m, "timing.not_timed.setup"), 0.0);
+    assert_eq!(metric(&m, "timing.not_timed.hold"), 0.0);
+    // The histogram: bins below 0, 0 to 100, 100 to 300 and from 300.
+    let bins = |slacks: &[f64]| -> [f64; 4] {
+        let mut c = [0.0; 4];
+        for s in slacks {
+            let i = if *s < 0.0 {
+                0
+            } else if *s < 100.0 {
+                1
+            } else if *s < 300.0 {
+                2
+            } else {
+                3
+            };
+            c[i] += 1.0;
+        }
+        c
+    };
+    for (check, slacks) in [("setup", &setup), ("hold", &hold)] {
+        for (i, want) in bins(slacks).iter().enumerate() {
+            assert_eq!(
+                metric(&m, &format!("timing.slack_hist.{check}.{i}")),
+                *want,
+                "{check} bin {i}"
+            );
+        }
+    }
+    // Nothing else: 3 per check and clock, 3 per check for the design, 1 per check, 4 bins per
+    // check.
+    assert_eq!(m.len(), 6 + 6 + 2 + 8, "{m:?}");
+
+    // The files.
+    let rpt = dir.path().join("rpt");
+    let summary = std::fs::read_to_string(rpt.join("summary.txt")).unwrap();
+    assert!(
+        summary.starts_with("Endpoints: 5\nTimed: setup 5, hold 5\n"),
+        "{summary}"
+    );
+    let paths_txt = std::fs::read_to_string(rpt.join("paths.txt")).unwrap();
+    assert_eq!(paths_txt.matches("Startpoint:").count(), 6);
+    assert!(paths_txt.contains("Fanout"));
+    assert!(paths_txt.contains("(net)"));
+    let text = std::fs::read_to_string(rpt.join("paths.json")).unwrap();
+    let json: Value = serde_json::from_str(&text).unwrap();
+    let first = &json["setup"][0];
+    assert_eq!(first["endpoint"], "u_f2/D");
+    assert_eq!(first["check"], "setup");
+    // The exact slack, not a rounded one: the file holds the shortest text that reads back as
+    // the same bits. (The test cannot read it back with `serde_json`, which does not promise
+    // the last bit on input.)
+    let exact = serde_json::to_string(&wns).unwrap();
+    assert!(
+        text.contains(&format!("\"slack\": {exact},")),
+        "{exact} not in {text}"
+    );
+    assert!((first["slack"].as_f64().unwrap() - wns).abs() < 1e-9);
+    assert_eq!(json["setup"].as_array().unwrap().len(), 3);
+    assert_eq!(json["hold"].as_array().unwrap().len(), 3);
+    assert_eq!(json["hold"][0]["check"], "hold");
+    // The slacks run from the worst up.
+    let slacks: Vec<f64> = json["setup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["slack"].as_f64().unwrap())
+        .collect();
+    assert!(slacks.windows(2).all(|w| w[0] <= w[1]), "{slacks:?}");
+    // Points carry the cell, the load and the arrival.
+    let pts = first["points"].as_array().unwrap();
+    assert!(pts.iter().any(|p| p["kind"] == "net"));
+    assert!(pts.iter().any(|p| p["cell"] == "sky130_fd_sc_hd__dfxtp_1"));
+
+    // A second run writes the same bytes.
+    let again = dir.path().join("again");
+    let mut p = report_params(dir.path());
+    p["out_dir"] = json!(again.display().to_string());
+    run(&reg, "timing.report", &mut ctx, p).unwrap();
+    for f in ["summary.txt", "paths.txt", "paths.json"] {
+        assert_eq!(
+            std::fs::read(rpt.join(f)).unwrap(),
+            std::fs::read(again.join(f)).unwrap(),
+            "{f}"
+        );
+    }
+}
+
+#[test]
+fn timing_report_steiner_without_placed_is_tim0404() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    ctx.env
+        .knobs
+        .insert("timing.wire".to_owned(), KnobValue::Str("steiner".into()));
+    let before = ctx.db.snapshot();
+    for (id, p) in [
+        ("timing.report", report_params(dir.path())),
+        ("timing.slack", json!({"pin": "u_f1/D"})),
+        ("timing.paths", json!({"check": "setup", "count": 1})),
+    ] {
+        let e = run(&reg, id, &mut ctx, p).unwrap_err();
+        assert_eq!(e.code().as_str(), "TIM0404", "{id}");
+        assert_eq!(
+            e.message,
+            "`timing.wire = steiner` needs the fact `placed` and the design does not have it"
+        );
+    }
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+    // No report directory was made.
+    assert!(!dir.path().join("rpt").exists());
+}
+
+#[test]
+fn timing_report_meta_classifies_strings() {
+    let reg = standard();
+    let m = reg.command("timing.report").unwrap().meta();
+    assert_eq!(m.kind, CommandKind::Query);
+    assert_eq!(m.outputs, ["out_dir"]);
+    assert!(m.inputs.is_empty());
+    assert!(m.plain_strings.is_empty());
+    assert_eq!(m.knobs, ["timing", "wire", "kernel.backend.sta"]);
+    assert_eq!(
+        m.requires,
+        [Fact::Library, Fact::Netlist, Fact::Constraints]
+    );
+    assert!(m.provides.is_empty() && m.invalidates.is_empty());
+    assert!(!m.undoable);
+    let s = reg.command("timing.slack").unwrap().meta();
+    assert_eq!(s.plain_strings, ["pin"]);
+    assert_eq!(s.kind, CommandKind::Query);
+    assert_eq!(s.knobs, m.knobs);
+    let p = reg.command("timing.paths").unwrap().meta();
+    assert_eq!(p.plain_strings, ["clock", "endpoint", "through"]);
+    assert_eq!(p.kind, CommandKind::Query);
+    assert_eq!(p.requires, m.requires);
+    // Every timing command is experimental.
+    for c in [&m, &s, &p] {
+        assert_eq!(c.stability, sc_api::command::Stability::Experimental);
+    }
+}
+
+#[test]
+fn timing_report_params_out_of_range_are_tim0704() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let mut p = report_params(dir.path());
+    p["digits"] = json!(13);
+    let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0704");
+    assert_eq!(e.message, "`digits` is 13, and a report takes at most 12");
+    let mut p = report_params(dir.path());
+    p["slack_bins"] = json!([0.0, 50.0, 50.0]);
+    let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0704");
+    assert_eq!(
+        e.message,
+        "`slack_bins` is not ascending: 50 at position 1 is not below 50"
+    );
+    assert!(!dir.path().join("rpt").exists());
+}
+
+#[test]
+fn timing_report_unwritable_directory_is_tim0701() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    // The directory is below a file.
+    let file = dir.path().join("file");
+    std::fs::write(&file, "x").unwrap();
+    let mut p = report_params(dir.path());
+    p["out_dir"] = json!(file.join("rpt").display().to_string());
+    let before = ctx.db.snapshot();
+    let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0701");
+    assert!(
+        e.message.starts_with("cannot create the report directory "),
+        "{}",
+        e.message
+    );
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+}
+
+#[test]
+fn timing_slack_reads_both_checks_and_both_edges() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let before = ctx.db.snapshot();
+    let o = run(&reg, "timing.slack", &mut ctx, json!({"pin": "u_f2/D"})).unwrap();
+    assert_eq!(o["pin"], "u_f2/D");
+    let bits = |v: &Value| v.as_f64().unwrap().to_bits();
+    assert_eq!(bits(&o["setup"]["rise"]), GOLDEN[2][0]);
+    assert_eq!(bits(&o["setup"]["fall"]), GOLDEN[2][1]);
+    assert_eq!(bits(&o["hold"]["rise"]), GOLDEN[2][2]);
+    assert_eq!(bits(&o["hold"]["fall"]), GOLDEN[2][3]);
+    // The clock port has no constraint: null, not a number.
+    let o = run(&reg, "timing.slack", &mut ctx, json!({"pin": "clk"})).unwrap();
+    assert_eq!(o["setup"]["rise"], Value::Null);
+    assert_eq!(o["hold"]["fall"], Value::Null);
+    // A name that is no pin.
+    let e = run(&reg, "timing.slack", &mut ctx, json!({"pin": "u_f9/D"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0702");
+    assert_eq!(
+        e.message,
+        "the timing graph has no pin or port named `u_f9/D`"
+    );
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+}
+
+#[test]
+fn timing_paths_filters_and_orders() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let all = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "hold", "count": 10}),
+    )
+    .unwrap();
+    assert_eq!(all["check"], "hold");
+    let paths = all["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 5);
+    let slacks: Vec<f64> = paths.iter().map(|p| p["slack"].as_f64().unwrap()).collect();
+    assert!(slacks.windows(2).all(|w| w[0] <= w[1]), "{slacks:?}");
+    assert_eq!(paths[0]["endpoint"], "u_f1/D");
+    // An endpoint filter.
+    let one = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "endpoint": "z", "clock": "clk"}),
+    )
+    .unwrap();
+    let paths = one["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0]["endpoint"], "z");
+    assert_eq!(paths[0]["capture"]["kind"], "output_port");
+    assert_eq!(paths[0]["capture"]["check"], "output_delay");
+    // Through a pin.
+    let through = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "through": "u_and/X"}),
+    )
+    .unwrap();
+    for p in through["paths"].as_array().unwrap() {
+        assert!(
+            p["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["name"] == "u_and/X")
+        );
+    }
+    assert!(!through["paths"].as_array().unwrap().is_empty());
+    // Unknown names.
+    let e = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 1, "clock": "nope"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0703");
+    assert_eq!(e.message, "the constraints define no clock named `nope`");
+    let e = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 1, "through": "nope/A"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0702");
+    // A count of zero is an empty list.
+    let none = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 0}),
+    )
+    .unwrap();
+    assert!(none["paths"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_clock_name_with_a_dot_is_escaped_in_the_metric_names() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = std::fs::read_to_string(testdata("small.sdc"))
+        .unwrap()
+        .replace("-name clk", "-name core.fast")
+        .replace("-clock clk", "-clock core.fast")
+        .replace("get_clocks clk", "get_clocks core.fast");
+    let file = dir.path().join("dot.sdc");
+    std::fs::write(&file, sdc).unwrap();
+    let mut ctx = session_with(&reg, dir.path(), &file.display().to_string());
+    run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    let (_, m) = events(&mut ctx);
+    let wns = metric(&m, "timing.wns.setup.core\\.fast");
+    assert!(wns < 0.0);
+    assert!(m.iter().all(|(n, _)| !n.contains("core.fast")), "{m:?}");
+    assert_eq!(super::report::escape("a.b\\c"), "a\\.b\\\\c");
+    // The clock keeps its real name in the files.
+    let paths = std::fs::read_to_string(dir.path().join("rpt/paths.txt")).unwrap();
+    assert!(paths.contains("Path Group: core.fast"));
+}

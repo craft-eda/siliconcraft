@@ -29,47 +29,47 @@ use crate::codes::{
 };
 use crate::delay::testlib::{a_y, library, master, pin, set};
 use crate::knobs::{TimingKnobs, WireKnobs};
-use crate::prop::tags::Tag;
+use crate::prop::tags::{Origin, Tag};
 use crate::source::netlist::NetlistSource;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario};
 
-const SC: Scenario = Scenario(0);
+pub(crate) const SC: Scenario = Scenario(0);
 
 // The linear formulas of the library. `s` is the input slew, `c` the load.
-fn inv_d(rise: bool, s: f64, c: f64) -> f64 {
+pub(crate) fn inv_d(rise: bool, s: f64, c: f64) -> f64 {
     if rise {
         4.0 + 0.10 * s + 2.0 * c
     } else {
         6.0 + 0.12 * s + 2.5 * c
     }
 }
-fn inv_s(rise: bool, s: f64, c: f64) -> f64 {
+pub(crate) fn inv_s(rise: bool, s: f64, c: f64) -> f64 {
     if rise {
         8.0 + 0.20 * s + 3.0 * c
     } else {
         9.0 + 0.25 * s + 3.5 * c
     }
 }
-fn ckq_d(rise: bool, s: f64, c: f64) -> f64 {
+pub(crate) fn ckq_d(rise: bool, s: f64, c: f64) -> f64 {
     if rise {
         30.0 + 0.05 * s + 4.0 * c
     } else {
         33.0 + 0.05 * s + 4.5 * c
     }
 }
-fn ckq_s(rise: bool, c: f64) -> f64 {
+pub(crate) fn ckq_s(rise: bool, c: f64) -> f64 {
     if rise { 12.0 + 5.0 * c } else { 14.0 + 6.0 * c }
 }
 /// Setup of a rising or falling data edge, at the data slew `ds` and the clock slew `cs`.
-fn setup(rise: bool, ds: f64, cs: f64) -> f64 {
+pub(crate) fn setup(rise: bool, ds: f64, cs: f64) -> f64 {
     if rise {
         20.0 + 0.05 * ds + 0.1 * cs
     } else {
         25.0 + 0.06 * ds + 0.1 * cs
     }
 }
-fn hold(rise: bool, ds: f64) -> f64 {
+pub(crate) fn hold(rise: bool, ds: f64) -> f64 {
     if rise {
         5.0 + 0.02 * ds
     } else {
@@ -314,7 +314,7 @@ fn shaped(mut p: MasterPin) -> MasterPin {
 
 /// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `NU`,
 /// `OR2`, `RO` (rising output edge only).
-fn libs() -> LibSet {
+pub(crate) fn libs() -> LibSet {
     let inv = master(
         "INV",
         a_y(2.0),
@@ -373,10 +373,10 @@ fn libs() -> LibSet {
 }
 
 /// A design: instances `(name, cell, [(pin, net)])` and top ports `(name, direction, net)`.
-type Insts<'a> = &'a [(&'a str, &'a str, &'a [(&'a str, &'a str)])];
-type Ports<'a> = &'a [(&'a str, PortDir, &'a str)];
+pub(crate) type Insts<'a> = &'a [(&'a str, &'a str, &'a [(&'a str, &'a str)])];
+pub(crate) type Ports<'a> = &'a [(&'a str, PortDir, &'a str)];
 
-fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
+pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
     let libs = libs();
     let cells: Vec<(String, LibCellId)> = [
         "AND2", "DFF", "DFFN", "DFFS", "ICG", "INV", "LAT", "NU", "OR2", "RO",
@@ -424,7 +424,7 @@ fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
     db.snapshot()
 }
 
-fn parse(text: &str) -> Constraints {
+pub(crate) fn parse(text: &str) -> Constraints {
     let mut c = Constraints::default();
     let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc")
         .unwrap_or_else(|d| panic!("the SDC does not read: {d:?}"));
@@ -433,7 +433,7 @@ fn parse(text: &str) -> Constraints {
     c
 }
 
-fn knobs() -> TimingKnobs {
+pub(crate) fn knobs() -> TimingKnobs {
     TimingKnobs {
         delay_calc: "correlate".to_owned(),
         net_model: "lumped".to_owned(),
@@ -441,7 +441,7 @@ fn knobs() -> TimingKnobs {
     }
 }
 
-fn timer_with(
+pub(crate) fn timer_with(
     snap: &Snapshot,
     sdc: &str,
     k: &TimingKnobs,
@@ -457,30 +457,30 @@ fn timer_with(
     )
 }
 
-fn timer(snap: &Snapshot, sdc: &str) -> (Timer, Vec<Diagnostic>) {
+pub(crate) fn timer(snap: &Snapshot, sdc: &str) -> (Timer, Vec<Diagnostic>) {
     timer_with(snap, sdc, &knobs()).unwrap_or_else(|d| panic!("{d:?}"))
 }
 
-fn close(a: f64, b: f64) {
+pub(crate) fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} != {b}");
 }
 
-fn close2(a: [f64; 2], b: [f64; 2]) {
+pub(crate) fn close2(a: [f64; 2], b: [f64; 2]) {
     close(a[0], b[0]);
     close(a[1], b[1]);
 }
 
-fn only(d: &[Diagnostic], code: &str) -> Diagnostic {
+pub(crate) fn only(d: &[Diagnostic], code: &str) -> Diagnostic {
     let hits: Vec<_> = d.iter().filter(|d| d.code().as_str() == code).collect();
     assert_eq!(hits.len(), 1, "{code} in {d:#?}");
     hits[0].clone()
 }
 
-const HEAD: &str = "set_units -time ps -capacitance fF\n\
+pub(crate) const HEAD: &str = "set_units -time ps -capacitance fF\n\
                     create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n";
 
 /// `din -> ff1 -> inv -> ff2 -> dout`, one clock net.
-fn reg_to_reg(ff2: &str) -> Snapshot {
+pub(crate) fn reg_to_reg(ff2: &str) -> Snapshot {
     design(
         &[
             (
@@ -503,12 +503,12 @@ fn reg_to_reg(ff2: &str) -> Snapshot {
     )
 }
 
-const IO: &str = "set_input_delay 100 -clock clk [get_ports din]\n\
+pub(crate) const IO: &str = "set_input_delay 100 -clock clk [get_ports din]\n\
                   set_input_transition 20 [get_ports din]\n\
                   set_output_delay 50 -clock clk [get_ports dout]\n\
                   set_load 4 [get_ports dout]\n";
 
-fn at(t: &mut Timer, name: &str) -> crate::types::VertexId {
+pub(crate) fn at(t: &mut Timer, name: &str) -> crate::types::VertexId {
     t.vertex(name).unwrap_or_else(|| panic!("no pin {name}"))
 }
 
@@ -903,7 +903,11 @@ fn a_negative_slack_enters_wns_and_tns_once() {
     let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
     close(w.unwrap(), s2[0].min(s2[1]).min(so[0].min(so[1])));
     // ff1/D has no input delay here, so no launch reaches it: it adds nothing.
-    close(tns, s2[0].min(s2[1]) + so[0].min(so[1]));
+    // The total is a fixed-point sum at 2^-20 ps, so it is within 1e-6 ps of the exact one.
+    assert!(
+        (tns - (s2[0].min(s2[1]) + so[0].min(so[1]))).abs() < 1e-6,
+        "{tns}"
+    );
 }
 
 #[test]
@@ -1274,8 +1278,16 @@ fn tag_ids_of_two_clocks_independent_of_threads() {
         .unwrap()
     };
     let one = run(1);
-    // Four tags: the rising and falling edge of each of the two clocks.
-    assert_eq!(one.0.len(), 4, "{:?}", one.0);
+    // Four tags that start inside the design (the rising and falling edge of each of the two
+    // clocks) and three that start at the input port (the rising edge of `a` and both edges of
+    // `b`).
+    assert_eq!(one.0.len(), 7, "{:?}", one.0);
+    assert_eq!(
+        one.0.iter().filter(|t| t.from == Origin::Port).count(),
+        3,
+        "{:?}",
+        one.0
+    );
     assert_eq!(run(8), one);
     assert_eq!(run(16), one);
 }
@@ -1628,28 +1640,33 @@ fn a_clock_through_a_gate_is_data_behind_it() {
     );
     let a = at(&mut t, "u_and/A");
     assert!(!t.clock_net().is_member(a));
-    // AND2/Y: the rising clock (arrival 0, slew 0) and the enable (100, slew 20) both reach it
-    // on the tag (clk, rise); the falling clock edge is the tag (clk, fall).
+    // AND2/Y: the clock, which is data behind the gate, has a tag of its own for each edge
+    // (it starts inside the design), and the enable (100, slew 20) has one that starts at a
+    // port.
     let y = at(&mut t, "u_and/Y");
     let arr = t.arrival(y, SC).unwrap();
-    assert_eq!(arr.len(), 2);
-    let rise = arr
-        .iter()
-        .find(|(id, _)| t.tags().get(*id).unwrap().edge == Rf::Rise)
-        .unwrap()
-        .1;
-    let fall = arr
-        .iter()
-        .find(|(id, _)| t.tags().get(*id).unwrap().edge == Rf::Fall)
-        .unwrap()
-        .1;
+    assert_eq!(arr.len(), 3);
+    let find = |edge: Rf, from: Origin| {
+        arr.iter()
+            .find(|(id, _)| {
+                let tag = t.tags().get(*id).unwrap();
+                tag.edge == edge && tag.from == from
+            })
+            .unwrap()
+            .1
+    };
+    let port = find(Rf::Rise, Origin::Port);
+    let rise = find(Rf::Rise, Origin::Internal);
+    let fall = find(Rf::Fall, Origin::Internal);
     close2(
-        rise[El::Late.idx()],
+        port[El::Late.idx()],
         [
             100.0 + inv_d(true, 20.0, 2.0),
             100.0 + inv_d(false, 20.0, 2.0),
         ],
     );
+    close(rise[El::Late.idx()][0], inv_d(true, 0.0, 2.0));
+    assert!(rise[El::Late.idx()][1].is_nan());
     close(fall[El::Late.idx()][1], 500.0 + inv_d(false, 0.0, 2.0));
     assert!(fall[El::Late.idx()][0].is_nan());
     // The data input of the OR gate is timed too.

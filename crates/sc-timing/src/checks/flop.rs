@@ -26,7 +26,7 @@ use crate::delay::{ArcModel, DelayCalc, PackedLib};
 use crate::graph::{ArcKind, Graph, Values};
 use crate::prop::Arr;
 use crate::prop::bwd::merge_req;
-use crate::prop::tags::TagTable;
+use crate::prop::tags::{Tag, TagTable};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 /// What the checks read.
@@ -80,6 +80,64 @@ pub fn has_capture_clock(
     }
 }
 
+/// What a check is made of, for the rows of a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckLabel {
+    /// The setup time of a register, latch or clock gate.
+    LibSetup,
+    /// The hold time of a register, latch or clock gate.
+    LibHold,
+    /// The output delay of a port.
+    OutputDelay,
+}
+
+/// One way the data at an endpoint is captured: the capture clock, its edge and the parts of the
+/// required time. `required = edge_time + latency + check_delta + unc_delta`, added in this
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capture {
+    /// The capture clock.
+    pub clock: ClockId,
+    /// The capture edge at the clock source.
+    pub edge: Rf,
+    /// The edge at the clock pin of the check that captures: the active edge of the register.
+    /// For an output port, the capture edge at the clock source.
+    pub pin_edge: Rf,
+    /// The clock pin of the check arc; `None` for an output port.
+    pub ck: Option<VertexId>,
+    /// The time of the capture edge, without latency, in ps.
+    pub edge_time: f64,
+    /// The latency of the capture clock at the capture pin, in ps.
+    pub latency: f64,
+    /// What the check adds to the required time, in ps: the setup time and the output delay
+    /// subtract, the hold time adds.
+    pub check_delta: f64,
+    /// What the clock uncertainty adds to the required time, in ps: negative for setup.
+    pub unc_delta: f64,
+    /// What the check delta is.
+    pub label: CheckLabel,
+    /// The required time, in ps.
+    pub required: f64,
+}
+
+/// The captures of endpoint `ep` for the launch tag `tag`, with the analysis kind and the edge
+/// at the endpoint each applies to, in the order [`required_at`] merges them.
+#[must_use]
+pub fn captures(env: &CheckEnv<'_>, ep: &Endpoint, tag: &Tag) -> Vec<(El, Rf, Capture)> {
+    let launch = Launch {
+        clock: tag.clock,
+        edge: tag.edge,
+        t0: first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge),
+    };
+    let mut out = Vec::new();
+    if ep.kind == EndKind::Output {
+        output_required(env, ep, &launch, &mut out);
+    } else {
+        register_required(env, ep, &launch, ep.vertex.0 as usize, &mut out);
+    }
+    out
+}
+
 /// The required times at `ep`, per slot of its vertex: `(slot, [el][rf])`. Late holds the
 /// setup side and takes the minimum over the checks, early the hold side and takes the
 /// maximum.
@@ -95,16 +153,8 @@ pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
         let tag = env.tags.get(env.vals.tag_slots[slot]);
         let Some(tag) = tag else { continue };
         let mut req = [[f64::NAN; 2]; 2];
-        let t0 = first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge);
-        let launch = Launch {
-            clock: tag.clock,
-            edge: tag.edge,
-            t0,
-        };
-        if ep.kind == EndKind::Output {
-            output_required(env, ep, &launch, &mut req);
-        } else {
-            register_required(env, ep, &launch, vertex, &mut req);
+        for (el, rf, c) in captures(env, ep, &tag) {
+            merge_req(el, &mut req[el.idx()][rf.idx()], c.required);
         }
         if req.iter().flatten().any(|x| !x.is_nan()) {
             out.push((slot, req));
@@ -115,7 +165,12 @@ pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
 
 /// The required times of an output port for one launch tag: the capture clock and edge are
 /// those of its output delays.
-fn output_required(env: &CheckEnv<'_>, ep: &Endpoint, launch: &Launch, req: &mut Arr) {
+fn output_required(
+    env: &CheckEnv<'_>,
+    ep: &Endpoint,
+    launch: &Launch,
+    out: &mut Vec<(El, Rf, Capture)>,
+) {
     let Some(range) = env.out_delays.get(&ep.vertex) else {
         return;
     };
@@ -137,11 +192,31 @@ fn output_required(env: &CheckEnv<'_>, ep: &Endpoint, launch: &Launch, req: &mut
             Some(ep.vertex),
             kind,
         );
-        let time = match d.el {
-            El::Late => launch.t0 + rel.setup + lat(El::Early) - d.value - unc,
-            El::Early => launch.t0 - rel.hold + lat(El::Late) - d.value + unc,
+        let lat_el = match d.el {
+            El::Late => El::Early,
+            El::Early => El::Late,
         };
-        merge_req(d.el, &mut req[d.el.idx()][d.rf.idx()], time);
+        let (edge_time, unc_delta) = match d.el {
+            El::Late => (launch.t0 + rel.setup, -unc),
+            El::Early => (launch.t0 - rel.hold, unc),
+        };
+        let latency = lat(lat_el);
+        out.push((
+            d.el,
+            d.rf,
+            Capture {
+                clock: d.clock,
+                edge: cap_edge,
+                pin_edge: cap_edge,
+                ck: None,
+                edge_time,
+                latency,
+                check_delta: -d.value,
+                unc_delta,
+                label: CheckLabel::OutputDelay,
+                required: edge_time + latency - d.value + unc_delta,
+            },
+        ));
     }
 }
 
@@ -158,7 +233,7 @@ fn register_required(
     ep: &Endpoint,
     launch: &Launch,
     vertex: usize,
-    req: &mut Arr,
+    out: &mut Vec<(El, Rf, Capture)>,
 ) {
     for &arc in &ep.check {
         let ArcKind::Check(model) = env.graph.arcs.kind[arc.0 as usize] else {
@@ -216,18 +291,52 @@ fn register_required(
                 let Some(value) = env.calc.check(env.lib, rec, slew, 0.0, rf) else {
                     continue;
                 };
-                let time = if is_setup {
-                    launch.t0 + rel.setup - open_width + lat(El::Early) - value - unc
+                let (edge_time, check_delta, unc_delta, label, lat_el) = if is_setup {
+                    (
+                        launch.t0 + rel.setup - open_width,
+                        -value,
+                        -unc,
+                        CheckLabel::LibSetup,
+                        El::Early,
+                    )
                 } else if ep.kind == EndKind::LatchD {
                     // The latest hold edge: the closing edge that follows the launch, one
                     // capture period after the usual hold edge, so data that arrives while
                     // the latch is open counts as too early.
                     let period = env.res.clocks[clock.0 as usize].period;
-                    launch.t0 + (period - rel.hold) + lat(El::Late) + value + unc
+                    (
+                        launch.t0 + (period - rel.hold),
+                        value,
+                        unc,
+                        CheckLabel::LibHold,
+                        El::Late,
+                    )
                 } else {
-                    launch.t0 - rel.hold + lat(El::Late) + value + unc
+                    (
+                        launch.t0 - rel.hold,
+                        value,
+                        unc,
+                        CheckLabel::LibHold,
+                        El::Late,
+                    )
                 };
-                merge_req(el, &mut req[el.idx()][rf.idx()], time);
+                let latency = lat(lat_el);
+                out.push((
+                    el,
+                    rf,
+                    Capture {
+                        clock,
+                        edge: cap_edge,
+                        pin_edge,
+                        ck: Some(ck),
+                        edge_time,
+                        latency,
+                        check_delta,
+                        unc_delta,
+                        label,
+                        required: edge_time + latency + check_delta + unc_delta,
+                    },
+                ));
             }
         }
     }

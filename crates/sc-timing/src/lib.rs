@@ -12,6 +12,8 @@
 //! - `prop`: tags and the forward and backward passes.
 //! - `checks`: the setup and hold relation of clock edges and the required times at endpoints.
 //! - `timer`: [`Timer`], which owns a graph with its constraints and values.
+//! - `path`: paths, endpoint summaries and cones of a [`Timer`].
+//! - `report`: text views of paths and summaries.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
@@ -21,7 +23,9 @@ pub mod cons;
 pub mod delay;
 pub mod graph;
 pub mod knobs;
+pub mod path;
 pub mod prop;
+pub mod report;
 pub mod source;
 #[cfg(test)]
 mod testdb;
@@ -32,6 +36,7 @@ pub mod wire;
 pub use codes::CODES;
 pub use graph::Graph;
 pub use knobs::{TimingKnobs, WireKnobs};
+pub use path::{Path, PathFilter};
 pub use source::TimingSource;
 pub use timer::Timer;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

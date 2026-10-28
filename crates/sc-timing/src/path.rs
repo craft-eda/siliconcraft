@@ -1,0 +1,1522 @@
+//! Paths, endpoint summaries and cones.
+//!
+//! A path is data first: [`Path`] holds one record per point, and the text report and the
+//! command output are views of it.
+//!
+//! # What a path is
+//!
+//! The arrival at a vertex is the maximum (late) or minimum (early) over the arcs that end
+//! there, kept per tag and edge. So the worst path of one tag and edge at an endpoint is found
+//! by walking back from the endpoint: at each vertex take the first fan-in arc, in arc ID
+//! order, whose predecessor arrival plus the stored arc delay is bit for bit the arrival of the
+//! vertex. Both sides come from the arrays the passes wrote, so the walk needs no new delay
+//! calculation. A walk that finds no such arc is `TIM0001`.
+//!
+//! [`Timer::critical_paths`] returns at most `timing.paths_per_endpoint` paths per endpoint,
+//! each the worst path of a different `(tag, edge)` pair at the endpoint. It does not list the
+//! second worst path of one tag and edge. With a through pin it returns, for each tag and edge
+//! at the pin, the worst path through it: the walk back from the pin, then on along the arcs
+//! whose required time at the far end minus the delay is bit for bit the required time here,
+//! to the endpoint that sets it.
+//!
+//! # Order
+//!
+//! Paths are ordered by slack, then the source ID of the endpoint pin, then the edge at the
+//! endpoint (rise first), then the tag ID. The four are a total order, because an endpoint
+//! has one path per tag and edge, so no further key is needed.
+//!
+//! # Summary classes
+//!
+//! A tag says whether its path started at an input port or inside the design, so each launch
+//! tag and edge at an endpoint is a candidate with its own class (the start is an input port or
+//! not, the endpoint is an output port or not) and capture clock. An endpoint counts once in
+//! each row it has a candidate in, with its worst slack there. A register path and an input
+//! path on the same clock edge are two candidates.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "u and v are the ends of an arc, a an arc, d a delay, x an arrival"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_db::library::ArcKind as LibArcKind;
+use sc_kernel::FixedScale;
+
+use crate::checks::flop::{Capture, CheckEnv, captures};
+use crate::checks::{EndKind, clock_arrival, first_edge, network_latency, source_latency};
+use crate::codes::{FEWER_PATHS, NO_OWN_CHECK};
+use crate::delay::{ArcModel, DelayCalc, calc};
+use crate::graph::{ArcKind, NONE, Values};
+use crate::prop::Env;
+use crate::prop::bwd::find_slot;
+use crate::prop::fwd::port_start;
+use crate::prop::out_edges;
+use crate::prop::tags::{Origin, Tag};
+use crate::timer::{LISTED, Timer, check_scenario, invariant};
+use crate::types::{ArcId, ClockId, El, Rf, Scenario, TagId, VertexId};
+
+/// The scale of the fixed-point sums of slacks: 20 fractional bits of a picosecond (about
+/// 1e-6 ps). An `i64` then holds 8.7e12 ps, so 1 000 000 endpoints of 1e6 ps each cannot
+/// overflow; the test `tns_scale_cannot_overflow` asserts it.
+pub const TNS_SCALE: FixedScale = match FixedScale::new(20) {
+    Some(s) => s,
+    None => panic!("20 fractional bits are a valid scale"),
+};
+
+/// Whether a point is a pin or the net after a pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointKind {
+    /// A pin or a port.
+    Pin,
+    /// The net a pin drives.
+    Net,
+}
+
+/// One point of a path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPoint {
+    /// The pin; for a net, the pin that drives it.
+    pub vertex: VertexId,
+    /// Pin or net.
+    pub kind: PointKind,
+    /// The flat name of the pin, or the name of the net.
+    pub name: String,
+    /// The library cell of a cell pin.
+    pub cell: Option<String>,
+    /// The number of sinks of the net a pin drives; `None` at other points.
+    pub fanout: Option<u32>,
+    /// The load on the net a pin drives, in fF, for the edge at the pin; `None` at other
+    /// points.
+    pub cap: Option<f64>,
+    /// The slew at the pin, in ps; a net point repeats that of its driver.
+    pub slew: f64,
+    /// The delay added at this point, in ps.
+    pub incr: f64,
+    /// The arrival time, in ps.
+    pub at: f64,
+    /// The edge at the pin.
+    pub rf: Rf,
+}
+
+/// What starts a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartKind {
+    /// An input port with an input delay.
+    InputPort,
+    /// A register, launched by the given edge at its clock pin.
+    Register(Rf),
+    /// A pin where a clock stops being a clock and starts as data.
+    ClockData,
+}
+
+/// The launch side of a path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaunchInfo {
+    /// The launch clock.
+    pub clock: ClockId,
+    /// Its name.
+    pub clock_name: String,
+    /// The launch edge at the clock source.
+    pub edge: Rf,
+    /// The first pin of the path: the input port, the clock pin of the register or the pin
+    /// where the clock starts as data.
+    pub start: VertexId,
+    /// What starts the path.
+    pub kind: StartKind,
+    /// The name of the instance of a register, or of the port.
+    pub name: String,
+    /// The library cell of a register.
+    pub cell: Option<String>,
+    /// The time of the launch edge, in ps.
+    pub clock_time: f64,
+    /// The clock network delay up to the start, source and network latency, in ps.
+    pub latency: f64,
+    /// The input delay, for an input port.
+    pub ext_delay: Option<f64>,
+}
+
+/// The capture side of a path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureInfo {
+    /// The capture clock and the parts of the required time.
+    pub capture: Capture,
+    /// The name of the capture clock.
+    pub clock_name: String,
+    /// What the endpoint is.
+    pub kind: EndKind,
+    /// The name of the instance of a register, or of the port.
+    pub name: String,
+    /// The library cell of a register.
+    pub cell: Option<String>,
+}
+
+/// A path from a startpoint to an endpoint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    /// The endpoint pin.
+    pub endpoint: VertexId,
+    /// The flat name of the endpoint pin.
+    pub endpoint_name: String,
+    /// Late for a setup path, early for a hold path.
+    pub el: El,
+    /// The edge of the data at the endpoint.
+    pub rf: Rf,
+    /// The launch tag.
+    pub tag: TagId,
+    /// The points, from the startpoint to the endpoint.
+    pub points: Vec<PathPoint>,
+    /// The launch side.
+    pub launch: LaunchInfo,
+    /// The capture side. `None` when the endpoint has no check of its own for the required
+    /// time of the path: the logic behind it sets that time (`TIM0705`).
+    pub capture: Option<CaptureInfo>,
+    /// The arrival time at the endpoint, in ps.
+    pub arrival: f64,
+    /// The required time at the endpoint, in ps.
+    pub required: f64,
+    /// The slack in ps: required minus arrival for setup, arrival minus required for hold.
+    pub slack: f64,
+}
+
+/// Which paths to return.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathFilter {
+    /// Only paths captured by this clock.
+    pub clock: Option<ClockId>,
+    /// Only paths to this endpoint.
+    pub endpoint: Option<VertexId>,
+    /// Only paths through this pin.
+    pub through: Option<VertexId>,
+    /// Only paths of this launch tag.
+    pub tag: Option<TagId>,
+    /// Late for setup paths, early for hold paths.
+    pub el: El,
+}
+
+/// Setup or hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Check {
+    /// The late side.
+    Setup,
+    /// The early side.
+    Hold,
+}
+
+impl Check {
+    /// The name used in reports and metrics: `setup` or `hold`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Check::Setup => "setup",
+            Check::Hold => "hold",
+        }
+    }
+
+    /// The analysis kind of the check.
+    #[must_use]
+    pub fn el(self) -> El {
+        match self {
+            Check::Setup => El::Late,
+            Check::Hold => El::Early,
+        }
+    }
+}
+
+/// Where a path starts and ends, as a class of the summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PathClass {
+    /// From a register to a register.
+    RegToReg,
+    /// From an input port to a register.
+    InToReg,
+    /// From a register to an output port.
+    RegToOut,
+    /// From an input port to an output port.
+    InToOut,
+    /// The four classes together.
+    All,
+}
+
+impl PathClass {
+    /// The name used in reports: `reg_to_reg`, `in_to_reg`, `reg_to_out`, `in_to_out` or `all`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            PathClass::RegToReg => "reg_to_reg",
+            PathClass::InToReg => "in_to_reg",
+            PathClass::RegToOut => "reg_to_out",
+            PathClass::InToOut => "in_to_out",
+            PathClass::All => "all",
+        }
+    }
+}
+
+/// The group of a summary row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PathGroup {
+    /// The paths captured by this clock.
+    Clock(ClockId),
+    /// The whole design: every endpoint once, with its worst slack across the capture clocks.
+    /// Only the row of all classes exists for it.
+    Total,
+}
+
+/// One row of the summary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SummaryRow {
+    /// The capture clock.
+    pub group: PathGroup,
+    /// Setup or hold.
+    pub check: Check,
+    /// The class of the endpoints of the row.
+    pub class: PathClass,
+    /// The worst slack in ps.
+    pub wns: f64,
+    /// The sum of the negative slacks in ps, summed in fixed point at [`TNS_SCALE`].
+    pub tns: f64,
+    /// The number of endpoints with a negative slack.
+    pub violators: u32,
+}
+
+/// A path before it is walked: the worst of one tag and edge at one endpoint.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cand {
+    /// The slack in ps.
+    pub slack: f64,
+    /// The source ID of the endpoint pin.
+    pub src: u32,
+    /// The edge at the endpoint.
+    pub rf: Rf,
+    /// The launch tag.
+    pub tag: TagId,
+    /// The index of the endpoint in `Timer::endpoints`.
+    pub ei: usize,
+    /// The tag slot at the endpoint.
+    pub slot: usize,
+}
+
+/// The total order of paths: slack, endpoint source ID, edge, tag. A `-0.0` slack equals `0.0`.
+pub(crate) fn cmp_cand(a: &Cand, b: &Cand) -> std::cmp::Ordering {
+    (a.slack + 0.0)
+        .total_cmp(&(b.slack + 0.0))
+        .then(a.src.cmp(&b.src))
+        .then(a.rf.cmp(&b.rf))
+        .then(a.tag.cmp(&b.tag))
+}
+
+/// `a` and `b` are the same bits.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+/// Where a walk back ends.
+#[derive(Clone, Copy, Debug)]
+enum Start {
+    /// An input port: the index of the input delay in the resolved constraints and the delay
+    /// of its driving cell.
+    Port { index: usize, drive: f64 },
+    /// The clock-to-output arc of a register.
+    Launch {
+        arc: ArcId,
+        ck: VertexId,
+        pin_edge: Rf,
+        at: f64,
+    },
+    /// A clock that starts as data.
+    ClockData { at: f64 },
+}
+
+/// One vertex of a walk.
+#[derive(Clone, Copy, Debug)]
+struct Hop {
+    v: VertexId,
+    slot: usize,
+    rf: Rf,
+    /// The arc from the previous vertex of the path to this one; for a register, the
+    /// clock-to-output arc.
+    via: Option<ArcId>,
+    /// The arrival at the vertex on this path.
+    at: f64,
+}
+
+/// The vertices of a path from the endpoint back to the start, and what starts it.
+struct Walk {
+    hops: Vec<Hop>,
+    start: Start,
+}
+
+/// One step back from a vertex.
+enum Step {
+    Pred {
+        u: VertexId,
+        slot: usize,
+        rf: Rf,
+        arc: ArcId,
+    },
+    Start(Start),
+}
+
+/// The vertices between a pin and an endpoint, and the position of each in the list.
+struct Cone {
+    members: Vec<usize>,
+    pos: Vec<u32>,
+}
+
+/// The best arrival at a vertex for one edge, with the arc and the edge before it.
+type Best = Option<(f64, ArcId, Rf)>;
+
+/// The name of the instance of a pin name, or the name itself for a port.
+fn instance_of(pin: &str) -> String {
+    pin.rsplit_once('/').map_or(pin, |p| p.0).to_owned()
+}
+
+impl Timer {
+    fn check_env(&self) -> CheckEnv<'_> {
+        CheckEnv {
+            graph: &self.graph,
+            lib: &self.lib,
+            calc: calc(self.mode) as &dyn DelayCalc,
+            res: &self.res,
+            clk: &self.clk,
+            rel: &self.rel,
+            tags: &self.tags,
+            vals: &self.vals,
+            out_delays: &self.out_delays,
+        }
+    }
+
+    /// The slack of tag slot `slot` for edge `rf`, if it has an arrival and a required time.
+    fn slot_slack(&self, slot: usize, el: El, rf: Rf) -> Option<f64> {
+        let a = self.vals.arrival[Values::time_ix(slot, el, rf)];
+        let r = self.vals.required[Values::time_ix(slot, el, rf)];
+        if !(a.is_finite() && r.is_finite()) {
+            return None;
+        }
+        Some(match el {
+            El::Late => r - a,
+            El::Early => a - r,
+        })
+    }
+
+    /// The candidates of endpoint `ei` for `el`: one per tag slot and edge with a slack.
+    fn candidates(&self, ei: usize, el: El) -> Vec<Cand> {
+        let v = self.endpoints[ei].vertex;
+        let src = self.graph.vertex_src[v.0 as usize].0;
+        let mut out = Vec::new();
+        for slot in self.slots(v) {
+            for rf in Rf::ALL {
+                if let Some(slack) = self.slot_slack(slot, el, rf) {
+                    out.push(Cand {
+                        slack,
+                        src,
+                        rf,
+                        tag: self.vals.tag_slots[slot],
+                        ei,
+                        slot,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The worst candidate of endpoint `ei` for `el`.
+    fn worst(&self, ei: usize, el: El) -> Option<Cand> {
+        self.candidates(ei, el).into_iter().min_by(cmp_cand)
+    }
+
+    /// The worst slack in ps of every timed endpoint for `el`, in endpoint order, with the index
+    /// of the endpoint in [`Timer::endpoints`]. Endpoints with no capture clock or no launch
+    /// have no slack and are not listed.
+    ///
+    /// # Errors
+    /// As [`Timer::slack`].
+    pub fn endpoint_slacks(
+        &mut self,
+        sc: Scenario,
+        el: El,
+    ) -> Result<Vec<(usize, f64)>, Diagnostic> {
+        check_scenario(sc)?;
+        self.ensure()?;
+        Ok((0..self.endpoints.len())
+            .filter(|&i| self.constrained[i])
+            .filter_map(|i| self.worst(i, el).map(|c| (i, c.slack + 0.0)))
+            .collect())
+    }
+
+    /// The slack of every vertex for `el` in vertex order: the minimum over its tags and edges.
+    /// A vertex with no constrained path has `f64::INFINITY`, which means no constraint. It is
+    /// never NaN. Callers that weight by slack must treat infinity as such.
+    ///
+    /// # Errors
+    /// As [`Timer::slack`].
+    pub fn pin_slack_all(&mut self, sc: Scenario, el: El) -> Result<Vec<f64>, Diagnostic> {
+        check_scenario(sc)?;
+        self.ensure()?;
+        Ok((0..self.graph.vertices())
+            .map(|v| {
+                let mut best = f64::INFINITY;
+                for slot in self.slots(VertexId(u32::try_from(v).unwrap_or(u32::MAX))) {
+                    for rf in Rf::ALL {
+                        if let Some(s) = self.slot_slack(slot, el, rf) {
+                            best = best.min(s + 0.0);
+                        }
+                    }
+                }
+                best
+            })
+            .collect())
+    }
+
+    /// The vertices reached from `v` along the fan-in arcs (`backward`) or the fan-out arcs,
+    /// `v` included, in ascending order. A clock-to-output arc (a cut arc) is crossed only with
+    /// `cross_cut`: the public cones cross it, the search of `walks_to` never does.
+    fn cone(&self, v: VertexId, backward: bool, cross_cut: bool) -> Vec<VertexId> {
+        let g = &self.graph;
+        let mut seen = vec![false; g.vertices()];
+        let mut stack = vec![v.0];
+        seen[v.0 as usize] = true;
+        while let Some(x) = stack.pop() {
+            let rows = if backward { &g.fanin } else { &g.fanout };
+            for &a in rows.row(x as usize) {
+                let ai = a.0 as usize;
+                if g.arcs.disabled[ai]
+                    || matches!(g.arcs.kind[ai], ArcKind::Check(_))
+                    || (!cross_cut && g.arcs.cut[ai])
+                {
+                    continue;
+                }
+                let y = if backward {
+                    g.arcs.from[ai]
+                } else {
+                    g.arcs.to[ai]
+                };
+                if !seen[y as usize] {
+                    seen[y as usize] = true;
+                    stack.push(y);
+                }
+            }
+        }
+        seen.iter()
+            .enumerate()
+            .filter(|(_, s)| **s)
+            .map(|(i, _)| VertexId(u32::try_from(i).unwrap_or(u32::MAX)))
+            .collect()
+    }
+
+    /// The vertices from which a path of timed arcs leads to `v`, `v` included, in ascending
+    /// vertex order. Check arcs are not followed.
+    #[must_use]
+    pub fn fanin_cone(&self, v: VertexId) -> Vec<VertexId> {
+        self.cone(v, true, true)
+    }
+
+    /// The vertices that a path of timed arcs from `v` leads to, `v` included, in ascending
+    /// vertex order. Check arcs are not followed.
+    #[must_use]
+    pub fn fanout_cone(&self, v: VertexId) -> Vec<VertexId> {
+        self.cone(v, false, true)
+    }
+
+    /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
+    fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
+        if let Some(w) = &self.wire {
+            w.nets[n].as_ref().map_or(0.0, |nw| nw.pi[rf.idx()].total())
+        } else {
+            let l = &self.loads[n];
+            l.pin[rf.idx()] + l.port[el.idx()]
+        }
+    }
+
+    /// The arc that gives vertex `v` the arrival `x` of `tag` for `el` and `rf`.
+    fn step_back(&self, v: VertexId, tag_id: TagId, el: El, rf: Rf, x: f64) -> Option<Step> {
+        let g = &self.graph;
+        let tag = self.tags.get(tag_id)?;
+        let vals = &self.vals;
+        for &a in g.fanin.row(v.0 as usize) {
+            let ai = a.0 as usize;
+            if g.arcs.disabled[ai] {
+                continue;
+            }
+            let u = g.arcs.from[ai] as usize;
+            let uid = VertexId(g.arcs.from[ai]);
+            match g.arcs.kind[ai] {
+                ArcKind::Check(_) => {}
+                ArcKind::Net(_) => {
+                    let Some(su) = find_slot(&vals.tag_off, &vals.tag_slots, u, tag_id) else {
+                        continue;
+                    };
+                    let xu = vals.arrival[Values::time_ix(su, el, rf)];
+                    let d = self.arc_delay[ai][el.idx()][rf.idx()][rf.idx()];
+                    if same(xu + d, x) {
+                        return Some(Step::Pred {
+                            u: uid,
+                            slot: su,
+                            rf,
+                            arc: a,
+                        });
+                    }
+                }
+                ArcKind::Cell(m) => {
+                    let ArcModel::Lib(la) = g.models[m as usize] else {
+                        continue;
+                    };
+                    let rec = &self.lib.arcs[la as usize];
+                    if g.arcs.cut[ai] {
+                        if tag.from != Origin::Internal {
+                            continue;
+                        }
+                        let pin_edge = match rec.kind {
+                            LibArcKind::RisingEdge => Rf::Rise,
+                            LibArcKind::FallingEdge => Rf::Fall,
+                            _ => continue,
+                        };
+                        for &(_, c, pol) in self.clk.pins_at(uid) {
+                            let (edge, at) = clock_arrival(&self.res, uid, c, pol, pin_edge, el);
+                            if tag.clock != c || tag.edge != edge {
+                                continue;
+                            }
+                            let d = self.arc_delay[ai][el.idx()][pin_edge.idx()][rf.idx()];
+                            if same(at + d, x) {
+                                return Some(Step::Start(Start::Launch {
+                                    arc: a,
+                                    ck: uid,
+                                    pin_edge,
+                                    at,
+                                }));
+                            }
+                        }
+                    } else if !self.clk.is_member(uid) {
+                        for in_rf in Rf::ALL {
+                            if !out_edges(rec.sense, in_rf).contains(&rf) {
+                                continue;
+                            }
+                            let Some(su) = find_slot(&vals.tag_off, &vals.tag_slots, u, tag_id)
+                            else {
+                                continue;
+                            };
+                            let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
+                            let d = self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()];
+                            if same(xu + d, x) {
+                                return Some(Step::Pred {
+                                    u: uid,
+                                    slot: su,
+                                    rf: in_rf,
+                                    arc: a,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tag.from == Origin::Port
+            && let Some((index, drive)) = self.port_start_of(v, tag, el, rf, x)
+        {
+            return Some(Step::Start(Start::Port { index, drive }));
+        }
+        for &(_, c, pol) in self.clk.starts_at(v) {
+            if tag.from != Origin::Internal {
+                break;
+            }
+            let (edge, at) = clock_arrival(&self.res, v, c, pol, rf, el);
+            if tag.clock == c && tag.edge == edge && same(at, x) {
+                return Some(Step::Start(Start::ClockData { at }));
+            }
+        }
+        None
+    }
+
+    /// Walks back from slot `slot` of endpoint vertex `end` for edge `rf`.
+    fn walk(&self, end: VertexId, slot: usize, el: El, rf: Rf) -> Result<Walk, Diagnostic> {
+        self.walked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut hops = Vec::new();
+        let (mut v, mut slot, mut rf) = (end, slot, rf);
+        for _ in 0..=self.graph.vertices() {
+            let x = self.vals.arrival[Values::time_ix(slot, el, rf)];
+            let tag = self.vals.tag_slots[slot];
+            match self.step_back(v, tag, el, rf, x) {
+                Some(Step::Pred {
+                    u,
+                    slot: s,
+                    rf: r,
+                    arc,
+                }) => {
+                    hops.push(Hop {
+                        v,
+                        slot,
+                        rf,
+                        via: Some(arc),
+                        at: x,
+                    });
+                    (v, slot, rf) = (u, s, r);
+                }
+                Some(Step::Start(start)) => {
+                    let via = match start {
+                        Start::Launch { arc, .. } => Some(arc),
+                        _ => None,
+                    };
+                    hops.push(Hop {
+                        v,
+                        slot,
+                        rf,
+                        via,
+                        at: x,
+                    });
+                    return Ok(Walk { hops, start });
+                }
+                None => {
+                    return Err(invariant(format!(
+                        "no arc gives pin `{}` its {} arrival for tag {}; the walk back from `{}` stops",
+                        self.name(v),
+                        if el == El::Late { "late" } else { "early" },
+                        tag.0,
+                        self.name(end),
+                    )));
+                }
+            }
+        }
+        Err(invariant(format!(
+            "the walk back from `{}` does not end",
+            self.name(end)
+        )))
+    }
+
+    /// The environment of the passes, for the start of a path at an input port.
+    fn env(&self) -> Env<'_> {
+        Env {
+            graph: &self.graph,
+            lib: &self.lib,
+            calc: calc(self.mode),
+            res: &self.res,
+            clk: &self.clk,
+            info: &self.info,
+            loads: &self.loads,
+            drives: &self.drives,
+            wire: self.wire.as_ref(),
+            ceff: self.ceff,
+            iters: self.iters,
+            names: self.src.names(),
+            in_delays: &self.in_delays,
+        }
+    }
+
+    /// The input delay of port `v` that gives it the arrival `x` for `tag`, `el` and `rf`, and
+    /// the delay of its driving cell. The sum is built in the order of the forward pass, so
+    /// the comparison is on bits.
+    fn port_start_of(&self, v: VertexId, tag: Tag, el: El, rf: Rf, x: f64) -> Option<(usize, f64)> {
+        let range = self.in_delays.get(&v)?;
+        let (drive, _) = port_start(&self.env(), v.0 as usize, el, rf)?;
+        for i in range.clone() {
+            let d = &self.res.io_delays[i];
+            if d.el == el && d.rf == rf && d.clock == tag.clock && io_edge(d) == tag.edge {
+                let base = first_edge(&self.res.clocks[d.clock.0 as usize], tag.edge)
+                    + source_latency(&self.res, d.clock, tag.edge, d.el)
+                    + network_latency(&self.res, None, d.clock, tag.edge, d.el);
+                if same(base + d.value + drive, x) {
+                    return Some((i, drive));
+                }
+            }
+        }
+        None
+    }
+
+    /// The capture of endpoint `ei` that sets the required time of slot `slot`; `None` when no
+    /// check gives that value, which is the case when the logic behind the endpoint sets it.
+    fn capture_of(
+        &self,
+        ei: usize,
+        slot: usize,
+        el: El,
+        rf: Rf,
+    ) -> Result<Option<Capture>, Diagnostic> {
+        let ep = &self.endpoints[ei];
+        let tag = self
+            .tags
+            .get(self.vals.tag_slots[slot])
+            .ok_or_else(|| invariant("a tag slot has no tag"))?;
+        let req = self.vals.required[Values::time_ix(slot, el, rf)];
+        Ok(captures(&self.check_env(), ep, &tag)
+            .into_iter()
+            .find(|(e, r, c)| *e == el && *r == rf && same(c.required, req))
+            .map(|c| c.2))
+    }
+
+    /// The capture clock of a candidate for the groups of the summary: that of its capture, or,
+    /// when logic behind the endpoint sets the required time, that of the check that comes
+    /// nearest to it (the lowest required time for setup, the highest for hold).
+    fn capture_clock(&self, ei: usize, slot: usize, el: El, rf: Rf) -> Result<ClockId, Diagnostic> {
+        if let Some(c) = self.capture_of(ei, slot, el, rf)? {
+            return Ok(c.clock);
+        }
+        let ep = &self.endpoints[ei];
+        let tag = self
+            .tags
+            .get(self.vals.tag_slots[slot])
+            .ok_or_else(|| invariant("a tag slot has no tag"))?;
+        let mut best: Option<Capture> = None;
+        for (e, r, c) in captures(&self.check_env(), ep, &tag) {
+            if e == el && r == rf {
+                let better = best.is_none_or(|b| match el {
+                    El::Late => c.required < b.required,
+                    El::Early => c.required > b.required,
+                });
+                if better {
+                    best = Some(c);
+                }
+            }
+        }
+        best.map(|c| c.clock).ok_or_else(|| {
+            invariant(format!(
+                "endpoint `{}` has a slack and no check",
+                self.name(ep.vertex)
+            ))
+        })
+    }
+
+    fn pin_point(&self, v: VertexId, el: El, rf: Rf, incr: f64, at: f64) -> PathPoint {
+        PathPoint {
+            vertex: v,
+            kind: PointKind::Pin,
+            name: self.name(v),
+            cell: self.cell_name(v),
+            fanout: None,
+            cap: None,
+            slew: self.vals.slew[Values::slew_ix(v.0 as usize, el, rf)],
+            incr,
+            at,
+            rf,
+        }
+    }
+
+    fn cell_name(&self, v: VertexId) -> Option<String> {
+        self.info[v.0 as usize]
+            .cell
+            .map(|c| self.lib.cell(c).name.clone())
+    }
+
+    /// The index of the endpoint at vertex `v`, if it is one.
+    fn endpoint_at(&self, v: VertexId) -> Option<usize> {
+        self.endpoints.binary_search_by_key(&v, |e| e.vertex).ok()
+    }
+
+    /// Extends a walk back to a pin forward to the endpoint that sets its required time. The
+    /// arcs are those the backward pass used: the first fan-out arc whose required time at its
+    /// end minus its delay is bit for bit the required time here. The walk ends at an
+    /// endpoint whose own check gives the required time, or at an endpoint that has none of
+    /// its own (the logic behind it sets the time). The arrival of each new hop is the arrival
+    /// before it plus the delay of the arc, as in the forward pass.
+    fn extend_forward(&self, back: Walk, el: El) -> Result<(Walk, usize), Diagnostic> {
+        let g = &self.graph;
+        let first = back.hops[0];
+        let tag_id = self.vals.tag_slots[first.slot];
+        let mut fwd: Vec<Hop> = Vec::new();
+        let mut cur = first;
+        for _ in 0..=g.vertices() {
+            let r = self.vals.required[Values::time_ix(cur.slot, el, cur.rf)];
+            let own = self.endpoint_at(cur.v);
+            if let Some(ei) = own
+                && self.constrained[ei]
+                && self.capture_of(ei, cur.slot, el, cur.rf)?.is_some()
+            {
+                return Ok((join(fwd, back), ei));
+            }
+            let one = [cur.rf];
+            let mut next = None;
+            'arcs: for &a in g.fanout.row(cur.v.0 as usize) {
+                let ai = a.0 as usize;
+                if g.arcs.disabled[ai] || g.arcs.cut[ai] {
+                    continue;
+                }
+                let outs: &[Rf] = match g.arcs.kind[ai] {
+                    ArcKind::Check(_) => continue,
+                    ArcKind::Net(_) => &one,
+                    ArcKind::Cell(m) => {
+                        let ArcModel::Lib(la) = g.models[m as usize] else {
+                            continue;
+                        };
+                        out_edges(self.lib.arcs[la as usize].sense, cur.rf)
+                    }
+                };
+                let to = VertexId(g.arcs.to[ai]);
+                let Some(sv) = find_slot(
+                    &self.vals.tag_off,
+                    &self.vals.tag_slots,
+                    to.0 as usize,
+                    tag_id,
+                ) else {
+                    continue;
+                };
+                for &out_rf in outs {
+                    let d = self.arc_delay[ai][el.idx()][cur.rf.idx()][out_rf.idx()];
+                    let rv = self.vals.required[Values::time_ix(sv, el, out_rf)];
+                    if d.is_finite() && rv.is_finite() && same(rv - d, r) {
+                        next = Some(Hop {
+                            v: to,
+                            slot: sv,
+                            rf: out_rf,
+                            via: Some(a),
+                            at: cur.at + d,
+                        });
+                        break 'arcs;
+                    }
+                }
+            }
+            match next {
+                Some(h) => {
+                    fwd.push(h);
+                    cur = h;
+                }
+                None => {
+                    // Only an endpoint can end a path without a check of its own.
+                    return match own {
+                        Some(ei) => Ok((join(fwd, back), ei)),
+                        None => Err(invariant(format!(
+                            "no arc carries the required time of pin `{}` on to an endpoint",
+                            self.name(cur.v)
+                        ))),
+                    };
+                }
+            }
+        }
+        Err(invariant("the walk forward does not end"))
+    }
+
+    /// The path of `walk`, which ends at endpoint `ei`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per kind of start and per kind of arc"
+    )]
+    fn build_path(&self, ei: usize, walk: &Walk, el: El) -> Result<Path, Diagnostic> {
+        let ep = &self.endpoints[ei];
+        let last = walk.hops[0];
+        let (slot, rf) = (last.slot, last.rf);
+        let g = &self.graph;
+        let tag_id = self.vals.tag_slots[slot];
+        let tag = self
+            .tags
+            .get(tag_id)
+            .ok_or_else(|| invariant("a tag slot has no tag"))?;
+        let arrival = last.at;
+        let required = self.vals.required[Values::time_ix(slot, el, rf)];
+        let clock = &self.res.clocks[tag.clock.0 as usize];
+        let clock_time = first_edge(clock, tag.edge);
+
+        let mut points: Vec<PathPoint> = Vec::new();
+        let mut launch = None;
+        for (k, hop) in walk.hops.iter().rev().enumerate() {
+            let x = hop.at;
+            if k == 0 {
+                match walk.start {
+                    Start::Port { index, drive } => {
+                        let d = &self.res.io_delays[index];
+                        let latency = source_latency(&self.res, d.clock, tag.edge, d.el)
+                            + network_latency(&self.res, None, d.clock, tag.edge, d.el);
+                        points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: clock.name.clone(),
+                            edge: tag.edge,
+                            start: hop.v,
+                            kind: StartKind::InputPort,
+                            name: self.name(hop.v),
+                            cell: None,
+                            clock_time,
+                            latency,
+                            ext_delay: Some(d.value),
+                        });
+                    }
+                    Start::Launch {
+                        arc,
+                        ck,
+                        pin_edge,
+                        at,
+                    } => {
+                        points.push(self.pin_point(ck, el, pin_edge, 0.0, at));
+                        let d =
+                            self.arc_delay[arc.0 as usize][el.idx()][pin_edge.idx()][hop.rf.idx()];
+                        points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: clock.name.clone(),
+                            edge: tag.edge,
+                            start: ck,
+                            kind: StartKind::Register(pin_edge),
+                            name: instance_of(&self.name(ck)),
+                            cell: self.cell_name(ck),
+                            clock_time,
+                            latency: at - clock_time,
+                            ext_delay: None,
+                        });
+                    }
+                    Start::ClockData { at } => {
+                        points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: clock.name.clone(),
+                            edge: tag.edge,
+                            start: hop.v,
+                            kind: StartKind::ClockData,
+                            name: self.name(hop.v),
+                            cell: None,
+                            clock_time,
+                            latency: at - clock_time,
+                            ext_delay: None,
+                        });
+                    }
+                }
+                continue;
+            }
+            let prev = walk.hops[walk.hops.len() - k];
+            let Some(arc) = hop.via else {
+                return Err(invariant("a hop of a path has no arc"));
+            };
+            let ai = arc.0 as usize;
+            if let ArcKind::Net(n) = g.arcs.kind[ai] {
+                let d = self.arc_delay[ai][el.idx()][hop.rf.idx()][hop.rf.idx()];
+                let ni = n.0 as usize;
+                let Some(driver) = points.last_mut() else {
+                    return Err(invariant("a net arc has no driver point"));
+                };
+                driver.fanout = Some(u32::try_from(g.nets.sinks.row(ni).len()).unwrap_or(u32::MAX));
+                driver.cap = Some(self.net_cap(ni, el, prev.rf));
+                let (slew, at) = (driver.slew, driver.at);
+                points.push(PathPoint {
+                    vertex: prev.v,
+                    kind: PointKind::Net,
+                    name: self.src.names().net(g.nets.name_id[ni]),
+                    cell: None,
+                    fanout: None,
+                    cap: None,
+                    slew,
+                    incr: 0.0,
+                    at,
+                    rf: prev.rf,
+                });
+                points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+            } else {
+                let d = self.arc_delay[ai][el.idx()][prev.rf.idx()][hop.rf.idx()];
+                points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+            }
+        }
+        let launch = launch.ok_or_else(|| invariant("a path has no points"))?;
+        let end_name = self.name(ep.vertex);
+        let capture = self.capture_of(ei, slot, el, rf)?.map(|cap| CaptureInfo {
+            capture: cap,
+            clock_name: self.res.clocks[cap.clock.0 as usize].name.clone(),
+            kind: ep.kind,
+            name: if ep.kind == EndKind::Output {
+                end_name.clone()
+            } else {
+                instance_of(&end_name)
+            },
+            cell: self.cell_name(ep.vertex),
+        });
+        let slack = match el {
+            El::Late => required - arrival,
+            El::Early => arrival - required,
+        };
+        Ok(Path {
+            endpoint: ep.vertex,
+            endpoint_name: end_name,
+            el,
+            rf,
+            tag: tag_id,
+            points,
+            launch,
+            capture,
+            arrival,
+            required,
+            slack: slack + 0.0,
+        })
+    }
+
+    /// The worst path through pin `t` for each tag and edge at the pin, built, with the
+    /// endpoint filter of `f` applied. Without an endpoint filter the walk goes on to the
+    /// endpoint that sets the required time at the pin. With one, it goes to that endpoint:
+    /// the worst path from the pin to it.
+    fn through_paths(&self, t: VertexId, f: &PathFilter) -> Result<Vec<Path>, Diagnostic> {
+        let el = f.el;
+        let mut paths = Vec::new();
+        // The cone between the pin and the endpoint, once for all tags and edges.
+        let search = match f.endpoint {
+            Some(y) => match self.endpoint_at(y).filter(|&e| self.constrained[e]) {
+                Some(ei) => Some((ei, self.search_cone(t, y))),
+                None => return Ok(paths),
+            },
+            None => None,
+        };
+        for slot in self.slots(t) {
+            let tag = self.vals.tag_slots[slot];
+            if f.tag.is_some_and(|x| x != tag) {
+                continue;
+            }
+            for rf in Rf::ALL {
+                if self.slot_slack(slot, el, rf).is_none() {
+                    continue;
+                }
+                let back = self.walk(t, slot, el, rf)?;
+                match &search {
+                    None => {
+                        let (walk, ei) = self.extend_forward(back, el)?;
+                        paths.push(self.build_path(ei, &walk, el)?);
+                    }
+                    Some((ei, cone)) => {
+                        for walk in self.walks_to(&back, el, *ei, cone)? {
+                            paths.push(self.build_path(*ei, &walk, el)?);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The vertices that lie on a path of arcs from pin `t` to pin `y`, in ascending order.
+    /// The search of [`Timer::walks_to`] never crosses a clock-to-output arc, since a path
+    /// from a data pin to an endpoint does not (those arcs start paths), so the cones stop
+    /// there.
+    fn search_cone(&self, t: VertexId, y: VertexId) -> Cone {
+        let mut in_fanin = vec![false; self.graph.vertices()];
+        for v in self.cone(y, true, false) {
+            in_fanin[v.0 as usize] = true;
+        }
+        // Vertices are numbered by level, so ascending order is a topological order.
+        let members: Vec<usize> = self
+            .cone(t, false, false)
+            .into_iter()
+            .map(|v| v.0 as usize)
+            .filter(|&v| in_fanin[v])
+            .collect();
+        let mut pos = vec![NONE; self.graph.vertices()];
+        for (i, &v) in members.iter().enumerate() {
+            pos[v] = u32::try_from(i).unwrap_or(NONE);
+        }
+        Cone { members, pos }
+    }
+
+    /// The worst walks, one for each edge at endpoint `ei`, from the pin at the end of `back`
+    /// on to the endpoint: a longest (late) or shortest (early) path over the arcs of `cone`,
+    /// with the arc delays of the forward pass.
+    ///
+    /// # Errors
+    /// `TIM0001` when a vertex of a path has no slot of the tag.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the longest path over the cone, then one walk back for each edge"
+    )]
+    fn walks_to(
+        &self,
+        back: &Walk,
+        el: El,
+        ei: usize,
+        cone: &Cone,
+    ) -> Result<Vec<Walk>, Diagnostic> {
+        let g = &self.graph;
+        let t = back.hops[0];
+        let y = self.endpoints[ei].vertex;
+        let tag_id = self.vals.tag_slots[t.slot];
+        if cone.pos[y.0 as usize] == NONE {
+            return Ok(Vec::new());
+        }
+        let mut best: Vec<[Best; 2]> = vec![[None, None]; cone.members.len()];
+        let at_pos = |v: usize| cone.pos[v] as usize;
+        let mut start = [None, None];
+        start[t.rf.idx()] = Some(t.at);
+        let better = |new: f64, old: f64| match el {
+            El::Late => new > old,
+            El::Early => new < old,
+        };
+        for &v in &cone.members {
+            for &a in g.fanin.row(v) {
+                let ai = a.0 as usize;
+                if g.arcs.disabled[ai] || g.arcs.cut[ai] {
+                    continue;
+                }
+                let u = g.arcs.from[ai] as usize;
+                if cone.pos[u] == NONE {
+                    continue;
+                }
+                let ats = Rf::ALL.map(|rf| {
+                    if u == t.v.0 as usize {
+                        start[rf.idx()]
+                    } else {
+                        best[at_pos(u)][rf.idx()].map(|b| b.0)
+                    }
+                });
+                let outs = |in_rf: Rf| -> Vec<Rf> {
+                    match g.arcs.kind[ai] {
+                        ArcKind::Check(_) => Vec::new(),
+                        ArcKind::Net(_) => vec![in_rf],
+                        ArcKind::Cell(m) => match g.models[m as usize] {
+                            ArcModel::Lib(la) => {
+                                out_edges(self.lib.arcs[la as usize].sense, in_rf).to_vec()
+                            }
+                            ArcModel::Line { .. } => Vec::new(),
+                        },
+                    }
+                };
+                for in_rf in Rf::ALL {
+                    let Some(x) = ats[in_rf.idx()] else {
+                        continue;
+                    };
+                    for out_rf in outs(in_rf) {
+                        let d = self.arc_delay[ai][el.idx()][in_rf.idx()][out_rf.idx()];
+                        if !d.is_finite() {
+                            continue;
+                        }
+                        let new = x + d;
+                        let slot = &mut best[at_pos(v)][out_rf.idx()];
+                        if slot.is_none_or(|old| better(new, old.0)) {
+                            *slot = Some((new, a, in_rf));
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for rf_y in Rf::ALL {
+            let Some(slot_y) = find_slot(
+                &self.vals.tag_off,
+                &self.vals.tag_slots,
+                y.0 as usize,
+                tag_id,
+            ) else {
+                continue;
+            };
+            let mut hops = Vec::new();
+            let (mut v, mut rf) = (y.0 as usize, rf_y);
+            let reached = if v == t.v.0 as usize {
+                rf == t.rf
+            } else {
+                best[at_pos(v)][rf.idx()].is_some()
+            };
+            if !reached || !self.vals.required[Values::time_ix(slot_y, el, rf_y)].is_finite() {
+                continue;
+            }
+            while v != t.v.0 as usize {
+                let Some((at, arc, in_rf)) = best[at_pos(v)][rf.idx()] else {
+                    break;
+                };
+                let vid = VertexId(u32::try_from(v).unwrap_or(u32::MAX));
+                let slot = find_slot(&self.vals.tag_off, &self.vals.tag_slots, v, tag_id)
+                    .ok_or_else(|| {
+                        invariant(format!(
+                            "pin `{}` on a path has no slot of its tag",
+                            self.name(vid)
+                        ))
+                    })?;
+                hops.push(Hop {
+                    v: vid,
+                    slot,
+                    rf,
+                    via: Some(arc),
+                    at,
+                });
+                v = g.arcs.from[arc.0 as usize] as usize;
+                rf = in_rf;
+            }
+            hops.extend(back.hops.iter().copied());
+            out.push(Walk {
+                hops,
+                start: back.start,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The worst paths: at most `n`, ordered as the module comment says.
+    ///
+    /// Candidates are sorted first and walked in that order until `n` paths pass the filters
+    /// and the limit per endpoint, so the work follows `n` and not the size of the design.
+    ///
+    /// With `through`, a path is the worst path through the pin for one tag and edge at the pin:
+    /// the walk back from the pin, then on along the arcs of the required time to the endpoint
+    /// that sets it. With `endpoint` as well, it is the worst path through the pin that ends at
+    /// that endpoint.
+    ///
+    /// `TIM0705` is raised for paths whose endpoint has no check of its own for the required
+    /// time, and `TIM0706` when fewer than `n` paths are found; see
+    /// [`Timer::path_notes`].
+    ///
+    /// # Errors
+    /// As [`Timer::slack`]; `TIM0001` when a walk finds no arc.
+    pub fn critical_paths(&mut self, n: usize, f: &PathFilter) -> Result<Vec<Path>, Diagnostic> {
+        self.ensure()?;
+        let el = f.el;
+        let mut found = Found::default();
+        if let Some(t) = f.through {
+            let mut paths = self.through_paths(t, f)?;
+            let key = |p: &Path| Cand {
+                slack: p.slack,
+                src: self.graph.vertex_src[p.endpoint.0 as usize].0,
+                rf: p.rf,
+                tag: p.tag,
+                ei: 0,
+                slot: 0,
+            };
+            paths.sort_by(|a, b| cmp_cand(&key(a), &key(b)));
+            for p in paths {
+                if found.out.len() >= n {
+                    break;
+                }
+                found.take(self, f, p);
+            }
+        } else {
+            let mut cands: Vec<Cand> = Vec::new();
+            for ei in 0..self.endpoints.len() {
+                let v = self.endpoints[ei].vertex;
+                if !self.constrained[ei] || f.endpoint.is_some_and(|e| e != v) {
+                    continue;
+                }
+                cands.extend(
+                    self.candidates(ei, el)
+                        .into_iter()
+                        .filter(|c| f.tag.is_none_or(|t| t == c.tag)),
+                );
+            }
+            cands.sort_by(cmp_cand);
+            for c in cands {
+                if found.out.len() >= n {
+                    break;
+                }
+                let v = self.endpoints[c.ei].vertex;
+                if found.count(v) >= self.paths_per_endpoint {
+                    continue;
+                }
+                if let Some(clock) = f.clock
+                    && self
+                        .capture_of(c.ei, c.slot, el, c.rf)?
+                        .is_none_or(|x| x.clock != clock)
+                {
+                    continue;
+                }
+                let walk = self.walk(v, c.slot, el, c.rf)?;
+                let p = self.build_path(c.ei, &walk, el)?;
+                found.take(self, f, p);
+            }
+        }
+        let mut notes = Vec::new();
+        if found.no_capture_paths > 0 {
+            let names: Vec<String> = found
+                .no_capture
+                .iter()
+                .take(LISTED)
+                .map(|n| format!("`{n}`"))
+                .collect();
+            let (np, nq) = (found.no_capture_paths, found.no_capture.len());
+            let (paths, end) = if np == 1 {
+                ("path", "ends")
+            } else {
+                ("paths", "end")
+            };
+            let pins = if nq == 1 { "pin" } else { "pins" };
+            notes.push(Diagnostic::new(
+                NO_OWN_CHECK,
+                format!(
+                    "{np} {paths} {end} at {nq} {pins} where the required time is set by the \
+                     logic behind the {pins}, not by a check of {} own; the {paths} {} no \
+                     capture; first: {}",
+                    if nq == 1 { "its" } else { "their" },
+                    if np == 1 { "has" } else { "have" },
+                    names.join(", ")
+                ),
+            ));
+        }
+        if found.out.len() < n {
+            notes.push(Diagnostic::new(
+                FEWER_PATHS,
+                format!(
+                    "{n} {} asked for and {} found; the filters and \
+                     `timing.paths_per_endpoint` ({}) leave no more",
+                    if n == 1 { "path was" } else { "paths were" },
+                    found.out.len(),
+                    self.paths_per_endpoint
+                ),
+            ));
+        }
+        self.path_notes = notes;
+        Ok(found.out)
+    }
+
+    /// The number of walks back from an endpoint or a pin that the timer has made. A work
+    /// counter for tests.
+    #[must_use]
+    pub fn walks(&self) -> u64 {
+        self.walked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The notes of the last [`Timer::critical_paths`].
+    #[must_use]
+    pub fn path_notes(&self) -> &[Diagnostic] {
+        &self.path_notes
+    }
+
+    /// The summary of the timed endpoints: per capture clock and check, a row for each class
+    /// that has an endpoint and a row for [`PathClass::All`], ordered by clock, check, class;
+    /// then, per check, the row of the whole design ([`PathGroup::Total`]).
+    ///
+    /// Each launch tag and edge at an endpoint is a candidate. Its tag says whether its path
+    /// started at an input port, so its class is known without a walk. An endpoint counts once
+    /// in a row, with its worst slack among the candidates of that row.
+    ///
+    /// # Errors
+    /// `TIM0001` for a slack that the fixed-point sum cannot hold or an endpoint with a slack
+    /// and no check.
+    pub fn summary(&mut self, sc: Scenario) -> Result<Vec<SummaryRow>, Diagnostic> {
+        check_scenario(sc)?;
+        self.ensure()?;
+        let mut acc: BTreeMap<(PathGroup, Check, PathClass), Acc> = BTreeMap::new();
+        for check in [Check::Setup, Check::Hold] {
+            let el = check.el();
+            for ei in 0..self.endpoints.len() {
+                if !self.constrained[ei] {
+                    continue;
+                }
+                let ep = &self.endpoints[ei];
+                // The worst slack of this endpoint in each row it belongs to.
+                let mut rows: BTreeMap<(PathGroup, PathClass), f64> = BTreeMap::new();
+                let mut worst = f64::INFINITY;
+                for c in self.candidates(ei, el) {
+                    let tag = self
+                        .tags
+                        .get(c.tag)
+                        .ok_or_else(|| invariant("a tag slot has no tag"))?;
+                    let class = match (tag.from == Origin::Port, ep.kind == EndKind::Output) {
+                        (false, false) => PathClass::RegToReg,
+                        (true, false) => PathClass::InToReg,
+                        (false, true) => PathClass::RegToOut,
+                        (true, true) => PathClass::InToOut,
+                    };
+                    let group = PathGroup::Clock(self.capture_clock(ei, c.slot, el, c.rf)?);
+                    worst = worst.min(c.slack + 0.0);
+                    for class in [class, PathClass::All] {
+                        let s = rows.entry((group, class)).or_insert(f64::INFINITY);
+                        *s = s.min(c.slack + 0.0);
+                    }
+                }
+                if worst.is_finite() {
+                    rows.insert((PathGroup::Total, PathClass::All), worst);
+                }
+                for ((group, class), slack) in rows {
+                    acc.entry((group, check, class))
+                        .or_insert_with(|| Acc::new(TNS_SCALE))
+                        .add(slack)?;
+                }
+            }
+        }
+        Ok(acc
+            .into_iter()
+            .map(|((group, check, class), a)| SummaryRow {
+                group,
+                check,
+                class,
+                wns: a.wns,
+                tns: a.tns_ps(),
+                violators: a.violators,
+            })
+            .collect())
+    }
+}
+
+/// The paths a query keeps, the paths per endpoint and the endpoints without a capture.
+#[derive(Default)]
+struct Found {
+    out: Vec<Path>,
+    per_endpoint: BTreeMap<VertexId, usize>,
+    no_capture_paths: usize,
+    no_capture: std::collections::BTreeSet<String>,
+}
+
+impl Found {
+    fn count(&self, endpoint: VertexId) -> usize {
+        self.per_endpoint.get(&endpoint).copied().unwrap_or(0)
+    }
+
+    /// Keeps `p` when it passes the limit per endpoint and the clock filter.
+    fn take(&mut self, t: &Timer, f: &PathFilter, p: Path) {
+        if self.count(p.endpoint) >= t.paths_per_endpoint {
+            return;
+        }
+        if let Some(clock) = f.clock
+            && p.capture.as_ref().is_none_or(|c| c.capture.clock != clock)
+        {
+            return;
+        }
+        if p.capture.is_none() {
+            self.no_capture_paths += 1;
+            self.no_capture.insert(p.endpoint_name.clone());
+        }
+        *self.per_endpoint.entry(p.endpoint).or_insert(0) += 1;
+        self.out.push(p);
+    }
+}
+
+/// `fwd` (hops after the pin, nearest the pin first) put in front of `back` (endpoint side
+/// first): the hops of a whole path, endpoint first.
+fn join(mut fwd: Vec<Hop>, back: Walk) -> Walk {
+    fwd.reverse();
+    fwd.extend(back.hops);
+    Walk {
+        hops: fwd,
+        start: back.start,
+    }
+}
+
+/// The edge of the clock an I/O delay is relative to.
+fn io_edge(d: &crate::cons::IoDelay) -> Rf {
+    if d.clock_fall { Rf::Fall } else { Rf::Rise }
+}
+
+/// The running figures of one row of the summary, and of `Timer::wns_tns`.
+pub(crate) struct Acc {
+    scale: FixedScale,
+    /// The worst slack in ps.
+    pub(crate) wns: f64,
+    tns: i64,
+    /// The number of negative slacks.
+    pub(crate) violators: u32,
+}
+
+impl Acc {
+    pub(crate) fn new(scale: FixedScale) -> Acc {
+        Acc {
+            scale,
+            wns: f64::INFINITY,
+            tns: 0,
+            violators: 0,
+        }
+    }
+
+    /// The total negative slack in ps.
+    pub(crate) fn tns_ps(&self) -> f64 {
+        self.scale.to_f64(self.tns)
+    }
+
+    /// Adds one endpoint slack.
+    ///
+    /// # Errors
+    /// `TIM0001` when the slack or the sum does not fit the fixed-point scale.
+    pub(crate) fn add(&mut self, slack: f64) -> Result<(), Diagnostic> {
+        self.wns = self.wns.min(slack);
+        if slack < 0.0 {
+            let q = self
+                .scale
+                .to_fixed(slack)
+                .ok_or_else(|| invariant(format!("a slack of {slack} ps does not fit the sum")))?;
+            self.tns = self
+                .tns
+                .checked_add(q)
+                .ok_or_else(|| invariant("the total negative slack does not fit the sum"))?;
+            self.violators += 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "path_tests.rs"]
+mod tests;
