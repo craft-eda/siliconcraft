@@ -6,6 +6,11 @@
   font-style: normal;
   white-space: nowrap;
 }
+@media (max-width: 50rem) {
+  .citation {
+    white-space: normal;
+  }
+}
 .citation a {
   text-decoration: none;
 }
@@ -32,93 +37,34 @@
   outline: 2px solid var(--sl-color-accent-low);
 }
 
-/* Layout. There is no right-hand column: the page contents are a control under the title and
-   the space beside the left navigation is the content. Prose keeps a readable line length;
-   diagrams, tables, code blocks and figures may use the full width. */
+/* Layout. A narrow "On this page" column sits at the right edge from 72rem (below that,
+   Starlight's bar at the top of the page); the content column takes all the width between the
+   left navigation and that column. Prose keeps a readable line length; diagrams, tables, code
+   blocks and figures may use the full column. */
 :root {
   --sl-content-width: 88rem;
-  --sl-mobile-toc-height: 0rem;
   --sl-content-margin-inline: 0 auto;
   --prose-width: 46rem;
+  --toc-width: 15rem;
 }
-.sl-markdown-content > :is(p, ul, ol, dl, blockquote, hr, .sl-heading-wrapper, .starlight-aside),
-.page-toc {
+.sl-markdown-content > :is(p, ul, ol, dl, blockquote, hr, .sl-heading-wrapper, .starlight-aside) {
   max-inline-size: var(--prose-width);
 }
-
-/* "On this page": a disclosure under the title; the list flows into columns when open. */
-.page-toc {
-  margin-top: 1rem;
-  font-size: var(--sl-text-sm);
+.right-sidebar-panel {
+  padding-inline: 1rem;
 }
-.page-toc summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.35rem 0.75rem;
-  border: 1px solid var(--sl-color-gray-5);
-  border-radius: 0.5rem;
-  background: var(--sl-color-black);
-  color: var(--sl-color-gray-2);
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
+.right-sidebar-panel .sl-container {
+  width: auto;
 }
-.page-toc summary::-webkit-details-marker {
-  display: none;
-}
-.page-toc summary::before {
-  content: "";
-  width: 0.4em;
-  height: 0.4em;
-  border-inline-end: 2px solid currentColor;
-  border-block-end: 2px solid currentColor;
-  transform: rotate(-45deg);
-}
-.page-toc details[open] summary::before {
-  transform: rotate(45deg);
-}
-.page-toc summary:hover,
-.page-toc details[open] summary {
-  border-color: var(--sl-color-gray-3);
-  color: var(--sl-color-white);
-}
-.page-toc summary:focus-visible,
-.page-toc a:focus-visible {
-  outline: 2px solid var(--sl-color-text-accent);
-  outline-offset: 2px;
-}
-.page-toc ol {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.page-toc details > ol {
-  margin-top: 0.5rem;
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--sl-color-hairline);
-  border-radius: 0.5rem;
-  column-width: 14rem;
-  column-gap: 1.5rem;
-}
-.page-toc li {
-  break-inside: avoid;
-  padding-block: 0.15rem;
-}
-.page-toc li ol {
-  padding-inline-start: 0.9rem;
-}
-.page-toc a {
-  display: block;
-  color: var(--sl-color-gray-2);
-  text-decoration: none;
-  line-height: 1.35;
-}
-.page-toc a:hover {
-  color: var(--sl-color-white);
+/* A table wider than a narrow screen scrolls in its own box instead of the page. */
+@media (max-width: 50rem) {
+  .sl-markdown-content table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
 }
 @media print {
-  .page-toc,
   .mermaid-enlarge {
     display: none;
   }

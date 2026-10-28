@@ -1,16 +1,52 @@
 ---
-// Replaces Starlight's two-column layout: no right-hand "On this page" column. The page
-// table of contents is a compact control under the title (see PageTitle.astro), so the
-// whole width beside the left navigation belongs to the content.
+// Starlight's two-column layout with a narrow right-hand "On this page" column, so the content
+// column keeps all the width between the left navigation and the contents. Below 72rem the
+// contents are Starlight's "On this page" bar at the top of the page.
 ---
 
-<div class="main-pane"><slot /></div>
+<div class="lg:sl-flex">
+  {
+    Astro.locals.starlightRoute.toc && (
+      <aside class="right-sidebar-container print:hidden">
+        <div class="right-sidebar">
+          <slot name="right-sidebar" />
+        </div>
+      </aside>
+    )
+  }
+  <div class="main-pane"><slot /></div>
+</div>
 
 <style>
   @layer starlight.core {
     .main-pane {
       isolation: isolate;
-      width: 100%;
+    }
+
+    @media (min-width: 72rem) {
+      .right-sidebar-container {
+        order: 2;
+        position: relative;
+        flex: none;
+        width: var(--toc-width);
+      }
+
+      .right-sidebar {
+        position: fixed;
+        top: 0;
+        border-inline-start: 1px solid var(--sl-color-hairline);
+        padding-top: var(--sl-nav-height);
+        width: var(--toc-width);
+        height: 100vh;
+        overflow-y: auto;
+        scrollbar-width: none;
+      }
+
+      .main-pane {
+        order: 1;
+        flex: 1;
+        min-width: 0;
+      }
     }
   }
 </style>

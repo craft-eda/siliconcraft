@@ -31,7 +31,6 @@ export default defineConfig({
       customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],
       components: {
         TwoColumnContent: "./src/components/TwoColumnContent.astro",
-        PageTitle: "./src/components/PageTitle.astro",
       },
       head: [
         { tag: "script", attrs: { src: "/coverage-filter.js", defer: true } },
