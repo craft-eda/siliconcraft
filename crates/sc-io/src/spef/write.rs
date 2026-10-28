@@ -240,7 +240,7 @@ pub(super) fn number(what: &str, v: f64, non_negative: bool) -> Result<String, D
 }
 
 /// The smallest and largest magnitude of a nonzero value that is written. Our own range, proposed:
-/// no held source gives one; `bench spef-roundtrip` shows OpenSTA reads 1e-9 fF and 1e6 kOhm back.
+/// no held source gives one; `bench spef-roundtrip` shows `OpenSTA` reads 1e-9 fF and 1e6 kOhm back.
 const MIN_VALUE: f64 = 1e-12;
 const MAX_VALUE: f64 = 1e12;
 
