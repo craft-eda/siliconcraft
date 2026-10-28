@@ -77,9 +77,13 @@ export default function WatchScreen() {
           </button>
         </div>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats" aria-live="polite">
+        {touched ? (
+          <>
         Filter {FILTERS[f].label}: the list shows {shown.length} of 3 rows; the header still counts 1 error
         and 1 warning.
+      </>
+        ) : null}
       </p>
       <figcaption>
         The screen of the snapshot test: the second diagnostics row is an error, the others are warnings;

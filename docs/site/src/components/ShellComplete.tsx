@@ -11,7 +11,7 @@
 // File names are not completed here, and words are split at white space only (the real lexer also
 // knows quotes and backslashes).
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 
 interface Opt {
   flag: string;
@@ -242,7 +242,6 @@ export default function ShellComplete() {
   const [line, setLine] = useState("floorplan.init --");
   const [ready, setReady] = useState(false);
   const [touched, setTouched] = useState(false);
-  const id = useId();
   useEffect(() => setReady(true), []);
 
   const cands = complete(line);
@@ -255,11 +254,11 @@ export default function ShellComplete() {
 
   return (
     <figure className="figure not-content">
+      <div className="figure-scroll">
       <div className="fig-term" role="group" aria-label="The shell line">
         <span aria-hidden="true">sc&gt; </span>
         {ready ? (
           <input
-            id={`${id}-line`}
             className="fig-line"
             type="text"
             value={line}
@@ -290,6 +289,7 @@ export default function ShellComplete() {
           ))}
         </p>
       )}
+      </div>
       <div className="figure-scroll">
         <table>
           <caption className="sr-only">The completions that Tab offers for the line, with their descriptions</caption>
@@ -327,9 +327,13 @@ export default function ShellComplete() {
           ))}
         </div>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats" aria-live="polite">
+        {touched ? (
+          <>
         {cands.length} {cands.length === 1 ? "candidate" : "candidates"}
         {h ? `; hint: ${h}` : ""}.
+      </>
+        ) : null}
       </p>
       <figcaption>
         Type a line, or pick one, and read what Tab offers at its end. The hint is the grey text after

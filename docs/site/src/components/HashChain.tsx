@@ -80,7 +80,7 @@ const CHANGES: Change[] = [
 ];
 
 export default function HashChain() {
-  const [pick, setPick] = useState("none");
+  const [pick, setPick] = useState("util");
   const [ready, setReady] = useState(false);
   const [touched, setTouched] = useState(false);
   const id = useId();
@@ -131,7 +131,7 @@ export default function HashChain() {
       {ready && (
         <fieldset className="fig-fieldset">
           <legend className="figure-stats">What changes between two runs</legend>
-          <div className="figure-controls" role="radiogroup" aria-label="What changes between two runs">
+          <div className="figure-controls">
             {CHANGES.map((c) => (
               <label key={c.id}>
                 <input
@@ -149,11 +149,15 @@ export default function HashChain() {
           </div>
         </fieldset>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats" aria-live="polite">
+        {touched ? (
+          <>
         {change.label}: {change.note}{" "}
         {first < STEPS.length
-          ? `A resume from a later step than ${STEPS[first].path} would refuse the input checkpoint of the earlier run.`
+          ? `A resume from a step after ${STEPS[first].path} would refuse the input checkpoint of the earlier run.`
           : "A resume from any step accepts the input checkpoint of the earlier run."}
+      </>
+        ) : null}
       </p>
       <figcaption>
         The hash of a step covers the hash of its input, so a change travels down the chain. A step

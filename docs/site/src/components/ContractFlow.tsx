@@ -10,7 +10,7 @@
 // otherwise APP0701 with the nearest enabled provider on the chain as a hint. The server renders
 // the default state (all steps enabled); the switches appear when the script runs.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 
 interface Step {
   path: string;
@@ -136,7 +136,6 @@ export default function ContractFlow() {
   const [on, setOn] = useState<boolean[]>(STEPS.map(() => true));
   const [ready, setReady] = useState(false);
   const [touched, setTouched] = useState(false);
-  const id = useId();
   useEffect(() => setReady(true), []);
 
   const rows = walk(on);
@@ -180,7 +179,6 @@ export default function ContractFlow() {
                       checked={on[i]}
                       onChange={() => toggle(i)}
                       aria-label={`Step ${s.path} enabled`}
-                      id={`${id}-${i}`}
                     />
                   </td>
                 )}
@@ -207,8 +205,12 @@ export default function ContractFlow() {
           </button>
         </div>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats" aria-live="polite">
+        {touched ? (
+          <>
         {bad ? `The flow is refused before any step runs: ${bad.verdict}.` : "The flow passes the contract check."}
+      </>
+        ) : null}
       </p>
       <figcaption>
         A possible flow; each step reads the one above it. Switch a step off to see what the check

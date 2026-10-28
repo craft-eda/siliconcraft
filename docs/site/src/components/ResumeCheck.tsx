@@ -25,7 +25,7 @@ function check(from: number, kind: Kind, at: number, hermetic: boolean): Outcome
   if (from === 0) {
     return {
       code: "APP0502",
-      text: "The first step has no input step, so the input run is not read (a note). Every step runs.",
+      text: "The first step has no input step, so the input run is not read; if an input run was given, the note APP0502 says so. Every step runs.",
       bad: false,
       created: true,
     };
@@ -168,9 +168,13 @@ export default function ResumeCheck() {
           </label>
         </div>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats" aria-live="polite">
+        {touched ? (
+          <>
         <strong className={out.bad ? "fig-bad" : undefined}>{out.code === "none" ? "Accepted" : out.code}</strong>
         : {out.text} {out.created ? "The run directory is created." : "No run directory is created."}
+      </>
+        ) : null}
       </p>
       <figcaption>
         The check runs before the run directory exists, so a refused resume leaves nothing on disk. A

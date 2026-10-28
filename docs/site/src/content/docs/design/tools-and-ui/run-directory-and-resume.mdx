@@ -9,7 +9,7 @@ import ResumeCheck from "../../../../components/ResumeCheck.tsx";
 A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step (a checkpoint, or an alias for a query step), `report/`, and `work/`. `work/` is created when the first step starts and holds one scratch folder per step (named by the step path) for worker job directories. A step that succeeds has its folder removed; a step that fails keeps it, so the job directories can be debugged. Nothing in `work/` reaches `events.jsonl`, the checkpoints or `report/`.
 
 ```mermaid
-flowchart LR
+flowchart TD
   run["Run directory"] --> lock["config.lock"]
   run --> local["config.local"]
   run --> ev["events.jsonl"]
@@ -39,14 +39,15 @@ The same order as a flow chart. Every check is before the run directory exists:
 ```mermaid
 flowchart TD
   prep["prepare: check the flow, hash the steps, derive the facts"] --> load["load the input checkpoint of the first selected step"]
-  load -->|"missing: APP0601. other hash: APP0602"| facts["facts equal the derived facts?"]
-  load -.->|"other build or pins: note APP0603, error APP0605 if hermetic"| facts
-  facts -->|"no: APP0704"| stop(["refused, nothing on disk"])
+  load -->|"missing: APP0601. other hash: APP0602"| stop(["refused, nothing on disk"])
+  load -->|"other build or pins: APP0605 if hermetic"| stop
+  load -->|"ok, or note APP0603"| facts["facts equal the derived facts?"]
+  facts -->|"no: APP0704"| stop
   facts -->|yes| lock["build config.lock, check run.threads"]
   lock --> claim["claim the run directory and start"]
 ```
 
-The figure lets you change one thing since the earlier run and pick the step to resume from.
+The figure lets you change one thing since the earlier run and pick the step to resume from; without JavaScript it shows a resume from `place` with nothing changed.
 
 <ResumeCheck client:visible />
 

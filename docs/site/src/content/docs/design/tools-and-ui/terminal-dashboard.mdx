@@ -23,7 +23,8 @@ flowchart TD
 - **Reading is bounded.** A line is at most 1 MiB; a longer one is skipped and shown as a diagnostic of the dashboard. One poll reads at most 4 MiB. A last line without a line end waits for the next poll. A file that is replaced (another device or inode on unix) or becomes shorter is read again from the start, and the counters and lists start over. A path that is not a regular file (a FIFO) is a read error, so it cannot block the display. While a poll hit its cap, the loop polls again without waiting. A missing file shows "waiting". No size, count or length from the file chooses an allocation: the step list (10 000 rows), the diagnostics list (the newest 10 000 rows) and every text (400 characters) are capped, and the counters keep counting past the caps.
 - **A bad line never panics.** A line that is not an event (bad JSON, an unknown kind, invalid UTF-8, too long) adds a row `watch: line N is not an event: ...` to the diagnostics list, counts in the header, and reading goes on. These rows come from the dashboard, not from the run, and they carry no code, so they are not in the diagnostic code registry.
 - **What it shows.** The header counts steps (ok, failed, disabled, running), diagnostics by severity, lines read and malformed lines, and the state of the file. The step list shows each step with its status, command, diagnostic counts and the backends that ran. The diagnostics list shows the newest rows first at the bottom, can be filtered (all, warnings and errors, errors) and scrolled. Keys: `q` or `Esc` quit, `f` filter, `Up`/`Down`/`PgUp`/`PgDn` scroll, `End` follow.
-The figure is the screen of the snapshot test. Press the button for the `f` key.
+
+The figure is the screen of the snapshot test. With JavaScript, the button works as the `f` key; without it the figure shows the default filter, all.
 
 <WatchScreen client:visible />
 
