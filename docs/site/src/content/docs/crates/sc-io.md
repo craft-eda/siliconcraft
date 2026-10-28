@@ -13,8 +13,9 @@ Layer 2.
 - DEF reader, loader and writer,
 - SDC reader,
 - Bookshelf reader, masters, loader and writer,
+- SPEF writer (no reader),
 - spans, number parsing, the construct tables and the coverage report, and the codes.
 
-It depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`. Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC` and `VLG`.
+It depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`. Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC`, `SPF` and `VLG`.
 
-What each reader accepts is on the [coverage](/coverage/) pages. Design pages: [DEF import](/design/def-import/), [Verilog netlists](/design/verilog-netlists/), [SDC reader](/design/sdc-reader/), [Bookshelf masters](/design/bookshelf-masters/).
+What each reader accepts is on the [coverage](/coverage/) pages. Design pages: [DEF import](/design/def-import/), [Verilog netlists](/design/verilog-netlists/), [SDC reader](/design/sdc-reader/), [Bookshelf masters](/design/bookshelf-masters/), [SPEF writer](/design/spef-writer/).

@@ -59,7 +59,7 @@ fn check_slack(name: &str, slack: &str) -> Result<()> {
 }
 
 /// The binary of `tool`, from its environment variable.
-fn binary(name: &str, var: &str, rel: &str) -> Result<PathBuf> {
+pub(crate) fn binary(name: &str, var: &str, rel: &str) -> Result<PathBuf> {
     let root = std::env::var_os(var)
         .with_context(|| format!("{var} is not set (run inside `nix develop .#ref`)"))?;
     let bin = Path::new(&root).join(rel);
@@ -70,7 +70,7 @@ fn binary(name: &str, var: &str, rel: &str) -> Result<PathBuf> {
 }
 
 /// Runs `bin` on `script` and returns its standard output.
-fn run_script(name: &str, bin: &Path, script: &Path) -> Result<String> {
+pub(crate) fn run_script(name: &str, bin: &Path, script: &Path) -> Result<String> {
     let out = Command::new(bin)
         .args(["-no_init", "-no_splash", "-exit"])
         .arg(script)

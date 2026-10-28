@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), the DEF reader, loader and writer (`def/`), the SDC reader (`sdc/`), the Bookshelf reader, masters, loader and writer (`bookshelf/`), the step-counted wildcard matcher shared with the timer (`glob.rs`, `*` plus one single-character wildcard: `?` in SDC, `%` in DEF), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
+Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), the DEF reader, loader and writer (`def/`), the SDC reader (`sdc/`), the Bookshelf reader, masters, loader and writer (`bookshelf/`), the SPEF writer (`spef/`, write only), the step-counted wildcard matcher shared with the timer (`glob.rs`, `*` plus one single-character wildcard: `?` in SDC, `%` in DEF), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`.
-- Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC` and `VLG`, in `CODES`.
+- Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC`, `SPF` and `VLG`, in `CODES`.
 - The `testing` feature exposes `testdata` and `fuzz` to other crates' tests.
 - `sc-core` with `work-count` is a dev-dependency for the step-count test in `bookshelf/load.rs`. Product builds never enable it.
 
@@ -27,5 +27,6 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - A loader runs every check before its first `Txn` call; on error the caller drops the transaction.
 - A writer states its round-trip guarantee and lists the supported constructs it emits (`WRITTEN`); a test checks the list.
 - The DEF writer's folded notes are `DEF0211`, `DEF0212`, `DEF0215` and `DEF0216`: what DEF cannot carry (constant nets without connections, bus declarations, the 6.0 pin split and the shape of an unplaced 6.0 pin). The database stores (0, 0) with `N` for an unplaced object and no step for a one-site row, so those need no note. Writing 5.8 and reading it back gives an equal design; 6.0 does so only for pins at orientation `N` with a shape from (0, 0) (see `def-import.md`).
-- Design pages: `names-and-buses.md`, `verilog-netlists.md`, `sdc-reader.md`, `constraint-model.md`, `bookshelf-masters.md`, `def-import.md`.
+- There is no SPEF reader because IEEE Std 1481 is not held, so `spef/` has no inventory and no coverage entry. Its syntax follows the OpenROAD writers (`design/spef-writer.md` names the files and functions); write only constructs they emit, and add a construct only after finding it in them. `SPF0001` is a name that cannot be written, `SPF0002` a value that is not finite, `SPF0003` a repeated net name, `SPF0004` a capacitor or resistor node that is not in the net, `SPF0005` a pin whose text equals an internal node, `SPF0006` a value outside the written range; every input is checked before anything is written. The `*D_NET` total is the sum of the capacitors, never a caller value. The round trip is checked against OpenSTA by `cargo xtask bench spef-roundtrip`, not in CI.
+- Design pages: `spef-writer.md`, `names-and-buses.md`, `verilog-netlists.md`, `sdc-reader.md`, `constraint-model.md`, `bookshelf-masters.md`, `def-import.md`.
 - A `Tally` lists at most `MAX_DISTINCT` (1024) distinct (context, name) pairs per file, in order of first sight; later new pairs fold into one `IO0003` warning with their count. Keep it: a hostile file must not grow the tally or the output without bound.

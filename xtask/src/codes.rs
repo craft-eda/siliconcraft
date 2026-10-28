@@ -106,7 +106,7 @@ mod tests {
             ("sc-kernel", vec!["KRN"]),
             (
                 "sc-io",
-                vec!["BKS", "DEF", "IO", "LEF", "LIB", "SDC", "VLG"],
+                vec!["BKS", "DEF", "IO", "LEF", "LIB", "SDC", "SPF", "VLG"],
             ),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-libbuild", vec!["LB"]),

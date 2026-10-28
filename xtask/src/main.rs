@@ -22,6 +22,7 @@ mod ref_synth;
 mod reference;
 mod runner;
 mod sat_budget;
+mod spef_roundtrip;
 mod stats;
 
 use std::path::PathBuf;

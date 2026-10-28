@@ -50,6 +50,10 @@ pub enum Suite {
     /// sky130 design twice and reports cell count and area. The netlists must be identical.
     /// Needs `SC_YOSYS` (run inside `nix develop .#ref`).
     RefSynth,
+    /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
+    /// requires every capacitance, resistor and connection to come back equal. Needs
+    /// `SC_OPENSTA` (run inside `nix develop .#ref`).
+    SpefRoundtrip,
 }
 
 /// Where the reference numbers come from.
@@ -412,6 +416,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         } => (load, only, contest_check),
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth => return crate::ref_synth::run(root),
+        Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
     };
     if let Some(name) = contest {
         let name = selected(Some(name))?[0];
