@@ -20,7 +20,7 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - Nesting is capped at `MAX_DEPTH`; deeper input gives `LIB0002`.
 - Liberty `type`, `bus` and `bundle` groups are read (`Library.types`, `Cell.buses`, `bus_naming_style` at library and cell level); the reader does not expand them, `sc-libbuild` does. A `bus` or `bundle` takes the rows of `pin` for every name it has no row of its own for (`liberty::constructs::find`; Reference Manual p129-130 and p136-138). Tests on the efabless sky130 SRAM macros read their files unmodified (`tests/sram_macros.rs`, needs `SC_SKY130_SRAM`).
 - The LEF reader keeps the `MACRO PROPERTY` pairs (name, value) except layout rules (`LEF58_*`, `LEF_CDN_*`), which give `LEF0003` as before; `sc_abstract` marks an abstract estimated view (`Macro::is_abstract`).
-- The Verilog loader connects a bus port of a library cell by its bit pins in the order of `Master::buses`, which `sc-libbuild` takes from the Liberty `type` group (`bit_from` is the most significant bit, Reference Manual p91). A cell without a declared bus (made from LEF alone) takes the pins `name[n]` from the highest number down, like a Verilog port `[hi:lo]`; that order is a convention (see `design/formats-and-io/verilog-netlists.md`).
+- The Verilog loader connects a bus port of a library cell by its bit pins in the order of `Master::buses`, which `sc-libbuild` takes from the Liberty `type` group (`bit_from` is the most significant bit, Reference Manual p91). A cell without a declared bus (made from LEF alone) takes the pins `name[n]` from the highest number down, like a Verilog port `[hi:lo]`; that order is a convention (see `design/formats-and-io/verilog-netlists.mdx`).
 
 ## Recurring mistakes
 
