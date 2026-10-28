@@ -8,16 +8,19 @@ use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
 use sc_kernel::{Backend, Ctx, round_dbu};
-use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
-use sc_place::{Init, ObjSrc, PlaceModel, global, hpwl};
+use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
+use sc_place::{Init, NetWeigher, ObjSrc, PlaceModel, global, hpwl};
+use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::timing_weights::{self, TimerWeigher};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, PlaceMlgKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, PlaceTimingKnobs::defs());
     reg.add(Box::new(PlaceGlobalCmd));
 }
 
@@ -61,13 +64,21 @@ impl Command<Ctx> for PlaceGlobalCmd {
     type Output = PlaceGlobalized;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
+        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023): from iteration `place.timing.start_iter` on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; `timing.*` and `wire.*` knobs apply) and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the net's slack ratio to the worst slack; a weight stops at `place.timing.weight_max` (the paper has no bound); metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration. It needs constraints (`PLC0801`); `PLC0802` and `PLC0803` warn when no weight can change. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
         CommandMeta::new(
             "place.global",
             DOC,
             CommandKind::Mutation,
             Stability::Experimental,
-            &["place.global", "place.mlg", "kernel.backend.place"],
+            &[
+                "place.global",
+                "place.mlg",
+                "place.timing",
+                "timing",
+                "wire",
+                "kernel.backend.place",
+                "kernel.backend.sta",
+            ],
             &[],
         )
         .with_undoable(true)
@@ -82,18 +93,46 @@ impl Command<Ctx> for PlaceGlobalCmd {
     fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
         let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
         knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
+        let timing = PlaceTimingKnobs::from_values(&ctx.env.knobs)?;
         ctx.env.backend("place", &[Backend::Cpu])?;
         let snap = ctx.db.snapshot();
+        if timing.enabled {
+            ctx.env.backend("sta", &[Backend::Cpu])?;
+            timing_weights::require_constraints(&snap)?;
+        }
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
         for n in notes {
             ctx.env.emit(n);
         }
+        let mut weigher = if timing.enabled {
+            let t = TimingKnobs::from_values(&ctx.env.knobs)?;
+            let w = WireKnobs::from_values(&ctx.env.knobs)?;
+            Some(TimerWeigher::new(
+                &snap,
+                &model,
+                &timing,
+                &t,
+                &w,
+                &ctx.env.job,
+            )?)
+        } else {
+            None
+        };
         let init = match p.init {
             GlobalInit::Center => Init::Center,
             GlobalInit::Current => Init::Current,
         };
         let work0 = ctx.env.job.progress().done;
-        let r = global(&model, init, &knobs, None, &mut ctx.env)?;
+        let r = global(
+            &model,
+            init,
+            &knobs,
+            weigher.as_mut().map(|w| w as &mut dyn NetWeigher),
+            &mut ctx.env,
+        )?;
+        if let Some(w) = weigher.as_mut() {
+            w.report(&mut ctx.env, r.iters);
+        }
         let work = ctx.env.job.progress().done - work0;
         let mut pos = model.objs.at.clone();
         let mut cells = 0_u64;
@@ -162,7 +201,8 @@ mod tests {
     use sc_db::{Db, PlaceStatus};
     use sc_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
-    use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
+    use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
+    use sc_timing::{TimingKnobs, WireKnobs};
     use serde_json::{Value, json};
 
     use crate::{BuildId, Registry};
@@ -178,7 +218,13 @@ mod tests {
             .chain(LibSyntheticKnobs::defs())
             .chain(PlaceGlobalKnobs::defs())
             .chain(PlaceMlgKnobs::defs())
-            .chain([sc_kernel::backend_knob("place")])
+            .chain(PlaceTimingKnobs::defs())
+            .chain(TimingKnobs::defs())
+            .chain(WireKnobs::defs())
+            .chain([
+                sc_kernel::backend_knob("place"),
+                sc_kernel::backend_knob("sta"),
+            ])
         {
             ctx.env.knobs.insert(d.name, d.default);
         }
@@ -228,7 +274,15 @@ mod tests {
         assert!(m.undoable && m.cancellable);
         assert_eq!(
             m.knobs,
-            ["place.global", "place.mlg", "kernel.backend.place"]
+            [
+                "place.global",
+                "place.mlg",
+                "place.timing",
+                "timing",
+                "wire",
+                "kernel.backend.place",
+                "kernel.backend.sta",
+            ]
         );
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);

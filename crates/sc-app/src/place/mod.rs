@@ -7,6 +7,7 @@ mod check;
 mod detailed;
 mod global;
 mod legalize;
+mod timing_weights;
 
 /// Adds the placement commands to `reg`. The knob `kernel.backend.place` is registered here,
 /// once for every placement command that selects a backend, so no command registers it twice.

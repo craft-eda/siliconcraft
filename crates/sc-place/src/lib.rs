@@ -36,5 +36,5 @@ pub use gp::{Density, FillerPlan, GpResult, GpState, Init, global, wa};
 pub use hpwl::{HpwlSum, hpwl, hpwl_f64, hpwl_per_net};
 pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, legalize};
 pub use mixed::{MixedStats, MlgStats};
-pub use model::{ObjSrc, ObjTable, PinRef, PlaceModel, RowModel, Segment};
-pub use weights::NetWeigher;
+pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, RowModel, Segment};
+pub use weights::{MomentumWeights, NetWeigher, criticality, incident_weight, momentum};

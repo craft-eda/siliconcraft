@@ -21,7 +21,7 @@ use sc_place::gp::init::{Init, box_muller, start};
 use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
 use sc_place::gp::{GpResult, GpState, global};
 use sc_place::knobs::GlobalKnobs;
-use sc_place::{NetWeigher, PlaceModel, hpwl_f64};
+use sc_place::{NetWeigher, PlaceModel, hpwl_f64, incident_weight};
 
 fn env() -> Env {
     Env {
@@ -360,6 +360,7 @@ struct Fixed {
 impl NetWeigher for Fixed {
     fn weights(
         &mut self,
+        _iter: usize,
         x: &[f64],
         y: &[f64],
         m: &PlaceModel,
@@ -406,6 +407,103 @@ fn weigher_of_ones_equals_none() {
     };
     let (c, _, _, _) = run(&m, Init::Center, &k, Some(&mut heavy));
     assert!(bits(&a) != bits(&c.unwrap()));
+}
+
+/// A weigher that is due every `n` iterations from `from` on, and records the iterations of
+/// its calls.
+struct Every {
+    n: usize,
+    from: usize,
+    seen: Vec<usize>,
+    heavy: Vec<f64>,
+}
+
+impl NetWeigher for Every {
+    fn due(&self, iter: usize) -> bool {
+        iter >= self.from && (iter - self.from).is_multiple_of(self.n)
+    }
+
+    fn weights(
+        &mut self,
+        iter: usize,
+        _x: &[f64],
+        _y: &[f64],
+        _m: &PlaceModel,
+        _job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        self.seen.push(iter);
+        Ok(self.heavy.clone())
+    }
+}
+
+/// The preconditioner's wirelength term is the sum of the weights of the nets of an object
+/// (DP4-22 Eq. 15, p. 942): each net once, however many pins the object has on it, and no net
+/// of one pin.
+#[test]
+fn incident_weight_hand_values() {
+    let parts = Parts {
+        nodes: nodes(&[
+            ("a", 2, 2, false),
+            ("b", 2, 2, false),
+            ("c", 2, 2, false),
+            ("d", 2, 2, false),
+        ]),
+        nets: nets(&[
+            &[("a", 0.0, 0.0), ("b", 0.0, 0.0), ("c", 0.0, 0.0)],
+            &[("b", 0.0, 0.0), ("d", 0.0, 0.0)],
+            &[("a", 0.0, 0.0)],
+            &[("c", 0.0, 0.0), ("d", 0.0, 0.0)],
+            &[("b", 0.0, 0.0), ("b", 1.0, 0.0), ("d", 0.0, 0.0)],
+        ]),
+        pl: pl(&[
+            ("a", 0, 0, false),
+            ("b", 10, 4, false),
+            ("c", 3, 8, false),
+            ("d", 7, 2, false),
+        ]),
+        scl: scl(&[(0, 2, 1, 0, 40)]),
+    };
+    let m = model(&design(&parts)).0;
+    let at = |name: &str| obj(&m, name);
+    let w = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let sum = incident_weight(&m, Some(&w));
+    // a: net 0 (the one-pin net 2 is left out); b: nets 0, 1 and 4 once; c: nets 0 and 3;
+    // d: nets 1, 3 and 4.
+    assert_eq!(
+        [at("a"), at("b"), at("c"), at("d")].map(|i| sum[i]),
+        [1.0, 8.0, 5.0, 11.0]
+    );
+    // Without weights: the numbers of nets.
+    let count = incident_weight(&m, None);
+    assert_eq!(
+        [at("a"), at("b"), at("c"), at("d")].map(|i| count[i]),
+        [1.0, 3.0, 2.0, 3.0]
+    );
+}
+
+#[test]
+fn weigher_is_called_before_the_start_and_when_due() {
+    let m = synth(1000);
+    let k = GlobalKnobs::default();
+    let mut f = Every {
+        n: 7,
+        from: 10,
+        seen: Vec::new(),
+        heavy: (0..m.net_count())
+            .map(|n| if n % 3 == 0 { 3.0 } else { 1.0 })
+            .collect(),
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, Some(&mut f));
+    let r = r.unwrap();
+    assert!(r.iters > 40, "{}", r.iters);
+    // The call before the first gradient, then iterations 10, 17, 24, ... up to the last.
+    let mut want = vec![0];
+    want.extend((10..=r.iters).step_by(7));
+    assert_eq!(f.seen, want);
+    // The weights of the first call (iteration 0) are in force until iteration 10, so the
+    // run differs from one that never weights.
+    let (a, _, _, _) = run(&m, Init::Center, &k, None);
+    assert!(a.unwrap().x != r.x);
 }
 
 #[test]

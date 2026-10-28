@@ -81,7 +81,7 @@ use crate::hpwl::hpwl_f64;
 use crate::knobs::GlobalKnobs;
 use crate::mixed::MixedStats;
 use crate::model::PlaceModel;
-use crate::weights::NetWeigher;
+use crate::weights::{NetWeigher, incident_weight};
 
 /// The result of global placement.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +115,7 @@ pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
 ///
 /// The fillers start at uniform random points from `env.rng(TaskKey(0))`, the centre start
 /// draws from `env.rng(TaskKey(1))`. `weigher`, when given, is asked for net weights once before
-/// the first gradient and at the start of every iteration. Metrics per iteration (with the
+/// the first gradient and at the start of every iteration it says is due ([`NetWeigher::due`]). Metrics per iteration (with the
 /// iteration number, from 1): `place.global.hpwl` (DBU, of the reference solution),
 /// `place.global.overflow`, `place.global.lambda` and `place.global.backtracks`. Work: `env.job` gets the total
 /// `max_iters` times [`work_per_iter`] and one charge of [`work_per_iter`] per iteration.
@@ -285,7 +285,7 @@ pub(crate) fn descend(
 
     // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
     let mut v = s.positions();
-    let mut weights = s.weights(weigher, &v, &job)?;
+    let mut weights = s.weights(weigher, 0, &v, &job)?;
     let mut tau = s.charge(&v)?;
     let mut gam = gamma(tau, w_b);
     s.wire(gam, weights.as_deref())?;
@@ -319,9 +319,9 @@ pub(crate) fn descend(
     while iters < phase.max_iters {
         let k = iters;
         iters += 1;
-        if weigher.is_some() {
+        if weigher.as_deref().is_some_and(|w| w.due(iters)) {
             s.put(&v);
-            weights = s.weights(weigher, &v, &job)?;
+            weights = s.weights(weigher, iters, &v, &job)?;
         }
         job.charge(phase.per_iter)?;
         let a_next = f64::midpoint(1.0, libm::sqrt(4.0 * a * a + 1.0));
@@ -420,6 +420,9 @@ pub(crate) struct Solver<'a> {
     /// `|E_i|` and `q_i` of each variable (ePlace15 Eqs. 31 and 32).
     deg: Vec<f64>,
     q: Vec<f64>,
+    /// The sum of the weights of the nets of each variable, which replaces `|E_i|` in the
+    /// preconditioner while net weights are in force (DP4-22 Eqs. 13 to 15, p. 942).
+    deg_w: Option<Vec<f64>>,
     /// The wirelength and density gradients of the last evaluation, per variable.
     gw: Vec<[f64; 2]>,
     gn: Vec<[f64; 2]>,
@@ -468,21 +471,7 @@ impl<'a> Solver<'a> {
             }
         };
         // Nets per object: each net counts once, however many pins the object has on it.
-        let mut nets = vec![0_u32; m.objs.len()];
-        let mut last = vec![usize::MAX; m.objs.len()];
-        for net in 0..m.net_count() {
-            let pins = m.nets.row(net);
-            if pins.len() < 2 {
-                continue;
-            }
-            for p in pins {
-                let o = p.obj as usize;
-                if last[o] != net {
-                    last[o] = net;
-                    nets[o] += 1;
-                }
-            }
-        }
+        let nets = incident_weight(m, None);
         let mut lo = Vec::with_capacity(live.len());
         let mut hi = Vec::with_capacity(live.len());
         let mut deg = Vec::with_capacity(live.len());
@@ -492,11 +481,7 @@ impl<'a> Solver<'a> {
             let [l, u] = bounds(&m.region, w, h);
             lo.push(l);
             hi.push(u);
-            deg.push(if i < first_filler {
-                f64::from(nets[i])
-            } else {
-                0.0
-            });
+            deg.push(if i < first_filler { nets[i] } else { 0.0 });
             q.push(w * h);
         }
         let total = st.x.len();
@@ -510,6 +495,7 @@ impl<'a> Solver<'a> {
             hi,
             deg,
             q,
+            deg_w: None,
             gw: vec![[0.0; 2]; live.len()],
             gn: vec![[0.0; 2]; live.len()],
             full_w: vec![[0.0; 2]; total],
@@ -544,6 +530,7 @@ impl<'a> Solver<'a> {
     fn weights(
         &mut self,
         weigher: &mut Option<&mut dyn NetWeigher>,
+        iter: usize,
         v: &[[f64; 2]],
         job: &Job,
     ) -> Result<Option<Vec<f64>>, Diagnostic> {
@@ -551,7 +538,7 @@ impl<'a> Solver<'a> {
             return Ok(None);
         };
         self.put(v);
-        let weights = w.weights(&self.st.x, &self.st.y, self.m, job)?;
+        let weights = w.weights(iter, &self.st.x, &self.st.y, self.m, job)?;
         let nets = self.m.net_count();
         if weights.len() != nets {
             return Err(Diagnostic::new(
@@ -569,6 +556,14 @@ impl<'a> Solver<'a> {
                 format!("net {net} has the weight {wt}, not finite and at least 1"),
             ));
         }
+        let sums = incident_weight(self.m, Some(&weights));
+        let first_filler = self.st.fillers.start;
+        self.deg_w = Some(
+            self.live
+                .iter()
+                .map(|&i| if i < first_filler { sums[i] } else { 0.0 })
+                .collect(),
+        );
         Ok(Some(weights))
     }
 
@@ -612,7 +607,8 @@ impl<'a> Solver<'a> {
     /// in grid units, floored at 1; see the module docs).
     fn precondition(&self, lambda: f64) -> Vec<[f64; 2]> {
         let mut g = vec![[0.0; 2]; self.live.len()];
-        let (gw, gn, deg, q) = (&self.gw, &self.gn, &self.deg, &self.q);
+        let (gw, gn, q) = (&self.gw, &self.gn, &self.q);
+        let deg = self.deg_w.as_ref().unwrap_or(&self.deg);
         let (bw, bh) = self.density.bin_size();
         for_chunks_mut(&mut g, GRAIN, |start, chunk| {
             for (k, out) in chunk.iter_mut().enumerate() {

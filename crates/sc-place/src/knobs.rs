@@ -540,9 +540,42 @@ impl DpKnobs {
     }
 }
 
-/// Knobs of timing-driven net weights (namespace `place.timing`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TimingKnobs;
+sc_api::knobs! {
+    /// Knobs of timing-driven net weights (namespace `place.timing`). The schedule and the
+    /// decay come from DREAMPlace 4.0; whether the weights are on is ours.
+    pub struct PlaceTimingKnobs in "place.timing" {
+        /// Whether `place.global` weights nets by timing criticality. Needs constraints
+        /// (`PLC0801`). Off by default.
+        enabled: bool = false, any, proposed, experimental, semantic;
+        /// The iteration of global placement after which timing is first evaluated: the cells
+        /// are "roughly even out by density forces" by then (DP4-22 section IV-B, p. 943). The
+        /// paper counts iterations of DREAMPlace, which stops at overflow 0.1 after about 1000;
+        /// a design that converges sooner never reaches it (`PLC0803`). Iterations count from 1
+        /// in each phase of a mixed-size run.
+        start_iter: i64 = 500, range(0, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
+        /// Timing is evaluated and the weights updated every this many iterations (DP4-22
+        /// section IV-B, p. 943).
+        interval: i64 = 15, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
+        /// The decay `alpha` of the velocity of the log weights; the weight of the new
+        /// criticality is `1 - alpha` (DP4-23 section III-C and section V-B, pp. 3379 and 3383).
+        /// The paper notes the best value varies by design.
+        alpha: f64 = 0.5, range(0.0, 1.0), literature("DP4-23 section V-B, p. 3383"), experimental, semantic;
+        /// The largest net weight. The paper puts no bound on a weight, and a net that stays
+        /// critical doubles per update; the bound is ours, measured on a generated sky130
+        /// design (design page).
+        weight_max: f64 = 10.0, range(1.0, 1.0e30), proposed, experimental, semantic;
+    }
+}
+
+impl PlaceTimingKnobs {
+    /// The schedule as counts: a negative value cannot occur (the registry ranges), and a
+    /// value above `usize::MAX` becomes `usize::MAX`.
+    #[must_use]
+    pub fn schedule(&self) -> (usize, usize) {
+        let count = |v: i64| usize::try_from(v).unwrap_or(0);
+        (count(self.start_iter), count(self.interval).max(1))
+    }
+}
 
 /// Knobs of `place.legalize` (namespace `place.lg`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

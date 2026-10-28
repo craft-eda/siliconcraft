@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LibCellId, PortId};
+use sc_core::id::{InstId, LibCellId, PinId, PortId};
 use sc_db::hier::{join_nets, module_prefixes};
 use sc_db::library::model::MasterClass;
 use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, RegionKind, Snapshot};
@@ -35,6 +35,15 @@ pub enum ObjSrc {
     /// A live leaf instance.
     Inst(InstId),
     /// A top-module port, as a fixed zero-size object at its I/O pin.
+    Port(PortId),
+}
+
+/// What a pin slot stands for in the database.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum PinOrigin {
+    /// A pin of a leaf instance.
+    Inst(PinId),
+    /// A top-module port.
     Port(PortId),
 }
 
@@ -142,6 +151,8 @@ pub struct PlaceModel {
     /// shapes, doubled so that a centre on a half unit is exact. [`PlaceModel::pin_off2`]
     /// applies an orientation.
     pub pin_c2: Vec<[i32; 2]>,
+    /// For each pin slot, the database pin or port it stands for.
+    pub pin_origin: Vec<PinOrigin>,
     /// The rows.
     pub rows: RowModel,
     /// The placement region: the bounding box of the rows.
@@ -499,6 +510,7 @@ impl PlaceModel {
         let mut net_pairs: Vec<(u32, PinRef)> = Vec::new();
         let mut obj_pairs: Vec<(u32, u32)> = Vec::new();
         let mut pin_c2: Vec<[i32; 2]> = Vec::new();
+        let mut pin_origin: Vec<PinOrigin> = Vec::new();
         let mut masters: HashMap<LibCellId, HashMap<&str, [i32; 2]>> = HashMap::new();
         for p in 0..d.pins.len() {
             let inst = *d.pins.inst.get(p);
@@ -537,6 +549,7 @@ impl PlaceModel {
             };
             let slot = to_u32(pin_c2.len());
             pin_c2.push(c2);
+            pin_origin.push(PinOrigin::Inst(PinId::new(p)));
             net_pairs.push((classes.find(net.raw()), PinRef { obj, slot }));
             obj_pairs.push((obj, slot));
         }
@@ -550,6 +563,7 @@ impl PlaceModel {
             };
             let slot = to_u32(pin_c2.len());
             pin_c2.push(port_c2[p as usize]);
+            pin_origin.push(PinOrigin::Port(PortId::new(p)));
             net_pairs.push((classes.find(net.raw()), PinRef { obj, slot }));
             obj_pairs.push((obj, slot));
         }
@@ -632,6 +646,7 @@ impl PlaceModel {
                 nets,
                 obj_pins,
                 pin_c2,
+                pin_origin,
                 rows: RowModel {
                     height: rows.height,
                     site_w: rows.site_w,

@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
-//! detailed placement (swap and re-ordering). Later work adds its own ranges (more legalisation
+//! detailed placement (swap and re-ordering), `PLC080x` timing-driven weights. Later work adds its own ranges (more legalisation
 //! 06xx, matching 075x, timing weights 08xx). `PLC0404` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
@@ -94,6 +94,12 @@ pub const MACROS_OVERLAP: Code = Code::error("PLC0502");
 pub const MACRO_OFF_ROWS: Code = Code::error("PLC0503");
 /// The second global placement stopped at its iteration limit above its target overflow.
 pub const CGP_MAX_ITERS: Code = Code::warning("PLC0504");
+/// Timing-driven placement was asked for and the design has no constraints.
+pub const TIMING_NO_CONSTRAINTS: Code = Code::error("PLC0801");
+/// Timing-driven placement found no constrained endpoint: the weights stay 1.
+pub const TIMING_NO_ENDPOINT: Code = Code::warning("PLC0802");
+/// Global placement ended before the first timing update.
+pub const TIMING_NEVER_RAN: Code = Code::warning("PLC0803");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -369,6 +375,21 @@ pub const CODES: &[CodeInfo] = &[
         code: CGP_MAX_ITERS,
         summary: "second global placement stopped at the iteration limit",
         explanation: "In mixed-size placement, the global placement of the standard cells after macro legalisation (cGP) ran `place.global.max_iters` iterations and the density overflow is still above `place.global.cgp_overflow_stop`. The positions of the last iteration are committed; legalisation moves cells further. The message gives the iteration count, the final overflow and the target. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_NO_CONSTRAINTS,
+        summary: "timing-driven placement needs constraints",
+        explanation: "`place.timing.enabled` is set and the design has no constraints, so there are no slacks to weight nets by. Nothing is placed. Read an SDC file with `io.read_sdc` before `place.global`, or switch `place.timing.enabled` off. Severity: error.",
+    },
+    CodeInfo {
+        code: TIMING_NO_ENDPOINT,
+        summary: "timing-driven placement found no constrained endpoint",
+        explanation: "`place.timing.enabled` is set and the constraints leave no endpoint with a check and a launch, so the timer has no slack. Every net weight stays 1 and the run equals one with the knob off. The message gives the number of endpoints the timer found. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_NEVER_RAN,
+        summary: "global placement ended before the first timing update",
+        explanation: "`place.timing.enabled` is set, but global placement stopped before iteration `place.timing.start_iter`, so no net was weighted and the run equals one with the knob off. The message gives the iterations run and `start_iter`. Lower `place.timing.start_iter`. Severity: warning.",
     },
 ];
 
