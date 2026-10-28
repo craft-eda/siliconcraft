@@ -1,6 +1,6 @@
 ---
 title: Tools and UI
-description: Step contracts, flows, the run directory, the interactive shell and the terminal dashboard.
+description: Step contracts, flows, the run directory, command help, the interactive shell and the terminal dashboard.
 ---
 
 This group covers how steps are chained and watched. Each command declares what it needs from a design; a flow is checked against those declarations; a run writes its directory and checkpoints; the shell and the dashboard are two ways to work with a run.
@@ -20,5 +20,6 @@ flowchart LR
 1. [Step contracts](/design/tools-and-ui/step-contracts/): what a command requires, provides and invalidates.
 2. [Flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/): the flow tree and the step key.
 3. [Run directory and resume](/design/tools-and-ui/run-directory-and-resume/): the files of a run and how it resumes.
-4. [Interactive shell](/design/tools-and-ui/interactive-shell/): `sc shell` on a checkpoint-backed session.
-5. [Terminal dashboard](/design/tools-and-ui/terminal-dashboard/): `sc watch` on a run.
+4. [Command help](/design/tools-and-ui/command-help/): one source for `sc help`, `--help` and the command pages.
+5. [Interactive shell](/design/tools-and-ui/interactive-shell/): `sc shell` on a checkpoint-backed session.
+6. [Terminal dashboard](/design/tools-and-ui/terminal-dashboard/): `sc watch` on a run.

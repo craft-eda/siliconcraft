@@ -699,7 +699,7 @@ fn binary_prints_version() {
 
 #[test]
 fn help_shows_value_names_and_file_hints() {
-    let (code, out, _) = go(&["db", "migrate", "--help"]);
+    let (code, out, _) = go(&["db", "migrate", "-h"]);
     assert_eq!(code, 0);
     assert!(out.contains("--path <PATH>"), "{out}");
     assert!(out.contains("(input file)"), "{out}");
@@ -832,7 +832,7 @@ fn enum_params_take_listed_values() {
 
 #[test]
 fn enum_help_lists_values() {
-    let (_, out, _) = map(&["--help"]);
+    let (_, out, _) = map(&["-h"]);
     assert!(out.contains("--mode <MODE>"), "{out}");
     assert!(out.contains("Fast") && out.contains("Slow"), "{out}");
     assert!(out.contains("low") && out.contains("high"), "{out}");
@@ -975,4 +975,134 @@ fn reserved_options_match_the_global_arguments() {
         .collect();
     reserved.sort();
     assert_eq!(globals, reserved);
+}
+
+#[test]
+fn help_command_prints_the_full_help_of_a_command() {
+    let (code, out, err) = go(&["help", "place.legalize"]);
+    assert_eq!(code, 0, "{err}");
+    for section in [
+        "NAME",
+        "SYNOPSIS",
+        "DESCRIPTION",
+        "OPTIONS",
+        "FACTS",
+        "DIAGNOSTICS",
+        "EXAMPLES",
+        "SEE ALSO",
+    ] {
+        assert!(
+            out.contains(&format!("\n{section}\n")) || out.starts_with(section),
+            "{section}:\n{out}"
+        );
+    }
+    assert!(out.contains("--scope <all|illegal>"), "{out}");
+    assert!(out.contains("PLC0601"), "{out}");
+    // Not a terminal: no escape codes, wrapped at 80.
+    assert!(!out.contains('\x1b'), "{out}");
+    assert!(
+        out.lines()
+            .filter(|l| !l.starts_with("        "))
+            .all(|l| l.chars().count() <= 80),
+        "{out}"
+    );
+    // The words can be separate, as on the command line.
+    let (code2, out2, _) = go(&["help", "place", "legalize"]);
+    assert_eq!(code2, 0);
+    assert_eq!(out, out2);
+}
+
+#[test]
+fn command_help_flag_prints_the_same_text() {
+    let (_, help, _) = go(&["help", "db.migrate"]);
+    let (code, long, _) = go(&["db", "migrate", "--help"]);
+    assert_eq!(code, 0);
+    assert_eq!(long, help);
+    // A global option before the command does not hide it.
+    let (_, with_global, _) = go(&["--color", "never", "db", "migrate", "--help"]);
+    assert_eq!(with_global, help);
+    // `-h` keeps the short help of the command tree.
+    let (_, short, _) = go(&["db", "migrate", "-h"]);
+    assert!(
+        short.contains("Usage:") && !short.contains("DESCRIPTION"),
+        "{short}"
+    );
+}
+
+#[test]
+fn help_lists_commands_and_knobs() {
+    let (code, out, _) = go(&["help"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("place.legalize") && out.contains("Legalise the placement"),
+        "{out}"
+    );
+    let (code, out, _) = go(&["help", "knob"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("run.seed"), "{out}");
+}
+
+#[test]
+fn help_knob_prints_type_default_and_provenance() {
+    let (code, out, err) = go(&["help", "knob", "run.seed"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("NAME") && out.contains("run.seed - "), "{out}");
+    assert!(
+        out.contains("provenance") && out.contains("default") && out.contains("stability"),
+        "{out}"
+    );
+    assert!(out.contains("--set run.seed="), "{out}");
+}
+
+#[test]
+fn help_for_a_built_in_or_a_group_uses_the_command_tree() {
+    let (code, out, _) = go(&["help", "flow"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("run"), "{out}");
+    let (code, out, _) = go(&["help", "place"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("legalize") && out.contains("global"), "{out}");
+}
+
+#[test]
+fn help_for_an_unknown_topic_is_app0414() {
+    let (code, out, err) = go(&["help", "no.such"]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("APP0414") && err.contains("no.such"), "{err}");
+    let (code, _, err) = go(&["help", "knob", "no.such"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("APP0414"), "{err}");
+}
+
+#[test]
+fn help_width_follows_the_terminal_and_is_80_otherwise() {
+    assert_eq!(sc_cli::help_width_for_tests(None), 80);
+    assert_eq!(sc_cli::help_width_for_tests(Some(60)), 60);
+    assert_eq!(sc_cli::help_width_for_tests(Some(300)), 100);
+    assert_eq!(sc_cli::help_width_for_tests(Some(10)), 40);
+}
+
+#[test]
+fn flow_run_prints_the_last_output_only_with_print_output() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let (code, out, err) = go(&["flow", "run", &flow]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.is_empty(), "{out}");
+    let (code, out, err) = go(&["flow", "run", &flow, "--print-output"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["modules"], 0, "{out}");
+    // A failed last step prints nothing: the output of an earlier step would mislead.
+    let bad = write(
+        d.path(),
+        "bad.toml",
+        &format!(
+            "{TWO_STATS}\n[[step]]\npath = \"c\"\ncommand = \"db.migrate\"\nparams = {{ path = \"/no/such.sckpt\", out = \"/no/out.sckpt\" }}\n"
+        ),
+    );
+    let (code, out, err) = go(&["flow", "run", &bad, "--print-output"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
 }

@@ -4,15 +4,16 @@
 
 Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read`, `synth.elaborate` and `synth.insert_ties`, `floorplan.rs` with `floorplan.init`, and `place/` with `place.check`, `place.global`, `place.legalize` and `place.detailed`, and `timing/` with `timing.report`, `timing.slack` and `timing.paths`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
 
+- `help.rs` renders the help of a command or a knob from the registry: sections from `CommandMeta`, options from the params schema, knobs from the knob registry, the output of each example from `help/examples.json`. One page model has two writers, plain text (`sc help`, `sc <command> --help`, `help` in `sc shell`) and Markdown (the reference pages in `xtask/src/docs.rs`). `help/data/` holds the small inputs of the examples.
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
 - The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`.
-- Design pages: `design/timing/timing-engine.md`, `design/frontend-and-synthesis/rtl-frontend.md`, `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/step-contracts.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/formats-and-io/bookshelf-masters.md`, `design/formats-and-io/def-import.md`, `design/formats-and-io/tie-cells.md`, `design/floorplan-and-placement/floorplan-init.md`.
+- Design pages: `design/timing/timing-engine.md`, `design/frontend-and-synthesis/rtl-frontend.md`, `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/step-contracts.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/formats-and-io/bookshelf-masters.md`, `design/formats-and-io/def-import.md`, `design/formats-and-io/tie-cells.md`, `design/floorplan-and-placement/floorplan-init.md`, `design/tools-and-ui/command-help.md`.
 
 ## Invariants
 
-- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0019` and is not registered.
+- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0025` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files, nested ones included (`param_path.rs` reads the field paths). Not the tool version.
 - `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
 - Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0605`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0307` (`APP0302` is the note without it); another build is `APP0605` (`APP0603` is the note).
@@ -28,6 +29,8 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 ## Recurring mistakes
 
+- Every command carries its help (see `sc-api`): a description, at least one example that runs, and a doc comment on every param. An example is a flow body that ends with the command it shows (a test checks that) or one command line. Add a command, then run `nix develop -c cargo xtask help-examples --bless` (inside `nix develop .#synth` for `synth.elaborate`, which needs the slang worker) and commit `help/examples.json`; the test `every_command_has_a_recorded_output_for_every_example` fails until you do. Paths in examples are relative to the repository root; the shared files are `out/help/hd.sclib` and `out/help/base/` (see `xtask/src/help_examples.rs`).
+- The help text is plain: short sentences, no vendor names, current state. Write codes as code spans (`PLC0601`), so the site links them. A diagnostics list names the codes the command itself can raise.
 - Build `meta` with `CommandMeta::new` (see `sc-api`). Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Declare input and output files and semantic knobs, so the step hash covers them. `input_file_changes_hash` in `config.rs` shows the proof.
 - Diagnostics from a command reach the step with codes and spans. Notes are folded.
 - `APP0801` (`SILENT_FAILURE`) is only for a command that failed without an error diagnostic.

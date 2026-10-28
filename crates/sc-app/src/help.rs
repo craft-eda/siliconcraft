@@ -82,6 +82,13 @@ struct Page {
     sections: Vec<Section>,
 }
 
+/// Whether items are short enough to be one line each, label and text side by side.
+fn compact(items: &[Item]) -> bool {
+    items
+        .iter()
+        .all(|it| it.lines.len() == 1 && it.label.chars().count() <= 14)
+}
+
 /// The text without Markdown code marks, for the terminal.
 fn plain(text: &str) -> String {
     text.replace('`', "")
@@ -137,6 +144,22 @@ impl Page {
                 }
                 match b {
                     Block::Para(p) => out.push_str(&wrap(&plain(p), width, 4, None)),
+                    Block::Items(items) if compact(items) => {
+                        let w = items
+                            .iter()
+                            .map(|it| it.label.chars().count())
+                            .max()
+                            .unwrap_or(0);
+                        for it in items {
+                            let first = format!("    {:w$}  ", it.label);
+                            out.push_str(&wrap(
+                                &plain(&it.lines[0]),
+                                width,
+                                4 + w + 2,
+                                Some(&first),
+                            ));
+                        }
+                    }
                     Block::Items(items) => {
                         for (k, it) in items.iter().enumerate() {
                             if k > 0 {
@@ -170,7 +193,13 @@ impl Page {
 
     fn markdown(&self, link: fn(&str) -> String) -> String {
         let mut out = String::new();
-        for (i, s) in self.sections.iter().enumerate() {
+        // The page has the name as its title, so the section is left out.
+        for (i, s) in self
+            .sections
+            .iter()
+            .filter(|s| s.title != "Name")
+            .enumerate()
+        {
             if i > 0 {
                 out.push('\n');
             }
@@ -182,6 +211,11 @@ impl Page {
                 match b {
                     Block::Para(p) => {
                         let _ = writeln!(out, "{p}");
+                    }
+                    Block::Items(items) if compact(items) => {
+                        for it in items {
+                            let _ = writeln!(out, "- `{}`: {}", it.label, it.lines[0]);
+                        }
                     }
                     Block::Items(items) => {
                         for it in items {
@@ -621,17 +655,15 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
             .filter_map(|c| reg.code(c))
             .map(|info| Item {
                 label: info.code.as_str().to_owned(),
-                lines: vec![format!(
-                    "{} ({}). `sc explain {}` has the details.",
-                    info.summary,
-                    serial(&info.severity()),
-                    info.code.as_str()
-                )],
+                lines: vec![format!("{} ({})", info.summary, serial(&info.severity()))],
             })
             .collect();
         sections.push(Section {
             title: "Diagnostics",
-            blocks: vec![Block::Items(items)],
+            blocks: vec![
+                Block::Para("`sc explain CODE` gives the details of a code.".to_owned()),
+                Block::Items(items),
+            ],
         });
     }
     let mut blocks = Vec::new();

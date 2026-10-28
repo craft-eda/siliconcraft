@@ -128,6 +128,12 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let caps_page = capabilities::page(&caps, MARKER);
     capabilities::check_page(&caps_page)?;
     write_pages(&out, &pages)?;
+    let command_files = command_pages(&reg);
+    let command_refs: Vec<(&str, String)> = command_files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.clone()))
+        .collect();
+    write_pages(&out.join("commands"), &command_refs)?;
     let generated = site_dir(root).join("generated");
     std::fs::create_dir_all(&generated)
         .with_context(|| format!("cannot create {}", generated.display()))?;
@@ -598,10 +604,48 @@ fn sc_page(sc: &Command) -> String {
     }
     out.push_str("Run every command as `sc <command>`.\n\n");
     render_args(&mut out, sc, "Global options");
-    for sub in sc.get_subcommands().filter(|s| s.get_name() != "help") {
+    out.push_str(
+        "The full help of each registry command, with its options, knobs, facts, diagnostics and examples, is on its own page: see [Commands](/reference/commands/). `sc help <command>` prints the same text.\n\n",
+    );
+    // `help` is a command of `sc`, not the one clap adds.
+    for sub in sc.get_subcommands() {
         render_command(&mut out, sub, "sc", 2);
     }
     out
+}
+
+/// The URL of the reference page of command `id`.
+fn command_link(id: &str) -> String {
+    format!("/reference/commands/{}/", command_slug(id))
+}
+
+/// The page name of command `id`: the dots become dashes (`place.legalize` is
+/// `place-legalize`).
+fn command_slug(id: &str) -> String {
+    id.replace('.', "-")
+}
+
+/// The index of the command pages and one page per registry command, rendered by the same code
+/// as `sc help <command>` (`sc_app::help`). The pages are hidden from the sidebar, so the index
+/// is the way in.
+fn command_pages(reg: &Registry) -> Vec<(String, String)> {
+    let fmt = sc_app::help::Format::Markdown { link: command_link };
+    let mut index = header("Commands", "sc_app::help");
+    index.push_str(
+        "Every registry command has a page with its description, options, knobs, facts, diagnostics and examples. `sc help <command>` and `sc <command> --help` print the same text. The options common to all commands are on the [command reference](/reference/sc/); the knobs are on the [knob reference](/reference/knobs/).\n\n",
+    );
+    index.push_str(&sc_app::help::command_list(reg, fmt));
+    let mut pages = vec![("index.md".to_owned(), index)];
+    for c in reg.commands() {
+        let meta = c.meta();
+        let body = sc_app::help::command(reg, meta.id, fmt).unwrap_or_default();
+        let page = format!(
+            "---\ntitle: {}\ndescription: {}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the command registry. `sc help {}` prints the same text. Do not edit it.\n\n{}\n\n{body}",
+            meta.id, meta.summary, meta.id, meta.summary
+        );
+        pages.push((format!("{}.md", command_slug(meta.id)), page));
+    }
+    pages
 }
 
 /// The type and allowed values of a knob.
@@ -629,25 +673,40 @@ fn knobs_page(reg: &Registry) -> String {
     let mut out = header("Knob reference", "sc_app::Registry");
     out.push_str(
         "A knob is a named setting with a type, a default, a class and a stability tier. \
-Class and stability are shown as they are written in `config.lock`.\n\n\
+Class and stability are shown as they are written in `config.lock`. `sc help knob <name>` prints the same facts for one knob.\n\n\
 ## Precedence\n\n\
 A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
 then `--set`. A value at a higher level replaces the lower one as a whole. A table knob is \
 replaced, never merged. `run.threads` applies to the whole run, so a step may not set it.\n\n\
 ## Knobs\n\n\
-| Name | Type | Default | Class | Stability | Provenance | Description |\n\
-|---|---|---|---|---|---|---|\n",
+| Name | Type | Default | Class | Stability | Provenance | Read by | Description |\n\
+|---|---|---|---|---|---|---|---|\n",
     );
     for k in reg.knobs() {
+        let readers: Vec<String> = reg
+            .commands()
+            .map(|c| c.meta())
+            .filter(|m| {
+                m.knobs
+                    .iter()
+                    .any(|ns| k.name == *ns || k.name.starts_with(&format!("{ns}.")))
+            })
+            .map(|m| format!("[`{}`]({})", m.id, command_link(m.id)))
+            .collect();
         let _ = writeln!(
             out,
-            "| `{}` | {} | `{}` | {} | {} | {} | {} |",
+            "| `{}` | {} | `{}` | {} | {} | {} | {} | {} |",
             k.name,
             escape(&knob_type(&k.ty)),
             escape(&serde_json::to_string(&k.default).unwrap_or_default()),
             serial(&k.class),
             serial(&k.stability),
             escape(&k.provenance.to_string()),
+            if readers.is_empty() {
+                "none".to_owned()
+            } else {
+                readers.join(", ")
+            },
             escape(&one_line(Some(&serde_json::Value::String(k.doc.clone()))))
         );
     }
@@ -1344,6 +1403,84 @@ mod tests {
         let build = docs_build_id();
         let reg = Registry::standard(&build).unwrap();
         (reg, build)
+    }
+
+    #[test]
+    fn command_pages_cover_every_command_and_the_index_links_them() {
+        let (reg, _) = standard();
+        let pages = command_pages(&reg);
+        assert_eq!(pages.len(), reg.commands().count() + 1);
+        let index = &pages[0].1;
+        assert!(index.starts_with("---\ntitle: Commands\n---\n"), "{index}");
+        for c in reg.commands() {
+            let id = c.meta().id;
+            let slug = command_slug(id);
+            assert!(
+                index.contains(&format!("[`{id}`](/reference/commands/{slug}/)")),
+                "{id} not in the index"
+            );
+            let page = pages
+                .iter()
+                .find(|(n, _)| *n == format!("{slug}.md"))
+                .unwrap_or_else(|| panic!("no page for {id}"));
+            assert!(page.1.contains(&format!("title: {id}\n")), "{id}");
+            assert!(page.1.contains("sidebar:\n  hidden: true"), "{id}");
+            assert!(page.1.contains(MARKER), "{id}");
+        }
+        let names: std::collections::BTreeSet<&str> =
+            pages.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), pages.len(), "two pages have one name");
+    }
+
+    #[test]
+    fn command_page_has_sections_codes_as_code_spans_and_example_output() {
+        let (reg, _) = standard();
+        let pages = command_pages(&reg);
+        let page = &pages
+            .iter()
+            .find(|(n, _)| n == "place-legalize.md")
+            .unwrap()
+            .1;
+        for s in [
+            "## Synopsis",
+            "## Description",
+            "## Options",
+            "## Facts",
+            "## Diagnostics",
+            "## Examples",
+            "## See also",
+        ] {
+            assert!(page.contains(s), "{s}:\n{page}");
+        }
+        // The code link plugin of the site picks up plain code spans.
+        assert!(page.contains("- `PLC0601`: "), "{page}");
+        assert!(
+            page.contains("[`place.check`](/reference/commands/place-check/)"),
+            "{page}"
+        );
+        // The output of the example is the recorded one.
+        assert!(page.contains("\"mean_disp_dbu\""), "{page}");
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_lists_the_commands_that_read_a_knob() {
+        let (reg, _) = standard();
+        let page = knobs_page(&reg);
+        assert!(page.contains("| Read by |"), "{page}");
+        let row = page
+            .lines()
+            .find(|l| l.starts_with("| `place.global.max_iters`"))
+            .unwrap();
+        assert!(
+            row.contains("[`place.global`](/reference/commands/place-global/)"),
+            "{row}"
+        );
+        let seed = page
+            .lines()
+            .find(|l| l.starts_with("| `run.seed`"))
+            .unwrap();
+        assert!(seed.contains("| none |"), "{seed}");
     }
 
     #[test]

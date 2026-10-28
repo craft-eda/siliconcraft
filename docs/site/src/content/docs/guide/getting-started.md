@@ -16,7 +16,7 @@ nix develop
 cargo build -p sc-cli
 ```
 
-The binary is `target/debug/sc`. `sc --help` lists the command groups, and the [command reference](/reference/sc/) lists every command and option. The examples below write into `out/`:
+The binary is `target/debug/sc`. `sc --help` lists the command groups, and the [command reference](/reference/sc/) lists every command and option. `sc help <command>` prints the full help of a command, with its options, knobs, facts, diagnostics and examples, and `sc help knob <name>` that of a knob; the [commands](/reference/commands/) have a page each. The examples below write into `out/`:
 
 ```sh run
 mkdir -p out

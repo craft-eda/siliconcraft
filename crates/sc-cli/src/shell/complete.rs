@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(got[0].value, "db.stats");
         assert_eq!(got[0].start, 0);
         assert!(
-            got[0].description.starts_with("Counts the live rows"),
+            got[0].description.starts_with("Count the live objects"),
             "{}",
             got[0].description
         );
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn hints_describe_the_command_and_what_is_missing() {
         let c = catalog();
-        assert!(hint(&c, "db.stats").starts_with("  -- Counts the live rows"));
+        assert!(hint(&c, "db.stats").starts_with("  -- Count the live objects"));
         assert_eq!(hint(&c, "db.stats "), "");
         assert_eq!(
             hint(&c, "io.write_def --def-version "),

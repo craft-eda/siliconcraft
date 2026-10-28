@@ -172,6 +172,13 @@ fn help_width(terminal: Option<usize>) -> usize {
     terminal.map_or(PLAIN_WIDTH, |w| w.clamp(40, MAX_WIDTH))
 }
 
+/// [`help_width`], for the tests.
+#[doc(hidden)]
+#[must_use]
+pub fn help_width_for_tests(terminal: Option<usize>) -> usize {
+    help_width(terminal)
+}
+
 /// What the program knows about the terminal it runs in.
 #[derive(Debug, Clone, Copy)]
 struct Host {

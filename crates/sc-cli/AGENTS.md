@@ -5,13 +5,15 @@
 Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain` and the flow entry point (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
-- Design pages: `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/tools-and-ui/terminal-dashboard.md`, `design/tools-and-ui/interactive-shell.md`.
+- Design pages: `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/tools-and-ui/terminal-dashboard.md`, `design/tools-and-ui/interactive-shell.md`, `design/tools-and-ui/command-help.md`.
 
 ## Invariants
 
 - Each registry command becomes a nested subcommand (`db.stats` is `sc db stats`). Options come from the top-level `properties` of the params schema, so no command has a hand-written option.
 - `run` takes the registry, the build id, the loaded worker manifest (`Workers::from_env()` in `main.rs`; an error fails a run with its code, not help or `sc explain`), `color_auto`, the arguments and the two output streams, so tests inject all of them. `main_with` and `main.rs` read the terminal, `NO_COLOR` and the real streams.
 - An unknown code given to `sc explain` is an error (`explain_unknown`).
+- `sc help [TOPIC...]` prints the full help of a command (`place.legalize` or `place legalize`), of a knob (`help knob NAME`), or of a built-in command or group from the clap tree; the list of commands and of knobs without a topic. `sc <command> --help` prints the same page as `sc help <command>` (`help_target` in `lib.rs` finds the command before clap parses; `-h` keeps the short clap help). The text comes from `sc_app::help` and is wrapped to the terminal width (at most 100) with bold titles when standard output is a terminal and `NO_COLOR` is unset, else at 80 columns with no escapes. An unknown topic is `APP0414`. `help` in `sc shell` shows the same pages (`shell/catalog.rs`).
+- `sc flow run FILE --print-output` prints the output of the last step as JSON, as a single command does; a failed run prints nothing. The help examples use it.
 - `--hermetic` rejects Python hooks (`hermetic_rejects_python_hook` in `tests/cli.rs`).
 - `tests/sky130.rs` needs `SC_SKY130_HD`, which `nix develop` sets.
 - `sc watch` (`src/watch/`, feature `tui`, off by default) is display only: it opens `events.jsonl` read-only, never writes into the run directory, uses no thread and no clock. Reading is capped (line, poll, lists, text); a bad line is a row in the list, never a panic. Keep the model and `tail.rs` free of terminal code. Run its tests with `--features tui`; `cargo xtask ci` does.

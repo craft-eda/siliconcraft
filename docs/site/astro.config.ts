@@ -119,6 +119,7 @@ export default defineConfig({
                 "design/tools-and-ui/step-contracts",
                 "design/tools-and-ui/flows-and-step-hashes",
                 "design/tools-and-ui/run-directory-and-resume",
+                "design/tools-and-ui/command-help",
                 "design/tools-and-ui/interactive-shell",
                 "design/tools-and-ui/terminal-dashboard",
               ],
