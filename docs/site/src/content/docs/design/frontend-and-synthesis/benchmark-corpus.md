@@ -15,36 +15,38 @@ The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchma
 
 `cargo xtask bench corpus elaborate [--tool sc|yosys] [--variant ID] [--max-size 5M] [--timeout 1800] [--mem-cap 24]` runs each variant in its own process. `sc` runs `rtl.read` and `synth.elaborate` with the pinned slang worker on the variant's file list: the sources and include directories of `filelist.f`, its defines, the headers that the sources reach by `` `include ``, one compilation unit and the top of the manifest, under the root `PULP`. Our frontend has no form of the package's Slang options (`--compat-mode --compat=vcs --allow-use-before-declare --best-effort-hierarchy` for every variant, and `--ignore-assertions`, `--ignore-initial`, `--ignore-timing`, `--unroll-limit` per variant); they are not applied, and the log lists them. `yosys` runs the package's `make elaborate` (`read_slang`, `hierarchy -check`, `stat`) with Yosys 0.70 in a writable copy of the package under `out/corpus/`.
 
-The harness reads `/proc` every 100 ms and sums the resident sets of the process and all its descendants (the slang worker runs in its own process group); the peak is the largest sum or the largest high-water mark of one process. It kills the whole tree at the time limit (`timeout`) or above the memory cap (`memory_cap`). A process that ends without an outcome, or a Yosys run that something outside the harness killed (`make` reports `Error 137`), is a `crash`; a worker failure (`WRK` codes) is `worker_error`. Variants above `--max-size` (by default the 10M, 50M and 100M cell ones) are skipped with a printed reason and listed in the result file.
+Each run goes through the hidden `bench corpus measure`, a fresh process that is a child subreaper: every orphan of the tree is re-parented to it. It starts the command in its own process group and reaps every process of the tree as it ends. Every 100 ms it scans `/proc` for its descendants (the slang worker starts its own process group and is still found by its parent) and sums their resident sets. At the time limit (`timeout`) or when the sum is above the memory cap (`memory_cap`) it kills the command's group and every descendant, and scans and kills again until none is left; what is still running when the command ends is killed the same way and counted (`leftover_processes`). A command ended by a signal that the harness did not send, or a Yosys run whose `make` reports `Error 137` (SIGKILL), is a `crash`; a worker failure (`WRK` codes) is `worker_error`. Variants above `--max-size` (by default the 10M, 50M and 100M cell ones) are skipped with a printed reason and listed in the result file.
+
+The memory of a row is `max_rss_mib`: `ru_maxrss` of `getrusage(RUSAGE_CHILDREN)` in the measuring process, the largest resident set of any single process of the tree (for `sc` the elaboration process or the slang worker, whichever is larger). It does not depend on the sampling. `sampled_peak_mib` is the largest sum of the resident sets of the tree in one 100 ms sample, which is what the memory cap compares with; a run shorter than one sample has 0. Each row also records the package's Slang options for the variant and whether the tool applied them (`slang_args_applied`: false for `sc`, true for Yosys).
 
 ## Results
 
-The sweeps `20261028T160413Z-sc-elaborate` and `20261028T160435Z-yosys-elaborate` (`bench/results/corpus/pulp/`), both at commit `1aaf3836`, time limit 1800 s, memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory. The load average (1 minute) was 13 to 16 during our sweep and 13 to 151 during the Yosys sweep, so the Yosys times of the large variants are not comparable between runs. 20 variants ran; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. "Ops" is the op count of our Word IR, "cells" the cell count of the Yosys `stat` after `hierarchy` (word-level cells, before any mapping).
+The sweep `20261028T182304Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`), at commit `b0952978` with a clean tree, time limit 1800 s, memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 48 to 60 from other jobs, so the times are noisy. 20 variants ran; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`. The package's Slang options were not applied (`slang_args_applied` is false in every row).
 
-| Variant | Estimate | `sc` | s | MiB | Ops | Yosys | s | MiB | Cells |
-| --- | ---: | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | `RTL0117` | 0.8 | 217 | | ok | 42.8 | 1652 | 388437 |
-| `cheshire.default` | 500k | `RTL0117` | 1.2 | 373 | | ok | 6.4 | 756 | 173987 |
-| `cv32e40p.default` | 20k | `RTL0221` | 0.2 | 29 | | ok | 0.2 | 68 | 8430 |
-| `cva6.default` | 200k | `RTL0407` | 0.5 | 185 | | ok | 3.0 | 363 | 54575 |
-| `cvfpu.fp32_fma` | 10k | ok | 0.1 | 15 | 1079 | ok | 0.1 | 3 | 704 |
-| `cvfpu.full` | 200k | `WRD0104` | 1.0 | 178 | | ok | 2.1 | 353 | 64719 |
-| `ibex.minimal` | 20k | ok | 0.2 | 27 | 10017 | ok | 0.2 | 63 | 5519 |
-| `ibex.full` | 500k | `RTL0202` | 0.3 | 40 | | ok | 0.7 | 143 | 32161 |
-| `ita.default` | 500k | `RTL0302` | 0.1 | 15 | | ok | 1.3 | 211 | 35683 |
-| `mempool.minpool` | 1M | `RTL0302` | 0.4 | 122 | | ok | 544.2 | 1239 | 271660 |
-| `nvdla.top` | 1M | `RTL0401` | 1.1 | 383 | | ok | 52.6 | 1466 | 220189 |
-| `opope.default` | 500k | `RTL0302` | 0.2 | 28 | | ok | 34.5 | 626 | 133113 |
-| `pulp_c910.default` | 1M | `RTL0106` | 5.6 | 791 | | ok | 147.6 | 1727 | 451042 |
-| `redmule.default` | 5M | `RTL0401` | 1.6 | 351 | | ok | 188.1 | 6856 | 1807290 |
-| `serial_link.default` | 10k | `RTL0106` | 0.2 | 25 | | ok | 0.4 | 41 | 1816 |
-| `snitch_cluster.minimal` | 1M | `RTL0302` | 1.3 | 276 | | ok | 399.0 | 994 | 132397 |
-| `snitch_cluster.default` | 2M | `RTL0302` | 1.4 | 308 | | killed | 1789.2 | 3075 | |
-| `snitch_cluster.default_latch` | 2M | `RTL0302` | 1.1 | 416 | | timeout | 1800.2 | 3117 | |
-| `spatz.default` | 2M | `RTL0302` | 0.8 | 226 | | ok | 1057.8 | 3604 | 552730 |
-| `spi_host.default` | 20k | ok | 0.7 | 50 | 215808 | ok | 0.8 | 58 | 2327 |
+| Variant | Estimate | `sc` | s | MiB | Ops |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `ara.default` | 1M | `RTL0117` | 7.8 | 260 | |
+| `cheshire.default` | 500k | `RTL0117` | 6.0 | 418 | |
+| `cv32e40p.default` | 20k | `RTL0221` | 0.5 | 67 | |
+| `cva6.default` | 200k | `RTL0407` | 3.1 | 181 | |
+| `cvfpu.fp32_fma` | 10k | ok | 0.7 | 26 | 1079 |
+| `cvfpu.full` | 200k | `WRD0104` | 2.7 | 224 | |
+| `ibex.minimal` | 20k | ok | 0.5 | 59 | 10017 |
+| `ibex.full` | 500k | `RTL0202` | 0.8 | 83 | |
+| `ita.default` | 500k | `RTL0302` | 0.3 | 41 | |
+| `mempool.minpool` | 1M | `RTL0302` | 1.7 | 165 | |
+| `nvdla.top` | 1M | `RTL0401` | 3.6 | 431 | |
+| `opope.default` | 500k | `RTL0302` | 0.5 | 81 | |
+| `pulp_c910.default` | 1M | `RTL0106` | 14.9 | 737 | |
+| `redmule.default` | 5M | `RTL0401` | 5.0 | 341 | |
+| `serial_link.default` | 10k | `RTL0106` | 0.8 | 39 | |
+| `snitch_cluster.minimal` | 1M | `RTL0302` | 6.4 | 305 | |
+| `snitch_cluster.default` | 2M | `RTL0302` | 5.4 | 377 | |
+| `snitch_cluster.default_latch` | 2M | `RTL0302` | 2.4 | 385 | |
+| `spatz.default` | 2M | `RTL0302` | 4.1 | 273 | |
+| `spi_host.default` | 20k | ok | 3.6 | 72 | 215808 |
 
-The `sc` column is `ok` or the first error code. Yosys elaborates 18 of the 20; `snitch_cluster.default` was killed by SIGKILL from outside the harness after 1789 s at a load average of 121 (recorded as `error` with exit code 2 of `make`, before the `crash` rule), and `snitch_cluster.default_latch` reached the time limit at a load average of 151. We elaborate 3 of the 20. Every variant that we elaborate, Yosys elaborates too.
+The `sc` column is `ok` or the first error code. We elaborate 3 of the 20 (status counts: `ok` 3, `error` 17; no `worker_error`, `timeout`, `memory_cap` or `crash`; no process was left over after any run).
 
 Our failures by kind (a variant counts once per kind; the counts are variants):
 
@@ -52,9 +54,9 @@ Our failures by kind (a variant counts once per kind; the counts are variants):
 - Slang errors (`RTL0401`, `RTL0404`, `RTL0407`), 4 variants: `MissingTimeScale` (`nvdla.top`, 444 times, then the error limit), `NoImplicitConversion` (`redmule.default`), `ParameterOnLibraryCell` (an undefined module with parameter overrides: `cva6.default` `instr_tracer`, `nvdla.top` `nv_assert_no_x`). The package reads with Slang's compatibility options, which we do not have.
 - Lowering and exchange errors, 7 variants: `RTL0106` (port width of instances of a module with a `parameter type`, `serial_link.default` and `pulp_c910.default`), `RTL0117` (concatenation width, `ara.default` and `cheshire.default`), `RTL0221` (reset branch with an `if` or a loop, `cv32e40p.default` and `pulp_c910.default`), `RTL0256` (`pulp_c910.default`), `RTL0202` (`ibex.full`: two equal constant `assign`s to one `logic` from a generate loop, which IEEE 1800 forbids for a variable [@ieee1800-2023, clause 6.5]).
 - Word IR check (`WRD0104`, combinational cycle), 1 variant: `cvfpu.full`.
-- Worker errors, timeouts and memory caps: none. Our runs end within 6 s and 791 MiB, because each stops at its first failing stage.
+- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 15 s and 737 MiB, because each stops at its first failing stage.
 
-On the variants that both elaborate, our op count and the Yosys cell count are not the same measure: `ibex.minimal` has 10017 ops against 5519 cells, and `spi_host.default` 215808 ops (4909 registers) against 2327 cells. Yosys keeps memories as memory cells and counts a multi-bit flop as one cell; the reason for the factor of 93 on `spi_host.default` is not yet known.
+`spi_host.default` has 215808 ops and 4909 registers for a package estimate of 20k cells; the reason is not yet known.
 
 ## What would change it
 
