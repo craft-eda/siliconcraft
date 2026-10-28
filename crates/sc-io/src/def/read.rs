@@ -1504,15 +1504,16 @@ impl<'a> Reader<'a> {
             let kw = String::from_utf8_lossy(c.text(t)).into_owned();
             let args = match kw.as_str() {
                 "MASK" | "SPACING" | "DESIGNRULEWIDTH" => 1,
-                "PROPERTY" => 2,
                 _ => 0,
             };
             self.classify("PINS PORT", &kw, t.span());
             if kw == "PROPERTY" {
                 // `PROPERTY propName propVal`: the value may be a quoted string.
                 c.word("a property name")?;
-                if c.next().is_none() {
-                    return Err(bad("expected a property value", c.end_span()));
+                match c.next() {
+                    Some(v) if !c.is(v, "(") && !c.is(v, ")") => {}
+                    Some(v) => return Err(bad("expected a property value", v.span())),
+                    None => return Err(bad("expected a property value", c.end_span())),
                 }
                 continue;
             }
@@ -2891,9 +2892,17 @@ END NETS
             Placement::Fixed(Pt { x: 10, y: 20 }, DefOrient::N)
         );
         assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 1);
-        // A property needs its value.
-        let e = err(&src.replace(" \"a b ;\"", ""));
-        assert_eq!(with_code(&e, &DEF0005).len(), 1, "{e:#?}");
+        // A property needs its value: a point or a `+` is none.
+        for cut in [" \"a b ;\"", " \"a b ;\" ( 10 20 ) ( 30 40 )"] {
+            let bad_src = src.replace(cut, "");
+            let e = err(&bad_src);
+            let hits = with_code(&e, &DEF0005);
+            assert_eq!(hits.len(), 1, "{e:#?}");
+            assert!(
+                hits[0].message.contains("expected a property value"),
+                "{e:#?}"
+            );
+        }
     }
 
     #[test]
