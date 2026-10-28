@@ -59,8 +59,8 @@ pub struct ScEndpoints {
     pub slack: BTreeMap<String, f64>,
     /// The worst path of each correlation endpoint.
     pub path: BTreeMap<String, Vec<Point>>,
-    /// The endpoints of other kinds (latch, clock gate) that are left out, by kind.
-    pub other: BTreeMap<String, u64>,
+    /// The endpoints of other kinds (latch, clock gate) that are left out, with their kind.
+    pub other: BTreeMap<String, String>,
 }
 
 /// Reads the worst setup path of every endpoint from `paths.json`.
@@ -84,7 +84,7 @@ fn parse_sc(text: &str) -> Result<ScEndpoints> {
             }
             out.path.insert(p.endpoint, p.points);
         } else {
-            *out.other.entry(kind).or_default() += 1;
+            out.other.insert(p.endpoint, kind);
         }
     }
     Ok(out)
@@ -183,11 +183,14 @@ pub struct Script<'a> {
     pub estimate: Option<([f64; 4], &'a Path)>,
     /// Print the input capacitance of every cell input pin.
     pub pin_caps: bool,
+    /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
+    pub paths_json: Option<&'a Path>,
 }
 
 /// The Tcl script of one run. It prints `UNITS` (seconds and farads per library unit), then
 /// an `EP <pin> <slack>` line per endpoint, and with `pin_caps` a `PINCAP <pin> <cap>` line per
-/// cell input pin.
+/// cell input pin. With `paths_json` it writes the worst late path of every endpoint there
+/// (`report_checks -format json`).
 pub fn script(s: &Script<'_>) -> String {
     let mut t = String::new();
     for l in s.lefs {
@@ -231,6 +234,14 @@ pub fn script(s: &Script<'_>) -> String {
          foreach p [sta::endpoints] {\n  \
          puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n",
     );
+    if let Some(p) = s.paths_json {
+        let _ = writeln!(
+            t,
+            "report_checks -path_delay max -group_path_count 1000000 -endpoint_path_count 1 \
+             -format json -digits 6 > {}",
+            p.display()
+        );
+    }
     if s.pin_caps {
         t.push_str(
             "foreach inst [get_cells *] {\n  \
@@ -262,7 +273,7 @@ mod tests {
             [("r/D".to_owned(), -1.5), ("y".to_owned(), 3.0)]
         );
         assert_eq!(e.path["r/D"][0].name, "q/CLK");
-        assert_eq!(e.other["clock_gate"], 1);
+        assert_eq!(e.other["g/GATE"], "clock_gate");
         let twice = r#"{"setup": [
             {"endpoint": "y", "slack": 3.0, "capture": {"kind": "output_port"}, "points": []},
             {"endpoint": "y", "slack": 4.0, "capture": {"kind": "output_port"}, "points": []}
@@ -298,10 +309,15 @@ mod tests {
             spef: Some(p("d.spef")),
             estimate: None,
             pin_caps: true,
+            paths_json: Some(p("p.json")),
         };
         let sta = script(&base);
         assert!(sta.starts_with("read_liberty hd.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc\nread_spef d.spef\n"), "{sta}");
         assert!(sta.contains("PINCAP"));
+        assert!(
+            sta.contains("-endpoint_path_count 1 -format json -digits 6 > p.json"),
+            "{sta}"
+        );
         let lefs = ["t.tlef".to_owned()];
         let or = script(&Script {
             lefs: &lefs,
@@ -309,6 +325,7 @@ mod tests {
             spef: None,
             estimate: Some(([0.1, 0.2, 0.3, 0.4], p("or.spef"))),
             pin_caps: false,
+            paths_json: None,
             ..base
         });
         assert!(

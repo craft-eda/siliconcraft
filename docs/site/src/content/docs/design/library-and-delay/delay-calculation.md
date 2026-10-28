@@ -34,6 +34,8 @@ The Liberty User Guide Volume 1 [@liberty-ug1, p. 244] says, about the tables of
 
 The gain is `h = C_load / C_in`, where `C_in` is the plain capacitance of the `from` pin, the value the fit was sampled with. The fit clips the slew to its range but not the gain, so the estimate clamps `h` to `[gain_lo, gain_hi]` before it evaluates both the delay plane and the slew line. This follows spec section 4; the error of the fit outside the sampled gain has not been measured. A query whose gain or slew lies outside the range is marked `clamped` in the result; the caller counts them and reports one `TIM0303` note with the count. A synthetic fit (`samples == 0`, the Bookshelf library) has no sampled range and is never clamped. If the fit has no slew line, the transition table is read at the evaluated load.
 
+The clamp also applies to the zero-load query of a driving cell: an input port with `set_driving_cell` gets the cell's delay at the port load minus its delay at load 0 (see [Timing graph](/design/timing/timing-graph/)), and in estimate mode gain 0 lies below the fit range, so the second delay is the fit at `gain_lo`, not at zero load, and the query counts in `TIM0303`. The incremental delay of estimate mode is therefore the difference between the port load and the lowest sampled load, not zero. The golden test `estimate_drive_cell_zero_load_is_the_lowest_sampled_gain` pins this; it changes with the clamp (#237).
+
 An arc that has a delay table but no usable fit reads its tables in estimate mode, with extrapolation and no clamping. A fit needs at least one delay table and a `from` pin with capacitance; an arc with a table for one output edge only has a fit for that edge. `PackedLib::estimate_fallback_note` gives one `TIM0302` note with the count and the first three arcs. `line_at_slew` is `None` for these arcs. An arc has no model for an output edge when its table and its fit for that edge are missing (an asynchronous clear arc with a `cell_fall` table only): `DelayCalc::arc` returns `None` in both modes and no value is invented.
 
 `PackedLib::line_at_slew` returns the logical-effort line `d = p + g*h` of an arc at a fixed input slew, for sizing loops.
@@ -85,7 +87,7 @@ The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode t
 
 ### Measurement: the pinned designs
 
-`cargo xtask bench timing-correlate` (see [Timing correlation references](../timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (116, without `set_clock_groups`), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
+`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (116, without `set_clock_groups`), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
 
 | Setting | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
@@ -97,7 +99,23 @@ The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode t
 | placed, `timing.wire = none` against OpenSTA with the wires | 3931.5 | 260.2 |
 
 - `timing.delay_calc`: `estimate` is optimistic on both designs, by a median of 674 ps on Ibex before placement and 3.6 ns after. The cause is the gain clamp: the Ibex netlist has unbuffered nets of up to 84 sinks (a `nor2_1` driving 285 fF, gain about 119 against a fit sampled to 4.25), where the clamped estimate gives 209 ps and the table 3546 ps. `TIM0303` counts 25080 clamped queries before placement and 31352 after. With the gain left unclamped (an experiment, not this code) the Ibex error is a median of 54.7 ps (pessimistic) before placement and 193.8 ps after. `correlate` matches OpenSTA before placement at every endpoint within 0.0042 ps.
-- `timing.net_model`: `ceff` is closer to OpenSTA than `lumped` on both designs (185.77 against 354.83 ps on Ibex, 5.37 against 17.72 ps on the FIFO), on opposite sides: `ceff` is optimistic, `lumped` pessimistic. The rest of the `ceff` error on Ibex is the driver slew: the driver slew is the table at the final `Ceff`, and on the worst endpoint a `clkbuf_1` driving 47.5 fF gets a slew of 355 ps where OpenSTA has 552 ps (delay 296 against 334 ps). The error by wire length is not measured.
+- `timing.net_model`: `ceff` is closer to OpenSTA than `lumped` on both designs (185.77 against 354.83 ps on Ibex, 5.37 against 17.72 ps on the FIFO), on opposite sides: `ceff` is optimistic, `lumped` pessimistic. The rest of the `ceff` error on Ibex is the driver slew: the driver slew is the table at the final `Ceff`, and on the worst endpoint a `clkbuf_1` driving 47.5 fF gets a slew of 355 ps where OpenSTA has 552 ps (delay 296 against 334 ps). By wire length (the table below), the median absolute error of a stage with `ceff` is at most 1.5 ps up to 100 um and grows on longer nets, where `ceff` is fast and `lumped` slow by about the same amount; `lumped` is slow at every length.
+
+Stage delay error by the wire length of the stage's net, `sc` minus OpenSTA, both on our SPEF, in ps: the median error and the median absolute error. A stage is a cell input pin, its output pin and the next pin of the worst path of an endpoint (the cell arc and the wire to that sink), compared where both tools have the same stage on the path of the same endpoint, each with its own input slew; length is the wire capacitance over the mean unit capacitance. `OpenSTA` is its median stage delay.
+
+| Design | Length (um) | Stages | OpenSTA | `ceff` | `lumped` |
+|---|---|---|---|---|---|
+| `ibex-small` | 0 to 10 | 13391 | 141.57 | 0.65 / 0.96 | 2.23 / 2.23 |
+| `ibex-small` | 10 to 30 | 17293 | 210.39 | 0.59 / 0.88 | 2.03 / 2.03 |
+| `ibex-small` | 30 to 100 | 19488 | 302.27 | 0.07 / 1.50 | 3.34 / 3.34 |
+| `ibex-small` | 100 to 300 | 23924 | 533.61 | -8.50 / 8.50 | 11.69 / 11.69 |
+| `ibex-small` | 300 and up | 8451 | 640.06 | -15.88 / 15.88 | 22.45 / 22.45 |
+| `cdc-fifo-gray` | 0 to 10 | 251 | 168.46 | 0.43 / 0.43 | 1.12 / 1.12 |
+| `cdc-fifo-gray` | 10 to 30 | 185 | 346.50 | -0.17 / 0.46 | 0.91 / 0.91 |
+| `cdc-fifo-gray` | 30 to 100 | 152 | 239.57 | -0.12 / 0.24 | 1.45 / 1.45 |
+| `cdc-fifo-gray` | 100 to 300 | 70 | 705.29 | -7.06 / 7.06 | 8.04 / 8.04 |
+
+The FIFO has no net of 300 um or more.
 - `timing.wire`: without wires the placed Ibex is off by a median of 3.9 ns (the FIFO by 260 ps), so `none` is for timing before placement only.
 - `wire.layers`: all layers (`0`, the default) give horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um; the lowest three layers give 0.000893 and 0.0847, 0.0381 and 0.0828. OpenSTA reads the same wires and OpenROAD gets the same unit RC, so the correlation cannot tell which layers the routes will use; that needs extraction from routed geometry. The knob stays `proposed`.
 

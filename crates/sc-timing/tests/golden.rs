@@ -218,3 +218,71 @@ fn an_endpoint_slack_by_hand_from_table_values() {
     assert_eq!(got[0].to_bits(), want_rise.to_bits(), "{got:?} {want_rise}");
     assert_eq!(got[1].to_bits(), want_fall.to_bits(), "{got:?} {want_fall}");
 }
+
+/// The arrival at an input port with `set_driving_cell` in estimate mode, as the timer computes
+/// it now: the driving cell's estimate at the port load minus its estimate at load 0, and the
+/// estimate at load 0 is the fit at the lowest sampled gain `gain_lo` (the gain is clamped to
+/// the fit range, so a zero load is not evaluated at zero). If the clamp changes (#237), this
+/// test has to change with it.
+#[test]
+fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
+    use sc_timing::Rf;
+    use sc_timing::delay::{DelayMode, PackedLib, calc};
+    let libs = common::sky130();
+    let (packed, _) = PackedLib::build(libs).unwrap();
+    let buf = libs.cell("sky130_fd_sc_hd__buf_2").unwrap();
+    let rec = packed
+        .arcs_of(buf)
+        .iter()
+        .find(|a| a.kind == sc_db::library::ArcKind::Combinational)
+        .unwrap();
+    let fit = packed.fit_of(rec).unwrap().rise.as_ref().unwrap();
+    let est = calc(DelayMode::Estimate);
+    let (slew, load) = (50.0, 5.0);
+    let at = |c: f64| est.arc(&packed, rec, slew, c, Rf::Rise).unwrap();
+    let zero = at(0.0);
+    let lowest = at(fit.gain_lo * rec.from_cap_ff);
+    assert!(fit.gain_lo > 0.0);
+    assert!(zero.clamped, "a zero load lies below the fit range");
+    assert_eq!(zero.delay.to_bits(), lowest.delay.to_bits());
+    let want = 100.0 + (at(load).delay - zero.delay);
+
+    // A feedthrough: input `a` to output `y` on one net, whose only load is `set_load` on `y`.
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs.clone()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let n = t.add_net("n", top).unwrap();
+    for (name, dir) in [("a", PortDir::Input), ("y", PortDir::Output)] {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+    }
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 1000 -waveform {{0 500}}\n\
+         set_input_delay 100 -clock clk [get_ports a]\n\
+         set_driving_cell -lib_cell sky130_fd_sc_hd__buf_2 -input_transition_rise {slew:?} \
+         -input_transition_fall {slew:?} [get_ports a]\n\
+         set_output_delay 100 -clock clk [get_ports y]\n\
+         set_load {load:?} [get_ports y]\n"
+    );
+    t.add_constraints("d.sdc", common::sdc(&sdc, "d.sdc"))
+        .unwrap();
+    let _ = t.commit("drive");
+    let knobs = TimingKnobs {
+        delay_calc: "estimate".to_owned(),
+        ..TimingKnobs::default()
+    };
+    let (mut timer, _) = Timer::new(
+        &db.snapshot(),
+        &knobs,
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    let a = timer.vertex("a").unwrap();
+    let arr = timer.arrival(a, SC).unwrap();
+    let got = arr[0].1[El::Late.idx()][Rf::Rise.idx()];
+    assert_eq!(got.to_bits(), want.to_bits(), "{got} {want}");
+}

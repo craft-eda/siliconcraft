@@ -89,8 +89,8 @@ impl Names for Toy {
         self.pins[pin.0 as usize].clone()
     }
 
-    fn net(&self, name_id: u32) -> String {
-        self.nets[name_id as usize].clone()
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
+        (self.nets[name_id as usize].clone(), None)
     }
 }
 

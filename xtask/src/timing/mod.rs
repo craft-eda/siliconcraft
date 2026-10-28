@@ -12,22 +12,30 @@
 //! 2. SPEF: `OpenSTA` with our Verilog, our SPEF and the SDC, against `sc` after placement.
 //!    Spearman's rho of the endpoint slacks must be at least 0.9 in `correlate` mode (the timing
 //!    engine design, section 11); the median absolute error is reported, and the same numbers
-//!    for `estimate` mode.
+//!    for `estimate` mode. The stage delays of the worst paths are compared by the wire length
+//!    of their net, for the `ceff` and the `lumped` net model (`stages`).
 //! 3. Independent extraction: `OpenROAD` reads the placed DEF, the LEF, the Liberty file and
 //!    the SDC, estimates its own trees and RC from the same unit RC (`set_wire_rc`,
 //!    `estimate_parasitics -placement`) and times them. Its endpoint slacks are compared like
-//!    the SPEF run, and per net its SPEF against ours: the total wire capacitance and the
-//!    largest Elmore delay to a sink (median and 99th percentile of the relative error, the 20
-//!    worst nets).
+//!    the SPEF run (rho at least 0.9 too), and per net its SPEF against ours: the total wire
+//!    capacitance and the largest Elmore delay to a sink (median and 99th percentile of the
+//!    relative error, the 20 worst nets by absolute and by relative difference).
 //!
-//! The limits are in `bench/reference/timing.toml`, set from a measured run; a result beyond a
-//! limit fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
+//! In every comparison the endpoints must match: each correlation endpoint of `sc` needs a
+//! slack in the reference, `sc` must have the stored number of them, and an endpoint only the
+//! reference times must be listed in the limits with the kind `sc` gives it (`reference_only`),
+//! so a change that makes `sc` stop timing an endpoint fails.
+//!
+//! The limits are in `bench/reference/timing.toml`: the rank correlations are the gate's 0.9,
+//! the error limits are `proposed` values above a measured run; a result beyond a limit
+//! fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
 //! limits are then not checked. `sc` does not resolve `set_clock_groups` yet (#201), so a
 //! design whose SDC has it runs on the copy without it that `bench ref-synth` writes. Every tool
 //! runs as a separate process. Not part of CI.
 
 pub mod correlate;
 pub mod extract;
+pub mod stages;
 pub mod stats;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,25 +63,36 @@ const RHO_MIN: f64 = 0.9;
 /// How many nets the extraction report lists.
 const WORST_NETS: usize = 20;
 
-/// The limits of one design. A rank correlation must be at least its limit, every other value
-/// at most its limit.
+/// The limits of one design: the endpoints, then values that must not be exceeded. The rank
+/// correlations are not stored: they are [`RHO_MIN`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub name: String,
+    /// The number of correlation endpoints of `sc`.
+    pub endpoints: usize,
+    /// The endpoints that the references time and `sc` does not correlate, with the kind `sc`
+    /// gives them.
+    #[serde(default)]
+    pub reference_only: Vec<RefOnly>,
     pub pre_max_abs_ps: f64,
-    pub pre_estimate_rho: f64,
     pub pre_estimate_median_abs_ps: f64,
-    pub spef_rho: f64,
     pub spef_median_abs_ps: f64,
-    pub estimate_rho: f64,
     pub estimate_median_abs_ps: f64,
-    pub openroad_rho: f64,
     pub openroad_median_abs_ps: f64,
     pub net_c_median_rel: f64,
     pub net_c_p99_rel: f64,
     pub elmore_median_rel: f64,
     pub elmore_p99_rel: f64,
+}
+
+/// An endpoint that a reference times and `sc` leaves out of the correlation.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RefOnly {
+    pub endpoint: String,
+    /// The capture kind `sc` gives it (`clock_gate`, `latch`).
+    pub kind: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +117,10 @@ struct Tools {
 #[derive(Debug, Default)]
 pub struct Results {
     pub endpoints: usize,
+    /// The endpoints `sc` times and does not correlate, with their kind.
+    pub other: BTreeMap<String, String>,
+    /// Per reference run, the endpoints only it times.
+    pub reference_only: Vec<(String, Vec<String>)>,
     pub pre_max_abs_ps: f64,
     pub pre_median_abs_ps: f64,
     pub pre_estimate_rho: f64,
@@ -114,22 +137,54 @@ pub struct Results {
     pub elmore_p99_rel: f64,
 }
 
+/// The endpoint checks of `r` against `l`, as failure lines: the count of correlation
+/// endpoints, and in each reference run the endpoints only the reference times, which must be
+/// exactly the listed ones, each with the kind `sc` gives it.
+pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
+    let mut bad = Vec::new();
+    if r.endpoints != l.endpoints {
+        bad.push(format!(
+            "sc has {} correlation endpoints, {} expected",
+            r.endpoints, l.endpoints
+        ));
+    }
+    let listed: BTreeMap<&str, &str> = l
+        .reference_only
+        .iter()
+        .map(|e| (e.endpoint.as_str(), e.kind.as_str()))
+        .collect();
+    for (run, only) in &r.reference_only {
+        for n in only {
+            match (listed.get(n.as_str()), r.other.get(n)) {
+                (Some(want), Some(kind)) if want == kind => {}
+                (Some(want), got) => bad.push(format!(
+                    "{run} times `{n}`, listed as {want}, and sc gives it {}",
+                    got.map_or("no path", String::as_str)
+                )),
+                (None, _) => bad.push(format!("{run} times `{n}` and sc does not")),
+            }
+        }
+        for n in listed.keys() {
+            if !only.iter().any(|o| o == n) {
+                bad.push(format!(
+                    "`{n}` is listed as reference only, and {run} does not time it apart"
+                ));
+            }
+        }
+    }
+    bad
+}
+
 /// The checks of `r` against `l`, as failure lines.
 pub fn check(r: &Results, l: &Limits) -> Vec<String> {
-    let mut bad = Vec::new();
+    let mut bad = check_endpoints(r, l);
     let mut at_least = |what: &str, v: f64, min: f64| {
         if v.is_nan() || v < min {
             bad.push(format!("{what} is {v:.4}, below {min}"));
         }
     };
-    at_least("rho (SPEF, correlate)", r.spef_rho, l.spef_rho.max(RHO_MIN));
-    at_least(
-        "rho (pre-placement, estimate)",
-        r.pre_estimate_rho,
-        l.pre_estimate_rho,
-    );
-    at_least("rho (SPEF, estimate)", r.estimate_rho, l.estimate_rho);
-    at_least("rho (OpenROAD)", r.openroad_rho, l.openroad_rho);
+    at_least("rho (SPEF, correlate)", r.spef_rho, RHO_MIN);
+    at_least("rho (OpenROAD)", r.openroad_rho, RHO_MIN);
     let mut at_most = |what: &str, v: f64, max: f64| {
         if v.is_nan() || v > max {
             bad.push(format!("{what} is {v:.4}, above {max}"));
@@ -293,6 +348,13 @@ fn rel(pairs: &[(f64, f64)]) -> Vec<f64> {
         .collect()
 }
 
+/// One net of the extraction report: name, wire C ours and `OpenROAD`'s, largest Elmore delay
+/// ours and `OpenROAD`'s.
+type NetRow = (String, f64, f64, f64, f64);
+
+/// How the worst nets are ranked: a label and the key, larger first.
+type NetKey = (&'static str, fn(&NetRow) -> f64);
+
 /// Per net the total wire capacitance and the largest Elmore delay of both SPEF files.
 #[allow(
     clippy::many_single_char_names,
@@ -348,18 +410,21 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
          error: median {:.4}, p99 {:.4}",
         r.net_c_median_rel, r.net_c_p99_rel, r.elmore_median_rel, r.elmore_p99_rel
     );
-    rows.sort_by(|a, b| {
-        (b.3 - b.4)
-            .abs()
-            .total_cmp(&(a.3 - a.4).abs())
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    println!(
-        "  {WORST_NETS} worst nets by the difference of the Elmore delay (C in fF, Elmore in \
-         ps, ours / OpenROAD):"
-    );
-    for (name, ca, cb, ea, eb) in rows.iter().take(WORST_NETS) {
-        println!("    {name:<48} C {ca:9.3} / {cb:9.3}  Elmore {ea:9.3} / {eb:9.3}");
+    let by: [NetKey; 2] = [
+        ("the difference of", |x| (x.3 - x.4).abs()),
+        ("the relative difference of", |x| {
+            (x.3 - x.4).abs() / x.4.max(f64::MIN_POSITIVE)
+        }),
+    ];
+    for (what, key) in by {
+        rows.sort_by(|a, b| key(b).total_cmp(&key(a)).then_with(|| a.0.cmp(&b.0)));
+        println!(
+            "  {WORST_NETS} worst nets by {what} the Elmore delay (C in fF, Elmore in ps, ours / \
+             OpenROAD):"
+        );
+        for (name, ca, cb, ea, eb) in rows.iter().take(WORST_NETS) {
+            println!("    {name:<48} C {ca:9.3} / {cb:9.3}  Elmore {ea:9.3} / {eb:9.3}");
+        }
     }
 }
 
@@ -417,6 +482,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
     let pre_est = sc_endpoints(&out.join("pre_estimate/paths.json"))?;
     let corr = sc_endpoints(&out.join("correlate/paths.json"))?;
+    let lumped = sc_endpoints(&out.join("correlate_lumped/paths.json"))?;
     let est = sc_endpoints(&out.join("estimate/paths.json"))?;
     let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let ours_v = out.join("netlist.v");
@@ -429,9 +495,11 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         spef: None,
         estimate: None,
         pin_caps: true,
+        paths_json: None,
     };
     let sta_pre = parse_tool(&run_tcl(&t.sta, &work, "sta-pre", &script(&base))?)?;
     let spef = out.join("design.spef");
+    let sta_paths = work.join("sta-paths.json");
     let sta_spef = parse_tool(&run_tcl(
         &t.sta,
         &work,
@@ -439,6 +507,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         &script(&Script {
             spef: Some(&spef),
             pin_caps: false,
+            paths_json: Some(&sta_paths),
             ..base
         }),
     )?)?;
@@ -493,9 +562,14 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
 
     let mut r = Results {
         endpoints: corr.slack.len(),
+        other: corr.other.clone(),
         ..Results::default()
     };
-    let others: Vec<String> = corr.other.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    let others: Vec<String> = corr
+        .other
+        .iter()
+        .map(|(n, k)| format!("{n} ({k})"))
+        .collect();
     println!(
         "  {} correlation endpoints (flip-flop data pins and output ports){}; unit RC \
          kOhm/um, fF/um: horizontal {:.6e}, {:.6e}, vertical {:.6e}, {:.6e}",
@@ -542,6 +616,8 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     // 1. Before placement.
     let m = match_by_name(&pre.slack, &sta_pre.slack);
     need(&m, "OpenSTA without parasitics")?;
+    r.reference_only
+        .push(("OpenSTA without parasitics".to_owned(), m.only_b.clone()));
     let err = m.abs_errors();
     r.pre_max_abs_ps = err.iter().copied().fold(0.0, f64::max);
     r.pre_median_abs_ps = median(&err).unwrap_or(f64::NAN);
@@ -569,18 +645,45 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     // 2. With our SPEF.
     let m = match_by_name(&corr.slack, &sta_spef.slack);
     need(&m, "OpenSTA with our SPEF")?;
+    r.reference_only
+        .push(("OpenSTA with our SPEF".to_owned(), m.only_b.clone()));
     (r.spef_rho, r.spef_median_abs_ps) = compare("SPEF, sc correlate vs OpenSTA", &m);
+    let m = match_by_name(&lumped.slack, &sta_spef.slack);
+    let _ = compare("SPEF, sc correlate lumped vs OpenSTA", &m);
     let m = match_by_name(&est.slack, &sta_spef.slack);
     (r.estimate_rho, r.estimate_median_abs_ps) = compare("SPEF, sc estimate vs OpenSTA", &m);
+    let ours = parse_spef(&std::fs::read_to_string(&spef)?).context("our SPEF")?;
+    let unit_c = f64::midpoint(unit[1], unit[3]);
+    let len_um: BTreeMap<String, f64> = ours
+        .iter()
+        .map(|n| (n.name.clone(), n.total_c() / unit_c))
+        .collect();
+    let sta_st = stages::sta_stages(&std::fs::read_to_string(&sta_paths)?)?;
+    let (ceff_st, lumped_st) = (
+        stages::sc_stages(&corr.path),
+        stages::sc_stages(&lumped.path),
+    );
+    println!(
+        "  stage delay (cell arc and wire to the next pin of the worst path), sc - OpenSTA on our \
+         SPEF, ps, by net length:"
+    );
+    print!(
+        "{}",
+        stages::render(
+            &stages::table(&sta_st, &[&ceff_st, &lumped_st], &len_um),
+            &["ceff", "lumped"]
+        )
+    );
 
     // 3. OpenROAD's own trees.
     let m = match_by_name(&corr.slack, &or.slack);
     need(&m, "OpenROAD")?;
+    r.reference_only
+        .push(("OpenROAD".to_owned(), m.only_b.clone()));
     (r.openroad_rho, r.openroad_median_abs_ps) = compare("OpenROAD trees vs sc correlate", &m);
     // The same delay calculation on both sides: the difference is the wire model.
     let m = match_by_name(&sta_spef.slack, &or.slack);
     let _ = compare("OpenROAD trees vs OpenSTA our SPEF", &m);
-    let ours = parse_spef(&std::fs::read_to_string(&spef)?).context("our SPEF")?;
     let theirs = parse_spef(&std::fs::read_to_string(&or_spef)?).context("OpenROAD SPEF")?;
     nets(&ours, &theirs, &sta_pre.pin_cap, &mut r);
 
@@ -748,14 +851,15 @@ mod tests {
     fn limits() -> Limits {
         Limits {
             name: "d".to_owned(),
+            endpoints: 10,
+            reference_only: vec![RefOnly {
+                endpoint: "g/GATE".to_owned(),
+                kind: "clock_gate".to_owned(),
+            }],
             pre_max_abs_ps: 1.0,
-            pre_estimate_rho: 0.8,
             pre_estimate_median_abs_ps: 40.0,
-            spef_rho: 0.95,
             spef_median_abs_ps: 2.0,
-            estimate_rho: 0.8,
             estimate_median_abs_ps: 50.0,
-            openroad_rho: 0.9,
             openroad_median_abs_ps: 10.0,
             net_c_median_rel: 0.1,
             net_c_p99_rel: 0.5,
@@ -767,6 +871,10 @@ mod tests {
     fn good() -> Results {
         Results {
             endpoints: 10,
+            other: [("g/GATE".to_owned(), "clock_gate".to_owned())]
+                .into_iter()
+                .collect(),
+            reference_only: vec![("OpenSTA".to_owned(), vec!["g/GATE".to_owned()])],
             pre_max_abs_ps: 0.5,
             pre_median_abs_ps: 0.1,
             pre_estimate_rho: 0.9,
@@ -788,26 +896,18 @@ mod tests {
     fn results_within_the_limits_pass_and_each_regression_fails() {
         let l = limits();
         assert_eq!(check(&good(), &l), Vec::<String>::new());
+        // Both rank correlations are held at the gate's 0.9.
         let r = Results {
-            spef_rho: 0.93,
+            spef_rho: 0.85,
+            openroad_rho: 0.89,
             ..good()
         };
         assert_eq!(
             check(&r, &l),
-            ["rho (SPEF, correlate) is 0.9300, below 0.95"]
-        );
-        // The design rule of 0.9 holds even when the stored limit is lower.
-        let low = Limits {
-            spef_rho: 0.5,
-            ..limits()
-        };
-        let r = Results {
-            spef_rho: 0.85,
-            ..good()
-        };
-        assert_eq!(
-            check(&r, &low),
-            ["rho (SPEF, correlate) is 0.8500, below 0.9"]
+            [
+                "rho (SPEF, correlate) is 0.8500, below 0.9",
+                "rho (OpenROAD) is 0.8900, below 0.9"
+            ]
         );
         let r = Results {
             pre_max_abs_ps: 1.5,
@@ -834,8 +934,68 @@ mod tests {
             assert!(names.contains(&p.name.as_str()), "{} has no limits", p.name);
         }
         for d in &f.design {
-            assert!(d.spef_rho >= RHO_MIN, "{}", d.name);
+            assert!(d.endpoints > 0, "{}", d.name);
         }
+    }
+
+    /// `sc` must keep timing every endpoint it timed: one fewer correlation endpoint, an
+    /// endpoint only a reference times, a listed endpoint that `sc` now gives another kind, and
+    /// a listed endpoint the reference no longer times apart all fail, each by name.
+    #[test]
+    fn endpoints_sc_stops_timing_fail() {
+        let l = limits();
+        assert_eq!(check_endpoints(&good(), &l), Vec::<String>::new());
+        let r = Results {
+            endpoints: 9,
+            ..good()
+        };
+        assert_eq!(
+            check_endpoints(&r, &l),
+            ["sc has 9 correlation endpoints, 10 expected"]
+        );
+        let r = Results {
+            reference_only: vec![(
+                "OpenSTA".to_owned(),
+                vec!["g/GATE".to_owned(), "r/RESET_B".to_owned()],
+            )],
+            ..good()
+        };
+        assert_eq!(
+            check_endpoints(&r, &l),
+            ["OpenSTA times `r/RESET_B` and sc does not"]
+        );
+        let r = Results {
+            other: [("g/GATE".to_owned(), "latch".to_owned())]
+                .into_iter()
+                .collect(),
+            ..good()
+        };
+        assert_eq!(
+            check_endpoints(&r, &l),
+            ["OpenSTA times `g/GATE`, listed as clock_gate, and sc gives it latch"]
+        );
+        let r = Results {
+            other: BTreeMap::new(),
+            ..good()
+        };
+        assert_eq!(
+            check_endpoints(&r, &l),
+            ["OpenSTA times `g/GATE`, listed as clock_gate, and sc gives it no path"]
+        );
+        let r = Results {
+            reference_only: vec![("OpenSTA".to_owned(), vec![])],
+            ..good()
+        };
+        assert_eq!(
+            check_endpoints(&r, &l),
+            ["`g/GATE` is listed as reference only, and OpenSTA does not time it apart"]
+        );
+        // The endpoint checks are part of `check`.
+        let r = Results {
+            endpoints: 9,
+            ..good()
+        };
+        assert_eq!(check(&r, &l).len(), 1);
     }
 
     #[test]

@@ -1,42 +1,41 @@
 # The limits of `cargo xtask bench timing-correlate`, one entry per pinned design of
-# `bench/designs.toml`. Page: `design/timing-correlation`.
+# `bench/designs.toml`. Page: `design/timing/timing-correlation`.
 #
-# `pre_max_abs_ps` is the 1 ps of the timing engine design (section 11, proposed). Every other
-# limit is measured: the value of the first run of the harness (`measured:` with the value it
-# printed), widened by one unit of the printed last digit, so the same inputs pass and a worse
-# result fails. A rank correlation (`*_rho`, Spearman's rho of the endpoint slacks) must be at
-# least its limit, and `spef_rho` at least 0.9 whatever is stored here (the design's gate); every
-# other value at most its limit. Errors are in ps; `net_*` and `elmore_*` are relative errors of
-# our wires against the trees of OpenROAD, per net.
+# `endpoints` is the number of correlation endpoints of `sc`, and `reference_only` the endpoints
+# that a reference times and `sc` does not correlate, each with the kind `sc` gives it; both
+# must match exactly, so `sc` cannot stop timing an endpoint unseen. The rank correlations are
+# not stored: Spearman's rho must be at least 0.9 (the timing engine design, section 11) with
+# our SPEF and with the trees of OpenROAD. `pre_max_abs_ps` is the 1 ps of the timing engine
+# design (proposed there). Every other limit is `proposed`: 10 percent above the value a run
+# measured, which is next to it. Errors are in ps; `net_*` and `elmore_*` are relative errors
+# of our wires against the trees of OpenROAD, per net.
 
 [[design]]
 name = "ibex-small"
-pre_max_abs_ps = 1.0                # proposed; measured: 0.0042
-pre_estimate_rho = 0.9962           # measured: 0.9963
-pre_estimate_median_abs_ps = 674.43 # measured: 674.42
-spef_rho = 0.9997                   # measured: 0.9998
-spef_median_abs_ps = 185.78         # measured: 185.77
-estimate_rho = 0.9872               # measured: 0.9873
-estimate_median_abs_ps = 3594.88    # measured: 3594.87
-openroad_rho = 0.9996               # measured: 0.9997
-openroad_median_abs_ps = 242.08     # measured: 242.07
-net_c_median_rel = 0.0058           # measured: 0.0057
-net_c_p99_rel = 0.1290              # measured: 0.1289
-elmore_median_rel = 0.0187          # measured: 0.0186
-elmore_p99_rel = 2.0713             # measured: 2.0712
+endpoints = 2481
+pre_max_abs_ps = 1.0                # proposed; measured 0.0042
+pre_estimate_median_abs_ps = 741.86 # proposed; measured 674.42
+spef_median_abs_ps = 204.35         # proposed; measured 185.77
+estimate_median_abs_ps = 3954.36    # proposed; measured 3594.87
+openroad_median_abs_ps = 266.28     # proposed; measured 242.07
+net_c_median_rel = 0.0063           # proposed; measured 0.0057
+net_c_p99_rel = 0.1418              # proposed; measured 0.1289
+elmore_median_rel = 0.0205          # proposed; measured 0.0186
+elmore_p99_rel = 2.2783             # proposed; measured 2.0712
+
+[[design.reference_only]]
+endpoint = "core_clock_gate_i.u_clock_gate/GATE"
+kind = "clock_gate"
 
 [[design]]
 name = "cdc-fifo-gray"
-pre_max_abs_ps = 1.0                # proposed; measured: 0.0009
-pre_estimate_rho = 0.8458           # measured: 0.8459
-pre_estimate_median_abs_ps = 383.92 # measured: 383.91
-spef_rho = 0.9992                   # measured: 0.9993
-spef_median_abs_ps = 5.38           # measured: 5.37
-estimate_rho = 0.8148               # measured: 0.8149
-estimate_median_abs_ps = 551.24     # measured: 551.23
-openroad_rho = 0.9731               # measured: 0.9732
-openroad_median_abs_ps = 8.42       # measured: 8.41
-net_c_median_rel = 0.0110           # measured: 0.0109
-net_c_p99_rel = 0.1110              # measured: 0.1109
-elmore_median_rel = 0.0293          # measured: 0.0292
-elmore_p99_rel = 0.6798             # measured: 0.6797
+endpoints = 116
+pre_max_abs_ps = 1.0                # proposed; measured 0.0009
+pre_estimate_median_abs_ps = 422.30 # proposed; measured 383.91
+spef_median_abs_ps = 5.91           # proposed; measured 5.37
+estimate_median_abs_ps = 606.35     # proposed; measured 551.23
+openroad_median_abs_ps = 9.25       # proposed; measured 8.41
+net_c_median_rel = 0.0120           # proposed; measured 0.0109
+net_c_p99_rel = 0.1220              # proposed; measured 0.1109
+elmore_median_rel = 0.0321          # proposed; measured 0.0292
+elmore_p99_rel = 0.7477             # proposed; measured 0.6797

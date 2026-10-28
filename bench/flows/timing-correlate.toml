@@ -3,8 +3,8 @@
 # the constraints, and writes into `out/`.
 #
 # The netlist is timed before placement (`pre`: correlate mode, lumped load, no wires;
-# `pre_estimate`: estimate mode, no wires), placed
-# and timed after placement with the Steiner wire model in both delay modes. `timing.write_spef`
+# `pre_estimate`: estimate mode, no wires), placed and timed after placement with the Steiner
+# wire model in both delay modes, and in correlate mode with the lumped net model. `timing.write_spef`
 # writes the wires the timer uses, and `io.write_verilog` and `io.write_def` the netlist and the
 # placement, so that OpenSTA and OpenROAD read the same design and names.
 
@@ -85,6 +85,14 @@ command = "timing.report"
 params = { out_dir = "out/correlate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
 ] }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner" }
+
+# The same with the lumped net model, for the stage delays by net length.
+[[step]]
+path = "correlate_lumped"
+command = "timing.report"
+params = { out_dir = "out/correlate_lumped", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner", "timing.net_model" = "lumped" }
 
 [[step]]
 path = "estimate"

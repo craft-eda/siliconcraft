@@ -30,7 +30,8 @@ pub enum Fact {
     /// placement). Needed by detailed placement. Broken by any move or
     /// resize; for example sizing invalidates `legal`.
     Legal,
-    /// Estimated wire parasitics exist. Needed by SPEF out. Broken by any move.
+    /// The wire parasitics of the placement were written (`timing.write_spef`). Invalidated
+    /// by every command that moves cells.
     Parasitics,
     /// RTL sources are read (`rtl.read`). Needed by elaboration and by `synth.check`.
     Rtl,

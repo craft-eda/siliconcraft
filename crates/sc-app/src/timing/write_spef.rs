@@ -103,11 +103,11 @@ fn dir(kind: PinKind) -> SpefDir {
     }
 }
 
-/// The SPEF records of the nets of `t`, the ports they reach and the counts of resistors and
-/// capacitors.
 /// What [`records`] gives: the output without its path, the nets and the ports.
 type Records = (SpefWritten, Vec<SpefNet>, Vec<(String, SpefDir)>);
 
+/// The SPEF records of the nets of `t`, the ports they reach and the counts of resistors and
+/// capacitors.
 fn records(t: &Timer) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics()?.ok_or_else(|| {
         Diagnostic::new(
@@ -191,7 +191,7 @@ impl Command<Ctx> for WriteSpefCmd {
     type Output = SpefWritten;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires). Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`. The design must be placed; a pin without a location is `TIM0401`. Any later move invalidates `parasitics`.";
+        const DOC: &str = "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires). Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`. The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. Any later move invalidates `parasitics`.";
         CommandMeta::new(
             "timing.write_spef",
             DOC,
@@ -202,7 +202,12 @@ impl Command<Ctx> for WriteSpefCmd {
         )
         .with_outputs(&["path"])
         .with_facts(
-            &[Fact::Library, Fact::Netlist, Fact::Placed],
+            &[
+                Fact::Library,
+                Fact::Netlist,
+                Fact::Constraints,
+                Fact::Placed,
+            ],
             &[Fact::Parasitics],
             &[],
         )

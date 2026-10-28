@@ -1871,9 +1871,10 @@ fn a_clock_pin_has_its_ideal_arrival() {
 }
 
 /// An input delay on an edge for which the driving cell has no delay table is dropped, and the
-/// timer says so. On the other edge the port gets the incremental delay of the driving cell:
-/// its delay at the load of the port minus its delay at no load (Bhasker and Chadha, *Static
-/// Timing Analysis for Nanometer Designs*, Springer 2009, section 7.7.1, p. 213).
+/// timer says so. On the other edge the port gets the incremental delay of the driving cell
+/// due to the port load (Bhasker and Chadha, *Static Timing Analysis for Nanometer Designs*,
+/// Springer 2009, section 7.7.1, p. 213), read as its delay at the load of the port minus its
+/// delay at load 0 (our reading).
 #[test]
 fn an_input_delay_without_a_driving_table_is_reported() {
     let snap = reg_to_reg("DFF");

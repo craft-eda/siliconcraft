@@ -789,7 +789,6 @@ pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Runs the pinned designs `names`.
 /// The designs of `bench/designs.toml`.
 ///
 /// # Errors
@@ -803,6 +802,7 @@ pub fn pinned_designs(root: &Path) -> Result<Vec<Pinned>> {
     Ok(listed.design)
 }
 
+/// Runs the pinned designs `names`.
 pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
     let t = tools(root)?;
     let cfg: Config = toml::from_str(

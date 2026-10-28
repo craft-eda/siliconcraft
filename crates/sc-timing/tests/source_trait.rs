@@ -33,8 +33,8 @@ impl Names for ToySource {
         format!("p{}", pin.0)
     }
 
-    fn net(&self, name_id: u32) -> String {
-        format!("n{name_id}")
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
+        (format!("n{name_id}"), None)
     }
 }
 

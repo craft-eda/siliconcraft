@@ -120,13 +120,17 @@ pub struct GraphInput {
 pub trait Names: Send + Sync {
     /// The name of a pin, with `/` between the levels of the hierarchy.
     fn pin(&self, pin: SrcPin) -> String;
-    /// The name of the net with this [`SrcNet::name_id`].
-    fn net(&self, name_id: u32) -> String;
     /// The name of the net with this [`SrcNet::name_id`] split into the name and the bit of a
     /// bus bit: `("a", Some(3))` for the bit `a[3]`, `("a[3]", None)` for a scalar with that
-    /// text. A source without buses gives [`Names::net`] and no bit.
-    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
-        (self.net(name_id), None)
+    /// text.
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>);
+    /// The name of the net with this [`SrcNet::name_id`]: the name of [`Names::net_bit`], with
+    /// `[bit]` after it for a bus bit.
+    fn net(&self, name_id: u32) -> String {
+        match self.net_bit(name_id) {
+            (name, Some(b)) => format!("{name}[{b}]"),
+            (name, None) => name,
+        }
     }
 }
 

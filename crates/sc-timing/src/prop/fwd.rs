@@ -11,8 +11,7 @@
 //!   output. The data-to-output arc of a latch starts its output at the time its data leaves
 //!   the data pin in the round before (`checks::latch`): late when the latch borrows, early
 //!   always. An input port starts a path for each input delay, with the incremental delay of
-//!   its driving cell (if any) added: the delay at the load of the port minus the delay at no
-//!   load. A clock-network pin has no data arrival.
+//!   its driving cell (if any) added (`port_start`). A clock-network pin has no data arrival.
 //! - Merge. Arrivals with equal tags merge into one slot (late takes the larger, early the
 //!   smaller). The slew of a vertex is one value per analysis kind and edge: the largest over
 //!   its fan-in arcs for late, the smallest for early.
@@ -163,10 +162,12 @@ fn net_eval(
 
 /// The delay and slew an input port gets from its driving cell, or its slew when it has none.
 ///
-/// The delay is the incremental delay of the driving cell: its delay at the load of the port
-/// minus its delay at no load, since the input delay already holds the delay of the cell
-/// itself (Bhasker and Chadha, *Static Timing Analysis for Nanometer Designs*, Springer 2009,
-/// section 7.7.1, p. 213). The slew is the slew of the cell at the load.
+/// The delay is the incremental delay of the driving cell due to the load of the port
+/// (Bhasker and Chadha, *Static Timing Analysis for Nanometer Designs*, Springer 2009,
+/// section 7.7.1, p. 213). Reading it as the cell's delay at the load of the port minus its
+/// delay at load 0 is our own. In estimate mode load 0 lies below the fit range, so the
+/// second delay is the fit at the lowest sampled gain (the clamp of `delay::fit`). The slew is
+/// the slew of the cell at the load.
 pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
