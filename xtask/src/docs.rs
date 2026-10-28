@@ -1796,7 +1796,9 @@ mod tests {
         ];
         while let Some(p) = todo.pop() {
             if p.is_dir() {
-                if p.file_name().is_some_and(|n| n == "target" || n == "testdata") {
+                if p.file_name()
+                    .is_some_and(|n| n == "target" || n == "testdata")
+                {
                     continue;
                 }
                 for e in std::fs::read_dir(&p).unwrap() {
