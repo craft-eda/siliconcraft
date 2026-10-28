@@ -256,6 +256,13 @@ pub fn path_text(p: &Path, o: &ReportOpts) -> String {
         "Path Type: {}",
         if p.el == El::Late { "max" } else { "min" }
     );
+    if !p.estimated.is_empty() {
+        let _ = writeln!(
+            out,
+            "Estimated macro views: {} (timing through them is a model estimate)",
+            p.estimated.join(", ")
+        );
+    }
     out.push('\n');
     let mut head = format!("{:<width$}", "Point");
     for c in &cols {

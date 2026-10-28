@@ -197,6 +197,9 @@ pub const NO_OWN_CHECK: Code = Code::note("TIM0705");
 /// A path query found fewer paths than it was asked for.
 pub const FEWER_PATHS: Code = Code::note("TIM0706");
 
+/// The timed design has instances of abstract estimated cell views.
+pub const ESTIMATED_TIMING: Code = Code::note("TIM0707");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -912,6 +915,16 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first ten pins. Severity: note.",
     },
     CodeInfo {
+        code: ESTIMATED_TIMING,
+        summary: "timing through estimated macro views",
+        explanation: "Some instances of the design have a master that is an abstract estimated \
+                      view (the LEF property `sc_abstract`): a generated macro whose timing \
+                      comes from a fitted model, not from characterisation. The slack of every \
+                      path through them is a model estimate. The message gives the number of \
+                      instances and the masters. Path reports list the estimated views on the \
+                      path. Severity: note.",
+    },
+    CodeInfo {
         code: FEWER_PATHS,
         summary: "fewer paths than asked for",
         explanation: "A path query asked for more paths than the design has under the filters \
@@ -1013,7 +1026,7 @@ mod tests {
                 "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
                 "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
                 "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706"
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

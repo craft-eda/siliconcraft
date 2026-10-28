@@ -10,7 +10,7 @@ use sc_db::library::{
 };
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
 
-use super::{InitParams, Plan, init};
+use super::{InitParams, MacroMode, Plan, init};
 
 fn p(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -153,6 +153,7 @@ fn params() -> InitParams {
         core_margin_um: 0.0,
         site: None,
         io_layer: "met1".into(),
+        macros: None,
     }
 }
 
@@ -501,7 +502,7 @@ fn block_instance_is_flp0005() {
     assert_eq!(c, "FLP0005");
     assert_eq!(
         m,
-        "instance u0 (blk, Block) is not a row-based standard cell; 2 such instances; remove them from the netlist or floorplan the design in a flow that places them"
+        "instance u0 (blk, Block) is not a row-based standard cell; 2 such instances; remove them from the netlist, or set `macros` to place block masters"
     );
 }
 
@@ -598,6 +599,7 @@ fn wide(t: i32) -> (Db, InitParams) {
         core_margin_um: 0.0,
         site: None,
         io_layer: "met1".into(),
+        macros: None,
     };
     (db, params)
 }
@@ -789,4 +791,119 @@ fn edges_without_a_track_give_a_note_with_the_count() {
     );
     // A layer without a pitch gives no note.
     assert_eq!(plan(&db, &params()).unwrap().notes.len(), 0);
+}
+
+/// 4 cells of 40 by 10 and `blocks` instances of the 100 by 100 block `blk` (or of `blkx`, an
+/// estimated view of the same size when `estimated`).
+fn with_blocks(blocks: usize, estimated: bool) -> Db {
+    let mut extra = Vec::new();
+    let mut est = master("blkx", MasterClass::Block, p(100, 100));
+    est.estimated = true;
+    extra.push(est);
+    let mut db = design_with(unit(), extra, "c4", 4, 0);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let blk = libs.cell(if estimated { "blkx" } else { "blk" }).unwrap();
+    let mut t = db.begin();
+    let top = t.design().top.unwrap();
+    for i in 0..blocks {
+        t.add_inst(&format!("m{i}"), top, MasterRef::LibCell(blk)).unwrap();
+    }
+    let _ = t.commit("blocks");
+    db
+}
+
+fn movable() -> InitParams {
+    InitParams {
+        macros: Some(MacroMode::Movable),
+        ..params()
+    }
+}
+
+#[test]
+fn movable_blocks_add_their_area_to_the_core() {
+    // Cells 1600 + blocks 2 * 10000 = 21600 at 0.5: a core of 43200 square DBU. Aspect ratio 2:
+    // width sqrt(21600) = 146.97, rounded up to 15 sites; height 293.9, rounded up to 30 rows.
+    let db = with_blocks(2, false);
+    let plan = plan(&db, &movable()).unwrap();
+    assert_eq!(plan.cell_area_dbu2, 1600);
+    assert_eq!(plan.macro_area_dbu2, 20_000);
+    assert_eq!(plan.macro_count, 2);
+    assert_eq!(plan.core, Rect { lo: p(0, 0), hi: p(150, 300) });
+    assert!(plan.macros.is_empty(), "movable blocks are left to the placer");
+    assert!(plan.estimated_masters.is_empty());
+    assert!(plan.notes.is_empty());
+}
+
+#[test]
+fn fixed_blocks_are_packed_along_the_bottom_edge() {
+    // The core is 150 by 300: one block fits at x = 0, the next at x = 100 does not (200 > 150),
+    // so it starts a shelf above the first, 100 DBU up.
+    let db = with_blocks(2, false);
+    let p3 = InitParams { macros: Some(MacroMode::Fixed), ..params() };
+    let plan = plan(&db, &p3).unwrap();
+    let at: Vec<(i32, i32)> = plan.macros.iter().map(|m| (m.at.x, m.at.y)).collect();
+    assert_eq!(at, [(0, 0), (0, 100)]);
+    let ids: Vec<u32> = plan.macros.iter().map(|m| m.inst.raw()).collect();
+    assert_eq!(ids, [4, 5], "instance order, after the four cells");
+}
+
+#[test]
+fn a_block_larger_than_the_core_is_flp0016() {
+    // One 100 by 100 block with cells of area 1600 at utilisation 1 and aspect ratio 4: the core
+    // is 7600 square DBU, 43.6 by 174.3, so the block is wider than the core.
+    let db = with_blocks(1, false);
+    let params = InitParams {
+        utilisation: 1.0,
+        aspect_ratio: 4.0,
+        macros: Some(MacroMode::Movable),
+        ..params()
+    };
+    let (c, m) = code(plan(&db, &params));
+    assert_eq!(c, "FLP0016");
+    assert!(m.starts_with("block m0 (blk, 100 by 100 DBU) is larger than the core of "), "{m}");
+}
+
+#[test]
+fn fixed_blocks_that_do_not_fit_together_are_flp0016() {
+    // Cells 1600 and three blocks 30000 at utilisation 1 and aspect ratio 1: a core of 180 by
+    // 180. One block fits at x = 0, the second needs a shelf at y = 100 and ends at 200 > 180.
+    let db = with_blocks(3, false);
+    let params = InitParams {
+        utilisation: 1.0,
+        aspect_ratio: 1.0,
+        macros: Some(MacroMode::Fixed),
+        ..params()
+    };
+    let (c, m) = code(plan(&db, &params));
+    assert_eq!(c, "FLP0016");
+    assert!(m.starts_with("block m1 (blk, 100 by 100 DBU) does not fit, with the macros before it, in the core of 180 by 180 DBU"), "{m}");
+}
+
+#[test]
+fn pads_are_still_flp0005_with_macros_set() {
+    let db = design_with(unit(), vec![master("padc", MasterClass::Pad, p(10, 10))], "padc", 1, 0);
+    let (c, m) = code(plan(&db, &movable()));
+    assert_eq!(c, "FLP0005");
+    assert!(m.ends_with("1 such instances; remove them from the netlist"), "{m}");
+}
+
+#[test]
+fn estimated_blocks_give_a_note_with_their_masters() {
+    let db = with_blocks(2, true);
+    let plan = plan(&db, &movable()).unwrap();
+    assert_eq!(plan.estimated_masters, ["blkx"]);
+    assert_eq!(plan.notes.len(), 1);
+    assert_eq!(plan.notes[0].code().as_str(), "FLP0017");
+    assert_eq!(
+        plan.notes[0].message,
+        "2 macro instances are abstract estimated views (blkx); their area comes from a fitted model, not from a layout"
+    );
+}
+
+#[test]
+fn only_blocks_and_no_cells_is_allowed_with_macros() {
+    let db = design(unit(), "blk", 1, 0);
+    let plan = plan(&db, &movable()).unwrap();
+    assert_eq!(plan.cell_area_dbu2, 0);
+    assert_eq!(plan.macro_area_dbu2, 10_000);
 }

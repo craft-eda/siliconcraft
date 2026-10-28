@@ -6,9 +6,9 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_core::geom::Rect;
+use sc_core::geom::{Orient, Rect};
 use sc_db::PlaceStatus;
-use sc_floorplan::{InitParams, init};
+use sc_floorplan::{InitParams, MacroMode, init};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,21 @@ pub struct InitCmdParams {
     pub site: Option<String>,
     /// The routing layer of the I/O pins.
     pub io_layer: String,
+    /// How to treat instances of block masters (macros). Not given: the design must have none.
+    /// `movable`: their area counts towards the core and the placer moves them. `fixed`: the
+    /// same, and they are placed and fixed along the bottom edge of the core.
+    #[serde(default)]
+    pub macros: Option<MacrosParam>,
+}
+
+/// The values of the `macros` parameter.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MacrosParam {
+    /// The placer moves the macros.
+    Movable,
+    /// The macros are placed and fixed by this command.
+    Fixed,
 }
 
 /// A rectangle in DBU.
@@ -79,10 +94,16 @@ pub struct Floorplan {
     pub io_pins: u32,
     /// The layer of the I/O pins.
     pub io_layer: String,
-    /// The sum of the cell instance areas in square microns.
+    /// The sum of the standard cell instance areas in square microns.
     pub cell_area_um2: f64,
-    /// Cell area over core area as built. The core is rounded up to whole sites and rows, so
-    /// this is at most the requested utilisation.
+    /// The number of block (macro) instances.
+    pub macros: u32,
+    /// The sum of the block instance areas in square microns.
+    pub macro_area_um2: f64,
+    /// The masters of the blocks that are abstract estimated views, sorted.
+    pub estimated_macros: Vec<String>,
+    /// Cell and block area over core area as built. The core is rounded up to whole sites and
+    /// rows, so this is at most the requested utilisation.
     pub utilisation: f64,
 }
 
@@ -146,6 +167,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             core_margin_um: p.core_margin_um,
             site: p.site,
             io_layer: p.io_layer.clone(),
+            macros: p.macros.map(|m| match m {
+                MacrosParam::Movable => MacroMode::Movable,
+                MacrosParam::Fixed => MacroMode::Fixed,
+            }),
         };
         let plan = init(&snap, &params)?;
         let mut t = ctx.db.begin();
@@ -158,6 +183,9 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
                 let pin = t.add_io_pin(io.port)?;
                 t.set_io_pin_shape(pin, Some(plan.io_layer), plan.io_shape)?;
                 t.place_io_pin(pin, io.at, io.orient, PlaceStatus::Placed)?;
+            }
+            for m in &plan.macros {
+                t.place(m.inst, m.at, Orient::N, PlaceStatus::Fixed)?;
             }
             Ok::<(), sc_db::DbError>(())
         })();
@@ -186,6 +214,11 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             reason = "an f64 keeps 53 bits: a relative error of 2^-53 in a ratio"
         )]
         let core_dbu2 = plan.core.area() as f64;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "an f64 keeps 53 bits: a relative error of 2^-53 in a ratio"
+        )]
+        let macro_dbu2 = plan.macro_area_dbu2 as f64;
         Ok(Floorplan {
             die: plan.die.into(),
             core: plan.core.into(),
@@ -199,7 +232,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
             io_layer: p.io_layer,
             cell_area_um2: cell_dbu2 / per_um2,
-            utilisation: cell_dbu2 / core_dbu2,
+            macros: plan.macro_count,
+            macro_area_um2: macro_dbu2 / per_um2,
+            estimated_macros: plan.estimated_masters,
+            utilisation: (cell_dbu2 + macro_dbu2) / core_dbu2,
         })
     }
 }

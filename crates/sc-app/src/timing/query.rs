@@ -169,6 +169,9 @@ pub struct PathOut {
     pub capture: Option<CaptureOut>,
     /// The points from the startpoint to the endpoint.
     pub points: Vec<PointOut>,
+    /// The abstract estimated cell views the path passes through, sorted. Their timing is a
+    /// model estimate.
+    pub estimated_macros: Vec<String>,
 }
 
 /// The JSON form of `p`: exact values, `-0.0` written as `0.0`.
@@ -178,6 +181,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
         check: check.name().to_owned(),
         endpoint: p.endpoint_name.clone(),
         edge: edge(p.rf),
+        estimated_macros: p.estimated.clone(),
         tag: p.tag.0,
         slack: z(p.slack),
         arrival: z(p.arrival),

@@ -182,6 +182,9 @@ pub struct Path {
     pub required: f64,
     /// The slack in ps: required minus arrival for setup, arrival minus required for hold.
     pub slack: f64,
+    /// The abstract estimated cell views (`Master::estimated`) the path passes through, sorted
+    /// and without repeats. The path timing through them is a model estimate.
+    pub estimated: Vec<String>,
 }
 
 /// Which paths to return.
@@ -1175,6 +1178,16 @@ impl Timer {
             El::Late => required - arrival,
             El::Early => arrival - required,
         };
+        let mut estimated: Vec<String> = points
+            .iter()
+            .filter(|pt| pt.kind == PointKind::Pin)
+            .filter_map(|pt| self.info[pt.vertex.0 as usize].cell)
+            .map(|c| self.lib.cell(c))
+            .filter(|c| c.estimated)
+            .map(|c| c.name.clone())
+            .collect();
+        estimated.sort();
+        estimated.dedup();
         Ok(Path {
             endpoint: ep.vertex,
             endpoint_name: end_name,
@@ -1187,6 +1200,7 @@ impl Timer {
             arrival,
             required,
             slack: slack + 0.0,
+            estimated,
         })
     }
 

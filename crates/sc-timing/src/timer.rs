@@ -161,6 +161,44 @@ pub(crate) fn check_scenario(sc: Scenario) -> Result<(), Diagnostic> {
     }
 }
 
+/// The estimated masters (abstract cell views) the design instantiates, with the number of
+/// instances of each, sorted by name.
+#[must_use]
+pub fn estimated_instances(d: &sc_db::Design, libs: &LibSet) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) {
+            continue;
+        }
+        if let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) {
+            let m = libs.master(c);
+            if m.estimated {
+                match out.iter_mut().find(|e| e.0 == m.name) {
+                    Some(e) => e.1 += 1,
+                    None => out.push((m.name.clone(), 1)),
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `TIM0707` when the design has instances of estimated masters.
+fn estimated_note(d: &sc_db::Design, libs: &LibSet) -> Option<Diagnostic> {
+    let est = estimated_instances(d, libs);
+    let count: usize = est.iter().map(|e| e.1).sum();
+    (count > 0).then(|| {
+        Diagnostic::new(
+            crate::codes::ESTIMATED_TIMING,
+            format!(
+                "timing through estimated macro views: {count} instances of {}; their timing is a model estimate",
+                est.iter().map(|e| e.0.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+        )
+    })
+}
+
 impl Timer {
     /// A timer for the design of `snap` and its stored constraints.
     ///
@@ -179,14 +217,16 @@ impl Timer {
             .libs
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        Timer::with_source(
+        let (t, mut notes) = Timer::with_source(
             Box::new(src),
             &libs,
             &snap.design.constraints,
             knobs,
             wire,
             job,
-        )
+        )?;
+        notes.extend(estimated_note(&snap.design, &libs));
+        Ok((t, notes))
     }
 
     /// A timer for any source of timing graphs.

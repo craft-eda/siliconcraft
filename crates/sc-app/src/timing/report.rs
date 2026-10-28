@@ -208,6 +208,14 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             ctx.env.emit(note.clone());
         }
         let rows = t.summary(SC)?;
+        let estimated = {
+            let snap = ctx.db.snapshot();
+            snap.design
+                .libs
+                .as_deref()
+                .map(|l| sc_timing::timer::estimated_instances(&snap.design, l))
+                .unwrap_or_default()
+        };
         let names: Vec<String> = t.resolved().clocks.iter().map(|c| c.name.clone()).collect();
         let endpoints = t.endpoints().len();
 
@@ -267,6 +275,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
         };
         let summary = summary_text(
             &SummaryView {
+                estimated: &estimated,
                 rows: &rows,
                 clock_names: &names,
                 endpoints,
