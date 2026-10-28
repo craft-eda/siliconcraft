@@ -1,6 +1,6 @@
 # The three OpenRAM sky130 SRAM macros of efabless/sky130_sram_macros (Apache-2.0) at the
 # TT 1p8V 25C corner: LEF, Liberty and the OpenRAM log of each. They are the calibration
-# data of the abstract SRAM views (`design/sram-abstract-views`). Only these files are
+# data of the abstract SRAM views (`design/library-and-delay/sram-abstract-views`). Only these files are
 # fetched, because each macro folder also holds a GDS of 9 to 15 MB. The output holds
 # `<macro>.lef`, `<macro>_TT_1p8V_25C.lib` and `<macro>.log`. `SC_SKY130_SRAM` points at it.
 { fetchFromGitHub, runCommand }:

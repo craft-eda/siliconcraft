@@ -6,7 +6,7 @@
 //! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask/data/sram/golden`.
 //! - `demo` runs the example design of `bench/sram-demo` (see `demo.rs`).
 //!
-//! Design page: `design/sram-abstract-views`.
+//! Design page: `design/library-and-delay/sram-abstract-views`.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -170,7 +170,7 @@ fn fit_cmd(
     }
     let text = format!(
         "# The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see\n\
-         # design/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of\n\
+         # design/library-and-delay/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of\n\
          # efabless/sky130_sram_macros; the fit also used {} further points that are not stored.\n{}",
         extra.len(),
         inline_arrays(&toml::to_string_pretty(&fitted.profile)?)

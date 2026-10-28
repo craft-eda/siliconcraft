@@ -1,5 +1,5 @@
 # The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see
-# design/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of
+# design/library-and-delay/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of
 # efabless/sky130_sram_macros; the fit also used 4 further points that are not stored.
 [profile]
 name = "sky130-openram-v1"

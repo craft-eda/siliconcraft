@@ -2021,7 +2021,7 @@ mod tests {
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "7a0bb83941eb19b7d59f4b1e4dfa508a3e37a76929d6bc8f18dbc190a657efe4"
+            "8a0bea15f3eff90d2ed8d2a32359ab2400c72d88e4d9ae84603fd98265f26e45"
         );
     }
 

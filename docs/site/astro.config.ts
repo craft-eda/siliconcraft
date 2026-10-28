@@ -91,6 +91,7 @@ export default defineConfig({
                 "design/library-and-delay",
                 "design/library-and-delay/library-identity",
                 "design/library-and-delay/library-sets",
+                "design/library-and-delay/sram-abstract-views",
                 "design/library-and-delay/delay-model",
                 "design/library-and-delay/delay-calculation",
               ],
