@@ -9,7 +9,7 @@ import PrimDijkstra from "../../../../components/PrimDijkstra.tsx";
 `sc_timing::wire::steiner::steiner(pins, knobs, lut)` builds the routing tree of one net. `pins[0]` is the driver; the tree is rooted at it. Pins are sorted by `(x, y, pin ID)` before the build, so the tree does not depend on the input order. The result is a `Tree`: the pins first in input order, then the Steiner points, and `(parent, child)` edges in depth-first preorder from node 0.
 
 ```mermaid
-flowchart LR
+flowchart TD
   net["Net: pins, pins[0] the driver"] --> sort["Sort by x, y, pin ID"]
   sort --> deg{"pins <= timing.pd_degree?"}
   deg -- yes --> flute["FLUTE: tables up to 9 pins, net breaking above"]

@@ -6,7 +6,7 @@ description: Step contracts, flows, the run directory, command help, the interac
 This group covers how steps are chained and watched. Each command declares what it needs from a design; a flow is checked against those declarations; a run writes its directory and checkpoints; the shell and the dashboard are two ways to work with a run.
 
 ```mermaid
-flowchart LR
+flowchart TD
   sc["Step contracts"] -->|"required, provided facts"| fl["Flows and step hashes"]
   fl -->|"steps"| run["Run directory"]
   run -->|"checkpoints, events"| resume["Resume"]

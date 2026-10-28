@@ -6,7 +6,7 @@ description: The timing graph, constraints, wires, the incremental update and th
 This group covers the timer in `sc-timing`. It builds one levelised graph from a source, resolves the stored constraints against it, estimates the wires, and follows the epochs of the database so that an edit recomputes only what changed.
 
 ```mermaid
-flowchart LR
+flowchart TD
   db["Design database"] -->|"TimingSource"| tg["Timing graph"]
   cm["Constraint model"] -->|"typed commands"| cr["Constraint resolution"]
   tg --> cr

@@ -6,7 +6,7 @@ description: The compiled library, library sets and the cell delay model.
 This group covers how cell data reaches the timer. A library is built once from Liberty and LEF into an immutable compiled form with two hashes. A design holds a set of such libraries for one corner. Each timing arc stores a fitted delay plane, and the delay calculation reads it through one trait.
 
 ```mermaid
-flowchart LR
+flowchart TD
   lib["Liberty and LEF"] -->|"lib.build"| comp["Compiled library"]
   comp -->|"fit per arc"| dm["Delay model"]
   id["Library identity"] -.->|"input hash, body digest"| comp

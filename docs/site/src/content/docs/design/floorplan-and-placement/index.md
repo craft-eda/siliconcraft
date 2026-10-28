@@ -6,7 +6,7 @@ description: The die, global placement, legalisation and detailed placement.
 This group covers the placement flow. The floorplan makes the die, rows and pins from the cell area. The placement engines read a private model built from a snapshot and return position arrays; a command commits them once.
 
 ```mermaid
-flowchart LR
+flowchart TD
   net["Netlist"] -->|"cell area"| fp["Floorplan init"]
   fp -->|"die, rows, pins"| pm["Placement model"]
   net --> pm

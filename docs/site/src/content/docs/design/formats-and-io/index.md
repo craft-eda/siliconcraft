@@ -6,7 +6,7 @@ description: The readers and writers for netlists, placements, constraints and p
 This group covers how designs enter and leave the tool. Readers classify every construct of their format and write into the database in one transaction. Writers take a snapshot. The timing and placement groups get their file data through these pages.
 
 ```mermaid
-flowchart LR
+flowchart TD
   vin["Verilog netlist"] --> db["Design database"]
   din["DEF"] --> db
   bin["Bookshelf"] --> bm["Bookshelf masters"]
