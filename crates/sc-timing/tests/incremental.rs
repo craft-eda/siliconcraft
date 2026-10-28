@@ -1175,6 +1175,49 @@ fn incremental_bit_identical_1_8_16_on_20k() {
     }
 }
 
+/// Estimate mode, whatever the property tests above draw: after 40 edits of a fixed seed
+/// (resizes, moves, connections, I/O pin moves and constraints) the timer reads what a fresh
+/// timer reads, compared every fourth edit, without wires and with Steiner wires and the Ceff
+/// model (whose solve calls the fit).
+#[test]
+fn estimate_incremental_equals_full_after_edits() {
+    for wires in [false, true] {
+        run_edits(2_000, &edits(59, 40), 59, false, wires, 4, Extra::None);
+    }
+}
+
+/// Estimate mode with Steiner wires and the Ceff model: 30 local edits on 5000 cells give the
+/// same bits at 1, 8 and 16 threads, and those of a fresh timer.
+#[test]
+fn estimate_incremental_bit_identical_1_8_16() {
+    let k = knobs("estimate");
+    assert_eq!((k.wire.as_str(), k.net_model.as_str()), ("steiner", "ceff"));
+    let run = |threads: usize| {
+        run_at(threads, || {
+            let mut d = design(5_000, 59, libs());
+            let (mut t, _) =
+                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+            t.update(&Job::new(None)).unwrap();
+            for e in local_edits(59, 30) {
+                apply(&mut d, e);
+                t.sync(&d.db, &Job::new(None)).unwrap();
+            }
+            let mut f = fresh(&d.db, &k);
+            assert_equal(&mut t, &mut f, &format!("{threads} threads"));
+            everything(&mut t)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert!(one.0.len() > 100_000, "{}", one.0.len());
+    for threads in [8, 16] {
+        assert!(
+            run(threads) == one,
+            "{threads} threads differ from 1 thread"
+        );
+    }
+}
+
 /// A budget spent in the middle of a propagation loses no pending work: the next update
 /// finishes it, and the values are those of a fresh timer.
 #[test]

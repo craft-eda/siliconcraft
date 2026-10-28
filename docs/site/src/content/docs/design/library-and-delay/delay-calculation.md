@@ -119,6 +119,39 @@ Stage delay error by the wire length of the stage's net, `sc` minus OpenSTA, bot
 
 The FIFO has no net of 300 um or more.
 
+### Estimate mode: test cases
+
+The tests of `tests/estimate.rs` (sky130, and a hand library of a macro and a non-unate cell built from Liberty and LEF text) check estimate mode against the fit evaluated by hand, bit for bit where the timer and the hand use the same inputs. Each one was seen to fail on a mutation of the code it covers.
+
+- Resize: resizing a cell in place (`inv_1` to `inv_2` to `inv_4`, then `Timer::sync`) gives the fit of the new cell at its own load, a faster cell and a slower driver, whose load is the input capacitance of the new cell for each edge.
+- Long nets: on a Steiner wire the sink slew grows with the length and stays at or above the driver slew. With `lumped` the wire adds to the slew from 100 um on; with `ceff` the sink ramp keeps the driver slew until the Elmore delay is a sizeable part of it (on a `buf_2` net it adds 2.4 ps at 1 mm). Without wires the sink has the driver slew.
+- Ports, macro pins and high fanout: an output port of 2000 fF, an input port with a driving cell, the clock and data pins of a macro and a net of 1200 sinks (a second one of 1000 behind a driving cell) give finite, positive arrivals and slews, finite slacks and sink slews at or above the driver slew. A driver beyond its fit range gives the fit at `gain_hi`, below the table delay (optimistic), and the queries count in `TIM0303`.
+- Wire load: before placement two nets with the same sinks give the same load and delay whatever their length; once placed the load is the pin capacitance plus the wire capacitance, larger on the longer net, and the driver delay is the fit at that load (with `lumped`; `ceff` sees the wire too).
+- Non-unate arcs: each input edge of a non-unate arc gives both output edges, each output edge sees the capacitance of the sinks for its own edge, and the gain divides by the plain capacitance of the `from` pin, the value the fit was sampled with, not its rise or fall capacitance. A clock-to-output arc gives both output edges from the rising clock.
+- Rise and fall: through a chain of inverters and a buffer from a port whose edges arrive at different times with different slews, every pin has the arrival and slew of its own edge, by hand from the fits.
+- Mixed threshold voltages: a set of a library and a slower flavour of it (tables and fits 1.5 times) times each cell with the fit of its own library; a set whose slow library borrowed the fast fits fails the same check.
+- Out of range: a gain above or below the range, or an input slew above it, counts four queries (two analysis kinds, two input edges) in `TIM0303`; queries in range count none; correlate mode never reports it; a resize that brings the gain into range clears it.
+- Incremental and threads: after 40 edits of a fixed seed estimate mode reads what a fresh timer reads, with and without wires (`estimate_incremental_equals_full_after_edits`), and 30 local edits with Steiner wires and Ceff give the same bits at 1, 8 and 16 threads (`estimate_incremental_bit_identical_1_8_16`). The full update is covered by `full_update_bit_identical_1_8_16`.
+
+With an ideal clock the clock pin has slew 0, below the slew range of every fit, so every clock-to-output query of estimate mode is clipped to `slew_lo` and counts in `TIM0303` (four per register).
+
+### Estimate mode: correlation with the tables
+
+Test `estimate_correlation_holds` (and the ignored `report_estimate_correlation`, which prints the table) compares estimate mode with the table lookup on sky130 at its one corner, `tt_025C_1v80`, and holds the shares below as floors. The tolerance is 5 ps or 5 percent of the table value, whichever is larger; it is `proposed`.
+
+Arcs: every fitted arc edge on a grid inside its fit range, 31 gains from `gain_lo` to `gain_hi` by 13 slews log-spaced from `slew_lo` to `slew_hi`. Of 2684 arc edges 73.0 percent are within tolerance at every grid point, and 95.9 percent of the grid points are.
+
+Paths: the late arrival of each endpoint and edge of a netlist of 3000 cells (inverters, buffers and gates of drive 1 to 4, one cell in ten a flop), estimate with the Ceff model against correlate with the Ceff model. In the "in range" netlists every driver has a pin load inside its gain range (the sinks are chosen to keep it there, an output port tops a light net up); "placed locally" puts each cell within 15 um of the driver of its first input and the drivers of its other inputs within 30 um, "at random" anywhere in a square of 400 um. The other netlist allows up to three sinks of any capacitance per net.
+
+| Netlist | Endpoint edges | Within tolerance | Median error (ps) | Median table arrival (ps) | `TIM0303` |
+|---|---|---|---|---|---|
+| in range, before placement | 1878 | 97.4 percent | +60.29 | 9924.80 | 1200 |
+| in range, placed locally | 1878 | 96.9 percent | +17.70 | 11656.35 | 1490 |
+| in range, placed at random | 2078 | 6.6 percent | -16579.79 | 37973.06 | 15349 |
+| any load, before placement | 1802 | 87.5 percent | -142.55 | 6393.10 | 4274 |
+
+The 1200 queries of the first row are the clock-to-output queries of its 300 flops. Where the drivers stay in their gain range the estimate is within tolerance at about 97 percent of the endpoints and slightly pessimistic. Long random wires overload the drivers, whose gain is then clamped, and the estimate is optimistic by a median of 16.6 ns: the same effect as on the pinned designs above.
+
 ### Measurement: `timing.ceff_iterations`
 
 Test `measure_ceff_iterations` (`tests/ceff_measure.rs`, ignored, needs `nix develop`). The nets are random: 4000 nets of 1 to 12 sinks, pins uniform in a square whose side is log-uniform from 20 to 2000 um (seed 20261027), a Steiner tree from the timer's builder, the unit RC of the three lowest routing layers (`wire.layers = 3`) of the `sky130_fd_sc_hd` technology file (horizontal 0.00089 kOhm and 0.085 fF per um, vertical 0.038 kOhm and 0.083 fF per um), drivers from 13 sky130 buffers, inverters and gates, sinks from 6 small cells, input slews 10 to 200 ps, both output edges, correlate mode. Nets whose total capacitance is above the maximum capacitance of the driver pin are skipped (680 of the 8000 net and edge cases). Of the rest, 7316 reach the full pi case; all 7316 solves of 100 steps converged (none with `TIM0406` or `TIM0409`), so each count of 1 to 16 steps is compared with a converged root (error of the driver delay in ps):
@@ -142,4 +175,5 @@ The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the 
 - the correlation shows a default other than `estimate` is better for the optimisation loops;
 - extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
+- a netlist whose drivers stay in their gain range correlates below the shares of "Estimate mode: correlation with the tables";
 - derating (#122) or case analysis (#127) changes the merge of `when` arcs.

@@ -11,7 +11,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - `wire/`: no quiet fallback. Where the pi model, the Ceff solve or a sink waveform cannot be used and a simpler model stands in, record it in a `FallbackLog` (one note code per reason). The measurement behind `timing.ceff_iterations` is the ignored test `tests/ceff_measure.rs` (`nix develop`). Do not read OpenSTA beyond the case choice and the sink slew rule (GPL-3.0); the code is written from the papers.
 - `kernel.backend.sta` is registered in `sc-app`; the `timing.*` commands read it (`cpu` only).
 - Design pages (exceptions: `timing-graph`, `constraint-resolution` and `timing-engine`): `design/timing/timing-engine.md`, `design/timing/timing-graph.md`, `design/timing/constraint-resolution.md`, `design/library-and-delay/delay-model.md`, `design/library-and-delay/delay-calculation.md`, `design/timing/steiner-trees.mdx`, `design/timing/timing-correlation.md`, `design/timing/incremental-timing.md`.
-- Test: `nix develop -c cargo nextest run -p sc-timing`.
+- Test: `nix develop -c cargo nextest run -p sc-timing`. The cases estimate mode must pass and its correlation with the tables are in `tests/estimate.rs`; the ignored `report_estimate_correlation` prints the table of the design page "Delay calculation".
 
 ## Invariants
 
