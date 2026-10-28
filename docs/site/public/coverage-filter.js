@@ -1,5 +1,7 @@
-// The filter toggles of the coverage pages. Each group filters the table that follows it by the
-// status in the row. Without this script the toggles stay hidden and every row shows.
+// The filter toggles of the coverage and capability pages. A group filters the rows of the table
+// that follows it by the status in the row; a group with `data-scope="page"` filters every table
+// after it and hides the sections (heading, summary and table) that have no row left. Without this
+// script the toggles stay hidden and every row shows.
 (function () {
   document.documentElement.classList.add("cov-js");
 
@@ -12,7 +14,29 @@
     return null;
   }
 
+  // Every table after the group in the page content, with the section each one closes: the top
+  // level element that holds it and the elements before it up to and with its heading.
+  function sectionsAfter(group) {
+    var content = group.closest(".sl-markdown-content") || document.body;
+    var out = [];
+    Array.prototype.forEach.call(content.querySelectorAll("table"), function (table) {
+      if (!(group.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+      var top = table;
+      while (top.parentElement && top.parentElement !== content) top = top.parentElement;
+      var parts = [top];
+      for (var el = top.previousElementSibling; el; el = el.previousElementSibling) {
+        if (el === group || el.contains(group) || el.tagName === "TABLE") break;
+        parts.push(el);
+        if (/^H[1-6]$/.test(el.tagName) || el.classList.contains("sl-heading-wrapper")) break;
+      }
+      out.push({ table: table, parts: parts });
+    });
+    return out;
+  }
+
   function level(row) {
+    var marked = row.querySelector("[data-level]");
+    if (marked) return marked.getAttribute("data-level");
     var status = row.querySelector(".cov-status");
     if (!status) return "";
     var names = ["supported", "ignored", "warned", "error"];
@@ -23,9 +47,14 @@
   }
 
   function wire(group) {
-    var table = tableAfter(group);
-    if (!table) return;
-    var rows = Array.prototype.slice.call(table.querySelectorAll("tbody tr"));
+    var page = group.getAttribute("data-scope") === "page";
+    var sections = page ? sectionsAfter(group) : [];
+    var tables = page ? sections.map(function (s) { return s.table; }) : [tableAfter(group)];
+    if (!tables.length || !tables[0]) return;
+    var rows = [];
+    tables.forEach(function (t) {
+      rows = rows.concat(Array.prototype.slice.call(t.querySelectorAll("tbody tr")));
+    });
     var buttons = Array.prototype.slice.call(group.querySelectorAll("button"));
     var status = document.createElement("span");
     status.className = "cov-sr";
@@ -38,6 +67,10 @@
         var hide = filter !== "all" && level(row) !== filter;
         row.classList.toggle("cov-hidden", hide);
         if (!hide) shown++;
+      });
+      sections.forEach(function (s) {
+        var empty = !s.table.querySelector("tbody tr:not(.cov-hidden)");
+        s.parts.forEach(function (el) { el.classList.toggle("cap-hidden", empty); });
       });
       buttons.forEach(function (b) {
         b.setAttribute("aria-pressed", String(b.dataset.filter === filter));

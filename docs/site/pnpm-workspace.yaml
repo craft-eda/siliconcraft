@@ -1,0 +1,6 @@
+# Overrides keep every package at a release at least two weeks old and one copy of the MDX
+# integration.
+overrides:
+  "@astrojs/mdx": 8.0.3
+  cytoscape: 3.34.3
+  es-toolkit: 1.52.0

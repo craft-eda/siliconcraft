@@ -1,0 +1,137 @@
+/* Citations, reference lists, diagrams, the capability page and the interactive figures. Colours
+   come from Starlight's theme variables or have a value per theme. */
+
+/* A citation `[1, p. 12]` stays on one line. */
+.citation {
+  font-style: normal;
+  white-space: nowrap;
+}
+.citation a {
+  text-decoration: none;
+}
+.citation a:hover,
+.citation a:focus-visible {
+  text-decoration: underline;
+}
+
+/* The reference list of a page and the bibliography: smaller text, the target of a citation
+   link is marked while it is selected. */
+.sl-markdown-content :is(ol.references, ul.bibliography) {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content ul.bibliography {
+  list-style: none;
+  padding-inline-start: 0;
+}
+.sl-markdown-content :is(ol.references, ul.bibliography) li {
+  overflow-wrap: anywhere;
+  scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
+}
+.sl-markdown-content :is(ol.references, ul.bibliography) li:target {
+  background: var(--sl-color-accent-low);
+  outline: 2px solid var(--sl-color-accent-low);
+}
+
+/* Mermaid diagrams. Without the script the source of the diagram stays readable as text. The
+   loading shimmer of the integration stops for readers who ask for less motion. */
+.sl-markdown-content pre.mermaid {
+  background: transparent;
+  overflow-x: auto;
+}
+.sl-markdown-content pre.mermaid:not([data-processed]) {
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-xs);
+  min-height: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-markdown-content pre.mermaid {
+    animation: none !important;
+  }
+}
+
+/* Capability statuses: a pill with the word. The word carries the meaning; the colour is a
+   second cue, at least 3:1 against the page in both themes (the coverage colours). */
+:root {
+  --cap-done: var(--cov-supported);
+  --cap-in-progress: var(--cov-warned);
+  --cap-planned: var(--cov-ignored);
+  --cap-missing: var(--cov-error);
+}
+.cap-pill {
+  display: inline-block;
+  padding: 0 0.5em;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: var(--sl-text-xs);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.cap-pill.cap-done { color: var(--cap-done); }
+.cap-pill.cap-in-progress { color: var(--cap-in-progress); }
+.cap-pill.cap-planned { color: var(--cap-planned); }
+.cap-pill.cap-missing { color: var(--cap-missing); }
+.cov-seg.cap-done { background: var(--cap-done); }
+.cov-seg.cap-in-progress { background: var(--cap-in-progress); }
+.cov-seg.cap-planned { background: var(--cap-planned); }
+.cov-seg.cap-missing { background: var(--cap-missing); }
+.cap-need {
+  display: block;
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-xs);
+}
+.sl-markdown-content table:has(.cap-pill) {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content table:has(.cap-pill) td {
+  vertical-align: top;
+}
+.cap-hidden {
+  display: none;
+}
+
+/* Interactive figures (React islands). The static render is the figure at its default
+   settings; the controls appear once the script runs. */
+.figure {
+  margin-block: 1.5rem;
+  padding: 1rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.5rem;
+}
+.figure svg {
+  display: block;
+  width: 100%;
+  max-width: 28rem;
+  height: auto;
+  margin-inline: auto;
+}
+.figure figcaption,
+.figure .figure-stats {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+.figure .figure-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-block: 0.75rem;
+  font-size: var(--sl-text-sm);
+}
+.figure .figure-controls input[type="range"] {
+  flex: 1 1 10rem;
+  accent-color: var(--sl-color-text-accent);
+}
+.figure .figure-controls button {
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.25rem;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  font: inherit;
+  cursor: pointer;
+}
+.figure .figure-controls button:focus-visible,
+.figure .figure-controls input:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+  outline-offset: 2px;
+}

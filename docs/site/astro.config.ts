@@ -1,13 +1,23 @@
+import mdx from "@astrojs/mdx";
+import react from "@astrojs/react";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import mermaid from "astro-mermaid";
+import { fileURLToPath } from "node:url";
+import { citations } from "./src/plugins/citations.ts";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
   redirects: { "/": "/overview/" },
   integrations: [
+    // Mermaid and the citations come before Starlight: Mermaid claims the ```mermaid blocks
+    // before the code highlighter, the citations claim `::bibliography` before Starlight
+    // restores unclaimed directives as text.
+    mermaid({ theme: "neutral", autoTheme: true, enableLog: false }),
+    citations({ file: fileURLToPath(new URL("../references.toml", import.meta.url)) }),
     starlight({
       title: "SiliconCraft",
-      customCss: ["./src/styles/coverage.css"],
+      customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],
       head: [{ tag: "script", attrs: { src: "/coverage-filter.js", defer: true } }],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
@@ -20,5 +30,7 @@ export default defineConfig({
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
       ],
     }),
+    mdx({ optimize: true }),
+    react(),
   ],
 });
