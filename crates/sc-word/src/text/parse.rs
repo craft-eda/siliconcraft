@@ -4,11 +4,16 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{DpRegionId, NameId};
+use sc_core::id::DpRegionId;
 use sc_db::Txn;
+use sc_irtext::cursor::{Cursor, Loc, Name, RegionDecl};
+use sc_irtext::print::hex_words;
+use sc_irtext::regions::{self, Regions};
+use sc_irtext::{Tok, check_layout, error_at as err, lex};
 
-use super::lex::{Tok, Token, check_layout, lex};
-use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, Span, TextError, kind_from_text, pred_from_text};
+use super::{
+    MAX_CONST_WORDS, MAX_TEXT_BYTES, Span, TextError, dialect, kind_from_text, pred_from_text,
+};
 use crate::bits::Bits;
 use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
@@ -18,11 +23,6 @@ use crate::op::{OpKind, SrcSpan};
 use crate::verify::{VerifyOptions, verify};
 
 // ----- syntax tree -----
-
-struct Name<'a> {
-    name: &'a str,
-    span: Span,
-}
 
 enum Extra {
     None,
@@ -37,12 +37,6 @@ enum Extra {
         callee_span: Span,
         name: String,
     },
-}
-
-struct Loc {
-    file: String,
-    start: u32,
-    end: u32,
 }
 
 struct Line<'a> {
@@ -62,23 +56,30 @@ struct ModuleAst<'a> {
     lines: Vec<Line<'a>>,
 }
 
-struct RegionAst {
-    key: u32,
-    span: Span,
-    name: String,
-}
-
 struct Ast<'a> {
-    regions: Vec<RegionAst>,
+    regions: Vec<RegionDecl>,
     modules: Vec<ModuleAst<'a>>,
 }
 
 // ----- syntax -----
 
+/// The cursor of the shared toolkit, with the syntax of the Word IR on top.
 struct P<'a> {
-    src: &'a str,
-    toks: &'a [Token],
-    pos: usize,
+    c: Cursor<'a>,
+}
+
+impl<'a> std::ops::Deref for P<'a> {
+    type Target = Cursor<'a>;
+
+    fn deref(&self) -> &Cursor<'a> {
+        &self.c
+    }
+}
+
+impl<'a> std::ops::DerefMut for P<'a> {
+    fn deref_mut(&mut self) -> &mut Cursor<'a> {
+        &mut self.c
+    }
 }
 
 type R<T> = Result<T, TextError>;
@@ -92,119 +93,8 @@ fn fail<T>(span: Span, msg: impl Into<String>) -> R<T> {
 }
 
 impl<'a> P<'a> {
-    fn peek(&self) -> &Token {
-        // The list ends with `Eof` and `next` never moves past it.
-        &self.toks[self.pos.min(self.toks.len() - 1)]
-    }
-
-    fn bump(&mut self) -> Token {
-        let t = self.peek().clone();
-        if t.tok != Tok::Eof {
-            self.pos += 1;
-        }
-        t
-    }
-
-    fn text(&self, span: Span) -> &'a str {
-        &self.src[span.range()]
-    }
-
-    fn expect(&mut self, tok: &Tok, what: &str) -> R<Span> {
-        let t = self.bump();
-        if &t.tok == tok {
-            Ok(t.span)
-        } else {
-            fail(t.span, format!("expected {what}"))
-        }
-    }
-
-    fn string(&mut self, what: &str) -> R<(String, Span)> {
-        let t = self.bump();
-        match t.tok {
-            Tok::Str(s) => Ok((s, t.span)),
-            _ => fail(t.span, format!("expected {what}")),
-        }
-    }
-
-    fn dec(&mut self, what: &str) -> R<(u32, Span)> {
-        let t = self.bump();
-        match t.tok {
-            Tok::Dec(n) => Ok((n, t.span)),
-            _ => fail(t.span, format!("expected {what}")),
-        }
-    }
-
-    fn value(&mut self) -> R<Name<'a>> {
-        let t = self.bump();
-        if t.tok == Tok::Value {
-            Ok(Name {
-                name: &self.text(t.span)[1..],
-                span: t.span,
-            })
-        } else {
-            fail(t.span, "expected a value such as `%0`")
-        }
-    }
-
-    fn is_ident(&self, word: &str) -> bool {
-        let t = self.peek();
-        t.tok == Tok::Ident && self.text(t.span) == word
-    }
-
-    fn end_of_line(&mut self) -> R<()> {
-        let t = self.bump();
-        match t.tok {
-            Tok::Newline => Ok(()),
-            Tok::Eof => fail(t.span, "the text must end with a newline"),
-            _ => fail(t.span, "expected the end of the line"),
-        }
-    }
-
-    /// One or more values separated by commas.
-    fn values(&mut self) -> R<Vec<Name<'a>>> {
-        let mut v = vec![self.value()?];
-        while self.peek().tok == Tok::Comma {
-            self.pos += 1;
-            v.push(self.value()?);
-        }
-        Ok(v)
-    }
-
-    /// Exactly `n` values separated by commas.
-    fn values_n(&mut self, n: usize) -> R<Vec<Name<'a>>> {
-        let mut v = vec![self.value()?];
-        while v.len() < n {
-            self.expect(&Tok::Comma, "`,`")?;
-            v.push(self.value()?);
-        }
-        Ok(v)
-    }
-
-    fn header(&mut self) -> R<()> {
-        let t = self.bump();
-        let bad = |span, msg: &str| {
-            Err(TextError {
-                code: WRD0204,
-                span,
-                msg: msg.to_owned(),
-            })
-        };
-        if t.tok != Tok::Ident || self.text(t.span) != "sc.word" {
-            return bad(t.span, "the text must start with `sc.word 1`");
-        }
-        let v = self.bump();
-        match v.tok {
-            Tok::Dec(1) => {}
-            Tok::Dec(n) => {
-                return bad(v.span, &format!("the version {n} is not supported, only 1"));
-            }
-            _ => return bad(v.span, "the version is missing after `sc.word`"),
-        }
-        self.end_of_line()
-    }
-
     fn ast(&mut self) -> R<Ast<'a>> {
-        self.header()?;
+        self.header("sc.word", 1, &WRD0204)?;
         let mut ast = Ast {
             regions: Vec::new(),
             modules: Vec::new(),
@@ -222,17 +112,7 @@ impl<'a> P<'a> {
                     return fail(t.span, "`dp_region` lines come before the modules");
                 }
                 self.pos += 1;
-                let k = self.bump();
-                let Tok::Region(key) = k.tok else {
-                    return fail(k.span, "expected a region such as `#0`");
-                };
-                let (name, _) = self.string("the region name")?;
-                self.end_of_line()?;
-                ast.regions.push(RegionAst {
-                    key,
-                    span: k.span,
-                    name,
-                });
+                ast.regions.push(self.region_decl()?);
             } else if self.is_ident("module") || self.is_ident("library") {
                 let library = self.is_ident("library");
                 self.pos += 1;
@@ -335,19 +215,8 @@ impl<'a> P<'a> {
                 );
             }
         }
-        let mut region = None;
-        if let Tok::Region(k) = self.peek().tok {
-            region = Some((k, self.bump().span));
-        }
-        let mut loc = None;
-        if self.is_ident("loc") {
-            self.pos += 1;
-            let (file, _) = self.string("the file name")?;
-            let (start, _) = self.dec("the first byte")?;
-            self.expect(&Tok::DotDot, "`..`")?;
-            let (end, _) = self.dec("the last byte")?;
-            loc = Some(Loc { file, start, end });
-        }
+        let region = self.region_tag();
+        let loc = self.loc()?;
         self.end_of_line()?;
         Ok(Line {
             results,
@@ -505,27 +374,6 @@ struct Resolved {
     bits: Option<Bits>,
 }
 
-fn err(code: sc_api::diag::Code, span: Span, file: &str, msg: String) -> Diagnostic {
-    Diagnostic::new(code, msg).at(span.loc(file))
-}
-
-/// The little-endian words of the hex digits `hex` (no `0x`).
-fn hex_words(hex: &str) -> Vec<u32> {
-    let b = hex.as_bytes();
-    let mut words = Vec::with_capacity(b.len().div_ceil(8));
-    let mut end = b.len();
-    while end > 0 {
-        let start = end.saturating_sub(8);
-        let w = hex
-            .get(start..end)
-            .and_then(|s| u32::from_str_radix(s, 16).ok())
-            .unwrap_or(0);
-        words.push(w);
-        end = start;
-    }
-    words
-}
-
 /// The constant of a line, or the diagnostic that says why not.
 fn constant(
     src: &str,
@@ -564,21 +412,7 @@ fn constant(
 /// what the build needs, or every diagnostic.
 fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnostic>> {
     let mut diags = Vec::new();
-    let mut regions: BTreeMap<u32, usize> = BTreeMap::new();
-    for (i, r) in ast.regions.iter().enumerate() {
-        match regions.entry(r.key) {
-            Entry::Occupied(_) => diags.push(err(
-                WRD0203,
-                r.span,
-                file,
-                format!("region #{} is declared twice", r.key),
-            )),
-            Entry::Vacant(v) => {
-                v.insert(i);
-            }
-        }
-    }
-    let mut used = vec![false; ast.regions.len()];
+    let mut regions = Regions::declare(&ast.regions, &WRD0203, file, &mut diags);
     let mut modules: BTreeMap<&str, u32> = BTreeMap::new();
     for (i, m) in ast.modules.iter().enumerate() {
         match modules.entry(m.name.as_str()) {
@@ -627,21 +461,9 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
                     ));
                 }
             }
-            let mut region = None;
-            if let Some((k, span)) = l.region {
-                match regions.get(&k) {
-                    Some(i) => {
-                        used[*i] = true;
-                        region = Some(*i);
-                    }
-                    None => diags.push(err(
-                        WRD0202,
-                        span,
-                        file,
-                        format!("region #{k} is not declared"),
-                    )),
-                }
-            }
+            let region = l
+                .region
+                .and_then(|(k, span)| regions.use_key(k, span, &WRD0202, file, &mut diags));
             let mut callee = None;
             if let Extra::Inst {
                 callee: name,
@@ -675,16 +497,7 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
         }
         out.push(lines);
     }
-    for (i, r) in ast.regions.iter().enumerate() {
-        if !used[i] && regions.get(&r.key) == Some(&i) {
-            diags.push(err(
-                WRD0207,
-                r.span,
-                file,
-                format!("region #{} is declared and no op uses it", r.key),
-            ));
-        }
-    }
+    regions.report_unused(&WRD0207, "op", file, &mut diags);
     if diags.is_empty() {
         Ok(out)
     } else {
@@ -790,39 +603,25 @@ pub fn parse(
         )]);
     }
     let one = |e: TextError| vec![e.diag(file)];
-    let toks = lex(text).map_err(one)?;
+    let dialect = dialect();
+    let toks = lex(text, &dialect).map_err(one)?;
     let ast = P {
-        src: text,
-        toks: &toks,
-        pos: 0,
+        c: Cursor::new(text, &toks, WRD0201),
     }
     .ast()
     .map_err(one)?;
-    check_layout(&toks).map_err(one)?;
+    check_layout(&toks, &dialect).map_err(one)?;
     let resolved = resolve(&ast, text, file)?;
     // Verify against a table with the new regions appended; the transaction changes only
     // when the verifier finds no error.
-    let mut table = txn.design().dp_regions.clone();
-    let first = table.len();
-    for _ in &ast.regions {
-        // The verifier reads only the length and the liveness of a row.
-        table.name.push(NameId::new(0));
-        table.alive.push(true);
-    }
-    let planned: Vec<DpRegionId> = (0..ast.regions.len())
-        .map(|i| DpRegionId::new(first.saturating_add(u32::try_from(i).unwrap_or(0))))
-        .collect();
+    let (table, planned) = regions::plan(txn, &ast.regions);
     let ir = build(&ast, &resolved, &planned).map_err(|d| vec![d])?;
     let budget = u64::try_from(WordKnobs::default().onehot_conflicts).unwrap_or(0);
     let report = verify(&ir, &table, &VerifyOptions::structural(budget));
     if !report.is_ok() {
         return Err(report.diags);
     }
-    let ids: Vec<DpRegionId> = ast
-        .regions
-        .iter()
-        .map(|r| txn.add_dp_region(&r.name))
-        .collect();
+    let ids = regions::create(txn, &ast.regions);
     // The transaction may skip rows, so the tags come from the IDs it returns.
     let ir = build(&ast, &resolved, &ids).map_err(|d| vec![d])?;
     Ok((ir, report.diags))

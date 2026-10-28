@@ -153,6 +153,8 @@ The printer lists live modules and live ops in ID order, numbers values `%k` den
 
 `parse` returns the IR and the notes and warnings of the verifier, or every diagnostic of a failure (errors, warnings and notes). It runs the verifier with the structural prover against the region table with the declared regions appended, and creates the regions in the transaction only when there is no error, so a failing call leaves the transaction as it was. A declared region that no op uses is `WRD0207`, because the printer lists only used regions.
 
+The lexer, the string escapes, the layout rules, the header, region and attribute syntax and the region plan of a parse are the toolkit `sc-irtext`, which the Bit IR text form shares.
+
 Codes: `WRD0201` syntax or non-canonical form (the keyword `library` or `module` opens a module), `WRD0202` unknown name, `WRD0203` name defined twice (value, region or module; a module at its second line), `WRD0204` missing or unsupported header, `WRD0205` budget exceeded, `WRD0206` type width outside 1 to `MAX_WIDTH`, `WRD0207` unused region, and `WRD0115` for a constant that does not fit its type; each carries a span. The reader never panics on any input. It has no nesting, so it needs no depth limit. Two budgets bound its memory: `MAX_TEXT_BYTES` (2^26 bytes of text) and `MAX_CONST_WORDS` (2^22 words for all constants together, because a constant has the words of its width, not of its digits). Both are checked before anything is allocated for them, so memory use is bounded by these two constants and not by a count in the text.
 
 ## Evidence

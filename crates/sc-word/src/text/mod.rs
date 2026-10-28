@@ -22,12 +22,12 @@
 //! in region ID order. The parser takes any `%[A-Za-z0-9_.]+` and `#[0-9]+` names and
 //! resolves forward references in two passes. A parsed value goes through the verifier.
 
-mod lex;
 mod parse;
 mod print;
 
-use sc_api::diag::{Code, Diagnostic, Location};
+use sc_irtext::Dialect;
 
+use crate::codes::WRD0201;
 use crate::op::{OpKind, Pred};
 
 pub use parse::parse;
@@ -41,44 +41,14 @@ pub const MAX_TEXT_BYTES: usize = 1 << 26;
 /// gives `WRD0205`.
 pub const MAX_CONST_WORDS: usize = 1 << 22;
 
-/// A byte range of the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Span {
-    pub start: u32,
-    pub end: u32,
-}
+pub(crate) use sc_irtext::{Span, TextError};
 
-impl Span {
-    pub(crate) fn from_range(start: usize, end: usize) -> Span {
-        Span {
-            start: u32::try_from(start).unwrap_or(u32::MAX),
-            end: u32::try_from(end).unwrap_or(u32::MAX),
-        }
-    }
-
-    pub(crate) fn range(self) -> std::ops::Range<usize> {
-        self.start as usize..self.end as usize
-    }
-
-    pub(crate) fn loc(self, file: &str) -> Location {
-        Location::Span {
-            file: file.to_owned(),
-            start: self.start,
-            end: self.end,
-        }
-    }
-}
-
-/// An error of the text reader, before it gets its file name.
-pub(crate) struct TextError {
-    pub code: Code,
-    pub span: Span,
-    pub msg: String,
-}
-
-impl TextError {
-    pub(crate) fn diag(self, file: &str) -> Diagnostic {
-        Diagnostic::new(self.code, self.msg).at(self.span.loc(file))
+/// The lexer and the layout check of the Word IR text form.
+pub(crate) fn dialect() -> Dialect {
+    Dialect {
+        syntax: WRD0201,
+        tilde: false,
+        arrow: false,
     }
 }
 

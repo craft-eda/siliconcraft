@@ -5,29 +5,12 @@ use std::fmt::Write;
 
 use sc_core::id::DpRegionId;
 use sc_db::Design;
+use sc_irtext::print::{hex, quote, region_lines, region_numbers};
 
 use super::{kind_text, pred_text};
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
 use crate::ir::{REG_ASYNC, REG_ENABLE, REG_RESET, WordIr};
 use crate::op::{OpKind, Pred};
-
-/// Writes `s` as a quoted string: `"`, `\` and newline as `\"`, `\\` and `\n`, other control
-/// bytes as `\xHH`, other characters as they are.
-fn quote(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
 
 /// The text of a string of the table, empty for an ID outside it.
 fn string(ir: &WordIr, id: u32) -> &str {
@@ -36,18 +19,6 @@ fn string(ir: &WordIr, id: u32) -> &str {
     } else {
         ""
     }
-}
-
-/// A constant in lower-case hex without leading zeros.
-fn hex(words: &[u32]) -> String {
-    let Some(top) = words.iter().rposition(|w| *w != 0) else {
-        return "0x0".to_owned();
-    };
-    let mut s = format!("0x{:x}", words[top]);
-    for w in words[..top].iter().rev() {
-        let _ = write!(s, "{w:08x}");
-    }
-    s
 }
 
 struct Printer<'a> {
@@ -215,13 +186,9 @@ pub fn print(ir: &WordIr, design: &Design) -> String {
         .filter_map(|op| ir.op_dp_region(*op))
         .map(DpRegionId::raw)
         .collect();
-    let regions: BTreeMap<u32, usize> = used.iter().enumerate().map(|(k, r)| (*r, k)).collect();
+    let regions = region_numbers(&used);
     let mut out = String::from("sc.word 1\n");
-    for (r, k) in &regions {
-        let _ = write!(out, "dp_region #{k} ");
-        quote(region_name(design, *r), &mut out);
-        out.push('\n');
-    }
+    region_lines(&regions, design, &mut out);
     let mut p = Printer {
         ir,
         numbers: vec![NONE; ir.value_count() as usize],
@@ -250,15 +217,4 @@ pub fn print(ir: &WordIr, design: &Design) -> String {
         out.push_str("}\n");
     }
     out
-}
-
-fn region_name(design: &Design, r: u32) -> &str {
-    use sc_core::names::NameLookup;
-    if r < design.dp_regions.len() {
-        let id = *design.dp_regions.name.get(r);
-        if id.raw() < design.names.len() {
-            return design.name(id);
-        }
-    }
-    ""
 }
