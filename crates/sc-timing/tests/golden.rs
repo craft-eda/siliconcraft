@@ -222,8 +222,8 @@ fn an_endpoint_slack_by_hand_from_table_values() {
 /// The arrival at an input port with `set_driving_cell` in estimate mode, as the timer computes
 /// it now: the driving cell's estimate at the port load minus its estimate at load 0, and the
 /// estimate at load 0 is the fit at the lowest sampled gain `gain_lo` (the gain is clamped to
-/// the fit range, so a zero load is not evaluated at zero). If the clamp changes (#237), this
-/// test has to change with it.
+/// the fit range, so a zero load is not evaluated at zero), and both queries count in
+/// `TIM0303`.
 #[test]
 fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
     use sc_timing::Rf;
@@ -285,4 +285,27 @@ fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
     let arr = timer.arrival(a, SC).unwrap();
     let got = arr[0].1[El::Late.idx()][Rf::Rise.idx()];
     assert_eq!(got.to_bits(), want.to_bits(), "{got} {want}");
+    // Both queries of the driving cell count in `TIM0303`: per output edge the one at the load
+    // and the one at load 0, once for late and once for early.
+    let per_edge: u32 = Rf::ALL
+        .iter()
+        .map(|&rf| {
+            let q = |c: f64| u32::from(est.arc(&packed, rec, slew, c, rf).unwrap().clamped);
+            q(load) + q(0.0)
+        })
+        .sum();
+    assert!(per_edge >= 2, "both zero-load queries are clamped");
+    let notes = timer.notes().unwrap();
+    let n = notes
+        .iter()
+        .find(|d| d.code().as_str() == "TIM0303")
+        .expect("TIM0303");
+    assert!(
+        n.message.starts_with(&format!(
+            "{} delay queries lay outside the fit range",
+            2 * per_edge
+        )),
+        "{}",
+        n.message
+    );
 }

@@ -6,8 +6,9 @@
 # must match exactly, so `sc` cannot stop timing an endpoint unseen. The rank correlations of
 # `correlate` mode are not stored: Spearman's rho must be at least 0.9 (the timing engine
 # design, section 11) with our SPEF and with the trees of OpenROAD. The rank correlations of
-# `estimate` mode (`*_rho`) are held against regression while the estimate's gain clamp is
-# open: `proposed`, 0.02 below the value a run measured, which is next to it. `pre_max_abs_ps`
+# `estimate` mode (`*_rho`), far from the references because estimate mode clamps the gain to
+# the fit range, are held against regression: `proposed`, 0.02 below the value a run measured,
+# which is next to it. `pre_max_abs_ps`
 # is the 1 ps of the timing engine design (proposed there). Every other limit is `proposed`:
 # 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
 # `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.

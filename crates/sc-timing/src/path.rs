@@ -751,7 +751,7 @@ impl Timer {
     /// the comparison is on bits.
     fn port_start_of(&self, v: VertexId, tag: Tag, el: El, rf: Rf, x: f64) -> Option<(usize, f64)> {
         let range = self.in_delays.get(&v)?;
-        let (drive, _) = port_start(&self.env(), v.0 as usize, el, rf)?;
+        let (drive, _, _) = port_start(&self.env(), v.0 as usize, el, rf)?;
         for i in range.clone() {
             let d = &self.res.io_delays[i];
             if d.el == el && d.rf == rf && d.clock == tag.clock && io_edge(d) == tag.edge {

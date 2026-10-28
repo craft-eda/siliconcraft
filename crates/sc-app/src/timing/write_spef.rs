@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -191,15 +191,62 @@ impl Command<Ctx> for WriteSpefCmd {
     type Output = SpefWritten;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires). Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`. The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. Any later move invalidates `parasitics`.";
         CommandMeta::new(
             "timing.write_spef",
-            DOC,
+            "Write the wires of the timer as SPEF",
             CommandKind::Mutation,
             Stability::Experimental,
             KNOBS,
             &[],
         )
+        .with_description(
+            "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires).\n\n\
+            Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\
+            The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`.\n\n\
+            The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Write the wires of a placed design",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "spef"
+command = "timing.write_spef"
+params = { path = "out/help/flat.spef" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.report", "place.legalize"])
+        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "SPF0001", "SPF0002", "SPF0003", "SPF0006", "IO0002"])
         .with_outputs(&["path"])
         .with_facts(
             &[

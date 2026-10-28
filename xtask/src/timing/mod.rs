@@ -28,8 +28,9 @@
 //!
 //! The limits are in `bench/reference/timing.toml`: the rank correlations of `correlate` mode
 //! are the gate's 0.9, those of `estimate` mode and the error limits are `proposed` values
-//! next to a measured run; a result beyond a limit fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
-//! limits are then not checked. Every tool runs as a separate process. Not part of CI.
+//! next to a measured run; a result beyond a limit fails. `--set NAME=VALUE` passes a knob to
+//! every step of `sc` for a measurement; the limits are then not checked. Every tool runs as a
+//! separate process. Not part of CI.
 
 pub mod correlate;
 pub mod extract;
@@ -186,8 +187,8 @@ pub fn check(r: &Results, l: &Limits) -> Vec<String> {
     };
     at_least("rho (SPEF, correlate)", r.spef_rho, RHO_MIN);
     at_least("rho (OpenROAD)", r.openroad_rho, RHO_MIN);
-    // `estimate` mode is far from the references while #237 is open; its rank correlation is
-    // held against regression only.
+    // `estimate` mode clamps the gain to the fit range and is far from the references; its
+    // rank correlation is held against regression only.
     at_least(
         "rho (pre-placement, estimate)",
         r.pre_estimate_rho,

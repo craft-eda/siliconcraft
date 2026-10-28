@@ -167,8 +167,10 @@ fn net_eval(
 /// section 7.7.1, p. 213). Reading it as the cell's delay at the load of the port minus its
 /// delay at load 0 is our own. In estimate mode load 0 lies below the fit range, so the
 /// second delay is the fit at the lowest sampled gain (the clamp of `delay::fit`). The slew is
-/// the slew of the cell at the load.
-pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
+/// the slew of the cell at the load. The third value counts the queries of the driving cell
+/// that lay outside the fit range (both the one at the load and the one at load 0), for
+/// `TIM0303`.
+pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
         .res
@@ -177,7 +179,7 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
     {
         let pd = &env.res.port_drive[i];
         let load = total_load(env, v, el, rf);
-        let (mut delay, mut slew) = (f64::NAN, f64::NAN);
+        let (mut delay, mut slew, mut clamped) = (f64::NAN, f64::NAN, 0_u32);
         for rec in env.lib.arcs_of(pd.cell) {
             if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
                 continue;
@@ -193,17 +195,18 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
                 ) {
                     merge_into(el, &mut delay, r.delay - r0.delay);
                     merge_into(el, &mut slew, r.slew);
+                    clamped += u32::from(r.clamped) + u32::from(r0.clamped);
                 }
             }
         }
-        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew));
+        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew, clamped));
     }
     let i = env
         .res
         .port_slew
         .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
         .ok()?;
-    Some((0.0, env.res.port_slew[i].value))
+    Some((0.0, env.res.port_slew[i].value, 0))
 }
 
 fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
@@ -250,10 +253,11 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
     if let Some(range) = env.in_delays.get(&vid) {
         for d in &env.res.io_delays[range.clone()] {
             let edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
-            let Some((drive, slew)) = port_start(env, vi, d.el, d.rf) else {
+            let Some((drive, slew, clamped)) = port_start(env, vi, d.el, d.rf) else {
                 out.dropped_input = true;
                 continue;
             };
+            out.clamped += clamped;
             let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge)
                 + source_latency(env.res, d.clock, edge, d.el)
                 + network_latency(env.res, None, d.clock, edge, d.el);
