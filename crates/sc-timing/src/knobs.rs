@@ -4,8 +4,9 @@ sc_api::knobs! {
     /// Knobs of the timer.
     pub struct TimingKnobs in "timing" {
         /// The number of items one parallel chunk covers. The cut depends on this value and
-        /// never on the thread count.
-        grain: i64 = 1024, range(1, i64::MAX), proposed, experimental, non_semantic;
+        /// never on the thread count. Measured on the timing updates of timing-driven
+        /// placement, see the design page.
+        grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, docs/design/floorplan-and-placement/timing-driven-placement"), experimental, non_semantic;
         /// How cell delays are computed: `estimate` uses the fitted plane and slew line of each
         /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
@@ -68,9 +69,9 @@ mod tests {
     fn grain_default() {
         let defs = TimingKnobs::defs();
         assert_eq!(defs[0].name, "timing.grain");
-        assert_eq!(defs[0].default, KnobValue::Int(1024));
+        assert_eq!(defs[0].default, KnobValue::Int(4));
         assert_eq!(defs[0].class, KnobClass::NonSemantic);
-        assert_eq!(TimingKnobs::default().grain, 1024);
+        assert_eq!(TimingKnobs::default().grain, 4);
     }
 
     #[test]

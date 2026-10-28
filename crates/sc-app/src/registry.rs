@@ -643,7 +643,7 @@ mod tests {
         let backend = reg.knob("kernel.backend.sta").expect("sta backend knob");
         assert_eq!(backend.default, KnobValue::Str("cpu".into()));
         let grain = reg.knob("timing.grain").expect("grain knob");
-        assert_eq!(grain.default, KnobValue::Int(1024));
+        assert_eq!(grain.default, KnobValue::Int(4));
     }
 
     #[test]

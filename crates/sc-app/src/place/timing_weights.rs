@@ -4,10 +4,13 @@
 //! a [`PlacedSource`], a timing source that delegates names and structure to the netlist and
 //! reads pin locations from a [`PositionBuf`] that the weigher fills. At each due iteration the
 //! weigher writes the rounded positions of the solver and the pin offsets into the buffer, tells
-//! the timer (`Timer::locations_changed`), updates it, and turns the slack of each net into a
-//! weight with the momentum scheme of `DREAMPlace` 4.0 (`sc_place::MomentumWeights`; DP4-22
-//! pp. 941-943). The buffer is written only between timer calls, so every read sees one set
-//! of positions. See the design page `timing-driven-placement`.
+//! the timer (`Timer::locations_changed`, which builds the wire model of every net again), runs
+//! a full update of the values (`Timer::update_full`: every cell moved, so the incremental
+//! frontier would be the whole graph, and the full passes are faster on it), and turns the
+//! slack of each net into a weight with the momentum scheme of `DREAMPlace` 4.0
+//! (`sc_place::MomentumWeights`; DP4-22 pp. 941-943). The buffer is written only between timer
+//! calls, so every read sees one set of positions. See the design page
+//! `timing-driven-placement`.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -136,6 +139,10 @@ pub(crate) struct TimerWeigher {
     phase: String,
     /// The work units the timer charged to the job: the build and every update.
     work: u64,
+    /// The incremental update (`Timer::update`) in place of the full one, as a reference for
+    /// the test that the two give the same weights.
+    #[cfg(test)]
+    incremental: bool,
 }
 
 impl TimerWeigher {
@@ -228,6 +235,8 @@ impl TimerWeigher {
             no_endpoint: false,
             phase: "place.global".to_owned(),
             work,
+            #[cfg(test)]
+            incremental: false,
         })
     }
 
@@ -355,7 +364,14 @@ impl TimerWeigher {
             .replace(Self::locations(m, &at, &self.slot_pin, self.pins));
         let before = job.progress().done;
         self.timer.locations_changed()?;
-        let updated = self.timer.update(job);
+        #[cfg(test)]
+        let updated = if self.incremental {
+            self.timer.update(job)
+        } else {
+            self.timer.update_full(job)
+        };
+        #[cfg(not(test))]
+        let updated = self.timer.update_full(job);
         self.work += job.progress().done.saturating_sub(before);
         updated?;
         if self.stats.is_empty() && !self.no_endpoint {

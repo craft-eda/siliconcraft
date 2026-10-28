@@ -944,7 +944,8 @@ mod tests {
         let r = reg();
         let t = knob(&r, "timing.grain", text(80)).unwrap();
         assert!(t.contains("integer, "), "{t}");
-        assert!(t.contains("1024"), "{t}");
+        assert!(t.contains("timing.grain=4 "), "{t}");
+        assert!(t.contains("measured:ibex-small"), "{t}");
         assert!(t.contains("provenance"), "{t}");
         assert!(t.contains("timing.report"), "{t}");
         assert!(knob(&r, "no.such", text(80)).is_none());

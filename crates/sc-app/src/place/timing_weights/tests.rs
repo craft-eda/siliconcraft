@@ -1,4 +1,5 @@
-//! Tests of the timing-driven weights on the small sky130 design of `sc-timing`, floorplanned.
+//! Tests of the timing-driven weights on the small sky130 design of `sc-timing`, floorplanned,
+//! and on the generated sky130 design of `tests/common/generated.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,17 +14,20 @@ use std::sync::OnceLock;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, Knobs};
 use sc_db::Db;
-use sc_kernel::{Ctx, Job};
+use sc_kernel::{Ctx, Job, run_at};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
-use sc_place::{NetWeigher, PlaceModel};
+use sc_place::{Init, NetWeigher, PlaceModel, global};
 use sc_timing::source::netlist::NetlistSource;
 use sc_timing::source::{SrcPin, TimingSource as _};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
-use super::{TimerWeigher, require_constraints};
+use super::{TimerWeigher, UpdateStat, require_constraints};
 use crate::{BuildId, Registry};
+
+#[path = "../../../tests/common/generated.rs"]
+mod generated;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -123,6 +127,17 @@ fn session(reg: &Registry, dir: &std::path::Path, sdc: Option<&str>) -> Ctx {
 
 /// [`session`] on the library `lib`.
 fn session_with(reg: &Registry, dir: &std::path::Path, sdc: Option<&str>, lib: &str) -> Ctx {
+    session_on(reg, dir, &testdata("small.v"), sdc, lib)
+}
+
+/// A floorplanned session on the netlist `netlist` and the library `lib`.
+fn session_on(
+    reg: &Registry,
+    dir: &std::path::Path,
+    netlist: &str,
+    sdc: Option<&str>,
+    lib: &str,
+) -> Ctx {
     let mut ctx = new_ctx();
     run(
         reg,
@@ -135,7 +150,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, sdc: Option<&str>, lib: &
         reg,
         "io.read_verilog",
         &mut ctx,
-        json!({"files": [testdata("small.v")]}),
+        json!({"files": [netlist]}),
     )
     .unwrap();
     if let Some(text) = sdc {
@@ -991,4 +1006,115 @@ fn timer_work_is_reported_and_included() {
     assert_eq!(one(&met_on, "place.global.work"), solver + timer);
     assert!(out["iters"].as_u64().unwrap() > 1);
     assert!(met_off.iter().all(|m| m.name != "place.timing.work"));
+}
+
+/// A [`NetWeigher`] that passes every call on to a [`TimerWeigher`] and keeps the bits of the
+/// weights each call returned.
+struct Recording<'a> {
+    inner: &'a mut TimerWeigher,
+    seen: Vec<Vec<u64>>,
+}
+
+impl NetWeigher for Recording<'_> {
+    fn phase(&mut self, prefix: &str) {
+        self.inner.phase(prefix);
+    }
+
+    fn due(&mut self, iter: usize, overflow: f64) -> bool {
+        self.inner.due(iter, overflow)
+    }
+
+    fn weights(
+        &mut self,
+        iter: usize,
+        x: &[f64],
+        y: &[f64],
+        m: &PlaceModel,
+        job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        let w = self.inner.weights(iter, x, y, m, job)?;
+        self.seen.push(w.iter().map(|v| v.to_bits()).collect());
+        Ok(w)
+    }
+}
+
+/// What a timing-driven global placement gave: the weights of every call, the updates and the
+/// bits of the positions.
+type Placed = (Vec<Vec<u64>>, Vec<UpdateStat>, Vec<u64>);
+
+#[test]
+fn full_update_equals_the_incremental_update_1_8_16() {
+    // The weigher runs a full update after the locations change, at the default
+    // `timing.grain`. The reference is the incremental update (`Timer::update`, every net
+    // marked) at the grain 1024. On the generated 3000-cell design with a clock tight enough
+    // that nets get weighted, both give the same weights at every call and the same placement,
+    // bit for bit, at 1, 8 and 16 threads.
+    assert_ne!(TimingKnobs::default().grain, 1024);
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("g.v");
+    std::fs::write(&v, generated::verilog(3000, 20_261_027)).unwrap();
+    let mut ctx = session_on(
+        &reg,
+        dir.path(),
+        &v.display().to_string(),
+        Some(&generated::sdc(4800)),
+        sclib(),
+    );
+    let snap = ctx.db.snapshot();
+    let job = Job::new(None);
+    let (m, _) = PlaceModel::build(&snap, &job).unwrap();
+    let mut gp = PlaceGlobalKnobs::from_values(&ctx.env.knobs)
+        .unwrap()
+        .global_knobs();
+    gp.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)
+        .unwrap()
+        .mlg_knobs();
+    let knobs = PlaceTimingKnobs {
+        enabled: true,
+        start_iter: 20,
+        start_overflow: 1.0,
+        interval: 15,
+        alpha: 0.5,
+        weight_max: 3.0,
+    };
+    let mut place = |incremental: bool, grain: i64| -> Placed {
+        let timing = TimingKnobs {
+            grain,
+            ..TimingKnobs::default()
+        };
+        let mut w =
+            TimerWeigher::new(&snap, &m, &knobs, &timing, &WireKnobs::default(), &job).unwrap();
+        w.incremental = incremental;
+        let mut rec = Recording {
+            inner: &mut w,
+            seen: Vec::new(),
+        };
+        let r = global(&m, Init::Center, &gp, Some(&mut rec), &mut ctx.env).unwrap();
+        let seen = rec.seen;
+        let bits = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+        (seen, w.stats().to_vec(), bits)
+    };
+    let mut first: Option<Placed> = None;
+    for threads in [1, 8, 16] {
+        let (full, incr) = run_at(threads, || {
+            (
+                place(false, TimingKnobs::default().grain),
+                place(true, 1024),
+            )
+        })
+        .unwrap();
+        // The updates ran and weighted nets.
+        assert!(full.1.len() >= 3, "{} timing updates", full.1.len());
+        assert!(full.1[0].wns < 0.0, "no violation to weight");
+        assert!(full.1.iter().all(|u| u.weighted > 0), "{:?}", full.1);
+        assert_eq!(full.0.len(), full.1.len() + 1, "one call at iteration 0");
+        assert!(full.0 == incr.0, "weights differ at {threads} threads");
+        assert_eq!(full.1, incr.1, "updates differ at {threads} threads");
+        assert!(full.2 == incr.2, "positions differ at {threads} threads");
+        match &first {
+            None => first = Some(full),
+            Some(f) => assert!(*f == full, "1 and {threads} threads differ"),
+        }
+    }
 }
