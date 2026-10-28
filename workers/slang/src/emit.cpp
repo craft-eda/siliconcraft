@@ -387,7 +387,8 @@ private:
 
     // ---- types
     std::optional<uint32_t> typeOf(const Type& t);
-    uint32_t bitsType(uint32_t width, bool isSigned, bool fourState);
+    uint32_t bitsType(uint32_t width, bool isSigned, bool fourState,
+                      const std::vector<std::pair<int32_t, int32_t>>& packed = {});
     uint32_t placeholderType() { return bitsType(1, false, false); }
     uint32_t tyOrPlaceholder(const Type& t) { return typeOf(t).value_or(placeholderType()); }
     // The bits of a constant over the storage of its type, as three masks.
@@ -569,7 +570,11 @@ uint32_t Emitter::useKind(std::string_view en, std::string_view kind, const Sp& 
 // ---------------------------------------------------------------------------------------
 // Types
 
-uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState) {
+// The packed dimensions are the declared bounds, outermost first, so that a bit of a variable
+// can be named by its declared index (`q[5]` for `logic [11:4] q`). A type with no declared
+// range sends none.
+uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState,
+                           const std::vector<std::pair<int32_t, int32_t>>& packed) {
     JsonWriter w;
     w.beginObject();
     w.key("k");
@@ -580,6 +585,15 @@ uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState) {
     w.boolean(isSigned);
     w.key("four_state");
     w.boolean(fourState);
+    w.key("packed");
+    w.beginArray();
+    for (auto& [l, r] : packed) {
+        w.beginArray();
+        w.i64(l);
+        w.i64(r);
+        w.endArray();
+    }
+    w.endArray();
     w.endObject();
     std::string j = w.take();
     auto [it, fresh] = typeIdx_.emplace(j, static_cast<uint32_t>(types_.size()));
@@ -731,7 +745,13 @@ std::optional<uint32_t> Emitter::typeOf(const Type& t) {
     if (c.isIntegral()) {
         uint64_t w = c.getBitWidth();
         if (w == 0 || w > UINT32_MAX) return std::nullopt;
-        return bitsType(static_cast<uint32_t>(w), c.isSigned(), c.isFourState());
+        std::vector<std::pair<int32_t, int32_t>> packed;
+        for (const Type* cur = &c; cur->kind == SymbolKind::PackedArrayType;) {
+            auto& pa = cur->as<PackedArrayType>();
+            packed.emplace_back(pa.range.left, pa.range.right);
+            cur = &pa.elementType.getCanonicalType();
+        }
+        return bitsType(static_cast<uint32_t>(w), c.isSigned(), c.isFourState(), packed);
     }
     if (c.kind == SymbolKind::FixedSizeUnpackedArrayType) {
         auto& a = c.as<FixedSizeUnpackedArrayType>();

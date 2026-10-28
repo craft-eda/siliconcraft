@@ -83,6 +83,7 @@ fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
             width,
             signed,
             four_state,
+            ..
         }) => Ok(Ty {
             width: *width,
             signed: *signed,

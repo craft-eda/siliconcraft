@@ -487,8 +487,21 @@ fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
                 continue;
             }
             let name = ir.str(StrId::new(s));
+            let [first, _] = *ir.ops_results.get(o);
+            let width = if first < ir.values_width.len() {
+                *ir.values_width.get(first)
+            } else {
+                0
+            };
             if name.is_empty() {
                 ctx.fault(sink, o, WRD0121, format!("wop#{o} has no name"));
+            } else if width != 0 && crate::seqname::bit_names(name, width).is_none() {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0121,
+                    format!("the name {name:?} of wop#{o} does not name its {width} bits"),
+                );
             } else if let Some(first) = seen.get(name) {
                 ctx.fault(
                     sink,

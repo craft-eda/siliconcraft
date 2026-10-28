@@ -16,6 +16,7 @@ pub mod ids;
 pub mod ir;
 pub mod knobs;
 pub mod op;
+pub mod seqname;
 pub mod text;
 pub mod verify;
 
@@ -29,6 +30,7 @@ pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{Role, WordIr};
 pub use knobs::WordKnobs;
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
+pub use seqname::bit_names;
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
 

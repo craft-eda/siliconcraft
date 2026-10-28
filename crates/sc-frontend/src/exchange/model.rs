@@ -114,6 +114,12 @@ pub enum Type {
         signed: bool,
         /// True for a four-state type.
         four_state: bool,
+        /// The declared packed dimensions, outermost first, each as the left and the right
+        /// bound (`[7:0]` is `[7, 0]`, `[0:7]` is `[0, 7]`). Empty for a type with no declared
+        /// range (a scalar, `int`). They name the bits of a variable by their declared index;
+        /// when the sizes of the dimensions do not multiply to the width, as for an array of
+        /// a packed struct, the dimensions are not used.
+        packed: Vec<[i32; 2]>,
     },
     /// One unpacked array dimension.
     Array {

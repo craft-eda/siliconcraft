@@ -943,6 +943,18 @@ impl<'a> Drivers<'a> {
             .ok_or_else(|| Diagnostic::new(RTL0252, "variable state is missing"))
     }
 
+    /// The Word IR name of the sequential element that holds bits `a..b` of a variable.
+    pub(crate) fn seq_name(
+        &self,
+        cx: &Cx<'_>,
+        base: &str,
+        ty: u32,
+        a: u32,
+        b: u32,
+    ) -> Option<String> {
+        self.layouts.seq_name(cx.ex, base, ty, a, b)
+    }
+
     /// The number of bits of the storage of `var`.
     ///
     /// # Errors

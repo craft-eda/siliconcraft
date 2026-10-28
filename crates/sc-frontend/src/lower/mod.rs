@@ -39,6 +39,7 @@ mod lvalue;
 mod module;
 mod name;
 mod proc;
+mod seqname;
 mod split;
 mod state;
 mod stmt;

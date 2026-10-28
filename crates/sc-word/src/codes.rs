@@ -226,7 +226,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0121,
         summary: "sequential name not valid",
-        explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, or is the name of another live register, latch or clock gate of the same module. Lowering names the bits of the element `<name>[<bit>]` and later passes pair elements by these names, so they must be non-empty and unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
+        explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, does not name exactly the bits of the op (`bit_names`: pieces such as `q[7:4]` or `m[3:0][7:0]`), or is the name of another live register, latch or clock gate of the same module. The names of the bits are the names of the elements in the Bit IR, and later passes pair elements by them, so they must be unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
     },
     CodeInfo {
         code: WRD0201,

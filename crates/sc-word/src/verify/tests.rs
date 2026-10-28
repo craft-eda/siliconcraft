@@ -372,7 +372,7 @@ fn async_reset_value_not_const_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
-                name: "r1",
+                name: "r1[7:0]",
                 clk,
                 d,
                 en: None,
@@ -407,7 +407,7 @@ fn sync_reset_value_may_be_any_value() {
     ir.add_op(
         m,
         OpSpec::Reg {
-            name: "r2",
+            name: "r2[7:0]",
             clk,
             d,
             en: None,
@@ -434,7 +434,7 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
-                name: "r3",
+                name: "r3[7:0]",
                 clk,
                 d,
                 en: None,
@@ -531,7 +531,7 @@ fn reg_breaks_cycle() {
         .add_op(
             m,
             OpSpec::Reg {
-                name: "r4",
+                name: "r4[7:0]",
                 clk,
                 d,
                 en: None,
@@ -554,7 +554,16 @@ fn latch_cycle_allowed() {
     let en = input(&mut ir, m, "en", 1);
     let d = input(&mut ir, m, "d", 8);
     let latch = ir
-        .add_op(m, OpSpec::Latch { name: "l1", en, d }, None, None)
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "l1[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let lv = val(&ir, latch);
     let not = nary(&mut ir, m, OpKind::Not, &[lv]);
@@ -610,7 +619,7 @@ fn callee(ir: &mut WordIr, registered: bool) -> WModuleId {
             .add_op(
                 c,
                 OpSpec::Reg {
-                    name: "r5",
+                    name: "r5[7:0]",
                     clk,
                     d: val(ir, na),
                     en: None,
@@ -1258,7 +1267,13 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
             let wa = ir.value_width(a);
             let b = pick(&ir, &pool, j, wa).unwrap();
             let one = pick(&ir, &pool, k, 1).unwrap();
-            let nm = format!("s{}", ir.op_count());
+            let id = ir.op_count();
+            let nm = if wa == 1 {
+                format!("s{id}")
+            } else {
+                format!("s{id}[{}:0]", wa - 1)
+            };
+            let nm_one = format!("s{id}");
             let spec = match kind % 18 {
                 0 => OpSpec::Nary {
                     kind: OpKind::Add,
@@ -1356,7 +1371,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                     d: a,
                 },
                 12 => OpSpec::ClockGate {
-                    name: &nm,
+                    name: &nm_one,
                     clk: one,
                     en: one,
                     te: pick_any(&pool, 1),
@@ -1522,7 +1537,7 @@ fn named_seqs() -> (WordIr, WModuleId, [OpId; 3]) {
         .add_op(
             m,
             OpSpec::Reg {
-                name: "q",
+                name: "q[7:0]",
                 clk,
                 d,
                 en: None,
@@ -1533,7 +1548,16 @@ fn named_seqs() -> (WordIr, WModuleId, [OpId; 3]) {
         )
         .unwrap();
     let latch = ir
-        .add_op(m, OpSpec::Latch { name: "l", en, d }, None, None)
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "l[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let gate = ir
         .add_op(
@@ -1555,8 +1579,8 @@ fn named_seqs() -> (WordIr, WModuleId, [OpId; 3]) {
 fn sequential_names_are_wrd0121() {
     let (ir, _, [reg, latch, gate]) = named_seqs();
     ok(&ir);
-    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(reg)[1])), "q");
-    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(latch)[1])), "l");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(reg)[1])), "q[7:0]");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(latch)[1])), "l[7:0]");
     assert_eq!(ir.str(crate::StrId::new(ir.op_attr(gate)[1])), "g");
 
     // A repeated name: a latch called like the register.
@@ -1564,13 +1588,22 @@ fn sequential_names_are_wrd0121() {
     let en = ValueId::new(ir.op_results(OpId::new(1)).start);
     let d = ValueId::new(ir.op_results(OpId::new(2)).start);
     let twin = ir
-        .add_op(m, OpSpec::Latch { name: "q", en, d }, None, None)
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "q[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
         .unwrap();
     bad(
         &ir,
         "WRD0121",
         twin,
-        &format!("the name \"q\" of {twin} is already the name of {reg}"),
+        &format!("the name \"q[7:0]\" of {twin} is already the name of {reg}"),
     );
 
     // An empty name.
@@ -1581,6 +1614,14 @@ fn sequential_names_are_wrd0121() {
         .add_op(m, OpSpec::Latch { name: "", en, d }, None, None)
         .unwrap();
     bad(&ir, "WRD0121", blank, &format!("{blank} has no name"));
+
+    // A name that does not name the bits of the op: four bits named, eight in the op.
+    let (mut ir, m, [reg, ..]) = named_seqs();
+    let narrow = ir.intern("q[3:0]");
+    ir.ops_attr.set(reg.raw(), [0, narrow]);
+    bad(&ir, "WRD0121", reg, "\"q[3:0]\" of");
+    bad(&ir, "WRD0121", reg, "does not name its 8 bits");
+    let _ = m;
 
     // A name outside the string pool.
     let (mut ir, _, [reg, ..]) = named_seqs();
@@ -1595,7 +1636,7 @@ fn sequential_names_are_wrd0121() {
     ir.add_op(
         other,
         OpSpec::Reg {
-            name: "q",
+            name: "q[7:0]",
             clk,
             d,
             en: None,
@@ -1610,6 +1651,15 @@ fn sequential_names_are_wrd0121() {
     let en = ValueId::new(ir.op_results(OpId::new(1)).start);
     let d = ValueId::new(ir.op_results(OpId::new(2)).start);
     let m = ir.op_module(OpId::new(1));
-    ir.add_op(m, OpSpec::Latch { name: "q", en, d }, None, None)
-        .unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Latch {
+            name: "q[7:0]",
+            en,
+            d,
+        },
+        None,
+        None,
+    )
+    .unwrap();
 }

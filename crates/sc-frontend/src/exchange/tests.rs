@@ -520,6 +520,7 @@ fn every_kind() -> Exchange {
         width: 8,
         signed: false,
         four_state,
+        packed: vec![],
     };
     let module = Module {
         def: "all".into(),
@@ -613,6 +614,7 @@ fn every_kind() -> Exchange {
                 width: 1,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Array {
                 elem: 0,
@@ -634,16 +636,19 @@ fn every_kind() -> Exchange {
                 width: 16,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Bits {
                 width: 4,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Bits {
                 width: 9,
                 signed: true,
                 four_state: false,
+                packed: vec![],
             },
         ],
         modules: vec![module],
@@ -1150,6 +1155,7 @@ fn hostile_exchanges() {
                     width: w,
                     signed: false,
                     four_state: false,
+                    packed: vec![],
                 });
             }),
             &codes::TYPE_WIDTH,
@@ -1216,6 +1222,7 @@ fn hostile_exchanges() {
                 width: 1,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             });
             let (base, index) = (rd(e, 0, I8), rd(e, 0, I8));
             push(
@@ -1334,6 +1341,7 @@ fn hostile_exchanges() {
                 width: 8,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             1,
             2,
@@ -1568,6 +1576,7 @@ fn hostile_exchanges() {
                 width: 12,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             });
             let items = vec![rd(&mut ex, 0, I8), rd(&mut ex, 1, I4)];
             push(
@@ -1965,6 +1974,7 @@ fn the_first_failing_rule_wins() {
             width: 0,
             signed: false,
             four_state: false,
+            packed: vec![],
         });
     });
     assert_eq!(err(&bytes).code(), codes::SHARED_NODE);

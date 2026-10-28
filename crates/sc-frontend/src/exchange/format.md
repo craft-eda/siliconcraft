@@ -47,6 +47,13 @@ a table.
   worker does not know the pins of the cell. The worker writes `conn_names` only for connections
   by name, and reports a positional connection to an undefined module as an error, so an empty
   name never arrives (`RTL0127`). Lowering takes the ports from the loaded library.
+- A `bits` type has `packed`, the declared packed dimensions of the type, outermost first, each
+  as `[left, right]` (`logic [7:0]` is `[[7, 0]]`, `logic [0:7]` is `[[0, 7]]`, `logic
+  [3:0][7:0]` is `[[3, 0], [7, 0]]`). A type with no declared range, such as a scalar or `int`,
+  has none. The worker writes it for every `bits` type; lowering uses it only to name the bits
+  of registers, latches and clock gates by their declared index, and uses it only when the
+  sizes of the dimensions multiply to the width. An unpacked array dimension keeps its bounds
+  in `left` and `right` of the `array` type.
 - An unpacked struct has at least one field (`RTL0124`), so every aggregate holds bits and the
   number of leaves of a variable is at most its number of bits.
 - A variable of a net kind (`wire`, `tri`, `uwire`) with an `init` is a net declaration assignment
