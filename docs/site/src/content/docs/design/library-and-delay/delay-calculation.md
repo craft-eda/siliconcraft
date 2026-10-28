@@ -87,19 +87,19 @@ The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode t
 
 ### Measurement: the pinned designs
 
-`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (116, without `set_clock_groups`), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
+`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (108), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
 
 | Setting | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
-| before placement, `correlate`, `lumped`, `timing.wire = none` (against OpenSTA without parasitics) | 0.0007 (max 0.0042) | 0.0000 (max 0.0009) |
-| before placement, `estimate` (against OpenSTA without parasitics) | 674.42 | 383.91 |
-| placed, `correlate`, `ceff` (the defaults) | 185.77 | 5.37 |
-| placed, `correlate`, `lumped` | 354.83 | 17.72 |
-| placed, `estimate`, `ceff` | 3594.87 | 551.23 |
-| placed, `timing.wire = none` against OpenSTA with the wires | 3931.5 | 260.2 |
+| before placement, `correlate`, `lumped`, `timing.wire = none` (against OpenSTA without parasitics) | 0.0007 (max 0.0042) | 0.0000 (max 0.0008) |
+| before placement, `estimate` (against OpenSTA without parasitics) | 674.42 | 416.83 |
+| placed, `correlate`, `ceff` (the defaults) | 185.77 | 6.38 |
+| placed, `correlate`, `lumped` | 354.83 | 19.52 |
+| placed, `estimate`, `ceff` | 3594.87 | 607.07 |
+| placed, `timing.wire = none` against OpenSTA with the wires | 3931.5 | 263.4 |
 
 - `timing.delay_calc`: `estimate` is optimistic on both designs, by a median of 674 ps on Ibex before placement and 3.6 ns after. The cause is the gain clamp: the Ibex netlist has unbuffered nets of up to 84 sinks (a `nor2_1` driving 285 fF, gain about 119 against a fit sampled to 4.25), where the clamped estimate gives 209 ps and the table 3546 ps. `TIM0303` counts 25080 clamped queries before placement and 31352 after. With the gain left unclamped (an experiment, not this code) the Ibex error is a median of 54.7 ps (pessimistic) before placement and 193.8 ps after. `correlate` matches OpenSTA before placement at every endpoint within 0.0042 ps.
-- `timing.net_model`: `ceff` is closer to OpenSTA than `lumped` on both designs (185.77 against 354.83 ps on Ibex, 5.37 against 17.72 ps on the FIFO), on opposite sides: `ceff` is optimistic, `lumped` pessimistic. The rest of the `ceff` error on Ibex is the driver slew: the driver slew is the table at the final `Ceff`, and on the worst endpoint a `clkbuf_1` driving 47.5 fF gets a slew of 355 ps where OpenSTA has 552 ps (delay 296 against 334 ps). By wire length (the table below), the median absolute error of a stage with `ceff` is at most 1.5 ps up to 100 um and grows on longer nets, where `ceff` is fast and `lumped` slow by about the same amount; `lumped` is slow at every length.
+- `timing.net_model`: `ceff` is closer to OpenSTA than `lumped` on both designs (185.77 against 354.83 ps on Ibex, 6.38 against 19.52 ps on the FIFO), on opposite sides: `ceff` is optimistic, `lumped` pessimistic. The rest of the `ceff` error on Ibex is the driver slew: the driver slew is the table at the final `Ceff`, and on the worst endpoint a `clkbuf_1` driving 47.5 fF gets a slew of 355 ps where OpenSTA has 552 ps (delay 296 against 334 ps). By wire length (the table below), the median absolute error of a stage with `ceff` is at most 1.5 ps up to 100 um and grows on longer nets, where `ceff` is fast and `lumped` slow by about the same amount; `lumped` is slow at every length.
 
 Stage delay error by the wire length of the stage's net, `sc` minus OpenSTA, both on our SPEF, in ps: the median error and the median absolute error. A stage is a cell input pin, its output pin and the next pin of the worst path of an endpoint (the cell arc and the wire to that sink), compared where both tools have the same stage on the path of the same endpoint, each with its own input slew; length is the wire capacitance over the mean unit capacitance. `OpenSTA` is its median stage delay.
 
@@ -110,13 +110,13 @@ Stage delay error by the wire length of the stage's net, `sc` minus OpenSTA, bot
 | `ibex-small` | 30 to 100 | 19488 | 302.27 | 0.07 / 1.50 | 3.34 / 3.34 |
 | `ibex-small` | 100 to 300 | 23924 | 533.61 | -8.50 / 8.50 | 11.69 / 11.69 |
 | `ibex-small` | 300 and up | 8451 | 640.06 | -15.88 / 15.88 | 22.45 / 22.45 |
-| `cdc-fifo-gray` | 0 to 10 | 251 | 168.46 | 0.43 / 0.43 | 1.12 / 1.12 |
-| `cdc-fifo-gray` | 10 to 30 | 185 | 346.50 | -0.17 / 0.46 | 0.91 / 0.91 |
-| `cdc-fifo-gray` | 30 to 100 | 152 | 239.57 | -0.12 / 0.24 | 1.45 / 1.45 |
-| `cdc-fifo-gray` | 100 to 300 | 70 | 705.29 | -7.06 / 7.06 | 8.04 / 8.04 |
+| `cdc-fifo-gray` | 0 to 10 | 252 | 168.46 | 0.43 / 0.43 | 1.04 / 1.04 |
+| `cdc-fifo-gray` | 10 to 30 | 184 | 323.94 | -0.43 / 0.46 | 2.51 / 2.51 |
+| `cdc-fifo-gray` | 30 to 100 | 158 | 239.57 | -0.12 / 0.86 | 2.44 / 2.44 |
+| `cdc-fifo-gray` | 100 to 300 | 78 | 702.81 | -7.02 / 7.02 | 7.70 / 7.70 |
 
 The FIFO has no net of 300 um or more.
-- `timing.wire`: without wires the placed Ibex is off by a median of 3.9 ns (the FIFO by 260 ps), so `none` is for timing before placement only.
+- `timing.wire`: without wires the placed Ibex is off by a median of 3.9 ns (the FIFO by 263.4 ps), so `none` is for timing before placement only.
 - `wire.layers`: all layers (`0`, the default) give horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um; the lowest three layers give 0.000893 and 0.0847, 0.0381 and 0.0828. OpenSTA reads the same wires and OpenROAD gets the same unit RC, so the correlation cannot tell which layers the routes will use; that needs extraction from routed geometry. The knob stays `proposed`.
 
 ### Measurement: `timing.ceff_iterations`

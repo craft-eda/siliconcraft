@@ -3,16 +3,20 @@
 #
 # `endpoints` is the number of correlation endpoints of `sc`, and `reference_only` the endpoints
 # that a reference times and `sc` does not correlate, each with the kind `sc` gives it; both
-# must match exactly, so `sc` cannot stop timing an endpoint unseen. The rank correlations are
-# not stored: Spearman's rho must be at least 0.9 (the timing engine design, section 11) with
-# our SPEF and with the trees of OpenROAD. `pre_max_abs_ps` is the 1 ps of the timing engine
-# design (proposed there). Every other limit is `proposed`: 10 percent above the value a run
-# measured, which is next to it. Errors are in ps; `net_*` and `elmore_*` are relative errors
-# of our wires against the trees of OpenROAD, per net.
+# must match exactly, so `sc` cannot stop timing an endpoint unseen. The rank correlations of
+# `correlate` mode are not stored: Spearman's rho must be at least 0.9 (the timing engine
+# design, section 11) with our SPEF and with the trees of OpenROAD. The rank correlations of
+# `estimate` mode (`*_rho`) are held against regression while the estimate's gain clamp is
+# open: `proposed`, 0.02 below the value a run measured, which is next to it. `pre_max_abs_ps`
+# is the 1 ps of the timing engine design (proposed there). Every other limit is `proposed`:
+# 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
+# `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.
 
 [[design]]
 name = "ibex-small"
 endpoints = 2481
+pre_estimate_rho = 0.9763           # proposed; measured 0.9963
+estimate_rho = 0.9673               # proposed; measured 0.9873
 pre_max_abs_ps = 1.0                # proposed; measured 0.0042
 pre_estimate_median_abs_ps = 741.86 # proposed; measured 674.42
 spef_median_abs_ps = 204.35         # proposed; measured 185.77
@@ -29,12 +33,14 @@ kind = "clock_gate"
 
 [[design]]
 name = "cdc-fifo-gray"
-endpoints = 116
-pre_max_abs_ps = 1.0                # proposed; measured 0.0009
-pre_estimate_median_abs_ps = 422.30 # proposed; measured 383.91
-spef_median_abs_ps = 5.91           # proposed; measured 5.37
-estimate_median_abs_ps = 606.35     # proposed; measured 551.23
-openroad_median_abs_ps = 9.25       # proposed; measured 8.41
+endpoints = 108
+pre_estimate_rho = 0.9766           # proposed; measured 0.9966
+estimate_rho = 0.9395               # proposed; measured 0.9595
+pre_max_abs_ps = 1.0                # proposed; measured 0.0008
+pre_estimate_median_abs_ps = 458.51 # proposed; measured 416.83
+spef_median_abs_ps = 7.02           # proposed; measured 6.38
+estimate_median_abs_ps = 667.78     # proposed; measured 607.07
+openroad_median_abs_ps = 10.26      # proposed; measured 9.33
 net_c_median_rel = 0.0120           # proposed; measured 0.0109
 net_c_p99_rel = 0.1220              # proposed; measured 0.1109
 elmore_median_rel = 0.0321          # proposed; measured 0.0292

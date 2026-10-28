@@ -26,12 +26,10 @@
 //! reference times must be listed in the limits with the kind `sc` gives it (`reference_only`),
 //! so a change that makes `sc` stop timing an endpoint fails.
 //!
-//! The limits are in `bench/reference/timing.toml`: the rank correlations are the gate's 0.9,
-//! the error limits are `proposed` values above a measured run; a result beyond a limit
-//! fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
-//! limits are then not checked. `sc` does not resolve `set_clock_groups` yet (#201), so a
-//! design whose SDC has it runs on the copy without it that `bench ref-synth` writes. Every tool
-//! runs as a separate process. Not part of CI.
+//! The limits are in `bench/reference/timing.toml`: the rank correlations of `correlate` mode
+//! are the gate's 0.9, those of `estimate` mode and the error limits are `proposed` values
+//! next to a measured run; a result beyond a limit fails. `--set NAME=VALUE` passes a knob to every step of `sc` for a measurement; the
+//! limits are then not checked. Every tool runs as a separate process. Not part of CI.
 
 pub mod correlate;
 pub mod extract;
@@ -49,7 +47,7 @@ use serde::Deserialize;
 use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
 use self::extract::{Net, max_elmore, parse_spef};
 use self::stats::{Matched, match_by_name, median, quantile, spearman};
-use crate::ref_designs::{Pinned, pinned_designs, without_clock_groups};
+use crate::ref_designs::{Pinned, pinned_designs};
 
 /// The flow `sc` runs.
 const FLOW: &str = "bench/flows/timing-correlate.toml";
@@ -63,8 +61,9 @@ const RHO_MIN: f64 = 0.9;
 /// How many nets the extraction report lists.
 const WORST_NETS: usize = 20;
 
-/// The limits of one design: the endpoints, then values that must not be exceeded. The rank
-/// correlations are not stored: they are [`RHO_MIN`].
+/// The limits of one design: the endpoints, the rank correlations of `estimate` mode (at
+/// least), then values that must not be exceeded. The rank correlations of `correlate` mode are
+/// not stored: they are [`RHO_MIN`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -75,6 +74,8 @@ pub struct Limits {
     /// gives them.
     #[serde(default)]
     pub reference_only: Vec<RefOnly>,
+    pub pre_estimate_rho: f64,
+    pub estimate_rho: f64,
     pub pre_max_abs_ps: f64,
     pub pre_estimate_median_abs_ps: f64,
     pub spef_median_abs_ps: f64,
@@ -185,6 +186,14 @@ pub fn check(r: &Results, l: &Limits) -> Vec<String> {
     };
     at_least("rho (SPEF, correlate)", r.spef_rho, RHO_MIN);
     at_least("rho (OpenROAD)", r.openroad_rho, RHO_MIN);
+    // `estimate` mode is far from the references while #237 is open; its rank correlation is
+    // held against regression only.
+    at_least(
+        "rho (pre-placement, estimate)",
+        r.pre_estimate_rho,
+        l.pre_estimate_rho,
+    );
+    at_least("rho (SPEF, estimate)", r.estimate_rho, l.estimate_rho);
     let mut at_most = |what: &str, v: f64, max: f64| {
         if v.is_nan() || v > max {
             bad.push(format!("{what} is {v:.4}, above {max}"));
@@ -428,20 +437,6 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
     }
 }
 
-/// The SDC that both timers read: the pinned SDC, or its copy without `set_clock_groups`.
-fn sdc(root: &Path, d: &Pinned, work: &Path) -> Result<(PathBuf, bool)> {
-    let text = std::fs::read_to_string(root.join(&d.sdc))
-        .with_context(|| format!("cannot read {}", d.sdc))?;
-    Ok(match without_clock_groups(&text) {
-        Some(stripped) => {
-            let p = work.join("without_clock_groups.sdc");
-            std::fs::write(&p, stripped)?;
-            (p, true)
-        }
-        None => (root.join(&d.sdc), false),
-    })
-}
-
 /// Correlates one design and returns its numbers.
 #[allow(
     clippy::too_many_lines,
@@ -463,20 +458,11 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     }
     std::fs::create_dir_all(work.join("in"))?;
     std::fs::create_dir_all(work.join("out"))?;
-    let (sdc, stripped) = sdc(&t.root, d, &work)?;
+    let sdc = t.root.join(&d.sdc);
     std::os::unix::fs::symlink(&t.sclib, work.join("in/design.sclib"))?;
     std::os::unix::fs::symlink(&netlist, work.join("in/netlist.v"))?;
     std::os::unix::fs::symlink(&sdc, work.join("in/design.sdc"))?;
-    println!(
-        "{}: SDC {}{}",
-        d.name,
-        d.sdc,
-        if stripped {
-            " without set_clock_groups (sc does not resolve it yet, #201)"
-        } else {
-            ""
-        }
-    );
+    println!("{}: SDC {}", d.name, d.sdc);
     run_sc(t, &work)?;
     let out = work.join("out");
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
@@ -856,6 +842,8 @@ mod tests {
                 endpoint: "g/GATE".to_owned(),
                 kind: "clock_gate".to_owned(),
             }],
+            pre_estimate_rho: 0.8,
+            estimate_rho: 0.8,
             pre_max_abs_ps: 1.0,
             pre_estimate_median_abs_ps: 40.0,
             spef_median_abs_ps: 2.0,
@@ -907,6 +895,19 @@ mod tests {
             [
                 "rho (SPEF, correlate) is 0.8500, below 0.9",
                 "rho (OpenROAD) is 0.8900, below 0.9"
+            ]
+        );
+        // The estimate rank correlations are held at their stored limits.
+        let r = Results {
+            pre_estimate_rho: 0.79,
+            estimate_rho: 0.75,
+            ..good()
+        };
+        assert_eq!(
+            check(&r, &l),
+            [
+                "rho (pre-placement, estimate) is 0.7900, below 0.8",
+                "rho (SPEF, estimate) is 0.7500, below 0.8"
             ]
         );
         let r = Results {
