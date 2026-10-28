@@ -1,0 +1,29 @@
+---
+title: Formats and IO
+description: The readers and writers for netlists, placements, constraints and parasitics.
+---
+
+This group covers how designs enter and leave the tool. Readers classify every construct of their format and write into the database in one transaction. Writers take a snapshot. The timing and placement groups get their file data through these pages.
+
+```mermaid
+flowchart LR
+  vin["Verilog netlist"] --> db["Design database"]
+  din["DEF"] --> db
+  bin["Bookshelf"] --> bm["Bookshelf masters"]
+  bm -->|"synthetic library"| db
+  bin --> db
+  sdc["SDC file"] -->|"typed commands"| db
+  db --> ties["Tie cells"]
+  ties -->|"no constant nets"| out["DEF and Bookshelf writers"]
+  db --> vout["Verilog writer"]
+  db -->|"net parasitics"| spef["SPEF writer"]
+```
+
+## Pages, in reading order
+
+1. [Verilog netlists](/design/formats-and-io/verilog-netlists/): the structural gate-level reader, loader and writer.
+2. [DEF import](/design/formats-and-io/def-import/): the commands that read and write DEF.
+3. [Bookshelf masters](/design/formats-and-io/bookshelf-masters/): how a design without a cell library gets masters.
+4. [Tie cells](/design/formats-and-io/tie-cells/): the step that removes constant nets before DEF or Bookshelf is written.
+5. [SDC reader](/design/formats-and-io/sdc-reader/): the Tcl subset that the constraint reader accepts.
+6. [SPEF writer](/design/formats-and-io/spef-writer/): the parasitics writer.

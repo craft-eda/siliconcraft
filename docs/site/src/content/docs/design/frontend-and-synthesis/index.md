@@ -1,0 +1,29 @@
+---
+title: Frontend and synthesis
+description: From RTL to the Word IR, the Bit IR, and the reference flow for comparison.
+---
+
+This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. No command converts the Word IR into the Bit IR yet. The reference synthesis and the pinned designs give the benchmarks something to compare with.
+
+```mermaid
+flowchart LR
+  src["RTL sources"] -->|"rtl.read"| rtl["rtl extension"]
+  rtl -->|"synth.elaborate"| wk["Elaboration worker"]
+  wk -->|"slang exchange"| low["RTL lowering"]
+  low --> word["Word IR"]
+  word --- bit["Bit IR"]
+  sat["SAT solving"] -.->|"equivalence, sweeping"| bit
+  src --> ref["Reference synthesis"]
+  ref -->|"gate-level netlists"| pin["Pinned designs"]
+```
+
+## Pages, in reading order
+
+1. [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/): the two commands, the worker and the exchange.
+2. [RTL lowering](/design/frontend-and-synthesis/rtl-lowering/): how expressions, modules, instances and procedures lower.
+3. [Word IR](/design/frontend-and-synthesis/word-ir/): the word-level circuit.
+4. [Bit IR](/design/frontend-and-synthesis/bit-ir/): the 2-state bit-level circuit.
+5. [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/): the open reference flow for the benchmarks.
+6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
+
+The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

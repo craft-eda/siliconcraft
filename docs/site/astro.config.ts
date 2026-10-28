@@ -3,6 +3,7 @@ import react from "@astrojs/react";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import mermaid from "astro-mermaid";
+import starlightLinksValidator from "starlight-links-validator";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
@@ -19,6 +20,8 @@ export default defineConfig({
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     starlight({
       title: "SiliconCraft",
+      // Fails the build on a broken internal link or anchor.
+      plugins: [starlightLinksValidator()],
       customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],
       head: [{ tag: "script", attrs: { src: "/coverage-filter.js", defer: true } }],
       sidebar: [
@@ -26,7 +29,100 @@ export default defineConfig({
         { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
         { label: "Formats", items: [{ autogenerate: { directory: "formats" } }] },
         { label: "Crates", items: [{ autogenerate: { directory: "crates" } }] },
-        { label: "Design", items: [{ autogenerate: { directory: "design" } }] },
+        {
+          label: "Design",
+          items: [
+            "design",
+            {
+              label: "Platform and database",
+              collapsed: true,
+              items: [
+                "design/platform",
+                "design/platform/names-and-buses",
+                "design/platform/instance-pin-lists",
+                "design/platform/route-segments",
+                "design/platform/extension-sections",
+                "design/platform/worker-processes",
+                "design/platform/sat-solving",
+              ],
+            },
+            {
+              label: "Formats and IO",
+              collapsed: true,
+              items: [
+                "design/formats-and-io",
+                "design/formats-and-io/verilog-netlists",
+                "design/formats-and-io/def-import",
+                "design/formats-and-io/bookshelf-masters",
+                "design/formats-and-io/tie-cells",
+                "design/formats-and-io/sdc-reader",
+                "design/formats-and-io/spef-writer",
+              ],
+            },
+            {
+              label: "Frontend and synthesis",
+              collapsed: true,
+              items: [
+                "design/frontend-and-synthesis",
+                "design/frontend-and-synthesis/rtl-frontend",
+                "design/frontend-and-synthesis/rtl-lowering",
+                "design/frontend-and-synthesis/word-ir",
+                "design/frontend-and-synthesis/bit-ir",
+                "design/frontend-and-synthesis/reference-synthesis",
+                "design/frontend-and-synthesis/pinned-designs",
+              ],
+            },
+            {
+              label: "Library and delay",
+              collapsed: true,
+              items: [
+                "design/library-and-delay",
+                "design/library-and-delay/library-identity",
+                "design/library-and-delay/library-sets",
+                "design/library-and-delay/delay-model",
+                "design/library-and-delay/delay-calculation",
+              ],
+            },
+            {
+              label: "Timing",
+              collapsed: true,
+              items: [
+                "design/timing",
+                "design/timing/timing-engine",
+                "design/timing/timing-graph",
+                "design/timing/constraint-model",
+                "design/timing/constraint-resolution",
+                "design/timing/steiner-trees",
+                "design/timing/incremental-timing",
+                "design/timing/timing-correlation",
+              ],
+            },
+            {
+              label: "Floorplan and placement",
+              collapsed: true,
+              items: [
+                "design/floorplan-and-placement",
+                "design/floorplan-and-placement/floorplan-init",
+                "design/floorplan-and-placement/placement-model",
+                "design/floorplan-and-placement/global-placement",
+                "design/floorplan-and-placement/legalisation",
+                "design/floorplan-and-placement/detailed-placement",
+              ],
+            },
+            {
+              label: "Tools and UI",
+              collapsed: true,
+              items: [
+                "design/tools-and-ui",
+                "design/tools-and-ui/step-contracts",
+                "design/tools-and-ui/flows-and-step-hashes",
+                "design/tools-and-ui/run-directory-and-resume",
+                "design/tools-and-ui/interactive-shell",
+                "design/tools-and-ui/terminal-dashboard",
+              ],
+            },
+          ],
+        },
         { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
