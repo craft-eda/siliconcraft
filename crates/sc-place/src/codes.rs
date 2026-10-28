@@ -160,8 +160,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: UNPLACED_FIXED,
-        summary: "fixed-class instance is not placed",
-        explanation: "An instance of a block, pad, cover or ring master has no location. Placement does not place these; give each a fixed location before placing. The message names the first one and the total. Severity: error.",
+        summary: "pad, cover or ring instance is not placed",
+        explanation: "An instance of a pad, cover or ring master has no location. Placement does not place these; give each a fixed location before placing. An unplaced block is not this error: it is a movable macro. The message names the first one and the total. Severity: error.",
     },
     CodeInfo {
         code: HIERARCHICAL,

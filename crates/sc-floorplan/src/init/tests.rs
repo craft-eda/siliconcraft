@@ -806,7 +806,8 @@ fn with_blocks(blocks: usize, estimated: bool) -> Db {
     let mut t = db.begin();
     let top = t.design().top.unwrap();
     for i in 0..blocks {
-        t.add_inst(&format!("m{i}"), top, MasterRef::LibCell(blk)).unwrap();
+        t.add_inst(&format!("m{i}"), top, MasterRef::LibCell(blk))
+            .unwrap();
     }
     let _ = t.commit("blocks");
     db
@@ -828,10 +829,19 @@ fn movable_blocks_add_their_area_to_the_core() {
     assert_eq!(plan.cell_area_dbu2, 1600);
     assert_eq!(plan.macro_area_dbu2, 20_000);
     assert_eq!(plan.macro_count, 2);
-    assert_eq!(plan.core, Rect { lo: p(0, 0), hi: p(150, 300) });
-    assert!(plan.macros.is_empty(), "movable blocks are left to the placer");
-    assert!(plan.estimated_masters.is_empty());
-    assert!(plan.notes.is_empty());
+    assert_eq!(
+        plan.core,
+        Rect {
+            lo: p(0, 0),
+            hi: p(150, 300)
+        }
+    );
+    assert!(
+        plan.macros.is_empty(),
+        "movable blocks are left to the placer"
+    );
+    assert_eq!(plan.estimated_masters, Vec::<String>::new());
+    assert_eq!(plan.notes.len(), 0);
 }
 
 #[test]
@@ -839,7 +849,10 @@ fn fixed_blocks_are_packed_along_the_bottom_edge() {
     // The core is 150 by 300: one block fits at x = 0, the next at x = 100 does not (200 > 150),
     // so it starts a shelf above the first, 100 DBU up.
     let db = with_blocks(2, false);
-    let p3 = InitParams { macros: Some(MacroMode::Fixed), ..params() };
+    let p3 = InitParams {
+        macros: Some(MacroMode::Fixed),
+        ..params()
+    };
     let plan = plan(&db, &p3).unwrap();
     let at: Vec<(i32, i32)> = plan.macros.iter().map(|m| (m.at.x, m.at.y)).collect();
     assert_eq!(at, [(0, 0), (0, 100)]);
@@ -860,7 +873,10 @@ fn a_block_larger_than_the_core_is_flp0016() {
     };
     let (c, m) = code(plan(&db, &params));
     assert_eq!(c, "FLP0016");
-    assert!(m.starts_with("block m0 (blk, 100 by 100 DBU) is larger than the core of "), "{m}");
+    assert!(
+        m.starts_with("block m0 (blk, 100 by 100 DBU) is larger than the core of "),
+        "{m}"
+    );
 }
 
 #[test]
@@ -881,10 +897,19 @@ fn fixed_blocks_that_do_not_fit_together_are_flp0016() {
 
 #[test]
 fn pads_are_still_flp0005_with_macros_set() {
-    let db = design_with(unit(), vec![master("padc", MasterClass::Pad, p(10, 10))], "padc", 1, 0);
+    let db = design_with(
+        unit(),
+        vec![master("padc", MasterClass::Pad, p(10, 10))],
+        "padc",
+        1,
+        0,
+    );
     let (c, m) = code(plan(&db, &movable()));
     assert_eq!(c, "FLP0005");
-    assert!(m.ends_with("1 such instances; remove them from the netlist"), "{m}");
+    assert!(
+        m.ends_with("1 such instances; remove them from the netlist"),
+        "{m}"
+    );
 }
 
 #[test]

@@ -121,11 +121,29 @@ note = "sc-io `liberty/`; construct inventory and coverage page"
 
 [[capability]]
 area = "Formats"
-name = "Liberty buses, 3D tables, CCS and ECSM, OCV tables, include_file"
+name = "Liberty buses and bundles"
+need = "Read the bus pins of memories and multibit cells"
+reference = "OpenSTA liberty reader"
+status = "done"
+issues = [486]
+note = "sc-io reads `type`, `bus` and `bundle` groups; sc-libbuild expands the members to bit pins"
+
+[[capability]]
+area = "Formats"
+name = "Liberty 3D tables, CCS and ECSM, OCV tables, include_file"
 need = "Current-source models and variation tables"
 reference = "OpenSTA (CCS, OCV tables)"
 status = "planned"
 issues = [36]
+
+[[capability]]
+area = "Formats"
+name = "Abstract black-box SRAM views (generated LEF and Liberty)"
+need = "Place and time a design for a process with no memory macro"
+reference = "bsg_fakeram, FakeRAM2.0, OpenRAM"
+status = "in-progress"
+issues = [402, 483, 484, 485]
+note = "`cargo xtask sram`: sky130 model fitted to OpenRAM macros, views marked as estimated in the reports; one corner, error bounds on the design page"
 
 [[capability]]
 area = "Formats"
@@ -497,7 +515,7 @@ need = "Auto-size from cell area and utilisation"
 reference = "ifp"
 status = "done"
 issues = [183]
-note = "`floorplan.init`, sc-floorplan"
+note = "`floorplan.init`, sc-floorplan; block instances as movable or fixed macros"
 
 [[capability]]
 area = "Floorplanning"

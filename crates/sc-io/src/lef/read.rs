@@ -854,12 +854,15 @@ impl<'a> Reader<'a> {
             }
             "PROPERTY" => {
                 // `PROPERTY name value ;`, or several name and value pairs.
-                if args.is_empty() || args.len() % 2 != 0 {
+                if args.is_empty() || !args.len().is_multiple_of(2) {
                     return Err(bad("expected `name value` pairs", span));
                 }
                 let mut pairs = Vec::with_capacity(args.len() / 2);
                 for pair in args.chunks(2) {
-                    pairs.push((self.text(pair[0])?.to_owned(), self.text(pair[1])?.to_owned()));
+                    pairs.push((
+                        self.text(pair[0])?.to_owned(),
+                        self.text(pair[1])?.to_owned(),
+                    ));
                 }
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.properties.extend(pairs);
@@ -1622,7 +1625,8 @@ END m
 
     #[test]
     fn macro_properties_are_kept_in_file_order() {
-        let src = "MACRO m\n PROPERTY sc_abstract \"fit v1 area=25%\" ;\n PROPERTY a 1 b two ;\nEND m\n";
+        let src =
+            "MACRO m\n PROPERTY sc_abstract \"fit v1 area=25%\" ;\n PROPERTY a 1 b two ;\nEND m\n";
         let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
         assert!(d.is_empty(), "{d:?}");
         let m = &lef.macros[0];
@@ -1646,7 +1650,9 @@ END m
 
     #[test]
     fn a_macro_property_needs_name_value_pairs() {
-        let d = read(b"MACRO m\n PROPERTY lonely ;\nEND m\n", "t.lef").err().unwrap();
+        let d = read(b"MACRO m\n PROPERTY lonely ;\nEND m\n", "t.lef")
+            .err()
+            .unwrap();
         assert_eq!(codes(&d), vec!["LEF0005"]);
         assert!(d[0].message.contains("name value"), "{}", d[0].message);
     }

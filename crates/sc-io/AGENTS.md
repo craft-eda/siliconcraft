@@ -18,6 +18,9 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - SDC: a skipped construct that changes no timing result, only adds pessimism or is not a timing check is a folded note (`SDC0003`). One that the timing spec accepts, an issue tracks and that can leave timing optimistic is a folded warning that names its issue (`SDC0015`, `Support::Warned`). Any other construct that can make timing optimistic or let a violation go unreported is an error, and so is Tcl beyond the subset (#141): never evaluate it to a nearby value. Limits on nesting, lists and variable expansion give `SDC0009`. The constraint model holds no current instance and no hierarchy separator, so the reader rewrites names to the model's form (levels joined by `/`, from the top) and gives `SDC0016` for an object it cannot resolve relative to the current instance and `SDC0017` for a name the separator makes ambiguous (see `design/formats-and-io/sdc-reader.mdx`).
 - Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets.
 - Nesting is capped at `MAX_DEPTH`; deeper input gives `LIB0002`.
+- Liberty `type`, `bus` and `bundle` groups are read (`Library.types`, `Cell.buses`, `bus_naming_style` at library and cell level); the reader does not expand them, `sc-libbuild` does. A `bus` or `bundle` takes the rows of `pin` for every name it has no row of its own for (`liberty::constructs::find`; Reference Manual p129 and p138). Tests on the efabless sky130 SRAM macros read their files unmodified (`tests/sram_macros.rs`, needs `SC_SKY130_SRAM`).
+- The LEF reader keeps `MACRO PROPERTY` as (name, value) pairs; `sc_abstract` marks an abstract estimated view (`Macro::is_abstract`).
+- The Verilog loader connects a bus port of a library cell by its bit pins `name[n]` (highest number first); a library cell has no declared range, so the order is a convention (see `verilog-netlists.md`).
 
 ## Recurring mistakes
 

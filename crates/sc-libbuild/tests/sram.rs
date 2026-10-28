@@ -65,9 +65,16 @@ fn the_32x256_macro_has_bit_pins_and_its_arcs() {
             .collect()
     };
     let d = kinds("din0[5]");
-    assert!(d.contains(&ArcKind::SetupRising) && d.contains(&ArcKind::HoldRising), "{d:?}");
+    assert!(
+        d.contains(&ArcKind::SetupRising) && d.contains(&ArcKind::HoldRising),
+        "{d:?}"
+    );
     let q = kinds("dout0[7]");
-    assert_eq!(q, [ArcKind::FallingEdge], "one clock-to-q arc per output bit");
+    assert_eq!(
+        q,
+        [ArcKind::FallingEdge],
+        "one clock-to-q arc per output bit"
+    );
 }
 
 #[test]

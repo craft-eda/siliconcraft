@@ -15,7 +15,8 @@ pub const MACROS: [&str; 3] = [
 ];
 
 /// The repository and commit of the pinned data (`nix/sky130-sram.nix`).
-pub const SOURCE: &str = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511";
+pub const SOURCE: &str =
+    "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511";
 
 /// One calibration point, from any source.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +93,9 @@ pub struct Macro {
 }
 
 fn first(v: &[sc_io::num::Num]) -> Result<f64> {
-    v.first().map(|n| n.value).ok_or_else(|| anyhow!("empty table"))
+    v.first()
+        .map(|n| n.value)
+        .ok_or_else(|| anyhow!("empty table"))
 }
 
 fn three(v: &[sc_io::num::Num]) -> Result<[f64; 3]> {
@@ -109,14 +112,19 @@ fn shape(name: &str) -> Result<(u32, u32)> {
         .split('_')
         .find(|p| p.contains('x') && p.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .ok_or_else(|| anyhow!("no NxM in {name}"))?;
-    let (b, w) = part.split_once('x').ok_or_else(|| anyhow!("no NxM in {name}"))?;
+    let (b, w) = part
+        .split_once('x')
+        .ok_or_else(|| anyhow!("no NxM in {name}"))?;
     Ok((w.parse()?, b.parse()?))
 }
 
 fn cell_leakage(lib_text: &str) -> Result<f64> {
     for line in lib_text.lines() {
         if let Some(rest) = line.trim().strip_prefix("cell_leakage_power") {
-            let v = rest.trim_start_matches([' ', ':']).trim_end_matches(';').trim();
+            let v = rest
+                .trim_start_matches([' ', ':'])
+                .trim_end_matches(';')
+                .trim();
             return v.parse().context("cell_leakage_power");
         }
     }
@@ -128,19 +136,25 @@ fn log_shape(log: &str) -> Result<(u32, u32, u32)> {
     let mut array = None;
     let mut mux = None;
     for line in log.lines() {
-        if array.is_none() {
-            if let Some(rest) = line.split("bitcell_array/__init__]: Creating bitcell_array ").nth(1) {
-                let (r, c) = rest.split_once(" x ").ok_or_else(|| anyhow!("array line"))?;
-                array = Some((r.trim().parse()?, c.trim().parse()?));
-            }
+        if array.is_none()
+            && let Some(rest) = line
+                .split("bitcell_array/__init__]: Creating bitcell_array ")
+                .nth(1)
+        {
+            let (r, c) = rest
+                .split_once(" x ")
+                .ok_or_else(|| anyhow!("array line"))?;
+            array = Some((r.trim().parse()?, c.trim().parse()?));
         }
-        if mux.is_none() {
-            if let Some(rest) = line.strip_prefix("Words per row: ") {
-                mux = Some(rest.trim().parse()?);
-            }
+        if mux.is_none()
+            && let Some(rest) = line.strip_prefix("Words per row: ")
+        {
+            mux = Some(rest.trim().parse()?);
         }
     }
-    let ((r, c), m) = array.zip(mux).ok_or_else(|| anyhow!("array shape not in the log"))?;
+    let ((r, c), m) = array
+        .zip(mux)
+        .ok_or_else(|| anyhow!("array shape not in the log"))?;
     Ok((r, c, m))
 }
 
@@ -171,7 +185,9 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     let (words, bits) = shape(name)?;
     let (rows, cols, mux) = log_shape(&log)?;
     if rows * mux != words || cols != bits * mux {
-        bail!("{name}: log array {rows} x {cols} with {mux} words per row does not match {words} x {bits}");
+        bail!(
+            "{name}: log array {rows} x {cols} with {mux} words per row does not match {words} x {bits}"
+        );
     }
     let dout = pin(cell, "dout0")?;
     let table = |kind: TableKind| -> Result<(Vec<sc_io::num::Num>, String)> {
@@ -288,8 +304,14 @@ mod tests {
 
     #[test]
     fn shape_reads_bits_then_words() {
-        assert_eq!(shape("sky130_sram_1kbyte_1rw1r_32x256_8").unwrap(), (256, 32));
-        assert_eq!(shape("sky130_sram_1kbyte_1rw1r_8x1024_8").unwrap(), (1024, 8));
+        assert_eq!(
+            shape("sky130_sram_1kbyte_1rw1r_32x256_8").unwrap(),
+            (256, 32)
+        );
+        assert_eq!(
+            shape("sky130_sram_1kbyte_1rw1r_8x1024_8").unwrap(),
+            (1024, 8)
+        );
     }
 
     #[test]

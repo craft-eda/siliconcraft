@@ -159,7 +159,12 @@ impl Quantity {
             ),
             Quantity::Leakage => (
                 2,
-                vec![vec![Bits], vec![Bits, One], vec![Bits, Width], vec![Cells, Cols]],
+                vec![
+                    vec![Bits],
+                    vec![Bits, One],
+                    vec![Bits, Width],
+                    vec![Cells, Cols],
+                ],
             ),
         }
     }
@@ -177,9 +182,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
         b.swap(col, piv);
         for r in col + 1..n {
             let f = a[r][col] / a[col][col];
-            for c in col..n {
-                let v = a[col][c];
-                a[r][c] -= f * v;
+            let pivot_row = a[col].clone();
+            for (x, p) in a[r].iter_mut().zip(&pivot_row).skip(col) {
+                *x -= f * p;
             }
             let v = b[col];
             b[r] -= f * v;

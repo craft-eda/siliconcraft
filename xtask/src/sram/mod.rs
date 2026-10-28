@@ -8,20 +8,35 @@
 //!
 //! Design page: `design/sram-abstract-views`.
 
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "microns, database units and counts are far below 2^52"
+)]
+#![allow(
+    clippy::doc_markdown,
+    reason = "the docs name OpenRAM, OpenSTA and similar words"
+)]
+#![allow(
+    clippy::many_single_char_names,
+    reason = "x, y, w, h and similar in geometry code"
+)]
+
 mod calibrate;
 mod data;
 mod demo;
 mod fit;
-mod views;
 mod profile;
+mod views;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 
-pub use views::{Tech, generate, parse_spec};
 pub use profile::Profile;
+pub use views::{Tech, generate, parse_spec};
 
 /// The `sram` actions.
 #[derive(Subcommand)]
@@ -102,7 +117,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             out,
             check,
             report,
-        } => fit_cmd(root, extra.as_deref(), out.as_deref(), *check, report.as_deref()),
+        } => fit_cmd(
+            root,
+            extra.as_deref(),
+            out.as_deref(),
+            *check,
+            report.as_deref(),
+        ),
         Action::Gen {
             spec,
             out_dir,
@@ -137,7 +158,9 @@ fn fit_cmd(
     report: Option<&Path>,
 ) -> Result<()> {
     let extra = match extra {
-        Some(p) => data::read_extra(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?)?,
+        Some(p) => {
+            data::read_extra(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?)?
+        }
         None => Vec::new(),
     };
     let fitted = calibrate::run(&sky130_sram()?, &extra)?;
@@ -150,13 +173,19 @@ fn fit_cmd(
          # design/sram-abstract-views. The [[efabless]] rows are Apache-2.0 data of\n\
          # efabless/sky130_sram_macros; the fit also used {} further points that are not stored.\n{}",
         extra.len(),
-        toml::to_string_pretty(&fitted.profile)?
+        inline_arrays(&toml::to_string_pretty(&fitted.profile)?)
     );
-    let path = out.map_or_else(|| data_dir(root).join("sky130-openram-v1.toml"), Path::to_path_buf);
+    let path = out.map_or_else(
+        || data_dir(root).join("sky130-openram-v1.toml"),
+        Path::to_path_buf,
+    );
     if check {
         let have = std::fs::read_to_string(&path)?;
         if have != text {
-            bail!("{} differs from the fit; run `cargo xtask sram fit`", path.display());
+            bail!(
+                "{} differs from the fit; run `cargo xtask sram fit`",
+                path.display()
+            );
         }
         println!("{} is current", path.display());
     } else {
@@ -164,6 +193,29 @@ fn fit_cmd(
         println!("wrote {}", path.display());
     }
     Ok(())
+}
+
+/// Puts each array that the TOML writer breaks over lines on one line, as `taplo fmt` does
+/// for arrays that fit the column width.
+fn inline_arrays(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.ends_with(" = [") {
+            let mut items = Vec::new();
+            for l in lines.by_ref() {
+                if l.trim() == "]" {
+                    break;
+                }
+                items.push(l.trim().trim_end_matches(',').to_owned());
+            }
+            let _ = writeln!(out, "{line}{}]", items.join(", "));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn gen_cmd(spec: &Path, out_dir: &Path, tech_lef: &Path, force: bool) -> Result<()> {
@@ -232,12 +284,26 @@ mod tests {
     }
 
     #[test]
+    fn arrays_are_put_on_one_line() {
+        let t = "a = 1\nx = [\n    0.5,\n    2.0,\n]\nb = 2\n";
+        assert_eq!(inline_arrays(t), "a = 1\nx = [0.5, 2.0]\nb = 2\n");
+    }
+
+    #[test]
     fn the_builtin_profile_parses_and_has_the_three_efabless_rows() {
         let p = Profile::builtin();
         assert_eq!(p.profile.name, "sky130-openram-v1");
         assert_eq!(p.efabless.len(), 3);
         assert!(p.efabless.iter().all(|r| r.licence == "Apache-2.0"));
-        for q in ["area", "height", "clock_to_q", "leakage", "setup", "hold", "input_cap"] {
+        for q in [
+            "area",
+            "height",
+            "clock_to_q",
+            "leakage",
+            "setup",
+            "hold",
+            "input_cap",
+        ] {
             assert!(p.error(q).is_some(), "{q}");
         }
     }
@@ -274,7 +340,10 @@ mod tests {
         assert!(outs.len() >= 4);
         for (name, text) in outs {
             let have = std::fs::read_to_string(dir.join(&name)).unwrap();
-            assert!(have == text, "{name} differs; run `cargo xtask sram golden --bless`");
+            assert!(
+                have == text,
+                "{name} differs; run `cargo xtask sram golden --bless`"
+            );
         }
     }
 
@@ -294,7 +363,13 @@ mod tests {
             "test",
         )
         .unwrap_or_else(|d| panic!("{name}: {d:?}"));
-        let m = b.library.masters.iter().find(|m| m.name == name).unwrap().clone();
+        let m = b
+            .library
+            .masters
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .clone();
         (m, b.diags)
     }
 
@@ -303,25 +378,51 @@ mod tests {
         use sc_api::diag::Severity;
         use sc_db::library::{ArcKind, MasterClass, PinDirection};
         let (m, diags) = build_golden("sc_sram_256x32_1rw1r");
-        assert!(diags.iter().all(|d| d.severity() != Severity::Error), "{diags:?}");
-        let marker: Vec<_> = diags.iter().filter(|d| d.code().as_str() == "LB0060").collect();
+        assert!(
+            diags.iter().all(|d| d.severity() != Severity::Error),
+            "{diags:?}"
+        );
+        let marker: Vec<_> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "LB0060")
+            .collect();
         assert_eq!(marker.len(), 1);
-        assert!(marker[0].message.contains("area +-27%"), "{}", marker[0].message);
+        assert!(
+            marker[0].message.contains("area +-27%"),
+            "{}",
+            marker[0].message
+        );
         assert!(m.estimated);
         assert_eq!(m.class, MasterClass::Block);
         // The size is whole sites and rows, and the Liberty area is the LEF area.
         assert_eq!(m.size.x % 460, 0);
         assert_eq!(m.size.y % 2720, 0);
         let area = f64::from(m.size.x) * f64::from(m.size.y) / 1e6;
-        assert!((m.area_um2.unwrap() - area).abs() < 1e-6, "{:?} {area}", m.area_um2);
+        assert!(
+            (m.area_um2.unwrap() - area).abs() < 1e-6,
+            "{:?} {area}",
+            m.area_um2
+        );
         // 32 din, 4 wmask, 32 dout0, 3 + 8 port 0 control and address, 32 dout1, 2 + 8 port 1,
         // and two supplies.
         assert_eq!(m.pins.len(), 32 + 4 + 32 + 3 + 8 + 32 + 2 + 8 + 2);
-        let outputs = m.pins.iter().filter(|p| p.direction == PinDirection::Output).count();
-        let clock_to_q = m.arcs.iter().filter(|a| a.kind == ArcKind::FallingEdge).count();
+        let outputs = m
+            .pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Output)
+            .count();
+        let clock_to_q = m
+            .arcs
+            .iter()
+            .filter(|a| a.kind == ArcKind::FallingEdge)
+            .count();
         assert_eq!(outputs, 64);
         assert_eq!(clock_to_q, 64);
-        let setups = m.arcs.iter().filter(|a| a.kind == ArcKind::SetupRising).count();
+        let setups = m
+            .arcs
+            .iter()
+            .filter(|a| a.kind == ArcKind::SetupRising)
+            .count();
         assert_eq!(setups, 32 + 4 + 8 + 2 + 8 + 1, "every input but the clocks");
     }
 
@@ -334,7 +435,11 @@ mod tests {
                 assert!(!p.name.starts_with(second), "{}", p.name);
             }
         }
-        assert!(diags.iter().all(|d| d.severity() != sc_api::diag::Severity::Error));
+        assert!(
+            diags
+                .iter()
+                .all(|d| d.severity() != sc_api::diag::Severity::Error)
+        );
         // No mask pins either.
         assert!(m.pins.iter().all(|p| !p.name.starts_with("wmask")));
     }

@@ -204,24 +204,52 @@ fn no_rows_is_plc0001() {
     assert_eq!(e.code().as_str(), NO_ROWS.as_str());
 }
 
-#[test]
-fn unplaced_fixed_is_plc0002() {
+fn unplaced_macro(class: Option<sc_db::library::MasterClass>) -> sc_db::Db {
     let parts = Parts {
         nodes: nodes(&[("c", 2, 4, false), ("macro", 6, 6, true)]),
         nets: nets_text(&[&[("c", 0.0, 0.0), ("macro", 0.0, 0.0)]]),
         pl: pl(&[("c", 0, 0, false), ("macro", 10, 0, true)]),
         scl: scl(&[(0, 4, 1, 0, 40)]),
     };
-    let mut db = design(&parts);
+    let mut db = load_db(&parts, |lib| {
+        if let Some(class) = class {
+            let m = lib
+                .masters
+                .iter_mut()
+                .find(|m| m.size.x == 6 && m.size.y == 6)
+                .expect("the macro master");
+            m.class = class;
+        }
+    });
     let mac = inst(&db, "macro");
     let mut t = db.begin();
     t.place(mac, Point::default(), Orient::N, PlaceStatus::Unplaced)
         .unwrap();
     let _ = t.commit("unplace");
+    db
+}
+
+#[test]
+fn unplaced_pad_is_plc0002() {
+    let db = unplaced_macro(Some(sc_db::library::MasterClass::Pad));
     let e = model_err(&db);
     assert_eq!(e.code().as_str(), UNPLACED_FIXED.as_str());
     assert!(e.message.contains("`macro`"), "{}", e.message);
     assert!(e.message.contains("(1 in all)"), "{}", e.message);
+    assert!(
+        e.message.contains("pad, cover or ring master"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn an_unplaced_block_is_a_movable_macro() {
+    let db = unplaced_macro(None);
+    let (m, _) = model(&db);
+    let i = obj(&m, "macro");
+    assert!(m.objs.movable[i]);
+    assert!(m.objs.multi_row[i], "6 high on rows 4 high");
 }
 
 #[test]

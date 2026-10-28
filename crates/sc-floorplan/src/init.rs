@@ -491,7 +491,10 @@ fn cell_area(
                             estimated: m.estimated,
                         });
                     }
-                    MasterClass::Block | MasterClass::Pad | MasterClass::Cover | MasterClass::Ring => {
+                    MasterClass::Block
+                    | MasterClass::Pad
+                    | MasterClass::Cover
+                    | MasterClass::Ring => {
                         rejected.push(format!("{name} ({}, {:?})", m.name, m.class));
                     }
                     _ => {

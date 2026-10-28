@@ -129,7 +129,11 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
                         c.len(),
                         f.in_sample_max(),
                         f.loo_max(),
-                        if c.len() > max_terms { "  (too many terms)" } else { "" }
+                        if c.len() > max_terms {
+                            "  (too many terms)"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 None => {
@@ -155,11 +159,7 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
     ] {
         let _ = writeln!(report, "chosen {}: {}", q.name(), f.describe());
         for (p, (a, b)) in points.iter().zip(f.in_sample.iter().zip(&f.loo)) {
-            let _ = writeln!(
-                report,
-                "  {:42} in-sample {a:7.1}  loo {b:7.1}",
-                p.name
-            );
+            let _ = writeln!(report, "  {:42} in-sample {a:7.1}  loo {b:7.1}", p.name);
         }
     }
 
@@ -181,7 +181,14 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
         .map(|k| mean(&col(&|m| m.transition_ns[k])))
         .collect();
     for m in &macros {
-        if m.slew_ns != macros[0].slew_ns || m.load_pf != macros[0].load_pf {
+        let bits = |m: &Macro| -> Vec<u64> {
+            m.slew_ns
+                .iter()
+                .chain(&m.load_pf)
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        if bits(m) != bits(&macros[0]) {
             bail!("{}: table axes differ from the first macro", m.point.name);
         }
     }
@@ -280,16 +287,8 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
         words_max: points.iter().map(|p| p.words).max().unwrap_or(0),
         bits_min: points.iter().map(|p| p.bits).min().unwrap_or(0),
         bits_max: points.iter().map(|p| p.bits).max().unwrap_or(0),
-        total_bits_min: points
-            .iter()
-            .map(|p| p.words * p.bits)
-            .min()
-            .unwrap_or(0),
-        total_bits_max: points
-            .iter()
-            .map(|p| p.words * p.bits)
-            .max()
-            .unwrap_or(0),
+        total_bits_min: points.iter().map(|p| p.words * p.bits).min().unwrap_or(0),
+        total_bits_max: points.iter().map(|p| p.words * p.bits).max().unwrap_or(0),
     };
     let data_rows = macros
         .iter()

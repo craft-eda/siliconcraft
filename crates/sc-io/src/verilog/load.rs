@@ -378,7 +378,7 @@ impl Ctx<'_> {
                 pins.push((n, i));
             }
         }
-        pins.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        pins.sort_unstable_by_key(|p| std::cmp::Reverse(p.0));
         let whole = pins.windows(2).all(|w| w[0].0 == w[1].0 + 1);
         (whole && !pins.is_empty()).then(|| pins.into_iter().map(|p| p.1).collect())
     }
@@ -975,9 +975,8 @@ impl<'a> ModPlan<'a> {
             }
             last = Some(ix);
             let Some(e) = e else { continue };
-            let want = bus_width.unwrap_or_else(|| {
-                sig.as_ref().map_or(1, |s| u64::from(s.ports[ix].width))
-            });
+            let want = bus_width
+                .unwrap_or_else(|| sig.as_ref().map_or(1, |s| u64::from(s.ports[ix].width)));
             match self.width(e) {
                 Err(d) => errs.push(d),
                 // One error for a bus connection, with its first pin.

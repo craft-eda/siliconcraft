@@ -12,8 +12,8 @@ pub use crate::codes::{
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
-    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds,
-    Timing,
+    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table,
+    TableKind, Template, Thresholds, Timing,
 };
 pub use read::read;
 

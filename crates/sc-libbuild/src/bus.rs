@@ -112,21 +112,21 @@ fn type_members(t: &BusType) -> Result<Vec<i64>, String> {
     let width = int(&t.bit_width, "bit_width")?;
     let from = int(&t.bit_from, "bit_from")?;
     let to = int(&t.bit_to, "bit_to")?;
-    if let Some(w) = width {
-        if w < 1 {
-            return Err(format!("bit_width is {w}, it must be at least 1"));
-        }
+    if let Some(w) = width
+        && w < 1
+    {
+        return Err(format!("bit_width is {w}, it must be at least 1"));
     }
     let down = t.downto;
     let (from, to) = match (from, to, width) {
         (Some(f), Some(t), w) => {
-            if let Some(w) = w {
-                if (f - t).abs() + 1 != w {
-                    return Err(format!(
-                        "bit_from {f} and bit_to {t} give {} members, bit_width is {w}",
-                        (f - t).abs() + 1
-                    ));
-                }
+            if let Some(w) = w
+                && (f - t).abs() + 1 != w
+            {
+                return Err(format!(
+                    "bit_from {f} and bit_to {t} give {} members, bit_width is {w}",
+                    (f - t).abs() + 1
+                ));
             }
             (f, t)
         }
@@ -143,16 +143,22 @@ fn type_members(t: &BusType) -> Result<Vec<i64>, String> {
     };
     match down {
         Some(true) if from < to => {
-            return Err(format!("downto is true but bit_from {from} is below bit_to {to}"));
+            return Err(format!(
+                "downto is true but bit_from {from} is below bit_to {to}"
+            ));
         }
         Some(false) if from > to => {
-            return Err(format!("downto is false but bit_from {from} is above bit_to {to}"));
+            return Err(format!(
+                "downto is false but bit_from {from} is above bit_to {to}"
+            ));
         }
         _ => {}
     }
     let count = usize::try_from(i64::abs(from - to) + 1).unwrap_or(usize::MAX);
     if count > MAX_MEMBERS {
-        return Err(format!("{count} members, more than the limit of {MAX_MEMBERS}"));
+        return Err(format!(
+            "{count} members, more than the limit of {MAX_MEMBERS}"
+        ));
     }
     let step = if from <= to { 1 } else { -1 };
     Ok((0..count)
@@ -260,12 +266,7 @@ fn expand_bus(
                 return Vec::new();
             };
             // A type of the cell hides one of the library with the same name.
-            let Some(t) = cell
-                .types
-                .iter()
-                .chain(&lib.types)
-                .find(|t| &t.name == ty)
-            else {
+            let Some(t) = cell.types.iter().chain(&lib.types).find(|t| &t.name == ty) else {
                 ctx.emit(
                     LB0055,
                     format!(
@@ -384,7 +385,10 @@ mod tests {
         let names: Vec<&str> = pins.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["d[3]", "d[2]", "d[1]", "d[0]"]);
         assert!(pins.iter().all(|p| p.direction.as_deref() == Some("input")));
-        assert!(pins.iter().all(|p| p.capacitance.as_ref().unwrap().value == 0.5));
+        assert!(
+            pins.iter()
+                .all(|p| p.capacitance.as_ref().unwrap().value.to_bits() == 0.5_f64.to_bits())
+        );
     }
 
     #[test]
@@ -401,7 +405,10 @@ mod tests {
         assert_eq!([cap(0), cap(1), cap(2), cap(3)], [0.9, 0.5, 0.7, 0.7]);
         assert_eq!(pins[0].timing.len(), 1);
         assert_eq!(pins[3].timing.len(), 2);
-        assert_eq!(pins[3].timing[1].timing_type.as_deref(), Some("hold_rising"));
+        assert_eq!(
+            pins[3].timing[1].timing_type.as_deref(),
+            Some("hold_rising")
+        );
     }
 
     #[test]
@@ -412,7 +419,7 @@ mod tests {
         ));
         let mut ctx = Ctx::new();
         let out = expand(&l, "t.lib", &mut ctx);
-        assert!(ctx.finish().is_empty());
+        assert_eq!(ctx.finish().len(), 0);
         assert_eq!(out.cells[0].pins[1].name, "BdP2");
         assert_eq!(out.cells[1].pins[1].name, "2_d");
     }
@@ -440,21 +447,31 @@ mod tests {
 
     #[test]
     fn broken_buses_have_their_own_codes() {
-        let m = only_code(&lib("cell (c) { bus (d) { direction : input; } }"), "LB0054");
+        let m = only_code(
+            &lib("cell (c) { bus (d) { direction : input; } }"),
+            "LB0054",
+        );
         assert!(m.contains("bus `d` has no bus_type"), "{m}");
         let m = only_code(&lib("cell (c) { bus (d) { bus_type : nope; } }"), "LB0055");
         assert!(m.contains("`nope`"), "{m}");
         let m = only_code(
-            &lib("type (t) { bit_width : 3; bit_from : 0; bit_to : 5; } cell (c) { bus (d) { bus_type : t; } }"),
+            &lib(
+                "type (t) { bit_width : 3; bit_from : 0; bit_to : 5; } cell (c) { bus (d) { bus_type : t; } }",
+            ),
             "LB0056",
         );
         assert!(m.contains("6 members, bit_width is 3"), "{m}");
         let m = only_code(
-            &lib("bus_naming_style : \"%s\"; type (t) { bit_width : 2; } cell (c) { bus (d) { bus_type : t; } }"),
+            &lib(
+                "bus_naming_style : \"%s\"; type (t) { bit_width : 2; } cell (c) { bus (d) { bus_type : t; } }",
+            ),
             "LB0057",
         );
         assert!(m.contains("one `%s`, one `%d`"), "{m}");
-        let m = only_code(&lib("cell (c) { bundle (g) { direction : input; } }"), "LB0059");
+        let m = only_code(
+            &lib("cell (c) { bundle (g) { direction : input; } }"),
+            "LB0059",
+        );
         assert!(m.contains("lists no members"), "{m}");
     }
 
@@ -467,7 +484,12 @@ mod tests {
         assert_eq!(pins.len(), 4);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].code().as_str(), "LB0058");
-        assert!(d[0].message.contains("selects bit 7, which `d` does not have"), "{}", d[0].message);
+        assert!(
+            d[0].message
+                .contains("selects bit 7, which `d` does not have"),
+            "{}",
+            d[0].message
+        );
     }
 
     #[test]
@@ -479,11 +501,15 @@ mod tests {
 
     #[test]
     fn type_defaults_follow_the_reference() {
-        let mut t = lib("type (t) { bit_width : 3; } cell (c) { }").types.remove(0);
+        let mut t = lib("type (t) { bit_width : 3; } cell (c) { }")
+            .types
+            .remove(0);
         assert_eq!(type_members(&t).unwrap(), [0, 1, 2]);
         t.downto = Some(true);
         assert_eq!(type_members(&t).unwrap(), [0, -1, -2]);
-        let t = lib("type (t) { bit_from : 7; bit_to : 4; } cell (c) { }").types.remove(0);
+        let t = lib("type (t) { bit_from : 7; bit_to : 4; } cell (c) { }")
+            .types
+            .remove(0);
         assert_eq!(type_members(&t).unwrap(), [7, 6, 5, 4]);
     }
 }

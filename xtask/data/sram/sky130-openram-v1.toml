@@ -34,11 +34,7 @@ tcq_offset_ns = 0.11711348036668014
 tcq_per_log2_words_ns = 0.020975840885514425
 tcq_per_log2_bits_ns = 0.01327465164125395
 load_slope_ns_per_pf = 5.62489920980487
-transition_ns = [
-    0.002,
-    0.005,
-    0.016,
-]
+transition_ns = [0.002, 0.005, 0.016]
 setup_ns = 0.103
 hold_ns = -0.056
 input_cap_pf = 0.006889999999999999
@@ -49,16 +45,8 @@ pulse_per_period = 0.5
 per_bit_mw = 0.0000011963451487382576
 
 [tables]
-slew_ns = [
-    0.00125,
-    0.005,
-    0.04,
-]
-load_pf = [
-    0.0017224999999999999,
-    0.006889999999999999,
-    0.027559999999999998,
-]
+slew_ns = [0.00125, 0.005, 0.04]
+load_pf = [0.0017224999999999999, 0.006889999999999999, 0.027559999999999998]
 
 [[fit]]
 quantity = "area"
@@ -138,7 +126,7 @@ in_sample_max_pct = 0.5
 loo_max_pct = 0.7
 bound_pct = 10.0
 met = true
-note = "the middle load point is 0.4 percent off the straight line at most"
+note = "the middle load point is 0.05 percent off the straight line at most"
 
 [[fit]]
 quantity = "min_period"

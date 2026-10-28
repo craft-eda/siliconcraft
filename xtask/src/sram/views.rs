@@ -111,7 +111,9 @@ impl Tech {
                 .iter()
                 .find(|l| l.name == name)
                 .ok_or_else(|| anyhow!("the technology has no layer {name}"))?;
-            let p = l.pitch.ok_or_else(|| anyhow!("layer {name} has no PITCH"))?;
+            let p = l
+                .pitch
+                .ok_or_else(|| anyhow!("layer {name} has no PITCH"))?;
             let o = l.offset.unwrap_or((p.0 / 2.0, p.1 / 2.0));
             // A vertical layer has its tracks along x, a horizontal one along y.
             let dir = l.direction.as_deref().unwrap_or("");
@@ -183,44 +185,66 @@ fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<Strin
     let mut warnings = Vec::new();
     let n = &spec.name;
     if !is_identifier(n) {
-        bail!("macro name `{n}` is not an identifier (letters, digits and `_`, not starting with a digit)");
+        bail!(
+            "macro name `{n}` is not an identifier (letters, digits and `_`, not starting with a digit)"
+        );
     }
     if spec.words < 2 || !spec.words.is_power_of_two() {
-        bail!("{n}: words is {}, it must be a power of two of at least 2", spec.words);
+        bail!(
+            "{n}: words is {}, it must be a power of two of at least 2",
+            spec.words
+        );
     }
     if spec.bits == 0 || spec.bits > 4096 {
         bail!("{n}: bits is {}, it must be between 1 and 4096", spec.bits);
     }
-    if spec.write_mask != 0 && (spec.write_mask > spec.bits || spec.bits % spec.write_mask != 0) {
+    if spec.write_mask != 0
+        && (spec.write_mask > spec.bits || !spec.bits.is_multiple_of(spec.write_mask))
+    {
         bail!(
             "{n}: write_mask is {}, it must be 0 or divide bits ({})",
             spec.write_mask,
             spec.bits
         );
     }
-    let mux = match spec.mux {
-        Some(m) => {
-            if m == 0 || !m.is_power_of_two() || spec.words % m != 0 {
-                bail!("{n}: mux is {m}, it must be a power of two that divides words ({})", spec.words);
-            }
-            m
+    let mux = if let Some(m) = spec.mux {
+        if m == 0 || !m.is_power_of_two() || !spec.words.is_multiple_of(m) {
+            bail!(
+                "{n}: mux is {m}, it must be a power of two that divides words ({})",
+                spec.words
+            );
         }
-        None => {
-            let m = default_mux(spec.words, spec.bits, p.area.mux_max_aspect);
-            warnings.push(format!(
-                "{n}: mux not given, using {m} (the smallest with array rows at most {} times the columns)",
-                p.area.mux_max_aspect
-            ));
-            m
-        }
+        m
+    } else {
+        let m = default_mux(spec.words, spec.bits, p.area.mux_max_aspect);
+        warnings.push(format!(
+            "{n}: mux not given, using {m} (the smallest with array rows at most {} times the columns)",
+            p.area.mux_max_aspect
+        ));
+        m
     };
     // The envelope: warn outside, refuse past a factor of two.
     let e = &p.envelope;
     let total = u64::from(spec.words) * u64::from(spec.bits);
     let checks = [
-        ("words", u64::from(spec.words), u64::from(e.words_min), u64::from(e.words_max)),
-        ("bits", u64::from(spec.bits), u64::from(e.bits_min), u64::from(e.bits_max)),
-        ("total bits", total, u64::from(e.total_bits_min), u64::from(e.total_bits_max)),
+        (
+            "words",
+            u64::from(spec.words),
+            u64::from(e.words_min),
+            u64::from(e.words_max),
+        ),
+        (
+            "bits",
+            u64::from(spec.bits),
+            u64::from(e.bits_min),
+            u64::from(e.bits_max),
+        ),
+        (
+            "total bits",
+            total,
+            u64::from(e.total_bits_min),
+            u64::from(e.total_bits_max),
+        ),
     ];
     for (what, v, lo, hi) in checks {
         if v < lo || v > hi {
@@ -229,7 +253,9 @@ fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<Strin
             ));
         }
         if v * 2 < lo || v > hi * 2 {
-            let why = format!("{n}: {what} {v} is more than a factor of two outside the fitted range {lo} to {hi}");
+            let why = format!(
+                "{n}: {what} {v} is more than a factor of two outside the fitted range {lo} to {hi}"
+            );
             if !force {
                 bail!("{why}; pass --force to generate anyway");
             }
@@ -266,19 +292,24 @@ fn ceil_div(a: i64, b: i64) -> i64 {
 fn size(spec: &MacroSpec, mux: u32, p: &Profile, tech: &Tech) -> (i64, i64) {
     let rows = f64::from(spec.words / mux);
     let height_um = p.area.row_um * rows + p.area.base_um;
-    #[allow(clippy::cast_possible_truncation, reason = "a macro is far below 2^53 DBU")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a macro is far below 2^53 DBU"
+    )]
     let h0 = (height_um * 1000.0).round() as i64;
     let h = ceil_div(h0.max(1), tech.row_h) * tech.row_h;
     let area_um2 = p.area.bit_um2 * f64::from(spec.words) * f64::from(spec.bits)
         + p.area.bit_column_um2 * f64::from(spec.bits);
-    #[allow(clippy::cast_possible_truncation, reason = "a macro is far below 2^53 DBU^2")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a macro is far below 2^53 DBU^2"
+    )]
     let w0 = (area_um2 * 1e6 / h as f64).round() as i64;
     let w = ceil_div(w0.max(1), tech.site_w) * tech.site_w;
     (w, h)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[derive(Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Side {
     Bottom,
     Left,
@@ -301,11 +332,15 @@ fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
     let bus = |base: &str, n: u32, out: bool| -> Vec<(String, bool)> {
         (0..n).map(|i| (format!("{base}[{i}]"), out)).collect()
     };
-    let nmask = if spec.write_mask == 0 { 0 } else { spec.bits / spec.write_mask };
+    let nmask = spec.bits.checked_div(spec.write_mask).unwrap_or(0);
     let mut bottom = bus("din0", spec.bits, false);
     bottom.extend(bus("wmask0", nmask, false));
     bottom.extend(bus("dout0", spec.bits, true));
-    let mut left = vec![("csb0".to_owned(), false), ("web0".to_owned(), false), ("clk0".to_owned(), false)];
+    let mut left = vec![
+        ("csb0".to_owned(), false),
+        ("web0".to_owned(), false),
+        ("clk0".to_owned(), false),
+    ];
     left.extend(bus("addr0", abits, false));
     let mut groups = vec![(Side::Bottom, bottom), (Side::Left, left)];
     if spec.ports == Ports::OneRwOneR {
@@ -318,13 +353,7 @@ fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
 }
 
 /// Places the pins on the tracks of their layer.
-fn place_pins(
-    spec: &MacroSpec,
-    w: i64,
-    h: i64,
-    p: &Profile,
-    tech: &Tech,
-) -> Result<Vec<PinOut>> {
+fn place_pins(spec: &MacroSpec, w: i64, h: i64, p: &Profile, tech: &Tech) -> Result<Vec<PinOut>> {
     let margin = (p.tech.pin_margin_um * 1000.0).round() as i64;
     let stub_w = 380;
     let stub_l = 1060;
@@ -357,7 +386,12 @@ fn place_pins(
                 Side::Left => [0, c - stub_w / 2, stub_l, c + stub_w / 2],
                 Side::Right => [w - stub_l, c - stub_w / 2, w, c + stub_w / 2],
             };
-            out.push(PinOut { name, output, side, rect });
+            out.push(PinOut {
+                name,
+                output,
+                side,
+                rect,
+            });
         }
     }
     Ok(out)
@@ -366,10 +400,17 @@ fn place_pins(
 /// The text of the property that marks the view, with the error bounds of the profile.
 fn property_text(p: &Profile) -> String {
     let bound = |q: &str| p.error(q).map_or(0.0, |e| e.loo_max_pct.ceil());
-    let timing = ["clock_to_q", "setup", "hold", "input_cap", "load_slope", "min_period"]
-        .iter()
-        .map(|q| bound(q))
-        .fold(0.0_f64, f64::max);
+    let timing = [
+        "clock_to_q",
+        "setup",
+        "hold",
+        "input_cap",
+        "load_slope",
+        "min_period",
+    ]
+    .iter()
+    .map(|q| bound(q))
+    .fold(0.0_f64, f64::max);
     format!(
         "{} abstract estimate: area +-{}%, timing +-{}%, leakage +-{}% (leave-one-out)",
         p.profile.name,
@@ -453,7 +494,12 @@ pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Resu
         pins.len() + 2
     );
     warnings.sort();
-    Ok(Views { lef, lib, summary, warnings })
+    Ok(Views {
+        lef,
+        lib,
+        summary,
+        warnings,
+    })
 }
 
 fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, header: &str) -> String {
@@ -475,7 +521,11 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
             Side::Left | Side::Right => "met3",
         };
         let _ = writeln!(s, "  PIN {}", p.name);
-        let _ = writeln!(s, "    DIRECTION {} ;", if p.output { "OUTPUT" } else { "INPUT" });
+        let _ = writeln!(
+            s,
+            "    DIRECTION {} ;",
+            if p.output { "OUTPUT" } else { "INPUT" }
+        );
         s.push_str("    USE SIGNAL ;\n    PORT\n");
         let _ = writeln!(s, "      LAYER {layer} ;");
         let _ = writeln!(
@@ -540,9 +590,13 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
     s
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the text of the Liberty file, in order"
+)]
 fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: &str) -> String {
     let t = &p.timing;
-    let nmask = if spec.write_mask == 0 { 0 } else { spec.bits / spec.write_mask };
+    let nmask = spec.bits.checked_div(spec.write_mask).unwrap_or(0);
     let abits = spec.words.ilog2();
     let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
     let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
@@ -557,7 +611,8 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
             rows[0], rows[1], rows[2]
         )
     };
-    let delay = [0, 1, 2].map(|j| n.tcq + t.load_slope_ns_per_pf * (p.tables.load_pf[j] - p.tables.load_pf[0]));
+    let delay = [0, 1, 2]
+        .map(|j| n.tcq + t.load_slope_ns_per_pf * (p.tables.load_pf[j] - p.tables.load_pf[0]));
     let constraint = |v: f64| table([v, v, v], 4);
 
     let mut s = String::new();
@@ -566,7 +621,12 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         let _ = writeln!(s, " * {line}");
     }
     s.push_str(" */\n");
-    let _ = writeln!(s, "library ({}_{}_lib) {{", spec.name, p.profile.corner.to_uppercase());
+    let _ = writeln!(
+        s,
+        "library ({}_{}_lib) {{",
+        spec.name,
+        p.profile.corner.to_uppercase()
+    );
     s.push_str(
         "    delay_model : \"table_lookup\";\n    time_unit : \"1ns\" ;\n    voltage_unit : \"1V\" ;\n    \
          current_unit : \"1mA\" ;\n    resistance_unit : \"1kohm\" ;\n    capacitive_load_unit(1, pF) ;\n    \
@@ -637,9 +697,10 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
             constraint(t.hold_ns),
             constraint(t.hold_ns)
         );
-        body.lines()
-            .map(|l| format!("{indent}{l}\n"))
-            .collect::<String>()
+        body.lines().fold(String::new(), |mut acc, l| {
+            let _ = writeln!(acc, "{indent}{l}");
+            acc
+        })
     };
     let input_bus = |s: &mut String, name: &str, ty: &str, width: u32, clk: &str| {
         let _ = write!(
@@ -791,7 +852,10 @@ mod tests {
         let p = Profile::builtin();
         // 2048 words is outside 64..1024 but within a factor of two.
         let (_, w) = resolve(&spec(2048, 16), &p, false).unwrap();
-        assert!(w.iter().any(|m| m.contains("extrapolated, words 2048")), "{w:?}");
+        assert!(
+            w.iter().any(|m| m.contains("extrapolated, words 2048")),
+            "{w:?}"
+        );
         let e = resolve(&spec(8192, 16), &p, false).unwrap_err().to_string();
         assert!(e.contains("more than a factor of two"), "{e}");
     }

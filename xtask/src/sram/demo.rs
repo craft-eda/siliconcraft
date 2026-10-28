@@ -23,8 +23,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use super::views::{MacroSpec, Ports, Tech, generate};
 use super::Profile;
+use super::views::{MacroSpec, Ports, Tech, generate};
 use crate::ref_designs::{build_sclib, parse_summary, run_sta, sc, sc_binary};
 
 const WORDS: u32 = 128;
@@ -75,11 +75,26 @@ fn netlist() -> String {
     ff(&mut s, "u_en", "en", "en_q");
     ff(&mut s, "u_we", "we", "we_q");
     for i in 0..abits {
-        ff(&mut s, &format!("u_a{i}"), &format!("a[{i}]"), &format!("a_q[{i}]"));
+        ff(
+            &mut s,
+            &format!("u_a{i}"),
+            &format!("a[{i}]"),
+            &format!("a_q[{i}]"),
+        );
     }
     for i in 0..BITS {
-        ff(&mut s, &format!("u_d{i}"), &format!("d[{i}]"), &format!("d_q[{i}]"));
-        ff(&mut s, &format!("u_q{i}"), &format!("ram_q[{i}]"), &format!("q[{i}]"));
+        ff(
+            &mut s,
+            &format!("u_d{i}"),
+            &format!("d[{i}]"),
+            &format!("d_q[{i}]"),
+        );
+        ff(
+            &mut s,
+            &format!("u_q{i}"),
+            &format!("ram_q[{i}]"),
+            &format!("q[{i}]"),
+        );
     }
     let _ = writeln!(
         s,
@@ -100,10 +115,22 @@ fn flow(hd: &Path, sram: &Path, netlist: &Path, sdc: &Path, out: &Path) -> Strin
         (
             "load",
             "lib.load",
-            format!("corner = \"tt\", sclib = [\"{}\", \"{}\"]", hd.display(), sram.display()),
+            format!(
+                "corner = \"tt\", sclib = [\"{}\", \"{}\"]",
+                hd.display(),
+                sram.display()
+            ),
         ),
-        ("netlist", "io.read_verilog", format!("files = [\"{}\"]", netlist.display())),
-        ("constraints", "io.read_sdc", format!("files = [\"{}\"]", sdc.display())),
+        (
+            "netlist",
+            "io.read_verilog",
+            format!("files = [\"{}\"]", netlist.display()),
+        ),
+        (
+            "constraints",
+            "io.read_sdc",
+            format!("files = [\"{}\"]", sdc.display()),
+        ),
         (
             "floorplan",
             "floorplan.init",
@@ -127,7 +154,10 @@ fn flow(hd: &Path, sram: &Path, netlist: &Path, sdc: &Path, out: &Path) -> Strin
         (
             "def",
             "io.write_def",
-            format!("out = \"{}\", def_version = \"5.8\"", out.join("placed.def").display()),
+            format!(
+                "out = \"{}\", def_version = \"5.8\"",
+                out.join("placed.def").display()
+            ),
         ),
     ];
     let mut s = String::from("# Written by `cargo xtask sram demo`.\n");
@@ -305,8 +335,8 @@ pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
              read_sdc {sdc}\nreport_worst_slack -max -digits 4\nreport_worst_slack -min -digits 4\n\
              report_wns -digits 4\nreport_tns -digits 4\n\
              puts \"ENDPOINTS [llength [sta::endpoints]]\"\n\
-             report_checks -path_delay max -through u_ram/dout0[0] -format full -digits 3\n\
-             report_checks -path_delay max -to u_ram/addr0[0] -format full -digits 3\n",
+             report_checks -path_delay max -through {{u_ram/dout0[0]}} -format full -digits 3\n\
+             report_checks -path_delay max -to {{u_ram/addr0[0]}} -format full -digits 3\n",
             hdlib = hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib").display(),
             lib = lib.display(),
             nl = nl.display(),
@@ -314,7 +344,8 @@ pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
         ),
     )?;
     let sta_text = run_sta(&sta, &script, &out.join("sta.log"))?;
-    let theirs = crate::ref_designs::parse_sta(&sta_text).context("no numbers in OpenSTA output")?;
+    let theirs =
+        crate::ref_designs::parse_sta(&sta_text).context("no numbers in OpenSTA output")?;
     println!(
         "OpenSTA: setup worst {:.4} ns, hold worst {:.4} ns, {} endpoints",
         theirs.setup_worst, theirs.hold_worst, theirs.counts.endpoints
@@ -341,14 +372,21 @@ pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
             lef.display()
         ),
     )?;
-    let or_text = run_tool(&or, &["-no_init", "-no_splash", "-exit"], &tcl, &out.join("openroad.log"))?;
+    let or_text = run_tool(
+        &or,
+        &["-no_init", "-no_splash", "-exit"],
+        &tcl,
+        &out.join("openroad.log"),
+    )?;
     let want = format!("MASTER {NAME} BLOCK {w} {h} ");
     if !or_text.contains(&want) || or_text.contains("ERROR") {
         bail!("OpenROAD did not read the LEF as expected (wanted `{want}`):\n{or_text}");
     }
     println!("OpenROAD: read the LEF, master {NAME} BLOCK {w} by {h} DBU");
     let d = (ours.setup_worst - theirs.setup_worst).abs();
-    println!("setup worst slack, sc against OpenSTA (no wires, delay mode of the knob): difference {d:.4} ns");
+    println!(
+        "setup worst slack, sc against OpenSTA (no wires, delay mode of the knob): difference {d:.4} ns"
+    );
     Ok(())
 }
 
@@ -362,7 +400,9 @@ fn sizes(lef: &str) -> Result<(i64, i64)> {
         .split_whitespace()
         .filter_map(|t| t.parse().ok())
         .collect();
-    let [w, h] = v[..] else { bail!("bad SIZE line {line}") };
+    let [w, h] = v[..] else {
+        bail!("bad SIZE line {line}")
+    };
     #[allow(clippy::cast_possible_truncation, reason = "microns times 1000, small")]
     Ok(((w * 1000.0).round() as i64, (h * 1000.0).round() as i64))
 }
@@ -374,7 +414,10 @@ mod tests {
     #[test]
     fn the_netlist_has_one_sram_and_the_flops() {
         let n = netlist();
-        assert_eq!(n.matches("sky130_fd_sc_hd__dfxtp_1 ").count(), 2 + 7 + 32 + 32);
+        assert_eq!(
+            n.matches("sky130_fd_sc_hd__dfxtp_1 ").count(),
+            2 + 7 + 32 + 32
+        );
         assert_eq!(n.matches(&format!("{NAME} u_ram")).count(), 1);
     }
 
@@ -388,6 +431,9 @@ mod tests {
 
     #[test]
     fn the_size_is_read_from_the_lef() {
-        assert_eq!(sizes("  SIZE 464.6 BY 397.12 ;\n").unwrap(), (464_600, 397_120));
+        assert_eq!(
+            sizes("  SIZE 464.6 BY 397.12 ;\n").unwrap(),
+            (464_600, 397_120)
+        );
     }
 }

@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 pub const PROFILE_TOML: &str = include_str!("../../data/sram/sky130-openram-v1.toml");
 
 /// The fitted profile.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the TOML table is called `profile`"
+)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     /// Name, corner and process.
@@ -194,6 +198,10 @@ impl Profile {
     /// # Panics
     /// If the built-in file does not parse; a test checks it.
     #[must_use]
+    #[allow(
+        clippy::expect_used,
+        reason = "the file is built in and a test parses it"
+    )]
     pub fn builtin() -> Profile {
         toml::from_str(PROFILE_TOML).expect("the built-in SRAM profile parses")
     }

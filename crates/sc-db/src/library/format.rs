@@ -2017,7 +2017,7 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "a64ac24fa14339872ba42cf2692c091e7199be7fa9031236056c6c4ea28748af"
+            "0b0e52b0b25e3e8635d6c27283f283455109e2d55df347fa1ecd75a9b6c2439b"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),

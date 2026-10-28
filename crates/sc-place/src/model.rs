@@ -319,12 +319,11 @@ fn cut_rows(rows: &[Segment], height: Dbu, blockers: &[Blk]) -> Vec<Segment> {
     out
 }
 
-/// A class of master that placement never places: the instance must come placed.
+/// A class of master that placement never places: the instance must come placed. A block is
+/// not one: an unplaced block is a movable macro (mixed-size placement), and its height must
+/// be a whole number of rows (`PLC0503`).
 fn fixed_class(c: MasterClass) -> bool {
-    matches!(
-        c,
-        MasterClass::Block | MasterClass::Pad | MasterClass::Cover | MasterClass::Ring
-    )
+    matches!(c, MasterClass::Pad | MasterClass::Cover | MasterClass::Ring)
 }
 impl PlaceModel {
     /// Builds the model of `snap`.
@@ -445,7 +444,7 @@ impl PlaceModel {
             return Err(Diagnostic::new(
                 UNPLACED_FIXED,
                 format!(
-                    "instance `{first}` is of a block, pad, cover or ring master and is not placed ({n} in all)"
+                    "instance `{first}` is of a pad, cover or ring master and is not placed ({n} in all)"
                 ),
             ));
         }

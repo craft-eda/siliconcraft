@@ -8,8 +8,8 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
-    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds,
-    Timing,
+    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table,
+    TableKind, Template, Thresholds, Timing,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -402,6 +402,7 @@ fn table_kind(name: &str) -> Option<TableKind> {
 }
 
 /// Opens a supported group inside `context`.
+#[allow(clippy::too_many_lines, reason = "one arm per group the reader builds")]
 fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame> {
     let empty_pin = |name: String| Pin {
         name,
@@ -446,15 +447,6 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             pins: Vec::new(),
             span,
         }),
-        ("bus" | "bundle", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
-        ("bus" | "bundle", "timing") => Frame::Timing(Timing {
-            related_pin: Vec::new(),
-            timing_type: None,
-            timing_sense: None,
-            when: None,
-            tables: Vec::new(),
-            span,
-        }),
         ("library", "lu_table_template") => Frame::Template(Template {
             name: one_arg(args)?,
             variables: Vec::new(),
@@ -477,7 +469,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             has_statetable: false,
             span,
         }),
-        ("cell", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
+        ("cell" | "bus" | "bundle", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
         ("cell", "pg_pin") => Frame::PgPin(PgPin {
             name: one_arg(args)?,
             pg_type: String::new(),
@@ -501,7 +493,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 span,
             })
         }
-        ("pin", "timing") => Frame::Timing(Timing {
+        ("pin" | "bus" | "bundle", "timing") => Frame::Timing(Timing {
             related_pin: Vec::new(),
             timing_type: None,
             timing_sense: None,
@@ -938,6 +930,7 @@ library (tiny) {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names in a test")]
     fn reads_types_buses_and_bundles() {
         let src = r#"library (l) {
   delay_model : table_lookup;
@@ -978,7 +971,10 @@ library (tiny) {
         assert_eq!(d.attrs.name, "d");
         assert_eq!(d.bus_type.as_ref().unwrap().value, "t4");
         assert_eq!(n(&d.attrs.capacitance), Some(0.5));
-        assert_eq!(d.attrs.timing[0].timing_type.as_deref(), Some("setup_rising"));
+        assert_eq!(
+            d.attrs.timing[0].timing_type.as_deref(),
+            Some("setup_rising")
+        );
         assert_eq!(d.pins[0].name, "d[1:0]");
         assert_eq!(n(&d.pins[0].capacitance), Some(0.7));
         assert_eq!(d.pins[0].timing[0].related_pin, ["clk"]);
@@ -994,7 +990,11 @@ library (tiny) {
         let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert_eq!(diags[0].code(), LIB0005);
-        assert!(diags[0].message.contains("internal_node"), "{}", diags[0].message);
+        assert!(
+            diags[0].message.contains("internal_node"),
+            "{}",
+            diags[0].message
+        );
         let n = lib.cells[0].buses[0].attrs.rise_capacitance.as_ref();
         assert_eq!(n.map(|n| n.value), Some(1.0));
     }

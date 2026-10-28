@@ -458,3 +458,30 @@ authors = ["Allen", "Kennedy", "Porterfield", "Warren"]
 title = "Conversion of control dependence to data dependence"
 venue = "POPL"
 year = 1983
+
+# SRAM macros and generators
+
+[openram16]
+authors = ["Matthew R. Guthaus", "James E. Stine", "Samira Ataei", "Brian Chen", "et al."]
+title = "OpenRAM: an open-source memory compiler"
+venue = "ICCAD"
+year = 2016
+doi = "10.1145/2966986.2980098"
+
+[efabless-sram]
+title = "sky130_sram_macros"
+publisher = "efabless"
+url = "https://github.com/efabless/sky130_sram_macros"
+note = "Apache-2.0; commit ebfbf5775c8cd433ad38a4d825e46c2275231511"
+
+[bsg-fakeram]
+title = "bsg_fakeram"
+publisher = "Bespoke Silicon Group"
+url = "https://github.com/bespoke-silicon-group/bsg_fakeram"
+note = "BSD-3-Clause"
+
+[fakeram2]
+title = "FakeRAM2.0"
+publisher = "ABKGroup"
+url = "https://github.com/ABKGroup/FakeRAM2.0"
+note = "BSD-3-Clause"
