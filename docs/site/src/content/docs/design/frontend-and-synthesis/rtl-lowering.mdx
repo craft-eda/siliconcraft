@@ -2,9 +2,29 @@
 title: RTL lowering of modules
 ---
 
+import LoweringExamples from "../../../../components/LoweringExamples.tsx";
+
 ## Decision
 
 `sc_frontend::lower` turns a checked slang exchange into a Word IR. This page records how it lowers expressions and makes modules, drivers, instances, names, procedures, arrays and tri-state drivers; the construct table says what is supported.
+
+```mermaid
+flowchart TD
+  ex["Checked exchange, callees first"] --> mod["One Word module per exchange module"]
+  mod --> plan["Pass 1: bit ranges per unit, RTL0202"]
+  plan --> inp["input ops, in port order"]
+  inp --> decl["Net declaration assignments"]
+  decl --> asg["Continuous assignments"]
+  asg --> proc["Procedures"]
+  proc --> reg["Register initial values"]
+  reg --> inst["Instances"]
+  inst --> outp["output ops that read the variables"]
+  outp --> res["Resolve placeholders to drivers"]
+  res --> split["Split bitwise cycles"]
+  split --> done["Word module"]
+```
+
+Each kind of unit is lowered in exchange order, in the order of the figure. The figure leaves out the removal of dead ops and the tri-state merge.
 
 **Expressions.** `lower::expr` lowers an expression with an explicit stack, operands first. The Word IR is two-state, so a value that the standard makes x is `word.dontcare` for a four-state result type and 0 for a two-state one ([@ieee1800-2023, clause 6.11.2 and Table 6-7]), with the folded note `RTL0225` where an x reaches a two-state conversion. A z bit is `RTL0201` outside a tri-state driver.
 
@@ -34,6 +54,8 @@ title: RTL lowering of modules
 - `always_comb`, and `always` with an implicit or level-sensitive event list, are combinational. A range that is not assigned on every path is a `latch` with the enable "assigned on this path" and the warning `RTL0204` ([@ieee1800-2023, clause 9.2.2.2]); neighbours that are assigned on the same paths are one latch. `always_latch` does the same without the warning. A level-sensitive list that does not name a variable that the body reads from outside the procedure is `RTL0208`. An `always` whose body holds its own timing is `RTL0218`.
 - `always_ff`, and `always` with edge events, make registers. The events must all have an edge (`RTL0219` otherwise). One event is the clock: the event whose signal the outer `if` of the body does not test; none left is `RTL0207`, and two untested ones are `RTL0241`; a reset event that is not one signal is `RTL0242`. An `always_ff` with no event list is `RTL0243`. A second event is an asynchronous reset: the outer `if` must test it as `!rst_n` or `rst_n == 0` for `negedge rst_n` and as `rst` or `rst == 1` for `posedge rst` (`RTL0220`); more than one is `RTL0205`. The first branch must be straight-line plain assignments (`RTL0221`) and every variable it assigns must get a constant (`RTL0206`); those variables are registers with an asynchronous reset on `rst` or `not(rst_n)` and that constant, and a constant range of a variable is its own register. A variable, or a range, that only the other branch assigns is a register without reset whose input is `mux(rst_active, q, next)`, so it holds during the reset. A `negedge` clock is `not` on the clock. A register input that the branch assigns only on some paths is `mux(assigned, value, q)`. Synchronous resets and enables stay as muxes in front of the input; the Word IR has no pass yet that extracts them. Neighbouring ranges of one variable that make the same kind of register are one register. The initial value of a register is ignored with one note per module (`RTL0215`).
 - After the module is lowered, the pure ops that nothing reads (the constants of unrolled loop variables, values that a later write replaced) are killed, in one pass with a worklist.
+
+<LoweringExamples client:visible />
 
 **Procedure codes.** `RTL0204` latch inferred (warning); `RTL0205` more than one asynchronous control; `RTL0206` reset value not constant; `RTL0207` no clock (every event tested as a reset); `RTL0241` no event can be told from the clock; `RTL0242` reset event is not one signal; `RTL0243` no event list; `RTL0208` event list misses a read variable (warning); `RTL0209` loop iterations above the unroll limit; `RTL0238` calls above the unroll limit; `RTL0210` loop bound not constant; `RTL0211` recursive call; `RTL0215` initial value of a register ignored (note); `RTL0218` `always` without an event control; `RTL0219` event list is not a clock plus asynchronous controls; `RTL0220` reset test does not match; `RTL0221` reset branch not straight-line constants; `RTL0234` subroutine in a continuous context writes a variable; `RTL0235` local read before assignment (warning); `RTL0236` `foreach` over a packed vector; `RTL0237` computed-index write above the limit; `RTL0239` side effect in an operand that may not run; `RTL0240` write wholly outside the variable (note); `RTL0244` bits outside the variable are not written (note); `RTL0260` elements of an unpacked slice outside the dimension are not written (note); `RTL0258` static variable of a subroutine read before the call writes it. The exchange checker raises `RTL0128` for a `break`, `continue` or `return` outside its construct, `RTL0129` for an `inside` expression as an item of `case inside`, and `RTL0130` for a local variable with no `local` statement in scope; the lowering refuses the first two as well.
 

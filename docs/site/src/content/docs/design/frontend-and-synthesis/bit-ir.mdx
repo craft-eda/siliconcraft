@@ -2,11 +2,28 @@
 title: Bit IR
 ---
 
+import XagLiterals from "../../../../components/XagLiterals.tsx";
+
 ## Decision
 
 The Bit IR (`sc_bit::BitIr`) is the bit-level circuit of synthesis. It is stored in a design as the extension `bit` (see Extension sections) and is strictly 2-state: there is no unknown and no high-impedance value inside a module.
 
+```mermaid
+flowchart TD
+  c0["node 0: constant 0"] --> g["and, xor nodes"]
+  inp["input nodes"] --> g
+  g -->|"data, clock, enable"| seq["dff, latch, clock_gate"]
+  seq -->|"closes loops"| g
+  g -->|"inputs"| cell["cell rows"]
+  cell -->|"cell_out"| g
+  g -->|"one literal per input"| inst["instance rows"]
+  inst -->|"inst_out"| g
+  g -->|"driver"| out["output ports"]
+```
+
 **Logic.** A module holds an XAG: two-input AND and two-input XOR nodes over complemented edges. A literal is `node << 1 | complement` (`Lit`). Node 0 is the one constant-0 node and is in no module, so `Lit::FALSE` is 0 and `Lit::TRUE` is 1 and any module may use them. The fanins of `and` and `xor` are always sorted by literal, after a build and after every edit. `xor` may store complemented fanins and computes the XOR of its two literals; the builder pushes the complements into the returned literal, so a built `xor` has uncomplemented fanins, but an edit may store a complemented one. The builder does no hashing and no simplification, so the same AND twice is two nodes and a pass decides what to merge. IDs follow creation order and rows are never reused.
+
+<XagLiterals client:visible />
 
 **Node limit.** A builder refuses to create node number `MAX_NODES = 2^31 - 1` or above (`BIT0002`), and the loader rejects a larger node count (`DB0106`). The largest literal is then `u32::MAX - 2`, so the absent value `NONE = u32::MAX` is never a real literal.
 

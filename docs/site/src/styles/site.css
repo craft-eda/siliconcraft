@@ -330,3 +330,79 @@
 .figure .figure-scroll {
   overflow-x: auto;
 }
+
+/* Frontend figures: pressed tabs, number inputs, code and op lists, notes and verdicts. */
+.figure .figure-controls button[aria-pressed="true"] {
+  border-color: var(--sl-color-text-accent);
+  color: var(--sl-color-text-accent);
+}
+.figure .figure-controls input[type="number"] {
+  width: 5rem;
+  padding: 0.15rem 0.35rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.25rem;
+  background: var(--sl-color-bg);
+  color: var(--sl-color-white);
+  font: inherit;
+}
+.figure .fig-fieldset {
+  padding: 0;
+  border: none;
+}
+.figure .fig-code {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow-x: auto;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.25rem;
+  background: var(--sl-color-bg-nav);
+  font-size: var(--sl-text-sm);
+  line-height: 1.5;
+}
+.figure .fig-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+.figure .fig-ops {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-text-sm);
+  overflow-x: auto;
+}
+.figure .fig-ops li {
+  padding: 0 0.5rem;
+  border-left: 3px solid transparent;
+  white-space: pre;
+}
+.figure .fig-ops li[data-dim="true"] {
+  opacity: 0.35;
+}
+.figure .fig-ops li[data-use="true"] {
+  border-left-color: var(--sl-color-text-accent);
+  background: var(--sl-color-accent-low);
+}
+.figure .fig-ops li[data-cur="true"] {
+  border-left-color: var(--sl-color-white);
+}
+.figure .fig-ops button {
+  all: unset;
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+.figure .fig-ops button:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+}
+.figure .fig-note {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+.figure .fig-bad {
+  color: var(--sl-color-red);
+}
+.figure .fig-ok {
+  color: var(--sl-color-green);
+}

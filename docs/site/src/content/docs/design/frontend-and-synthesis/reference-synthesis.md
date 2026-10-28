@@ -29,6 +29,17 @@ write_verilog -noattr {out}
 
 `cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. Then the sequential check runs on the golden form of the RTL against the netlist of run 1 (next section). It is not part of CI.
 
+```mermaid
+flowchart TD
+  src["RTL sources, Liberty file"] --> synth["synth.ys<br/>read_slang, synth, dfflibmap,<br/>abc, hilomap"]
+  src --> golden["golden.ys<br/>read_slang, synth, dfflibmap,<br/>abc -g, techmap"]
+  synth --> net["Netlist"]
+  golden --> gnet["Golden netlist"]
+  net --> sec["kepler-formal sec"]
+  gnet --> sec
+  sec --> verdict["Verdict"]
+```
+
 ### Golden form and sequential equivalence
 
 kepler-formal reads the golden side with the Naja Verilog parser. Two forms fail:
