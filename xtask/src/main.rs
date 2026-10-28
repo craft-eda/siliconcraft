@@ -7,6 +7,7 @@ mod capabilities;
 mod ci;
 mod cite;
 mod cmd;
+mod codelinks;
 #[cfg(test)]
 mod codes;
 mod corpus;
@@ -18,6 +19,7 @@ mod fuzz;
 mod labels;
 mod layers;
 mod lints;
+mod mdtext;
 mod oracle;
 mod place;
 mod ref_designs;

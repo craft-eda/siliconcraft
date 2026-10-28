@@ -5,6 +5,7 @@ import { defineConfig } from "astro/config";
 import mermaid from "astro-mermaid";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
+import { codeLinks } from "./src/plugins/codes.ts";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
@@ -15,6 +16,7 @@ export default defineConfig({
     // restores unclaimed directives as text.
     mermaid({ theme: "neutral", autoTheme: true, enableLog: false }),
     citations({ file: fileURLToPath(new URL("../references.toml", import.meta.url)) }),
+    codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     starlight({
       title: "SiliconCraft",
       customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],

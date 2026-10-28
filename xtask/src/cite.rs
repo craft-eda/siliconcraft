@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
+
+use crate::mdtext;
 
 /// One entry of the database. Every field but the key is optional; a field that is not known is
 /// left out.
@@ -172,74 +173,22 @@ fn parse_part(part: &str) -> Result<Part> {
     })
 }
 
-/// The Markdown options that come closest to the site's processor (GFM, front matter).
-fn options() -> Options {
-    Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-}
-
-/// The citations of a Markdown or MDX page. Like the site's plugin, it looks only at runs of
-/// plain text: code, HTML, links, images and front matter are skipped, and any other markup
-/// ends a run. Fails on a `[@` that does not open a valid citation.
+/// The citations of a Markdown or MDX page, in the runs of plain text that the site's plugin
+/// sees ([`crate::mdtext`]). Fails on a `[@` that does not open a valid citation.
 pub fn citations(text: &str) -> Result<Vec<Cite>> {
-    let line_of = |offset: usize| text[..offset].matches('\n').count() + 1;
     let mut out = Vec::new();
-    // The run of text, and for each piece of it, its start in the run and in the source.
-    let mut run = String::new();
-    let mut pieces: Vec<(usize, usize)> = Vec::new();
-    let mut skip = 0usize;
-    let mut flush = |run: &mut String, pieces: &mut Vec<(usize, usize)>| -> Result<()> {
-        if run.is_empty() {
-            return Ok(());
-        }
-        let source_at = |i: usize| {
-            let p = pieces.partition_point(|&(r, _)| r <= i).max(1) - 1;
-            pieces[p].1
+    for piece in mdtext::pieces(text) {
+        let mdtext::Piece::Text(run) = piece else {
+            continue;
         };
-        let found = find_citations(run)
-            .map_err(|e| anyhow::anyhow!("line {}: {e:#}", line_of(source_at(0))))?;
+        let line = |i: usize| mdtext::line_of(text, run.source_at(i));
+        let found =
+            find_citations(&run.text).map_err(|e| anyhow::anyhow!("line {}: {e:#}", line(0)))?;
         for f in found {
-            let line = line_of(source_at(f.start));
+            let line = line(f.start);
             out.extend(f.parts.into_iter().map(|p| Cite { key: p.key, line }));
         }
-        run.clear();
-        pieces.clear();
-        Ok(())
-    };
-    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
-        match event {
-            Event::Start(
-                Tag::CodeBlock(_)
-                | Tag::HtmlBlock
-                | Tag::Link { .. }
-                | Tag::Image { .. }
-                | Tag::MetadataBlock(_),
-            ) => {
-                flush(&mut run, &mut pieces)?;
-                skip += 1;
-            }
-            Event::End(
-                TagEnd::CodeBlock
-                | TagEnd::HtmlBlock
-                | TagEnd::Link
-                | TagEnd::Image
-                | TagEnd::MetadataBlock(_),
-            ) => skip -= 1,
-            Event::Text(t) if skip == 0 => {
-                pieces.push((run.len(), range.start));
-                run.push_str(&t);
-            }
-            Event::SoftBreak if skip == 0 => {
-                pieces.push((run.len(), range.start));
-                run.push('\n');
-            }
-            _ => flush(&mut run, &mut pieces)?,
-        }
     }
-    flush(&mut run, &mut pieces)?;
     Ok(out)
 }
 
@@ -297,7 +246,7 @@ fn usage_errors(entries: &BTreeMap<String, Entry>, cited: &BTreeSet<String>) -> 
     errors
 }
 
-fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+pub fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
         let path = entry?.path();
         if path.is_dir() {

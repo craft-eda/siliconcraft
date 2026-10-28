@@ -1,0 +1,28 @@
+{
+  "table": {
+    "prefixes": ["PLC", "TIM", "IO"],
+    "codes": {
+      "PLC0601": { "summary": "A cell is outside the core", "severity": "error" },
+      "TIM0507": { "summary": "A clock has no source", "severity": "warning" },
+      "IO0001": { "summary": "A file cannot be read", "severity": "error" }
+    }
+  },
+  "cases": [
+    { "name": "plain text", "md": "Raises PLC0601.\n", "codes": ["PLC0601"] },
+    { "name": "two in a sentence", "md": "PLC0601 or (TIM0507), then IO0001.\n", "codes": ["PLC0601", "TIM0507", "IO0001"] },
+    { "name": "code span", "md": "Raises `TIM0507`.\n", "codes": ["TIM0507"] },
+    { "name": "code span with more text", "md": "Run `sc TIM0507 x`.\n", "codes": [] },
+    { "name": "heading, list and table", "md": "# PLC0601\n\n- TIM0507\n\n| a |\n|---|\n| IO0001 |\n", "codes": ["PLC0601", "TIM0507", "IO0001"] },
+    { "name": "emphasis", "md": "*PLC0601* and **`TIM0507`**\n", "codes": ["PLC0601", "TIM0507"] },
+    { "name": "fenced code", "md": "```\nPLC9999 PLC0601\n```\n", "codes": [] },
+    { "name": "fenced code in a block quote", "md": "> ```\n> PLC9999\n> ```\n", "codes": [] },
+    { "name": "indented code", "md": "Text.\n\n    PLC9999\n", "codes": [] },
+    { "name": "link text", "md": "See [PLC9999](/x/).\n", "codes": [] },
+    { "name": "not a registered prefix", "md": "ISPD2005 and ABC0001.\n", "codes": [] },
+    { "name": "part of a longer word", "md": "XPLC0601 PLC06011 PLC0601_a a_PLC0601 PLC0601x\n", "codes": [] },
+    { "name": "lower case", "md": "plc0601 Plc0601\n", "codes": [] },
+    { "name": "next to punctuation", "md": "PLC0601: x, PLC0601-y, /PLC0601/\n", "codes": ["PLC0601", "PLC0601", "PLC0601"] },
+    { "name": "unknown code", "md": "Raises PLC9999.\n", "error": "unknown diagnostic code PLC9999" },
+    { "name": "unknown code in a code span", "md": "Raises `TIM9999`.\n", "error": "unknown diagnostic code TIM9999" }
+  ]
+}

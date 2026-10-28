@@ -19,7 +19,7 @@ use sc_db::checkpoint::format::{
 use sc_db::checkpoint::sections::SECTIONS;
 use sc_io::coverage::{Construct, Item, report};
 
-use crate::{capabilities, cite, cmd, coverage, labels};
+use crate::{capabilities, cite, cmd, codelinks, coverage, labels};
 
 #[derive(Subcommand, Clone, Copy, Default)]
 pub enum Action {
@@ -122,10 +122,18 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     coverage_pages.extend(format_pages()?);
     let references = cite::parse(&read("docs/references.toml")?)?;
     cite::check(&docs, &references, MARKER)?;
+    let codes = codelinks::table();
+    codelinks::check(&docs, &codes, MARKER)?;
     let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
     let caps_page = capabilities::page(&caps, MARKER);
     capabilities::check_page(&caps_page)?;
     write_pages(&out, &pages)?;
+    let generated = site_dir(root).join("generated");
+    std::fs::create_dir_all(&generated)
+        .with_context(|| format!("cannot create {}", generated.display()))?;
+    let codes_json = generated.join("codes.json");
+    std::fs::write(&codes_json, serde_json::to_string_pretty(&codes)? + "\n")
+        .with_context(|| format!("cannot write {}", codes_json.display()))?;
     write_pages(&coverage_out, &coverage_pages)?;
     let caps_path = docs.join("overview/capabilities.md");
     std::fs::write(&caps_path, caps_page)

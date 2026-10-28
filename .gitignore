@@ -13,6 +13,7 @@
 /docs/site/src/content/docs/reference/
 /docs/site/src/content/docs/coverage/
 /docs/site/src/content/docs/overview/capabilities.md
+/docs/site/generated/
 # Agent worktrees.
 /.claude/worktrees/
 # Optional cargo-fuzz crate: build output, corpus, crashes and lock file.
