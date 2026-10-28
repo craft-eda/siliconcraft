@@ -39,16 +39,12 @@
 
 /* Layout. A narrow "On this page" column sits at the right edge from 72rem (below that,
    Starlight's bar at the top of the page); the content column takes all the width between the
-   left navigation and that column. Prose keeps a readable line length; diagrams, tables, code
-   blocks and figures may use the full column. */
+   left navigation and that column. Prose, diagrams, tables, code blocks and figures all use
+   the full width of the content column. */
 :root {
   --sl-content-width: 88rem;
   --sl-content-margin-inline: 0 auto;
-  --prose-width: 46rem;
   --toc-width: 15rem;
-}
-.sl-markdown-content > :is(p, ul, ol, dl, blockquote, hr, .sl-heading-wrapper, .starlight-aside) {
-  max-inline-size: var(--prose-width);
 }
 .right-sidebar-panel {
   padding-inline: 1rem;
