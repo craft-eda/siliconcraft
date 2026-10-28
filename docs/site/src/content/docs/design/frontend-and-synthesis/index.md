@@ -25,5 +25,6 @@ flowchart LR
 4. [Bit IR](/design/frontend-and-synthesis/bit-ir/): the 2-state bit-level circuit.
 5. [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/): the open reference flow for the benchmarks.
 6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
+7. [Benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/): the PULP benchmark suite, its targets and the elaboration results.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).
