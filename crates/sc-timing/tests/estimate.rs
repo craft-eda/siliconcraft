@@ -686,7 +686,8 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
 /// such pin with both edges, so a NaN (a value not computed) is a failure. Every endpoint
 /// slack is finite.
 fn all_finite(t: &mut Timer) {
-    for v in (0..t.graph().vertices()).map(|v| VertexId(u32::try_from(v).unwrap())) {
+    // The live vertices: the spare slots of the graph hold no pin.
+    for v in t.graph().canonical().into_iter().map(VertexId) {
         if t.clock_net().is_member(v) {
             continue;
         }
