@@ -1,5 +1,7 @@
 //! The database: snapshots, epochs and the undo journal.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use sc_core::id::{Epoch, NameId};
@@ -100,6 +102,15 @@ pub struct HighWater {
     pub dp_regions: u32,
 }
 
+/// The most epochs the change log of [`Db::changes_since`] keeps: the undo limit's default,
+/// which is no bound, so the log keeps what the journal keeps. A lower undo limit
+/// ([`Db::set_undo_limit`]) bounds the log to as many epochs. Not measured: the edit-trace
+/// measurement of how far back a reader asks is #204.
+pub const CHANGE_LOG_LEN: usize = usize::MAX;
+
+/// The next [`Db::id`].
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 /// The database: the current design, the name store and the journal. One writer.
 #[derive(Debug)]
 pub struct Db {
@@ -114,6 +125,13 @@ pub struct Db {
     /// Number of groups in `history` that are applied; the rest is the redo tail.
     applied: usize,
     undo_limit: usize,
+    /// The records of each published epoch, oldest first.
+    log: VecDeque<(Epoch, Dirty)>,
+    /// The log holds every epoch after this one.
+    log_floor: u64,
+    /// The most epochs the log keeps.
+    log_len: usize,
+    id: u64,
 }
 
 impl Default for Db {
@@ -142,6 +160,10 @@ impl Db {
             history: Vec::new(),
             applied: 0,
             undo_limit: usize::MAX,
+            log: VecDeque::new(),
+            log_floor: 0,
+            log_len: CHANGE_LOG_LEN,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -232,6 +254,7 @@ impl Db {
         self.history.clear();
         self.applied = 0;
         self.epoch_base = self.last_epoch;
+        self.restart_log();
     }
 
     /// `e` counted from the last step boundary, or `None` when `e` is older than it.
@@ -247,10 +270,18 @@ impl Db {
     }
 
     /// Keeps at most `groups` undoable groups. The oldest are dropped first. Snapshots held
-    /// elsewhere are unaffected.
+    /// elsewhere are unaffected. The change log of [`Db::changes_since`] keeps at most as many
+    /// epochs.
     pub fn set_undo_limit(&mut self, groups: usize) {
         self.undo_limit = groups;
         self.trim();
+        #[allow(
+            clippy::unnecessary_min_or_max,
+            reason = "`CHANGE_LOG_LEN` is no bound until a measurement sets one"
+        )]
+        let len = groups.min(CHANGE_LOG_LEN);
+        self.log_len = len;
+        self.trim_log();
     }
 
     /// How many names the database holds, including names added by dropped transactions.
@@ -279,10 +310,9 @@ impl Db {
         let design = self.history[i].before.clone();
         let dirty = self.history[i].dirty();
         self.applied = i;
-        Ok(Change {
-            epoch: self.publish(design),
-            dirty,
-        })
+        let epoch = self.publish(design);
+        self.log_change(epoch, &dirty);
+        Ok(Change { epoch, dirty })
     }
 
     /// Applies the group that undo took back last.
@@ -296,10 +326,73 @@ impl Db {
         let design = g.after.clone();
         let dirty = g.dirty();
         self.applied += 1;
-        Ok(Change {
-            epoch: self.publish(design),
-            dirty,
-        })
+        let epoch = self.publish(design);
+        self.log_change(epoch, &dirty);
+        Ok(Change { epoch, dirty })
+    }
+
+    /// What changed after epoch `since`: the union of the [`Dirty`] of every epoch published
+    /// after it (commits, undo and redo), sorted and deduplicated. `Some` of an empty set when
+    /// `since` is the current epoch.
+    ///
+    /// `None` when the log does not reach back to `since`: it keeps the last
+    /// [`CHANGE_LOG_LEN`] epochs, at most as many as the undo limit; compaction, a step
+    /// boundary and loading a checkpoint start it again; an epoch this database has not
+    /// published yet is not in it.
+    #[must_use]
+    pub fn changes_since(&self, since: Epoch) -> Option<Dirty> {
+        if since.0 < self.log_floor || since.0 > self.last_epoch {
+            return None;
+        }
+        let mut d = Dirty::default();
+        // The log is in epoch order.
+        let first = self.log.partition_point(|(e, _)| e.0 <= since.0);
+        for (_, x) in self.log.range(first..) {
+            d.insts.extend_from_slice(&x.insts);
+            d.nets.extend_from_slice(&x.nets);
+            d.dp_regions.extend_from_slice(&x.dp_regions);
+            d.extensions.extend_from_slice(&x.extensions);
+            d.all_placement |= x.all_placement;
+            d.floorplan |= x.floorplan;
+            d.constraints |= x.constraints;
+        }
+        d.insts.sort_unstable();
+        d.insts.dedup();
+        d.nets.sort_unstable();
+        d.nets.dedup();
+        d.dp_regions.sort_unstable();
+        d.dp_regions.dedup();
+        d.extensions.sort_unstable();
+        d.extensions.dedup();
+        Some(d)
+    }
+
+    /// A number that no other database of this process has, so a reader that keeps an epoch
+    /// can tell whether a later database is the one the epoch belongs to.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Records what epoch `e` changed and drops the oldest entries beyond the bound.
+    fn log_change(&mut self, e: Epoch, dirty: &Dirty) {
+        self.log.push_back((e, dirty.clone()));
+        self.trim_log();
+    }
+
+    /// Drops the oldest entries of the change log beyond its bound.
+    fn trim_log(&mut self) {
+        while self.log.len() > self.log_len {
+            if let Some((old, _)) = self.log.pop_front() {
+                self.log_floor = old.0;
+            }
+        }
+    }
+
+    /// Empties the change log: it holds the epochs after the current one.
+    fn restart_log(&mut self) {
+        self.log.clear();
+        self.log_floor = self.last_epoch;
     }
 
     /// Returns the ID of `s`, adding it to the name store when new.
@@ -324,7 +417,9 @@ impl Db {
     pub(crate) fn install_compacted(&mut self, design: Design) -> Epoch {
         self.history.clear();
         self.applied = 0;
-        self.publish(design)
+        let epoch = self.publish(design);
+        self.restart_log();
+        epoch
     }
 
     fn next_epoch(&mut self) -> Epoch {
@@ -354,6 +449,7 @@ impl Db {
         self.history.push(group);
         self.applied += 1;
         self.trim();
+        self.log_change(epoch, &dirty);
         self.source.publish(Snapshot { design, epoch });
         Change { epoch, dirty }
     }
@@ -473,6 +569,110 @@ mod tests {
         let _ = t.commit("b");
         assert_eq!(b, InstId::new(2));
         assert_eq!(db.intern("tmp"), tmp_name);
+    }
+
+    /// Places instance `i` at `x` in a commit of its own and returns the change.
+    fn move_to(db: &mut Db, i: InstId, x: i32) -> Change {
+        let mut t = db.begin();
+        t.place(i, pt(x, 0), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        t.commit("move")
+    }
+
+    /// Two instances `u0` and `u1` in module `top`, and nets `a` and `b`, committed.
+    fn two_insts(db: &mut Db) -> (InstId, InstId, NetId, NetId) {
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_inst("u0", top, M(top)).unwrap();
+        let b = t.add_inst("u1", top, M(top)).unwrap();
+        let na = t.add_net("a", top).unwrap();
+        let nb = t.add_net("b", top).unwrap();
+        let _ = t.commit("setup");
+        (a, b, na, nb)
+    }
+
+    #[test]
+    fn changes_since_unions_commits_undo_and_redo() {
+        let mut db = Db::new();
+        let (a, b, na, _) = two_insts(&mut db);
+        let start = db.snapshot().epoch;
+        assert_eq!(db.changes_since(start), Some(Dirty::default()));
+        move_to(&mut db, b, 5);
+        let mid = db.snapshot().epoch;
+        move_to(&mut db, a, 7);
+        let mut t = db.begin();
+        t.set_net_constant(na, Some(true)).unwrap();
+        let _ = t.commit("tie");
+        let got = db.changes_since(start).unwrap();
+        assert_eq!(got.insts, vec![a, b]);
+        assert_eq!(got.nets, vec![na]);
+        assert!(!got.constraints && !got.floorplan && !got.all_placement);
+        assert_eq!(db.changes_since(mid).unwrap().insts, vec![a]);
+        // Undo and redo publish epochs of their own, with the records of the group.
+        let now = db.snapshot().epoch;
+        db.undo().unwrap();
+        let after_undo = db.changes_since(now).unwrap();
+        assert_eq!(after_undo.nets, vec![na]);
+        assert_eq!(after_undo.insts, Vec::<InstId>::new());
+        db.undo().unwrap();
+        db.redo().unwrap();
+        let back = db.changes_since(now).unwrap();
+        assert_eq!(back.insts, vec![a]);
+        assert_eq!(back.nets, vec![na]);
+    }
+
+    #[test]
+    fn changes_since_none_after_trim() {
+        let mut db = Db::new();
+        let (a, _, _, _) = two_insts(&mut db);
+        db.set_undo_limit(2);
+        let first = db.snapshot().epoch;
+        let mut epochs = Vec::new();
+        for k in 0..4 {
+            epochs.push(move_to(&mut db, a, k).epoch);
+        }
+        // Four epochs were published; the log keeps the last two.
+        assert_eq!(db.changes_since(first), None);
+        assert_eq!(db.changes_since(epochs[0]), None);
+        assert_eq!(db.changes_since(epochs[1]).unwrap().insts, vec![a]);
+        assert_eq!(db.changes_since(epochs[3]), Some(Dirty::default()));
+    }
+
+    #[test]
+    fn changes_since_none_across_compaction_step_and_future() {
+        let mut db = Db::new();
+        let (a, _, _, _) = two_insts(&mut db);
+        let e = move_to(&mut db, a, 1).epoch;
+        assert!(db.changes_since(e).is_some());
+        assert_eq!(db.changes_since(Epoch(e.0 + 1)), None);
+        db.compact().unwrap();
+        assert_eq!(db.changes_since(e), None);
+        let after = db.snapshot().epoch;
+        assert_eq!(db.changes_since(after), Some(Dirty::default()));
+        let e2 = move_to(&mut db, a, 2).epoch;
+        db.start_step();
+        assert_eq!(db.changes_since(after), None);
+        assert_eq!(db.changes_since(e2), Some(Dirty::default()));
+    }
+
+    #[test]
+    fn changes_since_records_flags() {
+        let mut db = Db::new();
+        two_insts(&mut db);
+        let e = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_die(Some(sc_core::geom::Rect::new(pt(0, 0), pt(10, 10))))
+            .unwrap();
+        let _ = t.commit("die");
+        let d = db.changes_since(e).unwrap();
+        assert!(d.floorplan && !d.constraints);
+    }
+
+    #[test]
+    fn db_ids_differ() {
+        let (a, b) = (Db::new(), Db::new());
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.id(), a.id());
     }
 
     #[test]

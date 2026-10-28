@@ -10,6 +10,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 ## Invariants
 
 - Only `Txn` changes a design. A commit publishes one epoch and one journal group.
+- Every epoch that a commit, undo or redo publishes enters the change log of `Db::changes_since` with its dirty set. A new way to publish an epoch either logs its dirty set or starts the log again (`restart_log`), as compaction, `start_step` and a checkpoint load do; otherwise an incremental reader misses a change.
 - IDs are not reused until compaction. Compaction renumbers rows, resets `HighWater` and bumps `generation`.
 - `SCHEMA_VERSION` is 1 (`checkpoint/format.rs`). While the format is unstable, a new section changes the golden bytes and `SCHEMA_VERSION` stays 1; `migrate.rs` documents how a later bump works. A test asserts `MIGRATIONS.len() == SCHEMA_VERSION - 1`.
 - Checkpoint bytes are canonical. The `GOLDEN` hashes in `checkpoint/writer.rs` and `checkpoint/hash.rs` pin them.
