@@ -52,6 +52,16 @@ pub(crate) const HELP_CODE_UNKNOWN: Code = Code::error("APP0023");
 pub(crate) const HELP_SEE_ALSO_UNKNOWN: Code = Code::error("APP0024");
 /// A knob has no description.
 pub(crate) const HELP_KNOB_UNDOCUMENTED: Code = Code::error("APP0025");
+/// A command has no summary.
+pub(crate) const HELP_NO_SUMMARY: Code = Code::error("APP0026");
+/// An example of a command has an empty title or an empty body.
+pub(crate) const HELP_EXAMPLE_EMPTY: Code = Code::error("APP0027");
+/// A command lists a diagnostic code twice.
+pub(crate) const HELP_CODE_DUPLICATE: Code = Code::error("APP0028");
+/// A command lists itself as a related command.
+pub(crate) const HELP_SEE_ALSO_SELF: Code = Code::error("APP0029");
+/// A command lists a related command twice.
+pub(crate) const HELP_SEE_ALSO_DUPLICATE: Code = Code::error("APP0030");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -125,7 +135,7 @@ pub const SHELL_NOTHING_TO_SAVE: Code = Code::error("APP0411");
 pub const SHELL_LINE_LIMIT: Code = Code::error("APP0412");
 /// An option of `sc` does not apply to `sc shell`.
 pub const SHELL_OPTION: Code = Code::error("APP0413");
-/// `sc help` or `help` in `sc shell` names no command, knob or topic.
+/// `sc help` or `help` in `sc shell` names no command, knob or built-in.
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
 
 /// The run directory is in use.
@@ -318,14 +328,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command has a parameter that is an object or a list of objects, and a string, an optional string or a list of strings inside it is named in none of `inputs`, `outputs` and `plain_strings`. The name is a field path such as `design.sdc` or `libs[].path`. If it is the path of a file the command reads or writes, add the field path to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings`. Severity: error.",
     },
     CodeInfo {
+        code: SHAPE_UNSUPPORTED,
+        summary: "parameter shape the registry cannot classify",
+        explanation: "A command has a parameter below which a string can be reached, but that is not a string, a list of strings, or an object or list of objects with such fields. Examples are a map, a tuple, a list of lists, an enum with fields, a type that contains itself, a type nested more than eight levels and a `serde_json::Value`, which can hold a file path. The step hash could not tell which of its strings are files, so the registry refuses it instead of leaving them out. The message names the field and the shape. Change the parameter to a supported shape, or take the strings out of it. Severity: error.",
+    },
+    CodeInfo {
         code: HELP_NO_DESCRIPTION,
         summary: "command has no description",
-        explanation: "A command has an empty `description`, or an empty `summary`, or a description that is only white space. The help (`sc help <command>`) and the reference page are made from them. Set the text with `CommandMeta::new` (summary) and `with_description`. Severity: error.",
+        explanation: "A command has an empty `description`, or one that is only white space. The help (`sc help <command>`) and the reference page are made from it. Set it with `with_description`. Severity: error.",
     },
     CodeInfo {
         code: HELP_NO_EXAMPLE,
         summary: "command has no example",
-        explanation: "A command lists no example, or an example has an empty title or an empty body. Every command carries at least one runnable example; `cargo xtask help-examples` runs it and records its output. Add one with `with_examples`. Severity: error.",
+        explanation: "A command lists no example. Every command carries at least one runnable example; `cargo xtask help-examples` runs it and records its output. Add one with `with_examples`. Severity: error.",
     },
     CodeInfo {
         code: HELP_PARAM_UNDOCUMENTED,
@@ -335,12 +350,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HELP_CODE_UNKNOWN,
         summary: "command names an unregistered diagnostic code",
-        explanation: "The `diagnostics` list of a command holds a code that is not in any registered code table, or lists a code twice. Fix the code or add it to its table. Severity: error.",
+        explanation: "The `diagnostics` list of a command holds a code that is in no registered code table. Fix the code, or add it to its table. Severity: error.",
     },
     CodeInfo {
         code: HELP_SEE_ALSO_UNKNOWN,
         summary: "command names an unregistered related command",
-        explanation: "The `see_also` list of a command holds an id that is not a registered command, the command itself, or an id listed twice. Fix the id. Severity: error.",
+        explanation: "The `see_also` list of a command holds an id that is not a registered command. Fix the id. Severity: error.",
     },
     CodeInfo {
         code: HELP_KNOB_UNDOCUMENTED,
@@ -348,9 +363,29 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A knob has an empty `doc`. The help (`sc help knob <name>`) and the knob reference are made from it. Give the knob a doc line. Severity: error.",
     },
     CodeInfo {
-        code: SHAPE_UNSUPPORTED,
-        summary: "parameter shape the registry cannot classify",
-        explanation: "A command has a parameter below which a string can be reached, but that is not a string, a list of strings, or an object or list of objects with such fields. Examples are a map, a tuple, a list of lists, an enum with fields, a type that contains itself, a type nested more than eight levels and a `serde_json::Value`, which can hold a file path. The step hash could not tell which of its strings are files, so the registry refuses it instead of leaving them out. The message names the field and the shape. Change the parameter to a supported shape, or take the strings out of it. Severity: error.",
+        code: HELP_NO_SUMMARY,
+        summary: "command has no summary",
+        explanation: "A command has an empty `summary`, or one that is only white space. The summary is the one line of `sc help`, of the command lists and of the page description. Set it in `CommandMeta::new`. Severity: error.",
+    },
+    CodeInfo {
+        code: HELP_EXAMPLE_EMPTY,
+        summary: "example has an empty title or body",
+        explanation: "An example of a command has a title or a body (the arguments of a command line, or the flow) that is empty or only white space. Give it both. Severity: error.",
+    },
+    CodeInfo {
+        code: HELP_CODE_DUPLICATE,
+        summary: "command lists a diagnostic code twice",
+        explanation: "The `diagnostics` list of a command holds the same code more than once. List each code once. Severity: error.",
+    },
+    CodeInfo {
+        code: HELP_SEE_ALSO_SELF,
+        summary: "command lists itself as a related command",
+        explanation: "The `see_also` list of a command holds the id of the command itself. A command is not related to itself; remove the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: HELP_SEE_ALSO_DUPLICATE,
+        summary: "command lists a related command twice",
+        explanation: "The `see_also` list of a command holds the same id more than once. List each command once. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,
@@ -518,14 +553,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Each line that ran keeps a checkpoint of the design in a temporary folder, so the number of lines is limited (200). The line was not run. `save <file>` writes the session, and a new `sc shell` starts without the checkpoints. Severity: error.",
     },
     CodeInfo {
-        code: HELP_TOPIC_UNKNOWN,
-        summary: "unknown help topic",
-        explanation: "`sc help` was given words that name no command, no knob and no built-in command of `sc`. `sc help` lists the commands and `sc help knob` lists the knobs. A command is written `place.legalize` or `place legalize`. Severity: error.",
-    },
-    CodeInfo {
         code: SHELL_OPTION,
         summary: "an option of sc does not apply to sc shell",
         explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
+    },
+    CodeInfo {
+        code: HELP_TOPIC_UNKNOWN,
+        summary: "unknown help topic",
+        explanation: "`sc help` or `help` in `sc shell` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

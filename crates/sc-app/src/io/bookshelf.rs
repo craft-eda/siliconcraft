@@ -100,7 +100,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
         .with_description(
             "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read.\n\n\
             A Bookshelf design has no cell library. The command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of the corner `bookshelf`. The top module is named after the file stem of `nodes`.\n\n\
-            A design takes one library set and one netlist, so a read into a design that has either is an error. A resume reopens the `sclib` file and fails if it is missing or changed.",
+            Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`). A resume reopens the `sclib` file and fails if it is missing or changed.",
         )
         .with_examples(const { &[
             Example::flow(

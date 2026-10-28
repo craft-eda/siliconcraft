@@ -60,6 +60,131 @@ fn build() -> BuildId {
     BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false)
 }
 
+/// The relative tolerance of the check for a number with a fraction or an exponent: floats
+/// are not bit-identical across platforms, so a recorded output matches within this.
+const TOLERANCE: f64 = 1e-6;
+
+/// The significant digits of a float in a recorded output.
+const DIGITS: usize = 6;
+
+/// A piece of an output: text, or a number (`float` if it has a fraction or an exponent).
+#[derive(Debug, PartialEq)]
+enum Piece<'a> {
+    Text(&'a str),
+    Num { raw: &'a str, float: bool },
+}
+
+/// Splits `text` into text and numbers. A number is not part of a word, a path, a hash or a
+/// version: the character before it is not a letter, a digit, `_` or `.`, and the one after it
+/// is not a letter, `_`, or a `.` and a digit.
+fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let b = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'.';
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < b.len() {
+        let sign = usize::from(b[i] == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit));
+        if (!b[i].is_ascii_digit() && sign == 0) || (i > 0 && word(b[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + sign;
+        while b.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        let mut float = false;
+        if b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+            float = true;
+            j += 1;
+            while b.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+        }
+        if float && matches!(b.get(j), Some(b'e' | b'E')) {
+            let mut k = j + 1;
+            if matches!(b.get(k), Some(b'+' | b'-')) {
+                k += 1;
+            }
+            if b.get(k).is_some_and(u8::is_ascii_digit) {
+                while b.get(k).is_some_and(u8::is_ascii_digit) {
+                    k += 1;
+                }
+                j = k;
+            }
+        }
+        let after = b.get(j).copied();
+        let bad = after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || (after == Some(b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit));
+        if bad {
+            i = j.max(i + 1);
+            continue;
+        }
+        if start < i {
+            out.push(Piece::Text(&text[start..i]));
+        }
+        out.push(Piece::Num {
+            raw: &text[i..j],
+            float,
+        });
+        start = j;
+        i = j;
+    }
+    if start < text.len() {
+        out.push(Piece::Text(&text[start..]));
+    }
+    out
+}
+
+/// `raw` with [`DIGITS`] significant digits, written as a float (`190060.0`, `0.0998049`).
+fn round_float(raw: &str) -> String {
+    let Ok(x) = raw.parse::<f64>() else {
+        return raw.to_owned();
+    };
+    if !x.is_finite() {
+        return raw.to_owned();
+    }
+    let rounded: f64 = format!("{x:.*e}", DIGITS - 1).parse().unwrap_or(x);
+    let text = format!("{}", rounded + 0.0);
+    if text.contains('.') {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
+/// `text` with every float rounded to [`DIGITS`] significant digits. Integers stay.
+fn round_floats(text: &str) -> String {
+    pieces(text)
+        .into_iter()
+        .map(|p| match p {
+            Piece::Text(t) => t.to_owned(),
+            Piece::Num { raw, float: true } => round_float(raw),
+            Piece::Num { raw, .. } => raw.to_owned(),
+        })
+        .collect()
+}
+
+/// Whether two pieces match: equal text, equal integers, or floats within [`TOLERANCE`]
+/// (relative to the larger).
+fn piece_matches(want: &Piece<'_>, got: &Piece<'_>) -> bool {
+    let float = |piece: &Piece<'_>| match piece {
+        Piece::Num { raw, float: true } => raw.parse::<f64>().ok(),
+        _ => None,
+    };
+    match (float(want), float(got)) {
+        (Some(x), Some(y)) => (x - y).abs() <= TOLERANCE * x.abs().max(y.abs()),
+        _ => want == got,
+    }
+}
+
+/// Whether `actual` equals `recorded`: the same text and integers, and floats within
+/// [`TOLERANCE`].
+fn same_output(recorded: &str, actual: &str) -> bool {
+    let want = pieces(recorded);
+    let got = pieces(actual);
+    want.len() == got.len() && want.iter().zip(&got).all(|(w, g)| piece_matches(w, g))
+}
+
 /// The recorded outputs on disk.
 fn read_recorded(root: &Path) -> Result<BTreeMap<String, String>> {
     let path = root.join(RECORDED);
@@ -97,7 +222,7 @@ fn run_one(root: &Path, what: &str, script: &str) -> Result<String> {
              `cargo xtask help-examples`, which sets SC_GIT_COMMIT"
         );
     }
-    let out = examples::normalise(&raw, &root.to_string_lossy());
+    let out = round_floats(&examples::normalise(&raw, &root.to_string_lossy()));
     if code != Some(0) {
         let got = code.map_or("none (killed or timed out)".to_owned(), |c| c.to_string());
         bail!("{what}: exit status is {got}, expected 0; output:\n{out}");
@@ -142,13 +267,14 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
     setup(root)?;
     let mut new: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = Vec::new();
-    let (mut ran, mut skipped) = (0, 0);
+    let mut ran = 0;
+    let mut skipped: Vec<String> = Vec::new();
     for c in reg.commands() {
         let meta = c.meta();
         for (n, e) in meta.examples.iter().enumerate() {
             let key = sc_app::help::example_key(meta.id, n);
             if e.needs == ExampleNeeds::Worker && !worker {
-                skipped += 1;
+                skipped.push(key.clone());
                 if let Some(v) = old.get(&key) {
                     new.insert(key, v.clone());
                 }
@@ -161,7 +287,7 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
             ran += 1;
             let out = run_one(root, &format!("{key} ({})", e.title), &sh)?;
             match old.get(&key) {
-                Some(want) if *want == out => {}
+                Some(want) if same_output(want, &out) => {}
                 Some(want) if !bless => failures.push(format!(
                     "{key} ({}): output differs (- recorded, + actual):\n{}",
                     e.title,
@@ -195,13 +321,43 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
             failures.join("\n")
         );
     }
-    eprintln!("help-examples: {ran} examples ran ({skipped} need the slang worker), outputs match");
+    eprintln!("help-examples: {ran} examples ran, outputs match");
+    if !skipped.is_empty() {
+        eprintln!(
+            "help-examples: {} skipped, they need the slang worker (SC_WORKERS): {}",
+            skipped.len(),
+            skipped.join(", ")
+        );
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floats_are_rounded_to_six_digits_and_integers_stay() {
+        assert_eq!(
+            round_floats("a 0.09980490435456159 b 190060.0 c 1298.5352368932256 d 20 e -0.5"),
+            "a 0.0998049 b 190060.0 c 1298.54 d 20 e -0.5"
+        );
+        // Not numbers: a hash, a version, a path, a code.
+        let keep = "blake3:4e5a12.3 0.0.0+x out/help/a1.5 PLC0601 d[3]";
+        assert_eq!(round_floats(keep), keep);
+        assert_eq!(round_floats("-0.0"), "0.0");
+    }
+
+    #[test]
+    fn a_relative_difference_of_1e_9_passes_and_1e_3_fails() {
+        let rec = "slack 7828.29 and 12 steps";
+        assert!(same_output(rec, "slack 7828.290000007828 and 12 steps"));
+        assert!(!same_output(rec, "slack 7836.1 and 12 steps"));
+        // An integer must match exactly, and so must the text.
+        assert!(!same_output(rec, "slack 7828.29 and 13 steps"));
+        assert!(!same_output(rec, "slack 7828.29 and 12 stops"));
+        assert!(same_output("x 0.0", "x 0.0"));
+    }
 
     #[test]
     fn command_example_sets_hd_and_passes_the_guard() {

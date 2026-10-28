@@ -83,7 +83,7 @@ impl Command<Ctx> for InsertTiesCmd {
         .with_description(
             "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. The knob `tie.cell` names cells instead.\n\n\
             Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
-            New cells are unplaced. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.",
+            New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(

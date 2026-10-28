@@ -1385,6 +1385,15 @@ note = "sc-api, sc-app, sc-cli"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Built-in help for every command and knob"
+need = "Man-page style help with options, examples and related commands"
+reference = "Tcl help command"
+status = "done"
+issues = []
+note = "`sc help`, `sc <command> --help`, `help` in `sc shell` and one generated page per command, all from the registry; examples run with recorded output"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
 name = "Knob namespaces with provenance, `config.lock`"
 need = "Layered options"
 reference = "Tcl variables"

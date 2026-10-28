@@ -641,8 +641,7 @@ mod tests {
                 },
                 self.1,
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+            .with_stub_help()
             .with_outputs(self.2)
             .with_plain_strings(&["path", "files", "out"])
         }
@@ -695,8 +694,7 @@ mod tests {
                 &[],
                 &["design.sdc", "libs[].path"],
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+            .with_stub_help()
             .with_outputs(&["dumps[].path"])
             .with_plain_strings(&["libs[].corner"])
         }

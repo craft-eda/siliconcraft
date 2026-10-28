@@ -53,7 +53,8 @@ impl Command<Ctx> for PlaceDetailedCmd {
         .with_description(
             "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
             Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first. Two committed moves never share a net, so every gain is exact and the result does not depend on the number of threads. The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength.\n\n\
-            Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.",
+            Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.\n\n\
+            Moved cells are committed with status `Placed` and the orientation of their row; a run that finds nothing to move commits nothing. The note `PLC0752` is raised once, with a count, when matching left sets unmatched. The metrics are `place.dp.gain.dbu`, `place.hpwl.dbu` and, for each pass, `place.dp.round.hpwl` tagged with the pass number.",
         )
         .with_examples(const { &[
             Example::flow(

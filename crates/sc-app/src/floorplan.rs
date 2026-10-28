@@ -104,7 +104,7 @@ impl Command<Ctx> for InitCmd {
         .with_description(
             "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
-            There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner. The pins are on `io_layer` and snapped to its track pitch. The site is the only `CORE` site of the library set, or `site`.\n\n\
+            There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner (a proposed spacing). The pins are on `io_layer` and snapped to its track pitch. The site is the only `CORE` site of the library set, or `site`.\n\n\
             Utilisation, aspect ratio and margin have no default. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[

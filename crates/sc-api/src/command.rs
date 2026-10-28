@@ -225,6 +225,15 @@ impl CommandMeta {
         self
     }
 
+    /// Sets a one-line description and one example, so a fixture command of a test passes the
+    /// help checks of the registry.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub const fn with_stub_help(self) -> Self {
+        self.with_description("A test command.")
+            .with_examples(const { &[Example::command("Run it", "t run")] })
+    }
+
     /// Sets whether the command can be undone.
     #[must_use]
     pub const fn with_undoable(mut self, undoable: bool) -> Self {

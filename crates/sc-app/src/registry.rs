@@ -220,14 +220,21 @@ impl Registry {
         None
     }
 
-    /// Checks the help text of one command: the description, the examples, the parameter
-    /// descriptions, the diagnostic codes and the related commands.
+    /// Checks the help text of one command: the summary, the description, the examples, the
+    /// parameter descriptions, the diagnostic codes and the related commands. Each case has
+    /// its own code.
     fn check_help(&self, id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic> {
         let meta = cmd.meta();
-        if meta.summary.trim().is_empty() || meta.description.trim().is_empty() {
+        if meta.summary.trim().is_empty() {
+            return Some(err(
+                codes::HELP_NO_SUMMARY,
+                format!("command `{id}` has no summary"),
+            ));
+        }
+        if meta.description.trim().is_empty() {
             return Some(err(
                 codes::HELP_NO_DESCRIPTION,
-                format!("command `{id}` has no summary or no description"),
+                format!("command `{id}` has no description"),
             ));
         }
         if meta.examples.is_empty() {
@@ -236,14 +243,17 @@ impl Registry {
                 format!("command `{id}` has no example"),
             ));
         }
-        for e in meta.examples {
+        for (n, e) in meta.examples.iter().enumerate() {
             let body = match e.kind {
                 ExampleKind::Command(b) | ExampleKind::Flow(b) => b,
             };
             if e.title.trim().is_empty() || body.trim().is_empty() {
                 return Some(err(
-                    codes::HELP_NO_EXAMPLE,
-                    format!("command `{id}` has an example with an empty title or body"),
+                    codes::HELP_EXAMPLE_EMPTY,
+                    format!(
+                        "example {} of command `{id}` has an empty title or body",
+                        n + 1
+                    ),
                 ));
             }
         }
@@ -274,23 +284,29 @@ impl Registry {
             }
             if meta.diagnostics[..i].contains(code) {
                 return Some(err(
-                    codes::HELP_CODE_UNKNOWN,
+                    codes::HELP_CODE_DUPLICATE,
                     format!("command `{id}` lists diagnostic code `{code}` twice"),
                 ));
             }
         }
         for (i, other) in meta.see_also.iter().enumerate() {
-            if *other == id || !self.commands.contains_key(*other) {
+            if *other == id {
+                return Some(err(
+                    codes::HELP_SEE_ALSO_SELF,
+                    format!("command `{id}` lists itself as a related command"),
+                ));
+            }
+            if !self.commands.contains_key(*other) {
                 return Some(err(
                     codes::HELP_SEE_ALSO_UNKNOWN,
                     format!(
-                        "command `{id}` lists related command `{other}`, which is not another registered command"
+                        "command `{id}` lists related command `{other}`, which is not registered"
                     ),
                 ));
             }
             if meta.see_also[..i].contains(other) {
                 return Some(err(
-                    codes::HELP_SEE_ALSO_UNKNOWN,
+                    codes::HELP_SEE_ALSO_DUPLICATE,
                     format!("command `{id}` lists related command `{other}` twice"),
                 ));
             }
@@ -530,17 +546,17 @@ mod tests {
 
     #[derive(Deserialize, JsonSchema)]
     struct Inner {
-        /// A field.
+        /// The x.
         x: String,
     }
 
     #[derive(Deserialize, JsonSchema)]
     struct Lib {
-        /// A field.
+        /// The path.
         path: String,
-        /// A field.
+        /// The corners.
         corners: Vec<String>,
-        /// A field.
+        /// The count.
         count: usize,
     }
 
@@ -580,8 +596,7 @@ mod tests {
             &[],
             &[],
         )
-        .with_description("A test command.")
-        .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+        .with_stub_help()
         .with_plain_strings(&[
             "file",
             "opt",
@@ -753,7 +768,7 @@ mod tests {
         assert_eq!(code_of(with(vec![blank])), "APP0020");
         let mut no_summary = meta("a.b");
         no_summary.summary = "";
-        assert_eq!(code_of(with(vec![no_summary])), "APP0020");
+        assert_eq!(code_of(with(vec![no_summary])), "APP0026");
     }
 
     #[test]
@@ -765,10 +780,10 @@ mod tests {
         assert!(e.message.contains("`a.b`"), "{}", e.message);
         let mut empty = meta("a.b");
         empty.examples = const { &[sc_api::command::Example::command("", "x")] };
-        assert_eq!(code_of(with(vec![empty])), "APP0021");
+        assert_eq!(code_of(with(vec![empty])), "APP0027");
         let mut empty_body = meta("a.b");
         empty_body.examples = const { &[sc_api::command::Example::flow("Title", " ")] };
-        assert_eq!(code_of(with(vec![empty_body])), "APP0021");
+        assert_eq!(code_of(with(vec![empty_body])), "APP0027");
     }
 
     #[derive(Deserialize, JsonSchema)]
@@ -819,7 +834,7 @@ mod tests {
         assert!(e.message.contains("ZZZ9999"), "{}", e.message);
         let mut twice = meta("a.b");
         twice.diagnostics = &["API0001", "API0001"];
-        assert_eq!(code_of(with_codes(vec![twice])), "APP0023");
+        assert_eq!(code_of(with_codes(vec![twice])), "APP0028");
     }
 
     #[test]
@@ -834,7 +849,18 @@ mod tests {
         assert!(e.message.contains("c.zzz"), "{}", e.message);
         let mut itself = meta("a.b");
         itself.see_also = &["a.b"];
-        assert_eq!(code_of(with(vec![itself])), "APP0024");
+        let e = with(vec![itself]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0029");
+        assert!(e.message.contains("`a.b` lists itself"), "{}", e.message);
+    }
+
+    #[test]
+    fn duplicate_see_also_is_refused() {
+        let mut twice = meta("a.b");
+        twice.see_also = &["c.d", "c.d"];
+        let e = with(vec![twice, meta("c.d")]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0030");
+        assert!(e.message.contains("`c.d` twice"), "{}", e.message);
     }
 
     #[test]
@@ -1072,8 +1098,7 @@ mod tests {
                 &[],
                 &[],
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+            .with_stub_help()
         }
 
         fn run(&self, _: &mut Ctx, _: T) -> Result<(), Diagnostic> {
@@ -1113,8 +1138,7 @@ mod tests {
                 &[],
                 &[],
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+            .with_stub_help()
             .with_plain_strings(self.1)
         }
 
@@ -1144,43 +1168,43 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Item {
-            /// A field.
+            /// The path.
             path: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct OptList {
-            /// A field.
+            /// The libs.
             libs: Option<Vec<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListOfOpt {
-            /// A field.
+            /// The libs.
             libs: Vec<Option<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListOfList {
-            /// A field.
+            /// The libs.
             libs: Vec<Vec<Item>>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct MapParam {
-            /// A field.
+            /// The by name.
             by_name: std::collections::BTreeMap<String, String>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct MapOfObjects {
-            /// A field.
+            /// The by name.
             by_name: std::collections::BTreeMap<String, Item>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TupleParam {
-            /// A field.
+            /// The pair.
             pair: (String, u32),
         }
 
@@ -1192,94 +1216,93 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct EnumParam {
-            /// A field.
+            /// The choice.
             choice: Choice,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Flat {
-            /// A field.
             #[serde(flatten)]
             extra: std::collections::BTreeMap<String, String>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Tree {
-            /// A field.
+            /// The label.
             label: String,
-            /// A field.
+            /// The children.
             children: Vec<Tree>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TreeParam {
-            /// A field.
+            /// The root.
             root: Tree,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L7 {
-            /// A field.
+            /// The s.
             s: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L6 {
-            /// A field.
+            /// The n.
             n: L7,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L5 {
-            /// A field.
+            /// The n.
             n: L6,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L4 {
-            /// A field.
+            /// The n.
             n: L5,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L3 {
-            /// A field.
+            /// The n.
             n: L4,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L2 {
-            /// A field.
+            /// The n.
             n: L3,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L1 {
-            /// A field.
+            /// The n.
             n: L2,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct L0 {
-            /// A field.
+            /// The n.
             n: L1,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Deep {
-            /// A field.
+            /// The n.
             n: L0,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NoStrings {
-            /// A field.
+            /// The counts.
             counts: std::collections::BTreeMap<String, u32>,
-            /// A field.
+            /// The pair.
             pair: (u32, u32),
-            /// A field.
+            /// The grid.
             grid: Vec<Vec<u32>>,
-            /// A field.
+            /// The mode.
             mode: Mode,
         }
 
@@ -1356,31 +1379,31 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopName {
-            /// A field.
+            /// The name.
             name: Name,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopOptName {
-            /// A field.
+            /// The name.
             name: Option<Name>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopNames {
-            /// A field.
+            /// The names.
             names: Vec<Name>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Inner {
-            /// A field.
+            /// The name.
             name: Name,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NestedName {
-            /// A field.
+            /// The inner.
             inner: Inner,
         }
 
@@ -1402,79 +1425,79 @@ mod tests {
 
         #[derive(Deserialize, JsonSchema)]
         pub struct Enums {
-            /// A field.
+            /// The plain.
             plain: Plain,
-            /// A field.
+            /// The documented.
             documented: Documented,
-            /// A field.
+            /// The maybe.
             maybe: Option<Plain>,
-            /// A field.
+            /// The list.
             list: Vec<Documented>,
-            /// A field.
+            /// The inner.
             inner: EnumInner,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct EnumInner {
-            /// A field.
+            /// The mode.
             mode: Plain,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopValue {
-            /// A field.
+            /// The any.
             any: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct TopOptValue {
-            /// A field.
+            /// The any.
             any: Option<serde_json::Value>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ListValue {
-            /// A field.
+            /// The any.
             any: Vec<serde_json::Value>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueInside {
-            /// A field.
+            /// The n.
             n: ValueField,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueField {
-            /// A field.
+            /// The any.
             any: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueInList {
-            /// A field.
+            /// The items.
             items: Vec<ValueField>,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct NestedFirst {
-            /// A field.
+            /// The a.
             a: Inner,
-            /// A field.
+            /// The z.
             z: String,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct StringThenValue {
-            /// A field.
+            /// The a.
             a: String,
-            /// A field.
+            /// The z.
             z: serde_json::Value,
         }
 
         #[derive(Deserialize, JsonSchema)]
         pub struct ValueMap {
-            /// A field.
+            /// The any.
             any: std::collections::BTreeMap<String, serde_json::Value>,
         }
     }
@@ -1593,8 +1616,7 @@ mod tests {
                 &[],
                 &[],
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] }));
+            .with_stub_help());
             reg.add(Box::new(MetaShaped::<refs::Enums>(
                 m,
                 std::marker::PhantomData,

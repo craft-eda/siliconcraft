@@ -97,7 +97,8 @@ impl Command<Ctx> for PlaceCheckCmd {
         .with_description(
             "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
             `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
-            An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
+            An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`.\n\n\
+            It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
         )
         .with_examples(const { &[
             Example::flow(

@@ -228,7 +228,7 @@ fn render_command(out: &mut String, cmd: &Command, prefix: &str, depth: usize) {
     let path = format!("{prefix} {}", cmd.get_name());
     let hashes = "#".repeat(depth.min(6));
     let _ = writeln!(out, "{hashes} `{path}`\n");
-    if let Some(about) = cmd.get_about() {
+    if let Some(about) = cmd.get_long_about().or_else(|| cmd.get_about()) {
         let _ = writeln!(out, "{about}\n");
     }
     render_args(out, cmd, "Arguments");

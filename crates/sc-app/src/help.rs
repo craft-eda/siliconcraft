@@ -827,12 +827,9 @@ pub fn command_list(reg: &Registry, fmt: Format) -> String {
     }
 }
 
-/// The list of knobs with their summaries.
+/// The list of knobs with their summaries, as plain text wrapped at `width` columns.
 #[must_use]
-pub fn knob_list(reg: &Registry, fmt: Format) -> String {
-    let Format::Text { width, .. } = fmt else {
-        return String::new();
-    };
+pub fn knob_list(reg: &Registry, width: usize) -> String {
     let pad = reg.knobs().map(|k| k.name.len()).max().unwrap_or(0) + 2;
     let mut out = String::new();
     for k in reg.knobs() {

@@ -51,7 +51,9 @@ pub(crate) const BUILTINS: &[(&str, &str, &str)] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Line {
     Empty,
-    Help(Option<String>),
+    /// `help` with the topic words: a command (`db.stats` or `db stats`), `knob NAME`, or a
+    /// built-in. No words lists the built-ins.
+    Help(Vec<String>),
     Commands(Option<String>),
     Knobs(Option<String>),
     Set {
@@ -182,7 +184,7 @@ fn builtin(name: &str, args: &[String]) -> Result<Line, LineError> {
         }
     };
     match name {
-        "help" => optional().map(Line::Help),
+        "help" => Ok(Line::Help(args.to_vec())),
         "commands" => optional().map(Line::Commands),
         "knobs" => optional().map(Line::Knobs),
         "set" => {
@@ -244,12 +246,20 @@ pub(super) mod tests {
         );
         assert_eq!(
             parse(&c, "help db.stats").unwrap(),
-            Line::Help(Some("db.stats".into()))
+            Line::Help(vec!["db.stats".into()])
         );
         assert_eq!(parse(&c, "exit").unwrap(), Line::Quit);
         assert_eq!(msg("undo now"), "`undo` takes no argument");
         assert_eq!(msg("save"), "`save` takes one file name");
-        assert_eq!(msg("help a b"), "`help` takes at most one argument");
+        // The topic words are those of `sc help`.
+        assert_eq!(
+            parse(&c, "help knob run.seed").unwrap(),
+            Line::Help(vec!["knob".into(), "run.seed".into()])
+        );
+        assert_eq!(
+            parse(&c, "help place legalize").unwrap(),
+            Line::Help(vec!["place".into(), "legalize".into()])
+        );
     }
 
     #[test]

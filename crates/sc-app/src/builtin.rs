@@ -594,8 +594,7 @@ mod tests {
                 &[],
                 &["path"],
             )
-            .with_description("A test command.")
-            .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+            .with_stub_help()
         }
 
         fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<(), Diagnostic> {

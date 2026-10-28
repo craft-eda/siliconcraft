@@ -38,8 +38,7 @@ fn query_meta(id: &'static str, kind: CommandKind, inputs: &'static [&'static st
         &["tst"],
         inputs,
     )
-    .with_description("A test command.")
-    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+    .with_stub_help()
 }
 
 /// Returns the instance count and changes nothing.

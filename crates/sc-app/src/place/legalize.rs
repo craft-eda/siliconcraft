@@ -64,7 +64,8 @@ impl Command<Ctx> for PlaceLegalizeCmd {
         .with_description(
             "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The run is serial, so the result depends only on the input.\n\n\
             `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones stay as obstacles). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
-            Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.",
+            Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
+            The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
         .with_examples(const { &[
             Example::flow(

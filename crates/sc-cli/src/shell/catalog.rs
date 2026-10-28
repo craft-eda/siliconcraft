@@ -4,6 +4,7 @@
 //! command added to the registry is in the shell with no change here. No terminal code.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use clap::builder::ValueRange;
 use clap::{ArgMatches, Command, ValueHint};
@@ -175,6 +176,32 @@ impl Catalog {
     /// The help text of command `id`, the same as `sc help <id>`.
     pub(crate) fn help(&self, id: &str) -> Option<String> {
         self.cmds.get(id).map(|c| c.help.clone())
+    }
+
+    /// The help of a topic, written as in `sc help`: a command (`db.stats` or `db stats`),
+    /// `knob NAME`, `knob` alone (the knobs), or a group of commands (`place`).
+    pub(crate) fn topic_help(&self, words: &[String]) -> Option<String> {
+        match words {
+            [k] if k == "knob" => {
+                let mut t = String::from("The knobs. `help knob <name>` shows one.\n\n");
+                for k in &self.knobs {
+                    let _ = writeln!(t, "  {:<36} {}", k.name, k.doc);
+                }
+                Some(t)
+            }
+            [k, name] if k == "knob" => self.knob_help(name),
+            [] => None,
+            _ => {
+                let id = words.join(".");
+                self.help(&id).or_else(|| {
+                    let mut cmd = &self.root;
+                    for w in words.iter().flat_map(|w| w.split('.')) {
+                        cmd = cmd.find_subcommand(w)?;
+                    }
+                    Some(cmd.clone().render_long_help().to_string())
+                })
+            }
+        }
     }
 
     /// The help text of knob `name`, the same as `sc help knob <name>`.

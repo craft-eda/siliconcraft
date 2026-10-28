@@ -172,13 +172,6 @@ fn help_width(terminal: Option<usize>) -> usize {
     terminal.map_or(PLAIN_WIDTH, |w| w.clamp(40, MAX_WIDTH))
 }
 
-/// [`help_width`], for the tests.
-#[doc(hidden)]
-#[must_use]
-pub fn help_width_for_tests(terminal: Option<usize>) -> usize {
-    help_width(terminal)
-}
-
 /// What the program knows about the terminal it runs in.
 #[derive(Debug, Clone, Copy)]
 struct Host {
@@ -431,7 +424,7 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
         Some("knob") => match words.get(1..) {
             Some([]) | None => Ok(format!(
                 "The knobs. `sc help knob <name>` shows the full help of one.\n\n{}",
-                help::knob_list(reg, fmt)
+                help::knob_list(reg, host.width)
             )),
             Some([name]) => help::knob(reg, name, fmt).ok_or_else(|| unknown(name)),
             Some(rest) => Err(unknown(&rest.join(" "))),
@@ -529,6 +522,7 @@ fn run_flow(
             }
         }
     };
+    let last_step = flow.steps.last().map(|s| s.path.as_str().to_owned());
     let inv = Invocation {
         flow,
         opts: RunOptions {
@@ -548,15 +542,20 @@ fn run_flow(
     };
     match execute(Arc::new(reg), inv) {
         Ok(report) => {
-            let print = matches!(target, Target::Command(_))
-                || m.try_get_one::<bool>("print_output")
-                    .ok()
-                    .flatten()
-                    .copied()
-                    .unwrap_or(false);
-            if print
-                && report.ok
-                && let Some((_, value)) = report.outputs.last()
+            // A single command prints its output. A flow prints with `--print-output` the
+            // output of its last step, and nothing if that step produced none (it failed or
+            // is disabled), never the output of an earlier step.
+            let print_output = m
+                .try_get_one::<bool>("print_output")
+                .ok()
+                .flatten()
+                .copied()
+                .unwrap_or(false);
+            let last = report.outputs.last().filter(|(step, _)| {
+                matches!(target, Target::Command(_))
+                    || (print_output && Some(step.as_str()) == last_step.as_deref())
+            });
+            if let Some((_, value)) = last
                 && let Ok(pretty) = serde_json::to_string_pretty(value)
                 && let Err(code) = io.write_out(format!("{pretty}\n").as_bytes())
             {
@@ -599,5 +598,18 @@ pub fn main_with(
             };
             io.fail(d)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_width_follows_the_terminal_and_is_80_otherwise() {
+        assert_eq!(help_width(None), PLAIN_WIDTH);
+        assert_eq!(help_width(Some(60)), 60);
+        assert_eq!(help_width(Some(300)), MAX_WIDTH);
+        assert_eq!(help_width(Some(10)), 40);
     }
 }

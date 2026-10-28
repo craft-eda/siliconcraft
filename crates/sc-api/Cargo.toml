@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `CommandMeta::with_stub_help`, for the fixture commands of tests.
+testing = []
+
 [dependencies]
 sc-core = { path = "../sc-core", features = ["serde", "schemars"] }
 schemars = "1.2.3"

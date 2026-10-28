@@ -42,8 +42,7 @@ fn meta(id: &'static str, knobs: &'static [&'static str]) -> CommandMeta {
         knobs,
         &[],
     )
-    .with_description("A test command.")
-    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+    .with_stub_help()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -70,7 +69,7 @@ impl Command<Ctx> for BackendCmd {
 
 #[derive(Deserialize, JsonSchema)]
 struct FilesParams {
-    /// A field.
+    /// The input files.
     files: Vec<String>,
 }
 
@@ -92,27 +91,23 @@ impl Command<Ctx> for FilesCmd {
 /// A typed object param. A `serde_json::Value` param is refused (`APP0019`).
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Cfg {
-    /// A field.
     a: u32,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct JsonParams {
-    /// A field.
+    /// The settings, given as JSON.
     cfg: Cfg,
-    /// A field.
+    /// The n.
     n: Option<u32>,
-    /// A field.
+    /// The on.
     on: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct JsonOut {
-    /// A field.
     cfg: Cfg,
-    /// A field.
     n: Option<u32>,
-    /// A field.
     on: Option<bool>,
 }
 
@@ -153,17 +148,17 @@ enum Level {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct MapParams {
-    /// A field.
+    /// The mode.
     mode: Mode,
-    /// A field.
+    /// The level.
     level: Option<Level>,
-    /// A field.
+    /// The neg.
     neg: Option<i32>,
-    /// A field.
+    /// The count.
     count: Option<u32>,
-    /// A field.
+    /// The ratio.
     ratio: Option<f64>,
-    /// A field.
+    /// The name list.
     name_list: Option<Vec<String>>,
 }
 
@@ -905,7 +900,7 @@ fn global_option_name_is_a_registry_error() {
 #[derive(Deserialize, JsonSchema)]
 #[allow(dead_code, reason = "only the schema matters")]
 struct ClashParams {
-    /// A field.
+    /// The run dir.
     run_dir: String,
 }
 
@@ -1076,14 +1071,6 @@ fn help_for_an_unknown_topic_is_app0414() {
 }
 
 #[test]
-fn help_width_follows_the_terminal_and_is_80_otherwise() {
-    assert_eq!(sc_cli::help_width_for_tests(None), 80);
-    assert_eq!(sc_cli::help_width_for_tests(Some(60)), 60);
-    assert_eq!(sc_cli::help_width_for_tests(Some(300)), 100);
-    assert_eq!(sc_cli::help_width_for_tests(Some(10)), 40);
-}
-
-#[test]
 fn flow_run_prints_the_last_output_only_with_print_output() {
     let d = tempfile::tempdir().unwrap();
     let flow = write(d.path(), "f.toml", TWO_STATS);
@@ -1105,4 +1092,21 @@ fn flow_run_prints_the_last_output_only_with_print_output() {
     let (code, out, err) = go(&["flow", "run", &bad, "--print-output"]);
     assert_eq!(code, 1, "{err}");
     assert!(out.is_empty(), "{out}");
+    // A disabled last step produced no output: the output of step `b` is not printed for it.
+    let off = write(
+        d.path(),
+        "off.toml",
+        &format!("{TWO_STATS}\n[[step]]\npath = \"c\"\ncommand = \"db.stats\"\nenabled = false\n"),
+    );
+    let (code, out, err) = go(&["flow", "run", &off, "--print-output"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.is_empty(), "{out}");
+}
+
+#[test]
+fn a_single_command_prints_its_output_as_before() {
+    let (code, out, err) = go(&["db", "stats"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["modules"], 0, "{out}");
 }

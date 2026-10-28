@@ -78,8 +78,7 @@ fn meta(
         knobs,
         inputs,
     )
-    .with_description("A test command.")
-    .with_examples(const { &[sc_api::command::Example::command("Run it", "t run")] })
+    .with_stub_help()
     .with_facts(requires, provides, &[])
 }
 
@@ -138,7 +137,7 @@ impl Command<Ctx> for Grow {
 /// The parameters of `t.shuffle`.
 #[derive(Deserialize, JsonSchema)]
 pub struct ShuffleParams {
-    /// A field.
+    /// The number of rounds.
     iters: u32,
 }
 
@@ -304,11 +303,8 @@ impl Command<Ctx> for Panic {
 /// What `t.env` saw in its environment.
 #[derive(Serialize, JsonSchema)]
 pub struct EnvSeen {
-    /// A field.
     pub scratch: String,
-    /// A field.
     pub identity: std::collections::BTreeMap<String, String>,
-    /// A field.
     pub stale: bool,
 }
 

@@ -397,8 +397,8 @@ impl Command<Ctx> for PathsCmd {
         )
         .with_description(
             "Returns the worst setup or hold paths as structured data: for each path the endpoint, the edge, the slack, the launch and capture sides and every point with its cell, fanout, load, slew, delay and arrival. Values are exact, in ps and fF.\n\n\
-            At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint. Paths are ordered by slack, then the endpoint pin, then the edge, then the launch tag.\n\n\
-            `clock`, `endpoint` and `through` keep only the paths that match. Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
+            At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint; with `through`, it is the worst path through that pin for each launch and edge at the pin (the walk back from the pin and then on to the endpoint that sets its required time). Paths are ordered by slack, then the source ID of the endpoint pin, then the edge (rise first), then the launch tag.\n\n\
+            `clock` (the capture clock), `endpoint` and `through` keep only the paths that match; with `through` and `endpoint` it is the worst path from that pin to that endpoint, found by a search of its own. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. Endpoints without a capture clock or without a launch have no path and are reported as notes (`TIM0501`, `TIM0505`). Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
             The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[

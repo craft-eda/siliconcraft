@@ -233,7 +233,9 @@ fn node_command(name: &str, prefix: &str, node: &Node<'_>) -> Command {
     match node {
         Node::Leaf(cmd) => {
             let meta = cmd.meta();
-            let mut c = Command::new(name.to_owned()).about(meta.summary);
+            let mut c = Command::new(name.to_owned())
+                .about(meta.summary)
+                .long_about(meta.description);
             for p in params_of(&cmd.params_schema()) {
                 let io = if meta.inputs.contains(&p.name.as_str()) {
                     Some("input")

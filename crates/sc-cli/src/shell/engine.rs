@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_app::codes::{
-    CODE_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_LINE_LIMIT, SHELL_NOTHING_TO_REDO,
-    SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
+    CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_LINE_LIMIT,
+    SHELL_NOTHING_TO_REDO, SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
 };
 use sc_app::flow::{Flow, Step, StepPath};
 use sc_app::prepare::RunOptions;
@@ -166,7 +166,7 @@ impl Engine {
             Line::Empty => {}
             Line::Quit => return Control::Quit,
             Line::Text(t) => show(io, &t),
-            Line::Help(what) => self.help(what.as_deref(), io),
+            Line::Help(words) => self.help(&words, io),
             Line::Commands(prefix) => {
                 let p = prefix.unwrap_or_default();
                 let mut t = String::new();
@@ -195,8 +195,8 @@ impl Engine {
         Control::Continue
     }
 
-    fn help(&self, what: Option<&str>, io: &mut Io) {
-        let Some(what) = what else {
+    fn help(&self, words: &[String], io: &mut Io) {
+        let Some(first) = words.first() else {
             let mut t = String::from("Built-ins:\n");
             for (_, usage, summary) in BUILTINS {
                 let _ = writeln!(t, "  {usage:<22} {summary}");
@@ -204,19 +204,26 @@ impl Engine {
             t.push_str(
                 "\nAny registry command runs as `db.stats` or `db stats`, with the options \
                  of `sc <command>`. Tab completes; `help <command>` shows the full help of a \
-                 command and `help <knob>` that of a knob.\n",
+                 command and `help knob <name>` that of a knob, as `sc help` does.\n",
             );
             show(io, &t);
             return;
         };
-        if let Some((_, usage, summary)) = BUILTINS.iter().find(|(n, _, _)| *n == what) {
+        if let ([name], Some((_, usage, summary))) =
+            (words, BUILTINS.iter().find(|(n, _, _)| n == first))
+        {
+            let _ = name;
             show(io, &format!("{usage}\n  {summary}\n"));
-        } else if let Some(h) = self.cat.help(what).or_else(|| self.cat.knob_help(what)) {
+        } else if let Some(h) = self.cat.topic_help(words) {
             show(io, &h);
         } else {
             io.print(Diagnostic::new(
-                SHELL_LINE,
-                format!("no built-in or command named `{what}`"),
+                HELP_TOPIC_UNKNOWN,
+                format!(
+                    "`{}` is not a command, a knob or a built-in; `help` lists the built-ins, \
+                     `commands` the commands and `knobs` the knobs",
+                    words.join(" ")
+                ),
             ));
         }
     }
@@ -852,15 +859,28 @@ mod tests {
             out.contains("DESCRIPTION") && out.contains("EXAMPLES"),
             "{out}"
         );
-        let (out, _) = r.run("help run.seed");
+        let (out, _) = r.run("help knob run.seed");
         assert!(
             out.contains("run.seed") && out.contains("provenance"),
             "{out}"
         );
+        let (out2, _) = r.run("help db stats");
+        assert_eq!(out2, r.run("help db.stats").0);
+        let (out, _) = r.run("help place");
+        assert!(out.contains("legalize"), "{out}");
+        let (out, _) = r.run("help knob");
+        assert!(out.contains("run.seed"), "{out}");
+        // A knob is not a topic without `knob`, as in `sc help`.
+        let (_, err) = r.run("help run.seed");
+        assert!(err.contains("APP0414"), "{err}");
+        let (_, err) = r.run("help knob no.such");
+        assert!(err.contains("APP0414"), "{err}");
         let (out, _) = r.run("help undo");
         assert!(out.contains("take back"), "{out}");
         let (_, err) = r.run("help nothing");
-        assert!(err.contains("APP0406"), "{err}");
+        assert!(err.contains("APP0414") && err.contains("nothing"), "{err}");
+        let (_, err) = r.run("help knob no.such");
+        assert!(err.contains("APP0414"), "{err}");
         let (out, _) = r.run("commands synth");
         assert!(
             out.contains("synth.elaborate") && !out.contains("db.stats"),
