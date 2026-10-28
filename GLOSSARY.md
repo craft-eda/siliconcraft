@@ -158,7 +158,9 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
 | Liberty | The text format for cell timing, power and function characterisation (`.lib`). |
 | Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
+| Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. |
 | MIG | Majority-inverter graph. |
+| Mixed-size placement | Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015). | `sc_place::mixed` |
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. |
 | Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |

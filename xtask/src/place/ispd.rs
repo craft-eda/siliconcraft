@@ -241,6 +241,7 @@ fn one(
         m
     };
     println!("{name}: backtracks per iteration (count: iterations) {hist:?}, mean {mean:.3}");
+    print_mixed(name, &global);
 
     let legalised = metrics(&work.join("run-legalize"))?;
     let detailed = metrics(&work.join("run-detailed"))?;
@@ -292,6 +293,30 @@ fn one(
         bail!("{name}: the placement is not legal");
     }
     Ok(())
+}
+
+/// Prints the macro legalisation and cGP numbers of a mixed-size run, if any.
+fn print_mixed(name: &str, global: &[Row]) {
+    let mlg_iters = global.iter().filter(|r| r.0 == "place.mlg.overlap").count();
+    if mlg_iters > 0 {
+        let accepted: f64 = global
+            .iter()
+            .filter(|r| r.0 == "place.mlg.accepted")
+            .map(|r| r.2)
+            .sum();
+        let cgp = global
+            .iter()
+            .filter(|r| r.0 == "place.global.cgp.overflow")
+            .count();
+        println!(
+            "{name}: macro legalisation {mlg_iters} iterations, {accepted:.0} moves accepted, overlap {:.0}, HPWL {:.0}, covered cell area {:.0}; cGP {cgp} iterations, overflow {:.4}, HPWL {:.0}",
+            last(global, "place.mlg.overlap").unwrap_or(f64::NAN),
+            last(global, "place.mlg.hpwl").unwrap_or(f64::NAN),
+            last(global, "place.mlg.covered").unwrap_or(f64::NAN),
+            last(global, "place.global.cgp.overflow").unwrap_or(f64::NAN),
+            last(global, "place.global.cgp.hpwl").unwrap_or(f64::NAN),
+        );
+    }
 }
 
 /// Runs the placement flow on `names` (all benchmarks when empty).

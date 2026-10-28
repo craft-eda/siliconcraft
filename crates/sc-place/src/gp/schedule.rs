@@ -5,6 +5,8 @@
 //!   density forces at the start.
 //! - [`mu`]: the multiplier of the penalty factor per iteration, DP21 Eq. 18 (section III-C) with the change DP21 makes for a falling HPWL (`mu_max max(mu_decay^k, mu_floor)`),
 //!   driven by the HPWL change over `Delta HPWL_ref` (ePlace15 Eq. 36, p. A:21 and A:22).
+//! - [`buffered_mu`]: `lambda_boost` in the first buffering iterations of cGP (ePlaceMS15
+//!   section VIII, p. 11), [`mu`] after them.
 //! - [`gamma`]: the smoothing parameter of the WA wirelength as a function of the overflow,
 //!   ePlace15 Eq. 38 (section 6.1, p. A:23): `8 w_b 10^(k tau + b)` with `k = 20/9` and
 //!   `b = -11/9`, so `gamma(1) = 80 w_b` and `gamma(0.1) = 0.8 w_b`.
@@ -63,6 +65,21 @@ pub fn mu(p: f64, k: usize, knobs: &GlobalKnobs) -> f64 {
         knobs.mu_max * libm::pow(knobs.mu_decay, f64::from(k)).max(knobs.mu_floor)
     } else {
         libm::pow(knobs.mu_max, 1.0 - p).max(knobs.mu_min)
+    }
+}
+
+/// The multiplier of the penalty factor at iteration `k` (from 0) of a run whose first
+/// `buffer` iterations buffer: `lambda_boost` while `k < buffer`, else [`mu`]. ePlaceMS15
+/// section VIII (p. 11) starts cGP from the last penalty factor of mGP and sets
+/// `lambda_cGP = lambda_mGP 1.1^m` "using m buffering iterations"; we multiply by 1.1 in each of
+/// those `m` iterations (our reading, see the design page `global-placement`). A run without
+/// buffering (`buffer = 0`) is [`mu`] throughout.
+#[must_use]
+pub fn buffered_mu(p: f64, k: usize, buffer: usize, knobs: &GlobalKnobs) -> f64 {
+    if k < buffer {
+        knobs.lambda_boost
+    } else {
+        mu(p, k, knobs)
     }
 }
 

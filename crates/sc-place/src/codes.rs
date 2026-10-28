@@ -1,8 +1,8 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
-//! `PLC040x` global placement solver, `PLC06xx` legalisation, `PLC070x` detailed placement
-//! (swap and re-ordering). Later work adds its own ranges (mixed size 05xx, more legalisation
-//! 06xx, matching 075x, timing weights 08xx).
+//! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
+//! detailed placement (swap and re-ordering). Later work adds its own ranges (more legalisation
+//! 06xx, matching 075x, timing weights 08xx). `PLC0404` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -81,12 +81,19 @@ pub const MAX_ITERS: Code = Code::warning("PLC0401");
 pub const MAX_BACKTRACKS: Code = Code::warning("PLC0402");
 /// The state of the global placement solver is not finite.
 pub const NON_FINITE_STATE: Code = Code::error("PLC0403");
-/// A movable object is taller than a row; mixed-size global placement is not supported.
-pub const MIXED_SIZE: Code = Code::error("PLC0404");
 /// The net weights are not one finite value of at least 1 per net.
 pub const BAD_WEIGHTS: Code = Code::error("PLC0405");
 /// A solver knob is out of range.
 pub const BAD_SOLVER_KNOB: Code = Code::error("PLC0406");
+
+/// A knob of mixed-size placement is out of range.
+pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
+/// Macro legalisation left macros overlapping.
+pub const MACROS_OVERLAP: Code = Code::error("PLC0502");
+/// A movable macro cannot sit on the rows.
+pub const MACRO_OFF_ROWS: Code = Code::error("PLC0503");
+/// The second global placement stopped at its iteration limit above its target overflow.
+pub const CGP_MAX_ITERS: Code = Code::warning("PLC0504");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -309,11 +316,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A position, a gradient, the steplength or the penalty factor of global placement became NaN or infinite, so the solver cannot go on. Nothing is committed. The message names the iteration and the quantity. Report it with the input design. Severity: error.",
     },
     CodeInfo {
-        code: MIXED_SIZE,
-        summary: "movable object taller than a row in global placement",
-        explanation: "Global placement places standard cells only: a movable object taller than a row (a macro) is not supported yet. Nothing is committed. The message names the object and its height. Fix the macros (mark them fixed) before global placement. Severity: error.",
-    },
-    CodeInfo {
         code: BAD_WEIGHTS,
         summary: "net weights are not valid",
         explanation: "The net weights given to global placement are not one finite value of at least 1 for every net. Nothing is committed. The message gives the count expected and found, or the first bad net and its weight. Severity: error.",
@@ -347,6 +349,26 @@ pub const CODES: &[CodeInfo] = &[
         code: ISM_SETS_SKIPPED,
         summary: "independent-set matching left sets unmatched",
         explanation: "Independent-set matching did not match some sets of cells because the gain of one cell at one place was larger than 2^52 (twice the DBU), which would let a sum of gains overflow; this takes a cell with more than 2^18 nets at the largest die. Those sets keep their places and the rest of the run is unchanged. The message gives the number of sets. Severity: note.",
+    },
+    CodeInfo {
+        code: BAD_MIXED_KNOB,
+        summary: "mixed-size placement knob out of range",
+        explanation: "A knob of mixed-size global placement is outside its range: `place.global.cgp_overflow_stop` from 0 to 1, `place.global.lambda_boost` at least 1, `place.global.buffer_div` at least 1, `place.mlg.outer_iters` and `place.mlg.sa_iters` at least 1, `place.mlg.beta` at least 1, `place.mlg.radius`, `place.mlg.dfmax_start` and `place.mlg.dfmax_end` above 0; none may be NaN or infinite. It is checked only when the design has a movable macro. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: MACROS_OVERLAP,
+        summary: "macro legalisation left macros overlapping",
+        explanation: "Macro legalisation (simulated annealing, ePlace-MS section VII) ran `place.mlg.outer_iters` iterations and some movable macros still overlap each other, or cover space outside the row segments (a fixed object, a blockage, a gap between rows or the outside of the core). Nothing is committed. The message gives the remaining overlap area in square DBU, the number of such macros and the first ten names. Raise `place.mlg.outer_iters` or `place.mlg.sa_iters`, or lower the macro area. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_OFF_ROWS,
+        summary: "movable macro cannot sit on the rows",
+        explanation: "A movable object taller than a row cannot be legal anywhere: its height is not a whole number of rows, it is wider or taller than the rows, or no row has its orientation. Nothing is committed. The message names the macro, its size and orientation, and the row height. Fix the macro, or mark it fixed. Severity: error.",
+    },
+    CodeInfo {
+        code: CGP_MAX_ITERS,
+        summary: "second global placement stopped at the iteration limit",
+        explanation: "In mixed-size placement, the global placement of the standard cells after macro legalisation (cGP) ran `place.global.max_iters` iterations and the density overflow is still above `place.global.cgp_overflow_stop`. The positions of the last iteration are committed; legalisation moves cells further. The message gives the iteration count, the final overflow and the target. Severity: warning.",
     },
 ];
 

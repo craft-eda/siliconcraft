@@ -1,4 +1,5 @@
-//! `place.global`: electrostatic global placement with Nesterov's method.
+//! `place.global`: electrostatic global placement with Nesterov's method, and mixed-size
+//! placement with macro legalisation for a design with movable macros.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
@@ -7,7 +8,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
 use sc_kernel::{Backend, Ctx, round_dbu};
-use sc_place::knobs::PlaceGlobalKnobs;
+use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
 use sc_place::{Init, ObjSrc, PlaceModel, global, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, PlaceMlgKnobs::defs());
     reg.add(Box::new(PlaceGlobalCmd));
 }
 
@@ -42,6 +44,8 @@ pub struct PlaceGlobalParams {
 pub struct PlaceGlobalized {
     /// The number of movable objects placed.
     pub cells: u64,
+    /// The number of movable macros (objects taller than a row) legalised by annealing.
+    pub macros: u64,
     /// The number of iterations.
     pub iters: u64,
     /// The density overflow of the result.
@@ -57,13 +61,13 @@ impl Command<Ctx> for PlaceGlobalCmd {
     type Output = PlaceGlobalized;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A movable object taller than a row is `PLC0404`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
+        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
         CommandMeta::new(
             "place.global",
             DOC,
             CommandKind::Mutation,
             Stability::Experimental,
-            &["place.global", "kernel.backend.place"],
+            &["place.global", "place.mlg", "kernel.backend.place"],
             &[],
         )
         .with_undoable(true)
@@ -76,7 +80,8 @@ impl Command<Ctx> for PlaceGlobalCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
-        let knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
+        let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
+        knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
         ctx.env.backend("place", &[Backend::Cpu])?;
         let snap = ctx.db.snapshot();
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
@@ -137,6 +142,10 @@ impl Command<Ctx> for PlaceGlobalCmd {
         ctx.env.events.metric(None, "place.hpwl.dbu", wire.dbu());
         Ok(PlaceGlobalized {
             cells,
+            macros: r
+                .mixed
+                .as_ref()
+                .map_or(0, |s| u64::try_from(s.mlg.macros).unwrap_or(u64::MAX)),
             iters: u64::try_from(r.iters).unwrap_or(u64::MAX),
             overflow: r.tau,
             hpwl_dbu: wire.dbu(),
@@ -153,7 +162,7 @@ mod tests {
     use sc_db::{Db, PlaceStatus};
     use sc_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
-    use sc_place::knobs::PlaceGlobalKnobs;
+    use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
     use serde_json::{Value, json};
 
     use crate::{BuildId, Registry};
@@ -168,6 +177,7 @@ mod tests {
             .into_iter()
             .chain(LibSyntheticKnobs::defs())
             .chain(PlaceGlobalKnobs::defs())
+            .chain(PlaceMlgKnobs::defs())
             .chain([sc_kernel::backend_knob("place")])
         {
             ctx.env.knobs.insert(d.name, d.default);
@@ -216,7 +226,10 @@ mod tests {
         let m = cmd.meta();
         assert_eq!(m.kind, CommandKind::Mutation);
         assert!(m.undoable && m.cancellable);
-        assert_eq!(m.knobs, ["place.global", "kernel.backend.place"]);
+        assert_eq!(
+            m.knobs,
+            ["place.global", "place.mlg", "kernel.backend.place"]
+        );
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);
         assert_eq!(m.provides, [Fact::Placed]);
@@ -236,6 +249,7 @@ mod tests {
             "{diags:?}"
         );
         assert_eq!(out["cells"], 8);
+        assert_eq!(out["macros"], 0);
         assert!(out["overflow"].as_f64().unwrap() <= 0.1);
         let hpwl = met.iter().find(|m| m.name == "place.hpwl.dbu").unwrap();
         assert_eq!(out["hpwl_dbu"].as_f64().unwrap(), hpwl.value);

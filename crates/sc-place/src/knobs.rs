@@ -1,11 +1,12 @@
-//! The knob namespaces of placement: `place.global` and `place.dp`.
-//! [`PlaceGlobalKnobs`] declares the first to the registry and
-//! [`PlaceGlobalKnobs::global_knobs`] converts them to [`GlobalKnobs`], which the engine reads
-//! and checks. [`DpKnobs`] declares the second and checks its ranges.
+//! The knob namespaces of placement: `place.global`, `place.mlg` and `place.dp`.
+//! [`PlaceGlobalKnobs`] and [`PlaceMlgKnobs`] declare the first two to the registry;
+//! [`PlaceGlobalKnobs::global_knobs`] and [`PlaceMlgKnobs::mlg_knobs`] convert them to
+//! [`GlobalKnobs`] and [`MlgKnobs`], which the engine reads and checks. [`DpKnobs`]
+//! declares the third and checks its ranges.
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{BAD_DENSITY_KNOB, BAD_DP_KNOB, BAD_SOLVER_KNOB};
+use crate::codes::{BAD_DENSITY_KNOB, BAD_DP_KNOB, BAD_MIXED_KNOB, BAD_SOLVER_KNOB};
 use crate::gp::spectral::BINS_MAX;
 
 /// Knobs of `place.global` (namespace `place.global`).
@@ -56,6 +57,22 @@ pub struct GlobalKnobs {
     /// 100; on adaptec1, 10 gave the lowest HPWL of 10, 100 and 1000 (design page
     /// `global-placement`).
     pub z_step: f64,
+    /// The overflow at which the second global placement of the standard cells (cGP) stops,
+    /// from 0 to 1. Default 0.07: ePlaceMS15 section III, p. 3, ends cGP at `tau <= 7%`.
+    pub cgp_overflow_stop: f64,
+    /// The factor on the penalty factor per buffering iteration at the start of cGP, from 1
+    /// up. Default 1.1: ePlaceMS15 section VIII, p. 11 (`lambda` "multiplied by up to 1.1",
+    /// the bound of the ePlace schedule, not the 1.05 of DP21).
+    pub lambda_boost: f64,
+    /// The mGP iteration count over this is the number of buffering iterations of cGP, from 1
+    /// up. Default 10: ePlaceMS15 section VIII, p. 11 ("the number of mGP iterations divided
+    /// by ten").
+    pub buffer_div: usize,
+    /// The filler-only iterations between macro legalisation and cGP. Default 20: ePlaceMS15
+    /// section VIII, p. 10.
+    pub filler_iters: usize,
+    /// The knobs of macro legalisation (namespace `place.mlg`).
+    pub mlg: MlgKnobs,
 }
 
 impl Default for GlobalKnobs {
@@ -75,11 +92,51 @@ impl Default for GlobalKnobs {
             mu_floor: 0.98,
             hpwl_ref_dbu: 3.5e5,
             z_step: 10.0,
+            cgp_overflow_stop: 0.07,
+            lambda_boost: 1.1,
+            buffer_div: 10,
+            filler_iters: 20,
+            mlg: MlgKnobs::default(),
         }
     }
 }
 
 impl GlobalKnobs {
+    /// Checks the ranges of the knobs of mixed-size placement: the cGP knobs here and the
+    /// [`MlgKnobs`].
+    ///
+    /// # Errors
+    ///
+    /// `PLC0501` naming the first knob out of range (NaN included): `cgp_overflow_stop` outside
+    /// `[0, 1]`, `lambda_boost` below 1 or not finite, `buffer_div` 0, and the ranges of
+    /// [`MlgKnobs::check`].
+    pub fn check_mixed(&self) -> Result<(), Diagnostic> {
+        let bad = |name: &str, v: String, range: &str| {
+            Err(Diagnostic::new(
+                BAD_MIXED_KNOB,
+                format!("{name} {v} is not {range}"),
+            ))
+        };
+        if !(0.0..=1.0).contains(&self.cgp_overflow_stop) {
+            return bad(
+                "cgp_overflow_stop",
+                self.cgp_overflow_stop.to_string(),
+                "from 0 to 1",
+            );
+        }
+        if !(self.lambda_boost >= 1.0 && self.lambda_boost.is_finite()) {
+            return bad(
+                "lambda_boost",
+                self.lambda_boost.to_string(),
+                "at least 1 and finite",
+            );
+        }
+        if self.buffer_div == 0 {
+            return bad("buffer_div", "0".to_owned(), "at least 1");
+        }
+        self.mlg.check()
+    }
+
     /// Checks the ranges of the density knobs.
     ///
     /// # Errors
@@ -227,6 +284,14 @@ sc_api::knobs! {
         hpwl_ref_dbu: f64 = 3.5e5, range(1.0, 1.0e12), literature("ePlace15 section 6.1, p. A:22, in ISPD 2005 benchmark units"), experimental, semantic;
         /// The factor of the first reference point that gives the first steplength.
         z_step: f64 = 10.0, range(0.001, 1.0e9), proposed, experimental, semantic;
+        /// The density overflow at which the second global placement of the standard cells stops (mixed size).
+        cgp_overflow_stop: f64 = 0.07, range(0.0, 1.0), literature("ePlaceMS15 section III, p. 3"), experimental, semantic;
+        /// The factor on the penalty factor per buffering iteration at the start of the second global placement (mixed size).
+        lambda_boost: f64 = 1.1, range(1.0, 10.0), literature("ePlaceMS15 section VIII, p. 11"), experimental, semantic;
+        /// The first global placement's iteration count over this is the number of buffering iterations (mixed size).
+        buffer_div: i64 = 10, range(1, 1_000_000), literature("ePlaceMS15 section VIII, p. 11"), experimental, semantic;
+        /// The filler-only iterations between macro legalisation and the second global placement (mixed size).
+        filler_iters: i64 = 20, range(0, 1_000_000), literature("ePlaceMS15 section VIII, p. 10"), experimental, semantic;
     }
 }
 
@@ -251,13 +316,147 @@ impl PlaceGlobalKnobs {
             mu_floor: self.mu_floor,
             hpwl_ref_dbu: self.hpwl_ref_dbu,
             z_step: self.z_step,
+            cgp_overflow_stop: self.cgp_overflow_stop,
+            lambda_boost: self.lambda_boost,
+            buffer_div: count(self.buffer_div),
+            filler_iters: count(self.filler_iters),
+            mlg: MlgKnobs::default(),
         }
     }
 }
 
-/// Knobs of macro legalisation (namespace `place.mlg`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MlgKnobs;
+/// Knobs of macro legalisation (namespace `place.mlg`), ePlaceMS15 section VII, p. 10.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MlgKnobs {
+    /// The most mLG iterations (the outer loop, index `j`), at least 1. Default 10, proposed:
+    /// ePlaceMS15 prints no limit; measured on ISPD 2005 bigblue3 (design page
+    /// `global-placement`).
+    pub outer_iters: usize,
+    /// The annealing moves of one mLG iteration per macro: `k_max = sa_iters m` for `m`
+    /// macros, at least 1. Default 100, proposed: ePlaceMS15 prints no `k_max`; measured on
+    /// ISPD 2005 bigblue3 (design page `global-placement`).
+    pub sa_iters: usize,
+    /// The factor `beta` on `mu_O`, the radius and the temperature per mLG iteration, from 1
+    /// up. Default 1.5: ePlaceMS15 section VII, p. 10.
+    pub beta: f64,
+    /// The radius of a move as a share of the side of a macro's sub-region (the core cut into
+    /// `m` equal parts), above 0. Default 0.05: ePlaceMS15 section VII, p. 10
+    /// (`r_j,0 = R_x / sqrt(m) 0.05 beta^j`).
+    pub radius: f64,
+    /// The cost increase, as a share of the cost, accepted with probability 1/2 at the first
+    /// move of mLG iteration 0, above 0. Default 0.03: ePlaceMS15 section VII, p. 10.
+    pub dfmax_start: f64,
+    /// The same at the last move, above 0. Default 0.0001: ePlaceMS15 section VII, p. 10.
+    pub dfmax_end: f64,
+}
+
+impl Default for MlgKnobs {
+    fn default() -> Self {
+        Self {
+            outer_iters: 10,
+            sa_iters: 100,
+            beta: 1.5,
+            radius: 0.05,
+            dfmax_start: 0.03,
+            dfmax_end: 0.0001,
+        }
+    }
+}
+
+impl MlgKnobs {
+    /// Checks the ranges.
+    ///
+    /// # Errors
+    ///
+    /// `PLC0501` naming the first knob out of range (NaN included): `outer_iters` or
+    /// `sa_iters` 0, `beta` below 1 or not finite, `radius`, `dfmax_start` or `dfmax_end` not
+    /// above 0 or not finite.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        let pos = |v: f64| v > 0.0 && v.is_finite();
+        let checks: [(&str, String, bool, &str); 6] = [
+            (
+                "outer_iters",
+                self.outer_iters.to_string(),
+                self.outer_iters >= 1,
+                "at least 1",
+            ),
+            (
+                "sa_iters",
+                self.sa_iters.to_string(),
+                self.sa_iters >= 1,
+                "at least 1",
+            ),
+            (
+                "beta",
+                self.beta.to_string(),
+                self.beta >= 1.0 && self.beta.is_finite(),
+                "at least 1 and finite",
+            ),
+            (
+                "radius",
+                self.radius.to_string(),
+                pos(self.radius),
+                "above 0 and finite",
+            ),
+            (
+                "dfmax_start",
+                self.dfmax_start.to_string(),
+                pos(self.dfmax_start),
+                "above 0 and finite",
+            ),
+            (
+                "dfmax_end",
+                self.dfmax_end.to_string(),
+                pos(self.dfmax_end),
+                "above 0 and finite",
+            ),
+        ];
+        match checks.iter().find(|c| !c.2) {
+            Some((name, v, _, range)) => Err(Diagnostic::new(
+                BAD_MIXED_KNOB,
+                format!("{name} {v} is not {range}"),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+sc_api::knobs! {
+    /// The knobs of macro legalisation, as the registry declares them.
+    /// [`PlaceMlgKnobs::mlg_knobs`] converts them to [`MlgKnobs`], whose fields name the
+    /// sources of the defaults.
+    pub struct PlaceMlgKnobs in "place.mlg" {
+        /// The most macro legalisation iterations.
+        outer_iters: i64 = 10, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The annealing moves of one macro legalisation iteration, per macro.
+        sa_iters: i64 = 100, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The factor on the overlap penalty, the move radius and the temperature per iteration.
+        beta: f64 = 1.5, range(1.0, 10.0), literature("ePlaceMS15 section VII, p. 10"), experimental, semantic;
+        /// The move radius as a share of the side of a macro's share of the core.
+        radius: f64 = 0.05, range(1.0e-6, 100.0), literature("ePlaceMS15 section VII, p. 10"), experimental, semantic;
+        /// The cost increase, as a share of the cost, accepted with probability 1/2 at the first move.
+        dfmax_start: f64 = 0.03, range(1.0e-9, 10.0), literature("ePlaceMS15 section VII, p. 10"), experimental, semantic;
+        /// The same at the last move of an iteration.
+        dfmax_end: f64 = 0.0001, range(1.0e-9, 10.0), literature("ePlaceMS15 section VII, p. 10"), experimental, semantic;
+    }
+}
+
+impl PlaceMlgKnobs {
+    /// The engine knobs. A count that does not fit `usize` becomes `usize::MAX`, a negative one
+    /// 0; the registry ranges keep them in range.
+    #[must_use]
+    pub fn mlg_knobs(&self) -> MlgKnobs {
+        let count = |v: i64| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX });
+        MlgKnobs {
+            outer_iters: count(self.outer_iters),
+            sa_iters: count(self.sa_iters),
+            beta: self.beta,
+            radius: self.radius,
+            dfmax_start: self.dfmax_start,
+            dfmax_end: self.dfmax_end,
+        }
+    }
+}
 
 /// The most cells `place.dp.ism_size` allows: the assignment matrix has its square entries.
 pub const ISM_SIZE_MAX: i64 = 1024;
@@ -366,6 +565,96 @@ mod tests {
             PlaceGlobalKnobs::default().global_knobs(),
             GlobalKnobs::default()
         );
+        let mut v = KnobValues::new();
+        for d in PlaceMlgKnobs::defs() {
+            v.insert(d.name, d.default);
+        }
+        let k = PlaceMlgKnobs::from_values(&v).unwrap();
+        assert_eq!(k.mlg_knobs(), MlgKnobs::default());
+        assert_eq!(PlaceMlgKnobs::default().mlg_knobs(), MlgKnobs::default());
+    }
+
+    #[test]
+    fn mixed_knobs_out_of_range_are_plc0501() {
+        let d = GlobalKnobs::default();
+        assert!(d.check_mixed().is_ok());
+        let m = MlgKnobs::default();
+        let bad = [
+            (
+                GlobalKnobs {
+                    cgp_overflow_stop: 1.5,
+                    ..d
+                },
+                "cgp_overflow_stop 1.5 ",
+            ),
+            (
+                GlobalKnobs {
+                    lambda_boost: 0.5,
+                    ..d
+                },
+                "lambda_boost 0.5 ",
+            ),
+            (GlobalKnobs { buffer_div: 0, ..d }, "buffer_div 0 "),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs {
+                        outer_iters: 0,
+                        ..m
+                    },
+                    ..d
+                },
+                "outer_iters 0 ",
+            ),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs { sa_iters: 0, ..m },
+                    ..d
+                },
+                "sa_iters 0 ",
+            ),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs {
+                        beta: f64::NAN,
+                        ..m
+                    },
+                    ..d
+                },
+                "beta NaN ",
+            ),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs { radius: 0.0, ..m },
+                    ..d
+                },
+                "radius 0 ",
+            ),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs {
+                        dfmax_start: -1.0,
+                        ..m
+                    },
+                    ..d
+                },
+                "dfmax_start -1 ",
+            ),
+            (
+                GlobalKnobs {
+                    mlg: MlgKnobs {
+                        dfmax_end: f64::INFINITY,
+                        ..m
+                    },
+                    ..d
+                },
+                "dfmax_end inf ",
+            ),
+        ];
+        for (k, want) in bad {
+            let e = k.check_mixed().unwrap_err();
+            assert_eq!(e.code(), BAD_MIXED_KNOB);
+            assert!(e.message.starts_with(want), "{}", e.message);
+        }
     }
 
     #[test]

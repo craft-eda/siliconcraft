@@ -9,9 +9,10 @@
 //! - [`gp`]: global placement: the spectral transforms of the electrostatic solver, the
 //!   weighted-average wirelength and its gradient, the electrostatic density model with its
 //!   fillers, the state the optimiser moves, the start, the schedules and the Nesterov solver.
+//! - [`mixed`]: mixed-size global placement: mGP, macro legalisation by annealing, cGP.
 //! - [`weights`]: the net weights the solver takes.
 //! - [`codes`]: the diagnostic codes (`PLC`).
-//! - [`knobs`]: the knob namespaces: `place.global` and `place.dp`.
+//! - [`knobs`]: the knob namespaces: `place.global`, `place.mlg` and `place.dp`.
 //!
 //! Engines read a model and return new position arrays; the command layer commits them once.
 
@@ -22,6 +23,7 @@ pub mod gp;
 pub mod hpwl;
 pub mod knobs;
 pub mod lg;
+pub mod mixed;
 pub mod model;
 pub mod weights;
 
@@ -33,5 +35,6 @@ pub use dp::{DpStats, detailed};
 pub use gp::{Density, FillerPlan, GpResult, GpState, Init, global, wa};
 pub use hpwl::{HpwlSum, hpwl, hpwl_f64, hpwl_per_net};
 pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, legalize};
+pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinRef, PlaceModel, RowModel, Segment};
 pub use weights::NetWeigher;

@@ -16,9 +16,7 @@ mod common;
 use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic};
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
-use sc_place::codes::{
-    BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, MIXED_SIZE, NON_FINITE_STATE,
-};
+use sc_place::codes::{BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NON_FINITE_STATE};
 use sc_place::gp::init::{Init, box_muller, start};
 use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
 use sc_place::gp::{GpResult, GpState, global};
@@ -330,27 +328,6 @@ fn max_iters_is_plc0401() {
         "{}",
         diags[0].message
     );
-}
-
-#[test]
-fn movable_macro_is_plc0404() {
-    let parts = Parts {
-        nodes: nodes(&[("a", 2, 4, false), ("mac", 4, 8, false)]),
-        nets: nets(&[&[("a", 0.0, 0.0), ("mac", 0.0, 0.0)]]),
-        pl: pl(&[("a", 0, 0, false), ("mac", 0, 0, false)]),
-        scl: scl(&(0..8).map(|r| (r * 4, 4, 1, 0, 32)).collect::<Vec<_>>()),
-    };
-    let m = model(&design(&parts)).0;
-    let (r, _, met, _) = run(&m, Init::Center, &GlobalKnobs::default(), None);
-    let e = r.unwrap_err();
-    assert_eq!(e.code(), MIXED_SIZE);
-    assert!(
-        e.message
-            .starts_with("movable object mac is 8 DBU tall, taller than the rows (4 DBU)"),
-        "{}",
-        e.message
-    );
-    assert!(met.is_empty());
 }
 
 #[test]

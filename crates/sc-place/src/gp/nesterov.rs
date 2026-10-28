@@ -39,9 +39,14 @@
 //!
 //! ePlace15 Eq. 33 (section 5.3, p. A:20): the gradient of object `i` is divided by
 //! `|E_i| + lambda q_i`, with `|E_i|` the number of nets of the object (Eq. 31) and `q_i` its
-//! area (Eq. 32). A filler has no net, and its divisor can be far below 1 while `lambda` is
-//! small; the divisor is therefore `max(1, |E_i| + lambda q_i)` (ours; `OpenROAD` `gpl` uses the
-//! same floor, `minPreconditioner`).
+//! area (Eq. 32). ePlace15 defines the density, the potential and the field on the `m` by `m`
+//! grid (Eqs. 21 to 24, pp. A:12 and A:13: `x` and `y` run over `[0, m - 1]`), while
+//! [`super::density`] uses physical frequencies, so its field is the grid field divided by the
+//! bin size and our `lambda` (balanced by Eq. 35) is the paper's divided by it. The density
+//! term of the divisor is therefore `lambda q_i b_w` in `x` and `lambda q_i b_h` in `y`, with
+//! `b_w` and `b_h` the bin width and height: the term of Eq. 33 in the paper's units. A filler
+//! has no net, and its divisor can be far below 1 while `lambda` is small; each divisor is
+//! therefore floored at 1 (ours; `OpenROAD` `gpl` uses the same floor, `minPreconditioner`).
 //!
 //! # The schedules and the stop
 //!
@@ -50,6 +55,13 @@
 //! solver stops when the overflow `tau` of the reference solution is at most `overflow_stop`
 //! and returns that solution (ePlace15 Algorithm 3, lines 12 and 13, p. A:24), or after
 //! `max_iters` iterations with the warning `PLC0401`.
+//!
+//! # Phases
+//!
+//! One run of the method is `descend` on a list of variables, from the positions in the state,
+//! with its own stop, first penalty factor, buffering iterations and metric prefix. A design
+//! without movable macros is one phase over the movable objects and the fillers; the mixed-size
+//! flow ([`crate::mixed`]) runs three phases on the same state.
 //!
 //! # Bits
 //!
@@ -60,13 +72,14 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
-use crate::codes::{BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, MIXED_SIZE, NON_FINITE_STATE};
+use crate::codes::{BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NON_FINITE_STATE};
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
-use crate::gp::schedule::{gamma, lambda0, mu, scaled_change};
+use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
 use crate::gp::{GpState, filler, wa};
 use crate::hpwl::hpwl_f64;
 use crate::knobs::GlobalKnobs;
+use crate::mixed::MixedStats;
 use crate::model::PlaceModel;
 use crate::weights::NetWeigher;
 
@@ -78,12 +91,14 @@ pub struct GpResult {
     pub x: Vec<f64>,
     /// The lower-left `y` of every object of the model.
     pub y: Vec<f64>,
-    /// The number of iterations run.
+    /// The number of iterations run, of all phases of a mixed-size run.
     pub iters: usize,
     /// The density overflow of the result (ePlace15 Eq. 37).
     pub tau: f64,
-    /// The number of backtracks of each iteration.
+    /// The number of backtracks of each iteration, of all phases of a mixed-size run in order.
     pub backtracks: Vec<u32>,
+    /// The phases of a mixed-size run; `None` for a design without a movable macro.
+    pub mixed: Option<MixedStats>,
 }
 
 /// The work units of one iteration: pins, objects and fillers, and bins.
@@ -94,6 +109,9 @@ pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
 }
 
 /// Global placement of the movable objects of `m` from `init`. See the module docs.
+///
+/// A design with a movable object taller than a row (a macro) runs the mixed-size flow of
+/// [`crate::mixed`] instead: mGP, macro legalisation, filler-only placement and cGP.
 ///
 /// The fillers start at uniform random points from `env.rng(TaskKey(0))`, the centre start
 /// draws from `env.rng(TaskKey(1))`. `weigher`, when given, is asked for net weights once before
@@ -107,36 +125,24 @@ pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
 /// # Errors
 ///
 /// - `PLC0406` and `PLC0312` for knobs out of range.
-/// - `PLC0404` for a movable object taller than a row.
 /// - `PLC0311`, `PLC0314` and `PLC0315` from the fillers and the density model.
 /// - `PLC0403` when a position, a gradient, the steplength or the penalty factor is not finite.
 /// - `PLC0405` for weights that are not one finite value of at least 1 per net, and any error
 ///   of the weigher.
+/// - The errors of [`crate::mixed::run`] for a design with a movable macro.
 /// - `KRN0002` and `KRN0003` from the job.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "one loop that follows Algorithms 1 and 2 line by line, with their symbols"
-)]
 pub fn global(
     m: &PlaceModel,
     init: Init,
     knobs: &GlobalKnobs,
-    mut weigher: Option<&mut dyn NetWeigher>,
+    weigher: Option<&mut dyn NetWeigher>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
     knobs.check_density()?;
     let n = m.objs.len();
-    if let Some(i) = (0..n).find(|&i| m.objs.movable[i] && m.objs.multi_row[i]) {
-        let (_, h) = m.objs.size(i, m.objs.orient[i]);
-        return Err(Diagnostic::new(
-            MIXED_SIZE,
-            format!(
-                "movable object {} is {h} DBU tall, taller than the rows ({} DBU); mixed-size global placement is not supported",
-                m.objs.name[i], m.rows.height
-            ),
-        ));
+    if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
+        return crate::mixed::run(m, init, knobs, weigher, env);
     }
     let job = env.job.clone();
     job.check()?;
@@ -148,36 +154,157 @@ pub fn global(
             iters: 0,
             tau: 0.0,
             backtracks: Vec::new(),
+            mixed: None,
         });
     }
+    let (mut s, _) = setup(m, init, knobs, env)?;
+    let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
+    job.set_total(per_iter.saturating_mul(u64::try_from(knobs.max_iters).unwrap_or(u64::MAX)));
+    let phase = Phase {
+        stop: knobs.overflow_stop,
+        max_iters: knobs.max_iters,
+        lambda: None,
+        buffer: 0,
+        prefix: "place.global",
+        per_iter,
+    };
+    let mut weigher = weigher;
+    let d = descend(&mut s, &phase, &mut weigher, knobs, env)?;
+    let mut hits = Hits::default();
+    hits.add(&d, 0);
+    hits.emit(knobs, env);
+    if d.tau > knobs.overflow_stop {
+        env.emit(max_iters_warning(d.iters, d.tau, knobs));
+    }
+    Ok(s.result(d.iters, d.tau, d.backtracks, None))
+}
+
+/// The fillers, the density model and the start of a run: the solver over the movable objects
+/// and the fillers, and the filler plan.
+pub(crate) fn setup<'a>(
+    m: &'a PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    env: &Env,
+) -> Result<(Solver<'a>, filler::FillerPlan), Diagnostic> {
     let plan = filler::plan(m, knobs)?;
     let density = Density::new(m, &plan, knobs)?;
     let mut st = GpState::new(m, plan.count);
     filler::scatter(&plan, &m.region, &mut st, &mut env.rng(TaskKey(0)));
     start(m, init, knobs, &mut st, &mut env.rng(TaskKey(1)));
+    let live: Vec<usize> = st
+        .movable
+        .iter()
+        .copied()
+        .chain(st.fillers.clone())
+        .collect();
+    Ok((Solver::new(m, st, density, &plan, live), plan))
+}
 
-    let mut s = Solver::new(m, st, density, &plan);
-    let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
-    job.set_total(per_iter.saturating_mul(u64::try_from(knobs.max_iters).unwrap_or(u64::MAX)));
+/// One run of the solver over the variables of a [`Solver`].
+pub(crate) struct Phase<'p> {
+    /// The overflow at which it stops.
+    pub(crate) stop: f64,
+    /// The most iterations.
+    pub(crate) max_iters: usize,
+    /// The first penalty factor; `None` for ePlace15 Eq. 35.
+    pub(crate) lambda: Option<f64>,
+    /// The buffering iterations at the start, in which `lambda` is multiplied by
+    /// `lambda_boost` instead of `mu` (ePlaceMS15 section VIII).
+    pub(crate) buffer: usize,
+    /// The prefix of the metric names.
+    pub(crate) prefix: &'p str,
+    /// The work units of one iteration.
+    pub(crate) per_iter: u64,
+}
+
+/// What a [`Phase`] did.
+pub(crate) struct Descent {
+    pub(crate) iters: usize,
+    pub(crate) tau: f64,
+    pub(crate) backtracks: Vec<u32>,
+    /// The penalty factor after the last iteration.
+    pub(crate) lambda: f64,
+    /// The iterations that hit the backtracking limit, and the first of them (from 1).
+    pub(crate) hits: usize,
+    pub(crate) first_hit: usize,
+}
+
+/// The backtracking limit hits of a run, for the one warning `PLC0402`.
+#[derive(Default)]
+pub(crate) struct Hits {
+    count: usize,
+    first: usize,
+    iters: usize,
+}
+
+impl Hits {
+    /// Adds the hits of a phase that starts after `offset` iterations of the run.
+    pub(crate) fn add(&mut self, d: &Descent, offset: usize) {
+        if d.hits > 0 && self.count == 0 {
+            self.first = offset + d.first_hit;
+        }
+        self.count += d.hits;
+        self.iters = offset + d.iters;
+    }
+
+    /// Emits `PLC0402` when a phase hit the limit.
+    pub(crate) fn emit(&self, knobs: &GlobalKnobs, env: &mut Env) {
+        if self.count > 0 {
+            env.emit(Diagnostic::new(
+                MAX_BACKTRACKS,
+                format!(
+                    "steplength backtracking reached its limit of {} in {} of {} iterations, first at iteration {}",
+                    knobs.max_backtracks, self.count, self.iters, self.first
+                ),
+            ));
+        }
+    }
+}
+
+/// Runs Nesterov's method on the variables of `s` from their positions in `s.st` until the
+/// overflow is at most `phase.stop` or after `phase.max_iters` iterations, and leaves the
+/// result in `s.st`. Warnings are the caller's.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one loop that follows Algorithms 1 and 2 line by line, with their symbols"
+)]
+pub(crate) fn descend(
+    s: &mut Solver<'_>,
+    phase: &Phase<'_>,
+    weigher: &mut Option<&mut dyn NetWeigher>,
+    knobs: &GlobalKnobs,
+    env: &mut Env,
+) -> Result<Descent, Diagnostic> {
+    let job = env.job.clone();
     let (bw, bh) = s.density.bin_size();
     let w_b = bw.max(bh);
+    let names =
+        ["hpwl", "overflow", "lambda", "backtracks"].map(|n| format!("{}.{n}", phase.prefix));
 
     // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
     let mut v = s.positions();
-    let mut weights = s.weights(&mut weigher, &v, &job)?;
+    let mut weights = s.weights(weigher, &v, &job)?;
     let mut tau = s.charge(&v)?;
     let mut gam = gamma(tau, w_b);
     s.wire(gam, weights.as_deref())?;
-    let mut lambda = lambda0(&s.gw, &s.gn);
+    let mut lambda = phase.lambda.unwrap_or_else(|| lambda0(&s.gw, &s.gn));
     finite(lambda, 0, "the penalty factor")?;
     let mut g_v = s.precondition(lambda);
     s.check_gradient(&g_v, 0)?;
     let mut hpwl_prev = s.hpwl();
-    if tau <= knobs.overflow_stop || knobs.max_iters == 0 {
-        if tau > knobs.overflow_stop {
-            env.emit(max_iters_warning(0, tau, knobs));
-        }
-        return Ok(s.result(&v, 0, tau, Vec::new()));
+    let mut out = Descent {
+        iters: 0,
+        tau,
+        backtracks: Vec::new(),
+        lambda,
+        hits: 0,
+        first_hit: 0,
+    };
+    if tau <= phase.stop || phase.max_iters == 0 {
+        s.put(&v);
+        return Ok(out);
     }
     let mut v_prev = s.step(&v, &g_v, knobs.z_step);
     s.check_positions(&v_prev, 0)?;
@@ -188,17 +315,15 @@ pub fn global(
 
     let mut u = v.clone();
     let mut a = 1.0_f64;
-    let mut backtracks = Vec::new();
-    let (mut hits, mut first_hit) = (0_usize, 0_usize);
     let mut iters = 0;
-    while iters < knobs.max_iters {
+    while iters < phase.max_iters {
         let k = iters;
         iters += 1;
         if weigher.is_some() {
             s.put(&v);
-            weights = s.weights(&mut weigher, &v, &job)?;
+            weights = s.weights(weigher, &v, &job)?;
         }
-        job.charge(per_iter)?;
+        job.charge(phase.per_iter)?;
         let a_next = f64::midpoint(1.0, libm::sqrt(4.0 * a * a + 1.0));
         let coef = (a - 1.0) / a_next;
         let mut alpha = s.dist(&v, &v_prev) / s.dist(&g_v, &g_prev);
@@ -219,17 +344,17 @@ pub fn global(
                 break (u_hat, v_hat, g_hat);
             }
             if tries as usize >= knobs.max_backtracks {
-                if hits == 0 {
-                    first_hit = iters;
+                if out.hits == 0 {
+                    out.first_hit = iters;
                 }
-                hits += 1;
+                out.hits += 1;
                 break (u_hat, v_hat, g_hat);
             }
             alpha = reference;
             finite(alpha, iters, "the steplength")?;
             tries += 1;
         };
-        backtracks.push(tries);
+        out.backtracks.push(tries);
         u = u_hat;
         v_prev = std::mem::replace(&mut v, v_hat);
         g_prev = std::mem::replace(&mut g_v, g_hat);
@@ -238,36 +363,27 @@ pub fn global(
         let hpwl = s.hpwl();
         let p = scaled_change(hpwl - hpwl_prev, knobs);
         hpwl_prev = hpwl;
-        lambda *= mu(p, k, knobs);
+        lambda *= buffered_mu(p, k, phase.buffer, knobs);
         finite(lambda, iters, "the penalty factor")?;
         gam = gamma(tau, w_b);
         let it = u32::try_from(iters).unwrap_or(u32::MAX);
-        env.events.metric(Some(it), "place.global.hpwl", hpwl);
-        env.events.metric(Some(it), "place.global.overflow", tau);
-        env.events.metric(Some(it), "place.global.lambda", lambda);
-        env.events
-            .metric(Some(it), "place.global.backtracks", f64::from(tries));
-        if tau <= knobs.overflow_stop {
+        env.events.metric(Some(it), &names[0], hpwl);
+        env.events.metric(Some(it), &names[1], tau);
+        env.events.metric(Some(it), &names[2], lambda);
+        env.events.metric(Some(it), &names[3], f64::from(tries));
+        if tau <= phase.stop {
             break;
         }
     }
-    if hits > 0 {
-        env.emit(Diagnostic::new(
-            MAX_BACKTRACKS,
-            format!(
-                "steplength backtracking reached its limit of {} in {hits} of {iters} iterations, first at iteration {first_hit}",
-                knobs.max_backtracks
-            ),
-        ));
-    }
-    if tau > knobs.overflow_stop {
-        env.emit(max_iters_warning(iters, tau, knobs));
-    }
-    Ok(s.result(&v, iters, tau, backtracks))
+    s.put(&v);
+    out.iters = iters;
+    out.tau = tau;
+    out.lambda = lambda;
+    Ok(out)
 }
 
 /// The warning `PLC0401`.
-fn max_iters_warning(iters: usize, tau: f64, knobs: &GlobalKnobs) -> Diagnostic {
+pub(crate) fn max_iters_warning(iters: usize, tau: f64, knobs: &GlobalKnobs) -> Diagnostic {
     Diagnostic::new(
         MAX_ITERS,
         format!(
@@ -290,11 +406,11 @@ fn finite(v: f64, iter: usize, what: &str) -> Result<(), Diagnostic> {
 }
 
 /// The solver state that does not change between iterations, with the gradient buffers.
-struct Solver<'a> {
+pub(crate) struct Solver<'a> {
     m: &'a PlaceModel,
-    st: GpState,
-    density: Density,
-    /// The movable objects and then the fillers: the variables.
+    pub(crate) st: GpState,
+    pub(crate) density: Density,
+    /// The variables: a subset of the movable objects and the fillers, ascending.
     live: Vec<usize>,
     /// `0..live.len()`, the items of every reduction.
     idx: Vec<u32>,
@@ -310,24 +426,42 @@ struct Solver<'a> {
     /// The gradient buffers over all objects and fillers.
     full_w: Vec<[f64; 2]>,
     full_n: Vec<[f64; 2]>,
+    /// The filler size, for the bounds.
+    filler: (f64, f64),
 }
 
 impl<'a> Solver<'a> {
+    /// The solver over the variables `live` with the fillers of `plan`.
+    pub(crate) fn new(
+        m: &'a PlaceModel,
+        st: GpState,
+        density: Density,
+        plan: &filler::FillerPlan,
+        live: Vec<usize>,
+    ) -> Self {
+        Self::build(m, st, density, (plan.w, plan.h), live)
+    }
+
+    /// The same state with other variables.
+    pub(crate) fn relive(self, live: Vec<usize>) -> Self {
+        Self::build(self.m, self.st, self.density, self.filler, live)
+    }
+
     #[allow(
         clippy::many_single_char_names,
         reason = "the symbols of ePlace15 Eq. 33"
     )]
-    fn new(m: &'a PlaceModel, st: GpState, density: Density, plan: &filler::FillerPlan) -> Self {
-        let live: Vec<usize> = st
-            .movable
-            .iter()
-            .copied()
-            .chain(st.fillers.clone())
-            .collect();
+    fn build(
+        m: &'a PlaceModel,
+        st: GpState,
+        density: Density,
+        filler: (f64, f64),
+        live: Vec<usize>,
+    ) -> Self {
         let first_filler = st.fillers.start;
         let size = |i: usize| -> (f64, f64) {
             if i >= first_filler {
-                (plan.w, plan.h)
+                filler
             } else {
                 let (w, h) = m.objs.size(i, m.objs.orient[i]);
                 (f64::from(w), f64::from(h))
@@ -381,7 +515,13 @@ impl<'a> Solver<'a> {
             full_w: vec![[0.0; 2]; total],
             full_n: vec![[0.0; 2]; total],
             live,
+            filler,
         }
+    }
+
+    /// The number of variables.
+    pub(crate) fn len(&self) -> usize {
+        self.live.len()
     }
 
     /// The variables as the state holds them.
@@ -393,7 +533,7 @@ impl<'a> Solver<'a> {
     }
 
     /// Writes the variables into the state.
-    fn put(&mut self, v: &[[f64; 2]]) {
+    pub(crate) fn put(&mut self, v: &[[f64; 2]]) {
         for (k, &i) in self.live.iter().enumerate() {
             self.st.x[i] = v[k][0];
             self.st.y[i] = v[k][1];
@@ -468,17 +608,20 @@ impl<'a> Solver<'a> {
         Ok(())
     }
 
-    /// The preconditioned gradient of the last evaluation (ePlace15 Eq. 33, floored at 1).
+    /// The preconditioned gradient of the last evaluation (ePlace15 Eq. 33 with the density term
+    /// in grid units, floored at 1; see the module docs).
     fn precondition(&self, lambda: f64) -> Vec<[f64; 2]> {
         let mut g = vec![[0.0; 2]; self.live.len()];
         let (gw, gn, deg, q) = (&self.gw, &self.gn, &self.deg, &self.q);
+        let (bw, bh) = self.density.bin_size();
         for_chunks_mut(&mut g, GRAIN, |start, chunk| {
             for (k, out) in chunk.iter_mut().enumerate() {
                 let i = start + k;
-                let d = (deg[i] + lambda * q[i]).max(1.0);
+                let dx = (deg[i] + lambda * q[i] * bw).max(1.0);
+                let dy = (deg[i] + lambda * q[i] * bh).max(1.0);
                 *out = [
-                    (gw[i][0] + lambda * gn[i][0]) / d,
-                    (gw[i][1] + lambda * gn[i][1]) / d,
+                    (gw[i][0] + lambda * gn[i][0]) / dx,
+                    (gw[i][1] + lambda * gn[i][1]) / dy,
                 ];
             }
         });
@@ -592,9 +735,14 @@ impl<'a> Solver<'a> {
         hpwl_f64(self.m, &self.st.x, &self.st.y, &self.m.objs.orient)
     }
 
-    /// The result for the variables `v`: the objects of the model, fillers dropped.
-    fn result(mut self, v: &[[f64; 2]], iters: usize, tau: f64, backtracks: Vec<u32>) -> GpResult {
-        self.put(v);
+    /// The result: the objects of the model as the state holds them, fillers dropped.
+    pub(crate) fn result(
+        mut self,
+        iters: usize,
+        tau: f64,
+        backtracks: Vec<u32>,
+        mixed: Option<MixedStats>,
+    ) -> GpResult {
         let n = self.m.objs.len();
         self.st.x.truncate(n);
         self.st.y.truncate(n);
@@ -604,6 +752,7 @@ impl<'a> Solver<'a> {
             iters,
             tau,
             backtracks,
+            mixed,
         }
     }
 }
