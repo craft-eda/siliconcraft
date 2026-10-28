@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 75] = [
+const CASES: [&str; 76] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -23,6 +23,7 @@ const CASES: [&str; 75] = [
     "concat_repl",
     "const_xz",
     "dpi",
+    "enum_default_pattern",
     "ff_async_reset",
     "ff_sync_reset",
     "functions",
@@ -93,7 +94,8 @@ const CASES: [&str; 75] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 20] = [
+const ERROR_CASES: [&str; 21] = [
+    "enum_default_pattern",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",

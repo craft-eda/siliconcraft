@@ -1183,8 +1183,32 @@ uint32_t Emitter::exprInner(const Expression& e) {
                     return bail(e, "UnsupportedByWorker", "the count of a replicated pattern is not a constant");
                 times = static_cast<uint64_t>(*count);
             }
-            for (uint64_t t = 0; t < times; t++)
-                for (auto* el : base.elements()) items.push_back(expr(*el));
+            // The width of each element is the width of its member. An element that slang marks
+            // invalid (it has reported the error) stands in as a zero of that width, so that
+            // the items still add up to the width of the pattern and the error of slang is
+            // the one that is reported.
+            std::vector<uint32_t> widths;
+            const Type& ct = e.type->getCanonicalType();
+            if (ct.kind == SymbolKind::PackedStructType) {
+                for (auto& f : ct.as<PackedStructType>().membersOfType<FieldSymbol>())
+                    widths.push_back(static_cast<uint32_t>(f.getType().getBitWidth()));
+            } else if (ct.kind == SymbolKind::PackedArrayType) {
+                widths.assign(base.elements().size(),
+                              static_cast<uint32_t>(ct.as<PackedArrayType>().elementType.getBitWidth()));
+            }
+            for (uint64_t t = 0; t < times; t++) {
+                size_t k = 0;
+                for (auto* el : base.elements()) {
+                    if (el->bad() && k < widths.size() && widths[k] > 0) {
+                        items.push_back(pushConst(SVInt(widths[k], 0, false),
+                                                  bitsType(widths[k], false, e.type->isFourState()),
+                                                  spanOf(el->sourceRange)));
+                    } else {
+                        items.push_back(expr(*el));
+                    }
+                    k++;
+                }
+            }
             return push({Node::Plain,
                          simpleExpr("concat", [&](JsonWriter& w) {
                              w.key("items");
