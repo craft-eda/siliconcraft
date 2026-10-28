@@ -88,6 +88,28 @@
 .cap-hidden {
   display: none;
 }
+/* An area is a collapsed block; its summary line is the count by status. */
+.cap-area {
+  margin-block: 0 1.5rem;
+}
+.cap-area > summary {
+  cursor: pointer;
+  padding-block: 0.25rem;
+}
+.cap-area > summary .cov-summary {
+  margin: 0;
+}
+/* A row of our own design, with no published technique behind it. */
+.cap-own {
+  margin-inline-start: 0.4em;
+  padding: 0 0.4em;
+  border: 1px dashed var(--sl-color-gray-3);
+  border-radius: 0.25rem;
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-xs);
+  font-weight: normal;
+  white-space: nowrap;
+}
 
 /* Interactive figures (React islands). The static render is the figure at its default
    settings; the controls appear once the script runs. */

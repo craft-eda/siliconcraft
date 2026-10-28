@@ -44,6 +44,10 @@ pub struct Capability {
     pub status: String,
     pub issues: Vec<u32>,
     pub note: Option<String>,
+    /// True when no published technique describes the capability and the design would be our
+    /// own; the page marks the row.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Parses and checks the matrix: known statuses, an issue on every row that is not `done`, no
@@ -218,26 +222,40 @@ this repository. The change that implements a capability sets its status.\n\n"
         let rows: Vec<&Capability> = caps.iter().filter(|c| c.area == area).collect();
         let _ = writeln!(out, "## {}\n", cell(area));
         let n = counts(&rows);
-        let _ = writeln!(out, "{}\n", summary(rows.len(), &n));
+        let _ = writeln!(
+            out,
+            "<details class=\"cap-area\">\n<summary>{}</summary>\n",
+            summary_with(rows.len(), &n, "span")
+        );
         out.push_str("| Capability | Status | Note |\n|---|---|---|\n");
         for c in rows {
             let _ = writeln!(
                 out,
-                "| {}<span class=\"cap-need\">{}</span> | {} | {} |",
+                "| {}{}<span class=\"cap-need\">{}</span> | {} | {} |",
                 cell(&c.name),
+                if c.own {
+                    " <span class=\"cap-own\" title=\"Own design: no published technique describes it\">own design</span>"
+                } else {
+                    ""
+                },
                 cell(&c.need),
                 pill(&c.status),
                 cell(c.note.as_deref().unwrap_or(""))
             );
         }
-        out.push('\n');
+        out.push_str("\n</details>\n\n");
     }
     out
 }
 
 /// `n capabilities: done 3 · in progress 1 · ...`, the statuses with no row left out.
 fn summary(n: usize, counts: &[usize; 4]) -> String {
-    let mut out = format!("<p class=\"cov-summary not-content\">{n} capabilities");
+    summary_with(n, counts, "p")
+}
+
+/// `summary` in the given element: `p` under the bar, `span` in the line of a collapsed area.
+fn summary_with(n: usize, counts: &[usize; 4], tag: &str) -> String {
+    let mut out = format!("<{tag} class=\"cov-summary not-content\">{n} capabilities");
     let mut first = true;
     for (i, (_, word, _)) in STATUSES.iter().enumerate() {
         if counts[i] == 0 {
@@ -247,7 +265,7 @@ fn summary(n: usize, counts: &[usize; 4]) -> String {
         first = false;
         let _ = write!(out, "{word} <span class=\"cov-n\">{}</span>", counts[i]);
     }
-    out.push_str("</p>");
+    let _ = write!(out, "</{tag}>");
     out
 }
 
@@ -360,6 +378,20 @@ mod tests {
             "data-filter=\"missing\" aria-pressed=\"false\">missing <span class=\"cov-n\">0</span>"
         ));
         assert!(check_page("see #12").is_err());
+    }
+
+    #[test]
+    fn own_rows_are_marked_and_areas_fold() {
+        let text = format!("{ROW}status = \"done\"\nissues = []\nown = true\n");
+        let page = page(&parse(&text).unwrap(), "MARK");
+        assert!(page.contains("| N <span class=\"cap-own\""), "{page}");
+        assert!(
+            page.contains("<details class=\"cap-area\">\n<summary><span class=\"cov-summary"),
+            "{page}"
+        );
+        assert!(page.contains("</details>"), "{page}");
+        let plain = format!("{ROW}status = \"done\"\nissues = []\n");
+        assert!(!super::page(&parse(&plain).unwrap(), "MARK").contains("cap-own\""));
     }
 
     #[test]

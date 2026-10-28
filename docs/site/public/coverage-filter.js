@@ -1,7 +1,8 @@
 // The filter toggles of the coverage and capability pages. A group filters the rows of the table
 // that follows it by the status in the row; a group with `data-scope="page"` filters every table
 // after it and hides the sections (heading, summary and table) that have no row left. Without this
-// script the toggles stay hidden and every row shows.
+// script the toggles stay hidden and every row shows. An area in a `details` element is folded
+// again by "all" and opened by any other filter.
 (function () {
   document.documentElement.classList.add("cov-js");
 
@@ -71,6 +72,9 @@
       sections.forEach(function (s) {
         var empty = !s.table.querySelector("tbody tr:not(.cov-hidden)");
         s.parts.forEach(function (el) { el.classList.toggle("cap-hidden", empty); });
+        // A filter opens the areas that have rows left; "all" folds them again.
+        var area = s.table.closest("details");
+        if (area) area.open = filter !== "all" && !empty;
       });
       buttons.forEach(function (b) {
         b.setAttribute("aria-pressed", String(b.dataset.filter === filter));

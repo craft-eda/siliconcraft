@@ -9,6 +9,8 @@
 #   capability sets its status (a review rule; no check can enforce it).
 # - `issues` holds the GitHub issue numbers of the work. The page never shows them. A row that is
 #   not `done` names at least one issue.
+# - `own` (optional, default false) is true when no published technique describes the capability
+#   and the design would be our own; the page marks the row.
 # - `note` (optional) is shown on the page: the current state in a few words, with no plans,
 #   process or references to other lists.
 
@@ -316,19 +318,20 @@ issues = [67]
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Datapath extraction and generation (adders, multipliers, compressors)"
-need = "Arithmetic operator implementation selection"
-reference = "Yosys alumacc, booth, techmap"
+need = "Arithmetic operator implementation selection; choose the partial-product recoding (Booth radix 4 or 8, non-Booth, sign-magnitude, cell-based) per multiplier"
+reference = "Yosys alumacc, booth, techmap; rsz replace_arith_modules (fixed ALU and MAC variants)"
 status = "planned"
 issues = [67, 97, 96, 103]
-note = "Region tags exist in the database"
+note = "Region tags exist in the database. Expected impact: high for multiplier-heavy designs. Published source: Oklobdzija, Villeger, Liu IEEE TC 1996 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Timing-driven datapath reselection"
-need = "Pick operator implementation by slack and area"
-reference = "none"
+need = "Pick operator implementation by slack and area; re-choose an arithmetic implementation as a move in the timing loop, scored by slack and area change; re-choose arithmetic implementations after placement using wire-aware timing"
+reference = "rsz replace_arith_modules (one-shot swap of ALU and MAC variants on critical paths, setup only)"
 status = "planned"
 issues = [93, 94, 95]
+note = "OpenROAD swaps datapath variants once with `rsz replace_arith_modules`. Expected impact: high. Own design.. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -351,11 +354,11 @@ note = "ABC behind a trait, out of process"
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Constant and equivalent register detection, sequential sweeping"
-need = "Remove registers proven constant or equal"
+need = "Remove registers proven constant or equal; find constant, equal and opposite registers by simulation and then SAT, and merge them"
 reference = "Yosys opt_dff, ABC scorr"
 status = "planned"
 issues = [208]
-note = "SAT infrastructure exists (sc-sat)"
+note = "SAT infrastructure exists (sc-sat). Expected impact: high. Published source: van Eijk TCAD 2000; Mishchenko et al. ICCAD 2008; Testa/Marakkalage IWLS 2024 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -368,18 +371,20 @@ issues = [68, 102]
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Sequential mapping onto library flops"
-need = "Match register cones to flop variants"
+need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
 reference = "Yosys dfflibmap"
 status = "planned"
 issues = [99]
+note = "Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Multi-output cell matching (adders, compressors)"
-need = "Use full and half adder cells"
+need = "Use full and half adder cells; map onto multi-output cells such as half and full adders"
 reference = "Yosys techmap"
 status = "planned"
 issues = [103]
+note = "Expected impact: medium. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -392,35 +397,38 @@ issues = [100]
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Boundary optimisation and ungrouping rules"
-need = "Hierarchy flattening and boundary optimisation"
+need = "Hierarchy flattening and boundary optimisation; decide which hierarchy to ungroup by cost and uniquify selectively"
 reference = "Yosys flatten, hierarchy"
 status = "planned"
 issues = [104]
+note = "Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Clock gate inference"
 need = "Insert clock gates for power"
-reference = "none"
+reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "planned"
 issues = [209]
-note = "Clock-gate cell kind exists in the library"
+note = "OpenROAD inserts clock gates with `cgt`. Here the clock-gate cell kind exists in the library. Clock-gate cell kind exists in the library"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Retiming"
-need = "Register movement for timing"
+need = "Register movement for timing; retime registers globally and locally"
 reference = "Yosys abc -dff (limited)"
 status = "planned"
 issues = [98]
+note = "Expected impact: high for pipelined designs. Published source: Leiserson and Saxe 1991 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Multibit register banking"
-need = "Merge registers into multibit cells"
+need = "Merge registers into multibit cells; bank registers into multibit cells during mapping, debank critical ones, and order bits by toggle rate"
 reference = "gpl cluster_flops"
 status = "planned"
 issues = [105]
+note = "Expected impact: high for clock power and area. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -520,10 +528,11 @@ issues = [75, 109]
 [[capability]]
 area = "Floorplanning"
 name = "Block shaping and hierarchical budgeting"
-need = "Shape blocks and budget timing across them"
+need = "Shape blocks and budget timing across them; shape hierarchical block outlines by connectivity, packing and feedthrough cost; split path slack into block budgets in proportion to variable delay"
 reference = "par partitioning, none for budgeting"
 status = "planned"
 issues = [216]
+note = "Expected impact: high for hierarchical flows. Own design.. Expected impact: high for hierarchical closure. Published source: Zero-slack algorithm, Nair et al. TCAD 1989 (variant of)."
 
 [[capability]]
 area = "Floorplanning"
@@ -875,10 +884,11 @@ issues = [61, 72, 55]
 [[capability]]
 area = "Timing"
 name = "Sizeless family delay models for mapping"
-need = "Delay before sizing is known"
+need = "Delay before sizing is known; fit a logical-effort delay line per arc so delay does not depend on drive strength before sizing"
 reference = "none"
 status = "planned"
 issues = [60, 71]
+note = "Expected impact: high. Published source: Logical effort, Sutherland, Sproull, Harris 1999 (variant of)."
 
 [[capability]]
 area = "Timing"
@@ -909,9 +919,10 @@ issues = [120]
 area = "Optimisation"
 name = "Gate sizing and threshold-voltage assignment"
 need = "Move-based sizing with cost and rollback"
-reference = "rsz repair_timing (sizeup, vt swap)"
+reference = "rsz repair_timing (sizeup, vt swap; global sizing phase by Lagrangian relaxation with batched evaluation)"
 status = "planned"
 issues = [77, 93]
+note = "OpenROAD `repair_timing` has a global sizing phase by Lagrangian relaxation with batched evaluation"
 
 [[capability]]
 area = "Optimisation"
@@ -964,10 +975,11 @@ issues = [81]
 [[capability]]
 area = "Optimisation"
 name = "Area and leakage recovery"
-need = "Downsize and swap to high Vt on slack"
+need = "Downsize and swap to high Vt on slack; recover area and power only while a timing-protection factor holds"
 reference = "rsz repair_timing -recover_power"
 status = "planned"
 issues = [206]
+note = "Expected impact: medium to high. Own design."
 
 [[capability]]
 area = "Optimisation"
@@ -1021,10 +1033,11 @@ issues = [223]
 [[capability]]
 area = "Clock tree synthesis"
 name = "Concurrent clock and data optimisation"
-need = "LP over latency offsets with data optimisation"
+need = "LP over latency offsets with data optimisation; optimise clock latencies and data paths together on local problems, committing only batches that lower cost"
 reference = "none"
 status = "planned"
 issues = [222]
+note = "Expected impact: high. Own design."
 
 [[capability]]
 area = "Clock tree synthesis"
@@ -1037,10 +1050,11 @@ issues = [223]
 [[capability]]
 area = "Clock tree synthesis"
 name = "Trial CTS during placement"
-need = "Clock-aware placement"
+need = "Clock-aware placement; build a trial clock tree during placement so optimisation sees propagated clocks"
 reference = "none"
 status = "planned"
 issues = [223]
+note = "Expected impact: medium to high. Own design."
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1134,10 +1148,11 @@ issues = [225]
 [[capability]]
 area = "Routing, DRC, antenna, filler"
 name = "ECO routing"
-need = "Reroute only changed nets"
+need = "Reroute only changed nets; reroute only changed nets while preserving the rest, with saves after each stage"
 reference = "drt, grt incremental"
 status = "planned"
 issues = [225]
+note = "Expected impact: high. Own design."
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1159,10 +1174,11 @@ note = "Unit-RC on Steiner trees in sc-timing wire/"
 [[capability]]
 area = "Extraction"
 name = "Calibrated per-layer RC scaling to routed results"
-need = "RC tables fitted to global-route results"
+need = "RC tables fitted to global-route results; calibrate unrouted RC against one global route with a per-length-bin, per-layer scale table"
 reference = "est set_layer_rc"
 status = "planned"
 issues = [61, 32]
+note = "Expected impact: high. Own design."
 
 [[capability]]
 area = "Extraction"
@@ -1199,10 +1215,11 @@ issues = [70]
 [[capability]]
 area = "Power"
 name = "Activity propagation (user, vectors, defaults)"
-need = "Switching activity"
+need = "Switching activity; propagate switching activity by simulation until it converges, with effort levels"
 reference = "OpenSTA (static propagation, SAIF)"
 status = "planned"
 issues = [207]
+note = "Expected impact: medium to high. Published source: Burch et al. 1993; Najm 1994 (matches)."
 
 [[capability]]
 area = "Power"
@@ -1215,11 +1232,11 @@ issues = [228]
 [[capability]]
 area = "Power"
 name = "Power-aware optimisation"
-need = "Cost terms for power"
+need = "Cost terms for power; estimate glitch power per arithmetic architecture from partial-product style, timing regime and width"
 reference = "rsz recover_power"
 status = "planned"
 issues = [95]
-note = "Datapath cost only"
+note = "Datapath cost only. Expected impact: medium for power. Own design."
 
 [[capability]]
 area = "Signoff interfaces"
@@ -1375,11 +1392,11 @@ issues = []
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
 name = "Effort profiles and technology presets as knob layers"
-need = "Effort bundles and node presets"
+need = "Effort bundles and node presets; let effort choose algorithm recipes, not only iteration counts; layer configuration (global, effort, node, step) with precedence and diff reports; expand an effort level into a bundle of options per goal; apply per-node presets that switch features on by node"
 reference = "ORFS platform config"
 status = "planned"
 issues = [214]
-note = "Step and run knobs exist; no preset layers found"
+note = "Step and run knobs exist; no preset layers found. Expected impact: medium. Own design.. Expected impact: high. Own design.. Expected impact: high. Own design.. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -1458,3 +1475,2344 @@ reference = "n/a"
 status = "planned"
 issues = [90]
 note = "User docs exist"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Datapath region extraction with depth splitting and sign handling"
+need = "Group chained arithmetic operators into regions so they can be implemented together; split deep regions and normalise signedness."
+reference = "none (rsz only swaps pre-wrapped arithmetic modules)"
+status = "planned"
+issues = [239]
+note = "Expected impact: high. Published source: Kim, Jao, Tjiang DAC 1998; Verma, Brisk, Ienne TCAD 2008."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Carry-save-aware operator fusion"
+need = "Keep intermediate sums in redundant form across operator boundaries, resolving only where a real value is needed."
+reference = "none"
+status = "planned"
+issues = [240]
+note = "Expected impact: high. Published source: Kim 1998, Verma 2008."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multi-operand sum canonicalisation and re-association"
+need = "Compose, split and reorder multi-operand sums before implementation."
+reference = "none"
+status = "planned"
+issues = [241]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Word-level common-subexpression extraction with undo"
+need = "Share common subexpressions across arithmetic, select and Boolean nodes, with an undo when sharing hurts."
+reference = "none"
+status = "planned"
+issues = [242]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Mutual-exclusion resource sharing with unshare"
+need = "Share operators used under mutually exclusive conditions and unshare them when timing suffers."
+reference = "none"
+status = "planned"
+issues = [243]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Word-level selector composition, splitting and restructuring"
+need = "Merge, split and restructure selector chains at word level."
+reference = "none"
+status = "planned"
+issues = [244]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Operator and pattern recognition on generic logic"
+need = "Recognise min/max, thermometer, decoder and shift-add patterns in generic logic and turn them back into operators."
+reference = "none"
+status = "planned"
+issues = [245]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Word-level range analysis and width trimming"
+need = "Propagate value ranges to narrow operators and selectors."
+reference = "none"
+status = "planned"
+issues = [246]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Constant-multiplier CSE and shift-add decomposition"
+need = "Implement constant multiplications as shared shift-add networks."
+reference = "none"
+status = "planned"
+issues = [247]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Predicate-gated implementation database"
+need = "Keep an implementation database where each entry has a legality predicate over operand widths and signedness."
+reference = "rsz `replace_arith_modules` (simpler: 4 ALU and 2 MAC variants, no legality predicates)"
+status = "planned"
+issues = [248]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Goal-driven architecture ranking with per-module override"
+need = "Rank implementations by an area or speed goal set per module."
+reference = "rsz (simpler: setup target only; hold, power, area \"not available yet\")"
+status = "planned"
+issues = [249]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Cost-driven multi-stage arithmetic architecture exploration"
+need = "Enumerate partial-product, reduction-tree and final-adder combinations and score each by slack, area, leakage, internal, switching and glitch power."
+reference = "rsz (simpler: fixed variants, no cost vector)"
+status = "planned"
+issues = [250]
+note = "Expected impact: high. Published source: Zimmermann, ARITH 2009 (three-stage structure); scoring ours."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Slack-regime-dependent cost weighting"
+need = "Switch the datapath cost between slack-dominated and area/power-dominated by how tight the timing is."
+reference = "none"
+status = "planned"
+issues = [251]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing- and power-aware compressor-tree synthesis"
+need = "Build reduction trees from 3:2, 4:2, 5:2 and inverting adder cells ordered by arrival time and transition probability."
+reference = "none"
+status = "planned"
+issues = [252]
+note = "Expected impact: high. Published source: Stelling et al. IEEE TC 1998; Oklobdzija 1996; Verma and Ienne DATE 2007 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Broad final-adder library with hybrid and compound forms"
+need = "Offer ripple, prefix (several families), carry-select, conditional-sum, Ling and hybrid final adders."
+reference = "rsz (simpler: Han-Carlson, Kogge-Stone, Brent-Kung, Sklansky)"
+status = "planned"
+issues = [253]
+note = "Expected impact: medium to high. Published source: Kogge and Stone 1973; Brent and Kung 1982; none for Ling or hybrid."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Cell-level arithmetic mapping from the library"
+need = "Generate arithmetic directly from library adder, majority, Booth and wide XOR cells."
+reference = "none"
+status = "planned"
+issues = [254]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multi-operator implementation binding"
+need = "Let one implementation serve add, subtract and compare on the same operands."
+reference = "none"
+status = "planned"
+issues = [255]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Slack-guided arithmetic area recovery"
+need = "Downsize arithmetic implementations that have positive slack."
+reference = "none (rsz swap is setup only)"
+status = "planned"
+issues = [256]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Cost-based flattening of arithmetic hierarchy"
+need = "Flatten small or constant arithmetic blocks by a cost rule so Boolean optimisation can cross them."
+reference = "none"
+status = "planned"
+issues = [257]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Operand isolation and datapath gating inference"
+need = "Insert operand isolation and datapath gating for power."
+reference = "cgt (simpler: register clock gating only)"
+status = "planned"
+issues = [258]
+own = true
+note = "Expected impact: medium for power. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing- and activity-annotated word-level IR"
+need = "Annotate the word-level graph with arrival, required time and switching activity."
+reference = "none"
+status = "planned"
+issues = [259]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Verified, undoable word-level transforms with equivalence guidance"
+need = "Make every word-level transform undoable, consistency-checked and recorded for equivalence checking."
+reference = "none"
+status = "planned"
+issues = [260]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Extraction-failure diagnostics"
+need = "Report why an operator was not merged into a datapath region."
+reference = "none"
+status = "planned"
+issues = [261]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Operator-versus-gate lowering rules for compare, shift and indexing"
+need = "Decide by rule whether compares, shifts and variable indexing lower to operators or gates."
+reference = "none"
+status = "planned"
+issues = [262]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Decoder inference and sharing with a use threshold"
+need = "Infer and share decoders above a width and usage threshold."
+reference = "none"
+status = "planned"
+issues = [263]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Constant-array to ROM logic mapping"
+need = "Map constant arrays to sum-of-products or mux-tree logic."
+reference = "none"
+status = "planned"
+issues = [264]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Congestion-aware selector lowering"
+need = "Lower selectors to AND-OR or mux trees and re-lower them after placement where congestion is high."
+reference = "none"
+status = "planned"
+issues = [265]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Forward and backward word-level simplification sweeps"
+need = "Run forward and backward word-level simplification sweeps before mapping."
+reference = "none"
+status = "planned"
+issues = [266]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "N-ary bus-wide generic cells"
+need = "Represent wide gates and buses as single n-ary generic cells."
+reference = "none"
+status = "planned"
+issues = [267]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Constraint-respecting generic-gate simplification"
+need = "Simplify generic gates with constants while keeping constrained or protected gates."
+reference = "none"
+status = "planned"
+issues = [268]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Constant-driven dead-logic sweep with clock-gate bookkeeping"
+need = "Delete constant-driven and dangling logic while keeping clock-gate structure valid."
+reference = "none"
+status = "planned"
+issues = [269]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Pre-mapping area and timing estimate of the generic netlist"
+need = "Estimate area and timing of the unmapped generic netlist for early floorplanning."
+reference = "none"
+status = "planned"
+issues = [270]
+own = true
+note = "Expected impact: medium for early floorplanning. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Learned adder-architecture hint with fallback"
+need = "Use a learned hint for the adder architecture with a deterministic fallback."
+reference = "none"
+status = "planned"
+issues = [271]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Partition-parallel word-level optimisation and mapping"
+need = "Run word-level optimisation and mapping on partitions in parallel."
+reference = "none"
+status = "planned"
+issues = [272]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Partition-parallel logic optimisation with deterministic serial merge"
+need = "Split the logic network into parts, optimise them in parallel and merge serially in a fixed order."
+reference = "none (rmp/cut handle one cloud at a time)"
+status = "planned"
+issues = [273]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multilevel partitioning of the logic netlist"
+need = "Partition the logic netlist by multilevel coarsening and refinement to feed parallel optimisation."
+reference = "no for logic (par is for placement)"
+status = "planned"
+issues = [274]
+note = "Expected impact: medium. Published source: Karypis and Kumar SIAM J. Sci. Comput. 1998."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Size-windowed, gain-gated acceptance of Boolean resynthesis"
+need = "Accept a Boolean resynthesis only inside a size window and above an area or depth gain."
+reference = "rmp (simpler: best of several ABC recipes by slack and depth thresholds)"
+status = "planned"
+issues = [278]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Gain-thresholded iterative passes"
+need = "Run a further optimisation pass only when the previous one gained more than a threshold."
+reference = "none"
+status = "planned"
+issues = [279]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Unified cost over mixed generic and mapped logic"
+need = "Cost partly mapped networks with one measure covering generic nodes and mapped cells."
+reference = "none"
+status = "planned"
+issues = [280]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Don't-care resubstitution on mapped networks"
+need = "Resubstitute on the mapped netlist using don't-cares proved by SAT."
+reference = "none"
+status = "planned"
+issues = [281]
+note = "Expected impact: high. Published source: Sinha and Brayton ICCAD 1998; Yamashita et al. TCAD 2000 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Register-group-aware mapped optimisation"
+need = "Optimise mapped logic in groups bounded by registers."
+reference = "none"
+status = "planned"
+issues = [282]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Cone-local timing-driven Boolean restructuring moves"
+need = "Restructure the cone around each critical pin with delay-driven decomposition and exact small rewrites."
+reference = "rmp (simpler: whole-cloud ABC recipes, no per-pin cone moves)"
+status = "planned"
+issues = [283]
+note = "Expected impact: high. Published source: Muroga et al. 1989; Miyasaka ASP-DAC 2024 (timing extensions unpublished)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Configurable cone extraction profiles"
+need = "Bound each restructuring move by cone depth, width, area and slack windows."
+reference = "none"
+status = "planned"
+issues = [284]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "SOP collapse with arrival-ordered decomposition"
+need = "Collapse a cone to sum-of-products and decompose it in arrival order."
+reference = "none"
+status = "planned"
+issues = [285]
+note = "Expected impact: high. Published source: Mishchenko, Brayton, Jang ICCAD 2011; Singh et al. ICCAD 1988 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Majority-graph depth reduction with library delay ratio"
+need = "Reduce depth on a majority-inverter graph using the library ratio of majority to NAND delay."
+reference = "none"
+status = "planned"
+issues = [286]
+note = "Expected impact: medium. Published source: Amaru, Gaillardon, De Micheli DAC 2014 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Slack-margin-driven factor and level pulling"
+need = "Pull late-arriving signals toward the output by refactoring."
+reference = "none"
+status = "planned"
+issues = [287]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Driver duplication as a scheduled logic move"
+need = "Duplicate high-fanout drivers as a scheduled logic move."
+reference = "rsz (simpler: clone and split as post-placement repair moves)"
+status = "planned"
+issues = [288]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Arrival-ordered mux-tree restructuring"
+need = "Reorder mux select inputs by arrival time."
+reference = "none"
+status = "planned"
+issues = [289]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "XOR-tree extraction and timing-aware rebalancing"
+need = "Extract XOR trees and rebalance them for timing without raising switching power."
+reference = "none"
+status = "planned"
+issues = [290]
+own = true
+note = "Expected impact: medium for CRC and ECC logic. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Broad logic-optimisation engine portfolio"
+need = "Provide many logic optimisation engines (kernel and cube extraction, BDD mux optimisation, exact synthesis) selectable by name."
+reference = "no beyond stock ABC recipes in rmp"
+status = "planned"
+issues = [291]
+note = "Expected impact: medium. Published source: Vasudevamurthy and Rajski ICCAD 1990; Yang and Ciesielski TCAD 2002; Lee et al. arXiv 2007.02579."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Persistent netlist-to-logic-network back-annotation"
+need = "Keep a persistent map between the design database and the logic network so edits stay consistent."
+reference = "cut (simpler: BLIF round trip)"
+status = "planned"
+issues = [292]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Hierarchy-crossing logic optimisation and selective collapse"
+need = "Optimise logic across hierarchy boundaries and collapse selected hierarchy."
+reference = "syn (always flattens)"
+status = "planned"
+issues = [293]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Built-in equivalence checkpoint around optimisation regions"
+need = "Prove equivalence around each optimisation region, with a \"too complex\" outcome that is not a failure."
+reference = "none (cgt proves gating conditions only)"
+status = "planned"
+issues = [294]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multi-cover slack-weighted area/delay technology mapping"
+need = "Keep several area/delay covers per node and choose by slack-weighted cost."
+reference = "syn (README states no cost model)"
+status = "planned"
+issues = [295]
+note = "Expected impact: high. Published source: Kukimoto et al. DAC 1998; Chaudhary and Pedram TCAD 1995 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Scale-normalised multi-objective cover comparison"
+need = "Compare covers with delay, area, pin capacitance and power each normalised by a scale."
+reference = "none"
+status = "planned"
+issues = [296]
+note = "Expected impact: medium. Published source: Kudva et al. ICCAD 2002 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Placement-informed mapping cost"
+need = "Add wire length from a placement to the mapping cost."
+reference = "none"
+status = "planned"
+issues = [297]
+note = "Expected impact: medium. Published source: Gosti et al. ICCAD 2001 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Slew-aware polarity assignment after mapping"
+need = "Choose output polarities after mapping to save inverters and slew."
+reference = "none"
+status = "planned"
+issues = [298]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Post-optimisation complex-gate cone merging"
+need = "Merge cones into complex gates after timing optimisation."
+reference = "none"
+status = "planned"
+issues = [299]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing-driven incremental re-mapping of critical logic"
+need = "Re-map critical logic under a timing model during optimisation."
+reference = "none"
+status = "planned"
+issues = [300]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Staged constraint relaxation for sequential matching"
+need = "Relax register matching step by step (polarity, clock edge, output inversion, multibit) until a match is found."
+reference = "none"
+status = "planned"
+issues = [301]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Pluggable power/area-aware register candidate comparison"
+need = "Compare register candidates by internal power and area with pluggable rules."
+reference = "none"
+status = "planned"
+issues = [302]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Register re-binding and sizing during logic optimisation"
+need = "Re-bind registers to cells with another function and resize them during optimisation."
+reference = "rsz (simpler: sizing only, no function re-binding)"
+status = "planned"
+issues = [303]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Evaluator-gated ordering of register optimisation against retiming"
+need = "Decide whether register merging runs before or after retiming from a QoR estimate."
+reference = "none"
+status = "planned"
+issues = [304]
+note = "Expected impact: medium. Published source: Leiserson and Saxe 1991 for retiming (ordering heuristic unpublished)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Sequential constant propagation with assumed reset state and restriction-aware trimming"
+need = "Propagate constants through registers under an assumed reset state, then trim results that break power intent or restrictions."
+reference = "none"
+status = "planned"
+issues = [305]
+note = "Expected impact: medium to high. Published source: Entrena and Cheng ICCAD 1993 (variant of)."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Register merging, replication and shift-register recognition"
+need = "Merge equivalent registers, replicate them for timing and recognise shift registers."
+reference = "none"
+status = "planned"
+issues = [306]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multi-style clock gating with merge, expand and collapse"
+need = "Infer clock gates from enable logic, sequential behaviour and activity, including self-gating, then merge, expand or collapse them."
+reference = "cgt (simpler: per-register enable conditions proved by ABC, at least 10 registers per gate, no activity analysis, sequential or self gating)"
+status = "planned"
+issues = [209]
+own = true
+note = "Expected impact: medium to high for dynamic power. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Pre-CTS clock-gate latency estimation and exception inheritance"
+need = "Estimate clock-gate latency before CTS and carry timing exceptions onto new gates."
+reference = "none"
+status = "planned"
+issues = [308]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Staged multi-objective optimisation schedule with distinct move sets"
+need = "Run optimisation in stages (WNS, then TNS, then structural) each with its own move set."
+reference = "rsz (simpler: one repair_timing with `-sequence`/`-phases`)"
+status = "planned"
+issues = [309]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Structural-signature cache for cone evaluation"
+need = "Cache cone evaluations by a structural delay signature."
+reference = "none"
+status = "planned"
+issues = [310]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Staged area-then-timing synthesis with job-group partitions and incremental re-entry"
+need = "Map for minimum area first, then optimise for timing, with partitioned job groups and incremental re-entry."
+reference = "syn plus rmp (simpler: one `synthesize`, optional restructure)"
+status = "planned"
+issues = [311]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Functional-equivalence net rewiring and inverter pushing"
+need = "Rewire nets to functionally equivalent signals and push inverters."
+reference = "none"
+status = "planned"
+issues = [312]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Pre-analysed candidate-cell restriction"
+need = "Restrict candidate cells after a static library analysis."
+reference = "none"
+status = "planned"
+issues = [313]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Library-calibrated nominal slew"
+need = "Derive one reference slew per corner and threshold-voltage group from the library."
+reference = "none"
+status = "planned"
+issues = [314]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Equivalence-class grouping of library arcs"
+need = "Group arcs across drive strengths into one model per function."
+reference = "none"
+status = "planned"
+issues = [315]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Defensive library-model characterisation"
+need = "Guard model fitting against negative slopes, outliers and missing reference gates."
+reference = "none"
+status = "planned"
+issues = [316]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Conditional-arc merge policy"
+need = "Merge state-dependent arcs by a fixed policy."
+reference = "none (model level)"
+status = "planned"
+issues = [317]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Buffering-aware load-delay model"
+need = "Tabulate the delay of an optimally buffered load so early timing anticipates repeaters."
+reference = "none (rsz buffers for real)"
+status = "planned"
+issues = [318]
+note = "Expected impact: high. Published source: Logical effort (variant of)."
+
+[[capability]]
+area = "Timing"
+name = "Sink-count load abstraction for unsized cells"
+need = "Use sink count as the load of unsized cells."
+reference = "none"
+status = "planned"
+issues = [319]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Corner- and Vt-aware predictive model set with fallback"
+need = "Keep one predictive model per corner and threshold-voltage group with fallback."
+reference = "none"
+status = "planned"
+issues = [320]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Predictive-model calibration scalers"
+need = "Scale predicted delay by gate class to align with later stages."
+reference = "none"
+status = "planned"
+issues = [321]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Variation-aware predictive delay"
+need = "Carry a variation sigma in the predictive delay model."
+reference = "none"
+status = "planned"
+issues = [322]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Predictor accuracy self-check"
+need = "Check the predictive model against table delay and report the share within tolerance."
+reference = "rsz (simpler: `report_delay_estimator_accuracy` on demand)"
+status = "planned"
+issues = [323]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Fanout-adaptive early wire estimator"
+need = "Choose the early wire estimator by fanout class."
+reference = "est (simpler: one average layer RC)"
+status = "planned"
+issues = [324]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Learned path-criticality prediction steering early sizing"
+need = "Predict which paths stay critical and focus early sizing on them."
+reference = "none"
+status = "planned"
+issues = [325]
+note = "Expected impact: medium. Published source: Fu et al. pre-CTS critical flop classifier (variant of)."
+
+[[capability]]
+area = "Timing"
+name = "In-run predictor of post-route slack"
+need = "Train a predictor of post-route path-based slack from pre-route features during the run."
+reference = "none"
+status = "planned"
+issues = [326]
+note = "Expected impact: high. Published source: Kahng, Mallappa, Saul ICCD 2018."
+
+[[capability]]
+area = "Timing"
+name = "Automated model selection for timing predictors"
+need = "Search normalisations, feature selectors and regressors automatically for timing predictors."
+reference = "none"
+status = "planned"
+issues = [327]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Prediction-corrected slack optimisation"
+need = "Shift endpoint slack by the predicted correction, run incremental optimisation, then remove the shift."
+reference = "none"
+status = "planned"
+issues = [328]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Learned parasitic estimation for unrouted nets"
+need = "Predict per-layer use, detour and vias of unrouted nets with learned models."
+reference = "none (est fixed per-layer RC)"
+status = "planned"
+issues = [329]
+own = true
+note = "Expected impact: medium at advanced nodes. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Length- and fanout-binned calibration"
+need = "Bin the calibration by length and fanout."
+reference = "none"
+status = "planned"
+issues = [330]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Layer-distribution calibration of estimates"
+need = "Match the layer distribution of estimates to the router."
+reference = "none"
+status = "planned"
+issues = [331]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Capacity-aware layer assignment in estimation"
+need = "Push long critical nets to upper layers in estimation when lower layers are full."
+reference = "none"
+status = "planned"
+issues = [332]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Incremental estimator recalibration with diagnostics"
+need = "Update the calibration as the design changes and report scale outliers."
+reference = "none"
+status = "planned"
+issues = [333]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Scalar RC derating for early estimation"
+need = "Apply one resistance multiplier to early estimates when no route exists."
+reference = "est (simpler: no scale mode)"
+status = "planned"
+issues = [334]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Delay-driven layer promotion in estimates"
+need = "Put high-delay nets on upper layers in the RC estimate during optimisation."
+reference = "grt (simpler: experimental resistance-aware layer assignment)"
+status = "planned"
+issues = [335]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Staged estimation fidelity schedule"
+need = "Raise estimate fidelity in stages (zero wire, virtual route, scalar, route-calibrated table) refreshed at fixed flow points."
+reference = "est (simpler: placement or global-route source only)"
+status = "planned"
+issues = [336]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Coarse fast global route for congestion maps"
+need = "Route on a coarse grid to get congestion maps quickly."
+reference = "gpl (RUDY or full grt; no fast mode)"
+status = "planned"
+issues = [337]
+note = "Expected impact: medium. Published source: RUDY nearest (variant of)."
+
+[[capability]]
+area = "Timing"
+name = "Adaptive congestion-estimator selection"
+need = "Predict whether a fast or full congestion route is needed and skip it when the map is current."
+reference = "none"
+status = "planned"
+issues = [338]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Kernel-smoothed congestion scoring"
+need = "Score congestion with a smoothing kernel over the overflow map."
+reference = "gpl (simpler: RUDY tile metric)"
+status = "planned"
+issues = [339]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Differentiable in-placer timing model recalibrated to the main timer"
+need = "Time paths inside the placer with its own differentiable model, recalibrated against the main timer."
+reference = "gpl (simpler: slack-based net weights after virtual repair_design)"
+status = "planned"
+issues = [340]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Subgraph what-if timing with reconciliation"
+need = "Time trial moves on a copied cone with fixed boundaries and reconcile with the full timer periodically."
+reference = "OpenSTA incremental (no cone copy); rsz PARALLEL_EVAL uses one update per batch"
+status = "planned"
+issues = [341]
+note = "Expected impact: high. Published source: INSTA DAC 2025 (variant of)."
+
+[[capability]]
+area = "Timing"
+name = "Windowed crosstalk and noise analysis"
+need = "Compute crosstalk delay with arrival-window overlap and aggressor filtering."
+reference = "no in tool READMEs (gap matrix: none in OpenSTA core)"
+status = "planned"
+issues = [342]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Timing"
+name = "Path-based timing inside the optimisation loop"
+need = "Use path-based slack as the optimisation target."
+reference = "none"
+status = "planned"
+issues = [218]
+note = "Expected impact: high. Published source: GPU PBA DAC 2021 (variant of)."
+
+[[capability]]
+area = "Timing"
+name = "Structured timing metrics for optimiser steering"
+need = "Report WNS and TNS by path class and path group for optimiser steering."
+reference = "none (rsz profile mode records WNS/TNS trajectory only)"
+status = "planned"
+issues = [344]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Precomputed footprint-class candidate cache"
+need = "Cache footprint-compatible candidate cells for sizing."
+reference = "rsz (simpler: footprint and site filters)"
+status = "planned"
+issues = [345]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Scalar area-leakage-delay move cost with criticality scaling and vetoes"
+need = "Score sizing moves by one area, leakage and delay cost scaled by criticality, with no-regression vetoes."
+reference = "none (rsz accepts on slack with area and leakage caps)"
+status = "planned"
+issues = [346]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Technology-normalised acceptance thresholds"
+need = "Express acceptance thresholds in unit delays of the technology."
+reference = "none (absolute margins)"
+status = "planned"
+issues = [347]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Mode-parameterised greedy sizer with per-mode acceptance"
+need = "Run one greedy sizer in modes (WNS, TNS, design rules, leakage, area, power) with a matching accept test."
+reference = "rsz (partial: separate setup, hold, power and last-gasp phases)"
+status = "planned"
+issues = [348]
+note = "Expected impact: medium. Published source: Livramento et al. DATE 2013 (variant of; attribution weak)."
+
+[[capability]]
+area = "Optimisation"
+name = "Flow-conserving criticality weights for a greedy sizer"
+need = "Propagate criticality weights along the timing graph and use them in a greedy sizer."
+reference = "rsz GLOBAL_SIZING (different: true LR with subgradient)"
+status = "planned"
+issues = [349]
+note = "Expected impact: medium. Published source: Chen/Chu/Wong 1998/99; Flach/Livramento (variant of)."
+
+[[capability]]
+area = "Optimisation"
+name = "Bitmask-driven cost-model profiles"
+need = "Switch delay, area and power cost models together by a profile."
+reference = "none"
+status = "planned"
+issues = [350]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Per-cone selective rollback with deferred batch commit"
+need = "Record each change, commit per level or phase and undo only the cones whose slack fell."
+reference = "rsz PARALLEL_EVAL (simpler: whole-batch undo, 3-undo retry cap)"
+status = "planned"
+issues = [351]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Move-type-specific undo that keeps object identity"
+need = "Undo buffering moves without recreating objects."
+reference = "none"
+status = "planned"
+issues = [352]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Parallel candidate evaluation with serial in-order commit"
+need = "Evaluate candidates in parallel and commit them serially in a fixed order."
+reference = "rsz PARALLEL_EVAL (comparable, experimental)"
+status = "planned"
+issues = [353]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Normalised delay-plus-area move ranking with conflict-free selection"
+need = "Rank moves by normalised delay and area gain and select a conflict-free set within an area budget."
+reference = "rsz PARALLEL_EVAL (simpler: no normalised area term)"
+status = "planned"
+issues = [354]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Adaptive-bin batch commit with bisection on failure"
+need = "Commit moves in bins that shrink after a failed bin, down to single moves."
+reference = "rsz PARALLEL_EVAL (simpler: failing batch undone whole)"
+status = "planned"
+issues = [355]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Windowed improvement-rate stop with area budget"
+need = "Stop when the windowed improvement rate falls below a threshold or area grows past a budget."
+reference = "rsz (simpler: batch stall counters, `-max_iterations`)"
+status = "planned"
+issues = [356]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Weighted adaptive candidate selection escalating failing endpoints"
+need = "Select candidates by criticality and raise the weight of endpoints that keep failing."
+reference = "rsz (simpler: worst-first, `-repair_tns` percent)"
+status = "planned"
+issues = [357]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Relaxed-criteria final pass with its own cost weights"
+need = "Run a final pass with relaxed criteria and its own cost weights."
+reference = "rsz (simpler: LAST_GASP sizing and CRIT_VT_SWAP)"
+status = "planned"
+issues = [358]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Placement-aware cone restructuring with verified equivalence and legal rollback"
+need = "Restructure critical cones on the placed netlist, prove equivalence, legalise and roll back on failure."
+reference = "rmp (simpler: ABC resynthesis of a cut cloud, no incremental accept or legal rollback)"
+status = "planned"
+issues = [359]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Effort-tiered restructuring schedule"
+need = "Add restructuring steps by effort level."
+reference = "rmp (simpler: one call per target)"
+status = "planned"
+issues = [360]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Budgeted multi-Vt assignment with an LVT usage limit"
+need = "Assign threshold voltages under a budget on low-threshold cell use."
+reference = "rsz (simpler: vt_swap moves, `-limit_sizing_leakage`)"
+status = "planned"
+issues = [361]
+own = true
+note = "Expected impact: high for leakage at multi-Vt nodes. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Allowed-Vt-class filter scheduled around passes"
+need = "Restrict allowed threshold classes during some passes and lift the restriction for repair."
+reference = "rsz (simpler: presize min_size_max_vt)"
+status = "planned"
+issues = [362]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Interleaved sequential and combinational area/leakage recovery rounds"
+need = "Interleave area and leakage recovery of registers and combinational cells over several rounds."
+reference = "rsz `-recover_power` (simpler: one pass)"
+status = "planned"
+issues = [363]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Region-local hot-spot recovery"
+need = "Recover area and buffers in small hot-spot regions."
+reference = "none"
+status = "planned"
+issues = [364]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Local-density-aware move commit and buffer throttling"
+need = "Abort moves and throttle buffering where local density is high."
+reference = "rsz (simpler: global `-max_utilization`)"
+status = "planned"
+issues = [365]
+own = true
+note = "Expected impact: high for legalisability. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Multi-pass hold repair with redundancy removal, setup guard and register sizing"
+need = "Fix hold in passes, remove redundant hold buffers, protect setup and size registers."
+reference = "rsz `repair_timing -hold` (simpler: buffer insertion with a cap and setup margin)"
+status = "planned"
+issues = [366]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Dedicated register sizing and remap passes"
+need = "Run dedicated passes that size and remap registers for timing, area and hold."
+reference = "rsz (simpler: registers are ordinary candidates)"
+status = "planned"
+issues = [367]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Timing-aware bank/debank lifecycle across the flow"
+need = "Bank and debank multibit registers through the flow by timing."
+reference = "gpl `cluster_flops` (partial, no timing-driven debank)"
+status = "planned"
+issues = [368]
+note = "Expected impact: medium. Published source: Kahng, Li, Wang ICCAD 2016 (cited by the OpenROAD cts README)."
+
+[[capability]]
+area = "Optimisation"
+name = "Cluster-then-route buffer trees with calibrated buffer models"
+need = "Build buffer trees by clustering sinks under electrical limits and routing around blockages."
+reference = "rsz repair_design (simpler: gain-based buffering, fanout 50)"
+status = "planned"
+issues = [369]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Region-of-interest buffering state search with routing-score feedback"
+need = "Search buffering solutions per region with feedback from a routing score."
+reference = "rsz (simpler: rebuffer candidate trees with driver sizing)"
+status = "planned"
+issues = [370]
+note = "Expected impact: high. Published source: Li/Shi DATE 2005, Hu/Li/Alpert DAC 2009 (variant of, unconfirmed)."
+
+[[capability]]
+area = "Optimisation"
+name = "Per-violation-class design-rule repair with timing-protected variants"
+need = "Repair each design-rule class with its own fixer, including timing-protected variants."
+reference = "rsz repair_design (simpler: one pass)"
+status = "planned"
+issues = [371]
+note = "Expected impact: medium. Published source: Lillis et al. 1996 (variant of)."
+
+[[capability]]
+area = "Optimisation"
+name = "Timing-driven layer promotion and demotion as an optimisation move"
+need = "Promote or demote a net's routing layers as a timing move."
+reference = "none (grt resistance-aware is experimental, not a move)"
+status = "planned"
+issues = [372]
+own = true
+note = "Expected impact: high at advanced nodes. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Analysis-driven non-default-rule assignment for signal nets"
+need = "Assign and demote non-default rules for signal nets by analysis."
+reference = "cts (simpler: clock nets only, fixed 2x spacing)"
+status = "planned"
+issues = [373]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Via-ladder insertion and recovery for resistance-critical nets"
+need = "Insert via ladders on resistance-critical nets and recover them when not needed."
+reference = "none"
+status = "planned"
+issues = [374]
+own = true
+note = "Expected impact: medium at high via resistance. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Timing-driven cell and register relocation with rollback"
+need = "Move cells and registers toward their loads with rollback."
+reference = "none (rsz swap is pin swap)"
+status = "planned"
+issues = [375]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Data-driven recipe scheduler with per-pass option profiles"
+need = "Schedule passes as option profiles on one engine, with legalisation and scenario changes between them."
+reference = "rsz (simpler: `-phases`, `-sequence`)"
+status = "planned"
+issues = [376]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Controlled uphill moves followed by recovery"
+need = "Accept temporary degradation of one metric and recover afterwards."
+reference = "none"
+status = "planned"
+issues = [377]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Optimisation"
+name = "Reduced-pass optimisation profile for early estimation"
+need = "Run a reduced optimisation sequence for early estimation."
+reference = "none"
+status = "planned"
+issues = [378]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "LP-based clock latency scheduling with robustness search"
+need = "Schedule clock latencies by linear programming with robustness search and gating awareness."
+reference = "none (gpl `-virtual_cts` models latency only)"
+status = "planned"
+issues = [379]
+note = "Expected impact: high. Published source: Fishburn 1990 (matches); Held et al. ICCAD 2003 (variant of)."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Gradient sweep skew scheduler on the clock graph"
+need = "Schedule clock latencies by local gradient sweeps on the clock graph."
+reference = "none"
+status = "planned"
+issues = [380]
+note = "Expected impact: medium. Published source: Roy et al. TCAD 2015; Ewetz thesis (variant of)."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Skew scheduling with hold and clock-power objectives and undo"
+need = "Include hold and clock power in skew scheduling, with undo."
+reference = "none"
+status = "planned"
+issues = [381]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Electrical-limit-feasible sink clustering with re-cluster repair"
+need = "Cluster clock sinks within slew, capacitance, RC and fanout limits and repair bad clusters."
+reference = "cts (simpler: CKMeans with exponent and unbalance ratio)"
+status = "planned"
+issues = [382]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Skew-driven post-construction relocation and resizing"
+need = "Relocate and resize clock buffers after construction to reduce skew."
+reference = "cts (simpler: dummy loads, level balancing, repair_clock_nets)"
+status = "planned"
+issues = [383]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Multisource tap-driven clock distribution with DP topology search"
+need = "Distribute clocks from multiple taps (H-tree, mesh, fishbone) with a topology search."
+reference = "cts (simpler: single-source H-tree)"
+status = "planned"
+issues = [384]
+note = "Expected impact: high for large, fast designs. Published source: Rajaram et al. DAC 2004; MeshWorks TCAD 2010; KAIST ISCAS 2023 (variant of)."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Gating-cell merge, clone, recluster and relocation with latency prediction"
+need = "Merge, clone, recluster and relocate clock gates using predicted latency."
+reference = "cts (simpler: level balancing)"
+status = "planned"
+issues = [385]
+own = true
+note = "Expected impact: high on gated designs. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Reduced-effort clock tree for early clock power"
+need = "Build a cheap clock tree only to estimate clock power."
+reference = "gpl `-virtual_cts` (latency only)"
+status = "planned"
+issues = [386]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Post-synthesis clock-tree optimisation with toggle-rate awareness"
+need = "Optimise the built clock tree with toggle-rate awareness."
+reference = "none"
+status = "planned"
+issues = [387]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Power"
+name = "Activity-weighted dynamic and state-dependent leakage cost in every move"
+need = "Add activity-weighted dynamic and state-dependent leakage power to every move cost."
+reference = "rsz `-recover_power` (simpler)"
+status = "planned"
+issues = [388]
+note = "Expected impact: medium to high. Published source: Najm survey (matches)."
+
+[[capability]]
+area = "Placement"
+name = "Lexicographic multi-objective global placement"
+need = "Optimise wire length, spread, congestion and timing in sequence, each bounded by the previous."
+reference = "none"
+status = "planned"
+issues = [389]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Hard-constraint nonlinear solver for placement"
+need = "Solve placement with hard constraints by augmented Lagrangian."
+reference = "none (Nesterov)"
+status = "planned"
+issues = [390]
+note = "Expected impact: low. Published source: LANCELOT (Conn, Gould, Toint)."
+
+[[capability]]
+area = "Placement"
+name = "Scheduled wirelength smoothing with effort scaling"
+need = "Anneal wire-length smoothing on a fixed schedule in row-height units."
+reference = "gpl (simpler: gamma tied to overflow, stop at 0.1 overflow)"
+status = "planned"
+issues = [391]
+note = "Expected impact: low to medium. Published source: Naylor patent US 6,301,693; APlace; NTUplace3."
+
+[[capability]]
+area = "Placement"
+name = "Placement effort levels with design-size-derived pass counts"
+need = "Derive placement passes from design size and effort."
+reference = "none"
+status = "planned"
+issues = [392]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Self-adjusting target density"
+need = "Adjust the target density locally from available capacity."
+reference = "gpl (simpler: fixed target, one-shot estimate)"
+status = "planned"
+issues = [393]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Sparse hierarchical density grid"
+need = "Allocate the density grid lazily in blocks."
+reference = "none"
+status = "planned"
+issues = [394]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Hessian-aware gradient preconditioning"
+need = "Precondition gradients by density curvature."
+reference = "none"
+status = "planned"
+issues = [395]
+note = "Expected impact: low. Published source: Kahng and Wang TCAD 2005."
+
+[[capability]]
+area = "Placement"
+name = "Net-weighted smooth wirelength with a clock-net term"
+need = "Weight smooth wire length by fanout and model clock nets separately."
+reference = "none"
+status = "in-progress"
+issues = [396]
+note = "Weighted-average wirelength takes per-net weights; no clock-net term. Expected impact: low. Published source: Hsu et al. DAC 2011 (variant of)."
+
+[[capability]]
+area = "Placement"
+name = "Timing-weighted placement with clock-gate and flop-balancing awareness"
+need = "Weight nets by slack with caps and clock-gate awareness."
+reference = "gpl (simpler: worst nets up to weight 5 at overflow checkpoints)"
+status = "planned"
+issues = [125]
+note = "Expected impact: medium. Published source: DREAMPlace 4.0 (variant of)."
+
+[[capability]]
+area = "Placement"
+name = "Cutting-plane timing objective in global placement"
+need = "Add a timing term to the placement objective with cutting planes."
+reference = "none (weights only)"
+status = "planned"
+issues = [398]
+own = true
+note = "Expected impact: medium to high. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Virtual-buffering delay model for placement timing"
+need = "Model unbuffered long nets as optimally repeated wires so placement timing reflects later buffering."
+reference = "gpl (different and costlier: virtual repair_design at overflow checkpoints)"
+status = "planned"
+issues = [399]
+note = "Expected impact: high. Published source: MLBuf-RePlAce arXiv 2506.17247 (variant of)."
+
+[[capability]]
+area = "Placement"
+name = "Characterised buffer-tree delay-versus-fanout table"
+need = "Tabulate buffer-tree delay against fanout."
+reference = "none"
+status = "planned"
+issues = [400]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Slew idealisation for pre-buffering timing"
+need = "Time cells at a nominal slew while nets are still unbuffered."
+reference = "none"
+status = "planned"
+issues = [401]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Tunable optimism of virtual-buffer timing"
+need = "Tune the optimism of the buffered-wire model."
+reference = "none"
+status = "planned"
+issues = [403]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Staged timing-driven then buffer-aware placement"
+need = "Run timing-driven placement first, then a seeded buffer-aware pass."
+reference = "none"
+status = "planned"
+issues = [404]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Hybrid net-class timing models with a correlation guard"
+need = "Use different timing models per net class and compare placer and timer slack."
+reference = "none"
+status = "planned"
+issues = [405]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Incremental global placement with a start-pass fraction"
+need = "Re-place incrementally from seed locations, skipping coarse passes."
+reference = "gpl (partial: `-incremental` with manual retuning)"
+status = "planned"
+issues = [406]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Fast coarse placement for estimation and floorplan exploration"
+need = "Run a fast low-pass placement for estimation and floorplan exploration."
+reference = "gpl (simpler: no named fast mode)"
+status = "planned"
+issues = [407]
+own = true
+note = "Expected impact: high for estimation runtime. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Legalisation-aware timing-driven placement wrapper"
+need = "Legalise or snap before timing-driven placement and legalise inside it."
+reference = "none"
+status = "planned"
+issues = [408]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Legaliser-driven placement feedback"
+need = "Feed legaliser results back into coarse placement."
+reference = "none"
+status = "planned"
+issues = [409]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Utilisation-bounded cell inflation with a global shrink solve"
+need = "Bound cell inflation by utilisation and shrink globally when over capacity."
+reference = "gpl (simpler: fixed inflation coefficients)"
+status = "planned"
+issues = [410]
+note = "Expected impact: high. Published source: Ripple 2.0; RePlAce inflation (matches)."
+
+[[capability]]
+area = "Placement"
+name = "Pass-scheduled congestion inflation exponent"
+need = "Change the inflation exponent per placement pass."
+reference = "gpl (simpler: constants)"
+status = "planned"
+issues = [411]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Anisotropic inflation matching routing direction"
+need = "Inflate cells in the congested routing direction only."
+reference = "none"
+status = "planned"
+issues = [412]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Differentiable routing-demand term with an internal router"
+need = "Add a smooth routing-demand term from an internal router."
+reference = "none (inflation only)"
+status = "planned"
+issues = [413]
+note = "Expected impact: low to medium. Published source: APlace congestion extension; SimPLR (variant of)."
+
+[[capability]]
+area = "Placement"
+name = "Staged corner blockage handling"
+need = "Stage temporary blockages at congested corners."
+reference = "none"
+status = "planned"
+issues = [414]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Congestion-driven commutative-input rewiring by min-cost flow"
+need = "Swap commutative inputs and buffer-tree sinks by min-cost flow to relieve congestion."
+reference = "none"
+status = "planned"
+issues = [415]
+note = "Expected impact: high. Published source: Xiang-Tang-Wong min-cost-flow pin assignment (variant, block pins only)."
+
+[[capability]]
+area = "Placement"
+name = "Tree-aware rewiring cost models"
+need = "Use tree-aware cost models when rewiring."
+reference = "none"
+status = "planned"
+issues = [416]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Rewire-then-replace congestion loop"
+need = "Interleave rewiring with re-placement and global routing."
+reference = "none"
+status = "planned"
+issues = [417]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Stage-aware density control"
+need = "Use a different density and utilisation target per stage."
+reference = "gpl (simpler: one `-density`)"
+status = "planned"
+issues = [418]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Pre-placement high-fanout buffering with cleanup"
+need = "Buffer high-fanout nets before placement and clean up after."
+reference = "none"
+status = "planned"
+issues = [419]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Temporary placement bounds"
+need = "Guide initial placement with temporary bounds."
+reference = "none (dpl fences only)"
+status = "planned"
+issues = [420]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Rule-aware gap-based legalisation with rollback"
+need = "Legalise by gap search with pluggable rule engines (power grid, diffusion, threshold, colour, pin access) and roll back."
+reference = "dpl (simpler: negotiation legaliser, fences, mixed height, padding)"
+status = "planned"
+issues = [421]
+own = true
+note = "Expected impact: high at advanced nodes. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Pattern-based neighbourhood legality"
+need = "Check placement against positive and negative neighbourhood patterns."
+reference = "none"
+status = "planned"
+issues = [422]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Filler-aware unfillable-gap repair"
+need = "Repair gaps that no filler can fill."
+reference = "dpl (simpler: filler_placement only)"
+status = "planned"
+issues = [423]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Pin-access-aware legal refinement"
+need = "Refine legal placement by spacing, displacement and pin-access cost."
+reference = "dpl (simpler: HPWL improve and mirroring)"
+status = "planned"
+issues = [424]
+own = true
+note = "Expected impact: medium to high at advanced nodes. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Colour- and diffusion-aware legalisation"
+need = "Legalise with mask colour and diffusion rules."
+reference = "none"
+status = "planned"
+issues = [425]
+own = true
+note = "Expected impact: medium on multi-patterning nodes. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Legalisation and wirelength detail optimisation in one engine"
+need = "Legalise and optimise wire length in one detailed placer."
+reference = "dpl (simpler: separate improve_placement)"
+status = "planned"
+issues = [426]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Parallel and distributed legalisation"
+need = "Legalise in parallel and across machines."
+reference = "none (dpl negotiation single-threaded)"
+status = "planned"
+issues = [427]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Placement"
+name = "Self-checking legaliser with hybrid-row support"
+need = "Check legaliser determinism by running twice and handle hybrid row heights."
+reference = "none"
+status = "planned"
+issues = [428]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Floorplanning"
+name = "Seed-aware, regularity-aware macro cost"
+need = "Score macro placements by displacement, boundary dead space, wire length and regularity."
+reference = "mpl (simpler: area, outline, WL, guidance, fence, boundary, notch, blockage)"
+status = "planned"
+issues = [429]
+note = "Expected impact: medium. Published source: Hier-RTLMP (variant of)."
+
+[[capability]]
+area = "Floorplanning"
+name = "Congestion-aware macro floorplanning with channel re-adjustment"
+need = "Model routing congestion in macro placement and resize channels."
+reference = "none (mpl channel size only)"
+status = "planned"
+issues = [430]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Floorplanning"
+name = "Seeded deterministic macro search"
+need = "Start macro search from several seeds and keep the least displacement."
+reference = "mpl (partial: SA)"
+status = "planned"
+issues = [431]
+note = "Expected impact: low. Published source: Murata sequence pair; B*-tree (matches)."
+
+[[capability]]
+area = "Floorplanning"
+name = "Displacement-minimising macro legalisation"
+need = "Legalise macros with minimum displacement and channel adjustment."
+reference = "mpl (partial: halos and channels)"
+status = "planned"
+issues = [432]
+note = "Expected impact: low to medium. Published source: TCG, Lin and Chang DAC 2001; Abacus, Spindler ISPD 2008."
+
+[[capability]]
+area = "Floorplanning"
+name = "Search-and-rank floorplan exploration"
+need = "Generate many floorplans, rank them by a predicted TNS and congestion score and keep the best."
+reference = "none"
+status = "planned"
+issues = [433]
+note = "Expected impact: medium. Published source: AutoDMP ISPD 2023; Nature 2021 (related)."
+
+[[capability]]
+area = "Floorplanning"
+name = "Netlist-driven automatic floorplan sizing and staged refinement"
+need = "Size the core from the netlist and refine it after initial placement."
+reference = "ifp (simpler: area over utilisation)"
+status = "planned"
+issues = [434]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Floorplanning"
+name = "Route-aware, feedthrough-capable pin placement"
+need = "Place block pins at global-route boundary crossings and create feedthroughs."
+reference = "ppl (simpler: HPWL slots, optional annealing)"
+status = "planned"
+issues = [435]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Floorplanning"
+name = "Pre-timing block constraint seeding"
+need = "Seed block constraints by percentage or logic depth before timing exists."
+reference = "none"
+status = "planned"
+issues = [436]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Floorplanning"
+name = "Block abstraction for top-level estimation"
+need = "Replace finished blocks by timing abstracts to estimate top-level timing."
+reference = "none"
+status = "planned"
+issues = [437]
+own = true
+note = "Expected impact: high for hierarchical estimation. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Detailed-routability-aware routing capacity"
+need = "Count routing capacity from free tracks and deduct pin-access needs."
+reference = "grt (simpler: percent adjustments per layer or region)"
+status = "planned"
+issues = [438]
+note = "Expected impact: high. Published source: CUGR DAC 2020 (variant of)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Criticality-selected routing-tree topology and pattern/maze mix"
+need = "Give critical nets a delay-oriented tree and mix pattern and maze routing."
+reference = "grt (simpler: Steiner trees, critical-net priority)"
+status = "planned"
+issues = [439]
+note = "Expected impact: medium. Published source: FastRoute/NTHU-Route (variant of); A-tree none found."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Integer-cost bucket-queue maze with bounded search and layered cost"
+need = "Search with integer costs in a bucket queue within a bounded box."
+reference = "grt (not documented)"
+status = "planned"
+issues = [440]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Negotiated congestion cost schedule with history and per-layer shaping"
+need = "Schedule congestion cost per iteration with history, underflow penalty and low-layer weighting."
+reference = "grt (iterations up to 50; no schedule documented)"
+status = "planned"
+issues = [441]
+note = "Expected impact: high. Published source: PathFinder FPGA 1995 (matches); NTHU-Route 2.0 (variant of)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Phased rip-up granularity with partition-parallel global routing"
+need = "Switch from net-based to edge-based rip-up and route partitions in parallel."
+reference = "grt (batched routing off by default)"
+status = "planned"
+issues = [442]
+note = "Expected impact: medium. Published source: NCTU-GR (variant of)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Timing-guarded rerouting"
+need = "Reject reroutes that worsen the delay of critical nets."
+reference = "grt (simpler: critical net priority)"
+status = "planned"
+issues = [443]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Slack-driven layer assignment in the router"
+need = "Promote or demote net layers in the router by slack."
+reference = "grt (experimental resistance-aware assignment, \"not ready for production\")"
+status = "planned"
+issues = [444]
+note = "Expected impact: high. Published source: GAP-LA (diverges); NCTU-GR layer assignment."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Crosstalk-aware global routing"
+need = "Separate nets that are critical for crosstalk during global routing."
+reference = "none"
+status = "planned"
+issues = [445]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Criticality-ordered, cost-based track assignment"
+need = "Assign wires to tracks by cost in criticality order with rising overlap penalties."
+reference = "drt (stage exists, no costs documented)"
+status = "planned"
+issues = [446]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Dynamic-track maze search with off-track access"
+need = "Add tracks on demand where the track grid has none and allow off-track access."
+reference = "drt (no dynamic tracks documented)"
+status = "planned"
+issues = [447]
+note = "Expected impact: medium. Published source: Dr. CU sparse grid (variant of)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Violation-type-weighted negotiation cost with decaying history"
+need = "Ramp the cost of each violation type over iterations with decaying history."
+reference = "drt (simpler: net-order randomisation, wrong-way cost)"
+status = "planned"
+issues = [448]
+note = "Expected impact: high. Published source: TritonRoute, Dr. CU (variant of); PathFinder."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Stuck-violation escalation and cheapest-change rip-up"
+need = "Detect stuck violations and escalate with blockages, patches or neighbour reroutes."
+reference = "none"
+status = "planned"
+issues = [449]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Partition-alternating parallel and distributed detailed routing"
+need = "Alternate uniform and shifted partitions across iterations and distribute them."
+reference = "drt (simpler: multithreaded, distributed workers, no alternating cuts)"
+status = "planned"
+issues = [450]
+note = "Expected impact: medium. Published source: TritonRoute (variant of)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Divergence-aware termination with best-state restore"
+need = "Detect non-convergence and restore the best routing state seen."
+reference = "drt (simpler: fixed end iteration)"
+status = "planned"
+issues = [451]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Learned early stop of detailed routing"
+need = "Predict the final violation count and stop detailed routing early."
+reference = "none"
+status = "planned"
+issues = [452]
+note = "Expected impact: medium. Published source: RouteNet (variant, other target)."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Cluster-driven localised re-route of violation hotspots"
+need = "Cluster violations and reroute the nets of each cluster with guides."
+reference = "none"
+status = "planned"
+issues = [453]
+own = true
+note = "Expected impact: high for congested designs. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Phased post-route closure with route-aware ECO cycles"
+need = "Close timing after routing in phases with ECO routing between them and footprint-preserving sizing at the end."
+reference = "rsz in ORFS (no phased schedule)"
+status = "planned"
+issues = [454]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Post-route spacing-based crosstalk repair"
+need = "Spread wires after routing to reduce crosstalk."
+reference = "none"
+status = "planned"
+issues = [455]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Global router in the optimisation loop"
+need = "Run the global router inside the optimisation loop for layers and RC."
+reference = "grt (subset and incremental routing; no router-in-loop mode)"
+status = "planned"
+issues = [456]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Manufacturing-aware route finishing"
+need = "Fix antennas by layer hopping and diodes, add redundant vias, via ladders and shields."
+reference = "grt/ant (simpler: diode insertion)"
+status = "planned"
+issues = [457]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Virtual-flat routing over hierarchy"
+need = "Route a hierarchical design as if flat."
+reference = "none"
+status = "planned"
+issues = [458]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Addressable step tree with run window, hooks and insertion"
+need = "Address every step by path with run windows, hooks and insertion."
+reference = "none (ORFS Makefile stages)"
+status = "in-progress"
+issues = [459]
+own = true
+note = "Named steps with pre and post hooks; no run window or insertion. Expected impact: high. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Separation of flow shape and run-time enablement"
+need = "Build the step tree once and enable steps at run time."
+reference = "none"
+status = "done"
+issues = []
+own = true
+note = "The step tree is built once; a knob enables or disables each step at run time. Expected impact: medium. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Same-engine fast estimation mode"
+need = "Run the same engines in a fast estimation configuration."
+reference = "none"
+status = "planned"
+issues = [461]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Multi-format named flow checkpoints"
+need = "Write named checkpoints in several formats at chosen steps."
+reference = "odb (save and restore, no step checkpoint set)"
+status = "planned"
+issues = [462]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Transform provenance export for equivalence checking"
+need = "Export a record of each transform for equivalence checking."
+reference = "none"
+status = "planned"
+issues = [463]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Constraint tracking through netlist edits"
+need = "Track constraint changes through netlist edits."
+reference = "none"
+status = "planned"
+issues = [464]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Distributed step execution with master/worker edit replay"
+need = "Run steps on worker machines and replay their edits on the master."
+reference = "drt (distributed detail route only)"
+status = "planned"
+issues = [145]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Single database across generic logic, mapped logic and layout"
+need = "Hold generic logic, mapped logic and layout in one database."
+reference = "odb (simpler: no logic function)"
+status = "planned"
+issues = [466]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Embedded model training, selection and inference"
+need = "Train, select and run learned models inside the tool."
+reference = "none"
+status = "planned"
+issues = [467]
+own = true
+note = "Expected impact: high. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned pre-route delay estimator"
+need = "Learn net and cell delay before routing."
+reference = "none"
+status = "planned"
+issues = [468]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned gating of restructuring transforms"
+need = "Learn which restructuring moves to accept."
+reference = "none"
+status = "planned"
+issues = [469]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned clock-tree rule-risk prediction"
+need = "Predict clock-tree design-rule risk."
+reference = "none"
+status = "planned"
+issues = [470]
+note = "Expected impact: low to medium. Published source: Koh et al. ISLPED 2020 (variant, other target)."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned IR-drop map"
+need = "Predict IR-drop maps."
+reference = "psm (analysis only)"
+status = "planned"
+issues = [471]
+note = "Expected impact: medium. Published source: CircuitNet (dataset)."
+
+[[capability]]
+area = "Machine learning"
+name = "Legalisability-aware move filtering"
+need = "Predict whether a move will legalise and filter moves."
+reference = "none"
+status = "planned"
+issues = [472]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned floorplan evaluation and retrieval"
+need = "Rank floorplans by learned congestion and timing and by retrieval of past runs."
+reference = "none"
+status = "planned"
+issues = [473]
+note = "Expected impact: medium. Published source: RouteNet, CircuitNet (variant of)."
+
+[[capability]]
+area = "Machine learning"
+name = "Reinforcement-learning sizing hook"
+need = "Offer a reinforcement-learning sizing hook."
+reference = "none"
+status = "planned"
+issues = [474]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Design-space exploration and Bayesian tuning"
+need = "Tune flow parameters by Bayesian optimisation and recipe exploration."
+reference = "no in tool READMEs"
+status = "planned"
+issues = [475]
+note = "Expected impact: high. Published source: AutoDMP (BO); ORFS AutoTuner."
+
+[[capability]]
+area = "Machine learning"
+name = "Estimation-mode timing calibration by sweeps"
+need = "Calibrate estimation-mode timing by sweeps."
+reference = "none"
+status = "planned"
+issues = [476]
+note = "Expected impact: medium. Published source: RTL-Timer, MasterRTL."
+
+[[capability]]
+area = "Machine learning"
+name = "Learned delay-calculation acceleration"
+need = "Accelerate delay calculation with a learned model."
+reference = "none"
+status = "planned"
+issues = [477]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Task-specific learned estimators"
+need = "Small learned estimators for power-grid fixability, self-gating, test cycles and area."
+reference = "none"
+status = "planned"
+issues = [478]
+own = true
+note = "Expected impact: low. Own design."
+
+[[capability]]
+area = "Machine learning"
+name = "Documentation-grounded assistant"
+need = "Answer user questions from the documentation."
+reference = "none"
+status = "planned"
+issues = [479]
+note = "Expected impact: low. Published source: ChipNeMo, ChatEDA, ORFS-agent."
+
+[[capability]]
+area = "Other"
+name = "Multi-die routing and delay fixing"
+need = "Route between dies and fix die-to-die delay."
+reference = "none"
+status = "planned"
+issues = [480]
+own = true
+note = "Expected impact: low to medium. Own design."
+
+[[capability]]
+area = "Other"
+name = "Voltage-drop-driven optimisation"
+need = "Optimise with voltage-drop analysis in the loop."
+reference = "psm (analysis only)"
+status = "planned"
+issues = [481]
+own = true
+note = "Expected impact: medium. Own design."
+
+[[capability]]
+area = "Other"
+name = "Partition-parallel incremental extraction"
+need = "Extract partitions in parallel and stitch them."
+reference = "rcx (no partitioning)"
+status = "planned"
+issues = [482]
+own = true
+note = "Expected impact: medium. Own design."
