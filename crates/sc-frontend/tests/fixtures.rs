@@ -14,13 +14,14 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 76] = [
+const CASES: [&str; 77] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
     "concat_repl",
+    "cond_dead_arm",
     "const_xz",
     "dpi",
     "enum_default_pattern",

@@ -22,13 +22,14 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 76] = [
+const RECORDED: [&str; 77] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
     "concat_repl",
+    "cond_dead_arm",
     "const_xz",
     "dpi",
     "enum_default_pattern",

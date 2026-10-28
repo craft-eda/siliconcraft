@@ -1505,7 +1505,13 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
         },
         Expr::Unary { a, .. } | Expr::Repl { a, .. } => Plan::Kids(vec![*a]),
         Expr::Binary { op, a, b, span, .. } => bin_plan(cx, *op, *a, *b, span)?,
-        Expr::Cond { c, a, b, .. } => Plan::Kids(vec![*c, *a, *b]),
+        // A constant condition without x or z bits takes one operand and the other is not
+        // lowered, so a read in the operand that is never selected makes no path (IEEE
+        // 1800-2023 11.4.11).
+        Expr::Cond { c, a, b, .. } => match cval(cx, *c)? {
+            Some(k) if !k.has_xz() => Plan::Kids(vec![if any_set(&k.v) { *a } else { *b }]),
+            _ => Plan::Kids(vec![*c, *a, *b]),
+        },
         Expr::Inside { a, items, .. } => {
             let mut kids = vec![*a];
             for it in inside_items(cx, items)? {
@@ -1759,6 +1765,8 @@ fn build(
         Expr::Binary { op, a, b, ty, .. } => {
             build_binary(cx, *op, (*a, *b), *ty, span, args, zero_div)
         }
+        // A constant condition left the taken operand alone.
+        Expr::Cond { .. } if args.len() == 1 => Ok(args[0]),
         Expr::Cond { .. } => {
             let sel = truth_at(cx, args[0], span)?;
             mux(cx, sel, args[1], args[2], span)
