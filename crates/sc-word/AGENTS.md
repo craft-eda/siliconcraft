@@ -23,4 +23,4 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 - A new op or section needs a row in the `design/frontend-and-synthesis/word-ir.mdx` tables and a case in the generated-IR round-trip test.
 - A parse that fails creates no regions in the database.
 - Do not write a checkpoint value that the verifier rejects.
-- Do not add another Word IR interpreter: passes and tests compare against `eval_comb` on the care bits.
+- Do not add another Word IR interpreter: passes and tests evaluate with `Evaluator` (or `eval_comb`) and compare with `refines`, never on the bits that both sides care about.

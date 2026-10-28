@@ -68,10 +68,12 @@ pub const WRD0205: Code = Code::error("WRD0205");
 pub const WRD0206: Code = Code::error("WRD0206");
 /// A region is declared in the text form and no op uses it.
 pub const WRD0207: Code = Code::error("WRD0207");
-/// The evaluator reads a source value that the free values do not give.
+/// The evaluator reads a value that its caller does not give.
 pub const WRD0301: Code = Code::error("WRD0301");
 /// A free value of the evaluator does not fit the module.
 pub const WRD0302: Code = Code::error("WRD0302");
+/// A next-state helper of the evaluator is given an op of another kind.
+pub const WRD0303: Code = Code::error("WRD0303");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -270,12 +272,15 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WRD0301,
-        summary: "evaluator reads a value that is not free",
-        explanation: "`eval_comb` reached an op whose operand is a module input or the result \
-                      of a `reg`, `latch`, `clock_gate` or `inst`, and the free values do not \
-                      give it. The evaluator holds no state and does not cross instances, so \
-                      the caller gives these values. The message names the op and the \
-                      value. Severity: error.",
+        summary: "evaluator reads a value that is not given",
+        explanation: "The evaluator needs a value that its caller does not give: \
+                      `eval_comb` reached an op whose operand is a module input or the result \
+                      of a `reg`, `latch`, `clock_gate` or `inst` that the free values do not \
+                      give, or `reg_next`, `latch_next` or `clock_gate_next` reads an operand \
+                      or present value that the values passed to it do not hold. The \
+                      evaluator holds no state and does not cross instances, so the caller \
+                      gives these values. The message names the op and the value. \
+                      Severity: error.",
     },
     CodeInfo {
         code: WRD0302,
@@ -285,6 +290,13 @@ pub const CODES: &[CodeInfo] = &[
                       `clock_gate` or `inst` of the module, whose width is not the width of \
                       the value, or that an earlier entry names already. The message names \
                       the value and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0303,
+        summary: "next-state helper given another op kind",
+        explanation: "`reg_next` takes a `reg`, `latch_next` a `latch` and `clock_gate_next` a \
+                      `clock_gate`; the op passed is of another kind. The message names the \
+                      helper and the op. Severity: error.",
     },
 ];
 
@@ -306,6 +318,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 33);
+        assert_eq!(seen.len(), 34);
     }
 }

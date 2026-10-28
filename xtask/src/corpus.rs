@@ -537,6 +537,109 @@ pub(crate) struct Measure {
     pub arrays: Vec<(String, u64)>,
     /// The best of three lowering times, with `--time`. Never part of the report.
     pub lower_time: Option<Duration>,
+    /// The evaluator time on the largest module, with `--time`. Never part of the report.
+    pub eval_time: Option<EvalTime>,
+}
+
+/// The time of `sc_word::Evaluator` on the module of a design with the most live ops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EvalTime {
+    /// The module name.
+    pub module: String,
+    /// Its live ops.
+    pub ops: usize,
+    /// The best of three preparations.
+    pub prepare: Duration,
+    /// The best of three runs of `EVAL_PATTERNS` patterns, divided by the pattern count.
+    pub per_pattern: Duration,
+}
+
+impl EvalTime {
+    /// The line of `--time` for design `id`.
+    fn line(&self, id: &str) -> String {
+        format!(
+            "{id}\t{}\t{}\t{:.3}\t{:.1}\n",
+            self.module,
+            self.ops,
+            self.prepare.as_secs_f64() * 1e3,
+            self.per_pattern.as_secs_f64() * 1e6
+        )
+    }
+}
+
+/// The patterns of one timed run of the evaluator.
+const EVAL_PATTERNS: u32 = 64;
+
+/// Times the evaluator on the largest ordinary module of `ir`: preparation, and evaluation of
+/// `EVAL_PATTERNS` patterns of pseudo-random free values (a fixed splitmix64 stream), best of
+/// three. A timing report for `--time`, not a result.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
+    let Some(m) = ir
+        .modules()
+        .into_iter()
+        .filter(|m| !ir.is_library(*m))
+        .max_by_key(|m| (ir.ops_of(*m).len(), std::cmp::Reverse(*m)))
+    else {
+        return Ok(None);
+    };
+    let ops = ir.ops_of(m);
+    let sources: Vec<sc_word::ValueId> = ops
+        .iter()
+        .filter(|o| {
+            matches!(
+                ir.op_kind(**o),
+                OpKind::Input | OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+            )
+        })
+        .flat_map(|o| ir.op_results(*o).map(sc_word::ValueId::new))
+        .collect();
+    let mut seed = 0x5eed_u64;
+    let mut next = || {
+        seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let patterns: Vec<Vec<(sc_word::ValueId, sc_word::Bits)>> = (0..EVAL_PATTERNS)
+        .map(|_| {
+            sources
+                .iter()
+                .map(|v| {
+                    let w = ir.value_width(*v);
+                    let words: Vec<u32> = (0..w.div_ceil(32))
+                        .map(|i| {
+                            let x = u32::try_from(next() >> 32).unwrap_or(0);
+                            let rest = w - 32 * i;
+                            if rest < 32 { x & ((1 << rest) - 1) } else { x }
+                        })
+                        .collect();
+                    sc_word::Bits::from_words(w, &words).map(|b| (*v, b))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    let fail = |d: Diagnostic| anyhow!("evaluator: {}: {}", d.code().as_str(), d.message);
+    let mut prepare = Duration::MAX;
+    let mut run = Duration::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let ev = sc_word::Evaluator::new(ir, m).map_err(fail)?;
+        prepare = prepare.min(t.elapsed());
+        let t = Instant::now();
+        for p in &patterns {
+            ev.eval(p).map_err(fail)?;
+        }
+        run = run.min(t.elapsed());
+    }
+    Ok(Some(EvalTime {
+        module: ir.module_name(m).to_owned(),
+        ops: ops.len(),
+        prepare,
+        per_pattern: run / EVAL_PATTERNS,
+    }))
 }
 
 /// The best of three runs of `lower` on `ex`. A timing report for `--time`, not a result.
@@ -584,6 +687,7 @@ fn measure(
         )
     })?;
     let lower_time = time.then(|| best_of_three(&ex, &opts, libs));
+    let eval_time = if time { time_eval(&lowered.ir)? } else { None };
     let mut arrays = Vec::new();
     for d in &lowered.diags {
         if d.code().as_str() != "RTL0212" {
@@ -606,6 +710,7 @@ fn measure(
         peaks: lowered.peaks,
         arrays,
         lower_time,
+        eval_time,
     })
 }
 
@@ -1386,7 +1491,7 @@ fn input_dir(var: &str) -> Result<PathBuf> {
 
 /// Prints the lowering times (`--time`) after the report, with the load average. This is the
 /// only output that holds wall-clock time; the report above it stays deterministic.
-fn print_times(times: &str) {
+fn print_times(times: &str, evals: &str) {
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let load = load
         .split_whitespace()
@@ -1396,6 +1501,13 @@ fn print_times(times: &str) {
     println!("\ntime: lowering only, best of 3, release build advised; load average {load}");
     println!("time: design\tms");
     print!("{times}");
+    if !evals.is_empty() {
+        println!(
+            "\ntime: sc_word::Evaluator on the module with the most ops, best of 3, {EVAL_PATTERNS} patterns"
+        );
+        println!("time: design\tmodule\tops\tprepare ms\tus per pattern");
+        print!("{evals}");
+    }
 }
 
 /// Runs the corpus: the selected design or all, and prints the report.
@@ -1416,6 +1528,7 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
     let mut array_rule = Largest::default();
     let mut report = String::new();
     let mut times = String::new();
+    let mut evals = String::new();
     for (design, var, file) in [
         (Design::Ibex, "SC_IBEX", "ibex.toml"),
         (Design::Epfl, "SC_EPFL", "epfl.toml"),
@@ -1444,6 +1557,9 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
             array_rule.take(&r.id, &r.measure);
             if let Some(t) = r.measure.lower_time {
                 let _ = writeln!(times, "{}\t{:.3}", r.id, t.as_secs_f64() * 1e3);
+            }
+            if let Some(e) = &r.measure.eval_time {
+                evals.push_str(&e.line(&r.id));
             }
         }
     }
@@ -1487,7 +1603,7 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
     );
     print!("{report}");
     if time {
-        print_times(&times);
+        print_times(&times, &evals);
     }
     if only.is_none() {
         check_limits(&largest, array, &LowerOptions::defaults())?;
@@ -1717,6 +1833,7 @@ mod tests {
                 },
                 arrays,
                 lower_time: None,
+                eval_time: None,
             },
             notes,
             warnings: BTreeMap::from([("RTL0212".to_owned(), 1)]),

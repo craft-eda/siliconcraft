@@ -21,7 +21,9 @@ pub mod verify;
 
 pub use bits::Bits;
 pub use codes::CODES;
-pub use eval::{Val, eval_comb, latch_next, reg_next};
+pub use eval::{
+    Evaluator, GateNext, Val, clock_gate_next, eval_comb, latch_next, refines, reg_next,
+};
 pub use ext::{WORD, WORD_GOLDEN};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{Role, WordIr};
@@ -30,6 +32,8 @@ pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
 
+#[cfg(test)]
+mod eval_care_tests;
 #[cfg(test)]
 mod eval_tests;
 #[cfg(test)]

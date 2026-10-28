@@ -1,14 +1,17 @@
 //! The reference evaluator of the Word IR: the one interpreter that every pass and test
 //! compares against.
 //!
-//! [`eval_comb`] evaluates the combinational ops of one module. Every value carries a care
-//! mask: a care bit of 0 marks a don't-care bit, which `dontcare`, a division by zero, a
-//! `onehot_mux` whose select is not one-hot and a `tristate` that is off produce, and which
-//! reaches the result bits it can change, conservatively per op. The evaluator does not cross
-//! instances and holds no state: module inputs and the outputs of `reg`, `latch`,
-//! `clock_gate`, `inst` (and of a library module) are free values that the caller gives.
-//! [`reg_next`] and [`latch_next`] give the next value of a register and the value of a latch
-//! from the evaluated operands.
+//! [`Evaluator`] evaluates the combinational ops of one module; [`eval_comb`] prepares one and
+//! runs it once. Every value carries a care mask: a care bit of 0 marks a don't-care bit,
+//! which `dontcare`, a division by zero, a `onehot_mux` whose select is not one-hot and a
+//! `tristate` that is off produce, and which reaches the result bits it can change,
+//! conservatively per op. [`refines`] is the one comparison of two values. The evaluator does
+//! not cross instances and holds no state: module inputs and the results of `reg`, `latch`,
+//! `clock_gate` and `inst` (and the outputs of a library module) are free values that the
+//! caller gives. [`reg_next`], [`latch_next`] and [`clock_gate_next`] give the next state.
+//!
+//! Values of at most 64 bits are held in `u64`, wider ones in `BigUint`; both run the same
+//! op code through the private `Word` trait.
 
 #![allow(
     clippy::many_single_char_names,
@@ -22,15 +25,16 @@ use num_bigint::{BigInt, BigUint, Sign};
 use sc_api::diag::Diagnostic;
 
 use crate::bits::Bits;
-use crate::codes::{WRD0104, WRD0301, WRD0302};
+use crate::codes::{WRD0103, WRD0104, WRD0109, WRD0301, WRD0302, WRD0303};
 use crate::ids::{OpId, ValueId, WModuleId};
 use crate::ir::WordIr;
 use crate::op::{OpKind, Pred};
 
 /// An evaluated value: its bits and its care mask, of the same width.
 ///
-/// A care bit of 0 marks a don't-care bit; its bit in `bits` is 0. Two values agree when
-/// they are equal on the bits that both care about.
+/// A care bit of 0 marks a don't-care bit; its bit in `bits` is 0. A value is checked against
+/// a reference with [`refines`]: every bit that the reference cares about must be cared about
+/// and equal.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Val {
     /// The value bits; 0 where `care` is 0.
@@ -43,7 +47,7 @@ impl Val {
     /// A value whose every bit is cared about.
     #[must_use]
     pub fn known(bits: Bits) -> Val {
-        let care = to_bits(bits.width(), &mask(bits.width()));
+        let care = BigUint::mask(bits.width()).to_bits(bits.width());
         Val { bits, care }
     }
 
@@ -59,69 +63,165 @@ impl Val {
     /// Whether every bit is cared about.
     #[must_use]
     pub fn is_known(&self) -> bool {
-        to_big(&self.care) == mask(self.care.width())
+        BigUint::of_bits(&self.care) == BigUint::mask(self.care.width())
     }
 }
 
-/// The internal form of a value: `b` is a subset of `c`, both below `2^width`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct V {
-    b: BigUint,
-    c: BigUint,
-}
-
-impl V {
-    fn known(b: BigUint, w: u32) -> V {
-        V { b, c: mask(w) }
+/// Whether `implementation` refines `reference`: they have one width, and every bit that the
+/// reference cares about is cared about by the implementation and has the same value. A bit
+/// that the reference leaves open may be anything in the implementation.
+///
+/// This is the one comparison of evaluated values: a pass is correct when the value of each
+/// output after it refines the value before it.
+#[must_use]
+pub fn refines(reference: &Val, implementation: &Val) -> bool {
+    if reference.bits.width() != implementation.bits.width() {
+        return false;
     }
+    reference
+        .care
+        .words()
+        .iter()
+        .zip(reference.bits.words())
+        .zip(
+            implementation
+                .care
+                .words()
+                .iter()
+                .zip(implementation.bits.words()),
+        )
+        .all(|((rc, rb), (ic, ib))| rc & !ic == 0 && (rb ^ ib) & rc == 0)
+}
 
-    fn unknown() -> V {
-        V {
-            b: BigUint::ZERO,
-            c: BigUint::ZERO,
-        }
+/// The integer type of a value: `u64` for at most 64 bits, `BigUint` above. Results that
+/// can pass the width are masked by the caller.
+trait Word: Clone + PartialEq {
+    fn zero() -> Self;
+    fn one() -> Self;
+    /// `2^w - 1`.
+    fn mask(w: u32) -> Self;
+    fn of_bits(b: &Bits) -> Self;
+    fn to_bits(&self, w: u32) -> Bits;
+    fn and(&self, o: &Self) -> Self;
+    fn or(&self, o: &Self) -> Self;
+    fn xor(&self, o: &Self) -> Self;
+    /// Left shift; bits past the type are lost.
+    fn shl(&self, s: u32) -> Self;
+    fn shr(&self, s: u32) -> Self;
+    /// Sum, wrapping at the type.
+    fn add(&self, o: &Self) -> Self;
+    /// Product, wrapping at the type.
+    fn mul(&self, o: &Self) -> Self;
+    fn div(&self, o: &Self) -> Self;
+    fn rem(&self, o: &Self) -> Self;
+    /// Signed quotient of values of `w` bits, truncated toward zero, modulo `2^w`.
+    fn divs(&self, o: &Self, w: u32) -> Self;
+    /// Signed remainder of values of `w` bits, with the sign of the dividend, modulo `2^w`.
+    fn mods(&self, o: &Self, w: u32) -> Self;
+    fn ult(&self, o: &Self) -> bool;
+    fn slt(&self, o: &Self, w: u32) -> bool;
+    fn bit(&self, i: u32) -> bool;
+    fn count_ones(&self) -> u64;
+    fn trailing_ones(&self) -> u64;
+    fn trailing_zeros(&self) -> Option<u64>;
+    /// The value if it fits in 32 bits.
+    fn small(&self) -> Option<u32>;
+}
+
+/// `v` of `w` bits as a signed value; `w` is at most 64.
+fn signed64(v: u64, w: u32) -> i128 {
+    if w > 0 && v >> (w - 1) & 1 == 1 {
+        i128::from(v) - (1i128 << w)
+    } else {
+        i128::from(v)
     }
+}
 
-    fn of(v: &Val) -> V {
-        let c = to_big(&v.care);
-        V {
-            b: to_big(&v.bits) & &c,
-            c,
-        }
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the casts take the low 32 or 64 bits on purpose: results are taken modulo 2^w"
+)]
+impl Word for u64 {
+    fn zero() -> Self {
+        0
     }
-
-    fn val(&self, w: u32) -> Val {
-        Val {
-            bits: to_bits(w, &self.b),
-            care: to_bits(w, &self.c),
-        }
+    fn one() -> Self {
+        1
     }
-}
-
-/// `2^w - 1`.
-fn mask(w: u32) -> BigUint {
-    (BigUint::from(1u8) << w) - 1u8
-}
-
-fn to_big(b: &Bits) -> BigUint {
-    BigUint::from_slice(b.words())
-}
-
-/// `x` as `Bits` of width `w`; `x` is below `2^w`.
-fn to_bits(w: u32, x: &BigUint) -> Bits {
-    let mut words = x.to_u32_digits();
-    words.resize((w as usize).div_ceil(32), 0);
-    Bits::from_raw(w, words)
-}
-
-/// The bits below the lowest don't-care bit of `c`.
-fn low(c: &BigUint, w: u32) -> BigUint {
-    let n = u32::try_from(c.trailing_ones()).unwrap_or(w).min(w);
-    mask(n)
+    fn mask(w: u32) -> Self {
+        if w >= 64 { u64::MAX } else { (1 << w) - 1 }
+    }
+    fn of_bits(b: &Bits) -> Self {
+        b.words()
+            .iter()
+            .take(2)
+            .enumerate()
+            .fold(0, |v, (i, w)| v | u64::from(*w) << (32 * i))
+    }
+    fn to_bits(&self, w: u32) -> Bits {
+        let words = [*self as u32, (*self >> 32) as u32];
+        Bits::from_raw(w, words[..(w as usize).div_ceil(32)].to_vec())
+    }
+    fn and(&self, o: &Self) -> Self {
+        self & o
+    }
+    fn or(&self, o: &Self) -> Self {
+        self | o
+    }
+    fn xor(&self, o: &Self) -> Self {
+        self ^ o
+    }
+    fn shl(&self, s: u32) -> Self {
+        self.checked_shl(s).unwrap_or(0)
+    }
+    fn shr(&self, s: u32) -> Self {
+        self.checked_shr(s).unwrap_or(0)
+    }
+    fn add(&self, o: &Self) -> Self {
+        self.wrapping_add(*o)
+    }
+    fn mul(&self, o: &Self) -> Self {
+        self.wrapping_mul(*o)
+    }
+    fn div(&self, o: &Self) -> Self {
+        self / o
+    }
+    fn rem(&self, o: &Self) -> Self {
+        self % o
+    }
+    fn divs(&self, o: &Self, w: u32) -> Self {
+        // In 128 bits the quotient of the most negative value by -1 does not overflow.
+        ((signed64(*self, w) / signed64(*o, w)) as u64) & u64::mask(w)
+    }
+    fn mods(&self, o: &Self, w: u32) -> Self {
+        ((signed64(*self, w) % signed64(*o, w)) as u64) & u64::mask(w)
+    }
+    fn ult(&self, o: &Self) -> bool {
+        self < o
+    }
+    fn slt(&self, o: &Self, w: u32) -> bool {
+        signed64(*self, w) < signed64(*o, w)
+    }
+    fn bit(&self, i: u32) -> bool {
+        i < 64 && self >> i & 1 == 1
+    }
+    fn count_ones(&self) -> u64 {
+        u64::from(u64::count_ones(*self))
+    }
+    fn trailing_ones(&self) -> u64 {
+        u64::from(u64::trailing_ones(*self))
+    }
+    fn trailing_zeros(&self) -> Option<u64> {
+        (*self != 0).then(|| u64::from(u64::trailing_zeros(*self)))
+    }
+    fn small(&self) -> Option<u32> {
+        u32::try_from(*self).ok()
+    }
 }
 
 /// `x` of width `w` as a signed integer.
-fn signed(x: &BigUint, w: u32) -> BigInt {
+fn signed_big(x: &BigUint, w: u32) -> BigInt {
     let v = BigInt::from_biguint(Sign::Plus, x.clone());
     if x.bit(u64::from(w - 1)) {
         v - (BigInt::from(1u8) << w)
@@ -131,21 +231,436 @@ fn signed(x: &BigUint, w: u32) -> BigInt {
 }
 
 /// `x` modulo `2^w`.
-fn wrap(x: &BigInt, w: u32) -> BigUint {
+fn wrap_big(x: &BigInt, w: u32) -> BigUint {
     let m = BigInt::from(1u8) << w;
     let r = ((x % &m) + &m) % &m;
     r.to_biguint().unwrap_or_default()
 }
 
+impl Word for BigUint {
+    fn zero() -> Self {
+        BigUint::ZERO
+    }
+    fn one() -> Self {
+        BigUint::from(1u8)
+    }
+    fn mask(w: u32) -> Self {
+        (BigUint::from(1u8) << w) - 1u8
+    }
+    fn of_bits(b: &Bits) -> Self {
+        BigUint::from_slice(b.words())
+    }
+    fn to_bits(&self, w: u32) -> Bits {
+        let mut words = self.to_u32_digits();
+        words.resize((w as usize).div_ceil(32), 0);
+        Bits::from_raw(w, words)
+    }
+    fn and(&self, o: &Self) -> Self {
+        self & o
+    }
+    fn or(&self, o: &Self) -> Self {
+        self | o
+    }
+    fn xor(&self, o: &Self) -> Self {
+        self ^ o
+    }
+    fn shl(&self, s: u32) -> Self {
+        self << s
+    }
+    fn shr(&self, s: u32) -> Self {
+        self >> s
+    }
+    fn add(&self, o: &Self) -> Self {
+        self + o
+    }
+    fn mul(&self, o: &Self) -> Self {
+        self * o
+    }
+    fn div(&self, o: &Self) -> Self {
+        self / o
+    }
+    fn rem(&self, o: &Self) -> Self {
+        self % o
+    }
+    fn divs(&self, o: &Self, w: u32) -> Self {
+        wrap_big(&(signed_big(self, w) / signed_big(o, w)), w)
+    }
+    fn mods(&self, o: &Self, w: u32) -> Self {
+        wrap_big(&(signed_big(self, w) % signed_big(o, w)), w)
+    }
+    fn ult(&self, o: &Self) -> bool {
+        self < o
+    }
+    fn slt(&self, o: &Self, w: u32) -> bool {
+        signed_big(self, w) < signed_big(o, w)
+    }
+    fn bit(&self, i: u32) -> bool {
+        BigUint::bit(self, u64::from(i))
+    }
+    fn count_ones(&self) -> u64 {
+        BigUint::count_ones(self)
+    }
+    fn trailing_ones(&self) -> u64 {
+        BigUint::trailing_ones(self)
+    }
+    fn trailing_zeros(&self) -> Option<u64> {
+        BigUint::trailing_zeros(self)
+    }
+    fn small(&self) -> Option<u32> {
+        u32::try_from(self).ok()
+    }
+}
+
+/// The internal form of a value: `b` is a subset of `c`, both below `2^width`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct V<W> {
+    b: W,
+    c: W,
+}
+
+impl<W: Word> V<W> {
+    fn known(b: W, w: u32) -> Self {
+        V { b, c: W::mask(w) }
+    }
+
+    fn unknown() -> Self {
+        V {
+            b: W::zero(),
+            c: W::zero(),
+        }
+    }
+
+    fn of(v: &Val) -> Self {
+        let c = W::of_bits(&v.care);
+        V {
+            b: W::of_bits(&v.bits).and(&c),
+            c,
+        }
+    }
+
+    fn val(&self, w: u32) -> Val {
+        Val {
+            bits: self.b.to_bits(w),
+            care: self.c.to_bits(w),
+        }
+    }
+
+    fn full(&self, w: u32) -> bool {
+        self.c == W::mask(w)
+    }
+}
+
+/// The bits below the lowest don't-care bit of `c`, within `w`.
+fn low<W: Word>(c: &W, w: u32) -> W {
+    W::mask(u32::try_from(c.trailing_ones()).unwrap_or(w).min(w))
+}
+
 /// `sel ? t : f`, where a don't-care `sel` keeps the bits on which `t` and `f` agree.
-fn select(sel: &V, t: &V, f: &V) -> V {
+fn select<W: Word>(sel: &V<W>, t: &V<W>, f: &V<W>) -> V<W> {
     if sel.c.bit(0) {
         return if sel.b.bit(0) { t.clone() } else { f.clone() };
     }
-    let both = &t.c & &f.c;
-    let c = &both ^ (&both & (&t.b ^ &f.b));
-    let b = &t.b & &c;
+    let both = t.c.and(&f.c);
+    let c = both.xor(&both.and(&t.b.xor(&f.b)));
+    V { b: t.b.and(&c), c }
+}
+
+/// `and` of the operands: a known 0 decides a bit.
+fn and_v<W: Word>(a: &[&V<W>], w: u32) -> V<W> {
+    let all = a.iter().fold(W::mask(w), |c, x| c.and(&x.c));
+    let zero = a.iter().fold(W::zero(), |z, x| z.or(&x.c.xor(&x.b)));
+    let c = all.or(&zero);
+    let b = a.iter().fold(W::mask(w), |s, x| s.and(&x.b)).and(&c);
     V { b, c }
+}
+
+/// `or` of the operands: a known 1 decides a bit.
+fn or_v<W: Word>(a: &[&V<W>], w: u32) -> V<W> {
+    let all = a.iter().fold(W::mask(w), |c, x| c.and(&x.c));
+    let one = a.iter().fold(W::zero(), |s, x| s.or(&x.b));
+    V {
+        b: one.clone(),
+        c: all.or(&one),
+    }
+}
+
+/// One op of a prepared module, in evaluation order.
+#[derive(Clone, Debug)]
+struct Node {
+    op: OpId,
+    kind: OpKind,
+    /// The operands, as module-local value indexes.
+    args: Vec<u32>,
+    /// The operand widths.
+    wa: Vec<u32>,
+    /// The result, as a module-local value index.
+    res: Option<u32>,
+    /// The result width, 0 for none.
+    w: u32,
+    attr: [u32; 2],
+    /// The predicate of an `icmp`.
+    pred: Option<Pred>,
+    /// The value of a `const`.
+    konst: Option<Slot>,
+    /// Every operand and the result have at most 64 bits.
+    small: bool,
+}
+
+/// A value as stored: `u64` for at most 64 bits, `BigUint` above.
+#[derive(Clone, Debug)]
+enum Slot {
+    S(V<u64>),
+    B(V<BigUint>),
+}
+
+impl Slot {
+    fn of(v: V<BigUint>, w: u32) -> Slot {
+        if w <= 64 {
+            Slot::S(V {
+                b: u64::of_bits(&v.b.to_bits(w)),
+                c: u64::of_bits(&v.c.to_bits(w)),
+            })
+        } else {
+            Slot::B(v)
+        }
+    }
+
+    fn known(bits: &Bits) -> Slot {
+        let w = bits.width();
+        if w <= 64 {
+            Slot::S(V::known(u64::of_bits(bits), w))
+        } else {
+            Slot::B(V::known(BigUint::of_bits(bits), w))
+        }
+    }
+
+    fn big(&self) -> V<BigUint> {
+        match self {
+            Slot::S(v) => V {
+                b: BigUint::from(v.b),
+                c: BigUint::from(v.c),
+            },
+            Slot::B(v) => v.clone(),
+        }
+    }
+
+    fn val(&self, w: u32) -> Val {
+        match self {
+            Slot::S(v) => v.val(w),
+            Slot::B(v) => v.val(w),
+        }
+    }
+}
+
+/// Evaluates one op whose operands are known.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one match arm per op kind reads best in one place"
+)]
+fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
+    let w = n.w;
+    let wa = &n.wa;
+    let m = W::mask(w);
+    match n.kind {
+        OpKind::DontCare => V::unknown(),
+        OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
+            // Bit i of the result depends on bits 0 to i of every operand.
+            let c = a.iter().fold(m.clone(), |c, x| c.and(&low(&x.c, w)));
+            let b = match n.kind {
+                OpKind::Add => a.iter().fold(W::zero(), |s, x| s.add(&x.b)),
+                // Two's complement: a - b = a + (b ^ m) + 1.
+                OpKind::Sub => a[0].b.add(&a[1].b.xor(&m)).add(&W::one()),
+                OpKind::Neg => a[0].b.xor(&m).add(&W::one()),
+                _ => a[0].b.mul(&a[1].b),
+            };
+            V {
+                b: b.and(&m).and(&c),
+                c,
+            }
+        }
+        OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
+            if !a[0].full(w) || !a[1].full(w) || a[1].b == W::zero() {
+                return V::unknown();
+            }
+            let b = match n.kind {
+                OpKind::DivU => a[0].b.div(&a[1].b),
+                OpKind::ModU => a[0].b.rem(&a[1].b),
+                OpKind::DivS => a[0].b.divs(&a[1].b, w),
+                _ => a[0].b.mods(&a[1].b, w),
+            };
+            V::known(b, w)
+        }
+        OpKind::And => and_v(a, w),
+        OpKind::Or => or_v(a, w),
+        OpKind::Xor => {
+            let c = a.iter().fold(m.clone(), |c, x| c.and(&x.c));
+            let b = a.iter().fold(W::zero(), |s, x| s.xor(&x.b)).and(&c);
+            V { b, c }
+        }
+        OpKind::Not => V {
+            b: a[0].c.xor(&a[0].b),
+            c: a[0].c.clone(),
+        },
+        OpKind::AndR => {
+            if a[0].c != a[0].b {
+                V::known(W::zero(), 1)
+            } else if a[0].full(wa[0]) {
+                V::known(W::one(), 1)
+            } else {
+                V::unknown()
+            }
+        }
+        OpKind::OrR => {
+            if a[0].b != W::zero() {
+                V::known(W::one(), 1)
+            } else if a[0].full(wa[0]) {
+                V::known(W::zero(), 1)
+            } else {
+                V::unknown()
+            }
+        }
+        OpKind::XorR => {
+            if a[0].full(wa[0]) {
+                let odd = a[0].b.count_ones() % 2 == 1;
+                V::known(if odd { W::one() } else { W::zero() }, 1)
+            } else {
+                V::unknown()
+            }
+        }
+        OpKind::Icmp => match n.pred {
+            Some(p) => icmp(p, a[0], a[1], wa[0]),
+            None => unreachable!("an icmp is prepared with its predicate"),
+        },
+        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(n.kind, a[0], a[1], w),
+        OpKind::Slice => {
+            let low = n.attr[0];
+            V {
+                b: a[0].b.shr(low).and(&m),
+                c: a[0].c.shr(low).and(&m),
+            }
+        }
+        OpKind::Concat => {
+            let mut out = V::<W>::unknown();
+            for (x, xw) in a.iter().zip(wa) {
+                out.b = out.b.shl(*xw).or(&x.b);
+                out.c = out.c.shl(*xw).or(&x.c);
+            }
+            out
+        }
+        OpKind::Replicate => {
+            let mut out = V::<W>::unknown();
+            for _ in 0..n.attr[0] {
+                out.b = out.b.shl(wa[0]).or(&a[0].b);
+                out.c = out.c.shl(wa[0]).or(&a[0].c);
+            }
+            out
+        }
+        OpKind::Zext => V {
+            b: a[0].b.clone(),
+            c: a[0].c.or(&m.xor(&W::mask(wa[0]))),
+        },
+        OpKind::Sext => {
+            let top = m.xor(&W::mask(wa[0]));
+            let sign = wa[0] - 1;
+            let fill = |x: &W| if x.bit(sign) { x.or(&top) } else { x.clone() };
+            V {
+                b: fill(&a[0].b),
+                c: fill(&a[0].c),
+            }
+        }
+        OpKind::Mux => select(a[0], a[1], a[2]),
+        OpKind::OnehotMux => {
+            // With a don't-care select bit, some choice of it is not one-hot.
+            if a[0].full(wa[0]) && a[0].b.count_ones() == 1 {
+                a[0].b
+                    .trailing_zeros()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| a.get(i + 1))
+                    .map_or_else(V::unknown, |d| (*d).clone())
+            } else {
+                V::unknown()
+            }
+        }
+        OpKind::Tristate => {
+            if a[0].c.bit(0) && a[0].b.bit(0) {
+                a[1].clone()
+            } else {
+                V::unknown()
+            }
+        }
+        OpKind::Const
+        | OpKind::Input
+        | OpKind::Output
+        | OpKind::Reg
+        | OpKind::Latch
+        | OpKind::ClockGate
+        | OpKind::Inst => unreachable!("{} is not evaluated by step", n.kind.name()),
+    }
+}
+
+/// `icmp` with predicate `p` on operands of width `w`.
+fn icmp<W: Word>(p: Pred, x: &V<W>, y: &V<W>, w: u32) -> V<W> {
+    let bool_v = |r: bool| V::known(if r { W::one() } else { W::zero() }, 1);
+    let known = x.full(w) && y.full(w);
+    if matches!(p, Pred::Eq | Pred::Ne) {
+        // One bit that both know and that differs decides it.
+        let differs = x.b.xor(&y.b).and(&x.c).and(&y.c) != W::zero();
+        if !differs && !known {
+            return V::unknown();
+        }
+        return bool_v(differs == (p == Pred::Ne));
+    }
+    if !known {
+        return V::unknown();
+    }
+    let (a, b) = (&x.b, &y.b);
+    bool_v(match p {
+        Pred::Ult => a.ult(b),
+        Pred::Ule => !b.ult(a),
+        Pred::Ugt => b.ult(a),
+        Pred::Uge => !a.ult(b),
+        Pred::Slt => a.slt(b, w),
+        Pred::Sle => !b.slt(a, w),
+        Pred::Sgt => b.slt(a, w),
+        Pred::Sge => !a.slt(b, w),
+        Pred::Eq | Pred::Ne => unreachable!("decided above"),
+    })
+}
+
+/// `shl`, `shru` or `shrs` of `x` by `by`, width `w`.
+fn shift<W: Word>(kind: OpKind, x: &V<W>, by: &V<W>, w: u32) -> V<W> {
+    let m = W::mask(w);
+    if !by.full(w) {
+        return V::unknown();
+    }
+    // The fill of `shrs`: copies of the sign bit and of its care bit.
+    let (sign_b, sign_c) = if kind == OpKind::ShrS {
+        (x.b.bit(w - 1), x.c.bit(w - 1))
+    } else {
+        (false, true)
+    };
+    let s = match by.b.small() {
+        Some(s) if s < w => s,
+        _ => {
+            let fill = |on: bool| if on { m.clone() } else { W::zero() };
+            return V {
+                b: fill(sign_b),
+                c: fill(sign_c),
+            };
+        }
+    };
+    if kind == OpKind::Shl {
+        return V {
+            b: x.b.shl(s).and(&m),
+            c: x.c.shl(s).or(&W::mask(s)).and(&m),
+        };
+    }
+    let top = m.xor(&W::mask(w - s));
+    let fill = |on: bool| if on { top.clone() } else { W::zero() };
+    V {
+        b: x.b.shr(s).or(&fill(sign_b)),
+        c: x.c.shr(s).or(&fill(sign_c)),
+    }
 }
 
 /// The kinds whose results the caller gives: ports, state and instances.
@@ -161,324 +676,243 @@ fn is_source(kind: OpKind) -> bool {
     )
 }
 
-/// Evaluates one op whose operands are known. `a` holds the operands, `wa` their widths and
-/// `w` the result width.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one match arm per op kind reads best in one place"
-)]
-fn step(ir: &WordIr, op: OpId, a: &[&V], wa: &[u32], w: u32) -> V {
-    let m = mask(w);
-    let full = |v: &V, w: u32| v.c == mask(w);
-    let kind = ir.op_kind(op);
-    match kind {
-        OpKind::Const => V::known(to_big(&ir.const_bits(op)), w),
-        OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
-            // Bit i of the result depends on bits 0 to i of every operand.
-            let c = a.iter().fold(m.clone(), |c, x| c & low(&x.c, w));
-            let b = match kind {
-                OpKind::Add => a.iter().fold(BigUint::ZERO, |s, x| s + &x.b),
-                OpKind::Sub => &a[0].b + (&m + 1u8) - &a[1].b,
-                OpKind::Neg => (&m + 1u8) - &a[0].b,
-                _ => &a[0].b * &a[1].b,
-            };
-            V { b: b & &m & &c, c }
-        }
-        OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
-            if !full(a[0], w) || !full(a[1], w) || a[1].b == BigUint::ZERO {
-                return V::unknown();
-            }
-            let b = match kind {
-                OpKind::DivU => &a[0].b / &a[1].b,
-                OpKind::ModU => &a[0].b % &a[1].b,
-                // Truncates toward zero; the remainder takes the sign of the dividend.
-                OpKind::DivS => wrap(&(signed(&a[0].b, w) / signed(&a[1].b, w)), w),
-                _ => wrap(&(signed(&a[0].b, w) % signed(&a[1].b, w)), w),
-            };
-            V::known(b, w)
-        }
-        OpKind::And => {
-            // A known 0 decides the bit.
-            let all = a.iter().fold(m.clone(), |c, x| c & &x.c);
-            let zero = a.iter().fold(BigUint::ZERO, |z, x| z | (&x.c ^ &x.b));
-            let c = all | zero;
-            let b = a.iter().fold(m.clone(), |s, x| s & &x.b) & &c;
-            V { b, c }
-        }
-        OpKind::Or => {
-            // A known 1 decides the bit.
-            let all = a.iter().fold(m.clone(), |c, x| c & &x.c);
-            let one = a.iter().fold(BigUint::ZERO, |s, x| s | &x.b);
-            V {
-                b: one.clone(),
-                c: all | one,
-            }
-        }
-        OpKind::Xor => {
-            let c = a.iter().fold(m.clone(), |c, x| c & &x.c);
-            let b = a.iter().fold(BigUint::ZERO, |s, x| s ^ &x.b) & &c;
-            V { b, c }
-        }
-        OpKind::Not => V {
-            b: &a[0].c ^ &a[0].b,
-            c: a[0].c.clone(),
-        },
-        OpKind::AndR => {
-            if a[0].c != a[0].b {
-                V::known(BigUint::ZERO, 1)
-            } else if full(a[0], wa[0]) {
-                V::known(BigUint::from(1u8), 1)
-            } else {
-                V::unknown()
-            }
-        }
-        OpKind::OrR => {
-            if a[0].b != BigUint::ZERO {
-                V::known(BigUint::from(1u8), 1)
-            } else if full(a[0], wa[0]) {
-                V::known(BigUint::ZERO, 1)
-            } else {
-                V::unknown()
-            }
-        }
-        OpKind::XorR => {
-            if full(a[0], wa[0]) {
-                V::known(BigUint::from(a[0].b.count_ones() % 2), 1)
-            } else {
-                V::unknown()
-            }
-        }
-        OpKind::Icmp => icmp(ir.op_attr(op)[0], a[0], a[1], wa[0]),
-        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(kind, a[0], a[1], w),
-        OpKind::Slice => {
-            let low = ir.op_attr(op)[0];
-            V {
-                b: (&a[0].b >> low) & &m,
-                c: (&a[0].c >> low) & &m,
-            }
-        }
-        OpKind::Concat => {
-            let mut out = V {
-                b: BigUint::ZERO,
-                c: BigUint::ZERO,
-            };
-            for (x, xw) in a.iter().zip(wa) {
-                out.b = (out.b << *xw) | &x.b;
-                out.c = (out.c << *xw) | &x.c;
-            }
-            out
-        }
-        OpKind::Replicate => {
-            let mut out = V {
-                b: BigUint::ZERO,
-                c: BigUint::ZERO,
-            };
-            for _ in 0..ir.op_attr(op)[0] {
-                out.b = (out.b << wa[0]) | &a[0].b;
-                out.c = (out.c << wa[0]) | &a[0].c;
-            }
-            out
-        }
-        OpKind::Zext => V {
-            b: a[0].b.clone(),
-            c: &a[0].c | (&m ^ mask(wa[0])),
-        },
-        OpKind::Sext => {
-            let top = &m ^ mask(wa[0]);
-            let sign = u64::from(wa[0] - 1);
-            let fill = |x: &BigUint| {
-                if x.bit(sign) { x | &top } else { x.clone() }
-            };
-            V {
-                b: fill(&a[0].b),
-                c: fill(&a[0].c),
-            }
-        }
-        OpKind::Mux => select(a[0], a[1], a[2]),
-        OpKind::OnehotMux => {
-            // With a don't-care select bit, some choice of it is not one-hot.
-            if full(a[0], wa[0]) && a[0].b.count_ones() == 1 {
-                let i = a[0].b.trailing_zeros().unwrap_or(0);
-                usize::try_from(i)
-                    .ok()
-                    .and_then(|i| a.get(i + 1))
-                    .map_or_else(V::unknown, |d| (*d).clone())
-            } else {
-                V::unknown()
-            }
-        }
-        OpKind::Tristate => {
-            if a[0].c.bit(0) && a[0].b.bit(0) {
-                a[1].clone()
-            } else {
-                V::unknown()
-            }
-        }
-        // `dontcare`; the sources never reach here.
-        _ => V::unknown(),
-    }
+/// A module prepared for evaluation: its values indexed locally and its ops in a
+/// topological order, built once and run on many patterns.
+///
+/// It takes a module that passes [`crate::verify()`]; on a module that does not (wrong
+/// operand counts or widths), evaluation may panic.
+#[derive(Debug)]
+pub struct Evaluator<'a> {
+    ir: &'a WordIr,
+    m: WModuleId,
+    /// The values of the module, ascending.
+    values: Vec<ValueId>,
+    /// The width of each value.
+    widths: Vec<u32>,
+    /// Whether each value is a source: an input or a result of state or an instance.
+    source: Vec<bool>,
+    /// The ops to evaluate, in order. A `clock_gate` is a node with no evaluation, so that
+    /// its clock path orders the ops as in the verifier.
+    nodes: Vec<Node>,
 }
 
-/// `icmp` with predicate code `pred` on operands of width `w`.
-fn icmp(pred: u32, x: &V, y: &V, w: u32) -> V {
-    let full = mask(w);
-    let known = x.c == full && y.c == full;
-    let p = Pred::from_code(pred).unwrap_or(Pred::Eq);
-    if matches!(p, Pred::Eq | Pred::Ne) {
-        // One bit that both know and that differs decides it.
-        let differs = (&x.b ^ &y.b) & &x.c & &y.c != BigUint::ZERO;
-        if !differs && !known {
-            return V::unknown();
+impl<'a> Evaluator<'a> {
+    /// Prepares module `m` of `ir`.
+    ///
+    /// # Errors
+    /// `WRD0104` when ops of the module form a combinational cycle; the clock path of a
+    /// `clock_gate` counts, its enables do not. `WRD0103` when an operand is not a value of
+    /// the module, `WRD0109` for an `icmp` with an unknown predicate; the verifier reports
+    /// both first.
+    pub fn new(ir: &'a WordIr, m: WModuleId) -> Result<Evaluator<'a>, Diagnostic> {
+        let ops = ir.ops_of(m);
+        let mut values = Vec::new();
+        let mut source = Vec::new();
+        for op in &ops {
+            let src = is_source(ir.op_kind(*op));
+            for v in ir.op_results(*op) {
+                values.push(ValueId::new(v));
+                source.push(src);
+            }
         }
-        let eq = !differs;
-        return V::known(BigUint::from(u8::from(eq == (p == Pred::Eq))), 1);
-    }
-    if !known {
-        return V::unknown();
-    }
-    let (sx, sy) = (signed(&x.b, w), signed(&y.b, w));
-    let r = match p {
-        Pred::Ult => x.b < y.b,
-        Pred::Ule => x.b <= y.b,
-        Pred::Ugt => x.b > y.b,
-        Pred::Uge => x.b >= y.b,
-        Pred::Slt => sx < sy,
-        Pred::Sle => sx <= sy,
-        Pred::Sgt => sx > sy,
-        _ => sx >= sy,
-    };
-    V::known(BigUint::from(u8::from(r)), 1)
-}
-
-/// `shl`, `shru` or `shrs` of `x` by `by`, width `w`.
-fn shift(kind: OpKind, x: &V, by: &V, w: u32) -> V {
-    let m = mask(w);
-    if by.c != m {
-        return V::unknown();
-    }
-    let sign = u64::from(w - 1);
-    // The fill of `shrs`: copies of the sign bit and of its care bit.
-    let (sign_b, sign_c) = if kind == OpKind::ShrS {
-        (x.b.bit(sign), x.c.bit(sign))
-    } else {
-        (false, true)
-    };
-    let s = match u32::try_from(&by.b) {
-        Ok(s) if s < w => s,
-        _ => {
-            let fill = |on: bool| if on { m.clone() } else { BigUint::ZERO };
-            return V {
-                b: fill(sign_b),
-                c: fill(sign_c),
-            };
-        }
-    };
-    if kind == OpKind::Shl {
-        return V {
-            b: (&x.b << s) & &m,
-            c: ((&x.c << s) | mask(s)) & &m,
+        let widths = values.iter().map(|v| ir.value_width(*v)).collect();
+        let index = |v: ValueId| {
+            values
+                .binary_search(&v)
+                .ok()
+                .and_then(|i| u32::try_from(i).ok())
         };
-    }
-    let top = &m ^ mask(w - s);
-    let fill = |on: bool| if on { top.clone() } else { BigUint::ZERO };
-    V {
-        b: (&x.b >> s) | fill(sign_b),
-        c: (&x.c >> s) | fill(sign_c),
-    }
-}
-
-/// Evaluates the combinational ops of module `m`.
-///
-/// `free` gives the value of every source the evaluation reads: the module inputs and the
-/// results of `reg`, `latch`, `clock_gate` and `inst` ops (and the outputs of a library
-/// module), all with every bit cared about. The evaluator does not cross instances. The
-/// result holds every free value and every value computed from them, ascending by
-/// `ValueId`. A source that no op reads may be left out.
-///
-/// # Errors
-/// `WRD0302` when an entry of `free` is not a source value of `m`, has another width than
-/// its value, or is given twice. `WRD0301` when an op reads a source that `free` does not
-/// give. `WRD0104` when ops form a combinational cycle.
-pub fn eval_comb(
-    ir: &WordIr,
-    m: WModuleId,
-    free: &[(ValueId, Bits)],
-) -> Result<Vec<(ValueId, Val)>, Diagnostic> {
-    let mut vals = take_free(ir, m, free)?;
-    let ops: Vec<OpId> = ir
-        .ops_of(m)
-        .into_iter()
-        .filter(|o| {
-            let k = ir.op_kind(*o);
-            !is_source(k) || (k == OpKind::Output && ir.op_results(*o).is_empty())
+        let kept: Vec<OpId> = ops
+            .into_iter()
+            .filter(|o| {
+                let k = ir.op_kind(*o);
+                !is_source(k)
+                    || k == OpKind::ClockGate
+                    || (k == OpKind::Output && ir.op_results(*o).is_empty())
+            })
+            .collect();
+        let order = order(ir, &kept)?;
+        let mut nodes = Vec::with_capacity(order.len());
+        for op in order {
+            nodes.push(node(ir, m, op, &index)?);
+        }
+        Ok(Evaluator {
+            ir,
+            m,
+            values,
+            widths,
+            source,
+            nodes,
         })
-        .collect();
-    let done = run(ir, m, &ops, &mut vals)?;
-    if let Some(start) = done.iter().position(|d| !d) {
-        return Err(cycle(ir, &ops, &done, start));
     }
-    Ok(vals
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, v)| {
-            let id = ValueId::new(u32::try_from(i).ok()?);
-            Some((id, v?.val(ir.value_width(id))))
-        })
-        .collect())
+
+    /// Evaluates the module on the free values `free`.
+    ///
+    /// `free` gives the value of every source that the evaluation reads: the module inputs
+    /// and the results of `reg`, `latch`, `clock_gate` and `inst` ops (and the outputs of a
+    /// library module), all with every bit cared about, in any order. The result holds every
+    /// free value and every value computed from them, ascending by `ValueId`. A source that
+    /// no op reads may be left out.
+    ///
+    /// # Errors
+    /// `WRD0302` when an entry of `free` is not a source value of the module, has another
+    /// width than its value, or is given twice. `WRD0301` when an op reads a source that
+    /// `free` does not give.
+    pub fn eval(&self, free: &[(ValueId, Bits)]) -> Result<Vec<(ValueId, Val)>, Diagnostic> {
+        let mut slots: Vec<Option<Slot>> = vec![None; self.values.len()];
+        for (v, bits) in free {
+            let bad = |why: &str| Diagnostic::new(WRD0302, format!("free value {v} {why}"));
+            if v.raw() >= self.ir.value_count() {
+                return Err(bad("does not exist"));
+            }
+            let i = match self.values.binary_search(v) {
+                Ok(i) if self.source[i] => i,
+                _ => {
+                    return Err(bad(&format!(
+                        "is not an input, state or instance output of {}",
+                        self.ir.module_name(self.m)
+                    )));
+                }
+            };
+            if bits.width() != self.widths[i] {
+                return Err(bad(&format!(
+                    "has {} bits, and the value has {}",
+                    bits.width(),
+                    self.widths[i]
+                )));
+            }
+            if slots[i].is_some() {
+                return Err(bad("is given twice"));
+            }
+            slots[i] = Some(Slot::known(bits));
+        }
+        for n in &self.nodes {
+            if n.kind == OpKind::ClockGate {
+                continue;
+            }
+            if let Some(i) = n.args.iter().find(|i| slots[**i as usize].is_none()) {
+                return Err(self.not_free(n.op, self.values[*i as usize]));
+            }
+            let Some(r) = n.res else { continue };
+            let out = if let Some(k) = &n.konst {
+                k.clone()
+            } else if n.small {
+                let a: Vec<&V<u64>> = n
+                    .args
+                    .iter()
+                    .filter_map(|i| match &slots[*i as usize] {
+                        Some(Slot::S(v)) => Some(v),
+                        _ => None,
+                    })
+                    .collect();
+                Slot::S(step(n, &a))
+            } else {
+                let big: Vec<V<BigUint>> = n
+                    .args
+                    .iter()
+                    .filter_map(|i| slots[*i as usize].as_ref().map(Slot::big))
+                    .collect();
+                let a: Vec<&V<BigUint>> = big.iter().collect();
+                Slot::of(step(n, &a), n.w)
+            };
+            slots[r as usize] = Some(out);
+        }
+        Ok(slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((self.values[i], s.as_ref()?.val(self.widths[i]))))
+            .collect())
+    }
+
+    fn not_free(&self, op: OpId, v: ValueId) -> Diagnostic {
+        let ir = self.ir;
+        Diagnostic::new(
+            WRD0301,
+            format!(
+                "{op} ({}) of {} reads {v}, the result of {} ({}), which is not a free value",
+                ir.op_kind(op).name(),
+                ir.module_name(self.m),
+                ir.value_op(v),
+                ir.op_kind(ir.value_op(v)).name(),
+            ),
+        )
+    }
 }
 
-/// The free values as a table by `ValueId`, after the checks of `WRD0302`.
-fn take_free(
+/// The node of `op`, with operands as local indexes.
+fn node(
     ir: &WordIr,
     m: WModuleId,
-    free: &[(ValueId, Bits)],
-) -> Result<Vec<Option<V>>, Diagnostic> {
-    let n = ir.value_count() as usize;
-    let mut vals: Vec<Option<V>> = vec![None; n];
-    for (v, bits) in free {
-        let bad = |why: &str| Diagnostic::new(WRD0302, format!("free value {v} {why}"));
-        if v.raw() as usize >= n {
-            return Err(bad("does not exist"));
-        }
-        let op = ir.value_op(*v);
-        if !ir.is_alive(op) || ir.op_module(op) != m || !is_source(ir.op_kind(op)) {
-            return Err(bad(&format!(
-                "is not an input, state or instance output of {}",
-                ir.module_name(m)
-            )));
-        }
-        let w = ir.value_width(*v);
-        if bits.width() != w {
-            return Err(bad(&format!(
-                "has {} bits, and the value has {w}",
-                bits.width()
-            )));
-        }
-        let slot = &mut vals[v.raw() as usize];
-        if slot.is_some() {
-            return Err(bad("is given twice"));
-        }
-        *slot = Some(V::known(to_big(bits), w));
+    op: OpId,
+    index: &impl Fn(ValueId) -> Option<u32>,
+) -> Result<Node, Diagnostic> {
+    let kind = ir.op_kind(op);
+    let argv = ir.op_args(op);
+    let mut args = Vec::with_capacity(argv.len());
+    for v in &argv {
+        args.push(index(*v).ok_or_else(|| {
+            Diagnostic::new(
+                WRD0103,
+                format!(
+                    "{op} reads {v}, which is not a value of {}",
+                    ir.module_name(m)
+                ),
+            )
+        })?);
     }
-    Ok(vals)
+    let wa: Vec<u32> = argv.iter().map(|v| ir.value_width(*v)).collect();
+    let rs = ir.op_results(op);
+    let (res, w) = if rs.is_empty() {
+        (None, 0)
+    } else {
+        let v = ValueId::new(rs.start);
+        (index(v), ir.value_width(v))
+    };
+    let attr = ir.op_attr(op);
+    let pred = if kind == OpKind::Icmp {
+        Some(Pred::from_code(attr[0]).ok_or_else(|| {
+            Diagnostic::new(
+                WRD0109,
+                format!("{op} has the unknown icmp predicate {}", attr[0]),
+            )
+        })?)
+    } else {
+        None
+    };
+    let konst = (kind == OpKind::Const).then(|| Slot::known(&ir.const_bits(op)));
+    let small = w <= 64 && wa.iter().all(|x| *x <= 64);
+    Ok(Node {
+        op,
+        kind,
+        args,
+        wa,
+        res,
+        w,
+        attr,
+        pred,
+        konst,
+        small,
+    })
 }
 
-/// Evaluates `ops` into `vals` and returns which ops ran: an op that did not run is on a
-/// combinational cycle or reads one.
-fn run(
-    ir: &WordIr,
-    m: WModuleId,
-    ops: &[OpId],
-    vals: &mut [Option<V>],
-) -> Result<Vec<bool>, Diagnostic> {
-    // Kahn's order over the ops that are not sources, lowest op ID first among the ready.
+/// The operands of `op` that order it: the clock alone for a `clock_gate`, whose latch cuts
+/// the enables.
+fn deps(ir: &WordIr, op: OpId) -> Vec<ValueId> {
+    let mut a = ir.op_args(op);
+    if ir.op_kind(op) == OpKind::ClockGate {
+        a.truncate(1);
+    }
+    a
+}
+
+/// `ops` (ascending) in Kahn's order, the lowest op ID first among the ready ones [Kahn 1962].
+fn order(ir: &WordIr, ops: &[OpId]) -> Result<Vec<OpId>, Diagnostic> {
     let index = |o: OpId| ops.binary_search(&o).ok();
     let mut waiting = vec![0usize; ops.len()];
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     let mut ready = BTreeSet::new();
     for (i, op) in ops.iter().enumerate() {
-        let producers: BTreeSet<usize> = ir
-            .op_args(*op)
+        let producers: BTreeSet<usize> = deps(ir, *op)
             .iter()
             .filter_map(|a| index(ir.value_op(*a)))
             .collect();
@@ -490,36 +924,11 @@ fn run(
             ready.insert(i);
         }
     }
+    let mut out = Vec::with_capacity(ops.len());
     let mut done = vec![false; ops.len()];
     while let Some(i) = ready.pop_first() {
         done[i] = true;
-        let op = ops[i];
-        let args = ir.op_args(op);
-        for v in &args {
-            if vals[v.raw() as usize].is_none() {
-                return Err(Diagnostic::new(
-                    WRD0301,
-                    format!(
-                        "{op} ({}) of {} reads {v}, the result of {} ({}), which is not a free value",
-                        ir.op_kind(op).name(),
-                        ir.module_name(m),
-                        ir.value_op(*v),
-                        ir.op_kind(ir.value_op(*v)).name(),
-                    ),
-                ));
-            }
-        }
-        let rs = ir.op_results(op);
-        if !rs.is_empty() {
-            let a: Vec<&V> = args
-                .iter()
-                .filter_map(|v| vals[v.raw() as usize].as_ref())
-                .collect();
-            let wa: Vec<u32> = args.iter().map(|v| ir.value_width(*v)).collect();
-            let w = ir.value_width(ValueId::new(rs.start));
-            let r = step(ir, op, &a, &wa, w);
-            vals[rs.start as usize] = Some(r);
-        }
+        out.push(ops[i]);
         for r in std::mem::take(&mut readers[i]) {
             waiting[r] -= 1;
             if waiting[r] == 0 {
@@ -527,7 +936,10 @@ fn run(
             }
         }
     }
-    Ok(done)
+    match done.iter().position(|d| !d) {
+        Some(start) => Err(cycle(ir, ops, &done, start)),
+        None => Ok(out),
+    }
 }
 
 /// `WRD0104` for one cycle among the ops left over: each has an operand made by another one
@@ -539,8 +951,7 @@ fn cycle(ir: &WordIr, ops: &[OpId], done: &[bool], start: usize) -> Diagnostic {
     seen[start] = 0;
     let mut at = start;
     let first = loop {
-        let next = ir
-            .op_args(ops[at])
+        let next = deps(ir, ops[at])
             .iter()
             .find_map(|a| left(ir.value_op(*a)))
             .unwrap_or(start);
@@ -564,36 +975,79 @@ fn cycle(ir: &WordIr, ops: &[OpId], done: &[bool], start: usize) -> Diagnostic {
     )
 }
 
-/// The value of `v` in `vals`, which is sorted by `ValueId` as [`eval_comb`] returns it.
-fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<V> {
-    vals.binary_search_by_key(&v, |(k, _)| *k)
-        .ok()
-        .map(|i| V::of(&vals[i].1))
+/// Evaluates the combinational ops of module `m` once: [`Evaluator::new`], then
+/// [`Evaluator::eval`]. Prepare an [`Evaluator`] to run many patterns.
+///
+/// It takes a module that passes [`crate::verify()`].
+///
+/// # Errors
+/// The errors of [`Evaluator::new`] and [`Evaluator::eval`].
+pub fn eval_comb(
+    ir: &WordIr,
+    m: WModuleId,
+    free: &[(ValueId, Bits)],
+) -> Result<Vec<(ValueId, Val)>, Diagnostic> {
+    Evaluator::new(ir, m)?.eval(free)
 }
 
-/// The value of the operands of `op` in `vals`, then the value of its result.
-fn operands(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> (Vec<V>, V) {
-    let get = |v: ValueId| lookup(vals, v).unwrap_or_else(V::unknown);
-    let args = ir.op_args(op).into_iter().map(get).collect();
-    let out = get(ValueId::new(ir.op_results(op).start));
-    (args, out)
+/// The values of the operands of `op` and of its result, from `vals` sorted by `ValueId` as
+/// [`Evaluator::eval`] returns them, after checking that `op` is a `want`.
+fn operands(
+    ir: &WordIr,
+    op: OpId,
+    want: OpKind,
+    helper: &str,
+    vals: &[(ValueId, Val)],
+) -> Result<(Vec<V<BigUint>>, V<BigUint>), Diagnostic> {
+    let kind = ir.op_kind(op);
+    if kind != want {
+        return Err(Diagnostic::new(
+            WRD0303,
+            format!(
+                "{helper} needs a {}, and {op} is a {}",
+                want.name(),
+                kind.name()
+            ),
+        ));
+    }
+    let get = |v: ValueId| {
+        vals.binary_search_by_key(&v, |(k, _)| *k)
+            .map(|i| V::of(&vals[i].1))
+            .map_err(|_| {
+                Diagnostic::new(
+                    WRD0301,
+                    format!(
+                        "{helper} of {op} ({}) reads {v}, which the values do not give",
+                        kind.name()
+                    ),
+                )
+            })
+    };
+    let args = ir
+        .op_args(op)
+        .into_iter()
+        .map(get)
+        .collect::<Result<Vec<_>, _>>()?;
+    let out = get(ValueId::new(ir.op_results(op).start))?;
+    Ok((args, out))
+}
+
+fn result_width(ir: &WordIr, op: OpId) -> u32 {
+    ir.value_width(ValueId::new(ir.op_results(op).start))
 }
 
 /// The value a `reg` takes at the next rising clock edge.
 ///
 /// `vals` holds the evaluated operands and the present value of the register, sorted by
-/// `ValueId` as [`eval_comb`] returns them. The register takes `d`, keeps its value while the
-/// enable is 0, and takes the reset value while the reset (sync or async) is 1; reset has
-/// priority over enable. A don't-care enable or reset keeps the bits on which both choices
-/// agree. A value missing from `vals` counts as don't-care.
+/// `ValueId` as [`Evaluator::eval`] returns them. The register takes the reset value while the
+/// reset (sync or async) is 1, else keeps its value while the enable is 0, else takes `d`. A
+/// don't-care enable or reset keeps the bits on which both choices agree.
 ///
-/// # Panics
-/// Panics when `op` is not a `reg`.
-#[must_use]
-pub fn reg_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Val {
-    assert_eq!(ir.op_kind(op), OpKind::Reg, "{op} is not a register");
+/// # Errors
+/// `WRD0303` when `op` is not a `reg`, `WRD0301` when `vals` lacks one of the values.
+pub fn reg_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Result<Val, Diagnostic> {
+    let (a, held) = operands(ir, op, OpKind::Reg, "reg_next", vals)?;
     let flags = ir.op_attr(op)[0];
-    let (a, held) = operands(ir, op, vals);
     let mut next = a[1].clone();
     let mut i = 2;
     if flags & 1 != 0 {
@@ -603,20 +1057,53 @@ pub fn reg_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Val {
     if flags & 2 != 0 {
         next = select(&a[i], &a[i + 1], &next);
     }
-    next.val(ir.value_width(ValueId::new(ir.op_results(op).start)))
+    Ok(next.val(result_width(ir, op)))
 }
 
 /// The value of a `latch`: `d` while the enable is 1, else its present value.
 ///
 /// `vals` holds the evaluated operands and the present value of the latch, sorted by
-/// `ValueId` as [`eval_comb`] returns them. A don't-care enable keeps the bits on which both
-/// choices agree. A value missing from `vals` counts as don't-care.
+/// `ValueId`. A don't-care enable keeps the bits on which both choices agree.
 ///
-/// # Panics
-/// Panics when `op` is not a `latch`.
-#[must_use]
-pub fn latch_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Val {
-    assert_eq!(ir.op_kind(op), OpKind::Latch, "{op} is not a latch");
-    let (a, held) = operands(ir, op, vals);
-    select(&a[0], &a[1], &held).val(ir.value_width(ValueId::new(ir.op_results(op).start)))
+/// # Errors
+/// `WRD0303` when `op` is not a `latch`, `WRD0301` when `vals` lacks one of the values.
+pub fn latch_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Result<Val, Diagnostic> {
+    let (a, held) = operands(ir, op, OpKind::Latch, "latch_next", vals)?;
+    Ok(select(&a[0], &a[1], &held).val(result_width(ir, op)))
+}
+
+/// The state and output of a `clock_gate`, from [`clock_gate_next`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateNext {
+    /// The value of the enable latch.
+    pub latched: Val,
+    /// The gated clock: `clk & latched`.
+    pub out: Val,
+}
+
+/// The enable latch and the output of a `clock_gate` (`clk & latch(en | te)`, the latch
+/// transparent while `clk` is 0).
+///
+/// `vals` holds the evaluated operands, sorted by `ValueId`; `latched` is the value the
+/// enable latch holds. While `clk` is 0 the latch takes `en | te`; while it is 1 it keeps
+/// `latched`. The output is `clk & latch`; the caller gives it back as the free value of the
+/// `clock_gate` result.
+///
+/// # Errors
+/// `WRD0303` when `op` is not a `clock_gate`, `WRD0301` when `vals` lacks one of the values.
+pub fn clock_gate_next(
+    ir: &WordIr,
+    op: OpId,
+    vals: &[(ValueId, Val)],
+    latched: &Val,
+) -> Result<GateNext, Diagnostic> {
+    let (a, _) = operands(ir, op, OpKind::ClockGate, "clock_gate_next", vals)?;
+    let held = V::of(latched);
+    let enable = or_v(&[&a[1], &a[2]], 1);
+    let l = select(&a[0], &held, &enable);
+    let out = and_v(&[&a[0], &l], 1);
+    Ok(GateNext {
+        latched: l.val(1),
+        out: out.val(1),
+    })
 }

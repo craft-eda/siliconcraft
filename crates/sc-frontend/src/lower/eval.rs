@@ -1,5 +1,5 @@
 //! Test support: a harness that lowers the continuous assignments of one module to output
-//! ports, and evaluates the Word IR that it builds with `sc_word::eval_comb`, the one Word IR
+//! ports, and evaluates the Word IR that it builds with `sc_word::Evaluator`, the one Word IR
 //! interpreter.
 //!
 //! The harness gives every variable that no assignment drives an input port, and every
@@ -273,7 +273,7 @@ pub(crate) fn eval_state(
     eval_module(&b.ir, b.m, ins, dc, state)
 }
 
-/// Evaluates module `m` of `ir` with `sc_word::eval_comb`. The free values are the inputs, the
+/// Evaluates module `m` of `ir` with `sc_word::Evaluator`. The free values are the inputs, the
 /// shown values of registers and latches, and the outputs of instances, whose callees the harness
 /// evaluates on the arguments, without state. They are found by repeating the evaluation until
 /// no free value changes.
@@ -314,14 +314,17 @@ fn eval_module(
             _ => {}
         }
     }
+    let evaluator = sc_word::Evaluator::new(ir, m)
+        .unwrap_or_else(|d| panic!("the evaluator refuses the module: {d:?}"));
     let mut rounds = 0;
     let vals = loop {
         let given: Vec<(ValueId, Bits)> = free
             .iter()
             .map(|(v, x)| (*v, to_bits(ir.value_width(*v), *x)))
             .collect();
-        let vals = sc_word::eval_comb(ir, m, &given)
-            .unwrap_or_else(|d| panic!("the evaluator refuses the module: {d:?}"));
+        let vals = evaluator
+            .eval(&given)
+            .unwrap_or_else(|d| panic!("the evaluator refuses the values: {d:?}"));
         let mut again = free.clone();
         for op in &ops {
             let held = state.get(&op.raw()).copied().unwrap_or(0);
@@ -331,7 +334,7 @@ fn eval_module(
                     let flags = ir.op_attr(*op)[0];
                     let shown =
                         if flags & 4 != 0 && fill(find(&vals, args[args.len() - 2]), dc) == 1 {
-                            fill(&sc_word::reg_next(ir, *op, &vals), dc)
+                            fill(&sc_word::reg_next(ir, *op, &vals).unwrap(), dc)
                         } else {
                             held
                         };
@@ -339,7 +342,7 @@ fn eval_module(
                 }
                 OpKind::Latch => {
                     let at_held = with(&vals, result(*op), held);
-                    let shown = fill(&sc_word::latch_next(ir, *op, &at_held), dc);
+                    let shown = fill(&sc_word::latch_next(ir, *op, &at_held).unwrap(), dc);
                     again.insert(result(*op), shown);
                 }
                 OpKind::Inst => {
@@ -390,7 +393,10 @@ fn eval_module(
             }
             OpKind::Reg => {
                 let at_held = with(&vals, result(*op), held);
-                next.insert(op.raw(), fill(&sc_word::reg_next(ir, *op, &at_held), dc));
+                next.insert(
+                    op.raw(),
+                    fill(&sc_word::reg_next(ir, *op, &at_held).unwrap(), dc),
+                );
             }
             OpKind::Latch => {
                 next.insert(op.raw(), free[&result(*op)]);

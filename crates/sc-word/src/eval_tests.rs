@@ -12,12 +12,15 @@
     clippy::similar_names,
     clippy::too_many_lines,
     clippy::cloned_ref_to_slice_refs,
+    clippy::match_same_arms,
     reason = "test arithmetic against u128 and i128, with operands a, b and c"
 )]
 
+use num_bigint::{BigInt, BigUint};
+
 use crate::{
-    Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Val, ValueId, WModuleId, WordIr, eval_comb,
-    latch_next, reg_next,
+    Bits, Evaluator, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Val, ValueId, WModuleId, WordIr,
+    clock_gate_next, eval_comb, latch_next, refines, reg_next,
 };
 
 const WIDTHS: [u32; 4] = [1, 7, 64, 65];
@@ -1218,19 +1221,19 @@ fn reg_next_follows_enable_and_reset() {
     // No enable, no reset: takes d.
     let s = state(false, None);
     assert_known(
-        &reg_next(&s.ir, s.reg, &s.vals(7, 0, 0, 1)),
+        &reg_next(&s.ir, s.reg, &s.vals(7, 0, 0, 1)).unwrap(),
         &bits(8, 7),
         "plain",
     );
     // Enable 0 keeps the value, 1 takes d.
     let s = state(true, None);
     assert_known(
-        &reg_next(&s.ir, s.reg, &s.vals(7, 0, 0, 1)),
+        &reg_next(&s.ir, s.reg, &s.vals(7, 0, 0, 1)).unwrap(),
         &bits(8, 1),
         "en 0",
     );
     assert_known(
-        &reg_next(&s.ir, s.reg, &s.vals(7, 1, 0, 1)),
+        &reg_next(&s.ir, s.reg, &s.vals(7, 1, 0, 1)).unwrap(),
         &bits(8, 7),
         "en 1",
     );
@@ -1238,17 +1241,17 @@ fn reg_next_follows_enable_and_reset() {
     for kind in [ResetKind::Sync, ResetKind::Async] {
         let s = state(true, Some(kind));
         assert_known(
-            &reg_next(&s.ir, s.reg, &s.vals(7, 0, 1, 1)),
+            &reg_next(&s.ir, s.reg, &s.vals(7, 0, 1, 1)).unwrap(),
             &bits(8, 0x5a),
             "rst, en 0",
         );
         assert_known(
-            &reg_next(&s.ir, s.reg, &s.vals(7, 1, 1, 1)),
+            &reg_next(&s.ir, s.reg, &s.vals(7, 1, 1, 1)).unwrap(),
             &bits(8, 0x5a),
             "rst, en 1",
         );
         assert_known(
-            &reg_next(&s.ir, s.reg, &s.vals(7, 1, 0, 1)),
+            &reg_next(&s.ir, s.reg, &s.vals(7, 1, 0, 1)).unwrap(),
             &bits(8, 7),
             "no rst",
         );
@@ -1258,7 +1261,7 @@ fn reg_next_follows_enable_and_reset() {
     let mut vals = s.vals(0b1100, 0, 0, 0b1010);
     let e = vals.iter_mut().find(|(v, _)| *v == s.ins[2]).unwrap();
     e.1 = Val::dont_care(1);
-    let got = reg_next(&s.ir, s.reg, &vals);
+    let got = reg_next(&s.ir, s.reg, &vals).unwrap();
     assert_eq!((num(&got.bits), num(&got.care)), (0b1000, 0xf9));
 }
 
@@ -1266,22 +1269,435 @@ fn reg_next_follows_enable_and_reset() {
 fn latch_next_is_transparent_while_enabled() {
     let s = state(true, None);
     assert_known(
-        &latch_next(&s.ir, s.latch, &s.vals(7, 1, 0, 1)),
+        &latch_next(&s.ir, s.latch, &s.vals(7, 1, 0, 1)).unwrap(),
         &bits(8, 7),
         "open",
     );
     assert_known(
-        &latch_next(&s.ir, s.latch, &s.vals(7, 0, 0, 1)),
+        &latch_next(&s.ir, s.latch, &s.vals(7, 0, 0, 1)).unwrap(),
         &bits(8, 1),
         "closed",
     );
 }
 
 #[test]
-fn eval_is_deterministic() {
+fn free_order_does_not_change_the_result() {
     let (ir, top, x, inst, _) = hierarchy();
-    let free = [(value(&ir, inst), bits(8, 9)), (x, bits(8, 3))];
-    let a = eval_comb(&ir, top, &free).unwrap();
-    let b = eval_comb(&ir, top, &free).unwrap();
+    let iv = value(&ir, inst);
+    let a = eval_comb(&ir, top, &[(iv, bits(8, 9)), (x, bits(8, 3))]).unwrap();
+    let b = eval_comb(&ir, top, &[(x, bits(8, 3)), (iv, bits(8, 9))]).unwrap();
     assert_eq!(a, b);
+    // A prepared evaluator gives the same values on every pattern.
+    let ev = Evaluator::new(&ir, top).unwrap();
+    for (xv, i) in [(3, 9), (0, 0), (0xff, 1)] {
+        let free = [(x, bits(8, xv)), (iv, bits(8, i))];
+        assert_eq!(ev.eval(&free).unwrap(), eval_comb(&ir, top, &free).unwrap());
+    }
+}
+
+#[test]
+fn refines_needs_every_reference_care_bit() {
+    let known = |w, v| Val::known(bits(w, v));
+    let part = |w, v: u128, care: u128| Val {
+        bits: bits(w, v & care),
+        care: bits(w, care),
+    };
+    assert!(refines(&known(8, 5), &known(8, 5)));
+    assert!(!refines(&known(8, 5), &known(8, 4)));
+    // The implementation may fix a bit that the reference leaves open.
+    assert!(refines(&Val::dont_care(8), &known(8, 0x33)));
+    assert!(refines(&part(8, 0b01, 0b11), &known(8, 0b1101)));
+    // It may not leave open a bit that the reference fixes.
+    assert!(!refines(&known(8, 5), &Val::dont_care(8)));
+    assert!(!refines(&part(8, 0b01, 0b11), &part(8, 0b01, 0b01)));
+    // Nor change one.
+    assert!(!refines(&part(8, 0b01, 0b11), &known(8, 0b11)));
+    // Widths must match.
+    assert!(!refines(&known(8, 5), &known(9, 5)));
+    // Wide values.
+    let wide = bits_hi(130, u128::MAX, 3);
+    assert!(refines(
+        &Val::known(wide.clone()),
+        &Val::known(wide.clone())
+    ));
+    assert!(!refines(
+        &Val::known(wide),
+        &Val::known(bits_hi(130, u128::MAX, 1))
+    ));
+}
+
+#[test]
+fn implementation_that_drops_care_does_not_refine() {
+    // The reference is `not a`; implementations that turn it into a `dontcare` or into a
+    // `tristate` that is off leave a fixed bit open.
+    let reference = unary(OpKind::Not, 8).eval(&[bits(8, 0xa5)]);
+    let dc = One::new(&[8], |ir, md, _| {
+        let op = ir
+            .add_op(md, OpSpec::DontCare { width: 8 }, None, None)
+            .unwrap();
+        value(ir, op)
+    });
+    assert!(!refines(&reference, &dc.eval(&[bits(8, 0xa5)])));
+    let tri = One::new(&[1, 8], |ir, md, ins| {
+        let n = ir
+            .add_op(
+                md,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &ins[1..],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let op = ir
+            .add_op(
+                md,
+                OpSpec::Tristate {
+                    en: ins[0],
+                    data: value(ir, n),
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    });
+    assert!(!refines(
+        &reference,
+        &tri.eval(&[bits(1, 0), bits(8, 0xa5)])
+    ));
+    assert!(refines(&reference, &tri.eval(&[bits(1, 1), bits(8, 0xa5)])));
+}
+
+#[test]
+fn next_state_helpers_check_their_op_and_values() {
+    let s = state(true, Some(ResetKind::Sync));
+    let vals = s.vals(7, 1, 0, 1);
+    let d = reg_next(&s.ir, s.latch, &vals).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0303");
+    assert_eq!(
+        d.message,
+        format!("reg_next needs a word.reg, and {} is a word.latch", s.latch)
+    );
+    let d = latch_next(&s.ir, s.reg, &vals).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0303");
+    assert_eq!(
+        d.message,
+        format!("latch_next needs a word.latch, and {} is a word.reg", s.reg)
+    );
+    // A value that `vals` does not hold.
+    let without: Vec<(ValueId, Val)> = vals
+        .iter()
+        .filter(|(v, _)| *v != s.ins[2])
+        .cloned()
+        .collect();
+    let d = reg_next(&s.ir, s.reg, &without).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0301");
+    assert_eq!(
+        d.message,
+        format!(
+            "reg_next of {} (word.reg) reads {}, which the values do not give",
+            s.reg, s.ins[2]
+        )
+    );
+    let d = latch_next(&s.ir, s.latch, &without).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0301");
+}
+
+/// The values of the gate module with every input and the gate output 0.
+fn vals_of(ir: &WordIr, m: WModuleId, ins: &[ValueId], gv: ValueId) -> Vec<(ValueId, Val)> {
+    let mut free: Vec<(ValueId, Bits)> = ins.iter().map(|v| (*v, bits(1, 0))).collect();
+    free.push((gv, bits(1, 0)));
+    eval_comb(ir, m, &free).unwrap()
+}
+
+/// A module with a clock gate `g = clock_gate(clk, en, te)` and an output of it.
+fn gate() -> (WordIr, WModuleId, Vec<ValueId>, OpId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let mut ins = Vec::new();
+    for name in ["clk", "en", "te"] {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        ins.push(value(&ir, op));
+    }
+    let g = ir
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                clk: ins[0],
+                en: ins[1],
+                te: ins[2],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "gclk",
+            value: value(&ir, g),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (ir, m, ins, g)
+}
+
+#[test]
+fn clock_gate_output_is_free() {
+    let (ir, m, ins, g) = gate();
+    let gv = value(&ir, g);
+    let mut free: Vec<(ValueId, Bits)> = ins.iter().map(|v| (*v, bits(1, 1))).collect();
+    let d = eval_comb(&ir, m, &free).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0301");
+    assert!(d.message.contains("(word.clock_gate)"), "{}", d.message);
+    // The given value is used as is, whatever the operands are.
+    free.push((gv, bits(1, 0)));
+    let vals = eval_comb(&ir, m, &free).unwrap();
+    assert_known(
+        &vals.iter().find(|(v, _)| *v == gv).unwrap().1,
+        &bits(1, 0),
+        "gclk",
+    );
+}
+
+#[test]
+fn clock_gate_next_latches_the_enable_while_the_clock_is_low() {
+    let (ir, m, ins, g) = gate();
+    let gv = value(&ir, g);
+    let run = |clk, en, te, latched| {
+        let free = [
+            (ins[0], bits(1, clk)),
+            (ins[1], bits(1, en)),
+            (ins[2], bits(1, te)),
+            (gv, bits(1, 0)),
+        ];
+        let vals = eval_comb(&ir, m, &free).unwrap();
+        let next = clock_gate_next(&ir, g, &vals, &Val::known(bits(1, latched))).unwrap();
+        (num(&next.latched.bits), num(&next.out.bits))
+    };
+    // While the clock is 0 the latch follows `en | te` and the output is 0.
+    assert_eq!(run(0, 1, 0, 0), (1, 0));
+    assert_eq!(run(0, 0, 1, 0), (1, 0));
+    assert_eq!(run(0, 0, 0, 1), (0, 0));
+    // While the clock is 1 the latch holds and the output is the held enable.
+    assert_eq!(run(1, 0, 0, 1), (1, 1));
+    assert_eq!(run(1, 1, 1, 0), (0, 0));
+    let input = ir.value_op(ins[0]);
+    let d =
+        clock_gate_next(&ir, input, &vals_of(&ir, m, &ins, gv), &Val::dont_care(1)).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0303");
+    assert_eq!(
+        d.message,
+        format!("clock_gate_next needs a word.clock_gate, and {input} is a word.input")
+    );
+}
+
+#[test]
+fn clock_gate_clock_path_is_combinational() {
+    // `clk = not gclk` is a loop through the clock path, which the verifier keeps; a loop
+    // through the enable is cut by the latch.
+    let build = |through_clock: bool| {
+        let (mut ir, m, ins, g) = gate();
+        let n = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[value(&ir, g)],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        ir.set_arg(g, u32::from(!through_clock), value(&ir, n))
+            .unwrap();
+        (ir, m, ins, g, n)
+    };
+    let (ir, m, _, g, n) = build(true);
+    let d = eval_comb(&ir, m, &[]).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0104");
+    assert_eq!(
+        d.message,
+        format!("combinational cycle in top through {g}, {n}")
+    );
+    let (ir, m, ins, g, _) = build(false);
+    let free = [
+        (ins[0], bits(1, 1)),
+        (ins[2], bits(1, 0)),
+        (value(&ir, g), bits(1, 1)),
+    ];
+    assert!(eval_comb(&ir, m, &free).is_ok());
+}
+
+/// `x` of `w` bits as `Bits`.
+fn big_bits(w: u32, x: &BigUint) -> Bits {
+    Bits::from_words(w, &x.to_u32_digits()).unwrap()
+}
+
+/// The value of `x` of `w` bits, two's complement.
+fn signed_big(x: &BigUint, w: u32) -> BigInt {
+    let v = BigInt::from(x.clone());
+    if x.bit(u64::from(w - 1)) {
+        v - (BigInt::from(1) << w)
+    } else {
+        v
+    }
+}
+
+/// `x` modulo `2^w`, as the least non-negative residue.
+fn residue(x: &BigInt, w: u32) -> BigUint {
+    let m = BigInt::from(1) << w;
+    let mut r = x % &m;
+    if r.sign() == num_bigint::Sign::Minus {
+        r += &m;
+    }
+    r.to_biguint().unwrap()
+}
+
+/// The result of `kind` on `a` and `b` of `w` bits, from the definitions on `BigInt`.
+fn reference_big(kind: OpKind, a: &BigUint, b: &BigUint, w: u32) -> Option<BigUint> {
+    let (ia, ib) = (BigInt::from(a.clone()), BigInt::from(b.clone()));
+    let (sa, sb) = (signed_big(a, w), signed_big(b, w));
+    let zero = BigUint::from(0u8);
+    let wb = BigUint::from(w);
+    Some(match kind {
+        OpKind::Add => residue(&(ia + ib), w),
+        OpKind::Sub => residue(&(ia - ib), w),
+        OpKind::Mul => residue(&(ia * ib), w),
+        OpKind::DivU if *b != zero => a / b,
+        OpKind::ModU if *b != zero => a % b,
+        OpKind::DivS if *b != zero => residue(&(sa / sb), w),
+        OpKind::ModS if *b != zero => residue(&(sa % sb), w),
+        OpKind::And => a & b,
+        OpKind::Or => a | b,
+        OpKind::Xor => a ^ b,
+        OpKind::Shl if *b >= wb => zero,
+        OpKind::Shl => residue(&(ia << u32::try_from(b).unwrap()), w),
+        OpKind::ShrU if *b >= wb => zero,
+        OpKind::ShrU => a >> u32::try_from(b).unwrap(),
+        OpKind::ShrS => {
+            let by = u32::try_from(b).unwrap_or(w).min(w - 1);
+            // `>>` on a negative `BigInt` rounds toward minus infinity: the sign fill.
+            residue(&(sa >> by), w)
+        }
+        _ => return None,
+    })
+}
+
+fn samples_130() -> Vec<BigUint> {
+    let w = 130;
+    let one = BigUint::from(1u8);
+    let max = (&one << w) - 1u8;
+    let pattern = (0..w)
+        .step_by(2)
+        .fold(BigUint::from(0u8), |s, i| s | (&one << i));
+    vec![
+        BigUint::from(0u8),
+        one.clone(),
+        BigUint::from(2u8),
+        BigUint::from(3u8),
+        BigUint::from(129u8),
+        BigUint::from(130u8),
+        &one << 64,
+        (&one << 65) + 7u8,
+        &one << (w - 1),
+        (&one << (w - 1)) - 1u8,
+        pattern,
+        max,
+    ]
+}
+
+#[test]
+fn binary_ops_match_big_reference_at_130_bits() {
+    use OpKind::*;
+    let w = 130;
+    for kind in [
+        Add, Sub, Mul, DivU, DivS, ModU, ModS, And, Or, Xor, Shl, ShrU, ShrS,
+    ] {
+        let one = binary(kind, w);
+        for a in samples_130() {
+            for b in samples_130() {
+                let got = one.eval(&[big_bits(w, &a), big_bits(w, &b)]);
+                let what = format!("{} {a:#x} {b:#x} at {w}", kind.name());
+                match reference_big(kind, &a, &b, w) {
+                    Some(r) => assert_known(&got, &big_bits(w, &r), &what),
+                    None => assert_dont_care(&got, &what),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unary_ops_and_compares_match_big_reference_at_130_bits() {
+    let w = 130;
+    let max = (BigUint::from(1u8) << w) - 1u8;
+    let preds = [
+        Pred::Eq,
+        Pred::Ne,
+        Pred::Ult,
+        Pred::Ule,
+        Pred::Ugt,
+        Pred::Uge,
+        Pred::Slt,
+        Pred::Sle,
+        Pred::Sgt,
+        Pred::Sge,
+    ];
+    for a in samples_130() {
+        let ia = BigInt::from(a.clone());
+        let cases = [
+            (OpKind::Neg, residue(&-ia, w), w),
+            (OpKind::Not, &a ^ &max, w),
+            (OpKind::AndR, BigUint::from(u8::from(a == max)), 1),
+            (
+                OpKind::OrR,
+                BigUint::from(u8::from(a != BigUint::from(0u8))),
+                1,
+            ),
+            (OpKind::XorR, BigUint::from(a.count_ones() % 2), 1),
+        ];
+        for (kind, want, rw) in cases {
+            let got = unary(kind, w).eval(&[big_bits(w, &a)]);
+            assert_known(
+                &got,
+                &big_bits(rw, &want),
+                &format!("{} {a:#x}", kind.name()),
+            );
+        }
+        for b in samples_130() {
+            let (sa, sb) = (signed_big(&a, w), signed_big(&b, w));
+            for pred in preds {
+                let want = match pred {
+                    Pred::Eq => a == b,
+                    Pred::Ne => a != b,
+                    Pred::Ult => a < b,
+                    Pred::Ule => a <= b,
+                    Pred::Ugt => a > b,
+                    Pred::Uge => a >= b,
+                    Pred::Slt => sa < sb,
+                    Pred::Sle => sa <= sb,
+                    Pred::Sgt => sa > sb,
+                    Pred::Sge => sa >= sb,
+                };
+                let one = One::op(&[w, w], |ins| OpSpec::Icmp {
+                    pred,
+                    a: ins[0],
+                    b: ins[1],
+                });
+                let got = one.eval(&[big_bits(w, &a), big_bits(w, &b)]);
+                assert_known(
+                    &got,
+                    &bits(1, u128::from(want)),
+                    &format!("{pred:?} {a:#x} {b:#x}"),
+                );
+            }
+        }
+    }
 }
