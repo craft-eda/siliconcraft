@@ -2,7 +2,8 @@
 //
 // Rules (see `crates/sc-frontend/src/exchange/format.md` for the format):
 //  - modules are the distinct (definition, parameter values) pairs, in post-order of the
-//    instance tree from the tops, so callees come before callers;
+//    instance tree from the tops, so callees come before callers; a type parameter counts by its
+//    canonical type, never by the name of a typedef (two typedefs can share a name);
 //  - expressions and statements are numbered in post-order, one fresh node per use;
 //  - packed types collapse to `bits`;
 //  - a constant that slang can evaluate is sent as `const`;
@@ -2391,7 +2392,7 @@ std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
         if (p->symbol.kind == SymbolKind::Parameter)
             key += p->symbol.as<ParameterSymbol>().getValue().toString();
         else if (p->symbol.kind == SymbolKind::TypeParameter)
-            key += p->symbol.as<TypeParameterSymbol>().targetType.getType().toString();
+            key += p->symbol.as<TypeParameterSymbol>().targetType.getType().getCanonicalType().toString();
     }
     return key + ")";
 }
