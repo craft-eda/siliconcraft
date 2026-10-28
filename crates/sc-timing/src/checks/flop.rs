@@ -13,6 +13,13 @@
 //! data and a clock slew of 0 (the clock is ideal). An output port with output delay `d` is
 //! checked against its capture clock the same way, with the setup value `d` (late) and the hold
 //! value `-d` (early); see the design page `timing-engine`.
+//!
+//! The data pin of a latch is checked against the pulse whose opening edge is the next one
+//! strictly after the launch (SS92, Figure 2, p. 125): `R` is the relation to the opening
+//! edge, and the width `w` of the pulse moves it to the closing edge, where the setup and hold
+//! arcs of a latch are. So setup is at `t0 + R.setup + w` and hold at `t0 - R.hold + w`, the
+//! setup closing edge less one period. Data that arrives after the latch opens borrows time
+//! (`latch`).
 
 use sc_db::constraints::SetupHold;
 use sc_db::library::ArcKind as LibArcKind;
@@ -89,6 +96,9 @@ pub enum CheckLabel {
     LibHold,
     /// The output delay of a port.
     OutputDelay,
+    /// The time a latch borrowed after its opening edge: the setup check of a latch is
+    /// reported against the opening edge plus that time (BC09).
+    TimeBorrowed,
 }
 
 /// One way the data at an endpoint is captured: the capture clock, its edge and the parts of the
@@ -118,12 +128,21 @@ pub struct Capture {
     pub label: CheckLabel,
     /// The required time, in ps.
     pub required: f64,
+    /// For the setup check of a latch, the end of its borrow window: the closing edge plus its
+    /// latency less setup and uncertainty, in ps. `None` for any other check.
+    pub window_end: Option<f64>,
 }
 
-/// The captures of endpoint `ep` for the launch tag `tag`, with the analysis kind and the edge
-/// at the endpoint each applies to, in the order [`required_at`] merges them.
+/// The captures of endpoint `ep` for the launch tag `tag` in tag slot `slot` of its vertex,
+/// with the analysis kind and the edge at the endpoint each applies to, in the order
+/// [`required_at`] merges them. The setup check of a latch reads the late arrival of the slot.
 #[must_use]
-pub fn captures(env: &CheckEnv<'_>, ep: &Endpoint, tag: &Tag) -> Vec<(El, Rf, Capture)> {
+pub fn captures(
+    env: &CheckEnv<'_>,
+    ep: &Endpoint,
+    tag: &Tag,
+    slot: usize,
+) -> Vec<(El, Rf, Capture)> {
     let launch = Launch {
         clock: tag.clock,
         edge: tag.edge,
@@ -133,7 +152,7 @@ pub fn captures(env: &CheckEnv<'_>, ep: &Endpoint, tag: &Tag) -> Vec<(El, Rf, Ca
     if ep.kind == EndKind::Output {
         output_required(env, ep, &launch, &mut out);
     } else {
-        register_required(env, ep, &launch, ep.vertex.0 as usize, &mut out);
+        register_required(env, ep, &launch, ep.vertex.0 as usize, slot, &mut out);
     }
     out
 }
@@ -153,7 +172,7 @@ pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
         let tag = env.tags.get(env.vals.tag_slots[slot]);
         let Some(tag) = tag else { continue };
         let mut req = [[f64::NAN; 2]; 2];
-        for (el, rf, c) in captures(env, ep, &tag) {
+        for (el, rf, c) in captures(env, ep, &tag, slot) {
             merge_req(el, &mut req[el.idx()][rf.idx()], c.required);
         }
         if req.iter().flatten().any(|x| !x.is_nan()) {
@@ -215,6 +234,7 @@ fn output_required(
                 unc_delta,
                 label: CheckLabel::OutputDelay,
                 required: edge_time + latency - d.value + unc_delta,
+                window_end: None,
             },
         ));
     }
@@ -227,12 +247,42 @@ struct Launch {
     t0: f64,
 }
 
-/// The required times of a register-like endpoint for one launch tag.
+/// The setup check `c` of a latch as BC09 reports it (J. Bhasker, R. Chadha, "Static Timing
+/// Analysis for Nanometer Designs", Springer 2009, chapter 10, section 10.2, pp. 377 to 384):
+/// against the opening edge (`open_time` plus its late latency at the enable pin) plus the
+/// time borrowed, which is the arrival after the opening edge, at least 0 and at most the end
+/// of the window (`c.required`, the closing edge less setup and uncertainty). So the slack is
+/// the time to the opening edge when the data is early, 0 while it borrows, and the time past
+/// the end of the window when it is late: it passes and fails where the check at the end of
+/// the window does.
+fn borrowed(env: &CheckEnv<'_>, c: Capture, open_time: f64, arrival: f64) -> Capture {
+    let (open_edge, open_pin) = (c.edge.flip(), c.pin_edge.flip());
+    let ck = c.ck;
+    let latency = source_latency(env.res, c.clock, open_edge, El::Late)
+        + network_latency(env.res, ck, c.clock, open_pin, El::Late);
+    let opens = open_time + latency;
+    let borrow = (arrival - opens).max(0.0).min(c.required - opens);
+    Capture {
+        edge: open_edge,
+        pin_edge: open_pin,
+        edge_time: open_time,
+        latency,
+        check_delta: borrow,
+        unc_delta: 0.0,
+        label: CheckLabel::TimeBorrowed,
+        required: open_time + latency + borrow + 0.0,
+        window_end: Some(c.required),
+        ..c
+    }
+}
+
+/// The required times of a register-like endpoint for one launch tag in tag slot `slot`.
 fn register_required(
     env: &CheckEnv<'_>,
     ep: &Endpoint,
     launch: &Launch,
     vertex: usize,
+    slot: usize,
     out: &mut Vec<(El, Rf, Capture)>,
 ) {
     for &arc in &ep.check {
@@ -254,20 +304,24 @@ fn register_required(
             } else {
                 pin_edge.flip()
             };
-            let rel = env.rel.get(launch.clock, launch.edge, clock, cap_edge);
+            // A latch captures in the pulse whose opening edge is the next one strictly after
+            // the launch (SS92, Figure 2, p. 125: `E_ij` is the time to the next start of
+            // phase `j`, a full period for the same phase), and checks setup at the closing
+            // edge of that pulse, `width` after its opening; hold is one period before. A flop
+            // captures at the next capture edge strictly after the launch.
+            let (rel, width) = if ep.kind == EndKind::LatchD {
+                let c = &env.res.clocks[clock.0 as usize];
+                let open = cap_edge.flip();
+                (
+                    env.rel.get(launch.clock, launch.edge, clock, open),
+                    (first_edge(c, cap_edge) - first_edge(c, open)).rem_euclid(c.period),
+                )
+            } else {
+                (env.rel.get(launch.clock, launch.edge, clock, cap_edge), 0.0)
+            };
             let lat = |el| {
                 source_latency(env.res, clock, cap_edge, el)
                     + network_latency(env.res, Some(ck), clock, pin_edge, el)
-            };
-            // A latch is checked against the edge that opens it, as if its data had to be there
-            // before it opens, and its hold is checked at the closing edge after the launch: no time
-            // borrowing (`TIM0502`). The opening edge is the other edge
-            // of the clock, `open_width` before the closing edge in the period.
-            let open_width = if ep.kind == EndKind::LatchD && is_setup {
-                let c = &env.res.clocks[clock.0 as usize];
-                (first_edge(c, cap_edge) - first_edge(c, cap_edge.flip())).rem_euclid(c.period)
-            } else {
-                0.0
             };
             // The data slew of the side: late for setup, early for hold.
             let el = if is_setup { El::Late } else { El::Early };
@@ -293,27 +347,15 @@ fn register_required(
                 };
                 let (edge_time, check_delta, unc_delta, label, lat_el) = if is_setup {
                     (
-                        launch.t0 + rel.setup - open_width,
+                        launch.t0 + rel.setup + width,
                         -value,
                         -unc,
                         CheckLabel::LibSetup,
                         El::Early,
                     )
-                } else if ep.kind == EndKind::LatchD {
-                    // The latest hold edge: the closing edge that follows the launch, one
-                    // capture period after the usual hold edge, so data that arrives while
-                    // the latch is open counts as too early.
-                    let period = env.res.clocks[clock.0 as usize].period;
-                    (
-                        launch.t0 + (period - rel.hold),
-                        value,
-                        unc,
-                        CheckLabel::LibHold,
-                        El::Late,
-                    )
                 } else {
                     (
-                        launch.t0 - rel.hold,
+                        launch.t0 - rel.hold + width,
                         value,
                         unc,
                         CheckLabel::LibHold,
@@ -321,22 +363,26 @@ fn register_required(
                     )
                 };
                 let latency = lat(lat_el);
-                out.push((
-                    el,
-                    rf,
-                    Capture {
-                        clock,
-                        edge: cap_edge,
-                        pin_edge,
-                        ck: Some(ck),
-                        edge_time,
-                        latency,
-                        check_delta,
-                        unc_delta,
-                        label,
-                        required: edge_time + latency + check_delta + unc_delta,
-                    },
-                ));
+                let c = Capture {
+                    clock,
+                    edge: cap_edge,
+                    pin_edge,
+                    ck: Some(ck),
+                    edge_time,
+                    latency,
+                    check_delta,
+                    unc_delta,
+                    label,
+                    required: edge_time + latency + check_delta + unc_delta,
+                    window_end: None,
+                };
+                let c = if ep.kind == EndKind::LatchD && is_setup {
+                    let arrival = env.vals.arrival[Values::time_ix(slot, El::Late, rf)];
+                    borrowed(env, c, launch.t0 + rel.setup, arrival)
+                } else {
+                    c
+                };
+                out.push((el, rf, c));
             }
         }
     }

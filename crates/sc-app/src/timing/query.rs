@@ -96,7 +96,8 @@ pub struct LaunchOut {
     pub clock: String,
     /// The edge of the clock at its source, `rise` or `fall`.
     pub edge: String,
-    /// `input_port`, `register` or `clock_data`.
+    /// `input_port`, `register`, `clock_data` or `latch_borrow` (the data pin of a latch that
+    /// borrowed time).
     pub kind: String,
     /// The first pin of the path.
     pub start: String,
@@ -110,6 +111,8 @@ pub struct LaunchOut {
     pub latency: f64,
     /// The input delay of an input port in ps.
     pub ext_delay: Option<f64>,
+    /// The time a latch borrowed after its opening edge in ps.
+    pub borrow: Option<f64>,
 }
 
 /// The capture side of a path.
@@ -125,7 +128,8 @@ pub struct CaptureOut {
     pub name: String,
     /// The library cell of a register.
     pub cell: Option<String>,
-    /// `lib_setup`, `lib_hold` or `output_delay`.
+    /// `lib_setup`, `lib_hold`, `output_delay` or `time_borrowed` (the setup check of a latch,
+    /// against the opening edge plus the time borrowed).
     pub check: String,
     /// The time of the capture edge in ps, without latency.
     pub edge_time: f64,
@@ -181,6 +185,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
                 StartKind::InputPort => "input_port",
                 StartKind::Register(_) => "register",
                 StartKind::ClockData => "clock_data",
+                StartKind::LatchBorrow => "latch_borrow",
             }
             .to_owned(),
             start: t.name(l.start),
@@ -189,6 +194,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
             clock_time: z(l.clock_time),
             latency: z(l.latency),
             ext_delay: l.ext_delay.map(z),
+            borrow: l.borrow.map(z),
         },
         capture: p.capture.as_ref().map(|c| {
             let cap = &c.capture;
@@ -208,6 +214,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
                     CheckLabel::LibSetup => "lib_setup",
                     CheckLabel::LibHold => "lib_hold",
                     CheckLabel::OutputDelay => "output_delay",
+                    CheckLabel::TimeBorrowed => "time_borrowed",
                 }
                 .to_owned(),
                 edge_time: z(cap.edge_time),

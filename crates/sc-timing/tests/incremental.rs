@@ -56,6 +56,11 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
                    set_output_delay 150 -clock clk [get_ports out*]\n\
                    set_load 10 [get_ports out*]\n";
 
+/// The clock of the latches of the designs with latches: open from 100 to 1100, so data
+/// launched at 0 by `clk` arrives after it opens and the latches borrow.
+const LATCH_SDC: &str = "set_units -time ps -capacitance fF\n\
+                         create_clock -name lclk -period 2000 -waveform {100 1100} [get_ports lclk]\n";
+
 const INPUTS: usize = 200;
 const OUTPUTS: usize = 100;
 const SIDE: i32 = 2_000_000;
@@ -75,10 +80,17 @@ struct Design {
 
 /// A random layered netlist of `cells` library cells, one in ten a flop, from `seed`, in the
 /// library set `libs`. Every gate reads nets made before it. All cells and I/O pins are placed.
-#[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
+    design_with(cells, seed, libs, false)
+}
+
+/// [`design`], and with `latches` one cell in ten a latch on the clock `lclk` of
+/// `LATCH_SDC`.
+#[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
+fn design_with(cells: usize, seed: u64, libs: LibSet, latches: bool) -> Design {
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -108,6 +120,19 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
         clk_net,
         Point { x: 0, y: 0 },
     ));
+    let lclk_net = if latches {
+        let n = t.add_net("n_lclk", top).unwrap();
+        io.push(port(
+            &mut t,
+            "lclk",
+            PortDir::Input,
+            n,
+            Point { x: 0, y: 10 },
+        ));
+        n
+    } else {
+        clk_net
+    };
     let mut nets = Vec::new();
     for i in 0..INPUTS {
         let n = t.add_net(&format!("n_in{i}"), top).unwrap();
@@ -128,7 +153,17 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
         };
-        let inst = if i % 10 == 9 {
+        let inst = if latches && i % 10 == 4 {
+            let inst = t
+                .add_inst(&format!("l{i}"), top, MasterRef::LibCell(latch))
+                .unwrap();
+            let d = nets[rng.below(nets.len())];
+            for (p, n) in [("GATE", lclk_net), ("D", d), ("Q", out)] {
+                let pin = t.add_pin(inst, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+            inst
+        } else if i % 10 == 9 {
             let inst = t
                 .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
                 .unwrap();
@@ -170,6 +205,10 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
     }
     t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
         .unwrap();
+    if latches {
+        t.add_constraints("l.sdc", common::sdc(LATCH_SDC, "l.sdc"))
+            .unwrap();
+    }
     let _ = t.commit("netlist");
     Design {
         db,
@@ -365,6 +404,7 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
     for r in t.summary(SC).unwrap() {
         bits.extend([r.wns.to_bits(), r.tns.to_bits(), u64::from(r.violators)]);
     }
+    bits.push(u64::from(t.latch_rounds().unwrap()));
     let notes = format!("{:?}", t.notes().unwrap());
     let _ = writeln!(text, "{notes}\n{:?}", t.path_notes());
     let tags = t.tags().unwrap();
@@ -434,15 +474,40 @@ fn libs() -> LibSet {
 /// answers one lazy query, which leaves the rest of the frontier pending for the next sync.
 /// After every `every`th edit, and after the last, the query is compared with a fresh timer
 /// and so is every stored value; at the end every value through the readers too.
-fn run_edits(cells: usize, edits: &[Edit], seed: u64, correlate: bool, wires: bool, every: usize) {
+fn run_edits(
+    cells: usize,
+    edits: &[Edit],
+    seed: u64,
+    correlate: bool,
+    wires: bool,
+    every: usize,
+    latches: bool,
+) {
     // Without wires the loads of the nets set the delays; with them the wire model does.
     let k = TimingKnobs {
         wire: if wires { "steiner" } else { "none" }.to_owned(),
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
-    let mut d = design(cells, seed, libs());
+    let mut d = design_with(cells, seed, libs(), latches);
     let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
+    // The latches borrow: the iteration has more than one round and some setup path starts at
+    // a latch that borrowed.
+    let rounds = t.latch_rounds().unwrap();
+    assert_eq!(latches, rounds > 1, "{rounds} rounds");
+    let f = PathFilter {
+        clock: None,
+        endpoint: None,
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    let borrowed = t
+        .critical_paths(1_000, &f)
+        .unwrap()
+        .iter()
+        .any(|p| p.launch.kind == sc_timing::path::StartKind::LatchBorrow);
+    assert_eq!(latches, borrowed);
     for (i, &e) in edits.iter().enumerate() {
         apply(&mut d, e);
         t.sync(&d.db, &Job::new(None)).unwrap();
@@ -487,7 +552,23 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5);
+        run_edits(2_000, &edits, seed, correlate, wires, 5, false);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+
+    /// The same with one cell in ten a latch: after a change the time borrowing iteration
+    /// runs again from no borrow, so the timer still reads what a fresh timer reads.
+    #[test]
+    fn incremental_equals_full_with_latches(
+        edits in prop::collection::vec(arb_edit(), 30),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        run_edits(2_000, &edits, seed, correlate, wires, 5, true);
     }
 }
 
@@ -503,7 +584,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(5_000, &edits, seed, correlate, wires, 1);
+        run_edits(5_000, &edits, seed, correlate, wires, 1, false);
     }
 }
 
@@ -555,6 +636,31 @@ fn undo_redo_equals_full() {
     let s = t.incr_stats();
     assert_eq!(s.rebuilds, 0, "{s:?}");
     assert!(s.forward > 0 && s.backward > 0, "{s:?}");
+}
+
+/// The measurement behind `timing.latch_iterations`: the rounds the time borrowing iteration
+/// needs on random designs with one cell in ten a latch, by size and seed, in both delay
+/// modes, without and with wires. Prints one line per design.
+#[test]
+#[ignore = "measurement; run with --run-ignored and --no-capture"]
+fn measure_latch_rounds() {
+    for cells in [2_000, 20_000] {
+        for seed in 0..8 {
+            for (mode, wire) in [("estimate", "none"), ("correlate", "steiner")] {
+                let k = TimingKnobs {
+                    wire: wire.to_owned(),
+                    latch_iterations: 64,
+                    ..knobs(mode)
+                };
+                let d = design_with(cells, seed, libs(), true);
+                let mut t = fresh(&d.db, &k);
+                println!(
+                    "cells {cells} seed {seed} {mode} {wire}: {} rounds",
+                    t.latch_rounds().unwrap()
+                );
+            }
+        }
+    }
 }
 
 /// Compaction renumbers the rows and starts the change log again, so the next sync builds the

@@ -33,6 +33,7 @@ use sc_db::{Db, Snapshot};
 use sc_kernel::{Job, for_chunks_mut};
 
 use crate::checks::flop::{CheckEnv, required_at};
+use crate::checks::latch::{Seeds, behind, changed, initial};
 use crate::codes::{CACHE_MISMATCH, INCR_MISMATCH};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
@@ -42,13 +43,13 @@ use crate::prop::fwd::{eval, id_row};
 use crate::prop::wire::{WireIn, rebuild_nets};
 use crate::prop::{Arr, VOut};
 use crate::source::{PinKind, SrcPin};
-use crate::timer::{Timer, invariant, net_load};
+use crate::timer::{Step, Timer, invariant, net_load};
 use crate::types::{El, Rf, TagId, VertexId};
 use crate::wire::steiner::Lut;
 
 pub mod dirty;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use dirty::{Local, Plan, Rebuild, classify};
 
@@ -63,6 +64,8 @@ pub(crate) struct Pending {
     pub(crate) bwd: BTreeSet<u32>,
     /// The notes must be made again once everything is up to date.
     pub(crate) notes: bool,
+    /// The time borrowing of latches must run again from the first departures (`checks::latch::initial`).
+    pub(crate) latches: bool,
 }
 
 /// What the syncs and the incremental updates of a timer did. The counts of computed
@@ -206,7 +209,7 @@ impl Timer {
         if self.stale {
             return self.update_full(job);
         }
-        self.forward_until(u32::MAX, job)?;
+        self.forward_all(job)?;
         self.refresh_endpoints(job)?;
         self.backward_down_to(0, job)?;
         if self.pending.notes {
@@ -255,6 +258,10 @@ impl Timer {
         if (v.0 as usize) >= self.graph.vertices() {
             return Ok(());
         }
+        // The borrow of a latch reads arrivals at any level and sets outputs at level 0.
+        if self.pending.latches && !self.latches.is_empty() {
+            return self.forward_all(&Job::new(None));
+        }
         let end = self.graph.level_range(self.level_of(v.0)).end;
         self.forward_until(end, &Job::new(None))
     }
@@ -266,13 +273,92 @@ impl Timer {
         if self.stale {
             return self.update_full(&job);
         }
-        self.forward_until(u32::MAX, &job)?;
+        self.forward_all(&job)?;
         self.refresh_endpoints(&job)?;
         if (v.0 as usize) >= self.graph.vertices() {
             return Ok(());
         }
         let start = self.graph.level_range(self.level_of(v.0)).start;
         self.backward_down_to(start, &job)
+    }
+
+    /// Computes the whole forward frontier and, after a change, the time borrowing of latches.
+    fn forward_all(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        if self.pending.latches && !self.latches.is_empty() {
+            self.settle_latches(job)
+        } else {
+            self.pending.latches = false;
+            self.forward_until(u32::MAX, job)
+        }
+    }
+
+    /// The time borrowing iteration of `checks::latch` over the incremental forward
+    /// propagation. It starts from the first departures (`checks::latch::initial`), as a full update does, and runs the same rounds:
+    /// a round propagates the frontier (the changes of the sync, then the outputs of the
+    /// latches whose borrow changed) to the end, and `Timer::latch_step` decides on the next.
+    /// The values after each round are those of a full forward pass with its borrows, so the
+    /// rounds, the borrows and the final values are those of a full update, bit for bit.
+    ///
+    /// The flag that asks for the iteration is cleared only when it ends, so an error in a
+    /// round (a spent job) leaves it set and the next update runs the iteration again from no
+    /// borrow.
+    fn settle_latches(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        let fulls = self.full_runs;
+        let start = initial(
+            &self.check_env_of(&self.tags, &self.vals),
+            &self.latches,
+            &self.endpoints,
+        );
+        self.reseed(start);
+        self.unsettled.clear();
+        self.clipped.clear();
+        let mut untimed = Vec::new();
+        let mut round = 0;
+        loop {
+            round += 1;
+            self.forward_until(u32::MAX, job)?;
+            if self.full_runs != fulls {
+                // The tags changed and a full update ran the iteration itself.
+                return Ok(());
+            }
+            match self.latch_step(&self.tags, &self.vals, round) {
+                Step::Settled => break,
+                Step::Round(next, clipped) => {
+                    self.reseed(next);
+                    self.clip_more(&clipped);
+                }
+                Step::Stop(unsettled) => {
+                    untimed = behind(&self.graph, &self.latches, &unsettled, &self.ep_of);
+                    self.unsettled = unsettled;
+                    break;
+                }
+            }
+        }
+        // The endpoints that become or stop being not timed get their check again.
+        let flipped: Vec<u32> = {
+            let (a, b): (BTreeSet<u32>, BTreeSet<u32>) = (
+                self.untimed.iter().copied().collect(),
+                untimed.iter().copied().collect(),
+            );
+            a.symmetric_difference(&b).copied().collect()
+        };
+        self.pending.ends.extend(flipped);
+        self.untimed = untimed;
+        self.latch_rounds = round;
+        self.pending.notes = true;
+        self.pending.latches = false;
+        Ok(())
+    }
+
+    /// Takes the borrows `next` and marks the outputs of the latches whose borrow changed.
+    fn reseed(&mut self, next: Seeds) {
+        let moved = changed(&self.seeds, &next);
+        for l in &self.latches {
+            if moved.binary_search(&l.d.0).is_ok() {
+                self.pending.fwd.extend(l.outs.iter().map(|q| q.0));
+            }
+        }
+        self.seeds = next;
     }
 
     /// Computes the forward frontier below vertex `end`, a level at a time.
@@ -417,8 +503,12 @@ impl Timer {
             });
             rows
         };
-        for (e, row) in ends.into_iter().zip(rows) {
+        for (e, mut row) in ends.into_iter().zip(rows) {
             let ei = e as usize;
+            // An endpoint behind a latch whose borrow did not settle is not timed.
+            if self.untimed.binary_search(&e).is_ok() {
+                row.clear();
+            }
             if !same_rows(&self.init[ei], &row) {
                 self.init[ei] = row;
                 self.pending.bwd.insert(self.endpoints[ei].vertex.0);
@@ -663,6 +753,7 @@ impl Timer {
             self.pending.fwd.extend(verts);
             self.pending.ends.extend(ends);
             self.pending.notes = true;
+            self.pending.latches = true;
         }
         Ok(())
     }
@@ -681,7 +772,8 @@ impl Timer {
     }
 
     /// The first value that differs from `full`: the tags, then each vertex in order (its
-    /// tags, arrivals, required times and slews), then the notes.
+    /// tags, arrivals, required times and slews), then the rounds of the latch iteration and
+    /// the notes.
     fn value_difference(&self, full: &Timer) -> Option<String> {
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
@@ -751,6 +843,13 @@ impl Timer {
                     }
                 }
             }
+        }
+        if self.latch_rounds != full.latch_rounds {
+            return both(
+                "the number of rounds of the latch iteration".to_owned(),
+                &self.latch_rounds,
+                &full.latch_rounds,
+            );
         }
         let (na, nb): (Vec<String>, Vec<String>) = (
             self.notes.iter().map(|d| format!("{d:?}")).collect(),

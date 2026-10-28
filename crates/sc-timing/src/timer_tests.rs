@@ -24,8 +24,7 @@ use sc_kernel::Job;
 
 use crate::codes::{
     ARC_MODEL_BAD, CHECK_KIND_MISSING, CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE,
-    CLOCK_WAVEFORM_BAD, INPUT_DELAY_DROPPED, LATCH_PESSIMISTIC, NO_LAUNCH, UNCONSTRAINED,
-    WIRE_NOT_PLACED,
+    CLOCK_WAVEFORM_BAD, INPUT_DELAY_DROPPED, NO_LAUNCH, UNCONSTRAINED, WIRE_NOT_PLACED,
 };
 use crate::delay::testlib::{a_y, library, master, pin, set};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -274,13 +273,27 @@ fn rise_only() -> sc_db::library::Master {
 
 /// A latch: `D` (0), `G` (1), `Q` (2).
 fn latch() -> sc_db::library::Master {
+    latch_with("LAT", inv_tables())
+}
+
+/// The data-to-output delay of `LATF`: it falls with the input slew `s` (load `c`).
+pub(crate) fn latf_d(rise: bool, s: f64, c: f64) -> f64 {
+    if rise {
+        40.0 - 0.5 * s + 2.0 * c
+    } else {
+        44.0 - 0.5 * s + 2.5 * c
+    }
+}
+
+/// A latch `name` with the data-to-output tables `dq`.
+fn latch_with(name: &str, dq: Nldm) -> sc_db::library::Master {
     use sc_db::library::PinDirection::{Input, Output};
     let var = |p| Function::TruthTable {
         vars: vec![FnVar::Pin(p)],
         bits: 0b10,
     };
     let mut m = master(
-        "LAT",
+        name,
         vec![
             pin("D", Input, 1.5, None, None),
             pin("G", Input, 1.0, None, None),
@@ -288,7 +301,7 @@ fn latch() -> sc_db::library::Master {
         ],
         vec![
             arc(1, 2, ArcKind::RisingEdge, Sense::Non, ckq_tables()),
-            arc(0, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(0, 2, ArcKind::Combinational, Sense::Positive, dq),
             arc(1, 0, ArcKind::SetupFalling, Sense::Non, setup_tables()),
             arc(1, 0, ArcKind::HoldFalling, Sense::Non, hold_tables()),
         ],
@@ -312,7 +325,8 @@ fn shaped(mut p: MasterPin) -> MasterPin {
     p
 }
 
-/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `NU`,
+/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFS` (no hold arc), `ICG`, `INV`, `LAT`,
+/// `LATF` (a latch whose data-to-output delay falls with the slew), `NU`,
 /// `OR2`, `RO` (rising output edge only).
 pub(crate) fn libs() -> LibSet {
     let inv = master(
@@ -343,6 +357,16 @@ pub(crate) fn libs() -> LibSet {
             clock_gate(),
             inv,
             latch(),
+            latch_with(
+                "LATF",
+                Nldm {
+                    cell_rise: Some(delay_table(|s, c| latf_d(true, s, c))),
+                    cell_fall: Some(delay_table(|s, c| latf_d(false, s, c))),
+                    rise_transition: Some(delay_table(|s, c| inv_s(true, s, c))),
+                    fall_transition: Some(delay_table(|s, c| inv_s(false, s, c))),
+                    ..Nldm::default()
+                },
+            ),
             nu,
             gate2("OR2"),
             rise_only(),
@@ -377,9 +401,14 @@ pub(crate) type Insts<'a> = &'a [(&'a str, &'a str, &'a [(&'a str, &'a str)])];
 pub(crate) type Ports<'a> = &'a [(&'a str, PortDir, &'a str)];
 
 pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
+    design_db(insts, ports).snapshot()
+}
+
+/// [`design`] in its database, for the tests of incremental updates.
+pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let libs = libs();
     let cells: Vec<(String, LibCellId)> = [
-        "AND2", "DFF", "DFFN", "DFFS", "ICG", "INV", "LAT", "NU", "OR2", "RO",
+        "AND2", "DFF", "DFFN", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
     ]
     .iter()
     .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))
@@ -421,7 +450,7 @@ pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
         .unwrap();
     }
     let _ = t.commit("design");
-    db.snapshot()
+    db
 }
 
 pub(crate) fn parse(text: &str) -> Constraints {
@@ -512,7 +541,7 @@ pub(crate) fn at(t: &mut Timer, name: &str) -> crate::types::VertexId {
     t.vertex(name).unwrap_or_else(|| panic!("no pin {name}"))
 }
 
-fn late(t: &mut Timer, name: &str) -> [f64; 2] {
+pub(crate) fn late(t: &mut Timer, name: &str) -> [f64; 2] {
     let v = at(t, name);
     let a = t.arrival(v, SC).unwrap();
     assert_eq!(a.len(), 1, "{name}: {a:?}");
@@ -1120,74 +1149,6 @@ fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
     assert_eq!(
         e.message,
         "clock `clk`: its waveform has 3 edges, not a positive even number"
-    );
-}
-
-/// A latch is checked at the edge that opens it: with the clock high from 0 to 500 and data at
-/// the latch input at 450, a latch that borrowed time would pass the data on at 450, and a path
-/// behind it of 900 ps would miss the capture at 1000. With no borrowing the data is late for the
-/// opening edge at 0, and the slack at the latch is negative.
-#[test]
-fn a_latch_is_checked_at_its_opening_edge_and_the_timer_warns() {
-    let snap = design(
-        &[("u_l", "LAT", &[("D", "n_d"), ("G", "n_clk"), ("Q", "n_q")])],
-        &[
-            ("clk", PortDir::Input, "n_clk"),
-            ("din", PortDir::Input, "n_d"),
-            ("dout", PortDir::Output, "n_q"),
-        ],
-    );
-    let sdc = format!(
-        "{HEAD}set_input_delay 450 -clock clk [get_ports din]\n\
-         set_input_transition 20 [get_ports din]\n\
-         set_output_delay 900 -clock clk [get_ports dout]\n\
-         set_load 4 [get_ports dout]\n"
-    );
-    let (mut t, diags) = timer(&snap, &sdc);
-    let w = only(&diags, LATCH_PESSIMISTIC.as_str());
-    assert_eq!(w.severity(), Severity::Warning);
-    assert_eq!(
-        w.message,
-        "1 latches are timed without time borrowing: the data must arrive before the latch \
-         opens, so slacks through them are pessimistic; first: `u_l`"
-    );
-    // Required = launch 0 + 500 (closing edge) - 500 (open for 500) - setup; arrival 450.
-    let d = at(&mut t, "u_l/D");
-    let slack = t.slack(d, SC, El::Late).unwrap().unwrap();
-    close2(
-        slack,
-        [
-            -setup(true, 20.0, 0.0) - 450.0,
-            -setup(false, 20.0, 0.0) - 450.0,
-        ],
-    );
-    assert!(slack[0] < 0.0 && slack[1] < 0.0);
-    // Hold is checked at the closing edge after the launch, 500, so data at 450 is too early.
-    let hold_slack = t.slack(d, SC, El::Early).unwrap().unwrap();
-    close2(
-        hold_slack,
-        [
-            450.0 - 500.0 - hold(true, 20.0),
-            450.0 - 500.0 - hold(false, 20.0),
-        ],
-    );
-    assert!(hold_slack[0] < 0.0 && hold_slack[1] < 0.0);
-    // Q only has the launch from the enable: one tag, the clock rise.
-    let q = at(&mut t, "u_l/Q");
-    let arr = t.arrival(q, SC).unwrap();
-    assert_eq!(arr.len(), 1);
-    close2(
-        arr[0].1[El::Late.idx()],
-        [ckq_d(true, 0.0, 4.0), ckq_d(false, 0.0, 4.0)],
-    );
-    // The data pin is an endpoint of its own kind.
-    let kinds: Vec<_> = t.endpoints().iter().map(|e| e.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            crate::checks::EndKind::LatchD,
-            crate::checks::EndKind::Output
-        ]
     );
 }
 

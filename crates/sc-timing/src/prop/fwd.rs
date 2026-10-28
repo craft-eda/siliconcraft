@@ -8,7 +8,9 @@
 //!
 //! - Startpoints. The clock pin of a register has an ideal arrival (the edge time plus the
 //!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
-//!   output. An input port starts a path for each input delay, with the delay of its driving
+//!   output. The data-to-output arc of a latch starts its output at the time its data leaves
+//!   the data pin in the round before (`checks::latch`): late when the latch borrows, early
+//!   always. An input port starts a path for each input delay, with the delay of its driving
 //!   cell (if any) added. A clock-network pin has no data arrival.
 //! - Merge. Arrivals with equal tags merge into one slot (late takes the larger, early the
 //!   smaller). The slew of a vertex is one value per analysis kind and edge: the largest over
@@ -308,7 +310,9 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             }
             ArcKind::Cell(m) => {
                 let Some(rec) = env.rec(m) else { continue };
-                if g.arcs.cut[ai] {
+                if g.arcs.cut[ai] && rec.kind == LibArcKind::Combinational {
+                    borrow(env, rec, u, vi, a, &mut out);
+                } else if g.arcs.cut[ai] {
                     launch(env, rec, u, vi, a, &mut out);
                 } else if !env
                     .clk
@@ -327,7 +331,6 @@ fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut V
     let pin_edge = match rec.kind {
         LibArcKind::RisingEdge => Rf::Rise,
         LibArcKind::FallingEdge => Rf::Fall,
-        // The data-to-output arc of a latch carries no arrival (`TIM0502`).
         _ => return,
     };
     let uid = VertexId(u32::try_from(u).unwrap_or(NONE));
@@ -353,6 +356,113 @@ fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut V
                     at + r.delay,
                 );
                 merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
+            }
+        }
+    }
+    out.arcs.push((a.0, ad));
+}
+
+/// The input slews at which the early delay of arc `rec` for output edge `out_rf` is smallest
+/// over the slews `[0, top]`, in ascending order: 0, `top` and the points between them where
+/// the delay can turn. The delay table holds values at the points of its `input_net_transition`
+/// axis (Liberty Reference Manual R-2020.09, `lu_table_template` group, p. 65, and `cell_rise`
+/// group, p. 349), and the lookup is linear between them and beyond them (`delay::nldm`), so at
+/// a fixed load the delay is piecewise linear in the slew with its corners at the axis points.
+/// The fitted delay of estimate mode is `c*s + e*ln(s)` in the slew, clipped to its sampled
+/// slew range, so its corners are the ends of that range and the turning point `-e/c`. The
+/// smallest delay over the range is at one of these slews.
+fn slew_corners(env: &Env<'_>, rec: &ArcRec, out_rf: Rf, top: f64) -> Vec<f64> {
+    let mut xs = vec![0.0, top];
+    if let Some(t) = &rec.delay[out_rf.idx()] {
+        let data = &env.lib.data;
+        let slew = sc_db::library::TableVar::InputSlewPs;
+        if t.var1 == Some(slew) {
+            xs.extend_from_slice(&data[t.i1.start as usize..t.i1.end as usize]);
+        } else if t.var2 == Some(slew) {
+            xs.extend_from_slice(&data[t.i2.start as usize..t.i2.end as usize]);
+        }
+    }
+    if let Some(f) = env.lib.fit_of(rec) {
+        let fit = match out_rf {
+            Rf::Rise => f.rise.as_ref(),
+            Rf::Fall => f.fall.as_ref(),
+        };
+        if let Some(fit) = fit {
+            xs.extend([fit.slew_lo_ps, fit.slew_hi_ps]);
+            if fit.c != 0.0 {
+                xs.push(-fit.e_ps / fit.c);
+            }
+        }
+    }
+    xs.retain(|x| x.is_finite() && (0.0..=top).contains(x));
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    xs
+}
+
+/// The data-to-output arc of a latch: the data leaves the data pin at the times the seed of
+/// the latch gives (its departures in the round before), in the frame of the output tag.
+/// Late, only a latch that borrows has a time, and the delay is at the late slew of the data
+/// pin. Early, the data leaves at its arrival or the opening edge, the later, and the delay
+/// and output slew are the smallest over the slews from 0 to the largest early slew the data
+/// pin had (`slew_corners`), so they are never later than at the real slew whatever way the
+/// table runs; the result merges with the enable-to-output launch by the minimum
+/// (`checks::latch`). A latch without a seed gives no arrival.
+fn borrow(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut VOut) {
+    let mut ad = NAN_DELAY;
+    if let Some(seed) = env.seeds.get(&u32::try_from(u).unwrap_or(NONE)) {
+        for el in El::ALL {
+            for in_rf in Rf::ALL {
+                let s_in = seed.slew[el.idx()][in_rf.idx()];
+                if !s_in.is_finite()
+                    || seed
+                        .tags
+                        .iter()
+                        .all(|t| t.at[el.idx()][in_rf.idx()].is_nan())
+                {
+                    continue;
+                }
+                for &out_rf in out_edges(rec.sense, in_rf) {
+                    let r = if el == El::Late {
+                        eval_cell(env, rec, v, s_in, el, out_rf, out)
+                    } else {
+                        let mut best: Option<ArcOut> = None;
+                        for x in slew_corners(env, rec, out_rf, s_in) {
+                            let Some(r) = eval_cell(env, rec, v, x, el, out_rf, out) else {
+                                continue;
+                            };
+                            best = Some(match best {
+                                None => r,
+                                Some(b) => ArcOut {
+                                    delay: b.delay.min(r.delay),
+                                    slew: b.slew.min(r.slew),
+                                    clamped: if r.delay < b.delay {
+                                        r.clamped
+                                    } else {
+                                        b.clamped
+                                    },
+                                },
+                            });
+                        }
+                        best
+                    };
+                    let Some(r) = r else {
+                        continue;
+                    };
+                    out.clamped += u32::from(r.clamped);
+                    ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
+                    merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
+                    for l in &seed.tags {
+                        let x = l.at[el.idx()][in_rf.idx()];
+                        if x.is_finite() {
+                            merge_into(
+                                el,
+                                &mut entry(out, l.tag)[el.idx()][out_rf.idx()],
+                                x + r.delay,
+                            );
+                        }
+                    }
+                }
             }
         }
     }

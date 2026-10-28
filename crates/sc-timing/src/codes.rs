@@ -114,8 +114,8 @@ pub const CLOCK_WAVEFORM_BAD: Code = Code::error("TIM0277");
 pub const CLOCK_MULTI_PULSE: Code = Code::error("TIM0278");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
-/// Latches are timed without time borrowing, so their slacks are pessimistic.
-pub const LATCH_PESSIMISTIC: Code = Code::warning("TIM0502");
+// `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
+// borrows time at latches.
 /// Endpoints are checked for one of setup and hold only.
 pub const CHECK_KIND_MISSING: Code = Code::note("TIM0503");
 /// An input delay is dropped because its driving cell has no table for the edge.
@@ -124,6 +124,11 @@ pub const INPUT_DELAY_DROPPED: Code = Code::warning("TIM0504");
 pub const COMMON_PERIOD_LONG: Code = Code::note("TIM0506");
 /// Endpoints with a capture clock that no launch reaches have no slack.
 pub const NO_LAUNCH: Code = Code::note("TIM0505");
+/// The time borrowing of latches still changed after `timing.latch_iterations` rounds.
+pub const LATCH_UNSETTLED: Code = Code::warning("TIM0507");
+/// Latches on a loop of latches with no fixed point have their borrow clipped at the end of the
+/// window.
+pub const LATCH_LOOP_CLIPPED: Code = Code::warning("TIM0508");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -569,18 +574,6 @@ pub const CODES: &[CodeInfo] = &[
                       gives the count and names the first ten. Severity: note.",
     },
     CodeInfo {
-        code: LATCH_PESSIMISTIC,
-        summary: "latches timed without borrowing: slacks are pessimistic",
-        explanation: "The timer does not model time borrowing (#203). The setup check at the \
-                      data pin of a latch is made against the edge that opens the latch, so \
-                      the data must arrive before the latch opens, and the hold check against \
-                      the closing edge that follows the launch, so data that arrives while \
-                      the latch is open is too early. The output of the latch starts a new \
-                      path at its opening edge and the data-to-output arcs carry no arrival. \
-                      Setup and hold slacks of paths through latches are pessimistic. The \
-                      message gives the count and names the first latches. Severity: warning.",
-    },
-    CodeInfo {
         code: COMMON_PERIOD_LONG,
         summary: "clocks with a very long common period",
         explanation: "The least common period of these two clocks is more than 1000 times the \
@@ -623,6 +616,32 @@ pub const CODES: &[CodeInfo] = &[
                       or an input delay reaches them, so they have no arrival and no slack. \
                       They never enter the worst or total negative slack. The message gives \
                       the count and names the first ten. Severity: note.",
+    },
+    CodeInfo {
+        code: LATCH_UNSETTLED,
+        summary: "latch time borrowing did not settle",
+        explanation: "The time borrowing of latches is an iteration of rounds, each a forward \
+                      pass and the departures of every latch from it, that stops when a round \
+                      changes no departure. Here the departures still changed after as many \
+                      rounds as there are latches plus `timing.latch_iterations`, for example \
+                      around a loop of latches whose slews settle slowly. The values behind \
+                      those latches are not final, so every endpoint in their fan-out is not \
+                      timed: it has no slack and is counted with the endpoints not timed. The \
+                      message gives the number of rounds, of latches that still changed and of \
+                      endpoints not timed, and names the first ten latches. Raise \
+                      `timing.latch_iterations` or check the loop. Severity: warning.",
+    },
+    CodeInfo {
+        code: LATCH_LOOP_CLIPPED,
+        summary: "latch loop with no fixed point: borrow clipped at the window end",
+        explanation: "After one round of the time borrowing iteration per latch, the late \
+                      departure of these latches still rose. A loop of latches whose delay is \
+                      more than its clock allows has no solution (SS92 Lemma 2.7): each round \
+                      would push the departure later. The timer clips the departure at the end \
+                      of the borrow window (the closing edge less setup and uncertainty, SS92 \
+                      Section 5), so the setup check of the latch fails, and goes on. The \
+                      failure is in the worst and total negative slack. The message gives the \
+                      count and names the first ten latches. Severity: warning.",
     },
     CodeInfo {
         code: REPORT_DIR,
@@ -734,9 +753,9 @@ mod tests {
                 "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0274", "TIM0276",
                 "TIM0277", "TIM0278", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
                 "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0502", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0601", "TIM0602", "TIM0701", "TIM0702", "TIM0703",
-                "TIM0704", "TIM0705", "TIM0706"
+                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0601", "TIM0602", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706"
             ]
         );
     }

@@ -86,7 +86,7 @@ Both passes are block-oriented, a level at a time (the timer's own formulation).
 - a net arc has delay 0 and passes the slew on, or with a wire model the delay and slew of the sink;
 - a cell arc looks up delay and slew at the input slew of the causing edge and the load of the net it drives (`DelayCalc::arc`); an edge for which the arc has no table gets no arrival;
 - a pin where a clock starts as data has the ideal arrival of the clock;
-- the data-to-output arc of a latch carries nothing (`TIM0502`).
+- the data-to-output arc of a latch carries the time its data leaves the data pin in the round before (see "Latches and time borrowing" on `timing-engine`): late when the latch borrows, early always.
 
 The slew of a vertex is one value per analysis kind and edge: the largest over the arcs that reach it for late, the smallest for early. The load of a net is the sum of the sink pin capacitances for the edge at the sinks, in sink order, plus the load of the output ports on it (the largest for late, the smallest for early). With `timing.wire = steiner` the load is the total capacitance of the pi model of the net or, with the Ceff net model, the effective capacitance for each driving arc; the sink delay and slew come from the Elmore delay of the sink. The trees do not depend on slews and are built before the pass; the driver of a net in the clock network has no tree.
 

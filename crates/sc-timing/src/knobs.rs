@@ -31,6 +31,13 @@ sc_api::knobs! {
         /// launch tag and one edge at the endpoint, so the number cannot exceed what the endpoint
         /// has. Fixed by convention, not measured.
         paths_per_endpoint: i64 = 1, range(1, i64::MAX), proposed, experimental, semantic;
+        /// The rounds of the time borrowing iteration of latches beyond one per latch. A round
+        /// is a forward pass and the departures of every latch computed from it; the iteration
+        /// stops when a round changes no departure bit for bit. It may take as many rounds as
+        /// there are latches (SS92 Theorem 2.9) plus this many, for the slews to settle; a
+        /// design whose departures still change then is `TIM0507`. Proposed; measured on the
+        /// test pipelines, see the design page.
+        latch_iterations: i64 = 16, range(1, i64::MAX), proposed, experimental, semantic;
         /// A debug mode: after each incremental update, a full recompute runs and every value
         /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
         /// measured: a debug switch.

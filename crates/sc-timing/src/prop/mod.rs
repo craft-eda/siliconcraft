@@ -87,6 +87,9 @@ pub struct Env<'a> {
     pub names: &'a dyn Names,
     /// The I/O delays of each input port: the range in `res.io_delays`, by vertex.
     pub in_delays: &'a std::collections::BTreeMap<VertexId, std::ops::Range<usize>>,
+    /// The time the data of each latch that borrows leaves its data pin, by the vertex of
+    /// the data pin: the borrows of the round before (`checks::latch`).
+    pub seeds: &'a crate::checks::latch::Seeds,
 }
 
 impl Env<'_> {

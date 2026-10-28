@@ -108,6 +108,9 @@ pub enum StartKind {
     Register(Rf),
     /// A pin where a clock stops being a clock and starts as data.
     ClockData,
+    /// The data pin of a latch that borrowed time: the data arrived after the latch opened and
+    /// left at its arrival.
+    LatchBorrow,
 }
 
 /// The launch side of a path.
@@ -134,6 +137,8 @@ pub struct LaunchInfo {
     pub latency: f64,
     /// The input delay, for an input port.
     pub ext_delay: Option<f64>,
+    /// The time borrowed after the opening edge, for the data pin of a latch, in ps.
+    pub borrow: Option<f64>,
 }
 
 /// The capture side of a path.
@@ -325,6 +330,15 @@ enum Start {
     },
     /// A clock that starts as data.
     ClockData { at: f64 },
+    /// The data-to-output arc of a latch that borrowed: the data pin, its edge, the time the
+    /// data left it and the time the latch opened.
+    Borrow {
+        arc: ArcId,
+        d: VertexId,
+        rf: Rf,
+        at: f64,
+        opens: f64,
+    },
 }
 
 /// One vertex of a walk.
@@ -530,6 +544,7 @@ impl Timer {
     }
 
     /// The arc that gives vertex `v` the arrival `x` of `tag` for `el` and `rf`.
+    #[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
     fn step_back(&self, v: VertexId, tag_id: TagId, el: El, rf: Rf, x: f64) -> Option<Step> {
         let g = &self.graph;
         let tag = self.tags.get(tag_id)?;
@@ -565,6 +580,12 @@ impl Timer {
                     let rec = &self.lib.arcs[la as usize];
                     if g.arcs.cut[ai] {
                         if tag.from != Origin::Internal {
+                            continue;
+                        }
+                        if rec.kind == LibArcKind::Combinational {
+                            if let Some(s) = self.borrow_start(a, uid, tag, el, rf, x) {
+                                return Some(Step::Start(s));
+                            }
                             continue;
                         }
                         let pin_edge = match rec.kind {
@@ -628,6 +649,47 @@ impl Timer {
         None
     }
 
+    /// The start of a path at the data pin `d` of a latch whose data-to-output arc `a` gives
+    /// the arrival `x` of `tag` for `el` and edge `rf` at the output: the latch borrowed.
+    fn borrow_start(
+        &self,
+        a: ArcId,
+        d: VertexId,
+        tag: Tag,
+        el: El,
+        rf: Rf,
+        x: f64,
+    ) -> Option<Start> {
+        let ai = a.0 as usize;
+        let ArcKind::Cell(m) = self.graph.arcs.kind[ai] else {
+            return None;
+        };
+        let ArcModel::Lib(la) = self.graph.models[m as usize] else {
+            return None;
+        };
+        let sense = self.lib.arcs[la as usize].sense;
+        let l = self.seeds.get(&d.0)?.tags.iter().find(|l| l.tag == tag)?;
+        for in_rf in Rf::ALL {
+            if !out_edges(sense, in_rf).contains(&rf) {
+                continue;
+            }
+            let (at, delay) = (
+                l.at[el.idx()][in_rf.idx()],
+                self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()],
+            );
+            if at.is_finite() && delay.is_finite() && same(at + delay, x) {
+                return Some(Start::Borrow {
+                    arc: a,
+                    d,
+                    rf: in_rf,
+                    at,
+                    opens: l.opens[el.idx()],
+                });
+            }
+        }
+        None
+    }
+
     /// Walks back from slot `slot` of endpoint vertex `end` for edge `rf`.
     fn walk(&self, end: VertexId, slot: usize, el: El, rf: Rf) -> Result<Walk, Diagnostic> {
         self.walked
@@ -655,7 +717,7 @@ impl Timer {
                 }
                 Some(Step::Start(start)) => {
                     let via = match start {
-                        Start::Launch { arc, .. } => Some(arc),
+                        Start::Launch { arc, .. } | Start::Borrow { arc, .. } => Some(arc),
                         _ => None,
                     };
                     hops.push(Hop {
@@ -719,7 +781,7 @@ impl Timer {
             .get(self.vals.tag_slots[slot])
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
         let req = self.vals.required[Values::time_ix(slot, el, rf)];
-        Ok(captures(&self.check_env(), ep, &tag)
+        Ok(captures(&self.check_env(), ep, &tag, slot)
             .into_iter()
             .find(|(e, r, c)| *e == el && *r == rf && same(c.required, req))
             .map(|c| c.2))
@@ -738,7 +800,7 @@ impl Timer {
             .get(self.vals.tag_slots[slot])
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
         let mut best: Option<Capture> = None;
-        for (e, r, c) in captures(&self.check_env(), ep, &tag) {
+        for (e, r, c) in captures(&self.check_env(), ep, &tag, slot) {
             if e == el && r == rf {
                 let better = best.is_none_or(|b| match el {
                     El::Late => c.required < b.required,
@@ -907,6 +969,7 @@ impl Timer {
                             clock_time,
                             latency,
                             ext_delay: Some(d.value),
+                            borrow: None,
                         });
                     }
                     Start::Launch {
@@ -930,6 +993,32 @@ impl Timer {
                             clock_time,
                             latency: at - clock_time,
                             ext_delay: None,
+                            borrow: None,
+                        });
+                    }
+                    Start::Borrow {
+                        arc,
+                        d,
+                        rf: d_rf,
+                        at,
+                        opens,
+                    } => {
+                        points.push(self.pin_point(d, el, d_rf, 0.0, at));
+                        let delay =
+                            self.arc_delay[arc.0 as usize][el.idx()][d_rf.idx()][hop.rf.idx()];
+                        points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: clock.name.clone(),
+                            edge: tag.edge,
+                            start: d,
+                            kind: StartKind::LatchBorrow,
+                            name: instance_of(&self.name(d)),
+                            cell: self.cell_name(d),
+                            clock_time,
+                            latency: opens - clock_time,
+                            ext_delay: None,
+                            borrow: Some(at - opens),
                         });
                     }
                     Start::ClockData { at } => {
@@ -945,6 +1034,7 @@ impl Timer {
                             clock_time,
                             latency: at - clock_time,
                             ext_delay: None,
+                            borrow: None,
                         });
                     }
                 }

@@ -29,6 +29,7 @@ use crate::cons::{Clock, Resolved, Target};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod flop;
+pub mod latch;
 
 /// A pair of clocks whose least common period is more than this many times the larger period
 /// is reported (`TIM0506`). The factor is ours and proposed.

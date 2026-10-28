@@ -20,10 +20,13 @@ use sc_kernel::Job;
 
 use crate::checks::clock_arrival;
 use crate::checks::flop::{CheckEnv, has_capture_clock};
+use crate::checks::latch::{
+    Latch, Seeds, behind, changed, clip, initial, latches, monotone, rising, seeds,
+};
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, CHECK_KIND_MISSING, INPUT_DELAY_DROPPED, INVARIANT, LATCH_PESSIMISTIC,
-    NO_LAUNCH, NO_LIBRARY, UNCONSTRAINED,
+    ARC_MODEL_BAD, CHECK_KIND_MISSING, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED,
+    LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{Resolved, resolve};
@@ -49,6 +52,18 @@ pub type PerTag = Vec<(TagId, Arr)>;
 
 /// The most endpoint names a note lists.
 pub(crate) const LISTED: usize = 10;
+
+/// What the time borrowing iteration of latches does after a round.
+pub(crate) enum Step {
+    /// The round gave the borrows it started from: the values are final.
+    Settled,
+    /// Another round, with these departures, and the data pins whose late departure was
+    /// clipped at the end of its window in this step (`TIM0508`).
+    Round(Seeds, Vec<u32>),
+    /// The last round allowed: its values stand, and the data pins whose departure still
+    /// changed (`TIM0507`) leave the endpoints behind them not timed.
+    Stop(Vec<u32>),
+}
 
 /// A timer for one design and one set of constraints.
 pub struct Timer {
@@ -104,6 +119,22 @@ pub struct Timer {
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) walked: std::sync::atomic::AtomicU64,
+    /// The latches, in the order of the source ID of the data pin.
+    pub(crate) latches: Vec<Latch>,
+    /// The borrows the last forward pass started from.
+    pub(crate) seeds: Seeds,
+    /// The rounds of the last time borrowing iteration.
+    pub(crate) latch_rounds: u32,
+    /// The data pins whose borrow still changed when the iteration stopped at its cap.
+    pub(crate) unsettled: Vec<u32>,
+    /// The data pins whose late departure was clipped at the end of the window (`TIM0508`).
+    pub(crate) clipped: Vec<u32>,
+    /// The endpoints (ascending) in the fan-out of those latches: not timed.
+    pub(crate) untimed: Vec<u32>,
+    /// The most rounds: the number of latches plus `timing.latch_iterations`.
+    pub(crate) latch_cap: u32,
+    /// The full updates run so far, so that an incremental update sees one run inside it.
+    pub(crate) full_runs: u64,
 }
 
 pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
@@ -152,7 +183,7 @@ impl Timer {
     /// A timer for any source of timing graphs.
     ///
     /// The diagnostics are the notes and warnings of the build: arc kinds not timed, loops
-    /// broken, constraint notes, clock network findings, `TIM0501` and `TIM0502`.
+    /// broken, constraint notes, clock network findings and `TIM0501`.
     ///
     /// # Errors
     /// The first error of constraint resolution; `TIM0277` and `TIM0278` for a clock that cannot
@@ -291,30 +322,6 @@ impl Timer {
                 });
             }
         }
-        let latches: Vec<String> = endpoints
-            .iter()
-            .filter(|e| e.kind == EndKind::LatchD)
-            .map(|e| {
-                let pin = src.names().pin(graph.vertex_src[e.vertex.0 as usize]);
-                format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
-            })
-            .collect();
-        if !latches.is_empty() {
-            diags.push(Diagnostic::new(
-                LATCH_PESSIMISTIC,
-                format!(
-                    "{} latches are timed without time borrowing: the data must arrive before \
-                     the latch opens, so slacks through them are pessimistic; first: {}",
-                    latches.len(),
-                    latches
-                        .iter()
-                        .take(LISTED)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
         let constrained: Vec<bool> = endpoints
             .iter()
             .map(|e| has_capture_clock(&graph, &clk, &out_delays, e))
@@ -346,6 +353,8 @@ impl Timer {
             ));
         }
 
+        let latches = latches(&graph, &endpoints);
+        let n_latches = latches.len();
         let mut ep_of = vec![NONE; nv];
         for (i, e) in endpoints.iter().enumerate() {
             ep_of[e.vertex.0 as usize] = u32::try_from(i).unwrap_or(NONE);
@@ -430,6 +439,16 @@ impl Timer {
             notes: Vec::new(),
             path_notes: Vec::new(),
             walked: std::sync::atomic::AtomicU64::new(0),
+            latches,
+            seeds: Seeds::new(),
+            latch_rounds: 0,
+            unsettled: Vec::new(),
+            clipped: Vec::new(),
+            untimed: Vec::new(),
+            latch_cap: u32::try_from(knobs.latch_iterations)
+                .unwrap_or(u32::MAX)
+                .saturating_add(u32::try_from(n_latches).unwrap_or(u32::MAX)),
+            full_runs: 0,
         };
         Ok((timer, diags))
     }
@@ -437,7 +456,7 @@ impl Timer {
     /// Runs the forward and the backward pass over the whole graph.
     ///
     /// One charge of `job` per level and pass. The notes of the run (`TIM0303`, the wire
-    /// fallbacks, `TIM0505`) are in [`Timer::notes`] afterwards.
+    /// fallbacks, `TIM0505`, `TIM0507`) are in [`Timer::notes`] afterwards.
     ///
     /// # Errors
     /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits.
@@ -448,25 +467,44 @@ impl Timer {
     pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
         // Stale until the end: an error on the way leaves the arrays empty.
         self.stale = true;
+        self.full_runs += 1;
         let mut vals = std::mem::take(&mut self.vals);
-        let mut tags = TagTable::new();
-        let (fwd, init) = {
-            let env = self.env();
-            let fwd = forward(&env, &mut vals, &mut tags, self.grain, job)?;
-            let ce = CheckEnv {
-                graph: &self.graph,
-                lib: &self.lib,
-                calc: calc(self.mode) as &dyn DelayCalc,
-                res: &self.res,
-                clk: &self.clk,
-                rel: &self.rel,
-                tags: &tags,
-                vals: &vals,
-                out_delays: &self.out_delays,
-            };
-            let init = endpoint_requirements(&ce, &self.endpoints, self.grain);
-            (fwd, init)
+        // The time borrowing iteration of latches: a forward pass per round, from the first departures (`initial`).
+        self.seeds = initial(
+            &self.check_env_of(&TagTable::new(), &vals),
+            &self.latches,
+            &self.endpoints,
+        );
+        self.unsettled.clear();
+        self.clipped.clear();
+        self.untimed.clear();
+        let mut round = 0;
+        let (tags, fwd) = loop {
+            round += 1;
+            let mut tags = TagTable::new();
+            let fwd = forward(&self.env(), &mut vals, &mut tags, self.grain, job)?;
+            match self.latch_step(&tags, &vals, round) {
+                Step::Settled => break (tags, fwd),
+                Step::Round(next, clipped) => {
+                    self.seeds = next;
+                    self.clip_more(&clipped);
+                }
+                Step::Stop(unsettled) => {
+                    self.untimed = behind(&self.graph, &self.latches, &unsettled, &self.ep_of);
+                    self.unsettled = unsettled;
+                    break (tags, fwd);
+                }
+            }
         };
+        self.latch_rounds = round;
+        let mut init = endpoint_requirements(
+            &self.check_env_of(&tags, &vals),
+            &self.endpoints,
+            self.grain,
+        );
+        for &e in &self.untimed {
+            init[e as usize].clear();
+        }
         backward(
             &self.graph,
             &init,
@@ -488,6 +526,58 @@ impl Timer {
         Ok(())
     }
 
+    /// What the checks read, over the tags and values `tags` and `vals`.
+    pub(crate) fn check_env_of<'a>(&'a self, tags: &'a TagTable, vals: &'a Values) -> CheckEnv<'a> {
+        CheckEnv {
+            graph: &self.graph,
+            lib: &self.lib,
+            calc: calc(self.mode) as &dyn DelayCalc,
+            res: &self.res,
+            clk: &self.clk,
+            rel: &self.rel,
+            tags,
+            vals,
+            out_delays: &self.out_delays,
+        }
+    }
+
+    /// What the time borrowing iteration does after round `round` (from 1), a forward pass
+    /// with the seeds `self.seeds` that gave `tags` and `vals`. The departures of the pass are
+    /// made monotone with the seeds (`checks::latch::monotone`). Past one round per latch
+    /// (SS92 Theorem 2.9, p. 126: with a solution the late departures settle by then), a latch
+    /// whose late departure still rises is on a loop with no solution (Lemma 2.7, p. 126) and
+    /// is clipped at the end of its window (Section 5, p. 131). The iteration stops when the
+    /// departures are the seeds bit for bit, stops with the latches that still change when the
+    /// round is the last allowed (the number of latches plus `timing.latch_iterations`), or
+    /// goes on.
+    pub(crate) fn latch_step(&self, tags: &TagTable, vals: &Values, round: u32) -> Step {
+        if self.latches.is_empty() {
+            return Step::Settled;
+        }
+        let ce = self.check_env_of(tags, vals);
+        let mut next = monotone(&self.seeds, &seeds(&ce, &self.latches, &self.endpoints));
+        let mut clipped = Vec::new();
+        if round as usize > self.latches.len() {
+            clipped = rising(&self.seeds, &next);
+            clip(&mut next, &clipped);
+        }
+        let moved = changed(&self.seeds, &next);
+        if moved.is_empty() {
+            Step::Settled
+        } else if round >= self.latch_cap {
+            Step::Stop(moved)
+        } else {
+            Step::Round(next, clipped)
+        }
+    }
+
+    /// Adds the data pins `ds` to those clipped at the end of the window.
+    pub(crate) fn clip_more(&mut self, ds: &[u32]) {
+        self.clipped.extend_from_slice(ds);
+        self.clipped.sort_unstable();
+        self.clipped.dedup();
+    }
+
     /// What both passes read.
     pub(crate) fn env(&self) -> Env<'_> {
         Env {
@@ -504,11 +594,12 @@ impl Timer {
             iters: self.iters,
             names: self.src.names(),
             in_delays: &self.in_delays,
+            seeds: &self.seeds,
         }
     }
 
     /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
-    /// `TIM0504` and `TIM0505`. Built from what each vertex found, in vertex order, so an
+    /// `TIM0504`, `TIM0505` and `TIM0507`. Built from what each vertex found, in vertex order, so an
     /// incremental update gives the notes of a full one.
     #[allow(clippy::too_many_lines, reason = "one note per finding")]
     pub(crate) fn make_notes(&mut self) {
@@ -536,8 +627,15 @@ impl Timer {
         let mut notes = Vec::new();
         notes.extend(out_of_range_note(clamped));
         notes.extend(log.notes());
+        let timed = |i: usize| {
+            self.constrained[i]
+                && self
+                    .untimed
+                    .binary_search(&u32::try_from(i).unwrap_or(NONE))
+                    .is_err()
+        };
         let unreached: Vec<String> = (0..self.endpoints.len())
-            .filter(|&i| self.constrained[i])
+            .filter(|&i| timed(i))
             .filter(|&i| {
                 let v = self.endpoints[i].vertex;
                 El::ALL.iter().all(|&el| self.slack_of(v, el).is_none())
@@ -555,7 +653,7 @@ impl Timer {
             (El::Early, "hold", El::Late),
         ] {
             let missing: Vec<String> = (0..self.endpoints.len())
-                .filter(|&i| self.constrained[i])
+                .filter(|&i| timed(i))
                 .filter(|&i| {
                     let v = self.endpoints[i].vertex;
                     self.slack_of(v, el).is_none() && self.slack_of(v, other).is_some()
@@ -603,6 +701,57 @@ impl Timer {
                 ),
             ));
         }
+        if !self.clipped.is_empty() {
+            let cut: Vec<String> = self
+                .latches
+                .iter()
+                .filter(|l| self.clipped.binary_search(&l.d.0).is_ok())
+                .map(|l| {
+                    let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
+                    format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
+                })
+                .collect();
+            notes.push(Diagnostic::new(
+                LATCH_LOOP_CLIPPED,
+                format!(
+                    "{} latches are on a loop of latches with no fixed point: their borrow is \
+                     clipped at the end of the window and their setup check fails; first: {}",
+                    cut.len(),
+                    cut.iter()
+                        .take(LISTED)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+        if !self.unsettled.is_empty() {
+            let stuck: Vec<String> = self
+                .latches
+                .iter()
+                .filter(|l| self.unsettled.binary_search(&l.d.0).is_ok())
+                .map(|l| {
+                    let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
+                    format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
+                })
+                .collect();
+            notes.push(Diagnostic::new(
+                LATCH_UNSETTLED,
+                format!(
+                    "latch time borrowing did not settle in {} rounds: the borrow of {} latches \
+                     still changed, so the {} endpoints behind them are not timed; first: {}",
+                    self.latch_rounds,
+                    stuck.len(),
+                    self.untimed.len(),
+                    stuck
+                        .iter()
+                        .take(LISTED)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
         if !unreached.is_empty() {
             notes.push(Diagnostic::new(
                 NO_LAUNCH,
@@ -635,13 +784,24 @@ impl Timer {
     }
 
     /// The notes of the values, once every value is up to date: `TIM0303`, the wire
-    /// fallbacks, `TIM0503`, `TIM0504` and `TIM0505`.
+    /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505` and `TIM0507`.
     ///
     /// # Errors
     /// The errors of [`Timer::update`].
     pub fn notes(&mut self) -> Result<&[Diagnostic], Diagnostic> {
         self.ensure()?;
         Ok(&self.notes)
+    }
+
+    /// The rounds of the time borrowing iteration of latches in the last update, once every
+    /// value is up to date: at least 1, and at least 2 when the data of some latch leaves
+    /// later than in the first round (every latch starts at its opening edge).
+    ///
+    /// # Errors
+    /// The errors of [`Timer::update`].
+    pub fn latch_rounds(&mut self) -> Result<u32, Diagnostic> {
+        self.ensure()?;
+        Ok(self.latch_rounds)
     }
 
     /// The endpoints, in vertex order.

@@ -96,6 +96,10 @@ fn describe_start(p: &Path) -> String {
             l.clock_name
         ),
         StartKind::ClockData => format!("clock network output clocked by {}", l.clock_name),
+        StartKind::LatchBorrow => format!(
+            "level-sensitive latch clocked by {}, time borrowed",
+            l.clock_name
+        ),
     }
 }
 
@@ -134,6 +138,10 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
     if let Some(e) = l.ext_delay {
         t += e;
         rows.push(Row::timed("input external delay", Some(e), t));
+    }
+    if let Some(b) = l.borrow {
+        t += b;
+        rows.push(Row::timed("time borrowed", Some(b), t));
     }
     for (i, pt) in p.points.iter().enumerate() {
         if pt.kind == PointKind::Net {
@@ -176,13 +184,16 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
             Some(c.latency),
             t,
         ));
-        t += c.unc_delta;
-        rows.push(Row::timed("clock uncertainty", Some(c.unc_delta), t));
+        if c.label != CheckLabel::TimeBorrowed {
+            t += c.unc_delta;
+            rows.push(Row::timed("clock uncertainty", Some(c.unc_delta), t));
+        }
         t += c.check_delta;
         let label = match c.label {
             CheckLabel::LibSetup => "library setup time",
             CheckLabel::LibHold => "library hold time",
             CheckLabel::OutputDelay => "output external delay",
+            CheckLabel::TimeBorrowed => "time borrowed from endpoint",
         };
         rows.push(Row::timed(label, Some(c.check_delta), t));
     }

@@ -38,6 +38,11 @@ const GATES: [(&str, &[&str], &str); 7] = [
     ("sky130_fd_sc_hd__a21oi_1", &["A1", "A2", "B1"], "Y"),
 ];
 
+/// The clock of the latches of the designs with latches: open from 100 to 1100, so data
+/// launched at 0 by `clk` arrives after it opens and the latches borrow.
+const LATCH_SDC: &str = "set_units -time ps -capacitance fF\n\
+                         create_clock -name lclk -period 2000 -waveform {100 1100} [get_ports lclk]\n";
+
 const SDC: &str = "set_units -time ps -capacitance fF\n\
                    create_clock -name clk -period 2000 -waveform {0 1000} [get_ports clk]\n\
                    set_input_delay 100 -clock clk [get_ports in*]\n\
@@ -49,14 +54,16 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
 /// gate reads nets made before it, so the combinational part is acyclic. All cells are placed
 /// at random positions.
 fn netlist(cells: usize, seed: u64) -> Snapshot {
-    netlist_with(cells, seed, SDC)
+    netlist_with(cells, seed, SDC, false)
 }
 
-/// [`netlist`] with the constraints `sdc`.
-fn netlist_with(cells: usize, seed: u64, sdc: &str) -> Snapshot {
+/// [`netlist`] with the constraints `sdc`, and with `latches` one cell in ten a latch on the
+/// clock `lclk` of `LATCH_SDC`.
+fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
     let libs = common::sky130().clone();
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -66,6 +73,14 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str) -> Snapshot {
     let clk_net = t.add_net("n_clk", top).unwrap();
     let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(clk, Some(clk_net)).unwrap();
+    let lclk_net = if latches {
+        let n = t.add_net("n_lclk", top).unwrap();
+        let p = t.add_port(top, "lclk", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        n
+    } else {
+        clk_net
+    };
     let mut avail = Vec::new();
     for i in 0..200 {
         let n = t.add_net(&format!("n_in{i}"), top).unwrap();
@@ -81,7 +96,17 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str) -> Snapshot {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
         };
-        let inst = if i % 10 == 9 {
+        let inst = if latches && i % 10 == 4 {
+            let inst = t
+                .add_inst(&format!("l{i}"), top, MasterRef::LibCell(latch))
+                .unwrap();
+            let d = avail[rng.below(avail.len())];
+            for (p, n) in [("GATE", lclk_net), ("D", d), ("Q", out)] {
+                let pin = t.add_pin(inst, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+            inst
+        } else if i % 10 == 9 {
             let inst = t
                 .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
                 .unwrap();
@@ -117,6 +142,10 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str) -> Snapshot {
     }
     t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
         .unwrap();
+    if latches {
+        t.add_constraints("l.sdc", common::sdc(LATCH_SDC, "l.sdc"))
+            .unwrap();
+    }
     let _ = t.commit("netlist");
     db.snapshot()
 }
@@ -146,7 +175,34 @@ fn everything(snap: &Snapshot, knobs: &TimingKnobs) -> Vec<u64> {
     let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
     bits.push(w.unwrap().to_bits());
     bits.push(tns.to_bits());
+    bits.push(u64::from(t.latch_rounds().unwrap()));
     bits
+}
+
+/// One cell in ten a latch on 8000 cells: the time borrowing iteration, its rounds and every
+/// value do not depend on the thread count or the grain.
+#[test]
+fn latch_borrowing_bit_identical_1_8_16() {
+    let snap = netlist_with(8_000, 23, SDC, true);
+    for (mode, grain) in [("estimate", 1024), ("correlate", 3)] {
+        let knobs = TimingKnobs {
+            delay_calc: mode.to_owned(),
+            grain,
+            ..TimingKnobs::default()
+        };
+        // The latches borrow: the iteration takes more than one round.
+        let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
+        let rounds = t.latch_rounds().unwrap();
+        assert!(rounds > 1, "{mode}: {rounds} rounds");
+        let one = run_at(1, || everything(&snap, &knobs)).unwrap();
+        for threads in [8, 16] {
+            let again = run_at(threads, || everything(&snap, &knobs)).unwrap();
+            assert!(
+                again == one,
+                "{mode}: {threads} threads differ from 1 thread"
+            );
+        }
+    }
 }
 
 /// 20 000 cells, 1, 8 and 16 threads, estimate and correlate mode.
@@ -202,7 +258,7 @@ fn paths_and_summary_bit_identical_1_8_16() {
         "-period 2000 -waveform {0 1000}",
         "-period 400 -waveform {0 200}",
     );
-    let snap = netlist_with(8_000, 11, &sdc);
+    let snap = netlist_with(8_000, 11, &sdc, false);
     let run = |threads: usize, grain: i64| {
         run_at(threads, || {
             let knobs = TimingKnobs {
