@@ -104,11 +104,12 @@
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
         });
         # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
-        # RTL corpus is `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`.
+        # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS` and `SC_COMMON_CELLS`.
         synth = default.overrideAttrs (_: {
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
           SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
+          SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
       });

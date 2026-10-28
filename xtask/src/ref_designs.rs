@@ -55,6 +55,10 @@ pub struct Pinned {
     pub name: String,
     pub top: String,
     pub manifest: Option<ManifestRef>,
+    /// The entry of the frontend corpus that runs the design through `rtl.read` and
+    /// `synth.elaborate` (`cargo xtask frontend corpus`). Its sources, top and parameters are
+    /// those of the reference synthesis; a test checks it.
+    pub frontend: Option<ManifestRef>,
     pub source: SourcePin,
     pub parameters: Vec<String>,
     pub sdc: String,
@@ -773,6 +777,15 @@ pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
     }
     if d.manifest.is_none() && s.parameters != d.parameters {
         bail!("{name}: the parameters differ between {CONFIG} and {PINNED}");
+    }
+    let Some(f) = &d.frontend else {
+        bail!("{name}: no `frontend` entry in {PINNED}");
+    };
+    let text = std::fs::read_to_string(root.join(&f.file))
+        .with_context(|| format!("{name}: cannot read {}", f.file))?;
+    let m = crate::corpus::Manifest::parse(&text).with_context(|| f.file.clone())?;
+    if !m.design.iter().any(|e| e.id == f.id) {
+        bail!("{name}: {} has no design `{}`", f.file, f.id);
     }
     let shortest = d
         .clocks

@@ -47,7 +47,7 @@ pub enum Action {
     /// bytes; require `--list-kinds` and `--version` to match their files. Needs
     /// `nix develop .#synth`.
     Check,
-    /// Run the corpus of `bench/frontend` (Ibex, the EPFL suite and the sv-tests subset)
+    /// Run the corpus of `bench/frontend` (Ibex with both clock gates, the pinned `cdc-fifo-gray`, the EPFL suite and the sv-tests subset)
     /// through `rtl.read` and `synth.elaborate` with the pinned worker and print the report.
     /// Needs `nix develop .#synth`.
     Corpus {

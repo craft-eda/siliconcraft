@@ -45,12 +45,13 @@ const REF_PACKAGES: [(&str, &str); 6] = [
 ];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
-/// corpus (Ibex, the EPFL suite and sv-tests).
-const SYNTH_PACKAGES: [(&str, &str); 4] = [
+/// corpus (Ibex, the EPFL suite, sv-tests and `common_cells`).
+const SYNTH_PACKAGES: [(&str, &str); 5] = [
     (".#sc-workers", "sc-workers"),
     (".#ibex-src", "ibex-src"),
     (".#epfl", "epfl"),
     (".#sv-tests", "sv-tests"),
+    (".#common-cells-src", "common-cells-src"),
 ];
 
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
@@ -129,7 +130,14 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["sky130-hd", "sc-workers", "ibex-src", "epfl", "sv-tests"]
+            [
+                "sky130-hd",
+                "sc-workers",
+                "ibex-src",
+                "epfl",
+                "sv-tests",
+                "common-cells-src"
+            ]
         );
     }
 
