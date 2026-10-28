@@ -95,18 +95,18 @@ fn is_state(k: OpKind) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Input(String),
-    Result(&'static str, u32, u32),
+    Result(&'static str, String, u32),
     Output(String),
-    Operand(&'static str, u32, u32),
+    Operand(&'static str, String, u32),
 }
 
 impl Key {
     fn describe(&self) -> String {
         match self {
             Key::Input(n) => format!("input {n}"),
-            Key::Result(k, o, i) => format!("result {i} of {k} {o}"),
+            Key::Result(k, o, i) => format!("result {i} of {k} {o:?}"),
             Key::Output(n) => format!("output {n}"),
-            Key::Operand(k, o, i) => format!("operand {i} of {k} {o}"),
+            Key::Operand(k, o, i) => format!("operand {i} of {k} {o:?}"),
         }
     }
 }
@@ -138,15 +138,22 @@ fn side(ir: &WordIr, m: WModuleId) -> Side {
             }
             k if is_state(k) => {
                 let name = k.name();
-                let o = ordinal.entry(name).or_insert(0);
-                let at = *o;
-                *o += 1;
+                // A register, latch or clock gate is paired by its name, which the verifier
+                // keeps unique in the module; an instance, which has no such rule, by its
+                // place among the instances.
+                let at = if k == OpKind::Inst {
+                    let o = ordinal.entry(name).or_insert(0);
+                    *o += 1;
+                    format!("#{}", *o - 1)
+                } else {
+                    ir.str(StrId::new(ir.op_attr(op)[1])).to_owned()
+                };
                 for (i, r) in (0u32..).zip(ir.op_results(op)) {
                     let v = ValueId::new(r);
-                    free.insert(Key::Result(name, at, i), (v, ir.value_width(v)));
+                    free.insert(Key::Result(name, at.clone(), i), (v, ir.value_width(v)));
                 }
                 for (i, a) in (0u32..).zip(ir.op_args(op)) {
-                    cuts.insert(Key::Operand(name, at, i), a);
+                    cuts.insert(Key::Operand(name, at.clone(), i), a);
                 }
             }
             _ => {}

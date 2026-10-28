@@ -75,6 +75,7 @@ fn design() -> Design {
         &mut ir,
         m,
         OpSpec::Reg {
+            name: "q[7:0]",
             clk,
             d: a,
             en: None,
@@ -309,7 +310,7 @@ fn a_changed_register_input_breaks_refinement() {
         err.payload["what"]
             .as_str()
             .unwrap()
-            .contains("operand 1 of word.reg 0")
+            .contains("operand 1 of word.reg \"q[7:0]\"")
     );
 }
 
@@ -339,6 +340,7 @@ fn an_added_register_cannot_be_paired() {
         ir.add_op(
             m,
             OpSpec::Reg {
+                name: "extra[7:0]",
                 clk,
                 d: a,
                 en: None,

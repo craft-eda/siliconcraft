@@ -16,7 +16,7 @@ Layer 3, see `xtask/layers.toml`. Owns the synthesis passes. It holds:
 
 - Every pass runs through `runner::run_pass`. A pass never verifies or self-checks on its own.
 - The self-check is a check of our own work and never the verdict. Sign-off is the external checker.
-- One pairing key per comparison kind. The Word IR comparison pairs modules by name, inputs and outputs by port name, and state and instance values by (kind, ordinal in the module, result or operand index). A pass that adds or removes a state op or an instance has no pairing key for it and is refused with `SYN0003`.
+- One pairing key per comparison kind. The Word IR comparison pairs modules by name, inputs and outputs by port name, and registers, latches and clock gates by (kind, name, result or operand index), and instance values by (kind, ordinal among the instances, result or operand index). A pass that adds or removes a state op or an instance has no pairing key for it and is refused with `SYN0003`.
 - A value is compared on the care bits of the value before the pass only (`sc_word::refines`). A pass may fix a don't-care bit; it may not drop a care bit.
 - A failed pass leaves its subject as it was before the call.
 - Patterns come from `Env::rng`, so they are fixed by the run seed and the step path. The first two patterns are all zeros and all ones.
