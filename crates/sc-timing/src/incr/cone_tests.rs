@@ -20,7 +20,7 @@ use crate::{El, Scenario, Timer, TimingKnobs};
 const SC: Scenario = Scenario(0);
 const NOJOB: fn() -> Job = || Job::new(None);
 /// The endpoints of the design.
-const ENDS: [&str; 3] = ["f1/D", "out0", "out1"];
+const ENDS: [&str; 4] = ["f1/D", "out0", "out1", "out2"];
 const BIG: u32 = 100_000;
 
 fn cell(name: &str) -> LibCellId {
@@ -49,9 +49,31 @@ fn buffer_move(db: &Db, sinks: &[(&str, &str)]) -> Move {
 /// `chain()` with its instances spread out and its ports placed, so that `timing.wire = steiner`
 /// has a tree for every net.
 fn placed_chain() -> Db {
+    placed_chain_with(false)
+}
+
+/// [`placed_chain`], and with `port` an output port `out2` on the net `n1`, which the cell pins
+/// `g2/A` and `g3/A` read: a sink that is a port beside the cell pins.
+fn placed_chain_with(port: bool) -> Db {
     use sc_core::geom::{Orient, Rect};
     use sc_db::PlaceStatus;
     let (mut db, _) = chain();
+    if port {
+        let net = {
+            let snap = db.snapshot();
+            (0..snap.design.nets.len())
+                .map(sc_core::id::NetId::new)
+                .find(|&n| db.name(*snap.design.nets.name.get(n.raw())) == "n1")
+                .unwrap()
+        };
+        let mut x = db.begin();
+        let top = x.design().top.unwrap();
+        let p = x
+            .add_port(top, "out2", None, sc_db::PortDir::Output)
+            .unwrap();
+        x.connect_port(p, Some(net)).unwrap();
+        let _ = x.commit("port");
+    }
     let ports: Vec<_> = {
         let snap = db.snapshot();
         let d = &snap.design;
@@ -108,7 +130,7 @@ fn fingerprint(t: &Timer) -> String {
     let v = &t.vals;
     let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         bits(&v.arrival),
         bits(&v.required),
         bits(&v.slew),
@@ -126,6 +148,9 @@ fn fingerprint(t: &Timer) -> String {
         t.init,
         t.pending,
         t.incr_stats(),
+        t.src
+            .as_netlist()
+            .map(|n| format!("{:?}", n.design().insts.master.iter().collect::<Vec<_>>())),
         (
             t.stale,
             t.v_clamped.clone(),
@@ -139,7 +164,9 @@ fn fingerprint(t: &Timer) -> String {
 fn slacks(t: &mut Timer) -> Vec<[f64; 2]> {
     ENDS.iter()
         .map(|n| {
-            let v = t.vertex(n).unwrap();
+            let Some(v) = t.vertex(n) else {
+                return [f64::INFINITY; 2];
+            };
             t.slack(v, SC, El::Late)
                 .unwrap()
                 .unwrap_or([f64::INFINITY; 2])
@@ -397,22 +424,6 @@ fn cone_stats_count_disagreement() {
             disagreed: 0
         }
     );
-    // A cone cut at one vertex misses the endpoints the commit changes.
-    let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
-    let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), 1, &NOJOB())
-        .unwrap();
-    resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
-    t.update(&NOJOB()).unwrap();
-    assert_eq!(
-        t.cone_stats(),
-        ConeStats {
-            evaluated: 1,
-            disagreed: 1
-        }
-    );
     // The statistic survives the next sync, and an evaluated move that is not the one
     // committed counts nothing.
     let (mut db, _) = chain();
@@ -456,7 +467,7 @@ fn cone_stats_count_disagreement() {
     assert_eq!(t.cone_stats(), ConeStats::default());
 }
 
-/// A resize that a rebuild follows still counts: the statistic survives it.
+/// The statistic survives a rebuild of the timer.
 #[test]
 fn cone_stats_survive_a_rebuild() {
     let (mut db, _) = chain();
@@ -464,10 +475,11 @@ fn cone_stats_survive_a_rebuild() {
     let _ = t
         .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
-    // The commit that carries the resize also adds a constraint, which builds the timer again.
-    let g1 = inst(&db, "g1");
+    resize(&mut db, "g1", "inv_2");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), stats(1, 0));
+    // A new constraint builds the timer again.
     let mut x = db.begin();
-    x.set_master(g1, MasterRef::LibCell(cell("inv_2"))).unwrap();
     x.add_constraints(
         "e.sdc",
         common::sdc(
@@ -476,12 +488,10 @@ fn cone_stats_survive_a_rebuild() {
         ),
     )
     .unwrap();
-    let _ = x.commit("resize and load");
-    t.sync(&db, &NOJOB()).unwrap();
+    let _ = x.commit("load");
+    synced(&mut t, &db);
     assert_eq!(t.incr_stats().rebuilds, 1);
-    t.update(&NOJOB()).unwrap();
-    // The prediction is of the design before the new load, so it need not agree; it is counted.
-    assert_eq!(t.cone_stats().evaluated, 1);
+    assert_eq!(t.cone_stats(), stats(1, 0));
 }
 
 #[test]
@@ -626,4 +636,221 @@ fn evaluate_buffer_moves_the_exception_states_of_a_moved_sink() {
     let after = commit_and_read(&mut t, &db);
     // The commit builds the timer again (the through pin sits on a net the edit changes).
     assert_eq!(got, changes(&before, &after));
+}
+
+fn synced(t: &mut Timer, db: &Db) {
+    t.sync(db, &NOJOB()).unwrap();
+    t.update(&NOJOB()).unwrap();
+}
+
+fn stats(evaluated: u64, disagreed: u64) -> ConeStats {
+    ConeStats {
+        evaluated,
+        disagreed,
+    }
+}
+
+/// A move evaluated twice is compared by its last evaluation: the first one was cut short,
+/// the second is whole, and the second is the one that counts.
+#[test]
+fn cone_stats_use_the_last_evaluation_of_a_move() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let mv = resize_move(&db, "g1", "inv_2");
+    let _ = t.evaluate(&mv, 1, &NOJOB()).unwrap();
+    let whole = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    assert!(!whole.truncated);
+    resize(&mut db, "g1", "inv_2");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), stats(1, 0));
+}
+
+/// A move the design already holds (a resize to the cell the instance has) is not recorded,
+/// so it cannot pair with the commit of another move.
+#[test]
+fn cone_stats_ignore_a_move_the_design_already_holds() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let noop = t
+        .evaluate(&resize_move(&db, "g1", "inv_1"), BIG, &NOJOB())
+        .unwrap();
+    assert!(noop.endpoints.is_empty() && !noop.truncated);
+    let _ = t
+        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .unwrap();
+    resize(&mut db, "g3", "inv_4");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), stats(1, 0));
+}
+
+/// The statistic compares the endpoints the cone reached, not every endpoint, and charges the
+/// job for them.
+#[test]
+fn cone_stats_cost_the_endpoints_of_the_cone() {
+    let work = |evaluate: bool| {
+        let (mut db, _) = chain();
+        let mut t = timer(&db, &TimingKnobs::default());
+        let mv = resize_move(&db, "g1", "inv_2");
+        let reached = if evaluate {
+            t.evaluate(&mv, BIG, &NOJOB()).unwrap().endpoints.len() as u64
+        } else {
+            0
+        };
+        resize(&mut db, "g1", "inv_2");
+        t.sync(&db, &NOJOB()).unwrap();
+        let job = Job::new(None);
+        t.update(&job).unwrap();
+        (job.progress().done, reached, t.cone_stats().evaluated)
+    };
+    let (with, reached, counted) = work(true);
+    let (without, _, none) = work(false);
+    assert_eq!((counted, none), (1, 0));
+    assert!(reached >= 1);
+    assert_eq!(with - without, reached);
+    // A budget that covers the update but not the comparison fails and keeps the comparison.
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t
+        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .unwrap();
+    resize(&mut db, "g1", "inv_2");
+    t.sync(&db, &NOJOB()).unwrap();
+    let e = t.update(&Job::new(Some(without))).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0002");
+    assert_eq!(t.cone_stats(), ConeStats::default());
+    t.update(&NOJOB()).unwrap();
+    assert_eq!(t.cone_stats(), stats(1, 0));
+}
+
+/// A sample is counted only when the commit changes the objects of the evaluated move and
+/// nothing else.
+#[test]
+fn cone_stats_skip_a_commit_that_touches_other_objects() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t
+        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .unwrap();
+    let (g1, g3) = (inst(&db, "g1"), inst(&db, "g3"));
+    let mut x = db.begin();
+    x.set_master(g1, MasterRef::LibCell(cell("inv_2"))).unwrap();
+    x.place(
+        g3,
+        Point { x: 460, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("resize and move");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), ConeStats::default());
+    // The same for a buffer committed together with another change.
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t
+        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .unwrap();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    let g1 = inst(&db, "g1");
+    let mut x = db.begin();
+    x.set_master(g1, MasterRef::LibCell(cell("inv_2"))).unwrap();
+    let _ = x.commit("other");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), ConeStats::default());
+}
+
+/// A comparison pending from one sync is dropped by the next sync, which commits something
+/// else: the update after both does not count it.
+#[test]
+fn a_second_sync_drops_the_pending_comparison() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t
+        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .unwrap();
+    resize(&mut db, "g1", "inv_2");
+    t.sync(&db, &NOJOB()).unwrap();
+    resize(&mut db, "g3", "inv_4");
+    t.sync(&db, &NOJOB()).unwrap();
+    t.update(&NOJOB()).unwrap();
+    assert_eq!(t.cone_stats(), ConeStats::default());
+}
+
+/// A comparison that disagrees counts: the predicted change of a reached endpoint is
+/// changed by one bit.
+#[test]
+fn cone_stats_count_a_disagreeing_endpoint() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t
+        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .unwrap();
+    t.last_eval[0].reached[0].pred[0] ^= 1;
+    resize(&mut db, "g1", "inv_2");
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), stats(1, 1));
+}
+
+/// A panic in the middle of a cone leaves the timer as it was: the values written, the
+/// patched tables and the master the source reads are put back.
+#[test]
+fn a_panic_in_a_cone_restores_the_timer() {
+    for wire in ["none", "steiner"] {
+        let db = if wire == "none" {
+            chain().0
+        } else {
+            placed_chain()
+        };
+        let k = TimingKnobs {
+            wire: wire.to_owned(),
+            ..TimingKnobs::default()
+        };
+        let mut t = timer(&db, &k);
+        let before = fingerprint(&t);
+        for mv in [
+            resize_move(&db, "g1", "inv_2"),
+            buffer_move(&db, &[("g3", "A")]),
+        ] {
+            for level in [0, 1, 2] {
+                super::cone::PANIC_AT_LEVEL.with(|p| p.set(Some(level)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    t.evaluate(&mv, BIG, &NOJOB())
+                }));
+                super::cone::PANIC_AT_LEVEL.with(|p| p.set(None));
+                assert!(r.is_err(), "{wire} {mv:?} level {level}: no panic");
+                assert!(
+                    fingerprint(&t) == before,
+                    "{wire} {mv:?} level {level}: the timer changed"
+                );
+            }
+            // And it still answers.
+            let d = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+            assert_ne!(d.endpoints.len(), 0);
+        }
+    }
+}
+
+/// A retained sink that is an output port sits after the cell pins, and the buffer input
+/// before it, as in the graph of the committed buffer: with Steiner wires the answer equals
+/// the commit.
+#[test]
+fn evaluate_buffer_orders_the_new_sink_before_the_ports() {
+    for model in ["ceff", "lumped"] {
+        let mut db = placed_chain_with(true);
+        let k = TimingKnobs {
+            wire: "steiner".to_owned(),
+            net_model: model.to_owned(),
+            ..TimingKnobs::default()
+        };
+        let mut t = timer(&db, &k);
+        let before = slacks(&mut t);
+        let d = t
+            .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+            .unwrap();
+        assert!(!d.truncated && !d.endpoints.is_empty());
+        let got = bits(&t, &d);
+        insert_buffer(&mut db, "b1", &[("g3", "A")]);
+        let after = commit_and_read(&mut t, &db);
+        assert_eq!(got, changes(&before, &after), "{model}");
+    }
 }

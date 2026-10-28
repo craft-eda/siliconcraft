@@ -1908,16 +1908,22 @@ fn evaluate_in_a_design_with_latches_leaves_the_state() {
     t.update(&Job::new(None)).unwrap();
     assert!(t.latch_rounds().unwrap() > 1, "no latch borrows");
     let before = state(&mut t);
-    let mut ok = 0;
-    for inst in d.insts.iter().step_by(11) {
+    let (mut ok, mut held) = (0, 0);
+    for inst in d.insts.iter().step_by(3) {
         let Some(mv) = bigger(&d, &libs, *inst) else {
             continue;
         };
         let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
-        assert!(!delta.truncated);
         ok += 1;
+        held += usize::from(delta.truncated);
     }
-    assert!(ok > 10);
+    assert!(ok > 30);
+    // A cone that reaches the data pin of a latch holds the departure of its output and says
+    // it does not show the whole effect; one that reaches none is whole.
+    assert!(
+        held > 0 && held < ok,
+        "{held} of {ok} cones hold a latch output"
+    );
     assert!(state(&mut t) == before, "evaluate changed the state");
 }
 

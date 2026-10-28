@@ -1007,13 +1007,14 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MOVE_UNUSABLE,
         summary: "move does not apply to the design",
-        explanation: "A move names something the timer cannot use for it. A `Resize` names an \
-                      instance that has no pin of a library cell in the timing graph. A \
-                      `Buffer` names a net that has no driver, is on the clock network or is \
-                      constant, a pin that is not a sink of the net (or is bidirectional), no \
-                      sink at all, or a cell that is not a plain buffer with one input, one \
-                      output and one positive unate combinational arc. The message says \
-                      which. Severity: error.",
+        explanation: "A move names an instance, net, pin or cell the timer cannot use as its \
+                      target. A `Resize` names an instance that is not in the design or has \
+                      no pin of a library cell in the timing graph, or a cell that is not in \
+                      the library. A `Buffer` names a net that is not in the timing graph, \
+                      has no driver, is on the clock network or is constant; a pin that is \
+                      not a sink of the net or is bidirectional, or no pin at all; or a cell \
+                      that is not a plain buffer with one input, one output and one positive \
+                      unate combinational arc. The message says which. Severity: error.",
     },
     CodeInfo {
         code: MOVE_TAGS,

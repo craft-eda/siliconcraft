@@ -145,7 +145,7 @@ pub struct Timer {
     /// The full updates run so far, so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
     /// The moves evaluated since the last sync, with their answers (`incr::cone`).
-    pub(crate) last_eval: Vec<(crate::incr::cone::Move, crate::incr::cone::Delta)>,
+    pub(crate) last_eval: Vec<crate::incr::cone::Evaluated>,
     /// How the evaluated moves compared with their commits.
     pub(crate) cone_stats: crate::incr::cone::ConeStats,
     /// The comparison of the one move a sync saw committed, made when the update ends.
@@ -531,8 +531,7 @@ impl Timer {
             self.renumber(job)?;
         }
         self.update_values(job)?;
-        self.settle_cone_check();
-        Ok(())
+        self.settle_cone_check(job)
     }
 
     /// Runs the forward and the backward pass over the whole graph as it is laid out.

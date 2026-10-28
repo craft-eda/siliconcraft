@@ -196,9 +196,11 @@ impl Timer {
         if since == Some(snap.epoch) {
             return Ok(());
         }
+        // A comparison pending from an earlier sync is of values this sync is about to move.
+        self.cone_check = None;
         let changes = since.and_then(|e| db.changes_since(e));
         // The moves evaluated so far are compared with this sync, before it patches anything.
-        let check = self.take_cone_check(&snap);
+        let check = self.take_cone_check(&snap, changes.as_ref());
         let cone_stats = self.cone_stats;
         let plan = match (changes, self.src.as_netlist_mut()) {
             (Some(d), Some(nl)) => classify(nl.design(), &snap.design, &d, &self.lib),
@@ -246,8 +248,7 @@ impl Timer {
         self.usable()?;
         if self.stale {
             self.update_values(job)?;
-            self.settle_cone_check();
-            return Ok(());
+            return self.settle_cone_check(job);
         }
         self.forward_all(job)?;
         self.refresh_endpoints(job)?;
@@ -256,8 +257,7 @@ impl Timer {
             self.make_notes();
             self.pending.notes = false;
         }
-        self.settle_cone_check();
-        Ok(())
+        self.settle_cone_check(job)
     }
 
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement
