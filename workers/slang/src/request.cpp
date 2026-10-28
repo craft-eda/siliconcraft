@@ -57,7 +57,7 @@ Request parseRequest(std::string_view bytes) {
     if (need(doc, "format", Json::Kind::String, "a string").s != "sc-slang-request")
         throw RequestError("the request format is not sc-slang-request");
     const Json& ver = need(doc, "version", Json::Kind::Number, "a number");
-    if (!ver.isUint || ver.u != 1) throw RequestError("the request version is not 1");
+    if (!ver.isUint || ver.u != 2) throw RequestError("the request version is not 2");
 
     Request r;
     const std::string& unit = need(doc, "unit", Json::Kind::String, "a string").s;
@@ -105,6 +105,18 @@ Request parseRequest(std::string_view bytes) {
     r.limits.maxRecursiveClassSpecialization =
         static_cast<uint32_t>(number(lim, "max_recursive_class_specialization", u32));
     r.limits.errorLimit = static_cast<uint32_t>(number(lim, "error_limit", u32));
+    const Json& opt = need(doc, "options", Json::Kind::Object, "an object");
+    const std::string& compat = need(opt, "compat", Json::Kind::String, "a string").s;
+    if (compat == "default") r.options.compatVcs = false;
+    else if (compat == "vcs") r.options.compatVcs = true;
+    else throw RequestError("option `compat` is neither `default` nor `vcs`");
+    r.options.allowUseBeforeDeclare =
+        need(opt, "allow_use_before_declare", Json::Kind::Bool, "a boolean").b;
+    const Json* ts = opt.get("default_timescale");
+    if (!ts) throw RequestError("the request has no option `default_timescale`");
+    if (ts->kind == Json::Kind::String) r.options.defaultTimescale = ts->s;
+    else if (ts->kind != Json::Kind::Null)
+        throw RequestError("option `default_timescale` is not a string or null");
     return r;
 }
 

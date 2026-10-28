@@ -22,6 +22,8 @@
 #include "request.h"
 #include "sandbox.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
+#include "slang/driver/CompatSettings.h"
+#include "slang/numeric/Time.h"
 #include "slang/parsing/Lexer.h"
 #include "slang/parsing/Parser.h"
 #include "slang/util/LanguageVersion.h"
@@ -90,11 +92,12 @@ struct Parsed {
 // index of the file it names.
 Parsed parseAll(const sc::Request& req, const sc::FileTable& table,
                 const std::map<std::string, uint32_t>& aliases,
-                const slang::Bag& bag) {
+                const slang::Bag& bag, bool incDirFirst) {
     using namespace slang;
     Parsed p;
     p.sm = std::make_unique<SourceManager>();
     p.sm->setDisableProximatePaths(true);
+    p.sm->setIncDirFirst(incDirFirst);
     p.files = table;
     std::vector<SourceBuffer> sourceBuffers;
     auto fileIndex = [&](const std::string& path) {
@@ -144,15 +147,40 @@ Parsed parseAll(const sc::Request& req, const sc::FileTable& table,
 }
 
 // The spellings under which slang looks an include up, in its order: relative to the directory
-// of the including file, then to each include directory. It does not normalise them.
-std::vector<std::string> spellingsOf(const std::string& from, const std::string& path,
+// of the including file, then to each include directory (the other way round with `incDirFirst`,
+// the search order of `--compat=vcs`). It does not normalise them.
+std::vector<std::string> spellingsOf(const std::string& from, const std::string& path, bool incDirFirst,
                                      const std::vector<std::string>& includeDirs) {
     std::vector<std::string> out;
     fs::path p(path);
     if (p.is_absolute()) return out;
-    out.push_back((fs::path(from).parent_path() / p).string());
+    std::string local = (fs::path(from).parent_path() / p).string();
+    if (!incDirFirst) out.push_back(local);
     for (auto& d : includeDirs) out.push_back((fs::path(d) / p).string());
+    if (incDirFirst) out.push_back(local);
     return out;
+}
+
+// The command line option of slang that sets `flag`, for the note of compat mode.
+const char* flagOption(slang::ast::CompilationFlags flag) {
+    using slang::ast::CompilationFlags;
+    switch (flag) {
+    case CompilationFlags::AllowHierarchicalConst: return "--allow-hierarchical-const";
+    case CompilationFlags::RelaxEnumConversions: return "--relax-enum-conversions";
+    case CompilationFlags::AllowUseBeforeDeclare: return "--allow-use-before-declare";
+    case CompilationFlags::RelaxStringConversions: return "--relax-string-conversions";
+    case CompilationFlags::AllowRecursiveImplicitCall: return "--allow-recursive-implicit-call";
+    case CompilationFlags::AllowBareValParamAssignment: return "--allow-bare-value-param-assigment";
+    case CompilationFlags::AllowSelfDeterminedStreamConcat:
+        return "--allow-self-determined-stream-concat";
+    case CompilationFlags::AllowMergingAnsiPorts: return "--allow-merging-ansi-ports";
+    case CompilationFlags::AllowArrayConcatAssignPattern:
+        return "--allow-array-concat-assign-pattern";
+    case CompilationFlags::AllowLibModuleRedefinition: return "--allow-lib-module-redef";
+    case CompilationFlags::AllowCrossAutoBinMax: return "--allow-cross-auto-bin-max";
+    case CompilationFlags::InferInputPortsAsVars: return "--infer-input-ports-as-vars";
+    default: return "a flag that this worker does not name";
+    }
 }
 
 bool leavesBundle(const std::string& spelling) {
@@ -215,6 +243,8 @@ int run(const std::string& requestPath, const std::string& outPath) {
     bag.set(pp);
     parsing::LexerOptions lo;
     lo.languageVersion = LanguageVersion::v1800_2023;
+    // `--compat=vcs` of the slang driver also lets a macro continuation have a trailing space.
+    lo.allowMacroTrailingSpace = req.options.compatVcs;
     bag.set(lo);
     parsing::ParserOptions po;
     po.languageVersion = LanguageVersion::v1800_2023;
@@ -236,6 +266,54 @@ int run(const std::string& requestPath, const std::string& outPath) {
     co.maxEnumValues = req.limits.maxEnumValues;
     co.maxRecursiveClassSpecialization = req.limits.maxRecursiveClassSpecialization;
     co.errorLimit = req.limits.errorLimit;
+    // The options of the request. The notes say what each one lets slang accept.
+    std::vector<sc::WorkerDiag> notes;
+    if (req.options.compatVcs) {
+        slang::driver::CompatSettings compat;
+        compat.setMode(slang::driver::CompatMode::Vcs);
+        std::string flags;
+        for (auto flag : compat.getCompilationFlags()) {
+            co.flags |= flag;
+            if (!flags.empty()) flags += ", ";
+            flags += flagOption(flag);
+        }
+        sc::WorkerDiag w;
+        w.name = "CompatModeApplied";
+        w.sev = "note";
+        w.msg = "compat mode vcs: slang accepts what other tools accept and IEEE 1800-2023 does "
+                "not (" + flags + "), ignores some of its warnings, takes a space after the "
+                "backslash of a macro line continuation and searches the include directories "
+                "before the directory of the including file; the analysis option "
+                "--allow-multi-driven-locals has no effect, because the worker runs no analysis";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.allowUseBeforeDeclare) {
+        // Compat mode vcs sets this flag too, and its note says so.
+        co.flags |= ast::CompilationFlags::AllowUseBeforeDeclare;
+    }
+    if (req.options.allowUseBeforeDeclare && !req.options.compatVcs) {
+        sc::WorkerDiag w;
+        w.name = "UseBeforeDeclareAllowed";
+        w.sev = "note";
+        w.msg = "a name may be used before its declaration (--allow-use-before-declare of slang); "
+                "IEEE 1800-2023 does not allow it, and such a name binds to that declaration, "
+                "not to a declaration of an outer scope";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.defaultTimescale) {
+        auto ts = TimeScale::fromString(*req.options.defaultTimescale);
+        if (!ts) {
+            std::cerr << "invalid request: option `default_timescale` is not a time scale\n";
+            return kExitInvalid;
+        }
+        co.defaultTimeScale = ts;
+        sc::WorkerDiag w;
+        w.name = "DefaultTimeScaleApplied";
+        w.sev = "note";
+        w.msg = "design elements without a time scale have " + *req.options.defaultTimescale +
+                " (--timescale of slang); a time scale does not change the synthesised logic";
+        notes.push_back(std::move(w));
+    }
     for (auto& t : req.top) co.topModules.emplace(t);
     for (auto& p : req.params) co.paramOverrides.push_back(p.name + "=" + p.value);
     bag.set(co);
@@ -245,7 +323,7 @@ int run(const std::string& requestPath, const std::string& outPath) {
     // The spellings of a miss that name a file of the request and that no buffer holds yet.
     auto resolvable = [&](const Parsed& p, const Parsed::Miss& m) {
         std::vector<std::pair<std::string, uint32_t>> out;
-        for (auto& sp : spellingsOf(m.from, m.path, req.includeDirs)) {
+        for (auto& sp : spellingsOf(m.from, m.path, req.options.compatVcs, req.includeDirs)) {
             if (p.index.count(sp)) continue;
             std::string norm = fs::path(sp).lexically_normal().generic_string();
             auto it = std::lower_bound(table.paths.begin(), table.paths.end(), norm);
@@ -256,7 +334,7 @@ int run(const std::string& requestPath, const std::string& outPath) {
     };
     bool tooDeep = false;
     for (int round = 0;; round++) {
-        parsed = parseAll(req, table, aliases, bag);
+        parsed = parseAll(req, table, aliases, bag, req.options.compatVcs);
         bool added = false;
         for (auto& m : parsed.misses)
             for (auto& [sp, file] : resolvable(parsed, m)) {
@@ -294,7 +372,8 @@ int run(const std::string& requestPath, const std::string& outPath) {
         if (fs::path(m.path).is_absolute()) {
             why = "an absolute path";
         } else {
-            auto sps = spellingsOf(m.from, m.path, req.includeDirs);
+            // The spelling relative to the including file decides, in either search order.
+            auto sps = spellingsOf(m.from, m.path, false, req.includeDirs);
             if (!sps.empty() && leavesBundle(sps.front())) why = "a path that leaves the bundle";
         }
         if (why.empty()) {
@@ -325,8 +404,10 @@ int run(const std::string& requestPath, const std::string& outPath) {
     ast::Compilation compilation(bag);
     for (auto& t : parsed.trees) compilation.addSyntaxTree(t);
 
+    for (auto& n : notes) extra.push_back(std::move(n));
     std::string out = sc::emitExchange(compilation, sm, parsed.files, SC_WORKER_VERSION,
-                                       req.limits.errorLimit, extra, suppressed);
+                                       req.limits.errorLimit, req.options.compatVcs, extra,
+                                       suppressed);
     outFile.write(out.data(), static_cast<std::streamsize>(out.size()));
     outFile.flush();
     if (!outFile) {

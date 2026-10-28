@@ -198,8 +198,8 @@ hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 # Request
 
 The worker reads a request in the same canonical form: `{"format":"sc-slang-request",
-"version":1,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
-"defines":[{"name","value"}],"top","params":[{"name","value"}],"limits"}`. `unit` is `single`
+"version":2,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
+"defines":[{"name","value"}],"top","params":[{"name","value"}],"limits","options"}`. `unit` is `single`
 or `per_file`. `value` of a define is `null` when it has none. The worker is started with
 `--request bundle.json --out exchange.json`.
 
@@ -236,3 +236,16 @@ the same values.
 | `max_enum_values` | `maxEnumValues` | 65535 |
 | `max_recursive_class_specialization` | `maxRecursiveClassSpecialization` | 8 |
 | `error_limit` | `errorLimit` | 64 |
+
+The members of `options` are the slang options that change what is read. All are required and
+all are off in the default request.
+
+| Member | Value | slang option |
+|---|---|---|
+| `compat` | `default` or `vcs` | `--compat`: `vcs` sets the compilation flags and diagnostic severities of `CompatSettings` for `vcs`, the trailing space of a macro continuation and the search of the include directories before the directory of the including file |
+| `allow_use_before_declare` | boolean | `--allow-use-before-declare` |
+| `default_timescale` | `null` or a time scale such as `1ns/1ns` | `--timescale` |
+
+Each option that is on adds one note to `diags`, without a span, named `CompatModeApplied`,
+`UseBeforeDeclareAllowed` (not written when `compat` is `vcs`, which sets the same flag) and
+`DefaultTimeScaleApplied`. A value that the worker cannot read is an invalid request (exit 2).

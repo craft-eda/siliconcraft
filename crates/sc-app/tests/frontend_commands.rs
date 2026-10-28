@@ -195,6 +195,16 @@ fn frontend_knobs_are_registered() {
     assert_eq!(unroll.default, KnobValue::Int(65536));
     let array = reg.knob("frontend.array_warn_bits").unwrap();
     assert_eq!(array.default, KnobValue::Int(4096));
+    // The slang options default to what IEEE 1800-2023 and slang's own defaults say.
+    let compat = reg.knob("frontend.compat").unwrap();
+    assert_eq!(compat.default, KnobValue::Str("default".into()));
+    let before = reg.knob("frontend.allow_use_before_declare").unwrap();
+    assert_eq!(before.default, KnobValue::Bool(false));
+    let scale = reg.knob("frontend.default_timescale").unwrap();
+    assert_eq!(scale.default, KnobValue::Str("none".into()));
+    // A value outside the choices is refused.
+    assert!(compat.check(&KnobValue::Str("all".into())).is_err());
+    assert!(scale.check(&KnobValue::Str("1ps/1ps".into())).is_err());
 }
 
 // ----- rtl.read -----
@@ -638,6 +648,73 @@ fn parameter_overrides_reach_the_worker_bundle() {
     )
     .unwrap_err();
     assert!(e.message.contains(r#""params":[]"#), "{}", e.message);
+}
+
+/// The knobs `frontend.compat`, `frontend.allow_use_before_declare` and
+/// `frontend.default_timescale` reach the request bundle of the worker as its `options`, and
+/// off by default. The probe worker prints the `options` of its bundle to stderr and exits
+/// with code 3; the message of `RTL0110` carries that text.
+#[test]
+fn slang_option_knobs_reach_the_worker_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.sh");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\ngrep -o '\"options\":{[^}]*}' bundle.json >&2\n: > exchange.json\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let w = workers_at(dir.path(), probe.to_str().unwrap());
+    let options = |set: &[(&str, KnobValue)], n: u32| -> String {
+        let scratch = dir.path().join(format!("scratch{n}"));
+        std::fs::create_dir(&scratch).unwrap();
+        let mut c = ctx(&reg, Some((&w, &scratch)));
+        for (k, v) in set {
+            c.env.knobs.insert((*k).to_owned(), v.clone());
+        }
+        call(
+            &reg,
+            &mut c,
+            "rtl.read",
+            fake_read(dir.path(), &write(&ff_exchange())),
+        )
+        .unwrap();
+        let e = call(
+            &reg,
+            &mut c,
+            "synth.elaborate",
+            json!({"top": ["ff"], "parameters": []}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "RTL0110");
+        e.message
+    };
+    let off = options(&[], 0);
+    assert!(
+        off.contains(
+            r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null}"#
+        ),
+        "{off}"
+    );
+    let on = options(
+        &[
+            ("frontend.compat", KnobValue::Str("vcs".into())),
+            ("frontend.allow_use_before_declare", KnobValue::Bool(true)),
+            (
+                "frontend.default_timescale",
+                KnobValue::Str("1ns/1ns".into()),
+            ),
+        ],
+        1,
+    );
+    assert!(
+        on.contains(
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns"}"#
+        ),
+        "{on}"
+    );
 }
 
 #[test]

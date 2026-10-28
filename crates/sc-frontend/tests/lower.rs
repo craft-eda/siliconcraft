@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 79] = [
+const RECORDED: [&str; 87] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -39,6 +39,7 @@ const RECORDED: [&str; 79] = [
     "functions",
     "gen_names",
     "hier_uniquify",
+    "ignored_blocks",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -66,6 +67,13 @@ const RECORDED: [&str; 79] = [
     "ops_compare",
     "ops_logic",
     "ops_shift",
+    "opt_enum_conv",
+    "opt_enum_conv_vcs",
+    "opt_timescale",
+    "opt_timescale_default",
+    "opt_use_before_decl",
+    "opt_use_before_decl_allowed",
+    "opt_use_before_decl_outer",
     "packages_structs",
     "params_generate",
     "positional_cell",
@@ -107,7 +115,7 @@ const RECORDED: [&str; 79] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 38] = [
+const NO_GOLDEN: [(&str, &str); 41] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -129,6 +137,9 @@ const NO_GOLDEN: [(&str, &str); 38] = [
     ("invalid_node", "exchange:UndeclaredIdentifier"),
     ("library_cell", "RTL0226"),
     ("library_params", "exchange:ParameterOnLibraryCell"),
+    ("opt_enum_conv", "exchange:NoImplicitConversion"),
+    ("opt_timescale", "exchange:MissingTimeScale"),
+    ("opt_use_before_decl", "exchange:UsedBeforeDeclared"),
     (
         "positional_cell",
         "exchange:PositionalConnectionToUndefinedModule",
@@ -440,6 +451,34 @@ fn peaks_record_the_largest_unroll() {
         errs.iter().any(|d| d.code().as_str() == "RTL0209"),
         "{errs:?}"
     );
+}
+
+/// The package's `--ignore-initial`, `--ignore-assertions` and `--ignore-timing` need no option
+/// here: initial and final procedures, assertions and delays are ignored, each with the note
+/// `RTL0301`, and what an initial procedure holds is not read (the `$fopen` in it is no error).
+#[test]
+fn initial_assertions_and_delays_are_ignored_with_notes() {
+    let l = lower(&recorded("ignored_blocks"), &LowerOptions::defaults(), None).unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0301")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(l.diags.len(), notes.len(), "{:?}", l.diags);
+    for construct in [
+        "ignored `initial` in `procedure`",
+        "ignored `final` in `procedure`",
+        "ignored `assert property` in `verification`",
+        "ignored `immediate assert` in `verification`",
+        "ignored `delay #` in `statement`",
+    ] {
+        assert!(
+            notes.iter().any(|m| m.starts_with(construct)),
+            "{construct} in {notes:?}"
+        );
+    }
+    assert!(!notes.iter().any(|m| m.contains("$fopen")), "{notes:?}");
 }
 
 #[test]

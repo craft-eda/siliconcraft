@@ -41,6 +41,18 @@ struct Limits {
     uint32_t errorLimit = 0;
 };
 
+// The slang options of the request. Each one changes what is read, so the worker says so with
+// a note for each one that is on (`CompatModeApplied` and the like).
+struct Options {
+    // `--compat=vcs` of the slang driver: its compilation flags, diagnostic severities, the
+    // trailing space of a macro continuation and the include search order.
+    bool compatVcs = false;
+    // `--allow-use-before-declare`.
+    bool allowUseBeforeDeclare = false;
+    // `--timescale`: the time scale of a design element that has none, as `1ns/1ns`.
+    std::optional<std::string> defaultTimescale;
+};
+
 struct Request {
     bool perFile = false;
     std::vector<SourceText> sources;
@@ -50,6 +62,7 @@ struct Request {
     std::vector<std::string> top;
     std::vector<Param> params;
     Limits limits;
+    Options options;
 };
 
 struct RequestError : std::runtime_error {

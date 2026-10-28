@@ -548,6 +548,18 @@ title = "Equivalence Checking with Yosys (EQY) Documentation"
 url = "https://yosyshq.readthedocs.io/projects/eqy/en/latest/"
 note = "Repository YosysHQ/eqy, docs/source (config.rst, strategies.rst, xprop.rst) at commit 33015166c47398dff1ac72a699f4212891bb0618."
 
+[slang-docs]
+authors = ["Michael Popoloski"]
+title = "slang: SystemVerilog compiler and language services, command line reference"
+url = "https://sv-lang.com/command-line-ref.html"
+note = "Repository MikePopoloski/slang at v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05: docs/command-line-ref.dox (sections Compatibility and Elaboration), source/driver/CompatSettings.cpp, source/driver/Driver.cpp and source/ast/Compilation.cpp."
+
+[sv-elab]
+authors = ["Martin Povišer"]
+title = "sv-elab (formerly yosys-slang): SystemVerilog elaborator, source of the read_slang frontend of Yosys"
+url = "https://github.com/povik/sv-elab"
+note = "Commit 9dcee13ea3862347e1715dc51f63e9f845cdd222, the one that Yosys v0.70 pins as frontends/slang/lib: src/slang_frontend.cc (SynthesisSettings::addOptions, fixup_options) and src/procedural.cc; the options as `help read_slang` of Yosys 0.70 prints them."
+
 [ric3-repo]
 authors = ["Yuheng Su"]
 title = "rIC3 Hardware Model Checker (README and command-line help)"

@@ -6,6 +6,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
@@ -63,6 +64,7 @@ impl Command<Ctx> for ElaborateCmd {
         .with_description(
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
+            Three knobs give slang the options that synthesis flows rely on, all off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Each one that is on is reported in a note, because it lets slang read what IEEE 1800-2023 rejects. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
@@ -86,7 +88,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "WRK0101"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "WRK0101"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -130,8 +132,9 @@ params = { top = ["mac4"] }
                 "the design holds no RTL sources: run `rtl.read` first",
             ));
         };
+        let options = SlangOptions::from_knobs(&ctx.env.knobs)?;
         let wenv = WorkerEnv::of(&ctx.env)?;
-        let done = slang::elaborate(&wenv, rtl, &p.top, &params);
+        let done = slang::elaborate(&wenv, rtl, &p.top, &params, &options);
         let done = match done {
             Ok(d) => d,
             Err(d) => return Err(fail(ctx, d, "elaborating")),

@@ -1,0 +1,5 @@
+sc.word 1
+module "opt_enum_conv_vcs" {
+  %0 = input "a" : i2 loc "opt_enum_conv_vcs.sv" 227..228
+  output "y" %0 loc "opt_enum_conv_vcs.sv" 253..254
+}

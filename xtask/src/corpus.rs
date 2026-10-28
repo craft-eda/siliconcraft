@@ -24,6 +24,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_api::event::{Event, EventBody};
+use sc_api::knob::KnobValue;
 use sc_app::flow::Flow;
 use sc_app::prepare::{RunOptions, prepare};
 use sc_app::session::Session;
@@ -32,6 +33,7 @@ use sc_app::{BuildId, Registry};
 use sc_db::Extension as _;
 use sc_db::checkpoint::CHUNK_ROWS;
 use sc_frontend::exchange::MAX_EXCHANGE_BYTES;
+use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{LowerOptions, MAX_SPLIT_BITS, Peaks, lower};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_word::{OpKind, VerifyOptions, WORD, WordIr, verify};
@@ -198,6 +200,8 @@ pub(crate) struct Job {
     pub unit: String,
     pub top: Vec<String>,
     pub parameters: Vec<String>,
+    /// The knobs to set, as `--set` does, in order.
+    pub knobs: Vec<(String, KnobValue)>,
     /// The library to load before `rtl.read`.
     pub library: Option<String>,
 }
@@ -271,6 +275,7 @@ fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Pla
                 top: d.top.clone().unwrap_or_else(|| m.rtl.top.clone()),
                 parameters: parameters.clone(),
                 library: d.library.clone(),
+                knobs: Vec::new(),
             };
             Planned {
                 id: d.id.clone(),
@@ -471,7 +476,7 @@ impl Runner {
         let opts = RunOptions {
             from: None,
             to: None,
-            set: Vec::new(),
+            set: job.knobs.clone(),
             hermetic: false,
             python: false,
             build: build.clone(),
@@ -673,7 +678,12 @@ fn measure(
         .filter_map(|p| p.split_once('='))
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
-    let bytes = worker.elaborate(&sc_frontend::slang::request(rtl, &job.top, &params))?;
+    let bytes = worker.elaborate(&sc_frontend::slang::request(
+        rtl,
+        &job.top,
+        &params,
+        &SlangOptions::default(),
+    ))?;
     let ex = sc_frontend::exchange::read(&bytes)
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let opts = LowerOptions {
@@ -1284,6 +1294,7 @@ fn test_job(root: &Path, t: &Test) -> Job {
         top: t.meta.top().into_iter().collect(),
         parameters: Vec::new(),
         library: None,
+        knobs: Vec::new(),
     }
 }
 

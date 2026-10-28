@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 79] = [
+const CASES: [&str; 87] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -31,6 +31,7 @@ const CASES: [&str; 79] = [
     "functions",
     "gen_names",
     "hier_uniquify",
+    "ignored_blocks",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -58,6 +59,13 @@ const CASES: [&str; 79] = [
     "ops_compare",
     "ops_logic",
     "ops_shift",
+    "opt_enum_conv",
+    "opt_enum_conv_vcs",
+    "opt_timescale",
+    "opt_timescale_default",
+    "opt_use_before_decl",
+    "opt_use_before_decl_allowed",
+    "opt_use_before_decl_outer",
     "packages_structs",
     "params_generate",
     "positional_cell",
@@ -97,7 +105,7 @@ const CASES: [&str; 79] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 21] = [
+const ERROR_CASES: [&str; 24] = [
     "enum_default_pattern",
     "include_abs",
     "include_abs_here",
@@ -113,6 +121,9 @@ const ERROR_CASES: [&str; 21] = [
     "include_missing",
     "invalid_node",
     "library_params",
+    "opt_enum_conv",
+    "opt_timescale",
+    "opt_use_before_decl",
     "positional_cell",
     "recursive_instance",
     "redefinition",
@@ -360,6 +371,7 @@ fn invalid_nodes_come_with_an_error_diagnostic() {
 fn elaborate_refuses_the_invalid_design() {
     use sc_api::diag::Severity;
     use sc_frontend::exchange::bundle::CompilationUnit;
+    use sc_frontend::exchange::bundle::SlangOptions;
     use sc_frontend::rtl::{Rtl, RtlInput};
     use sc_frontend::slang::elaborate;
     use sc_kernel::Job;
@@ -402,7 +414,7 @@ fn elaborate_refuses_the_invalid_design() {
                 hang_guard: Duration::from_secs(20),
             },
         };
-        elaborate(&env, &rtl, &["m".to_owned()], &[])
+        elaborate(&env, &rtl, &["m".to_owned()], &[], &SlangOptions::default())
     };
     let errs = run("invalid_node").unwrap_err();
     let errors: Vec<_> = errs
@@ -921,4 +933,115 @@ fn generate_names_are_unique() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), names.len());
+}
+
+/// The (severity, name) of the diagnostics of a case.
+fn diag_kinds(case: &str) -> Vec<(&'static str, String)> {
+    use sc_frontend::exchange::model::DiagSeverity;
+    fixture(case)
+        .diags
+        .iter()
+        .map(|d| {
+            let sev = match d.severity {
+                DiagSeverity::Error => "error",
+                DiagSeverity::Warning => "warning",
+                DiagSeverity::Note => "note",
+            };
+            (sev, d.name.clone())
+        })
+        .collect()
+}
+
+/// The slang options: each case that slang rejects by default has a twin that is read with
+/// the option, with no error and one note that names the option.
+#[test]
+fn slang_options_change_what_is_read_and_say_so() {
+    let one = |sev: &'static str, name: &str| vec![(sev, name.to_owned())];
+    assert_eq!(
+        diag_kinds("opt_enum_conv"),
+        one("error", "NoImplicitConversion")
+    );
+    assert_eq!(
+        diag_kinds("opt_enum_conv_vcs"),
+        one("note", "CompatModeApplied")
+    );
+    assert_eq!(
+        diag_kinds("opt_use_before_decl"),
+        one("error", "UsedBeforeDeclared")
+    );
+    assert_eq!(
+        diag_kinds("opt_use_before_decl_allowed"),
+        one("note", "UseBeforeDeclareAllowed")
+    );
+    assert_eq!(
+        diag_kinds("opt_use_before_decl_outer"),
+        one("note", "UseBeforeDeclareAllowed")
+    );
+    assert_eq!(
+        diag_kinds("opt_timescale"),
+        one("error", "MissingTimeScale")
+    );
+    assert_eq!(
+        diag_kinds("opt_timescale_default"),
+        one("note", "DefaultTimeScaleApplied")
+    );
+}
+
+/// The note of compat mode names every flag that slang sets for `--compat=vcs`, so a change of
+/// the pin that adds a flag shows here.
+#[test]
+fn compat_note_lists_the_flags() {
+    let ex = fixture("opt_enum_conv_vcs");
+    let msg = &ex.diags[0].msg;
+    for flag in [
+        "--allow-hierarchical-const",
+        "--relax-enum-conversions",
+        "--allow-use-before-declare",
+        "--relax-string-conversions",
+        "--allow-recursive-implicit-call",
+        "--allow-bare-value-param-assigment",
+        "--allow-self-determined-stream-concat",
+        "--allow-merging-ansi-ports",
+        "--allow-array-concat-assign-pattern",
+        "--allow-lib-module-redef",
+        "--allow-cross-auto-bin-max",
+        "--infer-input-ports-as-vars",
+    ] {
+        assert!(msg.contains(flag), "{flag} in {msg}");
+    }
+    assert!(
+        !msg.contains("a flag that this worker does not name"),
+        "{msg}"
+    );
+}
+
+/// `--infer-input-ports-as-vars` is part of compat mode vcs and changes the kind of an input
+/// port from a net to a variable; the default mode keeps the net.
+#[test]
+fn compat_vcs_makes_input_ports_variables() {
+    use sc_frontend::exchange::model::VarKind;
+    let kind = |case: &str| {
+        fixture(case).modules[0]
+            .vars
+            .iter()
+            .find(|v| v.name == "a")
+            .unwrap_or_else(|| panic!("{case} has no variable a"))
+            .kind
+    };
+    assert_eq!(kind("opt_enum_conv"), VarKind::Wire);
+    assert_eq!(kind("opt_enum_conv_vcs"), VarKind::Variable);
+}
+
+/// A use before the declaration binds to the later declaration of the module, not to the one
+/// of the outer scope that the standard would pick: `y` is 0 where the outer `P` is 1.
+#[test]
+fn use_before_declare_binds_to_the_later_declaration() {
+    let ex = fixture("opt_use_before_decl_outer");
+    let m = &ex.modules[0];
+    match &m.exprs[m.assigns[0].rhs as usize] {
+        Expr::Const { value, x, z, .. } => {
+            assert_eq!((value.as_str(), x.as_str(), z.as_str()), ("0", "0", "0"));
+        }
+        other => panic!("{other:?}"),
+    }
 }

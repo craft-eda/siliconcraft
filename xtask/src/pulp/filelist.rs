@@ -127,6 +127,7 @@ pub(crate) fn job(pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
         top: vec![top.to_owned()],
         parameters: Vec::new(),
         library: None,
+        knobs: Vec::new(),
     })
 }
 

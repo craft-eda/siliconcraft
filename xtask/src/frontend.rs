@@ -9,7 +9,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use sc_frontend::exchange::bundle::{BundleInput, CompilationUnit, SLANG_LIMITS, bundle};
+use sc_frontend::exchange::bundle::{
+    BundleInput, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle,
+};
 
 /// The local text of IEEE 1800-2023 (pdftotext), relative to the workspace root.
 const DEFAULT_TEXT: &str = ".scratch/refs/ieee1800/ieee1800-2023.txt";
@@ -225,6 +227,7 @@ struct Case {
     name: String,
     sources: Vec<(String, String)>,
     headers: Vec<(String, String)>,
+    options: SlangOptions,
 }
 
 /// True when `name` has the extension `ext` (without the dot).
@@ -278,10 +281,20 @@ fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
         } else {
             Vec::new()
         };
+        // The slang options of a case are the optional sidecar `<case>.options.json`; a case
+        // without one is read with every option off.
+        let options_file = rtl.join(format!("{stem}.options.json"));
+        let options = if options_file.is_file() {
+            serde_json::from_str(&std::fs::read_to_string(&options_file)?)
+                .with_context(|| format!("reading {}", options_file.display()))?
+        } else {
+            SlangOptions::default()
+        };
         cases.push(Case {
             name: stem.to_owned(),
             sources,
             headers,
+            options,
         });
     }
     if let Some(o) = only
@@ -318,6 +331,7 @@ fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
         top: std::slice::from_ref(&case.name),
         params: &[],
         limits: &SLANG_LIMITS,
+        options: &case.options,
     })
 }
 

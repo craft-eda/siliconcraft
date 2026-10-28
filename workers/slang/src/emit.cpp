@@ -53,6 +53,7 @@
 #include "slang/ast/types/NetType.h"
 #include "slang/ast/types/TypePrinter.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
+#include "slang/driver/CompatSettings.h"
 #include "slang/diagnostics/Diagnostics.h"
 #include "slang/diagnostics/LookupDiags.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
@@ -366,9 +367,9 @@ void putRanges(JsonWriter& w, const std::vector<RangeItem>& items) {
 class Emitter {
 public:
     Emitter(Compilation& c, SourceManager& sm, const FileTable& files, std::string_view version,
-            uint32_t errorLimit, const std::vector<WorkerDiag>& extra,
+            uint32_t errorLimit, bool compatVcs, const std::vector<WorkerDiag>& extra,
             const std::vector<SourceLocation>& suppressed) :
-        comp_(c), sm_(sm), files_(files), version_(version), errorLimit_(errorLimit),
+        comp_(c), sm_(sm), files_(files), version_(version), errorLimit_(errorLimit), compatVcs_(compatVcs),
         extra_(extra), suppressed_(suppressed) {}
 
     std::string run();
@@ -476,6 +477,7 @@ private:
     const FileTable& files_;
     std::string version_;
     uint32_t errorLimit_;
+    bool compatVcs_;
     const std::vector<WorkerDiag>& extra_;
     const std::vector<SourceLocation>& suppressed_;
     // The last diagnostic, when slang stopped before it visited the whole design.
@@ -2887,6 +2889,13 @@ std::string Emitter::emitModule(uint32_t index) {
 
 void Emitter::collectDiags() {
     DiagnosticEngine engine(sm_);
+    // The severities of `--compat=vcs` of the slang driver; the default mode keeps the table
+    // of slang as it is.
+    if (compatVcs_) {
+        slang::driver::CompatSettings compat;
+        compat.setMode(slang::driver::CompatMode::Vcs);
+        compat.configureDiagnostics(engine);
+    }
     std::vector<D>& out = diags_;
     for (auto& d : comp_.getAllDiagnostics()) {
         DiagnosticSeverity sev = engine.getSeverity(d.code, d.location);
@@ -2921,7 +2930,7 @@ void Emitter::collectDiags() {
     for (auto& d : out) errors += d.sev == "error";
     for (auto& w : extra_) {
         D x;
-        x.sev = "error";
+        x.sev = w.sev;
         x.name = w.name;
         x.msg = w.msg;
         x.hasSpan = w.hasSpan;
@@ -3048,10 +3057,10 @@ std::string Emitter::run() {
 }  // namespace
 
 std::string emitExchange(Compilation& compilation, SourceManager& sm, const FileTable& files,
-                         std::string_view version, uint32_t errorLimit,
+                         std::string_view version, uint32_t errorLimit, bool compatVcs,
                          const std::vector<WorkerDiag>& extra,
                          const std::vector<SourceLocation>& suppressed) {
-    Emitter e(compilation, sm, files, version, errorLimit, extra, suppressed);
+    Emitter e(compilation, sm, files, version, errorLimit, compatVcs, extra, suppressed);
     return e.run();
 }
 

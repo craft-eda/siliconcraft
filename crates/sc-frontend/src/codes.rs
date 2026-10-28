@@ -236,6 +236,12 @@ pub const WORKER_CANNOT: Code = Code::error("RTL0408");
 pub const NO_SANDBOX: Code = Code::error("RTL0409");
 /// A chain of includes is longer than the worker follows.
 pub const INCLUDE_CHAIN: Code = Code::error("RTL0410");
+/// Compat mode `vcs` is on.
+pub const COMPAT_APPLIED: Code = Code::note("RTL0411");
+/// A name may be used before its declaration.
+pub const USE_BEFORE_DECLARE: Code = Code::note("RTL0412");
+/// Design elements without a time scale have a default one.
+pub const TIMESCALE_APPLIED: Code = Code::note("RTL0413");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -898,6 +904,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `include` has a spelling that slang does not hold (such as `../inc/x.svh` from `inc/y.svh`), though it names a file of the request once normalised. The worker registers the file under that spelling and parses again, at most 8 times, one level of nested includes per parse. This include is on a level beyond that, so it is not followed and its text is missing from the design. The message names the path. Include the file by a spelling that needs no normalising (a name found through the include directories), or flatten the chain. Severity: error.",
     },
     CodeInfo {
+        code: COMPAT_APPLIED,
+        summary: "compat mode vcs is on",
+        explanation: "The knob `frontend.compat` is `vcs`, so the worker gives slang the settings of its `--compat=vcs`: twelve compilation flags, the severities of some diagnostics, a space after the backslash of a macro line continuation, and the search of the include directories before the directory of the including file. The flags let slang accept what other tools accept and IEEE 1800-2023 does not, such as an implicit conversion of an integral value to an enum type, a use of a name before its declaration or a hierarchical name in a constant expression. The message names every flag. A design that the standard rejects is read as the other tool reads it; check that the meaning is the intended one. Severity: note.",
+    },
+    CodeInfo {
+        code: USE_BEFORE_DECLARE,
+        summary: "a name may be used before its declaration",
+        explanation: "The knob `frontend.allow_use_before_declare` is on, so slang does not report an error for a name that is used before its declaration, which IEEE 1800-2023 does not allow. The name binds to the declaration that follows in the same scope, also when an outer scope declares the same name, so a use that meant the outer name now reads the inner one; check such names. The note is not raised when `frontend.compat` is `vcs`, which sets the same flag and says so in `RTL0411`. Severity: note.",
+    },
+    CodeInfo {
+        code: TIMESCALE_APPLIED,
+        summary: "design elements without a time scale have a default one",
+        explanation: "The knob `frontend.default_timescale` is not `none`, so a design element that has no `timescale` directive and no time unit declaration has the time scale of the knob. Without it, slang reports `MissingTimeScale` (`RTL0401`) for an element without a time scale when another element has one. A time scale gives the unit of delays, which the lowering ignores, so the synthesised logic does not change. Severity: note.",
+    },
+    CodeInfo {
         code: DUP_VAR_NAME,
         summary: "two variables of a module have one name",
         explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
@@ -1053,6 +1074,9 @@ mod tests {
             (WORKER_CANNOT, "error"),
             (NO_SANDBOX, "error"),
             (INCLUDE_CHAIN, "error"),
+            (COMPAT_APPLIED, "note"),
+            (USE_BEFORE_DECLARE, "note"),
+            (TIMESCALE_APPLIED, "note"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),

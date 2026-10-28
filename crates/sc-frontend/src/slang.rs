@@ -6,11 +6,12 @@ use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{
-    CELL_NO_PINS, CELL_PARAMS, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX, SLANG_CUT, SLANG_ERROR,
-    SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, WORKER_CANNOT,
+    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
+    SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, TIMESCALE_APPLIED,
+    USE_BEFORE_DECLARE, WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
-use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, bundle};
+use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, SlangOptions, bundle};
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
@@ -99,7 +100,7 @@ impl sc_worker::Exchange for SlangExchange {
                 let code = match d.severity {
                     DiagSeverity::Error => error_code(&d.name),
                     DiagSeverity::Warning => SLANG_WARNING,
-                    DiagSeverity::Note => SLANG_NOTE,
+                    DiagSeverity::Note => note_code(&d.name),
                 };
                 let mut diag =
                     Diagnostic::new(code, d.msg.clone()).with_payload(json!({"slang": d.name}));
@@ -140,11 +141,27 @@ fn error_code(name: &str) -> sc_api::diag::Code {
     }
 }
 
+/// The code of a note of the exchange: the notes of the worker about the options of the
+/// request, or a note of slang.
+fn note_code(name: &str) -> sc_api::diag::Code {
+    match name {
+        "CompatModeApplied" => COMPAT_APPLIED,
+        "UseBeforeDeclareAllowed" => USE_BEFORE_DECLARE,
+        "DefaultTimeScaleApplied" => TIMESCALE_APPLIED,
+        _ => SLANG_NOTE,
+    }
+}
+
 /// The canonical bytes of the request bundle for `rtl`: the sources and headers, the include
 /// directories, the defines, the unit mode, the tops `top`, the parameter overrides `params`
-/// as (name, value text) and the fixed limits [`SLANG_LIMITS`].
+/// as (name, value text), the slang options `options` and the fixed limits [`SLANG_LIMITS`].
 #[must_use]
-pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8> {
+pub fn request(
+    rtl: &Rtl,
+    top: &[String],
+    params: &[(String, String)],
+    options: &SlangOptions,
+) -> Vec<u8> {
     let files = rtl.files();
     let of_kind = |kind| -> Vec<(&str, &str)> {
         files
@@ -166,13 +183,14 @@ pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8
         top,
         params,
         limits: &SLANG_LIMITS,
+        options,
     })
 }
 
 /// Elaborates `rtl` with the slang worker.
 ///
-/// The request is [`request`] for `rtl`, `top` and `params`. The job runs under the task name
-/// `elaborate`.
+/// The request is [`request`] for `rtl`, `top`, `params` and `options`. The job runs under the
+/// task name `elaborate`.
 ///
 /// # Errors
 ///
@@ -185,8 +203,9 @@ pub fn elaborate(
     rtl: &Rtl,
     top: &[String],
     params: &[(String, String)],
+    options: &SlangOptions,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
-    let bytes = request(rtl, top, params);
+    let bytes = request(rtl, top, params, options);
     let input = SlangInput { bundle: bytes };
     let budgets = Budgets { conflicts: 0 };
     match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {

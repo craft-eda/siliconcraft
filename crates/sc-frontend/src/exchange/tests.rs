@@ -5,7 +5,7 @@ use sc_api::diag::{Code, Diagnostic, Location, Severity};
 use sc_worker::{Budgets, Exchange as _, Outcome, Response};
 
 use super::build::{ExBuilder, span};
-use super::bundle::{BundleInput, CompilationUnit, SLANG_LIMITS, bundle};
+use super::bundle::{BundleInput, Compat, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle};
 use super::model::*;
 use super::read::{read, read_limited, write};
 use crate::codes;
@@ -2098,16 +2098,18 @@ fn bundle_is_canonical() {
         top: &top,
         params: &[],
         limits: &SLANG_LIMITS,
+        options: &SlangOptions::default(),
     };
     let want = concat!(
-        r#"{"format":"sc-slang-request","version":1,"unit":"single","#,
+        r#"{"format":"sc-slang-request","version":2,"unit":"single","#,
         r#""sources":[{"path":"a.sv","text":"module a; endmodule"}],"headers":[],"include_dirs":[],"#,
         r#""defines":[{"name":"X","value":null},{"name":"Y","value":"1\"2"}],"top":["a"],"params":[],"#,
         r#""limits":{"max_hierarchy_depth":128,"max_checker_instance_depth":64,"#,
         r#""max_generate_steps":131072,"max_constexpr_depth":128,"max_constexpr_steps":1000000,"#,
         r#""max_constant_size":8388608,"max_defparam_steps":128,"max_defparam_blocks":4294967295,"#,
         r#""max_instance_array":65535,"max_enum_values":65535,"#,
-        r#""max_recursive_class_specialization":8,"error_limit":64}}"#
+        r#""max_recursive_class_specialization":8,"error_limit":64},"#,
+        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));
@@ -2119,6 +2121,22 @@ fn bundle_is_canonical() {
         String::from_utf8(bundle(&per_file))
             .unwrap_or_default()
             .contains("\"unit\":\"per_file\"")
+    );
+    let on = SlangOptions {
+        compat: Compat::Vcs,
+        allow_use_before_declare: true,
+        default_timescale: Some("1ns/1ns".to_owned()),
+    };
+    let text = String::from_utf8(bundle(&BundleInput {
+        options: &on,
+        ..input
+    }))
+    .unwrap_or_default();
+    assert!(
+        text.ends_with(
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns"}}"#
+        ),
+        "{text}"
     );
 }
 

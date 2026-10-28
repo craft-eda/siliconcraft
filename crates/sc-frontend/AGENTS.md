@@ -7,11 +7,12 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 - Depends on `sc-api`, `sc-core`, `sc-db` (the library set that library cells come from, and the extension trait), `sc-word` (the Word IR, `NONE`) and `sc-worker` (the exchange trait). The `testing` feature exposes the exchange builder (`exchange::build`) and the fuzz entry point (`fuzz`) to other crates' tests and to `fuzz/`.
 - Codes use the prefix `RTL`, in `CODES` (`src/codes.rs`).
 - The `rtl` checkpoint extension (`rtl.rs`) holds the RTL source texts. `slang::elaborate` runs the worker on them. `sc-fake-slang` (`src/bin`) is the worker for CI: a header `sc-fake/exchange.json` is its answer, `sc-fake/mode` is `crash`, `exit3` or `exit4`.
-- The commands that use this crate, `rtl.read` and `synth.elaborate`, are in `sc-app` (`synth/`); `rtl.read` raises `RTL0001`, `RTL0003`, `RTL0007` and (through `Rtl::new`) `RTL0002` and `RTL0004` to `RTL0006`, `synth.elaborate` raises `RTL0008` to `RTL0010`.
+- The commands that use this crate, `rtl.read` and `synth.elaborate`, are in `sc-app` (`synth/`); `rtl.read` raises `RTL0001`, `RTL0003`, `RTL0007` and (through `Rtl::new`) `RTL0002` and `RTL0004` to `RTL0006`, `synth.elaborate` raises `RTL0008` to `RTL0010`, and the notes `RTL0411` to `RTL0413` that the worker writes for the slang options of the knobs `frontend.compat`, `frontend.allow_use_before_declare` and `frontend.default_timescale` (`knobs.rs`, `SlangOptions::from_knobs`; the request carries them as `options`, `exchange/bundle.rs`). Each option that is on has its note, and the note lists what it lets slang accept.
 - Test: `nix develop -c cargo nextest run -p sc-frontend`. `tests/fixtures.rs` checks the exchanges that the pinned slang worker wrote (`tests/exchange/`, from `tests/rtl/`) and `workers/slang/kinds.tsv` against the construct table; it does not run the worker.
 
 ## Invariants
 
+- A slang option is a knob that defaults to off, is part of the request, and has a note when it is on. An option that the frontend already honours (initial procedures, assertions and delays are ignored with `RTL0301`; the hierarchy is always kept) gets no knob. A fixture case `opt_*` with a `<case>.options.json` sidecar (a `SlangOptions` in JSON) is read with the options; `cargo xtask frontend record` passes it to the worker.
 - The exchange reader never panics on its input.
 - Every construct record is classified: supported, ignored with a note, or error.
 - Lowering writes nothing to the design when it fails.

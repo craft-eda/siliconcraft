@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
 use sc_frontend::exchange::build::ExBuilder;
-use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::exchange::bundle::{CompilationUnit, SlangOptions};
 use sc_frontend::exchange::model::{DiagSeverity, Exchange, SlangDiag};
 use sc_frontend::exchange::{read, write};
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -60,7 +60,13 @@ fn run(rtl: &Rtl, keep: &mut Option<tempfile::TempDir>) -> Result<Elaborated, Ve
             hang_guard: Duration::from_secs(20),
         },
     };
-    let r = elaborate(&env, rtl, &["top".to_owned()], &[]);
+    let r = elaborate(
+        &env,
+        rtl,
+        &["top".to_owned()],
+        &[],
+        &SlangOptions::default(),
+    );
     *keep = Some(dir);
     r
 }
@@ -186,6 +192,31 @@ fn elaborate_warning_is_ok_with_the_diagnostic() {
     let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
     let codes: Vec<_> = got.diags.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["RTL0402"]);
+}
+
+/// The notes of the worker about the options of the request have a code each; any other note
+/// stays a slang note (`RTL0403`). Swapping two arms of the mapping fails here.
+#[test]
+fn the_notes_of_the_options_have_their_own_codes() {
+    for (name, code) in [
+        ("CompatModeApplied", "RTL0411"),
+        ("UseBeforeDeclareAllowed", "RTL0412"),
+        ("DefaultTimeScaleApplied", "RTL0413"),
+        ("NoteDeclarationHere", "RTL0403"),
+    ] {
+        let mut ex = good_exchange();
+        ex.diags.push(SlangDiag {
+            severity: DiagSeverity::Note,
+            name: name.to_owned(),
+            msg: "m".to_owned(),
+            span: None,
+        });
+        let mut keep = None;
+        let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
+        assert_eq!(got.diags.len(), 1, "{name}");
+        assert_eq!(got.diags[0].code().as_str(), code, "{name}");
+        assert_eq!(got.diags[0].payload["slang"], name);
+    }
 }
 
 #[test]

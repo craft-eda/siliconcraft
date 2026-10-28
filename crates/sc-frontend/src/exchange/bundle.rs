@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// The `format` member of every request.
 pub const REQUEST_FORMAT: &str = "sc-slang-request";
 /// The `version` member of every request.
-pub const REQUEST_VERSION: u32 = 1;
+pub const REQUEST_VERSION: u32 = 2;
 
 /// How the sources form compilation units.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +72,44 @@ pub const SLANG_LIMITS: SlangLimits = SlangLimits {
     error_limit: 64,
 };
 
+/// The compatibility mode of slang (`--compat`). `all` is not offered: it adds options for
+/// interface ports at the top and for unnamed generate blocks that the lowering has no form
+/// for.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Compat {
+    /// The language as IEEE 1800-2023 defines it.
+    #[default]
+    Default,
+    /// What slang's `--compat=vcs` sets: twelve compilation flags and the severities of some
+    /// diagnostics, listed in the note `RTL0411`.
+    Vcs,
+}
+
+impl Compat {
+    /// The name as the `frontend.compat` knob spells it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Compat::Default => "default",
+            Compat::Vcs => "vcs",
+        }
+    }
+}
+
+/// The slang options that change what is read. The worker writes a note for each one that is
+/// on, so a design read with them says so.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SlangOptions {
+    /// The compatibility mode (`--compat`).
+    pub compat: Compat,
+    /// `--allow-use-before-declare`.
+    pub allow_use_before_declare: bool,
+    /// `--timescale`: the time scale of a design element that has none, such as `1ns/1ns`.
+    pub default_timescale: Option<String>,
+}
+
 /// What to elaborate and how.
 #[derive(Clone, Copy, Debug)]
 pub struct BundleInput<'a> {
@@ -91,6 +129,8 @@ pub struct BundleInput<'a> {
     pub params: &'a [(String, String)],
     /// The elaboration limits.
     pub limits: &'a SlangLimits,
+    /// The slang options that change what is read.
+    pub options: &'a SlangOptions,
 }
 
 #[derive(Serialize)]
@@ -123,6 +163,7 @@ struct RequestOut<'a> {
     top: &'a [String],
     params: Vec<ParamOut<'a>>,
     limits: &'a SlangLimits,
+    options: &'a SlangOptions,
 }
 
 fn files<'a>(v: &'a [(&'a str, &'a str)]) -> Vec<FileOut<'a>> {
@@ -156,6 +197,7 @@ pub fn bundle(input: &BundleInput<'_>) -> Vec<u8> {
             .map(|(name, value)| ParamOut { name, value })
             .collect(),
         limits: input.limits,
+        options: input.options,
     };
     // Plain structs with string keys cannot fail to serialise.
     serde_json::to_vec(&out).unwrap_or_default()
