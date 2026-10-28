@@ -121,34 +121,36 @@ The FIFO has no net of 300 um or more.
 
 ### Estimate mode: test cases
 
-The tests of `tests/estimate.rs` (sky130, and a hand library of a macro and a non-unate cell built from Liberty and LEF text) check estimate mode against the fit evaluated by hand, bit for bit where the timer and the hand use the same inputs. Each one was seen to fail on a mutation of the code it covers.
+The tests of `tests/estimate.rs` (sky130, and a hand library of a macro and a non-unate cell built from Liberty and LEF text) check that the timer gives the shared fit the inputs the test works out (loads, input slews, arrivals, edges), bit for bit.
+
+- Fit formula: on every fitted sky130 arc edge the estimate is `a + b*h + (c*s + e*ln(s))` and the slew `f + g*h`, written out from the coefficients with the gain clamped and the slew clipped to the fit range, bit for bit. The non-unate arc of the hand library, whose tables are linear, has the coefficients of its tables.
 
 - Resize: resizing a cell in place (`inv_1` to `inv_2` to `inv_4`, then `Timer::sync`) gives the fit of the new cell at its own load, a faster cell and a slower driver, whose load is the input capacitance of the new cell for each edge.
-- Long nets: on a Steiner wire the sink slew grows with the length and stays at or above the driver slew. With `lumped` the wire adds to the slew from 100 um on; with `ceff` the sink ramp keeps the driver slew until the Elmore delay is a sizeable part of it (on a `buf_2` net it adds 2.4 ps at 1 mm). Without wires the sink has the driver slew.
-- Ports, macro pins and high fanout: an output port of 2000 fF, an input port with a driving cell, the clock and data pins of a macro and a net of 1200 sinks (a second one of 1000 behind a driving cell) give finite, positive arrivals and slews, finite slacks and sink slews at or above the driver slew. A driver beyond its fit range gives the fit at `gain_hi`, below the table delay (optimistic), and the queries count in `TIM0303`.
+- Long nets: on a Steiner wire the sink slew grows with the length and stays at or above the driver slew. With `lumped` the wire adds to the slew from 100 um on. With `ceff` the sink slew is the driver slew on a short net (bit for bit at 100 um with the mean unit RC of all layers): a ramp through a pole whose time constant is small against the ramp keeps its slope. It adds 2.4 ps at 1 mm on a `buf_2` net, and more than 20 ps on a vertical net of 300 um with `wire.layers = 2`, whose vertical layer is the resistive local interconnect. Without wires the sink has the driver slew.
+- Ports, macro pins and high fanout: an output port of 2000 fF, an input port with a driving cell, the clock and data pins of a macro and a net of 1200 sinks (a second one of 1000 behind a driving cell) give finite arrivals and slews for both edges at every pin off the ideal clock network, finite slacks, and at every sink a slew at or above the driver slew. A driver beyond its fit range gives the fit at `gain_hi`, below the table delay (optimistic), and the queries count in `TIM0303`: on the macro design 4 for its data pin behind a `buf_1` and 4 for the ideal clock at its clock pin, 4 with a `buf_8`.
 - Wire load: before placement two nets with the same sinks give the same load and delay whatever their length; once placed the load is the pin capacitance plus the wire capacitance, larger on the longer net, and the driver delay is the fit at that load (with `lumped`; `ceff` sees the wire too).
 - Non-unate arcs: each input edge of a non-unate arc gives both output edges, each output edge sees the capacitance of the sinks for its own edge, and the gain divides by the plain capacitance of the `from` pin, the value the fit was sampled with, not its rise or fall capacitance. A clock-to-output arc gives both output edges from the rising clock.
 - Rise and fall: through a chain of inverters and a buffer from a port whose edges arrive at different times with different slews, every pin has the arrival and slew of its own edge, by hand from the fits.
 - Mixed threshold voltages: a set of a library and a slower flavour of it (tables and fits 1.5 times) times each cell with the fit of its own library; a set whose slow library borrowed the fast fits fails the same check.
-- Out of range: a gain above or below the range, or an input slew above it, counts four queries (two analysis kinds, two input edges) in `TIM0303`; queries in range count none; correlate mode never reports it; a resize that brings the gain into range clears it.
+- Out of range: a gain above or below the range, or an input slew above it, counts four queries (two analysis kinds, two input edges) in `TIM0303`; queries in range count none; correlate mode never reports it. A resize in place (`set_master`, then `Timer::sync`) that brings the gain into range takes the count from 4 to 0, and the resize back to 4.
 - Incremental and threads: after 40 edits of a fixed seed estimate mode reads what a fresh timer reads, with and without wires (`estimate_incremental_equals_full_after_edits`), and 30 local edits with Steiner wires and Ceff give the same bits at 1, 8 and 16 threads (`estimate_incremental_bit_identical_1_8_16`). The full update is covered by `full_update_bit_identical_1_8_16`.
 
 With an ideal clock the clock pin has slew 0, below the slew range of every fit, so every clock-to-output query of estimate mode is clipped to `slew_lo` and counts in `TIM0303` (four per register).
 
 ### Estimate mode: correlation with the tables
 
-Test `estimate_correlation_holds` (and the ignored `report_estimate_correlation`, which prints the table) compares estimate mode with the table lookup on sky130 at its one corner, `tt_025C_1v80`, and holds the shares below as floors. The tolerance is 5 ps or 5 percent of the table value, whichever is larger; it is `proposed`.
+Test `estimate_correlation_holds` (and the ignored `report_estimate_correlation`, which prints the table) compares estimate mode with the table lookup on sky130 at its one corner, `tt_025C_1v80`. The tolerance is 5 ps or 5 percent of the table value, whichever is larger; it is `proposed`. The test holds the counts within tolerance at the measured values below minus a margin of 5 (arc edges, grid points or endpoint arrivals). The floors guard against a regression; they are not a requirement on the model. The random placement is reported only.
 
-Arcs: every fitted arc edge on a grid inside its fit range, 31 gains from `gain_lo` to `gain_hi` by 13 slews log-spaced from `slew_lo` to `slew_hi`. Of 2684 arc edges 73.0 percent are within tolerance at every grid point, and 95.9 percent of the grid points are.
+Arcs: every fitted arc edge on a grid inside its fit range, 31 gains from `gain_lo` to `gain_hi` by 13 slews log-spaced from `slew_lo` to `slew_hi`. 1960 of 2684 arc edges (73.0 percent) are within tolerance at every grid point, and 1037872 of 1081652 grid points (95.9 percent) are.
 
-Paths: the late arrival of each endpoint and edge of a netlist of 3000 cells (inverters, buffers and gates of drive 1 to 4, one cell in ten a flop), estimate with the Ceff model against correlate with the Ceff model. In the "in range" netlists every driver has a pin load inside its gain range (the sinks are chosen to keep it there, an output port tops a light net up); "placed locally" puts each cell within 15 um of the driver of its first input and the drivers of its other inputs within 30 um, "at random" anywhere in a square of 400 um. The other netlist allows up to three sinks of any capacitance per net.
+Paths: the late arrival of each endpoint and edge of a netlist of 3000 cells (inverters, buffers and gates of drive 1 to 4, one cell in ten a flop), estimate with the Ceff model against correlate with the Ceff model. In the "pin load in range" netlists every driver has a pin load inside its gain range (the sinks are chosen to keep it there, an output port tops a light net up; with local placement 3 fF are left for the wire); "placed locally" puts each cell within 15 um of the driver of its first input and the drivers of its other inputs within 30 um, "at random" anywhere in a square of 400 um, where the wire load takes many drivers beyond their range. The other netlist allows up to three sinks of any capacitance per net.
 
-| Netlist | Endpoint edges | Within tolerance | Median error (ps) | Median table arrival (ps) | `TIM0303` |
-|---|---|---|---|---|---|
-| in range, before placement | 1878 | 97.4 percent | +60.29 | 9924.80 | 1200 |
-| in range, placed locally | 1878 | 96.9 percent | +17.70 | 11656.35 | 1490 |
-| in range, placed at random | 2078 | 6.6 percent | -16579.79 | 37973.06 | 15349 |
-| any load, before placement | 1802 | 87.5 percent | -142.55 | 6393.10 | 4274 |
+| Netlist | Within tolerance | Median error (ps) | Median table arrival (ps) | `TIM0303` |
+|---|---|---|---|---|
+| pin load in range, before placement | 1830 of 1878 (97.4 percent) | +60.29 | 9924.80 | 1200 |
+| pin load in range, placed locally | 1820 of 1878 (96.9 percent) | +17.70 | 11656.35 | 1490 |
+| pin load in range, placed at random (not held) | 137 of 2078 (6.6 percent) | -16579.79 | 37973.06 | 15349 |
+| any load, before placement | 1577 of 1802 (87.5 percent) | -142.55 | 6393.10 | 4274 |
 
 The 1200 queries of the first row are the clock-to-output queries of its 300 flops. Where the drivers stay in their gain range the estimate is within tolerance at about 97 percent of the endpoints and slightly pessimistic. Long random wires overload the drivers, whose gain is then clamped, and the estimate is optimistic by a median of 16.6 ns: the same effect as on the pinned designs above.
 

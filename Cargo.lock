@@ -1797,6 +1797,7 @@ name = "sc-timing"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "libm",
  "proptest",
  "sc-api",
  "sc-core",
