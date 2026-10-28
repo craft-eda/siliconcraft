@@ -47,11 +47,13 @@ pub struct GlobalKnobs {
     pub mu_decay: f64,
     /// The floor of that decay. Default 0.98, DP21 section III-C.
     pub mu_floor: f64,
-    /// The reference HPWL change per iteration, `Delta HPWL_ref`, in DBU of the design (the
-    /// length unit of the model). Default 3.5e5: ePlace15 section 6.1, p. A:22, and DP21 Eq. 18,
-    /// section III-C, give it in the length units of the ISPD 2005 benchmarks, which
-    /// `io.read_bookshelf` loads at one DBU per Bookshelf unit.
-    pub hpwl_ref_dbu: f64,
+    /// The reference HPWL change per iteration, `Delta HPWL_ref`, in microns; the solver
+    /// multiplies it by the DBU per micron of the model. Default 3.5e5: ePlace15 section 6.1,
+    /// p. A:22, and DP21 Eq. 18, section III-C, give it in the length unit of the ISPD 2005
+    /// benchmarks, which `io.read_bookshelf` loads as one micron (one DBU per micron), so the
+    /// reference there is 3.5e5 DBU; on a library with 1000 DBU per micron it is 3.5e8 DBU
+    /// (design page `global-placement`).
+    pub hpwl_ref_um: f64,
     /// The factor of the first reference point `z = v_0 - z_step g(v_0)` that gives the first
     /// steplength (NES83 Eq. 3 leaves `z` arbitrary). Default 10, proposed: `OpenROAD` `gpl` uses
     /// 100; on adaptec1, 10 gave the lowest HPWL of 10, 100 and 1000 (design page
@@ -90,7 +92,7 @@ impl Default for GlobalKnobs {
             mu_max: 1.05,
             mu_decay: 0.9999,
             mu_floor: 0.98,
-            hpwl_ref_dbu: 3.5e5,
+            hpwl_ref_um: 3.5e5,
             z_step: 10.0,
             cgp_overflow_stop: 0.07,
             lambda_boost: 1.1,
@@ -180,7 +182,7 @@ impl GlobalKnobs {
     ///
     /// `PLC0406` naming the first knob out of range (NaN included): `init_noise` and
     /// `overflow_stop` outside `[0, 1]`; `backtrack_eps`, `mu_min`, `mu_decay` and `mu_floor`
-    /// outside `(0, 1]`; `mu_max` below 1 or not finite; `hpwl_ref_dbu` or `z_step` not above 0
+    /// outside `(0, 1]`; `mu_max` below 1 or not finite; `hpwl_ref_um` or `z_step` not above 0
     /// or not finite.
     pub fn check_solver(&self) -> Result<(), Diagnostic> {
         let unit = |v: f64| (0.0..=1.0).contains(&v);
@@ -229,9 +231,9 @@ impl GlobalKnobs {
                 "above 0 and at most 1",
             ),
             (
-                "hpwl_ref_dbu",
-                self.hpwl_ref_dbu,
-                self.hpwl_ref_dbu > 0.0 && self.hpwl_ref_dbu.is_finite(),
+                "hpwl_ref_um",
+                self.hpwl_ref_um,
+                self.hpwl_ref_um > 0.0 && self.hpwl_ref_um.is_finite(),
                 "above 0 and finite",
             ),
             (
@@ -280,8 +282,8 @@ sc_api::knobs! {
         mu_decay: f64 = 0.9999, range(0.0, 1.0), literature("DP21 section III-C"), experimental, semantic;
         /// The floor of that decay.
         mu_floor: f64 = 0.98, range(0.0, 1.0), literature("DP21 section III-C"), experimental, semantic;
-        /// The reference HPWL change per iteration, in DBU of the design.
-        hpwl_ref_dbu: f64 = 3.5e5, range(1.0, 1.0e12), literature("ePlace15 section 6.1, p. A:22, in ISPD 2005 benchmark units"), experimental, semantic;
+        /// The reference HPWL change per iteration, in microns (times the DBU per micron of the design).
+        hpwl_ref_um: f64 = 3.5e5, range(1.0, 1.0e12), literature("ePlace15 section 6.1, p. A:22, the ISPD 2005 unit read as one micron (our reading)"), experimental, semantic;
         /// The factor of the first reference point that gives the first steplength.
         z_step: f64 = 10.0, range(0.001, 1.0e9), proposed, experimental, semantic;
         /// The density overflow at which the second global placement of the standard cells stops (mixed size).
@@ -314,7 +316,7 @@ impl PlaceGlobalKnobs {
             mu_max: self.mu_max,
             mu_decay: self.mu_decay,
             mu_floor: self.mu_floor,
-            hpwl_ref_dbu: self.hpwl_ref_dbu,
+            hpwl_ref_um: self.hpwl_ref_um,
             z_step: self.z_step,
             cgp_overflow_stop: self.cgp_overflow_stop,
             lambda_boost: self.lambda_boost,
@@ -738,10 +740,10 @@ mod tests {
             (GlobalKnobs { mu_floor: 2.0, ..d }, "mu_floor 2 "),
             (
                 GlobalKnobs {
-                    hpwl_ref_dbu: 0.0,
+                    hpwl_ref_um: 0.0,
                     ..d
                 },
-                "hpwl_ref_dbu 0 ",
+                "hpwl_ref_um 0 ",
             ),
             (GlobalKnobs { z_step: -1.0, ..d }, "z_step -1 "),
         ];

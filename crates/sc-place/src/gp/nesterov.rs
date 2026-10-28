@@ -72,7 +72,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
-use crate::codes::{BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NON_FINITE_STATE};
+use crate::codes::{BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE};
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
 use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
@@ -125,6 +125,7 @@ pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
 /// # Errors
 ///
 /// - `PLC0406` and `PLC0312` for knobs out of range.
+/// - `PLC0407` for movable objects in a model with no DBU per micron (no library).
 /// - `PLC0311`, `PLC0314` and `PLC0315` from the fillers and the density model.
 /// - `PLC0403` when a position, a gradient, the steplength or the penalty factor is not finite.
 /// - `PLC0405` for weights that are not one finite value of at least 1 per net, and any error
@@ -141,6 +142,12 @@ pub fn global(
     knobs.check_solver()?;
     knobs.check_density()?;
     let n = m.objs.len();
+    if m.dbu_per_um == 0 && m.objs.movable.iter().any(|&v| v) {
+        return Err(Diagnostic::new(
+            NO_DBU_PER_UM,
+            "the design has no database units per micron (no library), so `hpwl_ref_um` has no length in DBU",
+        ));
+    }
     if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
         return crate::mixed::run(m, init, knobs, weigher, env);
     }
@@ -364,7 +371,7 @@ pub(crate) fn descend(
         a = a_next;
 
         let hpwl = s.hpwl();
-        let p = scaled_change(hpwl - hpwl_prev, knobs);
+        let p = scaled_change(hpwl - hpwl_prev, s.m.dbu_per_um, knobs);
         hpwl_prev = hpwl;
         lambda *= buffered_mu(p, k, phase.buffer, knobs);
         finite(lambda, iters, "the penalty factor")?;

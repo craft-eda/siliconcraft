@@ -112,14 +112,14 @@ The least HPWL is `rounds` 20, `min_gain` 0.0001, `candidates` 64, `ism_window` 
 
 **Not set.**
 
-- `place.global.hpwl_ref_dbu` stays 3.5e5, the ePlace15 value for the ISPD 2005 units [@eplace15, p. A:22]. The pinned designs (`ibex-small`, `cdc-fifo-gray` in `bench/designs`) have no placement reference HPWL measured, so the knob takes the ISPD value.
+- `place.global.hpwl_ref_um` stays 3.5e5, the ePlace15 value [@eplace15, p. A:22] with the ISPD 2005 unit read as one micron. `io.read_bookshelf` loads one DBU per micron, so the reference is 3.5e5 DBU here and the gate run with the knob in microns gives the table above to the last digit (release build of `76a0ff1e` plus the commit that takes the reference in microns, 16 threads, `nix develop .#bench`; geometric mean 1.0297, bigblue3 1.0863; the determinism gate holds with equal hashes at every step; logs `ispd-gate.log` and `determinism.log` in `.scratch/experiments/place-convergence/`). On sky130 it is 3.5e8 DBU; the measurement on the pinned designs is on `global-placement`.
 - There is no `place.global.grain` knob. The chunk of the weighted-average wirelength is a parameter of `gp::wa` that changes no bit of the result (`wa_bits_1_8_16` tests four grains), and the reductions use the fixed `sc-kernel` `GRAIN` on purpose (`sc-kernel` `chunks.rs`: no tunable grain). The solver passes `GRAIN`; a value would be a run-time setting with no effect on the result, and none was measured.
 
 **sky130.** `crates/sc-app/tests/place_sky130.rs` (`sky130_end_to_end_is_legal`, needs `SC_SKY130_HD`) runs `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check` with `require: legal` on the 20-cell sky130 netlist of `sc-io` test data (4 rows, 10 pins). It checks from the database tables, not with `sc-place`: rows alternate `N` and `FS`, every instance sits on a row in the orientation of the row, on whole sites, inside the row and without overlap, some cell is off its row origin, and the HPWL of `place.check` equals the one computed in the test from the centres of the LEF pin shapes (a pin of an `FS` cell mirrored in y) and the I/O pin shapes, to the unit. Detailed placement is never longer than the legalised placement and the check step reports the same length.
 
 ## Revisit when
 
-- A pinned sky130 design (`ibex-small`, `cdc-fifo-gray`) is placed by this flow: measure its reference HPWL for `place.global.hpwl_ref_dbu` and run the `place.dp` sweep on it; the choice between speed and the 0.3 percent is the owner's.
+- A pinned sky130 design (`ibex-small`, `cdc-fifo-gray`) is placed by this flow: run the `place.dp` sweep on it; the choice between speed and the 0.3 percent is the owner's.
 - A runtime or memory budget is set: the sweep above shows what each knob costs; `min_gain` and `candidates` carry most of the `detailed` time.
 - A change to global placement, legalisation or detailed placement moves the geometric mean towards 1.05, or a ratio towards 1.10: the table says in which stage a benchmark loses.
 - Another reference table replaces DP19 Table 2: change `bench/reference/ispd2005.toml` and the limits together.

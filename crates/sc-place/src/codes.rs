@@ -85,6 +85,8 @@ pub const NON_FINITE_STATE: Code = Code::error("PLC0403");
 pub const BAD_WEIGHTS: Code = Code::error("PLC0405");
 /// A solver knob is out of range.
 pub const BAD_SOLVER_KNOB: Code = Code::error("PLC0406");
+/// The model has no DBU per micron, the unit of the reference HPWL change.
+pub const NO_DBU_PER_UM: Code = Code::error("PLC0407");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -331,7 +333,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_SOLVER_KNOB,
         summary: "global placement solver knob out of range",
-        explanation: "A knob of the global placement solver is outside its range: `init_noise` from 0 to 1, `overflow_stop` from 0 to 1, `backtrack_eps` above 0 and at most 1, `mu_min` above 0 and at most 1, `mu_max` at least 1, `mu_decay` above 0 and at most 1, `mu_floor` above 0 and at most 1, `hpwl_ref_dbu` and `z_step` above 0, `max_iters` and `max_backtracks` not negative; none may be NaN. The message names the knob and its value. Severity: error.",
+        explanation: "A knob of the global placement solver is outside its range: `init_noise` from 0 to 1, `overflow_stop` from 0 to 1, `backtrack_eps` above 0 and at most 1, `mu_min` above 0 and at most 1, `mu_max` at least 1, `mu_decay` above 0 and at most 1, `mu_floor` above 0 and at most 1, `hpwl_ref_um` (a length in microns) and `z_step` above 0, `max_iters` and `max_backtracks` not negative; none may be NaN. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_DBU_PER_UM,
+        summary: "no database units per micron for global placement",
+        explanation: "The design has movable objects but no database units per micron (it has no library), so the reference HPWL change of the penalty schedule, `place.global.hpwl_ref_um` in microns, has no length in DBU. Global placement stops before any iteration and nothing is committed. Severity: error.",
     },
     CodeInfo {
         code: DP_INPUT_NOT_LEGAL,

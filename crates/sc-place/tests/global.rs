@@ -16,7 +16,9 @@ mod common;
 use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic};
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
-use sc_place::codes::{BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NON_FINITE_STATE};
+use sc_place::codes::{
+    BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
+};
 use sc_place::gp::init::{Init, box_muller, start};
 use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
 use sc_place::gp::{GpResult, GpState, global};
@@ -83,9 +85,12 @@ fn mu_schedule_hand_values() {
     // p > 1: 1.05^-2 = 0.907 is below mu_min.
     assert_eq!(mu(3.0, 7, &k), 0.95);
     assert!((mu(1.5, 7, &k) - 1.05_f64.powf(-0.5)).abs() < 1e-15);
-    // p = Delta HPWL / 3.5e5 DBU.
-    assert_eq!(scaled_change(7.0e5, &k), 2.0);
-    assert_eq!(scaled_change(-3.5e5, &k), -1.0);
+    // p = Delta HPWL / (3.5e5 um times the DBU per micron): at 1 DBU per micron (the ISPD 2005
+    // Bookshelf load) the reference is 3.5e5 DBU, at 1000 (sky130) 3.5e8 DBU.
+    assert_eq!(scaled_change(7.0e5, 1, &k), 2.0);
+    assert_eq!(scaled_change(-3.5e5, 1, &k), -1.0);
+    assert_eq!(scaled_change(7.0e8, 1000, &k), 2.0);
+    assert_eq!(scaled_change(3.5e5, 1000, &k), 0.001);
 }
 
 #[test]
@@ -594,6 +599,21 @@ fn bad_solver_knob_is_plc0406() {
     let e = r.unwrap_err();
     assert_eq!(e.code(), BAD_SOLVER_KNOB);
     assert_eq!(e.message, "backtrack_eps 1.5 is not above 0 and at most 1");
+}
+
+#[test]
+fn no_dbu_per_micron_is_plc0407() {
+    // The reference HPWL change is in microns: without the DBU per micron of the model it has
+    // no length in DBU, and the run stops before any iteration.
+    let mut m = synth(200);
+    m.dbu_per_um = 0;
+    let (r, _, _, _) = run(&m, Init::Center, &GlobalKnobs::default(), None);
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), NO_DBU_PER_UM);
+    assert_eq!(
+        e.message,
+        "the design has no database units per micron (no library), so `hpwl_ref_um` has no length in DBU"
+    );
 }
 
 #[test]

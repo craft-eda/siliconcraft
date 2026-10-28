@@ -608,7 +608,7 @@ name = "Nesterov global placement solver"
 need = "Analytic global placement"
 reference = "gpl (RePlAce family)"
 status = "done"
-issues = [190]
+issues = [190, 494]
 note = "`place.global`"
 
 [[capability]]

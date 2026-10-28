@@ -5,6 +5,8 @@
 //! the gate. `measure_timing_driven` is the measurement behind the design page
 //! `timing-driven-placement`; run it with
 //! `nix develop -c cargo nextest run -p sc-app --run-ignored only measure_timing_driven --no-capture`.
+//! `measure_convergence` is the convergence measurement of the design page `global-placement`,
+//! and `sky130_reference_change_is_in_microns` pins its 6000-cell case.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
@@ -16,7 +18,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, Knobs};
+use sc_api::knob::{KnobType, KnobValue, Knobs};
 use sc_app::{BuildId, Registry};
 use sc_db::Db;
 use sc_kernel::{Ctx, Job, run_at};
@@ -206,13 +208,48 @@ fn sclib(reg: &Registry) -> &'static str {
     .1
 }
 
-/// A floorplanned session on the generated design with a clock of `period_ps`, or on the
-/// netlist and constraints of `SC_TD_NETLIST` and `SC_TD_SDC` (the pinned designs).
-fn session(reg: &Registry, dir: &std::path::Path, cells: usize, period_ps: u32) -> Ctx {
-    let mut ctx = new_ctx();
-    if let Ok(mode) = std::env::var("SC_TD_DELAY_CALC") {
-        set(&mut ctx, "timing.delay_calc", KnobValue::Str(mode));
+/// The inputs of a measurement that the environment sets. Only the ignored measurement tests
+/// read the environment ([`Measure::from_env`]); the gate tests use [`Measure::default`].
+#[derive(Default)]
+struct Measure {
+    /// `SC_TD_NETLIST` and `SC_TD_SDC`: a netlist and its constraints in place of the
+    /// generated design.
+    design: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// `SC_TD_DELAY_CALC`: `timing.delay_calc`.
+    delay_calc: Option<String>,
+    /// `SC_GP_KNOBS`: `place.global` knobs for every run (`knob=value`, `,` between them).
+    gp_knobs: String,
+}
+
+impl Measure {
+    fn from_env() -> Self {
+        let design = match (std::env::var("SC_TD_NETLIST"), std::env::var("SC_TD_SDC")) {
+            (Ok(v), Ok(c)) => Some((v.into(), c.into())),
+            (Err(_), Err(_)) => None,
+            _ => panic!("SC_TD_NETLIST and SC_TD_SDC are set together"),
+        };
+        Self {
+            design,
+            delay_calc: std::env::var("SC_TD_DELAY_CALC").ok(),
+            gp_knobs: std::env::var("SC_GP_KNOBS").unwrap_or_default(),
+        }
     }
+}
+
+/// A floorplanned session on the generated design with a clock of `period_ps`, or on the
+/// netlist and constraints of `ms.design` (the pinned designs).
+fn session(
+    reg: &Registry,
+    dir: &std::path::Path,
+    cells: usize,
+    period_ps: u32,
+    ms: &Measure,
+) -> Ctx {
+    let mut ctx = new_ctx();
+    if let Some(mode) = &ms.delay_calc {
+        set(&mut ctx, "timing.delay_calc", KnobValue::Str(mode.clone()));
+    }
+    set_global(reg, &mut ctx, &ms.gp_knobs);
     run(
         reg,
         "lib.load",
@@ -220,16 +257,12 @@ fn session(reg: &Registry, dir: &std::path::Path, cells: usize, period_ps: u32) 
         json!({"corner": "tt", "sclib": [sclib(reg)]}),
     )
     .unwrap();
-    let (v, c) = match (std::env::var("SC_TD_NETLIST"), std::env::var("SC_TD_SDC")) {
-        (Ok(v), Ok(c)) => (v.into(), c.into()),
-        (Err(_), Err(_)) => {
-            let (v, c) = (dir.join("d.v"), dir.join("d.sdc"));
-            std::fs::write(&v, verilog(cells, 20_261_027)).unwrap();
-            std::fs::write(&c, sdc(period_ps)).unwrap();
-            (v, c)
-        }
-        _ => panic!("SC_TD_NETLIST and SC_TD_SDC are set together"),
-    };
+    let (v, c) = ms.design.clone().unwrap_or_else(|| {
+        let (v, c) = (dir.join("d.v"), dir.join("d.sdc"));
+        std::fs::write(&v, verilog(cells, 20_261_027)).unwrap();
+        std::fs::write(&c, sdc(period_ps)).unwrap();
+        (v, c)
+    });
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     run(reg, "io.read_sdc", &mut ctx, json!({"files": [c]})).unwrap();
     run(
@@ -251,6 +284,27 @@ fn session(reg: &Registry, dir: &std::path::Path, cells: usize, period_ps: u32) 
 
 fn set(ctx: &mut Ctx, name: &str, v: KnobValue) {
     ctx.env.knobs.insert(name.to_owned(), v);
+}
+
+/// Sets the `place.global` knobs of `pairs` (`knob=value`, `,` between them), each checked
+/// against its registered definition, so an unknown name or a value out of range fails.
+fn set_global(reg: &Registry, ctx: &mut Ctx, pairs: &str) {
+    for kv in pairs.split(',').filter(|s| !s.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap();
+        let name = format!("place.global.{k}");
+        let def = reg
+            .knob(&name)
+            .unwrap_or_else(|| panic!("unknown knob `{name}`"));
+        let value = match def.ty {
+            KnobType::Int { .. } => KnobValue::Int(v.parse().unwrap()),
+            KnobType::Float { .. } => KnobValue::Float(v.parse().unwrap()),
+            _ => panic!("`{name}` is not a number knob"),
+        };
+        let value = def
+            .check(&value)
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        set(ctx, &name, value);
+    }
 }
 
 /// The committed positions of the instances, as bits.
@@ -286,7 +340,7 @@ fn timing_driven_bits_1_8_16() {
     let dir = tempfile::tempdir().unwrap();
     let mut first: Option<Run> = None;
     for threads in [1, 8, 16] {
-        let mut ctx = session(&reg, dir.path(), 3000, 4800);
+        let mut ctx = session(&reg, dir.path(), 3000, 4800, &Measure::default());
         timing_on(&mut ctx, 20, 15);
         let out = run_at(threads, || {
             run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap()
@@ -310,6 +364,20 @@ fn timing_driven_bits_1_8_16() {
             }
         }
     }
+}
+
+/// The reference HPWL change of the penalty schedule is in microns: on sky130 (1000 DBU per
+/// micron) the default is 3.5e8 DBU. Read as 3.5e5 DBU, the generated 6000-cell design takes
+/// 457 iterations (1441 at 12 000 cells, `ibex-small` the limit of 3000); in microns 225.
+#[test]
+fn sky130_reference_change_is_in_microns() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 6000, 4800, &Measure::default());
+    let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let iters = out["iters"].as_u64().unwrap();
+    assert!(iters <= 300, "{iters} iterations");
+    assert!(out["overflow"].as_f64().unwrap() <= 0.1);
 }
 
 /// What a flow gives: WNS and TNS of the setup check at the end, and the HPWL.
@@ -361,7 +429,8 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) 
 /// The measurement of the design page: knob off and on, after global placement,
 /// legalisation and detailed placement, on the generated design. Prints a table.
 ///
-/// `SC_TD_DELAY_CALC` sets `timing.delay_calc` for the weights and the final slacks.
+/// `SC_TD_DELAY_CALC` sets `timing.delay_calc` for the weights and the final slacks, and
+/// `SC_GP_KNOBS` (`knob=value` pairs, `,` between them) sets `place.global` knobs in every run.
 /// With `SC_TD_NETLIST` and `SC_TD_SDC` set, the design is that netlist and constraint file
 /// (`SC_TD_CELLS` and `SC_TD_PERIOD` are then ignored); the seconds of `place.global` are printed.
 ///
@@ -374,18 +443,19 @@ fn measure_timing_driven() {
     let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
     let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
     let configs = env("SC_TD_CONFIGS", "100:15:5:0.5");
+    let ms = Measure::from_env();
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     println!(
         "design: {} (cells and period apply to the generated one: {cells}, {period} ps)",
         std::env::var("SC_TD_NETLIST").unwrap_or_else(|_| "generated".into())
     );
-    let mut off = session(&reg, dir.path(), cells, period);
+    let mut off = session(&reg, dir.path(), cells, period, &ms);
     let (w0, t0, h0, _, i0) = flow_result(&reg, &mut off);
     println!("off: WNS {w0:.2} ps  TNS {t0:.1} ps  HPWL {h0:.0}  iters {i0}");
     for c in configs.split(',') {
         let f: Vec<&str> = c.split(':').collect();
-        let mut on = session(&reg, dir.path(), cells, period);
+        let mut on = session(&reg, dir.path(), cells, period, &ms);
         timing_on(&mut on, f[0].parse().unwrap(), f[1].parse().unwrap());
         set(
             &mut on,
@@ -404,6 +474,75 @@ fn measure_timing_driven() {
             100.0 * (w1 - w0) / w0.abs(),
             100.0 * (t1 - t0) / t0.abs(),
             100.0 * (h1 - h0) / h0
+        );
+    }
+}
+
+/// The convergence measurement of the design page `global-placement`: `place.global` (no
+/// timing weights), `place.legalize` and `place.detailed` on the design of `session` once per
+/// configuration of `SC_GP_CONFIGS` (`;` between configurations, `,` between `knob=value`
+/// pairs of `place.global` number knobs, each checked against the registry; an empty
+/// configuration is the defaults), on top of `SC_GP_KNOBS` (the same form, every run). The
+/// design is that of `SC_TD_CELLS` and `SC_TD_PERIOD`, or `SC_TD_NETLIST` and `SC_TD_SDC`
+/// (see `measure_timing_driven`). Prints the
+/// iterations, the final overflow, whether `PLC0401` was raised, the HPWL after each step, and
+/// the overflow, penalty factor and HPWL every `SC_GP_EVERY` (100) iterations. Run it with
+/// `nix develop -c cargo nextest run -p sc-app --run-ignored only measure_convergence --no-capture`.
+#[test]
+#[ignore = "measurement; needs SC_SKY130_HD"]
+fn measure_convergence() {
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
+    let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
+    let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
+    let every: u32 = env("SC_GP_EVERY", "100").parse().unwrap();
+    let ms = Measure::from_env();
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    for c in env("SC_GP_CONFIGS", "").split(';') {
+        let mut ctx = session(&reg, dir.path(), cells, period, &ms);
+        set_global(&reg, &mut ctx, c);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the measurement prints the seconds of the solver; nothing reads them back"
+        )]
+        let t0 = std::time::Instant::now();
+        let g = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let secs = t0.elapsed().as_secs_f64();
+        let (d, m) = ctx.env.events.take_sorted();
+        let limit = d.iter().any(|(_, _, d)| d.code().as_str() == "PLC0401");
+        let at = |name: &str, it: u32| {
+            m.iter()
+                .find(|m| m.name == name && m.iter == Some(it))
+                .map_or(f64::NAN, |m| m.value)
+        };
+        let iters = g["iters"].as_u64().unwrap();
+        let last = u32::try_from(iters).unwrap();
+        let mut trace = String::new();
+        for it in (1..=last).filter(|i| i % every == 0 || *i == last) {
+            write!(
+                trace,
+                "\n    it {it}: overflow {:.4} lambda {:.4e} hpwl {:.4e}",
+                at("place.global.overflow", it),
+                at("place.global.lambda", it),
+                at("place.global.hpwl", it)
+            )
+            .unwrap();
+        }
+        let hp = |m: &[sc_api::event::Metric]| {
+            m.iter()
+                .rfind(|m| m.name == "place.hpwl.dbu")
+                .map_or(f64::NAN, |m| m.value)
+        };
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        let (_, ml) = ctx.env.events.take_sorted();
+        run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
+        let (_, md) = ctx.env.events.take_sorted();
+        println!(
+            "config [{c}]: iters {iters}  overflow {:.4}  PLC0401 {limit}  HPWL GP {:.0} LG {:.0} DP {:.0}  global {secs:.1} s{trace}",
+            g["overflow"].as_f64().unwrap(),
+            g["hpwl_dbu"].as_f64().unwrap(),
+            hp(&ml),
+            hp(&md),
         );
     }
 }

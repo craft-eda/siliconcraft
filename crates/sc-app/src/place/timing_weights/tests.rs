@@ -313,7 +313,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -137.0985 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -137.0992 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -321,11 +321,17 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -137.098_509_881_604_63),
+        close(stats[0].wns, -137.099_164_556_197_37),
         "{}",
         stats[0].wns
     );
-    assert!(close(stats[0].tns, stats[0].wns), "one endpoint violates");
+    // One endpoint violates: TNS is that slack, summed in fixed point of 2^-20 ps.
+    assert!(
+        (stats[0].tns - stats[0].wns).abs() <= 1.0 / f64::from(1 << 20),
+        "{} {}",
+        stats[0].tns,
+        stats[0].wns
+    );
     for (name, w) in &named {
         if ["c", "x1", "x2"].contains(&name.as_str()) {
             assert!(close(*w, 2.0), "{name} {w}");
@@ -338,17 +344,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-165.0317 ps).
-    // The path of c has the ratio 137.0985 / 165.0317 = 0.8307, so the weight 1.8307; the nets
+    // Output delay 600 ps on y adds a second violating path, now the worst (-165.0316 ps).
+    // The path of c has the ratio 137.0992 / 165.0316 = 0.8307, so the weight 1.8307; the nets
     // on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -165.031_664_730_829_1),
+        close(stats[0].wns, -165.031_570_601_756_93),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 137.098_509_881_604_63 / 165.031_664_730_829_1;
+    let ratio = 137.099_164_556_197_37 / 165.031_570_601_756_93;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }
@@ -638,11 +644,11 @@ fn mixed_size_updates_per_phase() {
     let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     assert_eq!(out["macros"], 1);
     let (diags, met) = events(&mut ctx);
-    // Each phase counts its own iterations from 1: mGP ran 78, cGP 81 (the overflow metrics
+    // Each phase counts its own iterations from 1: mGP ran 78, cGP 79 (the overflow metrics
     // carry one entry per iteration), and each updates at 3, 5, 7, ... within its range.
     let mgp = series(&met, "place.global.overflow").len();
     let cgp = series(&met, "place.global.cgp.overflow").len();
-    assert_eq!((mgp, cgp), (78, 81));
+    assert_eq!((mgp, cgp), (78, 79));
     let at = |n| -> Vec<u32> { series(&met, n).iter().map(|s| s.0).collect() };
     let want =
         |last: usize| -> Vec<u32> { (3..=u32::try_from(last).unwrap()).step_by(2).collect() };

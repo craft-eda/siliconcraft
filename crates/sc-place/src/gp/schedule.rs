@@ -4,7 +4,8 @@
 //! - [`lambda0`]: ePlace15 Eq. 35 (section 6.1, p. A:21) balances the wirelength and the
 //!   density forces at the start.
 //! - [`mu`]: the multiplier of the penalty factor per iteration, DP21 Eq. 18 (section III-C) with the change DP21 makes for a falling HPWL (`mu_max max(mu_decay^k, mu_floor)`),
-//!   driven by the HPWL change over `Delta HPWL_ref` (ePlace15 Eq. 36, p. A:21 and A:22).
+//!   driven by the HPWL change over `Delta HPWL_ref` (ePlace15 Eq. 36, p. A:21 and A:22), a length
+//!   in microns converted with the DBU per micron of the design.
 //! - [`buffered_mu`]: `lambda_boost` in the first buffering iterations of cGP (ePlaceMS15
 //!   section VIII, p. 11), [`mu`] after them.
 //! - [`gamma`]: the smoothing parameter of the WA wirelength as a function of the overflow,
@@ -83,10 +84,13 @@ pub fn buffered_mu(p: f64, k: usize, buffer: usize, knobs: &GlobalKnobs) -> f64 
     }
 }
 
-/// The scaled HPWL change `p` of DP21 Eq. 18: `Delta HPWL` over `hpwl_ref_dbu`, both in DBU.
+/// The scaled HPWL change `p` of DP21 Eq. 18: `Delta HPWL` (DBU) over `Delta HPWL_ref`, which
+/// is `hpwl_ref_um` microns, `hpwl_ref_um dbu_per_um` DBU. ePlace15 (p. A:22) and DP21 give
+/// the reference as one number in the length unit of the ISPD 2005 benchmarks; a reference in
+/// DBU would mean a change `dbu_per_um` times smaller on a design with more DBU per micron.
 #[must_use]
-pub fn scaled_change(delta_dbu: f64, knobs: &GlobalKnobs) -> f64 {
-    delta_dbu / knobs.hpwl_ref_dbu
+pub fn scaled_change(delta_dbu: f64, dbu_per_um: u32, knobs: &GlobalKnobs) -> f64 {
+    delta_dbu / (knobs.hpwl_ref_um * f64::from(dbu_per_um))
 }
 
 /// The smoothing parameter of the WA wirelength at overflow `tau`, ePlace15 Eq. 38:

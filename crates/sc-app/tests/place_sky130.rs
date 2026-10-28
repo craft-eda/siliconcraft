@@ -289,8 +289,8 @@ fn sky130_end_to_end_is_legal() {
     // The check ran with `require: legal` (a violation would have failed the flow); its HPWL
     // is the one computed here from the LEF pin shapes.
     let ours = metric(&sink, "check", "place.hpwl.dbu");
+    // Twice the HPWL: a pin centre can sit on a half DBU, so the total can end in a half.
     let theirs = hpwl2(&s);
-    assert_eq!(theirs % 2, 0, "the total is a whole number of DBU");
     #[allow(clippy::cast_precision_loss, reason = "a small total")]
     let theirs = theirs as f64 / 2.0;
     assert!(ours > 0.0);
