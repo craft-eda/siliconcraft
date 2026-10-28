@@ -47,7 +47,8 @@ pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
 /// Converts a TOML value to a knob value. The name is for messages.
 ///
 /// # Errors
-/// `APP0203` for a date, a time, an array, a non-finite float or a table with values
+/// `APP0203` for a date, a time, an array with an entry that is not a string, a non-finite
+/// float or a table with values
 /// that are not strings.
 pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> {
     let bad = |what: &str| {
@@ -63,7 +64,18 @@ pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> 
         toml::Value::Float(_) => bad("a non-finite float"),
         toml::Value::String(s) => Ok(KnobValue::Str(s.clone())),
         toml::Value::Datetime(_) => bad("a date or time"),
-        toml::Value::Array(_) => bad("an array"),
+        toml::Value::Array(items) => {
+            let mut list = Vec::with_capacity(items.len());
+            for (i, x) in items.iter().enumerate() {
+                let Some(s) = x.as_str() else {
+                    return bad(&format!(
+                        "an array with an entry that is not a string (#{i})"
+                    ));
+                };
+                list.push(s.to_owned());
+            }
+            Ok(KnobValue::List(list))
+        }
         toml::Value::Table(t) => {
             let mut m = BTreeMap::new();
             for (k, x) in t {
@@ -533,6 +545,17 @@ mod tests {
         assert!(d.message.contains('x'), "{}", d.message);
         assert_eq!(code(parse_set("x=nan")), "APP0203");
         assert_eq!(code(parse_set("x=[1]")), "APP0203");
+        assert_eq!(code(parse_set("x=[\"a\", 2]")), "APP0203");
+        let d = parse_set("x=[\"a\", 2]").unwrap_err();
+        assert!(d.message.contains("#1"), "{}", d.message);
+        assert_eq!(
+            parse_set("synth.dont_use=[\"b*\", \"a?\"]").unwrap(),
+            (
+                "synth.dont_use".to_owned(),
+                KnobValue::List(vec!["b*".into(), "a?".into()])
+            )
+        );
+        assert_eq!(parse_set("x=[]").unwrap().1, KnobValue::List(Vec::new()));
     }
 
     #[test]

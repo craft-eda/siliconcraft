@@ -419,6 +419,7 @@ fn knob_type_text(ty: &KnobType) -> String {
         KnobType::Float { .. } => format!("float, {}", ty.range_text().unwrap_or_default()),
         KnobType::Choice { values } => format!("one of {}", values.join(", ")),
         KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
+        KnobType::List => "list of strings".to_owned(),
     }
 }
 
