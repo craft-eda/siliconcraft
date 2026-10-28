@@ -489,3 +489,83 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     assert!(level(&t, io) > level(&t, a));
 }
+
+/// Undoing a commit that inserted two buffers takes two nets away: the last two of the source,
+/// which the patch takes off from the end.
+#[test]
+fn undo_of_two_buffer_inserts_is_patched() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    let buf = common::sky130().cell("sky130_fd_sc_hd__buf_1").unwrap();
+    let sinks = [pin(&db, "g3", "A"), pin(&db, "g2", "A")];
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    for (k, &p) in sinks.iter().enumerate() {
+        let n = (*x.design().pins.net.get(p.raw())).unwrap();
+        let b = x
+            .add_inst(&format!("b{k}"), top, MasterRef::LibCell(buf))
+            .unwrap();
+        let out = x.add_net(&format!("b{k}_x"), top).unwrap();
+        let a = x.add_pin(b, "A").unwrap();
+        x.connect(a, Some(n)).unwrap();
+        let y = x.add_pin(b, "X").unwrap();
+        x.connect(y, Some(out)).unwrap();
+        x.connect(p, Some(out)).unwrap();
+        x.place(b, Point { x: 920, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    let _ = x.commit("two buffers");
+    t.sync(&db, &Job::new(None)).unwrap();
+    db.undo().unwrap();
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    assert_fresh(&mut t, &db);
+}
+
+/// A net that only bidirectional pins drive: the one with the lowest source ID drives it and
+/// the other is a sink (`TimingSource::input`). A buffer in front of its other sink changes
+/// the net, and the patch picks the same driver as a fresh build.
+#[test]
+fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
+    use crate::testdb::{Fixture, leaf};
+    let mut fx = Fixture::new();
+    let (buf, pad) = (fx.cell("BUF"), fx.cell("PAD"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let (n1, n2) = (t.add_net("n1", top).unwrap(), t.add_net("n2", top).unwrap());
+        leaf(t, top, "p1", pad, &[("IO", n1)]);
+        leaf(t, top, "p2", pad, &[("IO", n1)]);
+        leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
+        let p = t
+            .add_port(top, "out", None, sc_db::PortDir::Output)
+            .unwrap();
+        t.connect_port(p, Some(n2)).unwrap();
+    });
+    let mut t = timer(&fx.db, &knobs(0.125, 1.0));
+    let driver = |t: &Timer| {
+        let g = t.graph();
+        let s = t.vertex("s/A").unwrap();
+        let a = g.fanin.row(s.0 as usize)[0];
+        t.name(crate::VertexId(g.arcs.from[a.0 as usize]))
+    };
+    assert_eq!(driver(&t), "p1/IO");
+    let sa = pin(&fx.db, "s", "A");
+    let n1 = net(&fx.db, sa);
+    fx.edit(|t| {
+        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
+        let out = t.add_net("b1_y", top).unwrap();
+        let pa = t.add_pin(b, "A").unwrap();
+        t.connect(pa, Some(n1)).unwrap();
+        let py = t.add_pin(b, "Y").unwrap();
+        t.connect(py, Some(out)).unwrap();
+        t.connect(sa, Some(out)).unwrap();
+    });
+    t.sync(&fx.db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    let g = t.graph();
+    let b = t.vertex("b1/A").unwrap();
+    let a = g.fanin.row(b.0 as usize)[0];
+    assert_eq!(t.name(crate::VertexId(g.arcs.from[a.0 as usize])), "p1/IO");
+}

@@ -246,7 +246,8 @@ impl NetlistSource {
                 return false;
             }
         }
-        for &n in nets_removed {
+        // The last nets go first.
+        for &n in nets_removed.iter().rev() {
             if self.net_root.last() != Some(&n.raw()) {
                 return false;
             }

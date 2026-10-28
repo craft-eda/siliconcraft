@@ -15,10 +15,10 @@
 //! The patch keeps the clock network, the resolved constraints and the endpoints as they
 //! were: it traces and resolves them again on the new graph and builds the timer again when
 //! they differ (`Rebuild::ClockNetwork`, `Rebuild::Resolution`, `Rebuild::Topology`), as it
-//! does for a graph with a broken loop, an edit that makes a loop or a net with two drivers. When the vertices in overflow lists pass
-//! `timing.overflow_rebuild` of the live vertices, the timer is built again
-//! (`Rebuild::Overflow`), which renumbers the graph; `Timer::update_full` renumbers a graph
-//! with any overflow.
+//! does for a graph with a broken loop, an edit that makes a loop or a net with two drivers.
+//! When the vertices in overflow lists pass `timing.overflow_rebuild` of the live vertices,
+//! the timer is built again (`Rebuild::Overflow`), which renumbers the graph;
+//! `Timer::update_full` renumbers a graph with any overflow.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -212,7 +212,9 @@ impl Graph {
     /// is one more than the highest level of its counting fan-in (0 with none), and a change
     /// queues its counting fan-out. Without a loop a vertex is taken about once; `None` when
     /// the steps pass twice the number of live vertices and seeds, which a loop the edit made
-    /// does (its levels climb round it). One charge of `job` per step.
+    /// does (its levels climb round it). The cap is conservative: an edit without a loop that
+    /// takes more steps builds again too, which is correct and only slower. One charge of
+    /// `job` per step.
     ///
     /// # Errors
     /// `KRN0002` or `KRN0003` from the job.

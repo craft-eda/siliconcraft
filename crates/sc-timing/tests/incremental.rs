@@ -1582,6 +1582,7 @@ fn run_topology(
     seed: u64,
     correlate: bool,
     wires: bool,
+    cells: usize,
     rebuild: f64,
     check: bool,
 ) -> TopoRun {
@@ -1591,7 +1592,7 @@ fn run_topology(
         check_full: check,
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
-    let mut d = design_with(1_000, seed, libs(), Extra::All);
+    let mut d = design_with(cells, seed, libs(), Extra::All);
     let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(t.tags().unwrap().states().len() > 1);
@@ -1647,17 +1648,76 @@ fn run_topology(
     }
 }
 
+/// The checks of `topology_edits_equal_full` for one set of edits on `cells` cells: with no
+/// bound of the overflow, the default one, and one so low that every edit builds again
+/// (checked by `timing.check_full` only with `check_low`), each run at one thread; the run
+/// with the default bound again at 8 and 16 threads.
+fn check_topology(
+    edits: &[Edit],
+    seed: u64,
+    correlate: bool,
+    wires: bool,
+    cells: usize,
+    check_low: bool,
+) -> Result<(), TestCaseError> {
+    let default = TimingKnobs::default().overflow_rebuild;
+    for (rebuild, check, threads_too) in [
+        (1.0, true, false),
+        (default, true, true),
+        (0.0005, check_low, false),
+    ] {
+        let one = run_at(1, || {
+            run_topology(edits, seed, correlate, wires, cells, rebuild, check)
+        })
+        .unwrap();
+        let s = one.stats;
+        prop_assert!(
+            s.rebuilds_resolution >= 1 && s.rebuilds_clock_network >= 1,
+            "{s:?}"
+        );
+        // A meaningful share of the topology edits is patched in place, unless the bound
+        // of the overflow builds again at each.
+        prop_assert!(
+            rebuild < default || 4 * s.topology >= one.topology_edits,
+            "{} of {}: {s:?}",
+            s.topology,
+            one.topology_edits
+        );
+        // An overflow builds again or renumbers, and edits after it are patched again.
+        prop_assert!(s.rebuilds_overflow >= 1, "{s:?}");
+        if rebuild >= 1.0 {
+            prop_assert!(one.patched_after_overflow, "{s:?}");
+        }
+        if !threads_too {
+            continue;
+        }
+        for threads in [8, 16] {
+            let other = run_at(threads, || {
+                run_topology(edits, seed, correlate, wires, cells, rebuild, false)
+            })
+            .unwrap();
+            prop_assert!(
+                other.bits == one.bits,
+                "{threads} threads differ from 1 thread"
+            );
+            prop_assert_eq!(&other.text, &one.text);
+        }
+    }
+    Ok(())
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 3, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 1, ..ProptestConfig::default() })]
 
     /// Buffer insertions and removals, their undos, a buffer that a `-through` list matches
     /// and one on a clock net among the edits of `incremental_equals_full`, on a design with
-    /// latches, generated clocks, clock groups, a tie cell and exceptions, with every sync
+    /// latches, generated clocks, clock groups, a tie cell and exceptions, with the syncs
     /// checked by `timing.check_full`: the timer patches most of them into the graph, builds
     /// again for the exception and the clock net, and reads what a fresh timer reads, bit for
     /// bit, at 1, 8 and 16 threads with the default bound of the overflow. A full update in
     /// the middle renumbers the graph and the edits after it are patched again; with a bound
-    /// so low that the overflow passes it, a sync builds again.
+    /// so low that the overflow passes it, a sync builds again. The forced edits make every
+    /// assertion hold for any draw, so one case runs here.
     #[test]
     fn topology_edits_equal_full(
         edits in prop::collection::vec(arb_topology_edit(), 20),
@@ -1665,33 +1725,23 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        let default = TimingKnobs::default().overflow_rebuild;
-        // No bound, the default one, and one so low that the overflow passes it.
-        for (rebuild, threads_too) in [(1.0, false), (default, true), (0.0005, false)] {
-            let one = run_at(1, || run_topology(&edits, seed, correlate, wires, rebuild, true))
-                .unwrap();
-            let s = one.stats;
-            prop_assert!(s.rebuilds_resolution >= 1 && s.rebuilds_clock_network >= 1, "{s:?}");
-            // A meaningful share of the topology edits is patched in place, unless the bound
-            // of the overflow builds again at each.
-            prop_assert!(rebuild < default || 4 * s.topology >= one.topology_edits,
-                "{} of {}: {s:?}", s.topology, one.topology_edits);
-            // An overflow builds again or renumbers, and edits after it are patched again.
-            prop_assert!(s.rebuilds_overflow >= 1, "{s:?}");
-            if rebuild >= 1.0 {
-                prop_assert!(one.patched_after_overflow, "{s:?}");
-            }
-            if !threads_too {
-                continue;
-            }
-            for threads in [8, 16] {
-                let other = run_at(threads, || {
-                    run_topology(&edits, seed, correlate, wires, rebuild, false)
-                })
-                .unwrap();
-                prop_assert!(other.bits == one.bits, "{threads} threads differ from 1 thread");
-                prop_assert_eq!(&other.text, &one.text);
-            }
-        }
+        check_topology(&edits, seed, correlate, wires, 1_000, false)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+
+    /// The long form: 16 cases of 30 edits on 2000 cells, `timing.check_full` on with all
+    /// three bounds.
+    #[test]
+    #[ignore = "long; run with --run-ignored"]
+    fn topology_edits_equal_full_long(
+        edits in prop::collection::vec(arb_topology_edit(), 30),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        check_topology(&edits, seed, correlate, wires, 2_000, true)?;
     }
 }

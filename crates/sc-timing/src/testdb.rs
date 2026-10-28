@@ -150,8 +150,9 @@ fn seq(kind: SeqKind, clock: u16, data: u16) -> Sequential {
 }
 
 /// Cells in name order: `BUF` (A, Y), `DFF` (CK, D, Q), `INV` (A, Y; Y has a shape), `LAT`
-/// (D, G, Q), `PAD` (IO inout, Y) and `ZIO` (A, IO inout, with an arc from A to IO). A flop has a clock-to-output arc and a setup and a hold check; a latch has a
-/// gate-to-output arc and a data-to-output arc. Cells are 460 x 2720 DBU.
+/// (D, G, Q), `PAD` (IO inout, Y) and `ZIO` (A, IO inout, with an arc from A to IO). A flop
+/// has a clock-to-output arc and a setup and a hold check; a latch has a gate-to-output arc
+/// and a data-to-output arc. Cells are 460 x 2720 DBU.
 pub(crate) fn libs() -> LibSet {
     // Pins are in name order.
     let reg_pins = |names: [&str; 2]| {

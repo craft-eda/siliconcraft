@@ -172,8 +172,9 @@ impl Timer {
     /// # Errors
     /// The errors of [`Timer::new`] on a rebuild; `TIM0401` when a changed net has a pin
     /// without a location under `timing.wire = steiner`; `TIM0601`, `TIM0602` and `TIM0603`
-    /// from `timing.check_full`; `TIM0106` for a new pin that is not a pin of its cell; `KRN0002` or `KRN0003` from the job. After an error the next sync
-    /// builds again, and until then every reader returns the error.
+    /// from `timing.check_full`; `TIM0106` for a new pin that is not a pin of its cell;
+    /// `KRN0002` or `KRN0003` from the job. After an error the next sync builds again, and
+    /// until then every reader returns the error.
     pub fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
         let r = self.sync_inner(db, job);
         match &r {
