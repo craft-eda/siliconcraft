@@ -4,6 +4,8 @@
 //! grammar (`MACRO > PIN > PORT`), so the stack never holds more than three entries: a block
 //! opener in the wrong context is a syntax error.
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
@@ -152,9 +154,12 @@ struct Reader<'a> {
     declared: Declared,
     /// Version warnings (`LEF0007`) and pin rules that 6.0 ignores (`LEF0010`).
     folds: Folds,
-    /// Constructs with a version range that no declared version could check: the count and the
-    /// first span.
-    unchecked: Option<(u64, Span)>,
+    /// Constructs with a version range met while no version is checked, by (context, name):
+    /// the count and the first span. A later `VERSION` checks them. The keys come from the
+    /// version table, so the map stays small.
+    pending: BTreeMap<(String, String), (u64, Span)>,
+    /// The tokens of the statement `skip_stmt` skipped last.
+    skipped: Vec<Tok>,
 }
 
 impl<'a> Reader<'a> {
@@ -171,7 +176,8 @@ impl<'a> Reader<'a> {
             done: false,
             declared: Declared::Nothing,
             folds: Folds::default(),
-            unchecked: None,
+            pending: BTreeMap::new(),
+            skipped: Vec::new(),
         }
     }
 
@@ -182,10 +188,25 @@ impl<'a> Reader<'a> {
             return;
         };
         let Declared::Checked(declared) = self.declared else {
-            self.unchecked.get_or_insert((0, span)).0 += 1;
+            self.pending
+                .entry((ctx.to_owned(), name.to_owned()))
+                .or_insert((0, span))
+                .0 += 1;
             return;
         };
-        if let Some((why, limit)) = crate::lefdef::outside(declared, first, removed) {
+        self.warn_outside(declared, (first, removed), ctx, name, span);
+    }
+
+    /// Warns (`LEF0007`) when `declared` is outside `range`.
+    fn warn_outside(
+        &mut self,
+        declared: Version,
+        range: (Version, Option<Version>),
+        ctx: &str,
+        name: &str,
+        span: Span,
+    ) {
+        if let Some((why, limit)) = crate::lefdef::outside(declared, range.0, range.1) {
             self.folds.add(LEF0007, ctx, name, span, || {
                 format!(
                     "`{name}` in `{ctx}` is {why} LEF {} but the file declares VERSION {}",
@@ -199,7 +220,12 @@ impl<'a> Reader<'a> {
     /// One note when constructs with a version range were not checked: the file declares no
     /// version (`LEF0008`) or one the checks do not know (`LEF0009`).
     fn unchecked_note(&self) -> Option<Diagnostic> {
-        let (count, first) = self.unchecked?;
+        let count: u64 = self.pending.values().map(|(n, _)| n).sum();
+        let first = self
+            .pending
+            .values()
+            .map(|(_, s)| *s)
+            .min_by_key(|s| s.start)?;
         let times = crate::coverage::times(count);
         let d = match &self.declared {
             Declared::Checked(_) => return None,
@@ -220,6 +246,38 @@ impl<'a> Reader<'a> {
             .at(span.loc(self.file)),
         };
         Some(d.with_payload(serde_json::json!({ "count": count })))
+    }
+
+    /// Checks the clauses of a skipped `VIA [PROPERTY {name value} ...] [MASK n] ...` in a
+    /// port or obstruction against the declared version.
+    fn via_versions(&mut self, ctx: &str) {
+        let vctx = if ctx == "PORT" { "PORT VIA" } else { "OBS VIA" };
+        let toks = std::mem::take(&mut self.skipped);
+        let is = |sc: &Scanner<'_>, t: Option<&Tok>, w: &[u8]| {
+            t.is_some_and(|t| t.kind == Kind::Word && sc.bytes(*t) == w)
+        };
+        let mut i = 0;
+        if is(&self.sc, toks.first(), b"PROPERTY") {
+            self.version_check(vctx, "PROPERTY", toks[0].span());
+            // Pairs of a name and a value; a pair starts with a name, not a number or a clause.
+            i = 1;
+            while i + 1 < toks.len() {
+                i += 2;
+                let Some(t) = toks.get(i) else { break };
+                let b = self.sc.bytes(*t);
+                let name = t.kind == Kind::Word
+                    && b != b"MASK"
+                    && b != b"ITERATE"
+                    && std::str::from_utf8(b).is_ok_and(|w| num::parse_f64(w).is_none());
+                if !name {
+                    break;
+                }
+            }
+        }
+        if is(&self.sc, toks.get(i), b"MASK") {
+            self.version_check(vctx, "MASK", toks[i].span());
+        }
+        self.skipped = toks;
     }
 
     fn ctx(&self) -> &'static str {
@@ -311,6 +369,9 @@ impl<'a> Reader<'a> {
                 }
                 Support::Ignored | Support::Warned => {
                     let semi = self.skip_stmt(k, ctx)?;
+                    if kw == "VIA" && matches!(ctx, "PORT" | "OBS") {
+                        self.via_versions(ctx);
+                    }
                     if let Some(name) = self.iterated(ctx, kw) {
                         self.not_supported(ctx, name, Span::from_range(k.start, semi.end));
                     } else {
@@ -405,11 +466,13 @@ impl<'a> Reader<'a> {
     /// Skips the tokens of a statement up to `;`; returns the `;`.
     fn skip_stmt(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
         self.saw_iterate = false;
+        self.skipped.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
                 Some(t) if self.starts_item(ctx, false, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => {
+                    self.skipped.push(t);
                     if t.kind == Kind::Word && self.sc.bytes(t) == b"ITERATE" {
                         self.saw_iterate = true;
                     }
@@ -550,6 +613,8 @@ impl<'a> Reader<'a> {
                 End::Named(self.sc.bytes(t))
             }
         };
+        let types = kw == "PROPERTYDEFINITIONS";
+        let mut at_start = true;
         let mut cur = self.next()?;
         loop {
             let Some(t) = cur else {
@@ -560,6 +625,13 @@ impl<'a> Reader<'a> {
             };
             let word = t.kind == Kind::Word;
             let b = self.sc.bytes(t);
+            if types && at_start && word && b != b"END" {
+                // The object type of a property definition.
+                if let Ok(w) = std::str::from_utf8(b) {
+                    self.version_check("PROPERTYDEFINITIONS", w, t.span());
+                }
+            }
+            at_start = t.kind == Kind::Semi;
             match end {
                 End::Ext => {
                     if word && b == b"ENDEXT" {
@@ -759,6 +831,16 @@ impl<'a> Reader<'a> {
                     None => Declared::Other(text.clone(), span),
                 };
                 self.lef.version = Some(text);
+                if let Declared::Checked(declared) = self.declared {
+                    // Constructs before the statement are checked now.
+                    for ((ctx, name), (count, first)) in std::mem::take(&mut self.pending) {
+                        if let Some(range) = constructs::introduced(&ctx, &name) {
+                            for _ in 0..count {
+                                self.warn_outside(declared, range, &ctx, &name, first);
+                            }
+                        }
+                    }
+                }
             }
             ("top", "BUSBITCHARS" | "DIVIDERCHAR") => {
                 let t = *Self::one(args, span)?;
@@ -1098,15 +1180,25 @@ impl Reader<'_> {
             self.tally
                 .ignored(LEF0003, clause_ctx, row.name, t.span(), row.note);
             if word == "PROPERTY" {
-                // `PROPERTY {name value} ...` runs to the next clause keyword.
-                while let Some(&n) = rest.peek() {
-                    let known = self
-                        .text(*n)
-                        .is_ok_and(|w| constructs::find(clause_ctx, w).is_some());
-                    if known {
-                        break;
+                // `PROPERTY {name value} ...`: pairs of a name and a value. A later pair
+                // starts with an unquoted word that is not a clause keyword.
+                let mut first = true;
+                loop {
+                    if !first {
+                        let more = rest.peek().is_some_and(|n| {
+                            n.kind == Kind::Word
+                                && self
+                                    .text(**n)
+                                    .is_ok_and(|w| constructs::find(clause_ctx, w).is_none())
+                        });
+                        if !more {
+                            break;
+                        }
                     }
-                    rest.next();
+                    first = false;
+                    let missing = || bad("`PROPERTY` needs a name and a value", t.span());
+                    rest.next().ok_or_else(missing)?;
+                    rest.next().ok_or_else(missing)?;
                 }
             }
         }
@@ -2008,6 +2100,16 @@ END m
                 assert_eq!(errors, vec![LEF0002], "{v} {clause}");
             }
         }
+        // Without a version, the rule is an error.
+        let none = src("6.0", "SPACING 0.2").replacen("VERSION 6.0 ;\n", "", 1);
+        let err = one_error(&none);
+        let errors: Vec<_> = err
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .map(Diagnostic::code)
+            .collect();
+        assert_eq!(errors, vec![LEF0002]);
+        assert_eq!(constructs_of(&err, &LEF0010), vec![]);
         // A missing or bad value is still an error.
         for clause in ["SPACING", "SPACING x"] {
             let err = one_error(&src("6.0", clause));
@@ -2065,15 +2167,18 @@ END m
                 "{want:?} not noted: {ignored:?}"
             );
         }
-        // The same file declared as 5.8: every 6.0 construct the reader meets is warned.
+        // The same file declared as 5.8: every 6.0 construct is warned.
         let older = crate::testdata::LEF60.replacen("VERSION 6.0", "VERSION 5.8", 1);
         let (_, d) = read(older.as_bytes(), "lef58.lef").unwrap();
         assert_eq!(
             constructs_of(&d, &LEF0007),
             pairs(&[
+                ("PROPERTYDEFINITIONS", "PORTOBS"),
+                ("PROPERTYDEFINITIONS", "SITE"),
                 ("SITE", "PROPERTY"),
                 ("LAYER", "MANUFACTURINGGRID"),
                 ("PORT LAYER", "PROPERTY"),
+                ("PORT VIA", "PROPERTY"),
                 ("PORT LAYER", "REAL"),
                 ("OBS LAYER", "PROPERTY"),
                 ("OBS LAYER", "REAL"),
@@ -2082,6 +2187,142 @@ END m
                 ("MACRO", "OBSSPACING"),
             ])
         );
+    }
+
+    #[test]
+    fn property_values_do_not_end_the_property() {
+        let obs = |clause: &str| {
+            format!(
+                "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER m1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n"
+            )
+        };
+        for value in [
+            "\"SPACING\"",
+            "\"MASK\"",
+            "\"REAL\"",
+            "SPACING",
+            "MASK",
+            "REAL",
+            "3",
+        ] {
+            let src = obs(&format!("PROPERTY k {value} ABSTRACT"));
+            let (lef, d) =
+                read(src.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{value}: {e:#?}"));
+            assert_eq!(lef.macros[0].obs.len(), 1, "{value}");
+            assert_eq!(
+                constructs_of(&d, &LEF0003),
+                pairs(&[("OBS LAYER", "PROPERTY"), ("OBS LAYER", "ABSTRACT")]),
+                "{value}"
+            );
+        }
+        // A keyword can name a property; several pairs follow one PROPERTY.
+        let src = obs("PROPERTY REAL 1 q \"MASK\" NOROUTE");
+        let (_, d) = read(src.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[("OBS LAYER", "PROPERTY"), ("OBS LAYER", "NOROUTE")])
+        );
+        // The same in a pin port: a quoted SPACING is a value, not the rule.
+        let port = "VERSION 5.8 ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 PROPERTY k \"SPACING\" ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n";
+        let (_, d) = read(port.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{e:#?}"));
+        assert!(d.iter().all(|d| d.code() != LEF0002), "{d:#?}");
+        // A property needs a name and a value.
+        for clause in ["PROPERTY", "PROPERTY k"] {
+            let err = one_error(&obs(clause));
+            let errors: Vec<_> = err
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .map(Diagnostic::code)
+                .collect();
+            assert_eq!(errors, vec![LEF0005], "{clause}");
+        }
+    }
+
+    #[test]
+    fn skipped_vias_and_property_types_are_checked() {
+        let port = |v: &str, via: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 ;\n   {via}\n  END\n END a\n OBS\n  {via}\n END\nEND m\n"
+            )
+        };
+        let (_, d) = read(
+            port("5.8", "VIA PROPERTY k \"v\" MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[("PORT VIA", "PROPERTY"), ("OBS VIA", "PROPERTY")])
+        );
+        let (_, d) = read(
+            port("5.7", "VIA PROPERTY k 2 l 3 MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PORT VIA", "PROPERTY"),
+                ("PORT VIA", "MASK"),
+                ("OBS VIA", "PROPERTY"),
+                ("OBS VIA", "MASK"),
+            ])
+        );
+        // A via named MASK is no mask clause; 6.0 defines both clauses.
+        let (_, d) = read(port("5.7", "VIA 0 0 MASK ;").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        let (_, d) = read(
+            port("6.0", "VIA PROPERTY k 2 MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        let defs = |v: &str| {
+            format!(
+                "VERSION {v} ;\nPROPERTYDEFINITIONS\n  LAYER SITE STRING ;\n  PORTOBS a STRING \"PORTOBS ; SITE\" ;\n  SITE b INTEGER RANGE 1 2 ;\nEND PROPERTYDEFINITIONS\n"
+            )
+        };
+        let (_, d) = read(defs("5.8").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PROPERTYDEFINITIONS", "PORTOBS"),
+                ("PROPERTYDEFINITIONS", "SITE")
+            ])
+        );
+        let w = d.iter().find(|d| d.code() == LEF0007).unwrap();
+        assert_eq!(w.payload["count"], 1);
+        let (_, d) = read(defs("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+    }
+
+    #[test]
+    fn a_mask_on_a_port_layer_warns_in_5_7() {
+        let src = "VERSION 5.7 ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 MASK 1 ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n";
+        let err = one_error(src);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("PORT LAYER", "MASK")])
+        );
+        assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+        let err = one_error(&src.replace("5.7", "5.8"));
+        assert_eq!(constructs_of(&err, &LEF0007), vec![]);
+    }
+
+    #[test]
+    fn constructs_before_a_late_version_are_checked() {
+        let body = "LAYER m1\n TYPE ROUTING ;\n MANUFACTURINGGRID 0.005 ;\nEND m1\n";
+        let (_, d) = read(format!("{body}VERSION 5.8 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[("LAYER", "MANUFACTURINGGRID")])
+        );
+        assert!(d.iter().all(|d| d.code() != LEF0008), "{d:#?}");
+        let (_, d) = read(format!("{body}VERSION 6.0 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(codes(&d), vec!["LEF0003"]);
+        let (_, d) = read(format!("{body}VERSION 5.5 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(codes(&d), vec!["LEF0009", "LEF0003"]);
+        assert_eq!(d[0].payload["count"], 1);
     }
 
     #[test]

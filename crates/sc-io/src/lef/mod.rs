@@ -18,5 +18,7 @@ pub use read::read;
 /// The inventory of the LEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/lef-inventory.tsv");
 
-/// The versions of the published reference that inventory entries cite.
+/// The versions that inventory entries may cite in their version column: the Language Reference
+/// that has the construct. A file may declare `VERSION` 5.7, 5.8 or 6.0 (`Version`); 5.7 is
+/// read with the 5.8 rules without the 5.8 additions, so no entry cites it.
 pub const VERSIONS: &[&str] = &["5.8", "6.0"];

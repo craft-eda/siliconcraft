@@ -283,7 +283,7 @@ EXCEPTPGNET	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries
 SPACING	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 DESIGNRULEWIDTH	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	new in 6.0
-MASK	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+MASK	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context not in reference: MASK is a clause of the shapes; new in 5.8
 LAYER	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 WIDTH	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 PATH	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
@@ -302,7 +302,7 @@ PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/
 REAL	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
 ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
 NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
-MASK	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	context not in reference: MASK is a clause of the shapes
+MASK	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context not in reference: MASK is a clause of the shapes; new in 5.8
 LAYER	MACRO DENSITY	6.0	LEF/DEF 6.0 p23, Macro	
 RECT	MACRO DENSITY	6.0	LEF/DEF 6.0 p26, Macro	
 LEF_CDN_*	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	

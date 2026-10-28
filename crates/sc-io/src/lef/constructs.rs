@@ -188,6 +188,8 @@ pub const INTRODUCED: &[Introduced] = &[
     ("LAYER", "MASK", Version::V5_8, None),
     ("PORT", "RECT MASK", Version::V5_8, None),
     ("OBS", "RECT MASK", Version::V5_8, None),
+    ("PORT LAYER", "MASK", Version::V5_8, None),
+    ("OBS LAYER", "MASK", Version::V5_8, None),
     ("PORT VIA", "MASK", Version::V5_8, None),
     ("OBS VIA", "MASK", Version::V5_8, None),
     ("LAYER", "MANUFACTURINGGRID", Version::V6_0, None),
