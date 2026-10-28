@@ -81,11 +81,50 @@ pub fn parse(text: &str) -> Result<Vec<Capability>> {
                 ));
             }
         }
+        if let Some(note) = &c.note
+            && let Some(word) = not_current_state(note)
+        {
+            errors.push(format!(
+                "`{}`: the note says `{word}`; a note states the current state only, with no \
+                 plans, process or references to other lists",
+                c.name
+            ));
+        }
     }
     if !errors.is_empty() {
         bail!("docs/capabilities.toml:\n  {}", errors.join("\n  "));
     }
     Ok(file.capability)
+}
+
+/// The first word or phrase of `note` that describes plans, process or a reference elsewhere
+/// rather than the current state: `.scratch`, `plan`, `plans`, `in review`, `not yet`,
+/// `pending`, `in scope`, `see`, `todo`. Words match whole and ignore case.
+fn not_current_state(note: &str) -> Option<&'static str> {
+    const BANNED: [&str; 8] = [
+        "plan",
+        "plans",
+        "in review",
+        "not yet",
+        "pending",
+        "in scope",
+        "see",
+        "todo",
+    ];
+    if note.contains(".scratch") {
+        return Some(".scratch");
+    }
+    let words: Vec<String> = note
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    BANNED.into_iter().find(|phrase| {
+        let phrase: Vec<&str> = phrase.split(' ').collect();
+        words
+            .windows(phrase.len())
+            .any(|w| w.iter().zip(&phrase).all(|(a, b)| a == b))
+    })
 }
 
 /// `#` followed by a digit, or a link to an issue.
@@ -253,6 +292,26 @@ mod tests {
                 "names an issue in its text",
             ),
             (
+                format!("{ROW}status = \"done\"\nissues = []\nnote = \"Plan 2026-10-27-m1a\""),
+                "the note says `plan`",
+            ),
+            (
+                format!("{ROW}status = \"done\"\nissues = []\nnote = \"x; see exceed list\""),
+                "the note says `see`",
+            ),
+            (
+                format!("{ROW}status = \"done\"\nissues = []\nnote = \"borrowing In Review\""),
+                "the note says `in review`",
+            ),
+            (
+                format!("{ROW}status = \"done\"\nissues = []\nnote = \"`a.b` not yet registered\""),
+                "the note says `not yet`",
+            ),
+            (
+                format!("{ROW}status = \"done\"\nissues = []\nnote = \"in .scratch/refs\""),
+                "the note says `.scratch`",
+            ),
+            (
                 format!("{ROW}status = \"done\"\nissues = []\nextra = 1"),
                 "not valid",
             ),
@@ -260,6 +319,19 @@ mod tests {
         for (text, what) in cases {
             let err = format!("{:#}", parse(&text).unwrap_err());
             assert!(err.contains(what), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn current_state_words_match_whole() {
+        for ok in [
+            "planned rows",
+            "a planar graph",
+            "seed values",
+            "not today",
+            "reviewed",
+        ] {
+            assert_eq!(not_current_state(ok), None, "{ok}");
         }
     }
 

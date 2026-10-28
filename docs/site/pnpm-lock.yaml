@@ -46,6 +46,10 @@ importers:
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
+    devDependencies:
+      satteri:
+        specifier: 0.10.5
+        version: 0.10.5
 
 packages:
 

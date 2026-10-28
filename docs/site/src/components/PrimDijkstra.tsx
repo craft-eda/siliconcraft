@@ -3,7 +3,7 @@
 // of `timing.pd_alpha`, so the figure reads without JavaScript; the controls appear when the
 // script runs. The tree is the PD rule only, without the Steinerisation of the timer.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 interface Pin {
   x: number;
@@ -89,8 +89,11 @@ export default function PrimDijkstra() {
   const [alpha, setAlpha] = useState(DEFAULT_ALPHA);
   const [ready, setReady] = useState(false);
   const [sweeping, setSweeping] = useState(false);
+  const [announced, setAnnounced] = useState("");
   const reduce = usePrefersReducedMotion();
+  const id = useId();
   const frame = useRef(0);
+  const changed = useRef(false);
   useEffect(() => setReady(true), []);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -118,6 +121,18 @@ export default function PrimDijkstra() {
   const summary =
     `alpha ${alpha.toFixed(2)}: wirelength ${tree.wirelength} (Prim tree ${prim.wirelength}), ` +
     `longest driver-to-pin path ${tree.radius} (direct distance ${star})`;
+
+  // Screen readers hear the result once it settles: after a sweep ends, or half a second after
+  // the last slider step or new pin set, never every step of a drag or a sweep.
+  useEffect(() => {
+    if (!changed.current || sweeping) return;
+    const timer = setTimeout(() => setAnnounced(`${summary}.`), 500);
+    return () => clearTimeout(timer);
+  }, [summary, sweeping]);
+  const change = (f: () => void) => {
+    changed.current = true;
+    f();
+  };
 
   return (
     <figure className="figure not-content">
@@ -149,29 +164,32 @@ export default function PrimDijkstra() {
       </svg>
       {ready && (
         <div className="figure-controls">
-          <label htmlFor="pd-alpha">alpha {alpha.toFixed(2)}</label>
+          <label htmlFor={`${id}-alpha`}>alpha {alpha.toFixed(2)}</label>
           <input
-            id="pd-alpha"
+            id={`${id}-alpha`}
             type="range"
             min={0}
             max={1}
             step={0.05}
             value={alpha}
             disabled={sweeping}
-            onChange={(e) => setAlpha(Number(e.target.value))}
+            onChange={(e) => change(() => setAlpha(Number(e.target.value)))}
           />
           {!reduce && (
-            <button type="button" onClick={sweep} disabled={sweeping}>
+            <button type="button" onClick={() => change(sweep)} disabled={sweeping}>
               Sweep
             </button>
           )}
-          <button type="button" onClick={() => setSeed((s) => s + 1)} disabled={sweeping}>
+          <button type="button" onClick={() => change(() => setSeed((s) => s + 1))} disabled={sweeping}>
             Other pins
           </button>
         </div>
       )}
-      <p className="figure-stats" aria-live="polite">
+      <p className="figure-stats" aria-hidden="true">
         {summary}.
+      </p>
+      <p className="sr-only" aria-live="polite">
+        {announced}
       </p>
       <figcaption>
         The square is the driver. At alpha 0 the rule builds the shortest spanning tree (Prim); at 1,

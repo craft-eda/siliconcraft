@@ -47,7 +47,8 @@ const KEY = /^@([a-z0-9][a-z0-9-]*)(?:\s*,\s*([^;]*\S))?\s*$/;
 
 /**
  * Finds the citations in `text`. A `[@` that does not open a valid citation is an error, so that
- * a typo never shows up on a page as plain text.
+ * a typo never shows up on a page as plain text. `find_citations` in `xtask/src/cite.rs` states
+ * the same rule; both are tested on the cases of `docs/site/test/citation-cases.json`.
  */
 export function findCitations(text: string): Citation[] {
   const out: Citation[] = [];

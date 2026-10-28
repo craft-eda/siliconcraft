@@ -6,10 +6,11 @@
 # - `reference` names the open-source tool that covers it. It is data only; the page does not
 #   show it.
 # - `status` is `done`, `in-progress`, `planned` or `missing`. The change that implements a
-#   capability sets its status.
+#   capability sets its status (a review rule; no check can enforce it).
 # - `issues` holds the GitHub issue numbers of the work. The page never shows them. A row that is
 #   not `done` names at least one issue.
-# - `note` (optional) is shown on the page: the current state in a few words.
+# - `note` (optional) is shown on the page: the current state in a few words, with no plans,
+#   process or references to other lists.
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -27,7 +28,7 @@ need = "Change notification so derived views update incrementally"
 reference = "odb callbacks"
 status = "done"
 issues = [11]
-note = "sc-db `Dirty` sets of records; die regions are not in the dirty sets"
+note = "sc-db `Dirty`: changed instances, nets and datapath regions, flags for floorplan and constraint changes, kept for recent epochs"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -45,7 +46,7 @@ need = "Stable, versioned on-disk design format"
 reference = "odb schema versions"
 status = "planned"
 issues = [25, 52, 87]
-note = "`db.migrate` exists as a stub command; migration chain not yet tested"
+note = "`db.migrate` and the migration hook exist; the migration chain is empty"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -293,7 +294,7 @@ need = "Isolation of third-party parsers"
 reference = "none"
 status = "done"
 issues = []
-note = "sc-worker with Landlock; see exceed list"
+note = "sc-worker with Landlock"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -471,7 +472,6 @@ need = "Restrict mapping to a good cell subset"
 reference = "none"
 status = "planned"
 issues = [108]
-note = "Experiment"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -532,7 +532,7 @@ need = "Generate the power grid"
 reference = "pdn"
 status = "planned"
 issues = [75]
-note = "Stub only is in scope"
+note = "No power grid commands"
 
 [[capability]]
 area = "Floorplanning"
@@ -549,7 +549,7 @@ need = "Pad cells and bump planning"
 reference = "pad"
 status = "planned"
 issues = [233]
-note = "Lower priority for core-only flows"
+note = "No pad cell placement"
 
 [[capability]]
 area = "Floorplanning"
@@ -583,7 +583,7 @@ need = "Smooth wirelength objective"
 reference = "gpl"
 status = "done"
 issues = [186]
-note = "Plan 2026-10-27-m1a-placement"
+note = "sc-place `gp/wa.rs`, with per-net weights"
 
 [[capability]]
 area = "Placement"
@@ -600,7 +600,7 @@ need = "Analytic global placement"
 reference = "gpl (RePlAce family)"
 status = "done"
 issues = [190]
-note = "`place.global` not yet registered"
+note = "`place.global`"
 
 [[capability]]
 area = "Placement"
@@ -609,7 +609,7 @@ need = "Row and site legalisation"
 reference = "dpl"
 status = "done"
 issues = [187]
-note = "`place.legalize` not yet registered"
+note = "`place.legalize`"
 
 [[capability]]
 area = "Placement"
@@ -634,7 +634,7 @@ need = "Slack-aware net weighting"
 reference = "gpl -timing_driven"
 status = "in-progress"
 issues = [125]
-note = "Timing-driven net weights"
+note = "Global placement takes net weights; none come from timing"
 
 [[capability]]
 area = "Placement"
@@ -684,7 +684,7 @@ need = "Benchmark-driven QoR"
 reference = "none"
 status = "in-progress"
 issues = [193, 184]
-note = "Gate over all eight benchmarks"
+note = "`cargo xtask bench ispd2005 --place` checks HPWL and legality on the eight benchmarks, outside CI"
 
 [[capability]]
 area = "Timing"
@@ -729,7 +729,7 @@ need = "Core static timing analysis"
 reference = "OpenSTA"
 status = "done"
 issues = [7]
-note = "sc-timing propagation, setup and hold checks, latch borrowing in review"
+note = "sc-timing `prop/` and `checks/`: setup and hold checks, latch time borrowing"
 
 [[capability]]
 area = "Timing"
@@ -747,6 +747,7 @@ need = "Exception handling through tags"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [200]
+note = "Read from SDC; the timer rejects them with `TIM0203`"
 
 [[capability]]
 area = "Timing"
@@ -755,6 +756,7 @@ need = "Clock network modelling"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [201, 130]
+note = "Read from SDC; the timer rejects generated clocks and clock groups with `TIM0203`"
 
 [[capability]]
 area = "Timing"
@@ -763,7 +765,7 @@ need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
 issues = [7, 117]
-note = "Incremental update exists (sc-timing `incr/`); cone what-if does not"
+note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`); no cone what-if"
 
 [[capability]]
 area = "Timing"
@@ -1095,7 +1097,7 @@ need = "Rule check on routed nets"
 reference = "ant"
 status = "planned"
 issues = [82]
-note = "Rules in `.sclib` are in scope"
+note = "No antenna rules in `.sclib`"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1394,7 +1396,7 @@ need = "Tcl scripting"
 reference = "Tcl"
 status = "planned"
 issues = [141]
-note = "Decision pending; no Tcl interpreter today"
+note = "No Tcl interpreter"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -1412,7 +1414,7 @@ need = "Reproducible multithreaded results"
 reference = "none claimed"
 status = "done"
 issues = []
-note = "sc-kernel building blocks; see exceed list"
+note = "sc-kernel building blocks"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -1421,7 +1423,7 @@ need = "QoR regression"
 reference = "ORFS designs"
 status = "in-progress"
 issues = [193, 69, 109, 88]
-note = "`cargo xtask bench ispd2005` done"
+note = "`cargo xtask bench ispd2005` runs; synthesis and macro gates do not exist"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"

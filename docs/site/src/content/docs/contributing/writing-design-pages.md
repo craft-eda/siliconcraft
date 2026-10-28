@@ -35,7 +35,10 @@ A page cites an entry in its text:
 
 Numbers count in the order of first citation on the page, and each links to the "References" list that the site adds at the end of the page. The [Bibliography](/reference/bibliography/) lists every entry. Citations in code spans and code blocks are text.
 
-The check fails on an unknown key, on a `[@` that is not a valid citation, and on an entry that no page cites. An entry that is kept without a citation carries `uncited = true`; the check also fails when such an entry is cited, so the flag goes when the first citation comes.
+Two checks apply the same rule (tested on the same cases, `docs/site/test/citation-cases.json`):
+
+- `cargo xtask docs` fails on an unknown key, on a `[@` that is not a valid citation, and on an entry that no page cites, with the page and line. An entry that is kept without a citation carries `uncited = true`; the check also fails when such an entry is cited, so the flag goes when the first citation comes.
+- The site build (`pnpm build`) fails on an unknown key or an invalid citation.
 
 ## Diagrams
 
@@ -73,5 +76,6 @@ The page text states the decision on its own; the figure helps to understand it.
 
 `docs/capabilities.toml` holds one row per capability, with an area, a status (`done`, `in-progress`, `planned` or `missing`), the issues of the work and a short note. The [Capabilities](/overview/capabilities/) page is generated from it, with a status pill per row, grouped by area, with a filter.
 
-- The change that implements a capability sets its status in the same commit.
-- A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.
+- The change that implements a capability sets its status in the same commit. This is a review rule: no check can tell that a change implements a capability.
+- `cargo xtask docs` checks the rest. A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.
+- A note states the current state only. The check rejects a note that mentions `.scratch`, a plan, `in review`, `not yet`, `pending`, `in scope`, `todo` or `see` (a reference to some other list).

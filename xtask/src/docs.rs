@@ -52,6 +52,7 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                     "--prefer-offline",
                 ],
             )?;
+            cmd::run("pnpm", &["--dir", &site, "test"])?;
             cmd::run_with("pnpm", &["--dir", &site, "build"], None, NO_TELEMETRY)
         }
         Action::Serve => {

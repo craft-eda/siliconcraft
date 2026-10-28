@@ -70,15 +70,19 @@ function referenceList(order: Reference[], idPrefix: string, numbered: boolean):
   };
 }
 
-function citationPlugin(refs: Map<string, Reference>) {
+/** The Satteri plugin. Every error is also pushed to `errors`, because Astro renders a page whose
+ *  plugin throws as an empty page and still exits with 0; the integration fails the build on
+ *  them at the end. */
+export function citationPlugin(refs: Map<string, Reference>, errors: string[] = []) {
   return ({ fileURL, source }: FactoryCtx) => {
     if (!source.includes("[@") && !source.includes("::bibliography")) return null;
     const where = fileURL?.pathname ?? "unknown file";
-    const lookup = (key: string): Reference => {
-      const ref = refs.get(key);
-      if (!ref) throw new Error(`${where}: unknown reference key @${key} (docs/references.toml)`);
-      return ref;
+    const fail = (message: string): never => {
+      errors.push(message);
+      throw new Error(message);
     };
+    const lookup = (key: string): Reference =>
+      refs.get(key) ?? fail(`${where}: unknown reference key @${key} (docs/references.toml)`);
     return {
       name: "siliconcraft-citations",
       leafDirective(node: Node) {
@@ -104,7 +108,7 @@ function citationPlugin(refs: Map<string, Reference>) {
           try {
             found = findCitations(joined);
           } catch (e) {
-            throw new Error(`${where}: ${(e as Error).message}`);
+            fail(`${where}: ${(e as Error).message}`);
           }
           if (found.length === 0) return;
           const out: unknown[] = [];
@@ -164,6 +168,7 @@ function citationPlugin(refs: Map<string, Reference>) {
 /** The integration: adds the plugin to the Satteri processor. List it before Starlight, so that it
  *  claims `::bibliography` before Starlight restores unclaimed directives as text. */
 export function citations(options: { file: string }): AstroIntegration {
+  const errors: string[] = [];
   return {
     name: "siliconcraft-citations",
     hooks: {
@@ -173,7 +178,12 @@ export function citations(options: { file: string }): AstroIntegration {
           throw new Error(`citations need the Satteri Markdown processor, not ${processor.name}`);
         }
         addWatchFile(options.file);
-        processor.options.mdastPlugins.push(citationPlugin(loadReferences(options.file)));
+        processor.options.mdastPlugins.push(citationPlugin(loadReferences(options.file), errors));
+      },
+      "astro:build:done": () => {
+        if (errors.length > 0) {
+          throw new Error(`citation errors:\n  ${[...new Set(errors)].join("\n  ")}`);
+        }
       },
     },
   };

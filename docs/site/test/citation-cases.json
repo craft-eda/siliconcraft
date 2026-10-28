@@ -1,0 +1,23 @@
+[
+  { "name": "single", "md": "A [@a] b.\n", "cites": ["a"] },
+  { "name": "locator", "md": "A [@a, p. A:21] b.\n", "cites": ["a"] },
+  { "name": "several parts", "md": "A [@a; @b-2, Eq. 13] b.\n", "cites": ["a", "b-2"] },
+  { "name": "white space inside", "md": "A [ @a ; @b ,p. 3 ] b.\n", "cites": [] },
+  { "name": "trailing space", "md": "A [@a ] b.\n", "cites": ["a"] },
+  { "name": "space before comma", "md": "A [@a , p. 3] b.\n", "cites": ["a"] },
+  { "name": "locator over a soft line break", "md": "A [@a,\np. 3] b.\n", "cites": ["a"] },
+  { "name": "code span", "md": "Write `[@a]` or ``[@b]``.\n", "cites": [] },
+  { "name": "code span over two lines", "md": "Write `x\n[@a]` here.\n", "cites": [] },
+  { "name": "fenced code", "md": "```md\n[@a]\n```\n", "cites": [] },
+  { "name": "fenced code in a block quote", "md": "> ```md\n> [@a]\n> ```\n", "cites": [] },
+  { "name": "indented code", "md": "Text.\n\n    [@a]\n", "cites": [] },
+  { "name": "link", "md": "See [@user](https://x).\n", "cites": [] },
+  { "name": "in emphasis and a list", "md": "- *see [@a]*\n- [@b]\n", "cites": ["a", "b"] },
+  { "name": "in a block quote", "md": "> As [@a] shows.\n", "cites": ["a"] },
+  { "name": "upper-case key", "md": "A [@Key] b.\n", "error": "malformed citation" },
+  { "name": "part without @", "md": "A [@a; b] c.\n", "error": "malformed citation" },
+  { "name": "empty locator", "md": "A [@a, ] b.\n", "error": "malformed citation" },
+  { "name": "space in the key", "md": "A [@a b] c.\n", "error": "malformed citation" },
+  { "name": "not closed", "md": "A [@a b.\n", "error": "citation not closed" },
+  { "name": "markup inside", "md": "A [@a, *p.* 3] b.\n", "error": "citation not closed" }
+]

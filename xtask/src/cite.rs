@@ -3,12 +3,14 @@
 //!
 //! A citation is `[@key]`, `[@key, locator]` or several parts joined by `;`:
 //! `[@a, p. 3; @b]`. A key is lower-case letters, digits and `-`, starting with a letter or a
-//! digit. Code spans and fenced code blocks are not scanned, and `[@...](url)` is a link.
+//! digit. [`find_citations`] holds the rule, [`citations`] finds the runs of text of a page that
+//! it applies to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
 
 /// One entry of the database. Every field but the key is optional; a field that is not known is
@@ -102,104 +104,143 @@ pub struct Cite {
     pub line: usize,
 }
 
-/// The citations of a Markdown or MDX page. Fails on a `[@` that does not open a valid citation.
-pub fn citations(text: &str) -> Result<Vec<Cite>> {
+/// One part of a citation: the key and the locator, if any.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part {
+    pub key: String,
+    pub locator: Option<String>,
+}
+
+/// A citation in a text run: its byte range and parts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    pub start: usize,
+    pub end: usize,
+    pub parts: Vec<Part>,
+}
+
+/// The citations of one run of text: the rule that `findCitations` of
+/// `docs/site/src/lib/references.ts` implements too. Both are tested on the cases of
+/// `docs/site/test/citation-cases.json`.
+///
+/// A citation starts at `[@` and ends at the next `]`; a `[` before it, or no `]`, is
+/// `citation not closed`. The text between is split at `;`. Each part, trimmed, is `@` and a key,
+/// then optionally `,` and a locator that is not empty, with any white space around the comma.
+/// Anything else is `malformed citation [...]`.
+pub fn find_citations(text: &str) -> Result<Vec<Found>> {
     let mut out = Vec::new();
-    let mut fence: Option<String> = None;
-    for (i, line) in text.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(open) = &fence {
-            if trimmed.starts_with(open.as_str()) {
-                fence = None;
-            }
-            continue;
+    let mut from = 0;
+    while let Some(i) = text[from..].find("[@") {
+        let start = from + i;
+        let close = text[start..].find(']').map(|j| start + j);
+        let inner = &text[start + 1..close.unwrap_or(text.len())];
+        let Some(close) = close.filter(|_| !inner.contains('[')) else {
+            let shown: String = text[start..].chars().take(40).collect();
+            bail!("citation not closed: {shown}");
+        };
+        let mut parts = Vec::new();
+        for part in inner.split(';') {
+            parts.push(
+                parse_part(part.trim()).with_context(|| format!("malformed citation [{inner}]"))?,
+            );
         }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let c = trimmed.chars().next().unwrap_or('`');
-            let n = trimmed.chars().take_while(|&x| x == c).count();
-            fence = Some(c.to_string().repeat(n));
-            continue;
-        }
-        scan_line(&strip_code_spans(line), i + 1, &mut out)?;
+        out.push(Found {
+            start,
+            end: close + 1,
+            parts,
+        });
+        from = close + 1;
     }
     Ok(out)
 }
 
-/// The line with every code span replaced by spaces.
-fn strip_code_spans(line: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '`' {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        let n = chars[i..].iter().take_while(|&&c| c == '`').count();
-        let mut j = i + n;
-        let mut close = None;
-        while j < chars.len() {
-            if chars[j] == '`' {
-                let m = chars[j..].iter().take_while(|&&c| c == '`').count();
-                if m == n {
-                    close = Some(j + m);
-                    break;
-                }
-                j += m;
-            } else {
-                j += 1;
-            }
-        }
-        if let Some(end) = close {
-            out.extend(std::iter::repeat_n(' ', end - i));
-            i = end;
-        } else {
-            out.extend(&chars[i..i + n]);
-            i += n;
-        }
+fn parse_part(part: &str) -> Result<Part> {
+    let body = part.strip_prefix('@').context("a part starts with `@`")?;
+    let (key, locator) = match body.split_once(',') {
+        Some((k, l)) => (k.trim_end(), Some(l.trim())),
+        None => (body, None),
+    };
+    if !valid_key(key) {
+        bail!("bad key `{key}`");
     }
-    out
+    if locator.is_some_and(str::is_empty) {
+        bail!("empty locator");
+    }
+    Ok(Part {
+        key: key.to_string(),
+        locator: locator.map(str::to_string),
+    })
 }
 
-fn scan_line(line: &str, no: usize, out: &mut Vec<Cite>) -> Result<()> {
-    let mut rest = line;
-    while let Some(start) = rest.find("[@") {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find(']') else {
-            bail!("line {no}: citation not closed");
+/// The Markdown options that come closest to the site's processor (GFM, front matter).
+fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+}
+
+/// The citations of a Markdown or MDX page. Like the site's plugin, it looks only at runs of
+/// plain text: code, HTML, links, images and front matter are skipped, and any other markup
+/// ends a run. Fails on a `[@` that does not open a valid citation.
+pub fn citations(text: &str) -> Result<Vec<Cite>> {
+    let line_of = |offset: usize| text[..offset].matches('\n').count() + 1;
+    let mut out = Vec::new();
+    // The run of text, and for each piece of it, its start in the run and in the source.
+    let mut run = String::new();
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    let mut skip = 0usize;
+    let mut flush = |run: &mut String, pieces: &mut Vec<(usize, usize)>| -> Result<()> {
+        if run.is_empty() {
+            return Ok(());
+        }
+        let source_at = |i: usize| {
+            let p = pieces.partition_point(|&(r, _)| r <= i).max(1) - 1;
+            pieces[p].1
         };
-        let inner = &after[..end];
-        let tail = &after[end + 1..];
-        rest = tail;
-        if tail.starts_with('(') {
-            continue; // a link `[@name](url)`
+        let found = find_citations(run)
+            .map_err(|e| anyhow::anyhow!("line {}: {e:#}", line_of(source_at(0))))?;
+        for f in found {
+            let line = line_of(source_at(f.start));
+            out.extend(f.parts.into_iter().map(|p| Cite { key: p.key, line }));
         }
-        if inner.contains('[') {
-            bail!("line {no}: citation not closed");
-        }
-        for part in inner.split(';') {
-            let part = part.trim();
-            let Some(body) = part.strip_prefix('@') else {
-                bail!("line {no}: malformed citation `[{inner}]`: each part starts with `@`");
-            };
-            let (key, locator) = match body.split_once(',') {
-                Some((k, l)) => (k.trim_end(), Some(l.trim())),
-                None => (body, None),
-            };
-            if !valid_key(key) {
-                bail!("line {no}: malformed citation `[{inner}]`: bad key `{key}`");
+        run.clear();
+        pieces.clear();
+        Ok(())
+    };
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        match event {
+            Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::HtmlBlock
+                | Tag::Link { .. }
+                | Tag::Image { .. }
+                | Tag::MetadataBlock(_),
+            ) => {
+                flush(&mut run, &mut pieces)?;
+                skip += 1;
             }
-            if locator.is_some_and(str::is_empty) {
-                bail!("line {no}: malformed citation `[{inner}]`: empty locator");
+            Event::End(
+                TagEnd::CodeBlock
+                | TagEnd::HtmlBlock
+                | TagEnd::Link
+                | TagEnd::Image
+                | TagEnd::MetadataBlock(_),
+            ) => skip -= 1,
+            Event::Text(t) if skip == 0 => {
+                pieces.push((run.len(), range.start));
+                run.push_str(&t);
             }
-            out.push(Cite {
-                key: key.to_string(),
-                line: no,
-            });
+            Event::SoftBreak if skip == 0 => {
+                pieces.push((run.len(), range.start));
+                run.push('\n');
+            }
+            _ => flush(&mut run, &mut pieces)?,
         }
     }
-    Ok(())
+    flush(&mut run, &mut pieces)?;
+    Ok(out)
 }
 
 /// Checks the citations of every hand-written page under `content` against `entries`: each key
@@ -281,36 +322,60 @@ mod tests {
     }
 
     #[test]
-    fn finds_single_located_and_multiple_citations() {
-        let text = "A [@eplace15] b.\nC [@eplace15, p. A:21] and [@dp19; @wa13, Eq. 13].\n";
+    fn finds_citations_with_their_lines() {
+        let text = "A [@eplace15] b.\nC [@eplace15, p. A:21] and\n[@dp19; @wa13, Eq. 13].\n";
         assert_eq!(
             keys(text),
             [
                 ("eplace15".to_string(), 1),
                 ("eplace15".to_string(), 2),
-                ("dp19".to_string(), 2),
-                ("wa13".to_string(), 2)
+                ("dp19".to_string(), 3),
+                ("wa13".to_string(), 3)
             ]
         );
-    }
-
-    #[test]
-    fn skips_code_spans_fences_and_links() {
-        let text = "Write `[@key]` or ``[@a]``.\n```md\n[@inside]\n```\nSee [@user](https://x).\n";
-        assert_eq!(keys(text), Vec::<(String, usize)>::new());
-    }
-
-    #[test]
-    fn rejects_malformed_citations() {
         for (text, what) in [
-            ("[@Key]", "bad key `Key`"),
-            ("[@a; b]", "each part starts with `@`"),
-            ("[@a, ]", "empty locator"),
-            ("[@a", "not closed"),
+            (
+                "Text.\n\nMore [@Bad].\n",
+                "line 3: malformed citation [@Bad]: bad key `Bad`",
+            ),
+            (
+                "[@a; b]",
+                "line 1: malformed citation [@a; b]: a part starts with `@`",
+            ),
+            ("[@a, ]", "line 1: malformed citation [@a, ]: empty locator"),
         ] {
-            let err = citations(text).unwrap_err().to_string();
-            assert!(err.contains(what), "{text}: {err}");
-            assert!(err.starts_with("line 1:"), "{err}");
+            let err = format!("{:#}", citations(text).unwrap_err());
+            assert!(err.starts_with(what), "{text}: {err}");
+        }
+    }
+
+    /// The cases that `docs/site/test/citations.test.ts` also runs through the site's plugin.
+    #[test]
+    fn shared_cases() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Case {
+            name: String,
+            md: String,
+            cites: Option<Vec<String>>,
+            error: Option<String>,
+        }
+        let path = crate::workspace_root().join("docs/site/test/citation-cases.json");
+        let cases: Vec<Case> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            match (citations(&case.md), case.cites, case.error) {
+                (Ok(found), Some(want), None) => {
+                    let got: Vec<String> = found.into_iter().map(|c| c.key).collect();
+                    assert_eq!(got, want, "{}", case.name);
+                }
+                (Err(e), None, Some(want)) => {
+                    let e = format!("{e:#}");
+                    assert!(e.contains(&want), "{}: {e}", case.name);
+                }
+                (got, ..) => panic!("{}: {got:?}", case.name),
+            }
         }
     }
 
