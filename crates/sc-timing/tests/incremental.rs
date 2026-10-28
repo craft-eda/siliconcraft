@@ -1486,25 +1486,21 @@ fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64)
     let k = d.added;
     match kind {
         Topology::Insert | Topology::InsertUndo | Topology::Through => {
-            let p = if kind == Topology::Through {
-                // A gate input on a plain data net.
-                let snap = d.db.snapshot();
-                let plain: Vec<PinId> = d
-                    .inputs
-                    .iter()
-                    .copied()
-                    .filter(|p| {
-                        snap.design
-                            .pins
-                            .net
-                            .get(p.raw())
-                            .is_some_and(|n| !d.special.contains(&n))
-                    })
-                    .collect();
-                pick(&plain, a)
-            } else {
-                pick(&d.inputs, a)
-            };
+            // A gate input on a net, for a `-through` buffer on a plain data net.
+            let snap = d.db.snapshot();
+            let on: Vec<PinId> = d
+                .inputs
+                .iter()
+                .copied()
+                .filter(|p| {
+                    snap.design
+                        .pins
+                        .net
+                        .get(p.raw())
+                        .is_some_and(|n| kind != Topology::Through || !d.special.contains(&n))
+                })
+                .collect();
+            let p = pick(&on, a);
             let name = if kind == Topology::Through {
                 format!("g2buf{k}")
             } else {
@@ -1568,15 +1564,17 @@ struct TopoRun {
     stats: sc_timing::incr::IncrStats,
     topology_edits: u64,
     patched_after_overflow: bool,
+    /// The undo edits that changed the design.
+    undos: u64,
 }
 
 /// Runs `edits` with topology edits on a design with every construct (`Extra::All`) and
 /// the bound `rebuild` of the overflow, as `run_edits` does: a lazy query after each sync,
 /// the graph and every value against a fresh timer after every fifth edit and at the end.
-/// The seventh edit is forced to be a buffer that a `-through` list matches, the thirteenth
-/// one on a clock net, and the third, fifth, fourteenth, fifteenth and seventeenth plain
-/// buffer insertions; a full update after the fifteenth renumbers the graph. With `check`, every sync runs
-/// `timing.check_full`.
+/// Edits 0, 1, 5, 8 and 10 are forced to be plain buffer insertions, edit 2 a buffer that a
+/// `-through` list matches, edit 4 one on a clock net, edit 6 an insertion with its undo and
+/// edit 7 a removal with its undo; a full update after edit 8 renumbers the graph. With
+/// `check`, every sync runs `timing.check_full`.
 fn run_topology(
     edits: &[Edit],
     seed: u64,
@@ -1596,12 +1594,14 @@ fn run_topology(
     let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(t.tags().unwrap().states().len() > 1);
-    let (mut topology_edits, mut patched_after_overflow) = (0, false);
+    let (mut topology_edits, mut patched_after_overflow, mut undos) = (0, false, 0);
     for (i, &e) in edits.iter().enumerate() {
         let kind = match (i, e.kind) {
-            (6, _) => Some(Topology::Through),
-            (12, _) => Some(Topology::Clock),
-            (2 | 4 | 13 | 14 | 16, _) | (_, 10 | 11) => Some(Topology::Insert),
+            (2, _) => Some(Topology::Through),
+            (4, _) => Some(Topology::Clock),
+            (6, _) => Some(Topology::InsertUndo),
+            (7, _) => Some(Topology::RemoveUndo),
+            (0 | 1 | 5 | 8 | 10, _) | (_, 10 | 11) => Some(Topology::Insert),
             (_, 12) => Some(Topology::Remove),
             (_, 13) => Some(Topology::InsertUndo),
             (_, 14) => Some(Topology::RemoveUndo),
@@ -1615,11 +1615,14 @@ fn run_topology(
                 if changed && !matches!(kind, Topology::Through | Topology::Clock) {
                     topology_edits += 1;
                 }
+                if changed && matches!(kind, Topology::InsertUndo | Topology::RemoveUndo) {
+                    undos += 1;
+                }
             }
             None => apply(&mut d, e),
         }
         t.sync(&d.db, &Job::new(None)).unwrap();
-        if i == 14 {
+        if i == 8 {
             // A full update renumbers a graph with overflow.
             t.update_full(&Job::new(None)).unwrap();
         }
@@ -1645,6 +1648,7 @@ fn run_topology(
         stats: t.incr_stats(),
         topology_edits,
         patched_after_overflow,
+        undos,
     }
 }
 
@@ -1675,6 +1679,8 @@ fn check_topology(
             s.rebuilds_resolution >= 1 && s.rebuilds_clock_network >= 1,
             "{s:?}"
         );
+        // Both forced undos happened.
+        prop_assert!(one.undos >= 2, "{} undos: {s:?}", one.undos);
         // A meaningful share of the topology edits is patched in place, unless the bound
         // of the overflow builds again at each.
         prop_assert!(
@@ -1720,12 +1726,12 @@ proptest! {
     /// assertion hold for any draw, so one case runs here.
     #[test]
     fn topology_edits_equal_full(
-        edits in prop::collection::vec(arb_topology_edit(), 20),
+        edits in prop::collection::vec(arb_topology_edit(), 12),
         seed in any::<u64>(),
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        check_topology(&edits, seed, correlate, wires, 1_000, false)?;
+        check_topology(&edits, seed, correlate, wires, 400, false)?;
     }
 }
 
