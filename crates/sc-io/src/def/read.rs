@@ -1508,6 +1508,14 @@ impl<'a> Reader<'a> {
                 _ => 0,
             };
             self.classify("PINS PORT", &kw, t.span());
+            if kw == "PROPERTY" {
+                // `PROPERTY propName propVal`: the value may be a quoted string.
+                c.word("a property name")?;
+                if c.next().is_none() {
+                    return Err(bad("expected a property value", c.end_span()));
+                }
+                continue;
+            }
             for _ in 0..args {
                 c.word("a value")?;
             }
@@ -2768,6 +2776,20 @@ END NETS
         assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (4, 3));
         let e = err(&def("ROW r unit 0 0 N DO 0 BY 1 ;\n"));
         assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    #[test]
+    fn pin_shape_property_value_may_be_a_string() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + LAYER m PROPERTY k \"a b ;\" ( 10 20 ) ( 30 40 ) + FIXED ;\nEND PINS\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert_eq!(
+            d.pins[0].place,
+            Placement::Fixed(Pt { x: 10, y: 20 }, DefOrient::N)
+        );
+        assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 1);
+        // A property needs its value.
+        let e = err(&src.replace(" \"a b ;\"", ""));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1, "{e:#?}");
     }
 
     #[test]
