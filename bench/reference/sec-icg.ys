@@ -1,0 +1,64 @@
+# The flow check of the clock gate model (`cargo xtask bench sec --model-check`). Design page:
+# design/frontend-and-synthesis/equivalence. The command fills every {field} and runs the script
+# with the pinned Yosys.
+#
+# Two copies of the model, `icg_a` and `icg_b`, get the same x-propagation as the gold side of
+# the equivalence check (sec-gold.ys). `icg_a` keeps the latch exact: `clk2fflogic -nopeepopt`.
+# `icg_b` is converted the way the check converts the cell: `clk2fflogic`, which first rewrites
+# the latch and the AND into a flop on the rising edge (`peepopt -formalclk`). The harness
+# (bench/reference/models/dlclkp_flow_check.v) feeds both the same clock and a gate input that
+# may be x, and asserts that the value and the x mask of both outputs are equal at every step.
+# The checker proves it from the unknown start state of both copies.
+read_verilog {icg_a}
+read_verilog {icg_b}
+hierarchy -check
+proc
+memory_nordff
+select -set sc_eqx_old t:$eqx
+clk2fflogic -nopeepopt icg_a
+select -set sc_eqx_new t:$eqx @sc_eqx_old %d
+techmap -map {edge_map} @sc_eqx_new
+select -clear
+select -set sc_eqx_old t:$eqx
+clk2fflogic icg_b
+select -set sc_eqx_new t:$eqx @sc_eqx_old %d
+techmap -map {edge_map} @sc_eqx_new
+select -clear
+opt_clean
+xprop -formal -split-ports icg_a icg_b
+opt_clean
+read_verilog -formal {harness}
+hierarchy -top flow_check
+proc
+flatten
+opt_clean
+check -assert
+scc -select
+simplemap
+select -clear
+memory_nordff
+clk2fflogic
+opt_clean
+formalff -setundef -clk2ff -ff2anyinit -hierarchy
+chformal -live -fair -cover -remove
+opt_clean
+check
+setundef -undriven -anyseq
+opt -fast
+rename -witness
+opt_clean
+flatten
+setundef -undriven -anyseq
+setattr -unset keep
+delete -output
+opt -full
+techmap
+opt -fast
+memory_map -formal
+formalff -clk2ff -ff2anyinit
+simplemap
+dffunmap
+aigmap
+opt_clean
+stat
+write_aiger -I -B -zinit -no-startoffset -map {aim} -ywmap {ywa} {aig}

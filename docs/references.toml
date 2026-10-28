@@ -602,3 +602,15 @@ title = "FRAIGs: A Unifying Representation for Logic Synthesis and Verification"
 venue = "ERL Technical Report, EECS Department, University of California, Berkeley"
 year = 2005
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2005/tech05_fraigs.pdf"
+
+[yosys-docs]
+authors = ["YosysHQ"]
+title = "Yosys: command help of clk2fflogic, formalff and xprop, and the peepopt pattern formal_clockgateff"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/sat/clk2fflogic.cc, passes/opt/peepopt_formal_clockgateff.pmg and the help text of the passes; nixpkgs package yosys 0.70."
+
+[sky130-hd-models]
+authors = ["The SkyWater PDK Authors"]
+title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlclkp_1 clock gate"
+url = "https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
+note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v and models/udp_dlatch_p/sky130_fd_sc_hd__udp_dlatch_p.v; Apache-2.0."
