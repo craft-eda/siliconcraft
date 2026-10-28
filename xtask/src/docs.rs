@@ -641,7 +641,10 @@ fn command_pages(reg: &Registry) -> Vec<(String, String)> {
         let body = sc_app::help::command(reg, meta.id, fmt).unwrap_or_default();
         let page = format!(
             "---\ntitle: {}\ndescription: {}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the command registry. `sc help {}` prints the same text. Do not edit it.\n\n{}\n\n{body}",
-            meta.id, meta.summary, meta.id, meta.summary
+            meta.id,
+            serde_json::to_string(meta.summary).unwrap_or_default(),
+            meta.id,
+            meta.summary
         );
         pages.push((format!("{}.md", command_slug(meta.id)), page));
     }
@@ -685,7 +688,7 @@ replaced, never merged. `run.threads` applies to the whole run, so a step may no
     for k in reg.knobs() {
         let readers: Vec<String> = reg
             .commands()
-            .map(|c| c.meta())
+            .map(sc_api::command::ErasedCommand::meta)
             .filter(|m| {
                 m.knobs
                     .iter()
@@ -1436,6 +1439,9 @@ mod tests {
     fn command_page_has_sections_codes_as_code_spans_and_example_output() {
         let (reg, _) = standard();
         let pages = command_pages(&reg);
+        // A summary with a colon must stay valid front matter.
+        let def = &pages.iter().find(|(n, _)| n == "io-read_def.md").unwrap().1;
+        assert!(def.contains("description: \"Read a DEF file: "), "{def}");
         let page = &pages
             .iter()
             .find(|(n, _)| n == "place-legalize.md")

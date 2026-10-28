@@ -212,15 +212,8 @@ fn run_on(
         err: Shared(Arc::new(Mutex::new(err))),
         color: resolve_color(color_in_args(&args).as_deref(), color_auto),
     };
-    if let Some(id) = help_target(&reg, &args) {
-        let bold = resolve_color(color_in_args(&args).as_deref(), host.help_color_auto);
-        let fmt = sc_app::help::Format::Text {
-            width: host.width,
-            bold,
-        };
-        if let Some(t) = sc_app::help::command(&reg, &id, fmt) {
-            return io.write_out(t.as_bytes()).err().unwrap_or(0);
-        }
+    if let Some(code) = command_help_flag(&reg, &args, &host, &mut io) {
+        return code;
     }
     let cmd = args::command(&reg, &build);
     let matches = match cmd.try_get_matches_from(args) {
@@ -339,6 +332,19 @@ enum Target {
 )]
 fn required(m: &ArgMatches, id: &str) -> String {
     text(m, id).expect("clap requires this argument")
+}
+
+/// `sc <command> --help`: prints the full help of the command and returns the exit code, or
+/// `None` if the arguments do not ask for it.
+fn command_help_flag(reg: &Registry, args: &[OsString], host: &Host, io: &mut Io) -> Option<i32> {
+    let id = help_target(reg, args)?;
+    let bold = resolve_color(color_in_args(args).as_deref(), host.help_color_auto);
+    let fmt = sc_app::help::Format::Text {
+        width: host.width,
+        bold,
+    };
+    let text = sc_app::help::command(reg, &id, fmt)?;
+    Some(io.write_out(text.as_bytes()).err().unwrap_or(0))
 }
 
 /// The global options that take a value.

@@ -789,7 +789,7 @@ mod tests {
         }
 
         fn run(&self, _: &mut Ctx, p: Bare) -> Result<(), Diagnostic> {
-            drop((p.said, p.silent));
+            let _ = (p.said, p.silent);
             Ok(())
         }
     }

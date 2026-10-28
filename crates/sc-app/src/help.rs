@@ -1,6 +1,6 @@
 //! The help text of commands and knobs, from the registry.
 //!
-//! One renderer builds a [`Page`] (sections of paragraphs, option items and code blocks)
+//! One renderer builds a page (sections of paragraphs, option items and code blocks)
 //! from a command or a knob, and two writers print it: plain text for the terminal (`sc help`,
 //! `sc <command> --help`, `help` in `sc shell`) and Markdown for the generated reference
 //! pages. Nothing here is typed twice: the summary, description, examples, related commands and
@@ -110,7 +110,7 @@ fn wrap(text: &str, width: usize, indent: usize, first: Option<&str>) -> String 
         if !empty && len + 1 + w.chars().count() > width {
             out.push_str(&line);
             out.push('\n');
-            line = pad.clone();
+            line.clone_from(&pad);
             empty = true;
         }
         if !empty {
@@ -487,6 +487,7 @@ fn synopsis(meta: &CommandMeta, params: &[ParamInfo]) -> String {
 }
 
 /// The page of command `id`.
+#[allow(clippy::too_many_lines, reason = "one block per section of the page")]
 fn command_page(reg: &Registry, id: &str) -> Option<Page> {
     let cmd = reg.command(id)?;
     let meta = cmd.meta();
@@ -741,7 +742,7 @@ fn knob_page(reg: &Registry, name: &str) -> Option<Page> {
     ];
     let readers: Vec<String> = reg
         .commands()
-        .map(|c| c.meta())
+        .map(sc_api::command::ErasedCommand::meta)
         .filter(|m| m.knobs.iter().any(|ns| in_namespace(&k.name, ns)))
         .map(|m| m.id.to_owned())
         .collect();
@@ -779,7 +780,10 @@ pub fn knob(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
 /// The list of commands with their summaries, grouped by the first part of the id.
 #[must_use]
 pub fn command_list(reg: &Registry, fmt: Format) -> String {
-    let metas: Vec<CommandMeta> = reg.commands().map(|c| c.meta()).collect();
+    let metas: Vec<CommandMeta> = reg
+        .commands()
+        .map(sc_api::command::ErasedCommand::meta)
+        .collect();
     match fmt {
         Format::Text { width, bold } => {
             let width = width.max(40);
