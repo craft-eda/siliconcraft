@@ -78,6 +78,10 @@ pub const BIT0305: Code = Code::error("BIT0305");
 pub const BIT0402: Code = Code::error("BIT0402");
 /// A sequential element name is missing or repeated.
 pub const BIT0403: Code = Code::error("BIT0403");
+/// A fixed cell or instance name is missing or repeated.
+pub const BIT0404: Code = Code::error("BIT0404");
+/// A fixed cell uses a master pin twice.
+pub const BIT0405: Code = Code::error("BIT0405");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -130,8 +134,10 @@ pub const CODES: &[CodeInfo] = &[
         summary: "cell shape not valid",
         explanation: "A cell node other than a fixed cell needs the input and output pin counts of its \
                       kind: 3 inputs and 2 outputs for a full adder, 2 and 2 for a half adder, 5 \
-                      and 3 for a 4:2 compressor. A fixed cell is added by `fixed_cell`, not \
-                      `cell`. Severity: error.",
+                      and 3 for a 4:2 compressor, and its stored output count \
+                      (`bit.cells.n_out`) is the one of its kind. Every cell, fixed or not, has \
+                      one live output node for each of its output pins. A fixed cell is added \
+                      by `fixed_cell`, not `cell`. Severity: error.",
     },
     CodeInfo {
         code: BIT0107,
@@ -269,12 +275,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0402,
         summary: "fixed cell pin rows do not match",
-        explanation: "A fixed cell owns one master pin row for each of its input literals and one for each of its output pins (`bit.cells.n_out`), in that order, and the rows of all fixed cells fill `bit.cell_pins.master_pin` in cell order, with no gap and no row left over. A loader and the verifier refuse a pool of another length. A cell that is not fixed has the pin counts of its kind. Severity: error.",
+        explanation: "A fixed cell owns one master pin row for each of its input literals and one for each of its output pins (`bit.cells.n_out`), in that order, and the rows of all fixed cells fill `bit.cell_pins.master_pin` in cell order, with no gap and no row left over. The verifier reports a row range that does not start where the one before it ends or that is past the pool, and a pool with rows left over. Severity: error.",
     },
     CodeInfo {
         code: BIT0403,
         summary: "element name missing or repeated",
         explanation: "Every live `dff`, `latch` and `clock_gate` has a non-empty name, and no two live elements of one module have the same name. Passes pair elements across circuits by name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0404,
+        summary: "fixed cell or instance name missing or repeated",
+        explanation: "Every live fixed cell and every live instance has a non-empty name, and no two of them in one module have the same name, because they share one namespace in the netlist and passes pair their pins by name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0405,
+        summary: "master pin used twice",
+        explanation: "The inputs and outputs of a fixed cell are pins of one master, so the master pin indexes of its inputs and outputs are all different. Severity: error.",
     },
 ];
 

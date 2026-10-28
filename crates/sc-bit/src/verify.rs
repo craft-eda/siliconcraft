@@ -13,7 +13,7 @@ use sc_db::DpRegionTable;
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
-    BIT0111, BIT0112, BIT0113, BIT0402, BIT0403,
+    BIT0111, BIT0112, BIT0113, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -69,6 +69,7 @@ pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
     v.seq_names();
     v.cells();
     v.master_pins();
+    v.cell_names();
     v.insts();
     v.ports();
     v.tris();
@@ -547,12 +548,75 @@ impl<'a> Verifier<'a> {
                     )
                 });
             }
+            if next + rows <= pool {
+                let (ins, outs) = ir.cell_master_pins(id);
+                let mut used = BTreeSet::new();
+                for pin in ins.iter().chain(&outs) {
+                    if !used.insert(*pin) {
+                        self.err(BIT0405, Obj::Cell, c, || {
+                            format!("{id}: master pin {pin} is used twice")
+                        });
+                        break;
+                    }
+                }
+            }
             next += rows;
         }
         if next != pool {
             self.err(BIT0402, Obj::Cell, last, || {
                 format!("the fixed cells own {next} master pin rows, but the pool has {pool}")
             });
+        }
+    }
+
+    /// Every live fixed cell and live instance has a non-empty name, unique in its module.
+    fn cell_names(&mut self) {
+        let ir = self.ir;
+        let text = |id: u32| (id < ir.strings.len()).then(|| &**ir.strings.get(id));
+        let mut seen: BTreeMap<(u32, u32), String> = BTreeMap::new();
+        for c in 0..ir.cells.alive.len() {
+            if !*ir.cells.alive.get(c) || *ir.cells.kind.get(c) != CellKind::Fixed {
+                continue;
+            }
+            let (module, name) = (*ir.cells.module.get(c), *ir.cells.name.get(c));
+            let who = CellId::new(c).to_string();
+            self.check_name(Obj::Cell, c, &who, module, name, text(name), &mut seen);
+        }
+        for i in 0..ir.insts.alive.len() {
+            if !*ir.insts.alive.get(i) {
+                continue;
+            }
+            let (module, name) = (*ir.insts.module.get(i), *ir.insts.name.get(i));
+            let who = BInstId::new(i).to_string();
+            self.check_name(Obj::Inst, i, &who, module, name, text(name), &mut seen);
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per fact of the name"
+    )]
+    fn check_name(
+        &mut self,
+        obj: Obj,
+        row: u32,
+        who: &str,
+        module: u32,
+        name: u32,
+        text: Option<&str>,
+        seen: &mut BTreeMap<(u32, u32), String>,
+    ) {
+        match text {
+            None | Some("") => self.err(BIT0404, obj, row, || format!("{who}: it has no name")),
+            Some(t) => {
+                if let Some(first) = seen.get(&(module, name)) {
+                    self.err(BIT0404, obj, row, || {
+                        format!("{who}: the name `{t}` is also the name of {first}")
+                    });
+                } else {
+                    seen.insert((module, name), who.to_owned());
+                }
+            }
         }
     }
 

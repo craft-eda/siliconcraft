@@ -1,5 +1,6 @@
-//! A header must not make the reader allocate by its counts. A counting allocator records the
-//! largest single allocation of a read.
+//! A count in a file must not make a reader allocate by it. A counting allocator records the
+//! largest single allocation of a read, for the AIGER reader (header counts) and for the
+//! checkpoint loader of the Bit IR (the output count of a cell, names).
 
 #![allow(clippy::unwrap_used, reason = "a test panics on failure")]
 
@@ -23,9 +24,10 @@ fn largest(data: &[u8]) -> (usize, bool) {
     (ALLOC.largest(), ok)
 }
 
-/// One test function, so that no other thread allocates while a read is measured.
+/// One test function for both readers, so that no other thread allocates while a read is
+/// measured.
 #[test]
-fn huge_max_var_no_allocation() {
+fn huge_counts_no_allocation() {
     const MIB: usize = 1 << 20;
     // The largest M the reader accepts, with nothing defined.
     let (max, ok) = largest(b"aag 2147483647 0 0 0 0\n");

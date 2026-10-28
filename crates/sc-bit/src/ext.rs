@@ -455,8 +455,8 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if !below(&cells.name, n_str, false) {
         return bad("bit.cells.name", "a name is not a string");
     }
-    // A cell that is not fixed has the pin counts of its kind. The master pins of the fixed
-    // cells fill the pool exactly: an input then an output row per fixed cell, in cell order.
+    // The master pins of the fixed cells fill the pool exactly: an input then an output row
+    // per fixed cell, in cell order. The pin counts of the other kinds are the verifier's.
     let mut master_total = 0u64;
     for ((kind, pins), n_out) in cells
         .kind
@@ -464,26 +464,20 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         .zip(cells.pins.iter())
         .zip(cells.n_out.iter())
     {
-        let start = u32::try_from(master_total).unwrap_or(NONE);
-        if let (Some(i), Some(o)) = (kind.input_count(), kind.output_count()) {
-            if pins[1] != i || *n_out != o {
-                return bad(
-                    "bit.cells.n_out",
-                    "BIT0402: a cell that is not fixed does not have the pin counts of \
-                     its kind",
-                );
-            }
-            cells.master_start.push(NONE);
-        } else {
+        if *kind == CellKind::Fixed {
+            cells
+                .master_start
+                .push(u32::try_from(master_total).unwrap_or(NONE));
             master_total += u64::from(pins[1]) + u64::from(*n_out);
-            cells.master_start.push(start);
+        } else {
+            cells.master_start.push(NONE);
         }
     }
     if master_total != u64::from(cells.master_pin.len()) {
         return bad(
             "bit.cell_pins.master_pin",
-            "BIT0402: the master pin rows do not match the input counts and `bit.cells.n_out` \
-             of the fixed cells",
+            "the master pin rows do not match the input counts and the output counts of the \
+             fixed cells",
         );
     }
     if !ranges_fit(&cells.pins, cells.pin_lit.len()) {

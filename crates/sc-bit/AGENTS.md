@@ -16,7 +16,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 - A region tag changes only through `clear_dp_region` and `merge_dp_region`. `retag` counts and changes dead rows too.
 - The AIGER reader is strict and allocates by input size, never by header counts. `tests/alloc.rs` asserts this with `sc-alloc-probe`. The writer is deterministic.
 - Verifier diagnostics are sorted by code, then by kind of object.
-- Every sequential element has a name, unique in its module (`BIT0403`). A fixed cell keeps its pins by master pin index; `bit.cell_pins.master_pin` holds the rows of the fixed cells in cell order and the loader checks its length without allocating by a count.
+- Every sequential element has a name, unique in its module (`BIT0403`); so has every fixed cell and instance (`BIT0404`), and the master pins of a fixed cell are distinct (`BIT0405`). A fixed cell keeps its pins by master pin index; `bit.cell_pins.master_pin` holds the rows of the fixed cells in cell order and the loader checks its length without allocating by a count.
 
 ## Recurring mistakes
 

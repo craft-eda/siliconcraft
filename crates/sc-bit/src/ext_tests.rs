@@ -389,6 +389,61 @@ fn exercise(ir: &BitIr) {
         let _ = ir.replace_uses(l, Lit::new(NodeId::new((i + 1) % count), true));
         let _ = ir.kill_node(n);
     }
+    // The queries and the keys never panic, whatever the rows hold.
+    let mut points = Vec::new();
+    for p in 0..ir.ports.dir.len() {
+        points.push(CutPoint::Port {
+            name: BStrId::new(*ir.ports.name.get(p)),
+            bit: *ir.ports.bit.get(p),
+        });
+    }
+    for s in 0..ir.seqs.node.len() {
+        let seq = SeqId::new(s);
+        let _ = ir.str(ir.seq_name(seq));
+        for pin in [
+            SeqPin::Q,
+            SeqPin::D,
+            SeqPin::Clk,
+            SeqPin::En,
+            SeqPin::Async,
+            SeqPin::Sync,
+            SeqPin::Gate,
+            SeqPin::Test,
+        ] {
+            points.push(CutPoint::Seq { seq, pin });
+        }
+    }
+    for c in 0..ir.cell_count() {
+        let cell = CellId::new(c);
+        let _ = (ir.cell_master_pins(cell), ir.cell_output_count(cell));
+        let _ = ir.str(ir.cell_name(cell));
+        for pin in 0..8 {
+            points.push(CutPoint::Cell { cell, pin });
+        }
+    }
+    for i in 0..ir.insts.alive.len() {
+        for pin in 0..3 {
+            points.push(CutPoint::Inst {
+                inst: BInstId::new(i),
+                pin,
+            });
+        }
+    }
+    for t in 0..ir.tris.alive.len() {
+        for pin in [TriPin::En, TriPin::Data] {
+            points.push(CutPoint::Tri {
+                tri: TriId::new(t),
+                pin,
+            });
+        }
+    }
+    for m in ir.modules() {
+        let key = name_key(&ir, m);
+        let deep = name_key_in(&ir, m, "u0/u1");
+        for p in &points {
+            let _ = (key(p), deep(p));
+        }
+    }
     for i in 0..ir.cell_count() {
         let _ = ir.kill_cell(CellId::new(i));
     }
@@ -704,12 +759,14 @@ fn fixed_cell_pin_rows_are_checked_by_the_loader() {
         "{}",
         d.message
     );
-    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    assert!(d.message.contains("master pin rows"), "{}", d.message);
+    assert!(!d.message.contains("BIT0"), "{}", d.message);
     // A pool that is too short.
     let mut short = ir.clone();
     short.cells.master_pin = Column::new();
     let d = load_ir(&short).unwrap_err();
-    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    assert!(d.message.contains("master pin rows"), "{}", d.message);
+    assert!(!d.message.contains("BIT0"), "{}", d.message);
     // A master pin that does not fit in 16 bits.
     let mut pins = chunk_of(&ir, "bit.cell_pins.master_pin");
     put_u32(&mut pins, 0, 65_536);
@@ -724,19 +781,26 @@ fn fixed_cell_pin_rows_are_checked_by_the_loader() {
     let mut n_out = chunk_of(&ir, "bit.cells.n_out");
     put_u32(&mut n_out, 0, 2);
     let d = load_tampered(&ir, "bit.cells.n_out", n_out, 0).unwrap_err();
-    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    assert!(d.message.contains("master pin rows"), "{}", d.message);
+    assert!(!d.message.contains("BIT0"), "{}", d.message);
     // A huge output count is refused without allocating by it.
     let mut n_out = chunk_of(&ir, "bit.cells.n_out");
     put_u32(&mut n_out, 0, u32::MAX);
     let d = load_tampered(&ir, "bit.cells.n_out", n_out, 0).unwrap_err();
-    assert!(d.message.contains("BIT0402"), "{}", d.message);
-    // A cell that is not fixed has the counts of its kind.
+    assert!(d.message.contains("master pin rows"), "{}", d.message);
+    assert!(!d.message.contains("BIT0"), "{}", d.message);
+    // The pin counts of a cell that is not fixed are the verifier's: the value loads, and
+    // the verifier reports it.
     let ir = sample();
     let mut n_out = chunk_of(&ir, "bit.cells.n_out");
     put_u32(&mut n_out, 0, 3);
-    let d = load_tampered(&ir, "bit.cells.n_out", n_out, 2).unwrap_err();
-    assert_eq!(d.code().as_str(), "DB0106");
-    assert!(d.message.contains("bit.cells.n_out"), "{}", d.message);
+    let db = load_tampered(&ir, "bit.cells.n_out", n_out, 2).unwrap();
+    let report = verify(&load_bit(&db), &sc_db::DpRegionTable::default());
+    assert!(
+        report.diags.iter().any(|d| d.code().as_str() == "BIT0106"),
+        "{:?}",
+        report.diags
+    );
     // The untouched value loads.
     let ir = fixed_sample();
     let same = chunk_of(&ir, "bit.cell_pins.master_pin");

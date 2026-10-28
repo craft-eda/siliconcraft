@@ -745,7 +745,7 @@ impl BitIr {
         self.check_lits(m, inputs)?;
         self.room(n_out)?;
         let name = self.intern("");
-        Ok(self.push_cell(m, kind, cell, name, inputs, n_out, dp_region))
+        Ok(self.push_cell(m, kind, cell, name, inputs, n_in, n_out, dp_region))
     }
 
     /// Adds a library cell that the RTL instantiates, kept as it is. `inputs` pairs the pin
@@ -768,8 +768,9 @@ impl BitIr {
         self.check_module(m)?;
         let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
         self.check_lits(m, &lits)?;
-        let n_out = u32::try_from(outputs.len())
-            .map_err(|_| Diagnostic::new(BIT0002, "a cell has too many output pins"))?;
+        let too_many = || Diagnostic::new(BIT0002, "a cell has more pins than a Bit IR holds");
+        let n_in = u32::try_from(inputs.len()).map_err(|_| too_many())?;
+        let n_out = u32::try_from(outputs.len()).map_err(|_| too_many())?;
         self.room(n_out)?;
         let name = self.intern(name);
         let start = self.cells.master_pin.len();
@@ -779,7 +780,16 @@ impl BitIr {
         for pin in outputs {
             self.cells.master_pin.push(*pin);
         }
-        let r = self.push_cell(m, CellKind::Fixed, cell, name, &lits, n_out, dp_region);
+        let r = self.push_cell(
+            m,
+            CellKind::Fixed,
+            cell,
+            name,
+            &lits,
+            n_in,
+            n_out,
+            dp_region,
+        );
         self.cells.master_start.set(r.0.raw(), start);
         Ok(r)
     }
@@ -792,6 +802,7 @@ impl BitIr {
         cell: LibCellId,
         name: u32,
         inputs: &[Lit],
+        n_in: u32,
         n_out: u32,
         dp_region: Option<DpRegionId>,
     ) -> (CellId, Vec<Lit>) {
@@ -805,9 +816,7 @@ impl BitIr {
         self.cells.module.push(m.raw());
         self.cells.n_out.push(n_out);
         self.cells.name.push(name);
-        self.cells
-            .pins
-            .push([start, u32::try_from(inputs.len()).unwrap_or(NONE)]);
+        self.cells.pins.push([start, n_in]);
         self.cells.dp_region.push(dp_region);
         self.cells.master_start.push(NONE);
         let outs = (0..n_out)

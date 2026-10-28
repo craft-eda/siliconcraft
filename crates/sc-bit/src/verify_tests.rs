@@ -965,7 +965,8 @@ impl Run {
                     let ins: Vec<Lit> = (0..n_in)
                         .map(|i| self.lit(ir, v[i % 4] + i, false))
                         .collect();
-                    ir.inst(m, callee, "u", &ins).unwrap();
+                    let name = format!("u{}", ir.insts.alive.len());
+                    ir.inst(m, callee, &name, &ins).unwrap();
                 }
             }
         }
@@ -1060,6 +1061,80 @@ fn fixed_cell_pin_rows_checked() {
         "{}",
         r.diags[0].message
     );
+}
+
+#[test]
+fn fixed_cell_names_are_bit0404() {
+    // An empty name.
+    let (mut ir, m, [a, ..]) = base();
+    ir.fixed_cell(m, lc(2), "", &[(0, a)], &[1], None).unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0404");
+    assert!(
+        r.diags[0].message.contains("has no name"),
+        "{}",
+        r.diags[0].message
+    );
+    // Two fixed cells, or a fixed cell and an instance, with one name.
+    let (mut ir, m, [a, ..]) = base();
+    ir.fixed_cell(m, lc(2), "u", &[(0, a)], &[1], None).unwrap();
+    ir.fixed_cell(m, lc(2), "u", &[(0, a)], &[1], None).unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0404");
+    assert!(
+        r.diags[0]
+            .message
+            .contains("`u` is also the name of bcell#0"),
+        "{}",
+        r.diags[0].message
+    );
+    let (mut ir, m, [a, ..]) = base();
+    let l = leaf(&mut ir, true);
+    ir.fixed_cell(m, lc(2), "u", &[(0, a)], &[1], None).unwrap();
+    ir.inst(m, l, "u", &[a]).unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert!(
+        r.diags[0]
+            .message
+            .contains("`u` is also the name of bcell#0"),
+        "{}",
+        r.diags[0].message
+    );
+    // The same name in another module is fine, and so is a killed cell.
+    let (mut ir, m, [a, ..]) = base();
+    let (dead, _) = ir.fixed_cell(m, lc(2), "u", &[(0, a)], &[1], None).unwrap();
+    ir.kill_cell(dead).unwrap();
+    ir.fixed_cell(m, lc(2), "u", &[(0, a)], &[1], None).unwrap();
+    let n = ir.add_module("n");
+    let x = ir.add_input(n, "x", 0).unwrap();
+    ir.fixed_cell(n, lc(2), "u", &[(0, x)], &[1], None).unwrap();
+    assert_ok(&ir);
+}
+
+#[test]
+fn fixed_cell_master_pins_are_distinct_bit0405() {
+    let (mut ir, m, [a, b, _]) = base();
+    ir.fixed_cell(m, lc(2), "ok", &[(0, a), (1, b)], &[2, 3], None)
+        .unwrap();
+    assert_ok(&ir);
+    // Two inputs on one pin.
+    ir.fixed_cell(m, lc(2), "twice", &[(4, a), (4, b)], &[5], None)
+        .unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0405");
+    assert!(
+        r.diags[0].message.contains("master pin 4 is used twice"),
+        "{}",
+        r.diags[0].message
+    );
+    // An output on the pin of an input.
+    let (mut ir, m, [a, ..]) = base();
+    ir.fixed_cell(m, lc(2), "x", &[(7, a)], &[7], None).unwrap();
+    assert_only(&ir, "BIT0405");
 }
 
 #[test]
