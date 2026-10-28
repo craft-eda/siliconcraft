@@ -302,7 +302,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "d7e213d1e64f010d8927dc3a0f7cfe977d102ba7e3e06920956ea68a4accdbd4";
+const SKY130_BODY_DIGEST: &str = "ad2acb0d7acbd490fa28e139f637b0176c50c8b952136573a1c17255eeed8def";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

@@ -37,7 +37,7 @@ target/debug/sc lib build \
 
 ```json out
 {
-  "digest": "blake3:d7e213d1e64f010d8927dc3a0f7cfe977d102ba7e3e06920956ea68a4accdbd4",
+  "digest": "blake3:ad2acb0d7acbd490fa28e139f637b0176c50c8b952136573a1c17255eeed8def",
   "input_hash": "<hash>",
   "out": "out/hd.sclib"
 }
