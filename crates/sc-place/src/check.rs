@@ -35,8 +35,8 @@ pub const NAMES_KEPT: usize = 10;
 /// A count of exactly this many pairs is not truncated.
 pub const OVERLAP_PAIR_CAP: u64 = 1 << 22;
 
-/// Height classes of the overlap sweep: class `k` holds items up to `2^k` rows tall, so the
-/// last class reaches `2^41` rows.
+/// Height classes of the overlap sweep: class `k` holds items up to `2^k` rows tall, and the
+/// last class every item taller than `2^40` rows.
 const HEIGHT_CLASSES: usize = 42;
 
 /// All violations of one kind.
@@ -423,15 +423,20 @@ fn check_flagged(
     (CheckReport { violations }, reads)
 }
 
-/// The height class of an item: 0 up to one row, then one class for each doubling.
+/// The height class of an item: 0 up to one row, then one class for each doubling; the last
+/// class holds every taller item.
 fn level(it: &Item, row_h: i64) -> usize {
-    let q = u64::try_from((it.y1 - it.y0 - 1) / row_h).unwrap_or(0);
-    q.bit_width() as usize
+    let q = u64::try_from(it.y1.saturating_sub(it.y0).saturating_sub(1) / row_h).unwrap_or(0);
+    (q.bit_width() as usize).min(HEIGHT_CLASSES - 1)
 }
 
-/// The tallest item of a class.
+/// The tallest item of a class; the last class has no bound.
 fn class_height(level: usize, row_h: i64) -> i64 {
-    row_h.saturating_mul(1_i64 << level.min(40))
+    if level >= HEIGHT_CLASSES - 1 {
+        i64::MAX
+    } else {
+        row_h.saturating_mul(1_i64 << level)
+    }
 }
 
 /// Finds the pairs of items that overlap with positive area and where at least one is movable.
@@ -492,4 +497,24 @@ fn sweep(
         classes[level(it, row_h)].insert((it.y0, q));
     }
     (false, reads)
+}
+
+#[cfg(test)]
+mod height_class_tests {
+    use super::{HEIGHT_CLASSES, Item, class_height, level};
+
+    #[test]
+    fn a_very_tall_item_takes_the_last_class() {
+        let it = Item {
+            x0: 0,
+            x1: 1,
+            y0: 0,
+            y1: i64::MAX,
+            id: 0,
+            movable: true,
+        };
+        assert_eq!(level(&it, 1), HEIGHT_CLASSES - 1);
+        // The last class holds every taller item, so its window has no bound.
+        assert_eq!(class_height(HEIGHT_CLASSES - 1, 1), i64::MAX);
+    }
 }
