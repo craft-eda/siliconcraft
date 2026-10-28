@@ -1,10 +1,10 @@
-//! The knob namespaces of placement. Only `place.global` has knobs so far, and none is
-//! registered yet: the struct holds the defaults and the range check, and the command layer
-//! reads the values.
+//! The knob namespaces of placement. Only `place.global` has knobs so far.
+//! [`PlaceGlobalKnobs`] declares them to the registry and [`PlaceGlobalKnobs::global_knobs`]
+//! converts them to [`GlobalKnobs`], which the engine reads and checks.
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::BAD_DENSITY_KNOB;
+use crate::codes::{BAD_DENSITY_KNOB, BAD_SOLVER_KNOB};
 use crate::gp::spectral::BINS_MAX;
 
 /// Knobs of `place.global` (namespace `place.global`).
@@ -21,6 +21,40 @@ pub struct GlobalKnobs {
     /// the mean that gives the filler size, from 0 up to but not including 0.5. Default 0.1:
     /// ePlace15 section 3.2, p. A:8, drops the top and bottom 10 percent.
     pub filler_trim: f64,
+    /// The standard deviation of the Gaussian noise of the centre start, as a share of the
+    /// region width (for `x`) and height (for `y`), from 0 to 1. Default 0.001: DP19 section 3,
+    /// p. 3, sets the noise "to 0.1% of the width and height of the placement region".
+    pub init_noise: f64,
+    /// The most iterations. Default 3000, `k_max` of ePlace15 Algorithm 3, p. A:24.
+    pub max_iters: usize,
+    /// The overflow `tau` at which global placement stops, from 0 to 1. Default 0.1: ePlace15
+    /// section 7, p. A:25, sets `tau_min = 10%` for all benchmarks.
+    pub overflow_stop: f64,
+    /// The factor `epsilon` of the backtracking test, above 0 and at most 1. Default 0.95:
+    /// ePlaceMS15 section V-D, p. 8.
+    pub backtrack_eps: f64,
+    /// The most backtracks per iteration. Default 10, proposed from the measurement on ISPD 2005
+    /// on the design page `global-placement`.
+    pub max_backtracks: usize,
+    /// The least multiplier of the penalty factor, `mu_min`. Default 0.95, DP21 Eq. 18, section III-C.
+    pub mu_min: f64,
+    /// The greatest multiplier of the penalty factor, `mu_max`. Default 1.05, DP21 Eq. 18, section III-C.
+    pub mu_max: f64,
+    /// The decay per iteration of `mu_max` when the HPWL falls. Default 0.9999, DP21 section
+    /// III-C (`mu_max max(0.9999^k, 0.98)`).
+    pub mu_decay: f64,
+    /// The floor of that decay. Default 0.98, DP21 section III-C.
+    pub mu_floor: f64,
+    /// The reference HPWL change per iteration, `Delta HPWL_ref`, in DBU of the design (the
+    /// length unit of the model). Default 3.5e5: ePlace15 section 6.1, p. A:22, and DP21 Eq. 18,
+    /// section III-C, give it in the length units of the ISPD 2005 benchmarks, which
+    /// `io.read_bookshelf` loads at one DBU per Bookshelf unit.
+    pub hpwl_ref_dbu: f64,
+    /// The factor of the first reference point `z = v_0 - z_step g(v_0)` that gives the first
+    /// steplength (NES83 Eq. 3 leaves `z` arbitrary). Default 10, proposed: `OpenROAD` `gpl` uses
+    /// 100; on adaptec1, 10 gave the lowest HPWL of 10, 100 and 1000 (design page
+    /// `global-placement`).
+    pub z_step: f64,
 }
 
 impl Default for GlobalKnobs {
@@ -29,6 +63,17 @@ impl Default for GlobalKnobs {
             target_density: 1.0,
             bins_max: 1024,
             filler_trim: 0.1,
+            init_noise: 0.001,
+            max_iters: 3000,
+            overflow_stop: 0.1,
+            backtrack_eps: 0.95,
+            max_backtracks: 10,
+            mu_min: 0.95,
+            mu_max: 1.05,
+            mu_decay: 0.9999,
+            mu_floor: 0.98,
+            hpwl_ref_dbu: 3.5e5,
+            z_step: 10.0,
         }
     }
 }
@@ -70,6 +115,143 @@ impl GlobalKnobs {
         }
         Ok(())
     }
+
+    /// Checks the ranges of the solver knobs.
+    ///
+    /// # Errors
+    ///
+    /// `PLC0406` naming the first knob out of range (NaN included): `init_noise` and
+    /// `overflow_stop` outside `[0, 1]`; `backtrack_eps`, `mu_min`, `mu_decay` and `mu_floor`
+    /// outside `(0, 1]`; `mu_max` below 1 or not finite; `hpwl_ref_dbu` or `z_step` not above 0
+    /// or not finite.
+    pub fn check_solver(&self) -> Result<(), Diagnostic> {
+        let unit = |v: f64| (0.0..=1.0).contains(&v);
+        let open_unit = |v: f64| v > 0.0 && v <= 1.0;
+        let checks: [(&str, f64, bool, &str); 9] = [
+            (
+                "init_noise",
+                self.init_noise,
+                unit(self.init_noise),
+                "from 0 to 1",
+            ),
+            (
+                "overflow_stop",
+                self.overflow_stop,
+                unit(self.overflow_stop),
+                "from 0 to 1",
+            ),
+            (
+                "backtrack_eps",
+                self.backtrack_eps,
+                open_unit(self.backtrack_eps),
+                "above 0 and at most 1",
+            ),
+            (
+                "mu_min",
+                self.mu_min,
+                open_unit(self.mu_min),
+                "above 0 and at most 1",
+            ),
+            (
+                "mu_max",
+                self.mu_max,
+                self.mu_max >= 1.0 && self.mu_max.is_finite(),
+                "at least 1 and finite",
+            ),
+            (
+                "mu_decay",
+                self.mu_decay,
+                open_unit(self.mu_decay),
+                "above 0 and at most 1",
+            ),
+            (
+                "mu_floor",
+                self.mu_floor,
+                open_unit(self.mu_floor),
+                "above 0 and at most 1",
+            ),
+            (
+                "hpwl_ref_dbu",
+                self.hpwl_ref_dbu,
+                self.hpwl_ref_dbu > 0.0 && self.hpwl_ref_dbu.is_finite(),
+                "above 0 and finite",
+            ),
+            (
+                "z_step",
+                self.z_step,
+                self.z_step > 0.0 && self.z_step.is_finite(),
+                "above 0 and finite",
+            ),
+        ];
+        match checks.iter().find(|c| !c.2) {
+            Some((name, v, _, range)) => Err(Diagnostic::new(
+                BAD_SOLVER_KNOB,
+                format!("{name} {v} is not {range}"),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+sc_api::knobs! {
+    /// The knobs of global placement, as the registry declares them.
+    /// [`PlaceGlobalKnobs::global_knobs`] converts them to [`GlobalKnobs`], whose fields name
+    /// the sources of the defaults.
+    pub struct PlaceGlobalKnobs in "place.global" {
+        /// The target density, above 0 and at most 1.
+        target_density: f64 = 1.0, range(0.0, 1.0), literature("ePlace15 section 7.1, p. A:25"), experimental, semantic;
+        /// The largest bin count per side, a power of two from 2 to 4096.
+        bins_max: i64 = 1024, range(2, 4096), literature("ePlace15 section 6.1, p. A:21"), experimental, semantic;
+        /// The share of the movable cells dropped at each end of the area order before the mean that gives the filler size.
+        filler_trim: f64 = 0.1, range(0.0, 0.5), literature("ePlace15 section 3.2, p. A:8"), experimental, semantic;
+        /// The standard deviation of the noise of the centre start, as a share of the region width and height.
+        init_noise: f64 = 0.001, range(0.0, 1.0), literature("DP19 section 3, p. 3"), experimental, semantic;
+        /// The most iterations.
+        max_iters: i64 = 3000, range(0, 1_000_000), literature("ePlace15 Algorithm 3, p. A:24"), experimental, semantic;
+        /// The density overflow at which global placement stops.
+        overflow_stop: f64 = 0.1, range(0.0, 1.0), literature("ePlace15 section 7, p. A:25"), experimental, semantic;
+        /// The factor epsilon of the steplength backtracking test.
+        backtrack_eps: f64 = 0.95, range(0.0, 1.0), literature("ePlaceMS15 section V-D, p. 8"), experimental, semantic;
+        /// The most steplength backtracks per iteration.
+        max_backtracks: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// The least multiplier of the penalty factor per iteration.
+        mu_min: f64 = 0.95, range(0.0, 1.0), literature("DP21 Eq. 18, section III-C"), experimental, semantic;
+        /// The greatest multiplier of the penalty factor per iteration.
+        mu_max: f64 = 1.05, range(1.0, 10.0), literature("DP21 Eq. 18, section III-C"), experimental, semantic;
+        /// The decay per iteration of the greatest multiplier when the HPWL falls.
+        mu_decay: f64 = 0.9999, range(0.0, 1.0), literature("DP21 section III-C"), experimental, semantic;
+        /// The floor of that decay.
+        mu_floor: f64 = 0.98, range(0.0, 1.0), literature("DP21 section III-C"), experimental, semantic;
+        /// The reference HPWL change per iteration, in DBU of the design.
+        hpwl_ref_dbu: f64 = 3.5e5, range(1.0, 1.0e12), literature("ePlace15 section 6.1, p. A:22, in ISPD 2005 benchmark units"), experimental, semantic;
+        /// The factor of the first reference point that gives the first steplength.
+        z_step: f64 = 10.0, range(0.001, 1.0e9), proposed, experimental, semantic;
+    }
+}
+
+impl PlaceGlobalKnobs {
+    /// The engine knobs. A count that does not fit `usize` becomes `usize::MAX`, a negative one
+    /// 0; the registry ranges keep them in range.
+    #[must_use]
+    pub fn global_knobs(&self) -> GlobalKnobs {
+        let count = |v: i64| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX });
+        GlobalKnobs {
+            target_density: self.target_density,
+            bins_max: count(self.bins_max),
+            filler_trim: self.filler_trim,
+            init_noise: self.init_noise,
+            max_iters: count(self.max_iters),
+            overflow_stop: self.overflow_stop,
+            backtrack_eps: self.backtrack_eps,
+            max_backtracks: count(self.max_backtracks),
+            mu_min: self.mu_min,
+            mu_max: self.mu_max,
+            mu_decay: self.mu_decay,
+            mu_floor: self.mu_floor,
+            hpwl_ref_dbu: self.hpwl_ref_dbu,
+            z_step: self.z_step,
+        }
+    }
 }
 
 /// Knobs of macro legalisation (namespace `place.mlg`).
@@ -87,3 +269,70 @@ pub struct TimingKnobs;
 /// Knobs of `place.legalize` (namespace `place.lg`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LgKnobs;
+
+#[cfg(test)]
+mod tests {
+    use sc_api::knob::{KnobValues, Knobs};
+
+    use super::*;
+
+    #[test]
+    fn registry_defaults_match() {
+        let mut v = KnobValues::new();
+        for d in PlaceGlobalKnobs::defs() {
+            v.insert(d.name, d.default);
+        }
+        let k = PlaceGlobalKnobs::from_values(&v).unwrap();
+        assert_eq!(k.global_knobs(), GlobalKnobs::default());
+        assert_eq!(
+            PlaceGlobalKnobs::default().global_knobs(),
+            GlobalKnobs::default()
+        );
+    }
+
+    #[test]
+    fn solver_knobs_out_of_range_are_plc0406() {
+        let d = GlobalKnobs::default();
+        assert!(d.check_solver().is_ok());
+        let bad = [
+            (
+                GlobalKnobs {
+                    init_noise: -0.1,
+                    ..d
+                },
+                "init_noise -0.1 ",
+            ),
+            (
+                GlobalKnobs {
+                    overflow_stop: f64::NAN,
+                    ..d
+                },
+                "overflow_stop NaN ",
+            ),
+            (
+                GlobalKnobs {
+                    backtrack_eps: 0.0,
+                    ..d
+                },
+                "backtrack_eps 0 ",
+            ),
+            (GlobalKnobs { mu_min: 1.5, ..d }, "mu_min 1.5 "),
+            (GlobalKnobs { mu_max: 0.9, ..d }, "mu_max 0.9 "),
+            (GlobalKnobs { mu_decay: 0.0, ..d }, "mu_decay 0 "),
+            (GlobalKnobs { mu_floor: 2.0, ..d }, "mu_floor 2 "),
+            (
+                GlobalKnobs {
+                    hpwl_ref_dbu: 0.0,
+                    ..d
+                },
+                "hpwl_ref_dbu 0 ",
+            ),
+            (GlobalKnobs { z_step: -1.0, ..d }, "z_step -1 "),
+        ];
+        for (k, want) in bad {
+            let e = k.check_solver().unwrap_err();
+            assert_eq!(e.code(), BAD_SOLVER_KNOB);
+            assert!(e.message.starts_with(want), "{}", e.message);
+        }
+    }
+}

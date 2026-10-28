@@ -159,3 +159,73 @@ pub fn obj(m: &PlaceModel, name: &str) -> usize {
         .position(|n| &**n == name)
         .unwrap_or_else(|| panic!("no object {name}"))
 }
+
+/// A synthetic standard-cell design for global placement: `n` movable cells of width 2, 4 or 6
+/// and height 4 on rows of height 4 and site width 1, about 70 percent full, nets of 2 to 4
+/// pins between cells close in index, and 16 fixed terminals of 2 by 2 on the bottom and top
+/// rows, each on a net with one cell. Every cell starts at the origin. `seed` picks the sizes
+/// and the nets.
+#[allow(clippy::many_single_char_names, reason = "short loop variables")]
+pub fn synthetic(n: usize, seed: u64) -> Parts {
+    let mut s = seed;
+    let mut next = move || {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(s >> 33).unwrap()
+    };
+    let widths: Vec<i32> = (0..n)
+        .map(|_| 2 + 2 * i32::try_from(next() % 3).unwrap())
+        .collect();
+    let area: i64 = widths.iter().map(|&w| i64::from(w) * 4).sum();
+    // A square core of side `side` (a multiple of the row height 4) at about 70 percent.
+    let mut side = 8_i64;
+    while side * side * 7 < area * 10 {
+        side += 4;
+    }
+    let names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+    let terms: Vec<String> = (0..16).map(|i| format!("t{i}")).collect();
+    let mut spec: Vec<(&str, i32, i32, bool)> = names
+        .iter()
+        .zip(&widths)
+        .map(|(c, &w)| (c.as_str(), w, 4, false))
+        .collect();
+    let mut at: Vec<(&str, i32, i32, bool)> =
+        names.iter().map(|c| (c.as_str(), 0, 0, false)).collect();
+    let side32 = i32::try_from(side).unwrap();
+    for (k, t) in terms.iter().enumerate() {
+        let k = i32::try_from(k).unwrap();
+        let x = (k % 8) * (side32 / 8) + 1;
+        let y = if k < 8 { 0 } else { side32 - 4 };
+        spec.push((t.as_str(), 2, 2, true));
+        at.push((t.as_str(), x, y, true));
+    }
+    let mut net_list: Vec<Vec<(&str, f64, f64)>> = Vec::new();
+    for i in 0..n {
+        let degree = 2 + next() % 3;
+        let mut pins = vec![(names[i].as_str(), 0.0, 0.0)];
+        for _ in 1..degree {
+            let j = (i + 1 + next() % 20) % n;
+            if pins.iter().all(|p| p.0 != names[j]) {
+                pins.push((names[j].as_str(), 0.0, 0.0));
+            }
+        }
+        if pins.len() >= 2 {
+            net_list.push(pins);
+        }
+    }
+    for t in &terms {
+        let c = next() % n;
+        net_list.push(vec![(t.as_str(), 0.0, 0.0), (names[c].as_str(), 0.0, 0.0)]);
+    }
+    let refs: Vec<&[(&str, f64, f64)]> = net_list.iter().map(Vec::as_slice).collect();
+    let rows: Vec<Row> = (0..side32 / 4)
+        .map(|r| (r * 4, 4, 1, 0, u32::try_from(side).unwrap()))
+        .collect();
+    Parts {
+        nodes: nodes(&spec),
+        nets: nets(&refs),
+        pl: pl(&at),
+        scl: scl(&rows),
+    }
+}

@@ -1,0 +1,368 @@
+//! `place.global`: electrostatic global placement with Nesterov's method.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
+use sc_core::geom::Point;
+use sc_db::PlaceStatus;
+use sc_kernel::{Backend, Ctx, round_dbu};
+use sc_place::knobs::PlaceGlobalKnobs;
+use sc_place::{Init, ObjSrc, PlaceModel, global, hpwl};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
+    reg.add(Box::new(PlaceGlobalCmd));
+}
+
+/// Where `place.global` starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobalInit {
+    /// Every movable cell at the centre of the region with a little Gaussian noise.
+    Center,
+    /// The committed positions.
+    Current,
+}
+
+/// The parameters of `place.global`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceGlobalParams {
+    /// Where to start. There is no default.
+    pub init: GlobalInit,
+}
+
+/// The output of `place.global`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PlaceGlobalized {
+    /// The number of movable objects placed.
+    pub cells: u64,
+    /// The number of iterations.
+    pub iters: u64,
+    /// The density overflow of the result.
+    pub overflow: f64,
+    /// The half-perimeter wirelength of the committed positions, in database units.
+    pub hpwl_dbu: f64,
+}
+
+struct PlaceGlobalCmd;
+
+impl Command<Ctx> for PlaceGlobalCmd {
+    type Params = PlaceGlobalParams;
+    type Output = PlaceGlobalized;
+
+    fn meta(&self) -> CommandMeta {
+        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A movable object taller than a row is `PLC0404`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
+        CommandMeta::new(
+            "place.global",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["place.global", "kernel.backend.place"],
+            &[],
+        )
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Floorplan],
+            &[Fact::Placed],
+            &[Fact::Legal, Fact::Parasitics],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
+        let knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
+        ctx.env.backend("place", &[Backend::Cpu])?;
+        let snap = ctx.db.snapshot();
+        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let init = match p.init {
+            GlobalInit::Center => Init::Center,
+            GlobalInit::Current => Init::Current,
+        };
+        let work0 = ctx.env.job.progress().done;
+        let r = global(&model, init, &knobs, None, &mut ctx.env)?;
+        let work = ctx.env.job.progress().done - work0;
+        let mut pos = model.objs.at.clone();
+        let mut cells = 0_u64;
+        for (i, at) in pos.iter_mut().enumerate() {
+            if !model.objs.movable[i] {
+                continue;
+            }
+            // `global` clamps every position into the region, whose corners are DBU, and stops
+            // with PLC0403 on any non-finite state, so every position rounds.
+            let (x, y) = (round_dbu(r.x[i]), round_dbu(r.y[i]));
+            debug_assert!(
+                x.is_some() && y.is_some(),
+                "a clamped finite position rounds"
+            );
+            *at = Point {
+                x: x.unwrap_or(at.x),
+                y: y.unwrap_or(at.y),
+            };
+            cells += 1;
+        }
+        let wire = hpwl(&model, &pos, &model.objs.orient);
+
+        if cells > 0 {
+            let mut t = ctx.db.begin();
+            let applied = (|| {
+                for (i, src) in model.objs.src.iter().enumerate() {
+                    if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
+                        t.place(*inst, pos[i], model.objs.orient[i], PlaceStatus::Placed)?;
+                    }
+                }
+                Ok::<(), sc_db::DbError>(())
+            })();
+            if let Err(e) = applied {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+            let _ = t.commit("place.global");
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a count for a metric, far below 2^53"
+        )]
+        ctx.env
+            .events
+            .metric(None, "place.global.work", work as f64);
+        ctx.env.events.metric(None, "place.hpwl.dbu", wire.dbu());
+        Ok(PlaceGlobalized {
+            cells,
+            iters: u64::try_from(r.iters).unwrap_or(u64::MAX),
+            overflow: r.tau,
+            hpwl_dbu: wire.dbu(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::CommandKind;
+    use sc_api::diag::Diagnostic;
+    use sc_api::fact::Fact;
+    use sc_api::knob::Knobs;
+    use sc_db::{Db, PlaceStatus};
+    use sc_kernel::Ctx;
+    use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+    use sc_place::knobs::PlaceGlobalKnobs;
+    use serde_json::{Value, json};
+
+    use crate::{BuildId, Registry};
+
+    fn standard() -> Registry {
+        Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+    }
+
+    fn ctx() -> Ctx {
+        let mut ctx = Ctx::new(Db::new());
+        for d in LibFitKnobs::defs()
+            .into_iter()
+            .chain(LibSyntheticKnobs::defs())
+            .chain(PlaceGlobalKnobs::defs())
+            .chain([sc_kernel::backend_knob("place")])
+        {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        ctx.env.step = "global".into();
+        ctx
+    }
+
+    fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+        reg.command(id).unwrap().run_json(ctx, p)
+    }
+
+    /// The tiny Bookshelf design, loaded into a fresh context.
+    fn loaded(reg: &Registry) -> (Ctx, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx();
+        let f = |ext: &str| {
+            sc_io::testdata::bookshelf_tiny()
+                .join(format!("tiny.{ext}"))
+                .display()
+                .to_string()
+        };
+        run(
+            reg,
+            "io.read_bookshelf",
+            &mut ctx,
+            json!({
+                "nodes": f("nodes"), "nets": f("nets"), "pl": f("pl"), "scl": f("scl"),
+                "wts": f("wts"), "sclib": dir.path().join("t.sclib").display().to_string(),
+            }),
+        )
+        .unwrap();
+        let _ = ctx.env.events.take_sorted();
+        (ctx, dir)
+    }
+
+    fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<sc_api::event::Metric>) {
+        let (d, m) = ctx.env.events.take_sorted();
+        (d.into_iter().map(|(_, _, d)| d).collect(), m)
+    }
+
+    #[test]
+    fn global_contract() {
+        let reg = standard();
+        let cmd = reg.command("place.global").unwrap();
+        let m = cmd.meta();
+        assert_eq!(m.kind, CommandKind::Mutation);
+        assert!(m.undoable && m.cancellable);
+        assert_eq!(m.knobs, ["place.global", "kernel.backend.place"]);
+        assert!(m.inputs.is_empty() && m.outputs.is_empty());
+        assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);
+        assert_eq!(m.provides, [Fact::Placed]);
+        assert_eq!(m.invalidates, [Fact::Legal, Fact::Parasitics]);
+        assert_eq!(cmd.params_schema()["required"], json!(["init"]));
+
+        let (mut ctx, _dir) = loaded(&reg);
+        for bad in [json!({}), json!({"init": "random"}), json!({"init": null})] {
+            let e = run(&reg, "place.global", &mut ctx, bad).unwrap_err();
+            assert_eq!(e.code().as_str(), "API0001");
+        }
+        let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let (diags, met) = events(&mut ctx);
+        // The tiny design hits the backtracking limit once (PLC0402, a warning); nothing else.
+        assert!(
+            diags.iter().all(|d| d.code().as_str() == "PLC0402"),
+            "{diags:?}"
+        );
+        assert_eq!(out["cells"], 8);
+        assert!(out["overflow"].as_f64().unwrap() <= 0.1);
+        let hpwl = met.iter().find(|m| m.name == "place.hpwl.dbu").unwrap();
+        assert_eq!(out["hpwl_dbu"].as_f64().unwrap(), hpwl.value);
+        assert_eq!(ctx.env.backends["place"], "cpu");
+        // Every movable cell is placed inside the region, with its orientation kept (a5 is
+        // `FS` in the file).
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        for i in 0..d.insts.len() {
+            let name = &**d.names.get(d.insts.name.get(i).raw());
+            if name.starts_with('a') {
+                assert_eq!(*d.insts.status.get(i), PlaceStatus::Placed, "{name}");
+                assert!((0..=20).contains(d.insts.x.get(i)), "{name}");
+                assert!((0..=10).contains(d.insts.y.get(i)), "{name}");
+            }
+            if name == "a5" {
+                assert_eq!(*d.insts.orient.get(i), sc_core::geom::Orient::FS);
+            }
+        }
+    }
+
+    #[test]
+    fn metrics_stream_has_iterations() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let (_, met) = events(&mut ctx);
+        let iters = out["iters"].as_u64().unwrap();
+        assert!(iters > 0);
+        for name in [
+            "place.global.hpwl",
+            "place.global.overflow",
+            "place.global.lambda",
+            "place.global.backtracks",
+        ] {
+            let got: Vec<u32> = met
+                .iter()
+                .filter(|m| m.name == name)
+                .map(|m| m.iter.unwrap())
+                .collect();
+            let want: Vec<u32> = (1..=u32::try_from(iters).unwrap()).collect();
+            assert_eq!(got, want, "{name}");
+        }
+        let last = met
+            .iter()
+            .rev()
+            .find(|m| m.name == "place.global.overflow")
+            .unwrap();
+        assert_eq!(last.value, out["overflow"].as_f64().unwrap());
+        // The work is whole iterations.
+        let work = met.iter().find(|m| m.name == "place.global.work").unwrap();
+        assert!(work.value > 0.0 && work.iter.is_none());
+        #[allow(clippy::cast_precision_loss, reason = "a small count")]
+        let iters = iters as f64;
+        assert_eq!(work.value % iters, 0.0);
+    }
+
+    #[test]
+    fn cancel_leaves_epoch() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let before = ctx.db.snapshot();
+        ctx.env.job.cancel();
+        let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "KRN0003");
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+    }
+
+    #[test]
+    fn budget_exhausted_is_krn0002_and_leaves_epoch() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        // One full run gives the work of one iteration.
+        ctx.env.job = sc_kernel::Job::new(None);
+        let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let iters = out["iters"].as_u64().unwrap();
+        assert!(iters >= 3, "{iters}");
+        let per = ctx.env.job.progress().done / iters;
+        ctx.db.undo().unwrap();
+        let _ = events(&mut ctx);
+        let before = ctx.db.snapshot();
+        // A budget of two iterations stops in the third.
+        ctx.env.job = sc_kernel::Job::new(Some(2 * per));
+        let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "KRN0002");
+        assert_eq!(ctx.env.job.progress().done, 3 * per);
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+        // The two iterations that ran streamed their metrics; no final HPWL.
+        let (_, met) = events(&mut ctx);
+        assert!(!met.iter().any(|m| m.name == "place.hpwl.dbu"));
+    }
+
+    #[test]
+    fn undo_restores_columns() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let before = ctx.db.snapshot();
+        run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let done = ctx.db.snapshot();
+        assert_ne!(before.epoch, done.epoch);
+        assert!(!before.design.content_eq(&done.design));
+        ctx.db.undo().unwrap();
+        let back = ctx.db.snapshot();
+        assert!(before.design.content_eq(&back.design));
+        // The same run again gives the same placement.
+        run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        assert!(done.design.content_eq(&ctx.db.snapshot().design));
+    }
+
+    #[test]
+    fn current_start_keeps_a_spread_placement() {
+        // The tiny design as loaded is spread: its overflow is already at most 0.1, so the run
+        // from the committed positions stops at once and commits them with status `Placed`.
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let before = ctx.db.snapshot();
+        let out = run(&reg, "place.global", &mut ctx, json!({"init": "current"})).unwrap();
+        assert_eq!(out["iters"], 0);
+        let after = ctx.db.snapshot();
+        let (d0, d1) = (&before.design, &after.design);
+        for i in 0..d0.insts.len() {
+            assert_eq!(d0.insts.x.get(i), d1.insts.x.get(i));
+            assert_eq!(d0.insts.y.get(i), d1.insts.y.get(i));
+        }
+    }
+}

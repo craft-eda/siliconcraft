@@ -1,12 +1,16 @@
-//! The placement commands: `place.check` and `place.legalize`.
+//! The placement commands: `place.check`, `place.global` and `place.legalize`.
 
 use crate::registry::Registry;
 
 mod check;
+mod global;
 mod legalize;
 
-/// Adds the placement commands to `reg`.
+/// Adds the placement commands to `reg`. The knob `kernel.backend.place` is registered here,
+/// once for every placement command that selects a backend, so no command registers it twice.
 pub(crate) fn add_all(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("place")]);
     check::add(reg);
+    global::add(reg);
     legalize::add(reg);
 }

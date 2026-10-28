@@ -1,0 +1,28 @@
+# The placement flow of one ISPD 2005 benchmark. `cargo xtask bench ispd2005 --place` runs it
+# in a folder where `in/design.*` are the benchmark files; it writes the result to
+# `out/design.*` for the contest scripts.
+
+[[step]]
+path = "read"
+command = "io.read_bookshelf"
+params = { nodes = "in/design.nodes", nets = "in/design.nets", pl = "in/design.pl", scl = "in/design.scl", wts = "in/design.wts", sclib = "out/design.sclib" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "check"
+command = "place.check"
+params = { require = "legal" }
+
+[[step]]
+path = "write"
+command = "io.write_bookshelf"
+params = { aux = "out/design.aux", nodes = "out/design.nodes", nets = "out/design.nets", pl = "out/design.pl", scl = "out/design.scl" }

@@ -1,8 +1,8 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model,
-//! `PLC030x` spectral transforms, `PLC031x` density model, `PLC06xx` legalisation.
-//! Later work adds its own ranges (solver 04xx,
-//! mixed size 05xx, more legalisation 06xx, detailed placement 07xx, timing weights 08xx).
+//! `PLC030x` spectral transforms, `PLC031x` density model, `PLC040x` global placement solver,
+//! `PLC06xx` legalisation. Later work adds its own ranges (mixed size 05xx, more legalisation
+//! 06xx, detailed placement 07xx, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -74,6 +74,19 @@ pub const NON_FINITE_DENSITY_POS: Code = Code::error("PLC0313");
 pub const TOO_MANY_CHARGES: Code = Code::error("PLC0314");
 /// The filler count is above the bound tied to the input.
 pub const TOO_MANY_FILLERS: Code = Code::error("PLC0315");
+
+/// Global placement stopped at its iteration limit above the target overflow.
+pub const MAX_ITERS: Code = Code::warning("PLC0401");
+/// Steplength backtracking stopped at its limit.
+pub const MAX_BACKTRACKS: Code = Code::warning("PLC0402");
+/// The state of the global placement solver is not finite.
+pub const NON_FINITE_STATE: Code = Code::error("PLC0403");
+/// A movable object is taller than a row; mixed-size global placement is not supported.
+pub const MIXED_SIZE: Code = Code::error("PLC0404");
+/// The net weights are not one finite value of at least 1 per net.
+pub const BAD_WEIGHTS: Code = Code::error("PLC0405");
+/// A solver knob is out of range.
+pub const BAD_SOLVER_KNOB: Code = Code::error("PLC0406");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -268,6 +281,36 @@ pub const CODES: &[CodeInfo] = &[
         code: TOO_MANY_FILLERS,
         summary: "filler count is above its bound",
         explanation: "Filling the whitespace to the target density takes more fillers of the average cell size than the memory guard allows, 64 per object of the design (movable and fixed). The message gives the number requested, the filler size, the whitespace in square DBU, the target density and the bound. Check the rows (a core far larger than the design, or sites of the wrong size) and the cell sizes. Severity: error.",
+    },
+    CodeInfo {
+        code: MAX_ITERS,
+        summary: "global placement stopped at the iteration limit",
+        explanation: "Global placement ran `max_iters` iterations and the density overflow is still above `overflow_stop`. The positions of the last iteration are committed; they spread the cells less than asked, so legalisation moves cells further. The message gives the iteration count, the final overflow and the target. Raise `place.global.max_iters`, or check the utilisation. Severity: warning.",
+    },
+    CodeInfo {
+        code: MAX_BACKTRACKS,
+        summary: "steplength backtracking stopped at its limit",
+        explanation: "In some iterations of global placement the backtracking of the steplength (ePlace-MS Algorithm 2) did not settle within `max_backtracks` tries, and the last try was taken. The run goes on. The message gives the number of such iterations, the limit and the first iteration. A count that grows from run to run points to a gradient that changes sharply; raise `place.global.max_backtracks` to compare. Severity: warning.",
+    },
+    CodeInfo {
+        code: NON_FINITE_STATE,
+        summary: "global placement state is not finite",
+        explanation: "A position, a gradient, the steplength or the penalty factor of global placement became NaN or infinite, so the solver cannot go on. Nothing is committed. The message names the iteration and the quantity. Report it with the input design. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_SIZE,
+        summary: "movable object taller than a row in global placement",
+        explanation: "Global placement places standard cells only: a movable object taller than a row (a macro) is not supported yet. Nothing is committed. The message names the object and its height. Fix the macros (mark them fixed) before global placement. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_WEIGHTS,
+        summary: "net weights are not valid",
+        explanation: "The net weights given to global placement are not one finite value of at least 1 for every net. Nothing is committed. The message gives the count expected and found, or the first bad net and its weight. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_SOLVER_KNOB,
+        summary: "global placement solver knob out of range",
+        explanation: "A knob of the global placement solver is outside its range: `init_noise` from 0 to 1, `overflow_stop` from 0 to 1, `backtrack_eps` above 0 and at most 1, `mu_min` above 0 and at most 1, `mu_max` at least 1, `mu_decay` above 0 and at most 1, `mu_floor` above 0 and at most 1, `hpwl_ref_dbu` and `z_step` above 0, `max_iters` and `max_backtracks` not negative; none may be NaN. The message names the knob and its value. Severity: error.",
     },
 ];
 

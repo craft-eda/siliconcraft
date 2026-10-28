@@ -6,10 +6,16 @@
 //!   objective.
 //! - [`density`]: the electrostatic density model: bins, charges, potential, field, overflow.
 //! - [`filler`]: the fillers that fill the whitespace to the target density.
+//! - [`init`]: the start: the centre of the region with Gaussian noise, or the committed positions.
+//! - [`schedule`]: the first penalty factor, its update and the smoothing parameter.
+//! - [`nesterov`]: the solver, [`global`].
 //! - [`GpState`]: the positions the optimiser moves.
 
 pub mod density;
 pub mod filler;
+pub mod init;
+pub mod nesterov;
+pub mod schedule;
 pub mod spectral;
 pub mod wa;
 
@@ -19,6 +25,8 @@ use crate::model::PlaceModel;
 
 pub use density::Density;
 pub use filler::FillerPlan;
+pub use init::Init;
+pub use nesterov::{GpResult, global};
 pub use wa::wa;
 
 /// The state of global placement: the lower-left corner of every object, as `f64`.

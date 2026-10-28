@@ -4,7 +4,7 @@ title: Global placement
 
 ## Decision
 
-`sc_place::gp` holds the global placement engine: the spectral transforms of the electrostatic solver (`gp::spectral::Spectral`), the weighted-average wirelength (`gp::wa::wa`), the electrostatic density model with its fillers (`gp::density::Density`, `gp::filler`) and the state the optimiser moves (`gp::GpState`). The transforms compute the potential and the field of a density map from Poisson's equation with cosine series.
+`sc_place::gp` holds the global placement engine: the spectral transforms of the electrostatic solver (`gp::spectral::Spectral`), the weighted-average wirelength (`gp::wa::wa`), the electrostatic density model with its fillers (`gp::density::Density`, `gp::filler`), the state the optimiser moves (`gp::GpState`), the start (`gp::init`), the schedules (`gp::schedule`) and the Nesterov solver (`gp::global`), which the command `place.global` runs. The transforms compute the potential and the field of a density map from Poisson's equation with cosine series.
 
 **The equations.** ePlace15 (Lu et al., ACM TODAES 2015) section 4.2 expands the density map in cosines (Eq. 21 for the coefficients `a`, Eq. 22 for the series), divides each coefficient by `wu^2 + wv^2` for the potential (Eq. 23) and weights it by `wu` or `wv` for the two field components, which are sine over the axis of the derivative and cosine over the other (Eq. 24). DP21 (Lin et al., IEEE TCAD 2021) writes the same sequence in terms of four 1-D kernels (Eqs. 7a, 7b, 8a to 8e and 9a to 9d). The caller the caller sets the coefficient `a[0][0]` to zero and builds the quotients; `Spectral` owns the four transforms:
 
@@ -60,6 +60,64 @@ The largest `a_i` and `b_i` are 1, so `A` and `B` are at least 1. Writing the va
 - *Overflow* (ePlace15 Eq. 37, p. A:22, as printed: movable density only, no fixed area in the bin capacity). The text at Eq. 37 calls it Eq. 41, which is the contest's own measure (Eq. 41, p. A:28). The numerator `sum_b max(rho'_b - rho_t, 0)` is an integer sum (`i128`) of a fixed-point map, times the bin area, over the movable area. Eq. 37 does not say whether `rho'_b` is smoothed; we use the exact overlap of each object's rectangle with the bins at its true area (a macro is scaled by `rho_t` like its charge, so a legally placed macro adds no overflow floor: `placed_macro_adds_no_overflow` gives 0 at `rho_t` 0.8). Smoothing spreads a narrow object over two bins and so lowers the overflow of a crowded bin, which could stop the solver before the cells are spread (`overflow_uses_the_unsmoothed_area`: four stacked cells give 0.5, 0.35 from the smoothed map).
 - *Calling order.* `charge(&PlaceModel, &GpState)` fills the maps (`PLC0313` for a position that is not finite), `field()` solves, `gradient(&GpState, &mut grad)` gathers and `overflow()` reads the movable map; the maps are those of the last `charge`.
 
+**The solver.** `gp::global` minimises `f = W + lambda N` over the lower-left corners of the movable objects and the fillers (the set `V'_m` of ePlace15); fixed objects never move. It is Nesterov's method as ePlaceMS15 (Lu et al., IEEE TCAD 2015) Algorithm 1 writes it (section V-B, p. 7), which is NES83 (Nesterov, Soviet Math. Dokl. 1983) Eqs. 3 to 5 (p. 372) with the steplength of ePlaceMS15 Algorithm 2 (section V-D, p. 8). With the major solution `u`, the reference solution `v`, `a_0 = 1` and `g` the preconditioned gradient, each iteration:
+
+1. predicts the steplength `alpha = |v_k - v_k-1| / |g(v_k) - g(v_k-1)|`, the inverse of the Lipschitz estimate (ePlace15 Eq. 29, p. A:19; ePlaceMS15 Eq. 21);
+2. steps `u_k+1 = v_k - alpha g(v_k)`, `a_k+1 = (1 + sqrt(4 a_k^2 + 1)) / 2`, `v_k+1 = u_k+1 + (a_k - 1)(u_k+1 - u_k) / a_k+1`;
+3. backtracks: with the gradient at the new `v_k+1`, while `eps alpha > |v_k+1 - v_k| / |g(v_k+1) - g(v_k)|` it sets `alpha` to that ratio and steps again, at most `max_backtracks` times. When the limit is hit the last try is taken, and the run ends with one warning `PLC0402` that counts such iterations.
+
+The gradient at the accepted `v_k+1` is reused in the next iteration (ePlaceMS15 p. 8), so an iteration without backtracking evaluates `W`, `N` and their gradients once. Every step is clamped so that each object stays inside the region (ours). `alpha`, the penalty factor, every position and every gradient must stay finite; otherwise the run stops with `PLC0403`, which names the iteration and the quantity.
+
+*The backtracking test.* Algorithm 2 line 4 prints the test as `alpha > eps ratio`. Line 5 sets `alpha` to the ratio, so once the ratio settles the printed test holds for ever with `eps = 0.95` and the loop never ends. The text beside the algorithm calls `eps` "the scaling factor to encourage earlier return of function BkTrk thus prevent over-backtracking", which is the test `eps alpha > ratio`: backtrack only when the ratio fell below 95 percent of `alpha`. We use that form, which is also the one of OpenROAD `gpl` (`NesterovBase::nesterovUpdateStepLength`, BSD-3, at the commit of `nix/openroad-rev.nix`). With the printed form the 2000-cell test design hit the limit of 10 in 231 of 234 iterations; with ours the measurements below.
+
+*The first steplength.* NES83 Eq. 3 needs an arbitrary second point `z`. We take `z = v_0 - z_step g(v_0)`, clamped, the form of OpenROAD `gpl` (`NesterovBase::updateInitialPrevSLPCoordi`, `initialPrevCoordiUpdateCoef`, which is 100 there), and evaluate its gradient once. The default `z_step = 10` is ours (proposed), from adaptec1 with all other knobs at their defaults:
+
+| `z_step` | Iterations | Final overflow | HPWL after legalisation (`hpwl.pl`) |
+| --- | --- | --- | --- |
+| 10 | 384 | 0.0996 | 75573314 |
+| 100 | 381 | 0.0995 | 75610690 |
+| 1000 | 375 | 0.0996 | 75755109 |
+
+The spread is 0.24 percent and the iteration counts differ by 2.4 percent; 10 gave the lowest HPWL, so it is the default. The first steplength matters little because the prediction of Eq. 29 adapts within a few iterations.
+
+*The preconditioner* (ePlace15 section 5.3, Eqs. 31 to 33, p. A:20). The gradient of a variable is divided by `|E_i| + lambda q_i`, with `|E_i|` the number of nets of the object (each net with at least two pins once, however many pins the object has on it) and `q_i` its area. A filler has no net, and its divisor would be far below 1 while `lambda` is small (`lambda_0` was about 3e-6 on the test design), which would make its steps huge; the divisor is `max(1, |E_i| + lambda q_i)` (ours; OpenROAD `gpl` uses the same floor, `minPreconditioner = 1`).
+
+*The schedules* (`gp::schedule`).
+
+- `lambda_0` is ePlace15 Eq. 35 (section 6.1, p. A:21): the sum over `V'_m` of `|dW/dx| + |dW/dy|` over the sum of `q_i (|xi_x| + |xi_y|)`. The density gradient of `Density::gradient` is already the charge times the averaged field, so the denominator is the sum of its absolute values. When either sum is 0 (no net, or no density force) the ratio balances nothing and `lambda_0` is 1 (ours).
+- `lambda` is multiplied by `mu` after every iteration, DP21 Eq. 18 (section III-C): `mu = max(mu_min, mu_max^(1 - p))` for `p >= 0`, and for `p < 0` DP21's change `mu_max max(0.9999^k, 0.98)` at iteration `k` (from 0), with `p = Delta HPWL / Delta HPWL_ref` (ePlace15 Eq. 36, pp. A:21 and A:22). `Delta HPWL` is the change of the exact HPWL (`hpwl_f64`) of the reference solution, in DBU; `Delta HPWL_ref` is the knob `hpwl_ref_dbu`, in DBU of the design. Its default 3.5e5 is the value of ePlace15 (p. A:22) and DP21, which is in the length units of the ISPD 2005 benchmarks, not in microns; `io.read_bookshelf` loads those at one DBU per Bookshelf unit, so the value carries over unchanged there.
+- `gamma` is ePlace15 Eq. 38 (p. A:23): `8 w_b 10^(k tau + b)` with `k = 20/9` and `b = -11/9`, so `gamma(1) = 80 w_b` and `gamma(0.1) = 0.8 w_b`, from the overflow of the last reference solution. The paper's bins are square; `w_b` is the larger of the bin width and height (ours).
+
+*The stop and the result.* The run stops when the overflow `tau` (ePlace15 Eq. 37, see the density model) of the reference solution is at most `overflow_stop` and returns that solution (ePlace15 Algorithm 3, lines 12 and 13, p. A:24), or after `max_iters` iterations with the warning `PLC0401` (the iteration count, the overflow and the target). A start already at or below `overflow_stop` returns after 0 iterations. A model without movable objects returns at once.
+
+*The start* (`gp::init`). `center` puts the centre of every movable object at the centre of the region plus Gaussian noise with a standard deviation of `init_noise` times the region width (for `x`) and height (for `y`), DP19 (Lin et al., DAC 2019) section 3, p. 3: "standard cells are placed in the center of the layout with a small Gaussian noise", 0.1 percent of the width and height. The deviates are Box and Muller (BM58, Ann. Math. Statist. 1958, Eq. 1, p. 610): `X1 = sqrt(-2 ln U1) cos(2 pi U2)`, `X2 = sqrt(-2 ln U1) sin(2 pi U2)`, one pair per object in object order (`X1` for `x`, `X2` for `y`), from `Env::rng(TaskKey(1))` with `U1 = 1 - u` so that the logarithm is finite, and `libm` for `ln`, `cos`, `sin` and `sqrt`. `current` starts from the committed lower-left corners. Every object is then clamped into the region. The fillers start at uniform random points from `Env::rng(TaskKey(0))`, as above.
+
+*Mixed size.* A movable object taller than a row is refused with `PLC0404` before any work: the solver places standard cells only.
+
+*Net weights.* `gp::global` takes an optional `NetWeigher` (`sc_place::weights`), asked for one weight per net (finite and at least 1, else `PLC0405`) once before the first gradient and at the start of every iteration; the weights multiply the WA term of each net. A weigher that returns 1 for every net gives the bits of no weigher (`weigher_of_ones_equals_none`). `place.global` passes none.
+
+*Work and metrics.* The job gets the total `max_iters` times `work_per_iter` (pins, plus objects and fillers, plus bins squared) and one charge of `work_per_iter` per iteration, before the work of that iteration, so a budget or a cancel stops at the same iteration on every run. Every iteration emits, with its number (from 1), `place.global.hpwl` (DBU, of the reference solution), `place.global.overflow`, `place.global.lambda` and `place.global.backtracks`. The command adds `place.global.work` (the work units the solver charged) and `place.hpwl.dbu` (the HPWL of the committed, rounded positions).
+
+*Determinism.* Vector updates write each element from its own inputs (`for_chunks_mut`), every norm and sum is a `tree_reduce` with `GRAIN`, the HPWL of the schedule is fixed point, and the wirelength and density terms are bit-identical at any thread count; so is the whole run (`global_bits_1_8_16`).
+
+*The command.* `place.global` has the required parameter `init: center | current` and the knobs `place.global.*` (`sc_place::knobs::PlaceGlobalKnobs`) and `kernel.backend.place` (CPU only). It builds the model, runs the solver on the snapshot and opens its transaction only when the result exists, so an error, a spent budget or a cancel leave the epoch. It rounds every position to DBU (half to even), commits it with status `Placed` and keeps the orientation. It requires `library`, `netlist` and `floorplan`, provides `placed` and invalidates `legal` and `parasitics`. The placement it commits is not legal; `place.legalize` follows.
+
+| Knob `place.global.*` | Default | Source |
+| --- | --- | --- |
+| `init_noise` | 0.001 | DP19 section 3, p. 3 |
+| `max_iters` | 3000 | ePlace15 Algorithm 3 (`k_max`), p. A:24 |
+| `overflow_stop` | 0.1 | ePlace15 section 7, p. A:25 (`tau_min = 10%`) |
+| `backtrack_eps` | 0.95 | ePlaceMS15 section V-D, p. 8 |
+| `max_backtracks` | 10 | proposed, from the measurement below |
+| `mu_min`, `mu_max` | 0.95, 1.05 | DP21 Eq. 18, section III-C |
+| `mu_decay`, `mu_floor` | 0.9999, 0.98 | DP21 section III-C |
+| `hpwl_ref_dbu` | 3.5e5 | ePlace15 section 6.1, p. A:22; DP21 Eq. 18 (ISPD 2005 benchmark units) |
+| `z_step` | 10 | proposed, from the measurement above |
+
+**Provenance of the solver code.** Written from the papers named above. OpenROAD `gpl` (`src/gpl/src/nesterovPlace.cpp`, `nesterovBase.cpp`, `nesterovBase.h` at the commit of `nix/openroad-rev.nix`, BSD-3) was read for three details the papers leave open or contradict, each credited where it is used: the direction of the backtracking test, the point `z` of the first steplength and the floor of the preconditioner.
+
+**Crate choice for the solver.** `argmin` 0.11.0 (MIT OR Apache-2.0, September 2025) offers steepest descent, nonlinear conjugate gradient, quasi-Newton methods and line searches (among them Armijo backtracking), but not Nesterov's method with the steplength prediction and backtracking of ePlaceMS15, and its vector operations run serially in its own backends. The solver needs the clamp of every step, the reuse of the backtracking gradient and `tree_reduce` norms, so it is our own code on `sc-kernel`.
+
 **Provenance of the wirelength code.** Written from the papers named above. No code of another placer was read for it.
 
 **Crate choice.** `rustfft` 6.4.1 (MIT OR Apache-2.0, pinned with `=`) with `num-complex`, `num-integer`, `num-traits`, `primal-check`, `strength_reduce` and `transpose`; `cargo deny check` passes. `rustdct` 0.7.1 offers DCT types 1 to 4 and DST types on `rustfft`, but not the mixed sine-cosine transforms of Eq. 24, and its planner builds `FftPlanner`, which dispatches on the instruction set of the host; the scalar plans are needed for the bit identity. `realfft` 3.5.1 gives the real transforms of DP21 Algorithm 3 and saves half of the work; the complex form is used until a measurement shows the transforms cost enough to matter.
@@ -94,6 +152,18 @@ The largest `a_i` and `b_i` are 1, so `A` and `B` are at least 1. Writing the va
 - `density_bits_1_8_16`: 70000 cells and about 30000 fillers (100240 objects, 512 by 512 bins) at fixed seeds; the bits of the energy, the overflow, the density map, the potential, both field maps and every gradient are equal at 1, 8 and 16 threads.
 - Mutations that fail tests: swapping the bin width and height in the frequencies (`gradient_matches_finite_difference_of_the_energy`); not scaling the fixed charge by `rho_t` (`fixed_charge_scaled_by_target`); no density lowering in the smoothing (`smoothing_keeps_area`); the sign of the gradient (the finite-difference test); overflow from the smoothed map (`overflow_uses_the_unsmoothed_area`); a macro charge that is not scaled (`movable_macro_charge_is_scaled_by_target`); a factor 64/63 in the frequencies (`gradient_scale_is_exact_on_resolved_cells`).
 
+- Solver unit tests (`crates/sc-place/tests/global.rs`): `lambda0_hand_value` (Eq. 35 on two objects gives 2; a zero sum gives 1), `mu_schedule_hand_values` (`p < 0` at `k` 0, 100 and 500, the last at the floor 0.98; `p` 0, 0.5, 1.5 and 3, the last at `mu_min`; the scale of `p` by `hpwl_ref_dbu`), `gamma_at_tau_1_and_0_1` (80 `w_b` and 0.8 `w_b`), `init_center_noise_bits` (the first object by hand from the first two uniforms of the stream; mean and deviation of 2000 centres; variance of 20000 deviates within 3 percent of 1), `small_design_converges_below_overflow_stop` (2000 cells, overflow at most 0.1 well before `max_iters`, every object inside the region, the last metrics equal to the result), `metrics_have_every_iteration`, `backtracking_stops`, `max_backtracks_is_plc0402` (limit 0; one warning with the count), `stacked_start_is_finite` (every cell on one point, no noise, 50 iterations from both starts), `init_current_starts_from_committed` (0 iterations return the committed positions with `PLC0401`), `max_iters_is_plc0401`, `movable_macro_is_plc0404`, `no_movable_object_runs_no_iteration`, `weigher_of_ones_equals_none` (and different weights change the bits; the weigher is called once more than the iterations), `bad_weights_are_plc0405` (count, below 1, NaN), `cancel_after_tenth_charge` (a weigher cancels the job after charge 10: `KRN0003`, ten iterations of metrics), `budget_is_charged_per_iteration` (a budget of three iterations stops in the fourth with `KRN0002`), `bad_solver_knob_is_plc0406`, `runaway_penalty_is_plc0403` (`mu_max` 1e300).
+- `global_bits_1_8_16` and `repeat_runs_equal` (`tests/determinism.rs`): 20000 cells; the bits of every position, the overflow, the backtracks and every metric are equal at 1, 8 and 16 threads and across runs.
+- `place.global` (`sc-app`): `global_contract`, `metrics_stream_has_iterations`, `cancel_leaves_epoch`, `budget_exhausted_is_krn0002_and_leaves_epoch` (two iterations of budget stop in the third, the epoch stays), `undo_restores_columns` (and the same run again gives the same design), `current_start_keeps_a_spread_placement`; `tests/place_resume.rs` `resume_equals_continuous`: read, global, legalize, check run straight and run to `global` then resumed from `legalize` give byte-equal checkpoints of `global` and `legalize`.
+- Mutations that fail tests: the printed backtracking test `alpha > eps ratio` (`backtracking_stops`, `small_design_converges_below_overflow_stop`, `max_iters_is_plc0401`: `PLC0402` in 231 of 234 iterations); no floor in the decay of `mu_max` (`mu_schedule_hand_values`).
+- ISPD 2005, `nix develop .#bench -c cargo xtask bench ispd2005 --place adaptec1 bigblue1` (release build, 16 threads, default knobs, flow read, global, legalize, check, write; no detailed placement):
+
+| Benchmark | Iterations | Final overflow | Backtracks per iteration (0 / 1 / 2) | Work units | HPWL after GP | HPWL after LG (`hpwl.pl` = ours) | Table, after DP | Ratio | GP time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adaptec1 | 384 | 0.0996 | 346 / 38 / 0 | 909297792 | 72.47e6 | 75.57e6 | 73.30 | 1.031 | 22.1 s |
+| bigblue1 | 451 | 0.0999 | 424 / 26 / 1 | 1281286941 | 89.25e6 | 90.88e6 | 89.43 | 1.016 | 27.4 s |
+
+  `legal2.pl` finds no error and every written node is `N`. The table column is DP19 Table 2, p. 6 (DREAMPlace, after NTUplace3 detailed placement; RePlAce 73.26 and 89.85 in the same table), so our numbers before detailed placement are within 3.1 and 1.6 percent of it. ePlace15 Table II, p. A:26, gives 74.63 and 90.99 for ePlace-Nes-Pre after detailed placement. ePlace15 Fig. 11, p. A:24, stops adaptec1 at iteration 286. At most two backtracks in an iteration (mean 0.099 and 0.062; ePlaceMS15 p. 8 reports 1.037 on its benchmarks), so `max_backtracks = 10` is five times the observed maximum and only bounds a pathological case. Peak resident memory 1.82 GB (adaptec1) and 1.21 GB (bigblue1). `--contest-check adaptec1` also finds our `place.check` HPWL equal to `hpwl.pl` on the original (104924229) and the derived (2216589086) `.pl`.
 
 ## Revisit when
 
@@ -107,4 +177,8 @@ The largest `a_i` and `b_i` are 1, so `A` and `B` are at least 1. Writing the va
 - The gradient must be the exact slope of the discrete energy: gather the potential difference over the cell edges instead of the field average, at the price of one more map access per bin.
 - A profile shows the charge pass or the gradient at a visible share of an iteration: both visit each object's bins twice, and the three coefficient maps and the transforms allocate on every call.
 - A design with many macros shows density errors at their edges: the dark and fixed charge is rounded to row segments, which start and end on sites; use the exact object rectangles.
+- The backtracking limit `PLC0402` shows on a benchmark, or a run needs more than one backtrack per iteration: measure the distribution again and set `max_backtracks` from it.
+- A design whose start is far from the centre (a floorplan with large fixed blocks at the centre): measure `init: current` against `center`, or a quadratic start (ePlace15 Fig. 8).
+- A library with 1000 DBU per micron (a LEF/DEF design): `hpwl_ref_dbu` in DBU then means a 1000 times smaller HPWL change than on ISPD 2005; scale it with the design size (for example a share of the HPWL) or measure it there.
+- Detailed placement exists: compare the HPWL after it with the table instead of the HPWL after legalisation.
 - The area lost outside the core matters to the optimiser: shift the widened box inside the core, at the price of a kink in the energy at the edge.

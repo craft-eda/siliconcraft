@@ -1,0 +1,539 @@
+//! Global placement: the schedules, the start, the Nesterov solver and its codes.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::float_cmp,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::manual_assert_eq,
+    clippy::assert_is_empty,
+    reason = "tests; exact comparisons of hand values and bits, the symbols of the papers, bit vectors too long to print"
+)]
+
+mod common;
+
+use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic};
+use sc_api::diag::Diagnostic;
+use sc_kernel::{Env, Job, Rng, TaskKey};
+use sc_place::codes::{
+    BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, MIXED_SIZE, NON_FINITE_STATE,
+};
+use sc_place::gp::init::{Init, box_muller, start};
+use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
+use sc_place::gp::{GpResult, GpState, global};
+use sc_place::knobs::GlobalKnobs;
+use sc_place::{NetWeigher, PlaceModel, hpwl_f64};
+
+fn env() -> Env {
+    Env {
+        step: "gp".into(),
+        seed: 7,
+        ..Env::default()
+    }
+}
+
+/// Runs global placement and returns the result with the diagnostics and metrics.
+fn run(
+    m: &PlaceModel,
+    init: Init,
+    k: &GlobalKnobs,
+    w: Option<&mut dyn NetWeigher>,
+) -> (
+    Result<GpResult, Diagnostic>,
+    Vec<Diagnostic>,
+    Vec<sc_api::event::Metric>,
+    Env,
+) {
+    let mut e = env();
+    let r = global(m, init, k, w, &mut e);
+    let (d, met) = e.events.take_sorted();
+    (r, d.into_iter().map(|(_, _, d)| d).collect(), met, e)
+}
+
+fn synth(n: usize) -> PlaceModel {
+    model(&design(&synthetic(n, 11))).0
+}
+
+#[test]
+fn lambda0_hand_value() {
+    // ePlace15 Eq. 35: (1 + 2 + 0 + 3) / (0.5 + 0.5 + 1 + 1) = 2.
+    let wire = [[1.0, -2.0], [0.0, 3.0]];
+    let dens = [[0.5, -0.5], [-1.0, 1.0]];
+    assert_eq!(lambda0(&wire, &dens), 2.0);
+    // No density force or no wire force: 1.
+    assert_eq!(lambda0(&wire, &[[0.0, 0.0], [0.0, 0.0]]), 1.0);
+    assert_eq!(lambda0(&[[0.0, 0.0]], &[[1.0, 0.0]]), 1.0);
+}
+
+#[test]
+fn mu_schedule_hand_values() {
+    let k = GlobalKnobs::default();
+    // p < 0: mu_max max(0.9999^k, 0.98).
+    assert_eq!(mu(-0.5, 0, &k), 1.05);
+    let at100 = 1.05 * 0.9999_f64.powi(100);
+    assert!(
+        (mu(-0.5, 100, &k) - at100).abs() < 1e-15,
+        "{}",
+        mu(-0.5, 100, &k)
+    );
+    // 0.9999^500 = 0.951 is below the floor 0.98.
+    assert!((mu(-1e-9, 500, &k) - 1.05 * 0.98).abs() < 1e-15);
+    // 0 <= p: max(mu_min, mu_max^(1 - p)).
+    assert_eq!(mu(0.0, 7, &k), 1.05);
+    assert!((mu(0.5, 7, &k) - 1.05_f64.sqrt()).abs() < 1e-15);
+    // p > 1: 1.05^-2 = 0.907 is below mu_min.
+    assert_eq!(mu(3.0, 7, &k), 0.95);
+    assert!((mu(1.5, 7, &k) - 1.05_f64.powf(-0.5)).abs() < 1e-15);
+    // p = Delta HPWL / 3.5e5 DBU.
+    assert_eq!(scaled_change(7.0e5, &k), 2.0);
+    assert_eq!(scaled_change(-3.5e5, &k), -1.0);
+}
+
+#[test]
+fn gamma_at_tau_1_and_0_1() {
+    // ePlace15 p. A:23: gamma(1) = 80 w_b, gamma(0.1) = 0.8 w_b.
+    for wb in [1.0, 3.5, 100.0] {
+        assert!((gamma(1.0, wb) / (80.0 * wb) - 1.0).abs() < 1e-14);
+        assert!((gamma(0.1, wb) / (0.8 * wb) - 1.0).abs() < 1e-14);
+    }
+    // Exponential in tau: gamma(0.55) is the geometric mean.
+    assert!((gamma(0.55, 2.0) / (8.0 * 2.0) - 1.0).abs() < 1e-14);
+}
+
+#[test]
+fn init_center_noise_bits() {
+    let m = synth(2000);
+    let k = GlobalKnobs::default();
+    let mut st = GpState::new(&m, 0);
+    start(&m, Init::Center, &k, &mut st, &mut env().rng(TaskKey(1)));
+    // The first object by hand: BM58 Eq. 1 on the first two uniforms of the stream.
+    let mut r = Rng::new(7, "gp", TaskKey(1));
+    let u1 = 1.0 - r.next_f64();
+    let u2 = r.next_f64();
+    let rad = libm::sqrt(-2.0 * libm::log(u1));
+    let t = 2.0 * std::f64::consts::PI * u2;
+    let (rw, rh) = (m.region.width() as f64, m.region.height() as f64);
+    let i = obj(&m, "c0");
+    let (w, h) = m.objs.size(i, m.objs.orient[i]);
+    let want_x = rw / 2.0 + rad * libm::cos(t) * 0.001 * rw - f64::from(w) / 2.0;
+    let want_y = rh / 2.0 + rad * libm::sin(t) * 0.001 * rh - f64::from(h) / 2.0;
+    assert_eq!(st.x[i].to_bits(), want_x.to_bits());
+    assert_eq!(st.y[i].to_bits(), want_y.to_bits());
+    // The centres spread like the noise: mean at the centre, deviation 0.1% of the side.
+    let n = st.movable.len() as f64;
+    let cx: Vec<f64> = st
+        .movable
+        .iter()
+        .map(|&i| st.x[i] + f64::from(m.objs.w[i]) / 2.0)
+        .collect();
+    let mean = cx.iter().sum::<f64>() / n;
+    let sd = (cx.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n).sqrt();
+    assert!((mean - rw / 2.0).abs() < 0.0001 * rw, "{mean}");
+    assert!((sd / (0.001 * rw) - 1.0).abs() < 0.1, "{sd}");
+    // The deviates are standard normal: the variance of 20000 of them is near 1.
+    let mut r = Rng::new(1, "t", TaskKey(1));
+    let z: Vec<f64> = (0..10_000)
+        .flat_map(|_| {
+            let (a, b) = box_muller(&mut r);
+            [a, b]
+        })
+        .collect();
+    let var = z.iter().map(|v| v * v).sum::<f64>() / z.len() as f64;
+    assert!((var - 1.0).abs() < 0.03, "{var}");
+}
+
+#[test]
+fn small_design_converges_below_overflow_stop() {
+    let m = synth(2000);
+    let k = GlobalKnobs::default();
+    let (r, diags, met, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(r.tau <= 0.1, "{}", r.tau);
+    assert!(r.iters > 10 && r.iters < k.max_iters, "{}", r.iters);
+    assert_eq!(r.backtracks.len(), r.iters);
+    // Every object is inside the region.
+    for &i in &GpState::new(&m, 0).movable {
+        let (w, h) = (f64::from(m.objs.w[i]), f64::from(m.objs.h[i]));
+        assert!(r.x[i] >= f64::from(m.region.lo.x) && r.x[i] + w <= f64::from(m.region.hi.x));
+        assert!(r.y[i] >= f64::from(m.region.lo.y) && r.y[i] + h <= f64::from(m.region.hi.y));
+    }
+    // The last metric is the result.
+    let last = |name: &str| met.iter().rev().find(|x| x.name == name).unwrap().clone();
+    assert_eq!(last("place.global.overflow").value, r.tau);
+    assert_eq!(
+        last("place.global.overflow").iter,
+        Some(u32::try_from(r.iters).unwrap())
+    );
+    let hpwl = hpwl_f64(&m, &r.x, &r.y, &m.objs.orient);
+    assert_eq!(last("place.global.hpwl").value, hpwl);
+}
+
+#[test]
+fn metrics_have_every_iteration() {
+    let m = synth(300);
+    let (r, _, met, _) = run(&m, Init::Center, &GlobalKnobs::default(), None);
+    let r = r.unwrap();
+    for name in [
+        "place.global.hpwl",
+        "place.global.overflow",
+        "place.global.lambda",
+        "place.global.backtracks",
+    ] {
+        let iters: Vec<u32> = met
+            .iter()
+            .filter(|x| x.name == name)
+            .map(|x| x.iter.unwrap())
+            .collect();
+        let want: Vec<u32> = (1..=u32::try_from(r.iters).unwrap()).collect();
+        assert_eq!(iters, want, "{name}");
+    }
+    let bt: Vec<f64> = met
+        .iter()
+        .filter(|x| x.name == "place.global.backtracks")
+        .map(|x| x.value)
+        .collect();
+    let want: Vec<f64> = r.backtracks.iter().map(|&b| f64::from(b)).collect();
+    assert_eq!(bt, want);
+    // The penalty factor grows overall (ePlace15 Fig. 9).
+    let lambda: Vec<f64> = met
+        .iter()
+        .filter(|x| x.name == "place.global.lambda")
+        .map(|x| x.value)
+        .collect();
+    assert!(lambda.last().unwrap() > lambda.first().unwrap());
+}
+
+#[test]
+fn backtracking_stops() {
+    let m = synth(2000);
+    let k = GlobalKnobs::default();
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert!(
+        !diags.iter().any(|d| d.code() == MAX_BACKTRACKS),
+        "{diags:?}"
+    );
+    // Some iterations backtrack, none beyond the limit.
+    let most = *r.backtracks.iter().max().unwrap();
+    assert!(most >= 1, "{:?}", r.backtracks);
+    assert!(most as usize <= k.max_backtracks);
+}
+
+#[test]
+fn max_backtracks_is_plc0402() {
+    // With no backtrack allowed, every iteration that would backtrack hits the limit.
+    let m = synth(2000);
+    let k = GlobalKnobs {
+        max_backtracks: 0,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert!(r.backtracks.iter().all(|&b| b == 0));
+    let w: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| d.code() == MAX_BACKTRACKS)
+        .collect();
+    assert_eq!(w.len(), 1, "{diags:?}");
+    assert!(
+        w[0].message
+            .starts_with("steplength backtracking reached its limit of 0 in "),
+        "{}",
+        w[0].message
+    );
+    assert!(
+        w[0].message
+            .contains(&format!(" of {} iterations, first at iteration ", r.iters)),
+        "{}",
+        w[0].message
+    );
+}
+
+#[test]
+fn stacked_start_is_finite() {
+    // Every cell at the origin and no noise: the start is one stack.
+    let m = synth(500);
+    let k = GlobalKnobs {
+        max_iters: 50,
+        ..GlobalKnobs::default()
+    };
+    for init in [Init::Current, Init::Center] {
+        let k = GlobalKnobs {
+            init_noise: 0.0,
+            ..k
+        };
+        let (r, _, met, _) = run(&m, init, &k, None);
+        let r = r.unwrap();
+        assert!(r.x.iter().chain(&r.y).all(|v| v.is_finite()));
+        assert!(met.iter().all(|x| x.value.is_finite()));
+        assert_eq!(r.iters, 50);
+    }
+}
+
+#[test]
+fn init_current_starts_from_committed() {
+    // After zero iterations the result is the committed placement; the overflow is above the
+    // target, so PLC0401 says so.
+    let m = synth(300);
+    let k = GlobalKnobs {
+        max_iters: 0,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, met, _) = run(&m, Init::Current, &k, None);
+    let r = r.unwrap();
+    for i in 0..m.objs.len() {
+        assert_eq!(r.x[i], f64::from(m.objs.at[i].x));
+        assert_eq!(r.y[i], f64::from(m.objs.at[i].y));
+    }
+    assert_eq!(r.iters, 0);
+    assert!(met.is_empty());
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code(), MAX_ITERS);
+    assert!(
+        diags[0]
+            .message
+            .starts_with("global placement stopped after 0 iterations (max_iters) at overflow "),
+        "{}",
+        diags[0].message
+    );
+    assert!(diags[0].message.ends_with("above overflow_stop 0.1"));
+    // Moved committed cells start where they are: one step from them stays near them.
+    let k1 = GlobalKnobs {
+        max_iters: 1,
+        ..GlobalKnobs::default()
+    };
+    let (r1, _, _, _) = run(&m, Init::Current, &k1, None);
+    let (rc, _, _, _) = run(&m, Init::Center, &k1, None);
+    let near = |r: &GpResult| r.x.iter().take(300).map(|x| x.abs()).sum::<f64>();
+    assert!(near(&r1.unwrap()) < near(&rc.unwrap()));
+}
+
+#[test]
+fn max_iters_is_plc0401() {
+    let m = synth(2000);
+    let k = GlobalKnobs {
+        max_iters: 20,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert_eq!(r.iters, 20);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code(), MAX_ITERS);
+    assert!(
+        diags[0].message.starts_with(&format!(
+            "global placement stopped after 20 iterations (max_iters) at overflow {}",
+            r.tau
+        )),
+        "{}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn movable_macro_is_plc0404() {
+    let parts = Parts {
+        nodes: nodes(&[("a", 2, 4, false), ("mac", 4, 8, false)]),
+        nets: nets(&[&[("a", 0.0, 0.0), ("mac", 0.0, 0.0)]]),
+        pl: pl(&[("a", 0, 0, false), ("mac", 0, 0, false)]),
+        scl: scl(&(0..8).map(|r| (r * 4, 4, 1, 0, 32)).collect::<Vec<_>>()),
+    };
+    let m = model(&design(&parts)).0;
+    let (r, _, met, _) = run(&m, Init::Center, &GlobalKnobs::default(), None);
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), MIXED_SIZE);
+    assert!(
+        e.message
+            .starts_with("movable object mac is 8 DBU tall, taller than the rows (4 DBU)"),
+        "{}",
+        e.message
+    );
+    assert!(met.is_empty());
+}
+
+#[test]
+fn no_movable_object_runs_no_iteration() {
+    let parts = Parts {
+        nodes: nodes(&[("t", 2, 4, true)]),
+        nets: nets(&[]),
+        pl: pl(&[("t", 4, 0, true)]),
+        scl: scl(&[(0, 4, 1, 0, 32)]),
+    };
+    let m = model(&design(&parts)).0;
+    let (r, diags, met, e) = run(&m, Init::Center, &GlobalKnobs::default(), None);
+    let r = r.unwrap();
+    assert_eq!(
+        (r.iters, r.x.clone(), r.y.clone()),
+        (0, vec![4.0], vec![0.0])
+    );
+    assert!(diags.is_empty() && met.is_empty());
+    assert_eq!(e.job.progress().done, 0);
+}
+
+/// A weigher that returns fixed weights and counts its calls; it cancels the job on call
+/// `cancel_at`.
+struct Fixed {
+    w: Vec<f64>,
+    calls: usize,
+    cancel_at: usize,
+}
+
+impl NetWeigher for Fixed {
+    fn weights(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        m: &PlaceModel,
+        job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        assert!(x.len() >= m.objs.len() && y.len() >= m.objs.len());
+        self.calls += 1;
+        if self.calls == self.cancel_at {
+            job.cancel();
+        }
+        Ok(self.w.clone())
+    }
+}
+
+#[test]
+fn weigher_of_ones_equals_none() {
+    let m = synth(1000);
+    let k = GlobalKnobs::default();
+    let (a, _, _, _) = run(&m, Init::Center, &k, None);
+    let mut ones = Fixed {
+        w: vec![1.0; m.net_count()],
+        calls: 0,
+        cancel_at: 0,
+    };
+    let (b, _, _, _) = run(&m, Init::Center, &k, Some(&mut ones));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let bits = |r: &GpResult| {
+        r.x.iter()
+            .chain(&r.y)
+            .map(|v| v.to_bits())
+            .collect::<Vec<u64>>()
+    };
+    assert!(bits(&a) == bits(&b));
+    assert_eq!(a.iters, b.iters);
+    // Once before the first gradient and once per iteration.
+    assert_eq!(ones.calls, a.iters + 1);
+    // Weights change the result.
+    let mut heavy = Fixed {
+        w: (0..m.net_count())
+            .map(|n| if n % 2 == 0 { 4.0 } else { 1.0 })
+            .collect(),
+        calls: 0,
+        cancel_at: 0,
+    };
+    let (c, _, _, _) = run(&m, Init::Center, &k, Some(&mut heavy));
+    assert!(bits(&a) != bits(&c.unwrap()));
+}
+
+#[test]
+fn bad_weights_are_plc0405() {
+    let m = synth(200);
+    let k = GlobalKnobs::default();
+    let n = m.net_count();
+    for (w, want) in [
+        (
+            vec![1.0; n + 1],
+            format!("{} net weights for {n} nets", n + 1),
+        ),
+        (
+            (0..n).map(|i| if i == 3 { 0.5 } else { 1.0 }).collect(),
+            "net 3 has the weight 0.5, not finite and at least 1".to_owned(),
+        ),
+        (
+            (0..n)
+                .map(|i| if i == 5 { f64::NAN } else { 1.0 })
+                .collect(),
+            "net 5 has the weight NaN, not finite and at least 1".to_owned(),
+        ),
+    ] {
+        let mut f = Fixed {
+            w,
+            calls: 0,
+            cancel_at: 0,
+        };
+        let (r, _, _, _) = run(&m, Init::Center, &k, Some(&mut f));
+        let e = r.unwrap_err();
+        assert_eq!(e.code(), BAD_WEIGHTS);
+        assert_eq!(e.message, want);
+    }
+}
+
+#[test]
+fn cancel_after_tenth_charge() {
+    let m = synth(1000);
+    let k = GlobalKnobs::default();
+    // One iteration is the pins, the objects and fillers, and the bins squared.
+    let plan = sc_place::gp::filler::plan(&m, &k).unwrap();
+    let bins = sc_place::gp::Density::new(&m, &plan, &k).unwrap().bins();
+    let per = sc_place::gp::nesterov::work_per_iter(&m, m.objs.len() + plan.count, bins);
+    // The weigher is called before the first gradient and before every charge: its call 11
+    // comes before charge 10 and its call 12 after it.
+    let mut f = Fixed {
+        w: vec![1.0; m.net_count()],
+        calls: 0,
+        cancel_at: 12,
+    };
+    let (r, _, met, e) = run(&m, Init::Center, &k, Some(&mut f));
+    let err = r.unwrap_err();
+    assert_eq!(err.code().as_str(), "KRN0003");
+    assert_eq!(e.job.progress().done, 10 * per);
+    // Ten iterations ran.
+    assert_eq!(
+        met.iter().filter(|x| x.name == "place.global.hpwl").count(),
+        10
+    );
+}
+
+#[test]
+fn budget_is_charged_per_iteration() {
+    let m = synth(1000);
+    let k = GlobalKnobs::default();
+    let mut e = env();
+    let r = global(&m, Init::Center, &k, None, &mut e).unwrap();
+    let p = e.job.progress();
+    assert_eq!(p.done % u64::try_from(r.iters).unwrap(), 0);
+    let per = p.done / u64::try_from(r.iters).unwrap();
+    assert_eq!(p.total, per * 3000);
+    // A budget of three iterations stops in the fourth.
+    let mut e = env();
+    e.job = Job::new(Some(per * 3));
+    let err = global(&m, Init::Center, &k, None, &mut e).unwrap_err();
+    assert_eq!(err.code().as_str(), "KRN0002");
+    assert_eq!(e.job.progress().done, per * 4);
+}
+
+#[test]
+fn bad_solver_knob_is_plc0406() {
+    let m = synth(200);
+    let k = GlobalKnobs {
+        backtrack_eps: 1.5,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, None);
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), BAD_SOLVER_KNOB);
+    assert_eq!(e.message, "backtrack_eps 1.5 is not above 0 and at most 1");
+}
+
+#[test]
+fn runaway_penalty_is_plc0403() {
+    // A multiplier of 1e300 per iteration overflows the penalty factor or the gradient within
+    // a few iterations.
+    let m = synth(300);
+    let k = GlobalKnobs {
+        mu_max: 1e300,
+        mu_min: 1.0,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, None);
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), NON_FINITE_STATE);
+    assert!(e.message.contains(" is not finite ("), "{}", e.message);
+    assert!(e.message.contains(") at iteration "), "{}", e.message);
+}

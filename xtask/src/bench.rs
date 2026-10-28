@@ -41,6 +41,13 @@ pub enum Suite {
         /// `SC_ISPD2005_SCRIPTS` (run inside `nix develop .#bench`).
         #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only"])]
         contest_check: Option<String>,
+        /// Run the placement flow `bench/flows/ispd2005.toml` with the release `sc` binary on these
+        /// benchmarks (all when none is named), then `hpwl.pl` and `legal2.pl` on the written
+        /// `.pl`. Prints the HPWL (the script and ours), its ratio to the reference table, the
+        /// legality, the global placement iterations, overflow, backtracks and work units, and
+        /// the wall time and peak memory of every step. Needs `SC_ISPD2005_SCRIPTS`.
+        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check"])]
+        place: Option<Vec<String>>,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -118,7 +125,7 @@ fn parse_reference(text: &str) -> Result<Reference> {
 }
 
 /// The reference table, or `None` (with a printed note) when the file is missing.
-fn load_reference(root: &Path) -> Result<Option<Reference>> {
+pub(crate) fn load_reference(root: &Path) -> Result<Option<Reference>> {
     let path = root.join(REFERENCE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -134,7 +141,7 @@ fn load_reference(root: &Path) -> Result<Option<Reference>> {
 }
 
 /// The files of the benchmark `name` in `dir`: the `.aux` and every file it names.
-fn benchmark_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>> {
+pub(crate) fn benchmark_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>> {
     let bench = dir.join(name);
     let aux = bench.join(format!("{name}.aux"));
     let text =
@@ -154,7 +161,7 @@ fn benchmark_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>> {
 }
 
 /// The directory with the benchmarks: `SC_ISPD2005`, or the result of a nix build.
-fn find_benchmarks(root: &Path) -> Result<PathBuf> {
+pub(crate) fn find_benchmarks(root: &Path) -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("SC_ISPD2005") {
         return Ok(PathBuf::from(d));
     }
@@ -192,7 +199,7 @@ struct Counts {
 }
 
 /// The file among `files` (the `.aux` and the files it names) with extension `ext`.
-fn with_ext<'a>(files: &'a [PathBuf], ext: &str) -> Result<&'a Path> {
+pub(crate) fn with_ext<'a>(files: &'a [PathBuf], ext: &str) -> Result<&'a Path> {
     files
         .iter()
         .find(|p| p.extension().is_some_and(|e| e == ext))
@@ -319,11 +326,22 @@ fn derive_pl(pl: &str, area: (u64, u64, u64, u64)) -> String {
 
 /// Reads the benchmark `name` with the placement `pl`, writes it with `io.write_bookshelf` and
 /// returns `hpwl.pl` of `pl` and of the written `.pl`.
-fn round_trip(reg: &Registry, dir: &Path, name: &str, pl: &Path) -> Result<(f64, f64)> {
+fn round_trip(reg: &Registry, dir: &Path, name: &str, pl: &Path) -> Result<(f64, f64, f64)> {
     let files = benchmark_files(dir, name)?;
     let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
     let mut ctx = bench_ctx();
     read_benchmark(reg, &mut ctx, &files, name, pl, tmp.path())?;
+    let _ = ctx.env.events.take_sorted();
+    reg.command("place.check")
+        .context("place.check is not registered")?
+        .run_json(&mut ctx, json!({"require": "report"}))
+        .map_err(|d| anyhow::anyhow!("{name}: place.check: {}", d.message))?;
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let ours = metrics
+        .iter()
+        .find(|m| m.name == "place.hpwl.dbu")
+        .map(|m| m.value)
+        .context("place.check wrote no place.hpwl.dbu")?;
     let out = tmp.path().join("out");
     std::fs::create_dir(&out).context("cannot make the output folder")?;
     let g = |ext: &str| out.join(format!("{name}.{ext}"));
@@ -341,6 +359,7 @@ fn round_trip(reg: &Registry, dir: &Path, name: &str, pl: &Path) -> Result<(f64,
     Ok((
         crate::place::contest::hpwl(&bench, pl)?,
         crate::place::contest::hpwl(&bench, &g("pl"))?,
+        ours,
     ))
 }
 
@@ -363,8 +382,13 @@ fn contest_check(
     std::fs::write(&derived_pl, derived_text).context("cannot write the derived .pl")?;
     let mut numbers = Vec::new();
     for (label, pl) in [("original", original_pl), ("derived", derived_pl.as_path())] {
-        let (before, after) = round_trip(reg, dir, name, pl)?;
-        println!("{name}: hpwl.pl on the {label} .pl {before}, after the round trip {after}");
+        let (before, after, ours) = round_trip(reg, dir, name, pl)?;
+        println!(
+            "{name}: hpwl.pl on the {label} .pl {before}, after the round trip {after}, ours {ours}"
+        );
+        if !crate::place::ispd::equal_to_printed(ours, before) {
+            bail!("{name}: our HPWL {ours} of the {label} .pl differs from hpwl.pl {before}");
+        }
         if before.to_bits() != after.to_bits() {
             bail!("{name}: the round trip of the {label} .pl changed the hpwl.pl number");
         }
@@ -394,7 +418,7 @@ fn contest_check(
 }
 
 /// The benchmarks to run: all of them, or the one named by `only`.
-fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
+pub(crate) fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
     match only {
         None => Ok(NAMES.to_vec()),
         Some(n) => match NAMES.iter().find(|k| **k == n) {
@@ -410,9 +434,13 @@ fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only, contest) = match suite {
         Suite::Ispd2005 {
+            place: Some(names), ..
+        } => return crate::place::ispd::run(root, names),
+        Suite::Ispd2005 {
             load,
             only,
             contest_check,
+            place: None,
         } => (load, only, contest_check),
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth => return crate::ref_synth::run(root),
