@@ -15,4 +15,4 @@ Layer 2. It may use `sc-kernel`, its same-layer exception.
 
 It depends on `sc-api`, `sc-kernel`, `blake3`, `rustix`, `serde` and `serde_json`. The `sc-test-worker` binary serves the tests.
 
-Design page: [worker processes](/design/worker-processes/).
+Design page: [worker processes](/design/platform/worker-processes/).

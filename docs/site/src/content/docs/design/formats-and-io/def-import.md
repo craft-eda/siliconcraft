@@ -35,7 +35,7 @@ Rulings that the loader applies:
 - **6.0 pin shapes.** A DEF 6.0 pin shape is absolute, so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps its absolute shape too.
 - **Units.** The DEF units per micron must divide the library units; the loader scales by the exact integer factor, else `DEF0006`.
 
-The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `synth.insert_ties` gives such a net tie cells first (see [tie cells](/design/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
+The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `synth.insert_ties` gives such a net tie cells first (see [tie cells](/design/formats-and-io/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
 
 - a constant net without connections (`DEF0211`);
 - bus declarations: the bits are written as `name[bit]` (`DEF0212`);
@@ -47,7 +47,7 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 ## Evidence
 
-- [Step contracts](step-contracts.md) say a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
+- [Step contracts](/design/tools-and-ui/step-contracts/) say a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
 - Build mode and annotate mode follow the two flows in use: a placed DEF alone (benchmarks), and Verilog plus DEF (synthesis output with a floorplan). Choosing from the design avoids a parameter that could disagree with it.
 - The reference pages, checked against the local copy of LEF/DEF 5.8 and 6.0:
   - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): 5.8 p535;

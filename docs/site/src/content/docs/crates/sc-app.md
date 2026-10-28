@@ -21,4 +21,4 @@ Nothing here reads the command line; [sc-cli](/crates/sc-cli/) does. Codes use t
 
 Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling.
 
-Design pages: [RTL frontend](/design/rtl-frontend/), [flows and step hashes](/design/flows-and-step-hashes/), [step contracts](/design/step-contracts/), [run directory and resume](/design/run-directory-and-resume/), [Bookshelf masters](/design/bookshelf-masters/), [DEF import](/design/def-import/).
+Design pages: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/), [flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/), [step contracts](/design/tools-and-ui/step-contracts/), [run directory and resume](/design/tools-and-ui/run-directory-and-resume/), [Bookshelf masters](/design/formats-and-io/bookshelf-masters/), [DEF import](/design/formats-and-io/def-import/).

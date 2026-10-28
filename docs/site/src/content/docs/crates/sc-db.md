@@ -18,4 +18,4 @@ It also owns `Csr`, the single CSR table type, which `sc-kernel` re-exports.
 
 Codes use the prefixes `DB` and `SCL`.
 
-Design pages: [names and buses](/design/names-and-buses/), [instance pin lists](/design/instance-pin-lists/), [route segments](/design/route-segments/), [library sets](/design/library-sets/), [constraint model](/design/constraint-model/). Formats: [checkpoint](/reference/checkpoint-format/) and [sclib](/reference/sclib/).
+Design pages: [names and buses](/design/platform/names-and-buses/), [instance pin lists](/design/platform/instance-pin-lists/), [route segments](/design/platform/route-segments/), [library sets](/design/library-and-delay/library-sets/), [constraint model](/design/timing/constraint-model/). Formats: [checkpoint](/reference/checkpoint-format/) and [sclib](/reference/sclib/).

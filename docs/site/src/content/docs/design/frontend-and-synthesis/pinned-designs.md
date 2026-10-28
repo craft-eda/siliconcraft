@@ -4,7 +4,7 @@ title: Pinned designs
 
 ## Decision
 
-The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from public RTL with the [reference synthesis](../reference-synthesis/) flow (Yosys 0.70, the `sky130_fd_sc_hd` typical library), so no netlist is stored in the repository. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. A test reads the SDC and requires the listed clocks, the pin of the nix file, the parameters of the synthesis entry and an `abc` delay target equal to the shortest clock period.
+The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from public RTL with the [reference synthesis](/design/frontend-and-synthesis/reference-synthesis/) flow (Yosys 0.70, the `sky130_fd_sc_hd` typical library), so no netlist is stored in the repository. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. A test reads the SDC and requires the listed clocks, the pin of the nix file, the parameters of the synthesis entry and an `abc` delay target equal to the shortest clock period.
 
 | Design | RTL | Top | Parameters |
 | --- | --- | --- | --- |

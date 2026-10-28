@@ -14,4 +14,4 @@ Layer 1. It may use `sc-db`, its same-layer exception.
 
 It depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. Codes use the prefix `BIT`.
 
-Design pages: [Bit IR](/design/bit-ir/) and [extension sections](/design/extension-sections/).
+Design pages: [Bit IR](/design/frontend-and-synthesis/bit-ir/) and [extension sections](/design/platform/extension-sections/).

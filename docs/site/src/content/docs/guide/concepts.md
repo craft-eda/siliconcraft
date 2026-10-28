@@ -25,7 +25,7 @@ A command is a registered operation with typed parameters. The [registry](/refer
 
 A step is a command with parameters, knob overrides and an enable switch. A flow is a tree of steps, written as a flow file. Each step reads one input: the output of the previous step, or the step named by `after`. File order is a valid run order. A disabled step passes its input through.
 
-Each command declares the design facts it requires, provides and invalidates, for example `netlist` or `placed`. Before any step runs, `prepare` walks the flow and rejects one in which a step would run without a fact it requires (`APP0701`). See [step contracts](/design/step-contracts/).
+Each command declares the design facts it requires, provides and invalidates, for example `netlist` or `placed`. Before any step runs, `prepare` walks the flow and rejects one in which a step would run without a fact it requires (`APP0701`). See [step contracts](/design/tools-and-ui/step-contracts/).
 
 ## Knobs, provenance and step hashes
 
@@ -33,7 +33,7 @@ A knob is a typed, documented tuning parameter with a range, a default and a sta
 
 A semantic knob can change results. A non-semantic knob cannot (threads, budgets). Knobs are set in the `[knobs]` table of a flow file, per step, or with `--set NAME=VALUE`.
 
-The hash of a step covers the hash of its input, the schema version, the command, the step path and the step key: the semantic knobs the command declares, `run.seed`, `diag.*`, the parameters, the hooks and the digests of the input files. It does not cover the tool version or the non-semantic knobs. See [flows and step hashes](/design/flows-and-step-hashes/).
+The hash of a step covers the hash of its input, the schema version, the command, the step path and the step key: the semantic knobs the command declares, `run.seed`, `diag.*`, the parameters, the hooks and the digests of the input files. It does not cover the tool version or the non-semantic knobs. See [flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/).
 
 ## Checkpoints and resume
 
@@ -45,7 +45,7 @@ A checkpoint is a canonical, hashed, versioned serialisation of the design at on
 - The facts in the checkpoint equal the facts derived from the flow (`APP0704`).
 - A checkpoint from another tool build is a note, and an error under `--hermetic` (note `APP0603`, error `APP0605`).
 
-A resumed run gives the same design at every step as the continuous run. It always writes a new run directory. See [run directory and resume](/design/run-directory-and-resume/) and the [checkpoint format](/reference/checkpoint-format/).
+A resumed run gives the same design at every step as the continuous run. It always writes a new run directory. See [run directory and resume](/design/tools-and-ui/run-directory-and-resume/) and the [checkpoint format](/reference/checkpoint-format/).
 
 ## Codes and severities
 
@@ -105,4 +105,4 @@ A compiled library (`.sclib`) is built once from Liberty and LEF by `lib.build`,
 - The input hash is the build cache key. It covers the input files, the build knobs and the tool build id.
 - The body digest is the identity of the library. Designs and checkpoint hashes name a library by it. The same bytes give the same digest across tool builds.
 
-A library set is the libraries a design uses for one corner, named by their body digests. A design takes one library set and one netlist. A Bookshelf design has no cell library, so `io.read_bookshelf` builds a synthetic library from its masters. See [library identity](/design/library-identity/), [library sets](/design/library-sets/) and [sc-libbuild](/crates/sc-libbuild/).
+A library set is the libraries a design uses for one corner, named by their body digests. A design takes one library set and one netlist. A Bookshelf design has no cell library, so `io.read_bookshelf` builds a synthetic library from its masters. See [library identity](/design/library-and-delay/library-identity/), [library sets](/design/library-and-delay/library-sets/) and [sc-libbuild](/crates/sc-libbuild/).

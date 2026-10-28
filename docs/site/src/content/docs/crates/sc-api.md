@@ -16,4 +16,4 @@ Layer 0. It may use `sc-core`.
 
 It holds no command implementations and no registry table. The table is in [sc-app](/crates/sc-app/).
 
-Design page: [step contracts](/design/step-contracts/).
+Design page: [step contracts](/design/tools-and-ui/step-contracts/).

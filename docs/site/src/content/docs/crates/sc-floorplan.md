@@ -13,4 +13,4 @@ Layer 3. It may use any crate of a lower layer.
 
 It depends on `sc-api`, `sc-core` and `sc-db`. The command `floorplan.init` in `sc-app` applies the plan.
 
-Design page: [Floorplan init](/design/floorplan-init/).
+Design page: [Floorplan init](/design/floorplan-and-placement/floorplan-init/).

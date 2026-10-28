@@ -11,4 +11,4 @@ The synthetic source builds the library of a Bookshelf design from its masters: 
 
 Codes use the prefix `LB`.
 
-Design pages: [library identity](/design/library-identity/), [delay model](/design/delay-model/), [Bookshelf masters](/design/bookshelf-masters/). Format: [sclib](/reference/sclib/).
+Design pages: [library identity](/design/library-and-delay/library-identity/), [delay model](/design/library-and-delay/delay-model/), [Bookshelf masters](/design/formats-and-io/bookshelf-masters/). Format: [sclib](/reference/sclib/).

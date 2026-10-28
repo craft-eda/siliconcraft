@@ -1,6 +1,6 @@
 # The pinned gate-level designs of the M1a gates (issue #16). Each is synthesised from public RTL
 # by `cargo xtask bench ref-synth --design <name>` (inputs in `bench/reference/synth.toml`, the
-# design entry of the same name); no netlist is stored in the repository. Page: `design/pinned-designs`.
+# design entry of the same name); no netlist is stored in the repository. Page: `design/frontend-and-synthesis/pinned-designs`.
 #
 # `source` pins the RTL: the repository, the commit (the same text as in the nix file), the nix
 # file that fetches it and the environment variable of the `ref` shell that points at it.

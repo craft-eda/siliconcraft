@@ -8,7 +8,7 @@ description: The Bookshelf reader and writer.
 - `io.read_bookshelf` reads `.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters and builds a synthetic library, one Bookshelf unit being one micron.
 - `io.write_bookshelf` writes `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`, all in one directory. It writes no `.wts`.
 
-See [Bookshelf masters](/design/bookshelf-masters/).
+See [Bookshelf masters](/design/formats-and-io/bookshelf-masters/).
 
 ## Round trip
 

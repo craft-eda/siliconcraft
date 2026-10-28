@@ -16,4 +16,4 @@ It depends on `sc-api`, `sc-core`, `sc-db`, `sc-word` and `sc-worker`. Codes use
 
 The commands that use it, `rtl.read` and `synth.elaborate`, are in [sc-app](/crates/sc-app/).
 
-Design pages: [RTL frontend](/design/rtl-frontend/) and [RTL lowering](/design/rtl-lowering/). Format: [slang exchange](/reference/slang-exchange/).
+Design pages: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/) and [RTL lowering](/design/frontend-and-synthesis/rtl-lowering/). Format: [slang exchange](/reference/slang-exchange/).

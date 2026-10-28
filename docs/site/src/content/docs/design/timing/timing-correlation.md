@@ -9,7 +9,7 @@ The slack correlation gate compares our timer with two external open-source tool
 - **OpenSTA**, commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf` (version 3.1.0), in `nix/opensta.nix`. Environment variable `SC_OPENSTA`; the binary is `$SC_OPENSTA/bin/sta`. GPL-3.0.
 - **OpenROAD**, commit `6556255d82c707820dd400e9b8cf331b378b735e`, in `nix/openroad.nix`. Environment variable `SC_OPENROAD`; the binary is `$SC_OPENROAD/bin/openroad`. BSD-3-Clause; the OpenSTA copy in its `src/sta` is GPL-3.0.
 
-The same shell also holds the reference synthesis tools (see [Reference synthesis](../reference-synthesis/)). Neither timing tool is in the default shell, so `cargo xtask ci` never builds them. Neither is linked: `cargo xtask bench` runs them as separate processes and reads their text output. `cargo xtask cache --gcroots --ref` keeps both in the nix store between garbage collections.
+The same shell also holds the reference synthesis tools (see [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/)). Neither timing tool is in the default shell, so `cargo xtask ci` never builds them. Neither is linked: `cargo xtask bench` runs them as separate processes and reads their text output. `cargo xtask cache --gcroots --ref` keeps both in the nix store between garbage collections.
 
 `cargo xtask bench ref-tools` is the smoke test. Both tools read the sky130 Liberty file and a netlist of one buffer, time the path from the input to the output against a virtual clock, and must print the same setup slack, a positive one equal to the expected 9.948 ns.
 

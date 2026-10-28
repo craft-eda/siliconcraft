@@ -8,7 +8,7 @@ description: The structural Verilog reader and writer.
 - `io.read_verilog` reads structural gate-level netlists (IEEE Std 1800-2023) and loads them against the loaded libraries.
 - `io.write_verilog` writes a design as structural Verilog with named connections.
 
-A connection or `assign` whose two sides differ in width is an error (`VLG0104`); the padding and truncation of the standard are not applied. See [Verilog netlists](/design/verilog-netlists/) and [names and buses](/design/names-and-buses/).
+A connection or `assign` whose two sides differ in width is an error (`VLG0104`); the padding and truncation of the standard are not applied. See [Verilog netlists](/design/formats-and-io/verilog-netlists/) and [names and buses](/design/platform/names-and-buses/).
 
 ## Round trip
 

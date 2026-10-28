@@ -18,4 +18,4 @@ Layer 2.
 
 It depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`. Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC`, `SPF` and `VLG`.
 
-What each reader accepts is on the [coverage](/coverage/) pages. Design pages: [DEF import](/design/def-import/), [Verilog netlists](/design/verilog-netlists/), [SDC reader](/design/sdc-reader/), [Bookshelf masters](/design/bookshelf-masters/), [SPEF writer](/design/spef-writer/).
+What each reader accepts is on the [coverage](/coverage/) pages. Design pages: [DEF import](/design/formats-and-io/def-import/), [Verilog netlists](/design/formats-and-io/verilog-netlists/), [SDC reader](/design/formats-and-io/sdc-reader/), [Bookshelf masters](/design/formats-and-io/bookshelf-masters/), [SPEF writer](/design/formats-and-io/spef-writer/).

@@ -51,7 +51,7 @@ Loops are the strongly connected components of the counting arcs with more than 
 
 ### Values
 
-`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the tag offsets and slots. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
+`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the tag offsets and slots. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/timing/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
 
 | Array | Element | Count per pin at one tag slot | Bytes |
 |---|---|---|---|

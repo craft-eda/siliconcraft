@@ -15,4 +15,4 @@ Layer 1. It may use `sc-db`, its same-layer exception.
 
 It depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. Codes use the prefix `WRD`.
 
-Design pages: [Word IR](/design/word-ir/) and [extension sections](/design/extension-sections/).
+Design pages: [Word IR](/design/frontend-and-synthesis/word-ir/) and [extension sections](/design/platform/extension-sections/).

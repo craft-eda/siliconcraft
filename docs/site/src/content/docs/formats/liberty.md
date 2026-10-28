@@ -9,7 +9,7 @@ description: The Liberty reader.
 
 ## Round trip
 
-None: there is no writer. The compiled library is identified by its body digest, which does not depend on the input paths or the tool build. See [library identity](/design/library-identity/).
+None: there is no writer. The compiled library is identified by its body digest, which does not depend on the input paths or the tool build. See [library identity](/design/library-and-delay/library-identity/).
 
 ## Coverage
 

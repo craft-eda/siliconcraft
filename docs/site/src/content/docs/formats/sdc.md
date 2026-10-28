@@ -5,7 +5,7 @@ description: The SDC reader.
 
 ## Read and written
 
-`io.read_sdc` reads SDC files into the constraint model. Nothing writes SDC. SDC is Tcl syntax, but the reader has no Tcl interpreter: it reads a fixed subset (literal and quoted words, `set`, variable and bracket substitution, one object query, `list` and numeric `expr` in a bracket). Anything else is an error with a span. See [SDC reader](/design/sdc-reader/) and [constraint model](/design/constraint-model/).
+`io.read_sdc` reads SDC files into the constraint model. Nothing writes SDC. SDC is Tcl syntax, but the reader has no Tcl interpreter: it reads a fixed subset (literal and quoted words, `set`, variable and bracket substitution, one object query, `list` and numeric `expr` in a bracket). Anything else is an error with a span. See [SDC reader](/design/formats-and-io/sdc-reader/) and [constraint model](/design/timing/constraint-model/).
 
 ## Round trip
 

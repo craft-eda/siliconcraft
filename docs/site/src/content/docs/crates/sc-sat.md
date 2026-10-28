@@ -16,4 +16,4 @@ Layer 3. It may use any crate of a lower layer.
 
 It depends on `sc-api`, `sc-kernel` and `batsat`.
 
-Design page: [SAT solving](/design/sat-solving/).
+Design page: [SAT solving](/design/platform/sat-solving/).

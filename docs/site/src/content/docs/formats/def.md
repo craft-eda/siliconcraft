@@ -8,7 +8,7 @@ description: The DEF reader and writer.
 - `io.read_def` reads a DEF file. `io.read_placed_def` does the same and fails with `DEF0111` when an instance of the top module is unplaced.
 - `io.write_def` writes version 5.8 or 6.0 (`def_version` has no default). It needs a flat design.
 
-A read has two modes, chosen by the design: without a netlist the file builds the design, with a netlist (for example from Verilog) the file is checked against it and adds the physical data. The wiring of nets (`ROUTED`, `FIXED`, `SPECIALNETS` shapes, vias) is not read; it is reported as ignored. See [DEF import](/design/def-import/).
+A read has two modes, chosen by the design: without a netlist the file builds the design, with a netlist (for example from Verilog) the file is checked against it and adds the physical data. The wiring of nets (`ROUTED`, `FIXED`, `SPECIALNETS` shapes, vias) is not read; it is reported as ignored. See [DEF import](/design/formats-and-io/def-import/).
 
 ## Round trip
 
