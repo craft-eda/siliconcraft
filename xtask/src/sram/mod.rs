@@ -143,12 +143,36 @@ fn fit_cmd(
     check: bool,
     report: Option<&Path>,
 ) -> Result<()> {
+    let extra_given = extra.is_some();
     let extra = match extra {
         Some(p) => {
             data::read_extra(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?)?
         }
         None => Vec::new(),
     };
+    let path = out.map_or_else(
+        || data_dir(root).join("sky130-openram-v1.toml"),
+        Path::to_path_buf,
+    );
+    if check && !extra_given {
+        let have = std::fs::read_to_string(&path)?;
+        let stored: Profile = toml::from_str(&have)?;
+        let again = calibrate::reproduce(&sky130_sram()?, &stored)?;
+        if again.profile != stored {
+            bail!(
+                "{} differs from what the efabless macros give (rows, constants, tables, envelope); run `cargo xtask sram fit` with the extra points",
+                path.display()
+            );
+        }
+        println!(
+            "{} is current as far as the repository can tell: checked the efabless rows, the constants, the tables, the envelope and the errors of the constants.",
+            path.display()
+        );
+        println!(
+            "not checked, because the extra points are not given (--extra): the coefficients and fit errors of area, height, clock_to_q and leakage."
+        );
+        return Ok(());
+    }
     let fitted = calibrate::run(&sky130_sram()?, &extra)?;
     print!("{}", fitted.report);
     if let Some(p) = report {
@@ -161,10 +185,6 @@ fn fit_cmd(
         extra.len(),
         inline_arrays(&toml::to_string_pretty(&fitted.profile)?)
     );
-    let path = out.map_or_else(
-        || data_dir(root).join("sky130-openram-v1.toml"),
-        Path::to_path_buf,
-    );
     if check {
         let have = std::fs::read_to_string(&path)?;
         if have != text {
@@ -173,7 +193,10 @@ fn fit_cmd(
                 path.display()
             );
         }
-        println!("{} is current", path.display());
+        println!(
+            "{} is current (full fit, with the extra points)",
+            path.display()
+        );
     } else {
         std::fs::write(&path, text)?;
         println!("wrote {}", path.display());
@@ -267,6 +290,16 @@ mod tests {
             .parent()
             .map(Path::to_path_buf)
             .unwrap()
+    }
+
+    #[test]
+    fn the_efabless_part_of_the_profile_is_reproducible_without_the_extra_points() {
+        let stored = Profile::builtin();
+        let again = calibrate::reproduce(&sky130_sram().unwrap(), &stored).unwrap();
+        assert!(
+            again.profile == stored,
+            "the stored profile differs from the efabless macros"
+        );
     }
 
     #[test]

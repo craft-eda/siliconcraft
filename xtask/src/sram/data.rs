@@ -76,8 +76,9 @@ pub struct Macro {
     pub transition_ns: [f64; 3],
     /// The load axis.
     pub load_pf: [f64; 3],
-    /// The input threshold, the lower and the upper slew threshold of the tables, in percent.
-    pub thresholds_pct: [f64; 3],
+    /// The input threshold, the output threshold, the lower and the upper slew threshold of
+    /// the tables, in percent.
+    pub thresholds_pct: [f64; 4],
     /// Setup of a data input.
     pub setup_ns: f64,
     /// Hold of a data input.
@@ -90,6 +91,8 @@ pub struct Macro {
     pub min_period_ns: f64,
     /// Minimum pulse width.
     pub min_pulse_ns: f64,
+    /// The supply voltage of the library `voltage_map` entry of the power pin.
+    pub supply_v: f64,
 }
 
 fn first(v: &[sc_io::num::Num]) -> Result<f64> {
@@ -116,6 +119,29 @@ fn shape(name: &str) -> Result<(u32, u32)> {
         .split_once('x')
         .ok_or_else(|| anyhow!("no NxM in {name}"))?;
     Ok((w.parse()?, b.parse()?))
+}
+
+/// The voltage of `voltage_map (name, value)` in the library text; the Liberty reader does not
+/// keep it.
+fn voltage_map(lib_text: &str, name: &str) -> Result<f64> {
+    for line in lib_text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("voltage_map") {
+            let inner = rest
+                .trim_start()
+                .trim_start_matches('(')
+                .split(')')
+                .next()
+                .unwrap_or("");
+            let mut parts = inner.split(',').map(str::trim);
+            if parts.next() == Some(name)
+                && let Some(v) = parts.next()
+            {
+                return v.parse().context("voltage_map value");
+            }
+        }
+    }
+    bail!("no voltage_map for {name}")
 }
 
 fn cell_leakage(lib_text: &str) -> Result<f64> {
@@ -238,8 +264,19 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         }
     };
     let th = &lib.thresholds;
+    // `slew_derate_from_library` must be absent or 1, its published default (Liberty RM
+    // R-2020.09 p24): the tables are then in the slew thresholds written below.
+    if let Some(d) = &th.slew_derate
+        && d.value.value.to_bits() != 1.0_f64.to_bits()
+    {
+        bail!(
+            "{name}: slew_derate_from_library is {}, the profile assumes the default 1",
+            d.value.text
+        );
+    }
     let thresholds_pct = [
         pct(&th.input_rise, &th.input_fall, "input_threshold_pct")?,
+        pct(&th.output_rise, &th.output_fall, "output_threshold_pct")?,
         pct(
             &th.slew_lower_rise,
             &th.slew_lower_fall,
@@ -306,6 +343,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
             .value,
         min_period_ns: scalar("minimum_period")?,
         min_pulse_ns: scalar("min_pulse_width")?,
+        supply_v: voltage_map(&String::from_utf8_lossy(&lib_bytes), "VCCD1")?,
     })
 }
 
@@ -361,6 +399,20 @@ mod tests {
                    [bitcell_array/__init__]: Creating bitcell_array 128 x 64\nWords per row: 2\n";
         assert_eq!(log_shape(log).unwrap(), (128, 64, 2));
         assert!(log_shape("nothing").is_err());
+    }
+
+    #[test]
+    fn the_supply_comes_from_the_voltage_map() {
+        let t = "    voltage_map ( VCCD1, 1.8 );\n    voltage_map ( VSSD1, 0 );\n";
+        assert_eq!(
+            voltage_map(t, "VCCD1").unwrap().to_bits(),
+            1.8_f64.to_bits()
+        );
+        assert_eq!(
+            voltage_map(t, "VSSD1").unwrap().to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert!(voltage_map(t, "VDD").is_err());
     }
 
     #[test]

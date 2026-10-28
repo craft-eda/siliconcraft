@@ -1909,6 +1909,43 @@ mod tests {
     }
 
     #[test]
+    fn buses_round_trip_through_the_file() {
+        let mut l = lib();
+        l.masters[0].buses = vec![
+            crate::library::MasterBus {
+                name: "D".into(),
+                pins: vec![1, 0],
+            },
+            crate::library::MasterBus {
+                name: "E".into(),
+                pins: vec![0],
+            },
+        ];
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(back.masters[0].buses[0].pins, [1, 0]);
+    }
+
+    #[test]
+    fn crafted_bus_pin_index_out_of_range_is_rejected() {
+        let mut l = lib();
+        // The master has two pins: index 2 is out of range.
+        l.masters[0].buses = vec![crate::library::MasterBus {
+            name: "D".into(),
+            pins: vec![0, 2],
+        }];
+        let e = l.validate().unwrap_err();
+        let LibraryError::Invalid { what } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(what.ends_with(".D: bus pin index out of range"), "{what}");
+        // The writer refuses it, and so does the reader on a file with a correct hash.
+        assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), e);
+        assert_eq!(decode(&raw_file(&l)).unwrap_err(), e);
+    }
+
+    #[test]
     fn crafted_unordered_slew_thresholds_rejected_scl0010() {
         type Mutation = (&'static str, fn(&mut Library), &'static str);
         // `lib()` has lower 20 and upper 80 for fall, lower 10 and upper 90 for rise.

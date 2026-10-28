@@ -45,6 +45,8 @@ pub struct Meta {
     pub data_licence: String,
     /// Where the rows come from.
     pub data_source: String,
+    /// Which points the coefficients were fitted on, and which of them are not stored.
+    pub provenance: String,
 }
 
 /// The sizes the generator accepts without a warning. Outside them it warns, and past a factor
@@ -131,18 +133,23 @@ pub struct Leakage {
     pub per_bit_mw: f64,
 }
 
-/// The load axis of the lookup tables and the thresholds the numbers were characterised with
+/// The load axis of the lookup tables and the thresholds the numbers were characterised with (the sources must have `slew_derate_from_library` absent or 1, the default)
 /// (Liberty Reference Manual R-2020.09: the threshold attributes of the library group).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tables {
     /// Output load axis.
     pub load_pf: [f64; 3],
-    /// Input and output threshold in percent of the supply.
+    /// Input threshold in percent of the supply.
     pub input_threshold_pct: f64,
+    /// Output threshold in percent of the supply.
+    pub output_threshold_pct: f64,
     /// Lower slew threshold in percent.
     pub slew_lower_pct: f64,
     /// Upper slew threshold in percent.
     pub slew_upper_pct: f64,
+    /// The supply voltage of the power pin, for the library `voltage_map` (the `pg_pin` needs
+    /// a `voltage_name`, Liberty Reference Manual R-2020.09 p209).
+    pub supply_v: f64,
 }
 
 /// The fit error of one quantity.

@@ -957,6 +957,7 @@ fn move_invalidates_parasitics() {
         assert!(c.out[6].unwrap().contains(Fact::Parasitics), "{cmd}");
         assert!(!c.out[7].unwrap().contains(Fact::Parasitics), "{cmd}");
     }
+}
 const EST_TECH: &str = "VERSION 5.7 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nSITE unit\n CLASS CORE ;\n SIZE 0.46 BY 2.72 ;\nEND unit\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.46 ;\n WIDTH 0.14 ;\nEND m1\nEND LIBRARY\n";
 
 /// A macro `mem` with the clock pin `clk` and the output `q`; `property` is the LEF line that

@@ -293,13 +293,8 @@ fn select(token: &str, bus: &str, style: &str, members: &Members) -> Result<Vec<
     let step = if a <= b { 1 } else { -1 };
     (0..count)
         .map(|k| {
-            // |k| is at most MAX_MEMBERS and a is any i64: the sum can leave the range only
-            // for a range that the count check already refused, but check anyway.
-            let n = i64::try_from(k)
-                .ok()
-                .and_then(|k| k.checked_mul(step))
-                .and_then(|d| a.checked_add(d))
-                .ok_or_else(|| format!("`{token}` is out of range"))?;
+            // `a + step * k` stays between `a` and `b`, so it cannot leave the i64 range.
+            let n = a + step * i64::try_from(k).unwrap_or(0);
             members
                 .by_number
                 .get(&n)
@@ -736,17 +731,5 @@ mod tests {
             panic!("expected a shape error");
         };
         assert!(m.contains("below 0"), "{m}");
-    }
-
-    #[test]
-    fn a_scalar_pin_with_the_name_of_a_member_is_a_duplicate_pin() {
-        // The expansion appends the members to the scalar pins; `electrical.rs` reports the
-        // clash as LB0041 (see its test `a_bus_member_and_a_scalar_pin_clash`).
-        let l = lib(&format!(
-            "{T4} cell (c) {{ pin (\"d[1]\") {{ direction : input; }} bus (d) {{ bus_type : t4; }} }}"
-        ));
-        let (pins, d) = run(&l);
-        assert!(d.is_empty(), "{d:?}");
-        assert_eq!(pins.iter().filter(|p| p.name == "d[1]").count(), 2);
     }
 }

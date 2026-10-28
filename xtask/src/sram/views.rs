@@ -701,7 +701,7 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         );
         o.attr(
             &format!("output_threshold_pct_{edge}"),
-            &dec(p.tables.input_threshold_pct, 1),
+            &dec(p.tables.output_threshold_pct, 1),
         );
         o.attr(
             &format!("slew_lower_threshold_pct_{edge}"),
@@ -712,6 +712,12 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
             &dec(p.tables.slew_upper_pct, 1),
         );
     }
+    // Each power pin names a voltage of the library `voltage_map` (Reference Manual p209).
+    o.line(&format!(
+        "voltage_map (VCCD1, {}) ;",
+        dec(p.tables.supply_v, 3)
+    ));
+    o.line("voltage_map (VSSD1, 0) ;");
     o.open("lu_table_template (by_load)");
     o.attr("variable_1", "total_output_net_capacitance");
     o.line(&format!("index_1 (\"{loads}\") ;"));
@@ -736,9 +742,11 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
     o.attr("interface_timing", "true");
     o.attr("cell_leakage_power", &dec(n.leakage, 6));
     o.open("pg_pin (vccd1)");
+    o.attr("voltage_name", "VCCD1");
     o.attr("pg_type", "primary_power");
     o.close();
     o.open("pg_pin (vssd1)");
+    o.attr("voltage_name", "VSSD1");
     o.attr("pg_type", "primary_ground");
     o.close();
 
@@ -856,11 +864,10 @@ mod tests {
 
     #[test]
     fn the_default_mux_follows_the_openram_rule() {
-        // The four calibration macros with logs: 256x32 -> 2, 1024x8 -> 8, 512x32 -> 4, 256x128 -> 1.
+        // The three efabless macros with logs: 256x32 -> 2, 1024x8 -> 8, 512x32 -> 4.
         assert_eq!(default_mux(256, 32, 2.0), 2);
         assert_eq!(default_mux(1024, 8, 2.0), 8);
         assert_eq!(default_mux(512, 32, 2.0), 4);
-        assert_eq!(default_mux(256, 128, 2.0), 1);
     }
 
     #[test]

@@ -6,6 +6,7 @@ name = "sky130-openram-v1"
 corner = "tt_1p8v_25c"
 data_licence = "Apache-2.0"
 data_source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511"
+provenance = "the coefficients and errors of area, height, clock_to_q and leakage were fitted on the 3 efabless rows and 4 further points that are not redistributed; every other value comes from the efabless rows"
 
 [envelope]
 rule = "the range of the efabless rows widened by a factor of 4 each way (proposed)"
@@ -48,8 +49,10 @@ per_bit_mw = 0.0000011963451487382576
 [tables]
 load_pf = [0.0017224999999999999, 0.006889999999999999, 0.027559999999999998]
 input_threshold_pct = 50.0
+output_threshold_pct = 50.0
 slew_lower_pct = 10.0
 slew_upper_pct = 90.0
+supply_v = 1.8
 
 [[fit]]
 quantity = "area"
