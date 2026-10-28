@@ -85,6 +85,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
             `init` is `center` (every cell at the centre of the region with a little noise) or `current` (the committed positions). The run stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`).\n\n\
             A design with a movable object taller than a row is placed in mixed size: every object is placed to `place.global.overflow_stop`, the macros are legalised by simulated annealing with the knobs `place.mlg.*` (`PLC0502` if macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations place the fillers alone, and the standard cells are placed again with the macros fixed, to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit). The macros are committed on rows and sites. Their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`.\n\n\
             The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number. `place.global.work` is the work of the solver in work units, and `place.hpwl.dbu` is the wirelength of the committed positions.\n\n\
+            With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023). From iteration `place.timing.start_iter` on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; the `timing.*` and `wire.*` knobs apply), and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the slack ratio of the net to the worst slack. A weight stops at `place.timing.weight_max`. The metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration (in mixed size the second phase uses `place.timing.cgp.` instead of `place.timing.`, and the schedule restarts there). `place.timing.work` is the work of the timer, which `place.global.work` and the work budget include. The design needs constraints (`PLC0801`); `PLC0802` and `PLC0803` warn when no weight can change, and `PLC0804` notes that `timing.wire` is not used.\n\n\
             Positions are rounded to database units and committed with status `Placed`. Orientations do not change. The result is not legal: run `place.legalize` next. The run gives the same bits at any thread count. A failed or cancelled run changes nothing.",
         )
         .with_examples(const { &[
@@ -111,9 +112,46 @@ command = "place.global"
 params = { init = "center" }
 "#,
             ),
+            Example::flow(
+                "Weight the nets by timing criticality",
+                r#"[knobs]
+"place.timing.enabled" = true
+"place.timing.start_iter" = 10
+"place.timing.interval" = 10
+
+[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+"#,
+            ),
         ]})
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0502", "PLC0503", "PLC0504", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0502", "PLC0503", "PLC0504", "PLC0801", "PLC0802", "PLC0803", "PLC0804", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(

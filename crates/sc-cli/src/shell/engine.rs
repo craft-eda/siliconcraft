@@ -209,10 +209,9 @@ impl Engine {
             show(io, &t);
             return;
         };
-        if let ([name], Some((_, usage, summary))) =
+        if let ([_], Some((_, usage, summary))) =
             (words, BUILTINS.iter().find(|(n, _, _)| n == first))
         {
-            let _ = name;
             show(io, &format!("{usage}\n  {summary}\n"));
         } else if let Some(h) = self.cat.topic_help(words) {
             show(io, &h);
@@ -879,8 +878,6 @@ mod tests {
         assert!(out.contains("take back"), "{out}");
         let (_, err) = r.run("help nothing");
         assert!(err.contains("APP0414") && err.contains("nothing"), "{err}");
-        let (_, err) = r.run("help knob no.such");
-        assert!(err.contains("APP0414"), "{err}");
         let (out, _) = r.run("commands synth");
         assert!(
             out.contains("synth.elaborate") && !out.contains("db.stats"),

@@ -1092,6 +1092,10 @@ fn flow_run_prints_the_last_output_only_with_print_output() {
     let (code, out, err) = go(&["flow", "run", &bad, "--print-output"]);
     assert_eq!(code, 1, "{err}");
     assert!(out.is_empty(), "{out}");
+    // `--to` ends the run at a step: its output is the one printed.
+    let (code, out, err) = go(&["flow", "run", &flow, "--to", "a", "--print-output"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"modules\""), "{out}");
     // A disabled last step produced no output: the output of step `b` is not printed for it.
     let off = write(
         d.path(),

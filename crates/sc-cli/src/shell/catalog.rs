@@ -4,7 +4,6 @@
 //! command added to the registry is in the shell with no change here. No terminal code.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use clap::builder::ValueRange;
 use clap::{ArgMatches, Command, ValueHint};
@@ -55,6 +54,8 @@ pub(crate) struct KnobInfo {
 pub(crate) struct Catalog {
     cmds: BTreeMap<String, CmdInfo>,
     knobs: Vec<KnobInfo>,
+    /// The list of knobs, from the same code as `sc help knob`.
+    knob_list: String,
     root: Command,
 }
 
@@ -96,10 +97,8 @@ impl Catalog {
     pub(crate) fn new(reg: &Registry, build: &BuildId) -> Catalog {
         let mut root = crate::args::command(reg, build);
         root.build();
-        let fmt = sc_app::help::Format::Text {
-            width: crate::help_width(crate::terminal_width()),
-            bold: false,
-        };
+        let width = crate::help_width(crate::terminal_width());
+        let fmt = sc_app::help::Format::Text { width, bold: false };
         let mut cmds = BTreeMap::new();
         for c in reg.commands() {
             let meta = c.meta();
@@ -129,7 +128,12 @@ impl Catalog {
                 help: sc_app::help::knob(reg, &k.name, fmt).unwrap_or_default(),
             })
             .collect();
-        Catalog { cmds, knobs, root }
+        Catalog {
+            cmds,
+            knobs,
+            knob_list: sc_app::help::knob_list(reg, width),
+            root,
+        }
     }
 
     /// The commands in id order.
@@ -182,13 +186,10 @@ impl Catalog {
     /// `knob NAME`, `knob` alone (the knobs), or a group of commands (`place`).
     pub(crate) fn topic_help(&self, words: &[String]) -> Option<String> {
         match words {
-            [k] if k == "knob" => {
-                let mut t = String::from("The knobs. `help knob <name>` shows one.\n\n");
-                for k in &self.knobs {
-                    let _ = writeln!(t, "  {:<36} {}", k.name, k.doc);
-                }
-                Some(t)
-            }
+            [k] if k == "knob" => Some(format!(
+                "The knobs. `help knob <name>` shows one.\n\n{}",
+                self.knob_list
+            )),
             [k, name] if k == "knob" => self.knob_help(name),
             [] => None,
             _ => {

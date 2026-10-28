@@ -61,8 +61,9 @@ fn build() -> BuildId {
 }
 
 /// The relative tolerance of the check for a number with a fraction or an exponent: floats
-/// are not bit-identical across platforms, so a recorded output matches within this.
-const TOLERANCE: f64 = 1e-6;
+/// are not bit-identical across platforms, and the recorded value is rounded to [`DIGITS`]
+/// digits (a relative error of up to 5e-6 alone), so the actual value matches within this.
+const TOLERANCE: f64 = 1e-5;
 
 /// The significant digits of a float in a recorded output.
 const DIGITS: usize = 6;
@@ -222,7 +223,7 @@ fn run_one(root: &Path, what: &str, script: &str) -> Result<String> {
              `cargo xtask help-examples`, which sets SC_GIT_COMMIT"
         );
     }
-    let out = round_floats(&examples::normalise(&raw, &root.to_string_lossy()));
+    let out = examples::normalise(&raw, &root.to_string_lossy());
     if code != Some(0) {
         let got = code.map_or("none (killed or timed out)".to_owned(), |c| c.to_string());
         bail!("{what}: exit status is {got}, expected 0; output:\n{out}");
@@ -299,7 +300,7 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
                 )),
                 _ => {}
             }
-            new.insert(key, out);
+            new.insert(key, round_floats(&out));
         }
     }
     for key in old.keys().filter(|k| !new.contains_key(*k)) {
@@ -353,6 +354,10 @@ mod tests {
         let rec = "slack 7828.29 and 12 steps";
         assert!(same_output(rec, "slack 7828.290000007828 and 12 steps"));
         assert!(!same_output(rec, "slack 7836.1 and 12 steps"));
+        // The recorded value is rounded: an actual value just across a rounding boundary
+        // (4.9e-6 away) still matches, and a value 5e-5 away does not.
+        assert!(same_output("x 1.00001", "x 1.0000051"));
+        assert!(!same_output("x 1.00001", "x 1.00006"));
         // An integer must match exactly, and so must the text.
         assert!(!same_output(rec, "slack 7828.29 and 13 steps"));
         assert!(!same_output(rec, "slack 7828.29 and 12 stops"));

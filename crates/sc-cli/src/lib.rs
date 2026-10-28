@@ -522,7 +522,6 @@ fn run_flow(
             }
         }
     };
-    let last_step = flow.steps.last().map(|s| s.path.as_str().to_owned());
     let inv = Invocation {
         flow,
         opts: RunOptions {
@@ -543,8 +542,8 @@ fn run_flow(
     match execute(Arc::new(reg), inv) {
         Ok(report) => {
             // A single command prints its output. A flow prints with `--print-output` the
-            // output of its last step, and nothing if that step produced none (it failed or
-            // is disabled), never the output of an earlier step.
+            // output of the last step that ran (`--to` ends a run early), and nothing if that
+            // step produced none (it failed or is disabled), never the output of an earlier step.
             let print_output = m
                 .try_get_one::<bool>("print_output")
                 .ok()
@@ -553,7 +552,7 @@ fn run_flow(
                 .unwrap_or(false);
             let last = report.outputs.last().filter(|(step, _)| {
                 matches!(target, Target::Command(_))
-                    || (print_output && Some(step.as_str()) == last_step.as_deref())
+                    || (print_output && report.steps.last().is_some_and(|(last, _)| last == step))
             });
             if let Some((_, value)) = last
                 && let Ok(pretty) = serde_json::to_string_pretty(value)
