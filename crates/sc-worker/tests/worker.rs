@@ -676,9 +676,15 @@ fn duplicate_names_are_wrk0106() {
 
 #[test]
 fn digest_is_checked_once_per_set() {
+    use std::os::unix::fs::PermissionsExt;
+
     let d = tempfile::tempdir().unwrap();
     let copy = d.path().join("worker-copy");
-    std::fs::copy(BIN, &copy).unwrap();
+    let binary = std::fs::canonicalize(BIN).unwrap();
+    let quoted_binary = binary.to_str().unwrap().replace('\'', "'\\''");
+    let script = format!("#!/bin/sh\nexec '{quoted_binary}' \"$@\"\n");
+    std::fs::write(&copy, &script).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
     let digest = digest_of(&copy);
     let w = workers_for(d.path(), copy.to_str().unwrap(), &digest);
     go(
@@ -690,10 +696,9 @@ fn digest_is_checked_once_per_set() {
         "a",
     )
     .unwrap();
-    // Trailing bytes change the digest and leave the program runnable.
-    let mut bytes = std::fs::read(&copy).unwrap();
-    bytes.push(0);
-    std::fs::write(&copy, bytes).unwrap();
+    // A shell comment changes the digest without invalidating a signed binary.
+    std::fs::write(&copy, format!("{script}# changed digest\n")).unwrap();
+    assert_ne!(digest_of(&copy), digest);
     go(
         &w,
         &Job::default(),
