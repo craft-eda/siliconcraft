@@ -1,0 +1,127 @@
+//! Embedded `VectorCraft` icon assets prepared by craft-ui's shared SVG catalog.
+
+use std::sync::OnceLock;
+
+use craft_ui::icons::{SvgIconSet, SvgStyle};
+use egui::{Color32, ImageSource, Rect, Ui};
+
+const ICONS: &[(&str, &[u8])] = &[
+    (
+        "dc-selection",
+        include_bytes!("../assets/icons/dc-selection.svg"),
+    ),
+    (
+        "dc-arrow-fill",
+        include_bytes!("../assets/icons/dc-arrow-fill.svg"),
+    ),
+    ("hand", include_bytes!("../assets/icons/hand.svg")),
+    ("zoom-in", include_bytes!("../assets/icons/zoom-in.svg")),
+    ("layers", include_bytes!("../assets/icons/layers.svg")),
+    ("house", include_bytes!("../assets/icons/house.svg")),
+    (
+        "chevron-down",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "chevrons-left",
+        include_bytes!("../assets/icons/chevrons-left.svg"),
+    ),
+    (
+        "chevrons-right",
+        include_bytes!("../assets/icons/chevrons-right.svg"),
+    ),
+    ("frame", include_bytes!("../assets/icons/frame.svg")),
+    (
+        "chart-column",
+        include_bytes!("../assets/icons/chart-column.svg"),
+    ),
+    ("history", include_bytes!("../assets/icons/history.svg")),
+    ("settings", include_bytes!("../assets/icons/settings.svg")),
+    ("info", include_bytes!("../assets/icons/info.svg")),
+    ("map", include_bytes!("../assets/icons/map.svg")),
+    (
+        "square-dashed",
+        include_bytes!("../assets/icons/square-dashed.svg"),
+    ),
+    (
+        "dc-list-view",
+        include_bytes!("../assets/icons/dc-list-view.svg"),
+    ),
+    (
+        "dc-transform-panel",
+        include_bytes!("../assets/icons/dc-transform-panel.svg"),
+    ),
+    ("x", include_bytes!("../assets/icons/x.svg")),
+    ("move", include_bytes!("../assets/icons/move.svg")),
+    (
+        "eda-hierarchy",
+        include_bytes!("../assets/icons/eda-hierarchy.svg"),
+    ),
+    (
+        "eda-timing-path",
+        include_bytes!("../assets/icons/eda-timing-path.svg"),
+    ),
+    ("eda-cell", include_bytes!("../assets/icons/eda-cell.svg")),
+    ("menu", include_bytes!("../assets/icons/menu.svg")),
+    (
+        "maximize-2",
+        include_bytes!("../assets/icons/maximize-2.svg"),
+    ),
+    ("minus", include_bytes!("../assets/icons/minus.svg")),
+];
+
+fn catalog() -> &'static SvgIconSet {
+    static ICONS_CATALOG: OnceLock<SvgIconSet> = OnceLock::new();
+    ICONS_CATALOG.get_or_init(|| {
+        SvgIconSet::new(
+            ICONS,
+            SvgStyle {
+                current_color: "white",
+                stroke_width: Some("1.6"),
+            },
+            "bytes://siliconcraft/icons/",
+            "square-dashed",
+        )
+    })
+}
+
+pub fn install(ctx: &egui::Context) {
+    egui_extras::install_image_loaders(ctx);
+}
+
+#[must_use]
+pub fn source(name: &str) -> ImageSource<'static> {
+    catalog().source(name)
+}
+
+/// Draw an icon at the source's 1.6 stroke weight in the current theme color.
+pub fn paint(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
+    egui::Image::new(source(name))
+        .tint(tint)
+        .fit_to_exact_size(rect.size())
+        .paint_at(ui, rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_workstation_panel_has_a_real_icon() {
+        for panel in crate::docking::Panel::ALL {
+            let name = panel.icon_name();
+            assert!(
+                catalog().contains(name),
+                "{} maps to missing {name}",
+                panel.id()
+            );
+        }
+    }
+
+    #[test]
+    fn release_dock_controls_have_real_chevron_icons() {
+        for name in ["chevrons-left", "chevrons-right"] {
+            assert!(catalog().contains(name), "missing {name}");
+        }
+    }
+}

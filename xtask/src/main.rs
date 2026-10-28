@@ -51,6 +51,26 @@ enum Command {
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
     Coverage,
+    /// Capture the native workstation with fresh fixture state.
+    UiReview {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 1512)]
+        width: u32,
+        #[arg(long, default_value_t = 982)]
+        height: u32,
+        #[arg(long, default_value = "default")]
+        panel: String,
+        /// Optional JSON pointer and text events.
+        #[arg(long)]
+        input: Option<String>,
+        #[arg(long, default_value = "default")]
+        brightness: String,
+        #[arg(long, default_value = "native")]
+        system_theme: String,
+        #[arg(long)]
+        settings: Option<PathBuf>,
+    },
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
     /// Sync GitHub labels with `.github/labels.tsv`.
@@ -149,6 +169,46 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Ci => ci::run(),
         Command::Coverage => coverage::run(),
+        Command::UiReview {
+            output,
+            width,
+            height,
+            panel,
+            input,
+            brightness,
+            system_theme,
+            settings,
+        } => {
+            let output = output
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Output path must be UTF-8"))?;
+            let settings = settings
+                .as_deref()
+                .map(|path| {
+                    path.to_str()
+                        .ok_or_else(|| anyhow::anyhow!("Settings path must be UTF-8"))
+                })
+                .transpose()?;
+            cmd::run(
+                "cargo",
+                &[
+                    "run",
+                    "-p",
+                    "sc-ui",
+                    "--example",
+                    "review",
+                    "--",
+                    output,
+                    &width.to_string(),
+                    &height.to_string(),
+                    &panel,
+                    input.as_deref().unwrap_or("[]"),
+                    &brightness,
+                    &system_theme,
+                    settings.unwrap_or(""),
+                ],
+            )
+        }
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Frontend { action } => frontend::run(&workspace_root(), &action),

@@ -1,0 +1,739 @@
+use crate::toolbar;
+use crate::{model::Model, panels::Panels, settings};
+use sc_craft_adapter::{
+    docking::{self, DockEvent, DockView, Panel, Workspace},
+    icons, menu,
+    theme::{self, Brightness},
+    window,
+};
+
+#[derive(Clone, Copy)]
+struct IconButtonGeometry {
+    size: egui::Vec2,
+    icon_size: f32,
+    well_size: egui::Vec2,
+    corner_radius: u8,
+}
+
+const HOME_BUTTON: IconButtonGeometry = IconButtonGeometry {
+    size: egui::vec2(20.0, 20.0),
+    icon_size: 12.0,
+    well_size: egui::vec2(20.0, 20.0),
+    corner_radius: 5,
+};
+/// The three direct canvas gestures exposed by the source-style tool rail.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Tool {
+    #[default]
+    Select,
+    Pan,
+    Zoom,
+}
+
+impl Tool {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select",
+            Self::Pan => "Pan",
+            Self::Zoom => "Zoom",
+        }
+    }
+    pub(super) const fn icon(self) -> &'static str {
+        match self {
+            Self::Select => "dc-selection",
+            Self::Pan => "hand",
+            Self::Zoom => "zoom-in",
+        }
+    }
+}
+
+/// The same native viewport is used by the app and the review capture.
+#[must_use]
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: window::decorate(
+            egui::ViewportBuilder::default()
+                .with_title("SiliconCraft")
+                .with_inner_size([1512.0, 982.0])
+                .with_min_inner_size([900.0, 600.0])
+                .with_drag_and_drop(true)
+                .with_fullsize_content_view(true)
+                .with_titlebar_shown(false)
+                .with_title_shown(false),
+        ),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+fn fit_key(events: &[egui::Event], text_editing: bool) -> bool {
+    let mut input = egui::InputState::default();
+    input.events = events.to_vec();
+    menu::shortcuts(&mut input, text_editing, true).contains(&menu::Action::FitView)
+}
+
+fn icon_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    selected: bool,
+    t: &theme::Tokens,
+    geometry: IconButtonGeometry,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(geometry.size, egui::Sense::click());
+    let fill = if selected {
+        t.tool_active
+    } else if response.hovered() {
+        t.hover
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(
+        egui::Rect::from_center_size(rect.center(), geometry.well_size),
+        egui::CornerRadius::same(geometry.corner_radius),
+        fill,
+    );
+    let icon_rect = centered_icon_rect(rect, geometry.icon_size);
+    icons::paint(
+        ui,
+        icon,
+        icon_rect,
+        if selected { t.text_strong } else { t.icon },
+    );
+    response.on_hover_text(label)
+}
+
+// Shared chrome composition; content describes the workstation's canvas tools.
+fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, tokens: &theme::Tokens) {
+    egui::Panel::bottom("hint_bar")
+        .exact_size(28.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(tokens.panel)
+                .inner_margin(egui::Margin::symmetric(10, 0))
+                .stroke(egui::Stroke::new(1.0, tokens.border)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.2, tokens.text));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "?",
+                    egui::FontId::proportional(11.0),
+                    tokens.text,
+                );
+                ui.add_space(6.0);
+                let hint = match tool {
+                    Tool::Select => "Click to select an object · Drag to select a region",
+                    Tool::Pan => "Drag to pan the layout",
+                    Tool::Zoom => "Click to zoom in",
+                };
+                ui.label(egui::RichText::new(hint).size(12.5).color(tokens.text));
+            });
+        });
+}
+
+fn centered_icon_rect(button: egui::Rect, side: f32) -> egui::Rect {
+    egui::Rect::from_center_size(button.center(), egui::Vec2::splat(side))
+}
+
+fn menu_trigger(ui: &mut egui::Ui, label: &str, width: f32, t: &theme::Tokens) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::click());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(4),
+        if response.hovered() { t.hover } else { t.panel },
+    );
+    ui.painter().text(
+        rect.left_center() + egui::vec2(8.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        t.text,
+    );
+    let chevron = egui::Rect::from_center_size(
+        rect.right_center() - egui::vec2(11.0, 0.0),
+        egui::vec2(12.0, 12.0),
+    );
+    icons::paint(ui, "chevron-down", chevron, t.icon);
+    response
+}
+
+pub struct Workstation {
+    workspace: Workspace,
+    brightness: Brightness,
+    model: Model,
+    diagnostics: Vec<String>,
+    persistence_blocked: bool,
+    native_menu: Option<menu::NativeMenu>,
+    dock_view: DockView,
+    open_flyout: Option<Panel>,
+    titlebar_movable: Option<bool>,
+    toolbar: toolbar::State,
+}
+
+impl Workstation {
+    #[must_use]
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let saved = cc
+            .storage
+            .and_then(|storage| storage.get_string(settings::KEY));
+        Self::initialize(cc, saved.as_deref())
+    }
+
+    #[must_use]
+    pub fn new_for_review(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::initialize(cc, None)
+    }
+
+    /// Review saved preferences without persisting any changes.
+    #[must_use]
+    pub fn new_for_review_with_settings(cc: &eframe::CreationContext<'_>, saved: &str) -> Self {
+        Self::initialize(cc, Some(saved))
+    }
+
+    fn initialize(cc: &eframe::CreationContext<'_>, saved: Option<&str>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        icons::install(&cc.egui_ctx);
+        let mut app = Self::from_saved(saved);
+        theme::apply(&cc.egui_ctx, app.brightness);
+        app.native_menu = menu::install_native(&cc.egui_ctx, &app.workspace, app.brightness);
+        if cfg!(target_os = "macos") && app.native_menu.is_none() {
+            app.diagnostics
+                .push("Native menu installation failed; using the in-window menu.".into());
+        }
+        app
+    }
+
+    fn from_saved(saved: Option<&str>) -> Self {
+        let mut app = Self {
+            workspace: Workspace::default(),
+            brightness: Brightness::default(),
+            model: Model::default(),
+            diagnostics: Vec::new(),
+            persistence_blocked: false,
+            native_menu: None,
+            dock_view: DockView::default(),
+            open_flyout: None,
+            titlebar_movable: None,
+            toolbar: toolbar::State::default(),
+        };
+        if let Some(text) = saved {
+            match settings::decode(text) {
+                Ok((brightness, workspace)) => {
+                    app.brightness = brightness;
+                    app.workspace = workspace;
+                }
+                Err(error) => {
+                    app.diagnostics.push(format!(
+                        "{error}. Saved settings are preserved. Reset Layout to replace them."
+                    ));
+                    app.persistence_blocked = true;
+                }
+            }
+        }
+        app
+    }
+
+    fn dispatch(&mut self, action: menu::Action, ctx: &egui::Context) {
+        match action {
+            menu::Action::OpenSample => self.model = Model::default(),
+            menu::Action::CloseWindow | menu::Action::Quit => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            menu::Action::FitView => self.model.fit_pending = true,
+            menu::Action::ShowPanel(panel) => {
+                if let Err(error) = self.workspace.set_visible(panel, true) {
+                    self.diagnostics.push(error.to_string());
+                } else {
+                    self.dock_view.raise = Some(panel);
+                }
+            }
+            menu::Action::ResetLayout => {
+                self.workspace.reset();
+                self.persistence_blocked = false;
+                self.diagnostics.clear();
+                self.model.fit_pending = true;
+                self.dock_view = DockView::default();
+                self.open_flyout = None;
+            }
+            menu::Action::SetBrightness(brightness) => {
+                self.brightness = brightness;
+                theme::apply(ctx, brightness);
+            }
+        }
+    }
+
+    /// Open a registered panel in a screenshot review without stored preferences.
+    pub fn review_panel(&mut self, panel: Panel, ctx: &egui::Context) {
+        self.dispatch(menu::Action::ShowPanel(panel), ctx);
+        ctx.request_repaint();
+    }
+
+    /// Apply a built-in Craft palette in a screenshot review.
+    pub fn review_brightness(&mut self, brightness: Brightness, ctx: &egui::Context) {
+        self.dispatch(menu::Action::SetBrightness(brightness), ctx);
+        ctx.request_repaint();
+    }
+
+    fn on_dock_event(&mut self, event: &DockEvent<Panel>) {
+        match event {
+            DockEvent::ToggleMaximize { panel } => {
+                self.dock_view.maximized = if self.dock_view.maximized == Some(*panel) {
+                    None
+                } else {
+                    Some(*panel)
+                };
+            }
+            DockEvent::ToggleAutoCollapse => {
+                self.dock_view.auto_collapse = !self.dock_view.auto_collapse;
+            }
+            DockEvent::FlyoutChanged { panel } => self.open_flyout = *panel,
+            _ => {}
+        }
+    }
+}
+
+impl eframe::App for Workstation {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(menu) = self.native_menu.as_mut() {
+            menu::native_raw_input(menu, raw);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "egui shell panels must be placed in one ordered pass"
+    )]
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut actions = Vec::new();
+        if let Some(native) = self.native_menu.as_mut() {
+            menu::sync_native(
+                native,
+                &self.workspace,
+                self.brightness,
+                menu::Gate {
+                    text_editing: ctx.text_edit_focused(),
+                    ..Default::default()
+                },
+            );
+            actions.extend(menu::take_native(native, &ctx));
+        }
+        let text_editing = ctx.text_edit_focused();
+        if self.native_menu.is_some() {
+            actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
+        }
+        let tokens = theme::tokens(self.brightness);
+        let (left_inset, right_inset) = window::bar_insets();
+        let app_bar = egui::Panel::top("application-chrome")
+            .exact_size(32.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(tokens.app_bar)
+                    .inner_margin(egui::Margin {
+                        left: left_inset,
+                        right: right_inset,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .stroke(egui::Stroke::new(1.0, tokens.border)),
+            )
+            .show(ui, |ui| {
+                window::empty_area(ui);
+                ui.horizontal_centered(|ui| {
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                    icons::paint(ui, "frame", mark, tokens.accent);
+                    ui.add_space(6.0);
+                    if icon_button(ui, "house", "Open sample", false, &tokens, HOME_BUTTON)
+                        .clicked()
+                    {
+                        actions.push(menu::Action::OpenSample);
+                    }
+                    actions.extend(menu::show_in_window(
+                        ui,
+                        &self.workspace,
+                        self.brightness,
+                        self.native_menu.is_some(),
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let response = menu_trigger(ui, "Placement", 116.0, &tokens);
+                        egui::Popup::menu(&response).show(|ui| {
+                            if ui.button("Reset Layout").clicked() {
+                                actions.push(menu::Action::ResetLayout);
+                                ui.close();
+                            }
+                            ui.separator();
+                            for brightness in Brightness::ALL {
+                                if ui
+                                    .selectable_label(
+                                        self.brightness == brightness,
+                                        brightness.label(),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(menu::Action::SetBrightness(brightness));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        window::caption_buttons(ui, app_bar.response.rect, self.brightness);
+        if self.native_menu.is_some() {
+            let title = ui.painter().layout_no_wrap(
+                "SiliconCraft".into(),
+                egui::FontId::proportional(13.5),
+                tokens.text,
+            );
+            let rect = egui::Rect::from_center_size(app_bar.response.rect.center(), title.size());
+            ui.painter().galley(rect.min, title, tokens.text);
+        }
+        if self.persistence_blocked {
+            egui::Panel::top("settings-diagnostic").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        self.diagnostics
+                            .first()
+                            .map_or("Saved settings cannot be restored", String::as_str),
+                    );
+                    if ui.button("Reset Layout").clicked() {
+                        actions.push(menu::Action::ResetLayout);
+                    }
+                });
+            });
+        }
+        egui::Panel::bottom("status")
+            .exact_size(24.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(tokens.panel)
+                    .inner_margin(egui::Margin::symmetric(8, 1))
+                    .stroke(egui::Stroke::new(1.0, tokens.border)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let response = menu_trigger(
+                        ui,
+                        &format!("{:.0}%", self.model.viewport.scale() * 100.0),
+                        72.0,
+                        &tokens,
+                    );
+                    egui::Popup::menu(&response).show(|ui| {
+                        if ui.button("Fit view").clicked() {
+                            actions.push(menu::Action::FitView);
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
+                    ui.weak(self.model.tool.label());
+                    ui.separator();
+                    ui.weak("Sample fixture");
+                    if self.model.selected_many.len() > 1 {
+                        ui.label(format!(
+                            "{} objects selected",
+                            self.model.selected_many.len()
+                        ));
+                    } else if let Some(name) = self
+                        .model
+                        .selected
+                        .and_then(|id| self.model.fixture.object(id))
+                        .map(|object| object.name.as_str())
+                    {
+                        ui.label(name);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some([x, y]) = self.model.pointer {
+                            ui.monospace(format!("x {x:.3} µm · y {y:.3} µm"));
+                        }
+                    });
+                });
+            });
+        show_tool_hint(ui, self.model.tool, &tokens);
+        for action in actions {
+            self.dispatch(action, &ctx);
+        }
+        self.model.canvas_occlusion_width = if self.open_flyout.is_some() {
+            640.0
+        } else {
+            0.0
+        };
+        let toolbar_output = if let Some(position) = self.toolbar.floating_position() {
+            #[expect(deprecated, reason = "Area identity must remain stable between frames")]
+            let id = egui::Id::new("canvas-tools-floating");
+            let size = ctx.memory(|memory| memory.area_rect(id)).map_or(
+                egui::vec2(toolbar::width(&self.toolbar) - 6.0, 160.0),
+                |rect| egui::vec2(rect.width(), rect.height().min(160.0)),
+            );
+            let position = toolbar::clamp(position, size, ctx.content_rect());
+            egui::Area::new(id)
+                .order(egui::Order::Middle)
+                .fixed_pos(position)
+                .show(&ctx, |ui| {
+                    ui.set_width(toolbar::width(&self.toolbar) - 6.0);
+                    egui::Frame::NONE
+                        .fill(tokens.panel)
+                        .stroke(egui::Stroke::new(1.0, tokens.input_border))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 3],
+                            blur: 10,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(90),
+                        })
+                        .inner_margin(egui::Margin {
+                            left: 0,
+                            right: 0,
+                            top: 0,
+                            bottom: 4,
+                        })
+                        .show(ui, |ui| {
+                            toolbar::show(ui, &mut self.toolbar, self.model.tool, &tokens)
+                        })
+                        .inner
+                })
+                .inner
+        } else {
+            egui::Panel::left("toolbar")
+                .resizable(false)
+                .exact_size(toolbar::width(&self.toolbar))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(tokens.app_bar)
+                        .inner_margin(egui::Margin {
+                            left: 6,
+                            right: 0,
+                            top: 6,
+                            bottom: 6,
+                        }),
+                )
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(tokens.panel)
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            toolbar::show(ui, &mut self.toolbar, self.model.tool, &tokens)
+                        })
+                        .inner
+                })
+                .inner
+        };
+        if let Some(tool) = toolbar_output.selected {
+            self.model.tool = tool;
+        }
+        if toolbar_output.fit {
+            self.model.fit_pending = true;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(tokens.app_bar))
+            .show(ui, |ui| {
+                let output = docking::show_with(
+                    ui,
+                    &self.workspace,
+                    &mut Panels {
+                        model: &mut self.model,
+                        diagnostics: &self.diagnostics,
+                    },
+                    self.brightness,
+                    self.dock_view,
+                );
+                self.dock_view.raise = None;
+                let mut forwarded = egui::InputState::default();
+                forwarded.events = output.forwarded_events;
+                for action in menu::shortcuts(&mut forwarded, false, false) {
+                    if action == menu::Action::CloseWindow {
+                        continue;
+                    }
+                    self.dispatch(action, &ctx);
+                    ctx.request_repaint();
+                }
+                if let Some(error) = output.error {
+                    self.diagnostics.push(format!("Panel layout: {error}"));
+                }
+                if let Err(error) = self.workspace.apply_actions(output.actions) {
+                    self.diagnostics.push(format!("Panel layout: {error}"));
+                }
+                for event in &output.events {
+                    self.on_dock_event(event);
+                }
+            });
+        window::sync_movable(&ctx, &mut self.titlebar_movable);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.persistence_blocked {
+            return;
+        }
+        match settings::encode(self.brightness, &self.workspace) {
+            Ok(value) => storage.set_string(settings::KEY, value),
+            Err(error) => self.diagnostics.push(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+    use sc_craft_adapter::docking::Panel;
+
+    #[test]
+    fn fit_shortcut_respects_text_focus_and_forwarded_modifiers() {
+        let key = |pressed, modifiers| Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        assert!(fit_key(&[key(true, Modifiers::NONE)], false));
+        assert!(!fit_key(&[key(true, Modifiers::NONE)], true));
+        assert!(!fit_key(&[key(true, Modifiers::COMMAND)], false));
+        assert!(!fit_key(&[key(false, Modifiers::NONE)], false));
+    }
+
+    #[test]
+    fn home_and_tool_icons_follow_source_button_geometry() {
+        let home = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), HOME_BUTTON.size);
+        let home_icon = centered_icon_rect(home, HOME_BUTTON.icon_size);
+        assert_eq!(home_icon.size(), egui::Vec2::splat(12.0));
+        assert_eq!(home_icon.center(), home.center());
+
+        assert_eq!(toolbar::width(&toolbar::State::default()), 54.0);
+    }
+
+    #[test]
+    fn toolbar_toggle_and_redock_follow_source_gestures() {
+        let mut state = toolbar::State::default();
+        assert_eq!(state.columns(), 1);
+        state.toggle_columns();
+        assert_eq!(state.columns(), 2);
+
+        state.float_at(egui::pos2(180.0, 140.0));
+        assert_eq!(state.floating_position(), Some(egui::pos2(180.0, 140.0)));
+        state.finish_drag(egui::pos2(24.0, 200.0), true);
+        assert_eq!(state.floating_position(), None);
+    }
+
+    #[test]
+    fn toolbar_drop_away_from_left_edge_stays_floating() {
+        let mut state = toolbar::State::default();
+        state.float_at(egui::pos2(180.0, 140.0));
+        state.finish_drag(egui::pos2(120.0, 200.0), false);
+        assert_eq!(state.floating_position(), Some(egui::pos2(120.0, 200.0)));
+    }
+
+    struct MemoryStorage(Option<String>);
+    impl eframe::Storage for MemoryStorage {
+        fn get_string(&self, _key: &str) -> Option<String> {
+            self.0.clone()
+        }
+        fn set_string(&mut self, _key: &str, value: String) {
+            self.0 = Some(value);
+        }
+        fn remove_string(&mut self, _key: &str) {
+            self.0 = None;
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn save_preserves_bad_settings_until_explicit_reset() {
+        let mut app = Workstation::from_saved(Some("invalid"));
+        let mut storage = MemoryStorage(Some("invalid".into()));
+        eframe::App::save(&mut app, &mut storage);
+        assert_eq!(storage.0.as_deref(), Some("invalid"));
+        app.dispatch(menu::Action::ResetLayout, &egui::Context::default());
+        eframe::App::save(&mut app, &mut storage);
+        assert!(
+            storage
+                .0
+                .as_deref()
+                .is_some_and(|value| settings::decode(value).is_ok())
+        );
+    }
+    #[test]
+    fn invalid_saved_state_is_not_overwritten_until_reset() {
+        let mut app = Workstation::from_saved(Some("invalid"));
+        assert!(app.persistence_blocked);
+        assert!(app.diagnostics[0].contains("Saved settings are preserved"));
+        app.dispatch(menu::Action::ResetLayout, &egui::Context::default());
+        assert!(!app.persistence_blocked);
+        assert_eq!(app.diagnostics, Vec::<String>::new());
+    }
+    #[test]
+    fn panel_open_and_theme_change_keep_selection() -> Result<(), String> {
+        let mut app = Workstation::from_saved(None);
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        app.model.select(Some(sc_render::ObjectId(4)))?;
+        app.dispatch(menu::Action::ShowPanel(Panel::Properties), &ctx);
+        app.dispatch(menu::Action::SetBrightness(Brightness::Light), &ctx);
+        assert_eq!(app.model.selected, Some(sc_render::ObjectId(4)));
+        assert!(app.workspace.layout().contains(&Panel::Properties));
+        assert_eq!(app.brightness, Brightness::Light);
+        Ok(())
+    }
+
+    #[test]
+    fn saved_medium_dark_controls_widgets_under_light_system_theme() -> Result<(), String> {
+        let saved = settings::encode(Brightness::MediumDark, &Workspace::default())?;
+        let app = Workstation::from_saved(Some(&saved));
+        assert_eq!(app.brightness, Brightness::MediumDark);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, app.brightness);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                system_theme: Some(egui::Theme::Light),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = ui.button("Saved theme");
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(
+            ctx.style_of(ctx.theme()).visuals.widgets.inactive.bg_fill,
+            theme::tokens(Brightness::MediumDark).button
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dock_chrome_events_change_session_view_without_changing_layout() {
+        let mut app = Workstation::from_saved(None);
+        let before = app.workspace.to_json().unwrap();
+        app.on_dock_event(&DockEvent::ToggleMaximize {
+            panel: Panel::TimingPaths,
+        });
+        assert_eq!(app.dock_view.maximized, Some(Panel::TimingPaths));
+        app.on_dock_event(&DockEvent::ToggleMaximize {
+            panel: Panel::TimingPaths,
+        });
+        assert_eq!(app.dock_view.maximized, None);
+        assert!(app.dock_view.auto_collapse);
+        app.on_dock_event(&DockEvent::ToggleAutoCollapse);
+        assert!(!app.dock_view.auto_collapse);
+        app.on_dock_event(&DockEvent::FlyoutChanged {
+            panel: Some(Panel::PathInspector),
+        });
+        assert_eq!(app.open_flyout, Some(Panel::PathInspector));
+        assert_eq!(app.workspace.to_json().unwrap(), before);
+    }
+
+    #[test]
+    fn review_request_raises_the_existing_iconic_panel() {
+        let mut app = Workstation::from_saved(None);
+        let ctx = egui::Context::default();
+        app.review_panel(Panel::PathInspector, &ctx);
+        assert!(app.workspace.layout().contains(&Panel::PathInspector));
+        assert_eq!(app.dock_view.raise, Some(Panel::PathInspector));
+    }
+}

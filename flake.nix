@@ -49,8 +49,13 @@
         };
       });
 
-      devShells = forAllSystems (pkgs: rec {
-        default = pkgs.mkShell {
+      devShells = forAllSystems (pkgs:
+        let
+          nativeLibraries = with pkgs; lib.optionals stdenv.hostPlatform.isLinux [
+            libxkbcommon wayland libGL vulkan-loader libX11 libXcursor libXi libXrandr
+          ];
+        in rec {
+        default = pkgs.mkShell ({
           packages = with pkgs; [
             rustc
             cargo
@@ -64,10 +69,12 @@
             sccache
             mold
             gh
+            git
+            pkg-config
             taplo
             nodejs_24
             pnpm
-          ];
+          ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
           # Every build goes through sccache; the cache directory and size come
@@ -75,7 +82,9 @@
           RUSTC_WRAPPER = "sccache";
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
-        };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath nativeLibraries;
+        });
         # The default shell plus the ISPD 2005 benchmarks (large downloads) and the contest
         # scripts with the `perl` that runs them.
         bench = default.overrideAttrs (old: {

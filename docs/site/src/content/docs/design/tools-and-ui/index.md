@@ -23,3 +23,4 @@ flowchart TD
 4. [Command help](/design/tools-and-ui/command-help/): one source for `sc help`, `--help` and the command pages.
 5. [Interactive shell](/design/tools-and-ui/interactive-shell/): `sc shell` on a checkpoint-backed session.
 6. [Terminal dashboard](/design/tools-and-ui/terminal-dashboard/): `sc watch` on a run.
+7. [Native workstation](/design/tools-and-ui/native-workstation/): shared native chrome and fixture layout and timing views.

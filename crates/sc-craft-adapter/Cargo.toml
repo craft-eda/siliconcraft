@@ -1,0 +1,20 @@
+[package]
+name = "sc-craft-adapter"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.95"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-ui = { workspace = true, features = ["serde", "native-windows"] }
+craft-menu = { workspace = true }
+craft-keymap = { workspace = true }
+craft-window = { workspace = true }
+egui = { workspace = true }
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

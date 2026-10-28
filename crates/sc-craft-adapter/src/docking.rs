@@ -1,0 +1,848 @@
+//! Stable panel identities wrapped around Craft's transactional workspace.
+
+use crate::{
+    icons,
+    theme::{self, Brightness},
+};
+use craft_ui::docking::{
+    Action, Column, DockArea, DockContent, DockOutput, DockStyle, Group, Layout, Node, Side,
+    Workspace as CraftWorkspace,
+};
+use craft_ui::layout::{SplitAxis, SplitSize};
+use serde::{Deserialize, Serialize};
+
+/// A single instance of each native workstation panel.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum Panel {
+    Canvas,
+    Layers,
+    Hierarchy,
+    Properties,
+    Diagnostics,
+    History,
+    Metrics,
+    Console,
+    TimingPaths,
+    SlackHistogram,
+    PathInspector,
+}
+
+impl Panel {
+    pub const ALL: [Self; 11] = [
+        Self::Canvas,
+        Self::Layers,
+        Self::Hierarchy,
+        Self::Properties,
+        Self::Diagnostics,
+        Self::History,
+        Self::Metrics,
+        Self::Console,
+        Self::TimingPaths,
+        Self::SlackHistogram,
+        Self::PathInspector,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Canvas => "Canvas",
+            Self::Layers => "Layers",
+            Self::Hierarchy => "Hierarchy",
+            Self::Properties => "Properties",
+            Self::Diagnostics => "Diagnostics",
+            Self::History => "History",
+            Self::Metrics => "Metrics",
+            Self::Console => "Console",
+            Self::TimingPaths => "Timing Paths",
+            Self::SlackHistogram => "Slack Histogram",
+            Self::PathInspector => "Path Details",
+        }
+    }
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Canvas => "canvas",
+            Self::Layers => "layers",
+            Self::Hierarchy => "hierarchy",
+            Self::Properties => "properties",
+            Self::Diagnostics => "diagnostics",
+            Self::History => "history",
+            Self::Metrics => "metrics",
+            Self::Console => "console",
+            Self::TimingPaths => "timingPaths",
+            Self::SlackHistogram => "slackHistogram",
+            Self::PathInspector => "pathInspector",
+        }
+    }
+
+    #[must_use]
+    pub const fn icon_name(self) -> &'static str {
+        match self {
+            Self::Canvas => "frame",
+            Self::Layers => "layers",
+            Self::Hierarchy => "eda-hierarchy",
+            Self::Properties => "eda-cell",
+            Self::Diagnostics => "info",
+            Self::History => "history",
+            Self::Metrics | Self::SlackHistogram => "chart-column",
+            Self::Console => "square-dashed",
+            Self::TimingPaths | Self::PathInspector => "eda-timing-path",
+        }
+    }
+}
+
+/// Enforce the same canvas policy for menu actions and drag gestures.
+#[must_use]
+pub fn permissions(panel: &Panel) -> Permissions {
+    if *panel == Panel::Canvas {
+        Permissions::PROTECTED
+    } else {
+        Permissions::default()
+    }
+}
+
+/// The initial arrangement: center canvas, main Layers dock, iconic detail rail, bottom tabs.
+#[must_use]
+pub fn default_layout() -> Layout<Panel> {
+    let canvas_and_bottom = Node::Split {
+        axis: SplitAxis::Vertical,
+        size: SplitSize::FixedSecond(282.0),
+        first: Box::new(Node::Tabs {
+            panels: vec![Panel::Canvas],
+            active: 0,
+        }),
+        second: Box::new(Node::Tabs {
+            panels: vec![
+                Panel::TimingPaths,
+                Panel::SlackHistogram,
+                Panel::Diagnostics,
+                Panel::History,
+                Panel::Metrics,
+                Panel::Console,
+            ],
+            active: 0,
+        }),
+    };
+    Layout {
+        root: Some(Node::Split {
+            axis: SplitAxis::Horizontal,
+            size: SplitSize::FixedSecond(338.0),
+            first: Box::new(canvas_and_bottom),
+            second: Box::new(Node::Dock {
+                side: Side::End,
+                columns: vec![
+                    Column::new(
+                        vec![Group::new(vec![Panel::Properties, Panel::Layers], 1)],
+                        300.0,
+                    ),
+                    Column {
+                        groups: vec![Group::new(vec![Panel::Hierarchy, Panel::PathInspector], 0)],
+                        width: 300.0,
+                        iconic: true,
+                        iconic_width: Some(38.0),
+                    },
+                ],
+            }),
+        }),
+        floating: Vec::new(),
+    }
+}
+
+/// The serialized state owns only interface layout, never design data.
+#[derive(Clone, Debug)]
+pub struct Workspace(CraftWorkspace<Panel>);
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self(CraftWorkspace::new(default_layout()))
+    }
+}
+
+impl Workspace {
+    #[must_use]
+    pub fn layout(&self) -> &Layout<Panel> {
+        &self.0.layout
+    }
+    #[must_use]
+    pub fn locked(&self) -> bool {
+        self.0.locked
+    }
+
+    /// # Errors
+    /// Returns a Craft docking error if an action is invalid or disallowed.
+    pub fn apply_actions(
+        &mut self,
+        actions: impl IntoIterator<Item = Action<Panel>>,
+    ) -> Result<Vec<Panel>, DockError> {
+        self.0.apply_all(actions, permissions)
+    }
+
+    /// # Errors
+    /// Returns a Craft docking error if the panel cannot be opened or closed.
+    pub fn set_visible(&mut self, panel: Panel, visible: bool) -> Result<(), DockError> {
+        self.0
+            .set_visible(panel, visible, Some(Panel::Layers), permissions)
+    }
+
+    /// Reset always selects the factory arrangement for this scaffold.
+    pub fn reset(&mut self) {
+        self.0 = CraftWorkspace::new(default_layout());
+    }
+
+    /// # Errors
+    /// Returns an error if the workspace is invalid or cannot be encoded.
+    pub fn to_json(&self) -> Result<String, String> {
+        self.validate()?;
+        serde_json::to_string(&self.0).map_err(|error| format!("workspace JSON encode: {error}"))
+    }
+
+    /// A bad file stays with its caller. The caller can display this error and offer Reset.
+    /// # Errors
+    /// Returns a descriptive error for malformed, oversized, or invalid workspace data.
+    pub fn from_json(source: &str) -> Result<Self, String> {
+        if source.len() > 1_048_576 {
+            return Err("workspace JSON exceeds 1 MiB".into());
+        }
+        let value: serde_json::Value = serde_json::from_str(source)
+            .map_err(|error| format!("workspace JSON decode: {error}"))?;
+        check_fields(
+            &value,
+            "workspace",
+            &["version", "layout", "hidden", "saved", "locked"],
+        )?;
+        check_fields(&value["layout"], "layout", &["root", "floating"])?;
+        let raw: CraftWorkspace<Panel> = serde_json::from_str(source)
+            .map_err(|error| format!("workspace JSON decode: {error}"))?;
+        let encoded = serde_json::to_value(&raw)
+            .map_err(|error| format!("workspace JSON encode: {error}"))?;
+        check_roundtrip_fields(&value, &encoded, "workspace")?;
+        let workspace = Self(raw);
+        workspace.validate()?;
+        Ok(workspace)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.0
+            .validate()
+            .map_err(|error| format!("workspace layout: {error}"))?;
+        let canvas_in_root = self
+            .0
+            .layout
+            .root
+            .as_ref()
+            .is_some_and(|root| node_contains(root, Panel::Canvas));
+        if !canvas_in_root {
+            return Err("workspace canvas must stay docked".into());
+        }
+        if self
+            .0
+            .hidden
+            .iter()
+            .any(|(panel, _)| *panel == Panel::Canvas)
+        {
+            return Err("workspace canvas cannot be hidden".into());
+        }
+        for panel in Panel::ALL {
+            if !self.0.layout.contains(&panel)
+                && !self.0.hidden.iter().any(|(hidden, _)| *hidden == panel)
+            {
+                return Err(format!("workspace panel {} is missing", panel.id()));
+            }
+        }
+        if self.0.saved.is_some() {
+            return Err("workspace saved layout is unsupported".into());
+        }
+        Ok(())
+    }
+}
+
+// Derive the accepted fields from Craft's serializer so nested schema changes
+// cannot silently discard preferences or supply unreported defaults.
+fn check_roundtrip_fields(
+    source: &serde_json::Value,
+    encoded: &serde_json::Value,
+    path: &str,
+) -> Result<(), String> {
+    match (source, encoded) {
+        (serde_json::Value::Object(source), serde_json::Value::Object(encoded)) => {
+            for key in source.keys() {
+                if !encoded.contains_key(key) {
+                    return Err(format!("unknown {path} field `{key}`"));
+                }
+            }
+            for (key, value) in encoded {
+                let original = source
+                    .get(key)
+                    .ok_or_else(|| format!("missing {path} field `{key}`"))?;
+                check_roundtrip_fields(original, value, &format!("{path}/{key}"))?;
+            }
+        }
+        (serde_json::Value::Array(source), serde_json::Value::Array(encoded)) => {
+            for (index, (original, value)) in source.iter().zip(encoded).enumerate() {
+                check_roundtrip_fields(original, value, &format!("{path}/{index}"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_fields(value: &serde_json::Value, name: &str, allowed: &[&str]) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{name} must be an object"))?;
+    for key in object.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unknown {name} field `{key}`"));
+        }
+    }
+    for key in allowed {
+        if !object.contains_key(*key) {
+            return Err(format!("missing {name} field `{key}`"));
+        }
+    }
+    Ok(())
+}
+
+fn node_contains(root: &Node<Panel>, target: Panel) -> bool {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split { first, second, .. } => {
+                pending.push(second);
+                pending.push(first);
+            }
+            Node::Tabs { panels, .. } => {
+                if panels.contains(&target) {
+                    return true;
+                }
+            }
+            Node::Stack { entries } => {
+                if entries.iter().any(|entry| entry.panel == target) {
+                    return true;
+                }
+            }
+            Node::Dock { columns, .. } => {
+                if columns
+                    .iter()
+                    .flat_map(|column| &column.groups)
+                    .any(|group| group.panels.contains(&target))
+                {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Draw the shared dock. The app owns panel bodies and applies returned actions.
+pub fn show(
+    ui: &mut egui::Ui,
+    workspace: &Workspace,
+    content: &mut impl DockContent<Panel>,
+) -> DockOutput<Panel> {
+    show_with(
+        ui,
+        workspace,
+        content,
+        Brightness::default(),
+        DockView::default(),
+    )
+}
+
+/// Session state for Craft's maximize and iconic flyout controls.
+#[derive(Clone, Copy, Debug)]
+pub struct DockView {
+    pub maximized: Option<Panel>,
+    pub auto_collapse: bool,
+    pub raise: Option<Panel>,
+}
+
+impl Default for DockView {
+    fn default() -> Self {
+        Self {
+            maximized: None,
+            auto_collapse: true,
+            raise: None,
+        }
+    }
+}
+
+/// Draw the shared Craft dock and return structural actions and chrome events.
+pub fn show_with(
+    ui: &mut egui::Ui,
+    workspace: &Workspace,
+    content: &mut impl DockContent<Panel>,
+    brightness: Brightness,
+    view: DockView,
+) -> DockOutput<Panel> {
+    let t = theme::tokens(brightness);
+    let mut style = DockStyle::from_ui(ui);
+    style.tab_height = 33.0;
+    style.background = t.panel;
+    style.tab_background = t.tab_strip;
+    style.active_background = t.button;
+    style.text = t.text_strong;
+    style.inactive_text = t.text_dim;
+    style.border = egui::Stroke::new(1.0, t.border);
+    style.floating_background = t.panel;
+    style.floating_stroke = egui::Stroke::new(1.0, t.border);
+    // Dock hover/focus outlines follow the neutral source chrome; app selection keeps coral.
+    style.accent = t.text_dim;
+    style.blocked_dim = t.panel.gamma_multiply(0.6);
+    style.side_edge_zones = false;
+    style.new_dock_zones = true;
+    style.float_on_empty_drop = true;
+    let mut area = DockArea::new(egui::Id::unique("siliconcraft-workspace"))
+        .locked(workspace.locked())
+        .auto_collapse_iconic(view.auto_collapse)
+        .maximized(view.maximized);
+    if let Some(panel) = view.raise {
+        area = area.raise_panel(panel);
+    }
+    let mut output = area.show_content(
+        ui,
+        workspace.layout(),
+        &style,
+        &mut IconContent {
+            inner: content,
+            brightness,
+            view,
+        },
+    );
+    drain_header_action(ui.ctx(), &mut output);
+    output
+}
+
+fn drain_header_action(ctx: &egui::Context, output: &mut DockOutput<Panel>) {
+    let request = ctx.data_mut(|data| {
+        let request = data.get_temp::<HeaderAction>(header_action_id());
+        data.remove::<HeaderAction>(header_action_id());
+        request
+    });
+    match request {
+        Some(HeaderAction::ToggleMaximize(panel)) => {
+            output.events.push(DockEvent::ToggleMaximize { panel });
+        }
+        Some(HeaderAction::ToggleAutoCollapse) => output.events.push(DockEvent::ToggleAutoCollapse),
+        Some(HeaderAction::Close(panel)) => output.actions.push(Action::Close { panel }),
+        None => {}
+    }
+}
+
+struct IconContent<'a, C> {
+    inner: &'a mut C,
+    brightness: Brightness,
+    view: DockView,
+}
+
+#[derive(Clone)]
+enum HeaderAction {
+    ToggleMaximize(Panel),
+    ToggleAutoCollapse,
+    Close(Panel),
+}
+
+fn header_action_id() -> egui::Id {
+    egui::Id::unique("siliconcraft-dock-header-action")
+}
+
+fn queue_header_action(ctx: &egui::Context, action: HeaderAction) {
+    ctx.data_mut(|data| data.insert_temp(header_action_id(), action));
+    ctx.request_repaint();
+}
+
+pub(crate) fn queue_maximize_menu_action(ctx: &egui::Context, panel: Panel) {
+    queue_header_action(ctx, HeaderAction::ToggleMaximize(panel));
+}
+
+fn header_icon(
+    ui: &mut egui::Ui,
+    panel: Panel,
+    name: &str,
+    label: &str,
+    x: f32,
+    t: &theme::Tokens,
+) -> egui::Response {
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(x, ui.max_rect().center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with((panel.id(), name)),
+        egui::Sense::click(),
+    );
+    icons::paint(
+        ui,
+        name,
+        rect.shrink(1.0),
+        if response.hovered() {
+            t.text_strong
+        } else {
+            t.text_dim
+        },
+    );
+    response.on_hover_text(label)
+}
+
+impl<C: DockContent<Panel>> DockContent<Panel> for IconContent<'_, C> {
+    fn window_drawn(&mut self, ui: &mut egui::Ui) {
+        self.inner.window_drawn(ui);
+        crate::menu::close_detached_window(ui.ctx());
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
+        if *panel == Panel::Canvas {
+            document_strip(ui, self.brightness);
+            self.inner.body(ui, panel);
+            return;
+        }
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 6,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                if matches!(panel, Panel::Hierarchy | Panel::PathInspector) {
+                    ui.set_min_height(ui.available_height());
+                }
+                self.inner.body(ui, panel);
+            });
+    }
+    fn logical_label(&self, panel: &Panel) -> String {
+        panel.label().into()
+    }
+    fn permissions(&self, panel: &Panel) -> Permissions {
+        permissions(panel)
+    }
+    fn limits(&self, panel: &Panel) -> craft_ui::docking::PanelLimits {
+        self.inner.limits(panel)
+    }
+    fn icon(&self, panel: &Panel) -> Option<egui::ImageSource<'static>> {
+        Some(icons::source(panel.icon_name()))
+    }
+    fn floating_size(&self, panel: &Panel) -> Option<egui::Vec2> {
+        match panel {
+            Panel::PathInspector => Some(egui::vec2(640.0, 900.0)),
+            Panel::Hierarchy => Some(egui::vec2(300.0, 900.0)),
+            Panel::Properties => Some(egui::vec2(640.0, 640.0)),
+            _ => self.inner.floating_size(panel),
+        }
+    }
+    fn allow_native(&self, panel: &Panel) -> bool {
+        self.inner.allow_native(panel)
+    }
+    fn group_header_width(
+        &self,
+        _panels: &[Panel],
+        active: &Panel,
+        _floating: bool,
+        _strip_width: f32,
+    ) -> f32 {
+        panel_group_header_width(*active)
+    }
+    fn group_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        _panels: &[Panel],
+        active: &Panel,
+        floating: bool,
+    ) {
+        let t = theme::tokens(self.brightness);
+        let rect = egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(16.0, 16.0));
+        let menu = header_icon(ui, *active, "menu", "Panel menu", rect.center().x, &t);
+        egui::Popup::menu(&menu).show(|ui| {
+            if !floating {
+                let label = if self.view.maximized == Some(*active) {
+                    "Restore Frame Size"
+                } else {
+                    "Maximize Frame"
+                };
+                if ui.button(label).clicked() {
+                    queue_maximize_menu_action(ui.ctx(), *active);
+                    ui.close();
+                }
+            }
+            if ui
+                .checkbox(&mut self.view.auto_collapse, "Auto-Collapse Iconic Panels")
+                .clicked()
+            {
+                queue_header_action(ui.ctx(), HeaderAction::ToggleAutoCollapse);
+                ui.close();
+            }
+            if ui.button("Close Panel").clicked() {
+                queue_header_action(ui.ctx(), HeaderAction::Close(*active));
+                ui.close();
+            }
+        });
+    }
+}
+
+fn panel_group_header_width(active: Panel) -> f32 {
+    if active == Panel::Canvas { 0.0 } else { 28.0 }
+}
+
+/// The active document tab inside the protected, stripless canvas frame.
+fn document_strip(ui: &mut egui::Ui, brightness: Brightness) {
+    let t = theme::tokens(brightness);
+    let (strip, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 35.0), egui::Sense::hover());
+    ui.painter().rect_filled(strip, 0.0, t.tab_strip);
+    ui.painter().line_segment(
+        [strip.left_bottom(), strip.right_bottom()],
+        egui::Stroke::new(1.0, t.border),
+    );
+    let tab = egui::Rect::from_min_size(strip.min, egui::vec2(188.0_f32.min(strip.width()), 34.0));
+    ui.painter().rect_filled(tab, 0.0, t.panel);
+    ui.painter().line_segment(
+        [tab.right_top(), tab.right_bottom()],
+        egui::Stroke::new(1.0, t.border),
+    );
+    let label =
+        ui.painter()
+            .layout_no_wrap("placed.scdb".into(), theme::semibold(12.5), t.text_strong);
+    let close_before_title = cfg!(target_os = "macos");
+    let (close_x, title_left) = document_tab_positions(tab, close_before_title);
+    ui.painter().galley(
+        egui::pos2(title_left, tab.center().y - label.size().y / 2.0),
+        label,
+        t.text_strong,
+    );
+    let close =
+        egui::Rect::from_center_size(egui::pos2(close_x, tab.center().y), egui::vec2(12.0, 12.0));
+    let response = ui.interact(
+        close.expand(3.0),
+        ui.scope_id().with("close-document"),
+        egui::Sense::click(),
+    );
+    icons::paint(
+        ui,
+        "x",
+        close,
+        if response.hovered() {
+            t.text_strong
+        } else {
+            t.icon
+        },
+    );
+    if response.on_hover_text("Close window").clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+pub use craft_ui::docking::DockContent as PanelContent;
+pub use craft_ui::docking::DockOutput as PanelOutput;
+pub use craft_ui::docking::{DockError, DockEvent, Permissions};
+
+fn document_tab_positions(tab: egui::Rect, close_before_title: bool) -> (f32, f32) {
+    if close_before_title {
+        (tab.left() + 16.0, tab.left() + 32.0)
+    } else {
+        (tab.right() - 16.0, tab.left() + 14.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_close_shortcut_is_consumed_in_its_viewport() {
+        struct Empty;
+        impl DockContent<Panel> for Empty {
+            fn body(&mut self, _ui: &mut egui::Ui, _panel: &Panel) {}
+        }
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("detached-shortcut-test");
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let open = key(egui::Key::O);
+        let mut remaining = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                viewport_id: child,
+                viewports: [(child, egui::ViewportInfo::default())]
+                    .into_iter()
+                    .collect(),
+                events: vec![open.clone(), key(egui::Key::W)],
+                ..Default::default()
+            },
+            |ui| {
+                IconContent {
+                    inner: &mut Empty,
+                    brightness: Brightness::default(),
+                    view: DockView::default(),
+                }
+                .window_drawn(ui);
+                remaining = ui.input(|input| input.events.clone());
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(remaining, vec![open]);
+        assert!(
+            output
+                .viewport_output
+                .get(&child)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close))
+        );
+        assert!(
+            !output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close))
+        );
+    }
+
+    #[test]
+    fn saved_workspace_rejects_nested_unknown_and_missing_fields() {
+        let source = Workspace::default().to_json().expect("encode workspace");
+        let original: serde_json::Value = serde_json::from_str(&source).expect("workspace JSON");
+        for path in [
+            "/layout/root/Split",
+            "/layout/root/Split/second/Dock/columns/0",
+            "/layout/root/Split/second/Dock/columns/0/groups/0",
+        ] {
+            let mut value = original.clone();
+            value
+                .pointer_mut(path)
+                .expect("nested object")
+                .as_object_mut()
+                .expect("object")
+                .insert("future".into(), serde_json::json!(true));
+            let error = Workspace::from_json(&value.to_string()).expect_err("unknown field");
+            assert_eq!(error, format!("unknown workspace{path} field `future`"));
+        }
+        let mut value = original;
+        let path = "/layout/root/Split/second/Dock/columns/0";
+        value
+            .pointer_mut(path)
+            .expect("column")
+            .as_object_mut()
+            .expect("object")
+            .remove("iconic");
+        assert_eq!(
+            Workspace::from_json(&value.to_string()).expect_err("missing field"),
+            format!("missing workspace{path} field `iconic`")
+        );
+    }
+
+    #[test]
+    fn hierarchy_shared_flyout_uses_preferred_height() {
+        struct Empty;
+        impl DockContent<Panel> for Empty {
+            fn body(&mut self, _ui: &mut egui::Ui, _panel: &Panel) {}
+        }
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        icons::install(&ctx);
+        for _ in 0..3 {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1046.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_with(
+                        ui,
+                        &Workspace::default(),
+                        &mut Empty,
+                        Brightness::MediumDark,
+                        DockView {
+                            raise: Some(Panel::Hierarchy),
+                            ..DockView::default()
+                        },
+                    );
+                },
+            );
+            frame.textures_delta.clear();
+        }
+        let rect = ctx
+            .memory(|memory| {
+                memory.area_rect(egui::Id::unique("siliconcraft-workspace").with("flyout"))
+            })
+            .expect("shared hierarchy flyout");
+        assert!(
+            rect.height() >= 700.0,
+            "hierarchy fills available height: {rect:?}"
+        );
+        assert!(
+            rect.bottom() <= 760.0,
+            "flyout remains in workspace: {rect:?}"
+        );
+    }
+
+    #[test]
+    fn floating_hierarchy_moves_resizes_and_returns_to_dock() {
+        let mut workspace = Workspace::default();
+        workspace
+            .apply_actions([Action::Float {
+                panel: Panel::Hierarchy,
+                rect: [300.0, 150.0, 300.0, 400.0],
+            }])
+            .expect("float hierarchy");
+        assert_eq!(
+            workspace.layout().floating[0].rect,
+            [300.0, 150.0, 300.0, 400.0]
+        );
+        workspace
+            .apply_actions([Action::MoveFloating {
+                panel: Panel::Hierarchy,
+                rect: [200.0, 100.0, 420.0, 640.0],
+            }])
+            .expect("move and resize hierarchy");
+        assert_eq!(
+            workspace.layout().floating[0].rect,
+            [200.0, 100.0, 420.0, 640.0]
+        );
+        let saved = Workspace::from_json(&workspace.to_json().expect("save workspace"))
+            .expect("restore workspace");
+        assert_eq!(
+            saved.layout().floating[0].rect,
+            [200.0, 100.0, 420.0, 640.0]
+        );
+        workspace
+            .apply_actions([Action::Move {
+                panel: Panel::Hierarchy,
+                anchor: Panel::PathInspector,
+                placement: craft_ui::docking::Placement::Tab {
+                    before: Some(Panel::PathInspector),
+                },
+            }])
+            .expect("dock hierarchy");
+        assert_eq!(workspace.layout().floating, []);
+        assert!(
+            workspace
+                .layout()
+                .root
+                .as_ref()
+                .is_some_and(|root| node_contains(root, Panel::Hierarchy))
+        );
+    }
+
+    #[test]
+    fn panel_header_matches_source_menu_only_width() {
+        assert_eq!(panel_group_header_width(Panel::Layers), 28.0);
+        assert_eq!(panel_group_header_width(Panel::Canvas), 0.0);
+    }
+
+    #[test]
+    fn document_tab_close_uses_platform_source_offset() {
+        let tab = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(188.0, 34.0));
+        assert_eq!(document_tab_positions(tab, true), (26.0, 42.0));
+        assert_eq!(document_tab_positions(tab, false), (182.0, 24.0));
+    }
+}

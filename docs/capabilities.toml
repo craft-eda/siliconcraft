@@ -1330,7 +1330,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "No GUI crate"
+note = "Native Craft workstation with fixture layout, path inspector and histogram panels; no live design connection"
 
 [[capability]]
 area = "GUI and visualisation"

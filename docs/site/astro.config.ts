@@ -134,6 +134,7 @@ export default defineConfig({
                 "design/tools-and-ui/command-help",
                 "design/tools-and-ui/interactive-shell",
                 "design/tools-and-ui/terminal-dashboard",
+                "design/tools-and-ui/native-workstation",
               ],
             },
           ],

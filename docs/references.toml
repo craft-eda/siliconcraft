@@ -15,6 +15,14 @@
 
 # Standards and format references
 
+[craft-libs-ui]
+title = "craft-libs"
+url = "https://github.com/storytold/craft-libs/tree/b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd"
+
+[craft-application-ui]
+title = "VectorCraft"
+url = "https://github.com/storytold/vectorcraft/tree/9997ff021503e4f323f084fb7e64618d209d0126/crates/ui-egui/src"
+
 [ieee1800-2023]
 title = "IEEE Standard for SystemVerilog: Unified Hardware Design, Specification, and Verification Language"
 venue = "IEEE Std 1800-2023"

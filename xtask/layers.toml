@@ -22,8 +22,12 @@
 "sc-place" = 3
 "sc-app" = 4
 "sc-cli" = 5
+"sc-render" = 6
+"sc-craft-adapter" = 6
+"sc-ui" = 6
 
 [same-layer]
+"sc-ui" = ["sc-render", "sc-craft-adapter"]
 "sc-api" = ["sc-core"]
 "sc-db" = ["sc-mmap"]
 "sc-word" = ["sc-db"]
