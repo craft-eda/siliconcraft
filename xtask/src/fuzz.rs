@@ -25,6 +25,8 @@ pub enum Target {
     Def,
     /// The Word IR text reader.
     WordText,
+    /// The Bit IR text reader.
+    BitText,
     /// The AIGER reader.
     Aiger,
     /// The RTL exchange reader.
@@ -39,7 +41,7 @@ pub enum Target {
 impl Target {
     /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
-    const ALL: [Target; 12] = [
+    const ALL: [Target; 13] = [
         Target::Liberty,
         Target::BusExpansion,
         Target::Lef,
@@ -49,6 +51,7 @@ impl Target {
         Target::Bookshelf,
         Target::Def,
         Target::WordText,
+        Target::BitText,
         Target::Aiger,
         Target::RtlExchange,
         Target::Checkpoint,
@@ -65,6 +68,7 @@ impl Target {
             Target::Bookshelf => "bookshelf",
             Target::Def => "def",
             Target::WordText => "word_text",
+            Target::BitText => "bit_text",
             Target::Aiger => "aiger",
             Target::RtlExchange => "rtl_exchange",
             Target::Checkpoint => "checkpoint",

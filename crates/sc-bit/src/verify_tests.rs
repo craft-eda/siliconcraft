@@ -16,7 +16,7 @@ fn lc(n: u32) -> LibCellId {
     LibCellId::new(n)
 }
 
-fn regions(n: u32) -> DpRegionTable {
+pub(crate) fn regions(n: u32) -> DpRegionTable {
     let mut t = DpRegionTable::default();
     for _ in 0..n {
         t.name.push(NameId::new(0));
@@ -727,7 +727,7 @@ fn verifier_survives_out_of_range_values() {
 // ---- the builder's normal output always verifies ----
 
 #[derive(Clone, Debug)]
-enum Op {
+pub(crate) enum Op {
     Input,
     And(usize, usize, bool, bool, Option<u8>),
     Xor(usize, usize, bool, bool, Option<u8>),
@@ -746,7 +746,7 @@ enum Op {
     SetFanin(usize, usize, usize, bool),
 }
 
-fn op() -> impl Strategy<Value = Op> {
+pub(crate) fn op() -> impl Strategy<Value = Op> {
     let r = proptest::option::of(0u8..2);
     let ix = 0usize..64;
     prop_oneof![
@@ -790,7 +790,7 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-struct Run {
+pub(crate) struct Run {
     m: BModuleId,
     /// The module an `inst` op instantiates, when allowed.
     callee: Option<BModuleId>,
@@ -973,6 +973,33 @@ impl Run {
     }
 }
 
+/// A Bit IR of two modules built from the operations: the callee `leaf` and the caller `top`,
+/// which is never instantiated and so may have tri-state ports. The regions 0 and 1 tag the
+/// first module, 2 and 3 the second.
+pub(crate) fn generated(ops0: &[Op], ops1: &[Op]) -> BitIr {
+    let mut ir = BitIr::new();
+    let m0 = ir.add_module("leaf");
+    let m1 = ir.add_module("top");
+    let new_run = |m, callee, region_base, tri| Run {
+        m,
+        callee,
+        region_base,
+        tri,
+        bits: BTreeMap::new(),
+        seqs: Vec::new(),
+    };
+    // The callee is built first and is never a tri-state module.
+    let mut r0 = new_run(m0, None, 0, false);
+    for o in ops0 {
+        r0.apply(&mut ir, o);
+    }
+    let mut r1 = new_run(m1, Some(m0), 2, true);
+    for o in ops1 {
+        r1.apply(&mut ir, o);
+    }
+    ir
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
@@ -981,18 +1008,7 @@ proptest! {
         ops0 in proptest::collection::vec(op(), 0..30),
         ops1 in proptest::collection::vec(op(), 0..40),
     ) {
-        let mut ir = BitIr::new();
-        let m0 = ir.add_module("leaf");
-        let m1 = ir.add_module("top");
-        let new_run = |m, callee, region_base, tri| Run {
-            m, callee, region_base, tri, bits: BTreeMap::new(), seqs: Vec::new(),
-        };
-        // The callee is built first and is never a tri-state module. The caller is never
-        // instantiated, so it may have tri-state ports.
-        let mut r0 = new_run(m0, None, 0, false);
-        for o in &ops0 { r0.apply(&mut ir, o); }
-        let mut r1 = new_run(m1, Some(m0), 2, true);
-        for o in &ops1 { r1.apply(&mut ir, o); }
+        let ir = generated(&ops0, &ops1);
         let r = verify(&ir, &regions(4));
         prop_assert!(r.is_ok(), "{:?}", r.diags.iter().map(|d| (d.code().as_str(), d.message.clone())).collect::<Vec<_>>());
     }

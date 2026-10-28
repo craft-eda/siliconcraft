@@ -77,6 +77,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bit_text"
+path = "fuzz_targets/bit_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aiger"
 path = "fuzz_targets/aiger.rs"
 test = false

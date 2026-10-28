@@ -9,15 +9,17 @@ publish.workspace = true
 workspace = true
 
 [features]
-testing = []
+testing = ["sc-irtext/testing"]
 
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-irtext = { path = "../sc-irtext" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+sc-irtext = { path = "../sc-irtext", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 proptest = "1.12.0"
 tempfile = "3.27.0"

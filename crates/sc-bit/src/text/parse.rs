@@ -1,0 +1,759 @@
+//! The text reader: tokens to a syntax tree, names to indexes, then the IR.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::{DpRegionId, LibCellId};
+use sc_db::Txn;
+use sc_irtext::cursor::{Cursor, Name, RegionDecl};
+use sc_irtext::regions::{self, Regions};
+use sc_irtext::{Span, TextError, Tok, check_layout, error_at, lex};
+
+use super::{MAX_TEXT_BYTES, cell_kind_from_text, dialect};
+use crate::codes::{BIT0601, BIT0602, BIT0603, BIT0604, BIT0605, BIT0606};
+use crate::ids::{BModuleId, NONE};
+use crate::ir::BitIr;
+use crate::kind::{ASYNC_SETS, CellKind, NodeKind, SYNC_SETS};
+use crate::lit::Lit;
+use crate::verify::verify;
+
+// ----- syntax tree -----
+
+/// A literal as written: `%name` or `~%name`.
+#[derive(Clone, Copy)]
+struct LitRef<'a> {
+    name: &'a str,
+    compl: bool,
+    span: Span,
+}
+
+/// A control with its polarity of action: `set` is true.
+type Ctrl<'a> = (bool, LitRef<'a>);
+
+enum Body<'a> {
+    Input {
+        name: String,
+        bit: u32,
+    },
+    Gate {
+        kind: NodeKind,
+        ops: [LitRef<'a>; 2],
+    },
+    Dff {
+        name: String,
+        clk: LitRef<'a>,
+        d: LitRef<'a>,
+        en: Option<LitRef<'a>>,
+        async_ctrl: Option<Ctrl<'a>>,
+        sync_ctrl: Option<Ctrl<'a>>,
+    },
+    Latch {
+        name: String,
+        en: LitRef<'a>,
+        d: LitRef<'a>,
+    },
+    ClockGate {
+        name: String,
+        clk: LitRef<'a>,
+        en: LitRef<'a>,
+        te: LitRef<'a>,
+    },
+    Cell {
+        kind: CellKind,
+        lib: u32,
+        ins: Vec<LitRef<'a>>,
+    },
+    Fixed {
+        lib: u32,
+        name: String,
+        ins: Vec<(u16, LitRef<'a>)>,
+        outs: Vec<u16>,
+    },
+    Inst {
+        callee: String,
+        callee_span: Span,
+        name: String,
+        ins: Vec<LitRef<'a>>,
+    },
+    Output {
+        name: String,
+        bit: u32,
+        driver: LitRef<'a>,
+    },
+    Tri {
+        name: String,
+        bit: u32,
+        en: LitRef<'a>,
+        data: LitRef<'a>,
+        lib: u32,
+    },
+}
+
+struct Line<'a> {
+    results: Vec<Name<'a>>,
+    body: Body<'a>,
+    region: Option<(u32, Span)>,
+}
+
+struct ModuleAst<'a> {
+    name: String,
+    name_span: Span,
+    /// The number of nodes the lines make, not counting node 0.
+    nodes: u32,
+    lines: Vec<Line<'a>>,
+}
+
+struct Ast<'a> {
+    regions: Vec<RegionDecl>,
+    modules: Vec<ModuleAst<'a>>,
+}
+
+// ----- syntax -----
+
+/// The cursor of the shared toolkit, with the syntax of the Bit IR on top.
+struct P<'a> {
+    c: Cursor<'a>,
+    /// The number the next node of the module must get.
+    next: u32,
+}
+
+impl<'a> std::ops::Deref for P<'a> {
+    type Target = Cursor<'a>;
+
+    fn deref(&self) -> &Cursor<'a> {
+        &self.c
+    }
+}
+
+impl<'a> std::ops::DerefMut for P<'a> {
+    fn deref_mut(&mut self) -> &mut Cursor<'a> {
+        &mut self.c
+    }
+}
+
+type R<T> = Result<T, TextError>;
+
+fn fail<T>(span: Span, msg: impl Into<String>) -> R<T> {
+    Err(TextError {
+        code: BIT0601,
+        span,
+        msg: msg.into(),
+    })
+}
+
+/// The number of a node name such as `12`; none for any other spelling.
+fn local(name: &str) -> Option<u32> {
+    if name.is_empty()
+        || !name.bytes().all(|b| b.is_ascii_digit())
+        || (name.len() > 1 && name.starts_with('0'))
+    {
+        return None;
+    }
+    name.parse().ok()
+}
+
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+impl<'a> P<'a> {
+    fn ast(&mut self) -> R<Ast<'a>> {
+        self.header("sc.bit", 1, &BIT0604)?;
+        let mut ast = Ast {
+            regions: Vec::new(),
+            modules: Vec::new(),
+        };
+        loop {
+            let t = self.peek().clone();
+            if t.tok == Tok::Eof {
+                return Ok(ast);
+            }
+            if t.tok == Tok::Newline {
+                return fail(t.span, "blank lines are not allowed");
+            }
+            if self.is_ident("dp_region") {
+                if !ast.modules.is_empty() {
+                    return fail(t.span, "`dp_region` lines come before the modules");
+                }
+                self.pos += 1;
+                ast.regions.push(self.region_decl()?);
+            } else if self.is_ident("module") {
+                self.pos += 1;
+                ast.modules.push(self.module()?);
+            } else {
+                return fail(t.span, "expected `dp_region` or `module`");
+            }
+        }
+    }
+
+    fn module(&mut self) -> R<ModuleAst<'a>> {
+        let (name, name_span) = self.string("the module name")?;
+        self.expect(&Tok::LBrace, "`{`")?;
+        self.end_of_line()?;
+        self.next = 1;
+        let mut lines = Vec::new();
+        loop {
+            let t = self.peek().clone();
+            match t.tok {
+                Tok::Newline => return fail(t.span, "blank lines are not allowed"),
+                Tok::RBrace => {
+                    self.pos += 1;
+                    self.end_of_line()?;
+                    return Ok(ModuleAst {
+                        name,
+                        name_span,
+                        nodes: self.next - 1,
+                        lines,
+                    });
+                }
+                Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
+                _ => lines.push(self.line()?),
+            }
+        }
+    }
+
+    /// A node a line makes: it must be the next number.
+    fn result(&mut self) -> R<Name<'a>> {
+        let n = self.value()?;
+        if local(n.name) != Some(self.next) {
+            return fail(
+                n.span,
+                format!("nodes are numbered in order: expected `%{}`", self.next),
+            );
+        }
+        self.next = self.next.saturating_add(1);
+        Ok(n)
+    }
+
+    fn lit(&mut self) -> R<LitRef<'a>> {
+        let compl = self.peek().tok == Tok::Tilde;
+        if compl {
+            self.pos += 1;
+        }
+        let n = self.value()?;
+        Ok(LitRef {
+            name: n.name,
+            compl,
+            span: n.span,
+        })
+    }
+
+    /// The word `word`.
+    fn keyword(&mut self, word: &str) -> R<()> {
+        let t = self.bump();
+        if t.tok == Tok::Ident && self.text(t.span) == word {
+            Ok(())
+        } else {
+            fail(t.span, format!("expected `{word}`"))
+        }
+    }
+
+    /// `kw L`.
+    fn keyed(&mut self, word: &str) -> R<LitRef<'a>> {
+        self.keyword(word)?;
+        self.lit()
+    }
+
+    /// `set L` or `reset L` after the word `kw`, when the word is next.
+    fn ctrl(&mut self, kw: &str) -> R<Option<Ctrl<'a>>> {
+        if !self.eat_ident(kw) {
+            return Ok(None);
+        }
+        let t = self.bump();
+        let set = match (&t.tok, self.text(t.span)) {
+            (Tok::Ident, "set") => true,
+            (Tok::Ident, "reset") => false,
+            _ => return fail(t.span, "expected `set` or `reset`"),
+        };
+        Ok(Some((set, self.lit()?)))
+    }
+
+    /// `(` and `)` around zero or more items.
+    fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.expect(&Tok::LParen, "`(`")?;
+        let mut v = Vec::new();
+        if self.peek().tok != Tok::RParen {
+            v.push(item(self)?);
+            while self.peek().tok == Tok::Comma {
+                self.pos += 1;
+                v.push(item(self)?);
+            }
+        }
+        self.expect(&Tok::RParen, "`)`")?;
+        Ok(v)
+    }
+
+    /// A master pin number.
+    fn pin(&mut self) -> R<u16> {
+        let (n, span) = self.dec("a master pin number")?;
+        u16::try_from(n).map_err(|_| TextError {
+            code: BIT0605,
+            span,
+            msg: "a master pin is at most 65535".to_owned(),
+        })
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per kind of line")]
+    fn line(&mut self) -> R<Line<'a>> {
+        let first = self.peek().span;
+        let mut results = Vec::new();
+        if self.peek().tok == Tok::Value {
+            results.push(self.result()?);
+            while self.peek().tok == Tok::Comma {
+                self.pos += 1;
+                results.push(self.result()?);
+            }
+            self.expect(&Tok::Eq, "`=`")?;
+        }
+        let t = self.bump();
+        let word = if t.tok == Tok::Ident {
+            self.text(t.span)
+        } else {
+            ""
+        };
+        let (body, want) = match word {
+            "input" => {
+                let (name, _) = self.string("the port name")?;
+                let (bit, _) = self.dec("a bit number")?;
+                (Body::Input { name, bit }, Some(1))
+            }
+            "and" | "xor" => {
+                let a = self.lit()?;
+                self.expect(&Tok::Comma, "`,`")?;
+                let b = self.lit()?;
+                let kind = if word == "and" {
+                    NodeKind::And
+                } else {
+                    NodeKind::Xor
+                };
+                (Body::Gate { kind, ops: [a, b] }, Some(1))
+            }
+            "dff" => {
+                let (name, _) = self.string("the flop name")?;
+                let clk = self.keyed("clk")?;
+                let d = self.keyed("d")?;
+                let en = if self.eat_ident("en") {
+                    Some(self.lit()?)
+                } else {
+                    None
+                };
+                let async_ctrl = self.ctrl("async")?;
+                let sync_ctrl = self.ctrl("sync")?;
+                (
+                    Body::Dff {
+                        name,
+                        clk,
+                        d,
+                        en,
+                        async_ctrl,
+                        sync_ctrl,
+                    },
+                    Some(1),
+                )
+            }
+            "latch" => {
+                let (name, _) = self.string("the latch name")?;
+                let en = self.keyed("en")?;
+                let d = self.keyed("d")?;
+                (Body::Latch { name, en, d }, Some(1))
+            }
+            "clock_gate" => {
+                let (name, _) = self.string("the clock gate name")?;
+                let clk = self.keyed("clk")?;
+                let en = self.keyed("en")?;
+                let te = self.keyed("te")?;
+                (Body::ClockGate { name, clk, en, te }, Some(1))
+            }
+            "fixed" => {
+                self.keyword("lib")?;
+                let (lib, _) = self.dec("a library cell number")?;
+                let (name, _) = self.string("the cell name")?;
+                let ins = self.list(|p| {
+                    let pin = p.pin()?;
+                    Ok((pin, p.lit()?))
+                })?;
+                self.expect(&Tok::Arrow, "`->`")?;
+                let outs = self.list(Self::pin)?;
+                let n = outs.len();
+                (
+                    Body::Fixed {
+                        lib,
+                        name,
+                        ins,
+                        outs,
+                    },
+                    // The count of results is checked against the output pins below.
+                    Some(n),
+                )
+            }
+            "inst" => {
+                let (callee, callee_span) = self.string("the module name")?;
+                let (name, _) = self.string("the instance name")?;
+                let ins = self.list(Self::lit)?;
+                (
+                    Body::Inst {
+                        callee,
+                        callee_span,
+                        name,
+                        ins,
+                    },
+                    None,
+                )
+            }
+            "output" => {
+                let (name, _) = self.string("the port name")?;
+                let (bit, _) = self.dec("a bit number")?;
+                let driver = self.lit()?;
+                (Body::Output { name, bit, driver }, Some(0))
+            }
+            "tri" => {
+                let (name, _) = self.string("the port name")?;
+                let (bit, _) = self.dec("a bit number")?;
+                let en = self.keyed("en")?;
+                let data = self.keyed("data")?;
+                self.keyword("lib")?;
+                let (lib, _) = self.dec("a library cell number")?;
+                (
+                    Body::Tri {
+                        name,
+                        bit,
+                        en,
+                        data,
+                        lib,
+                    },
+                    Some(0),
+                )
+            }
+            _ => match cell_kind_from_text(word).filter(|k| *k != CellKind::Fixed) {
+                Some(kind) => {
+                    self.keyword("lib")?;
+                    let (lib, _) = self.dec("a library cell number")?;
+                    let ins = self.list(Self::lit)?;
+                    (Body::Cell { kind, lib, ins }, None)
+                }
+                None => {
+                    return fail(
+                        t.span,
+                        "expected a line kind such as `and`, `dff` or `output`",
+                    );
+                }
+            },
+        };
+        if let Some(n) = want
+            && results.len() != n
+        {
+            let end = self.toks[self.pos - 1].span;
+            let span = Span {
+                start: first.start,
+                end: end.end,
+            };
+            return if matches!(body, Body::Fixed { .. }) {
+                fail(
+                    span,
+                    format!(
+                        "the line names {} nodes and {} output pins",
+                        results.len(),
+                        n
+                    ),
+                )
+            } else {
+                fail(
+                    span,
+                    format!(
+                        "this line makes {}, the line names {}",
+                        plural(n, "node"),
+                        results.len()
+                    ),
+                )
+            };
+        }
+        let region = self.region_tag();
+        self.end_of_line()?;
+        Ok(Line {
+            results,
+            body,
+            region,
+        })
+    }
+}
+
+// ----- names -----
+
+/// What a line needs from the name pass.
+#[derive(Clone, Copy, Default)]
+struct Resolved {
+    region: Option<usize>,
+    callee: Option<u32>,
+}
+
+/// Resolves the names of the tree: nodes, regions and callees. Returns per module and line
+/// what the build needs, or every diagnostic.
+fn resolve(ast: &Ast<'_>, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let mut regions = Regions::declare(&ast.regions, &BIT0603, file, &mut diags);
+    let mut modules: BTreeMap<&str, u32> = BTreeMap::new();
+    for (i, m) in ast.modules.iter().enumerate() {
+        match modules.entry(m.name.as_str()) {
+            Entry::Occupied(_) => diags.push(error_at(
+                BIT0603,
+                m.name_span,
+                file,
+                format!("module {:?} is defined twice", m.name),
+            )),
+            Entry::Vacant(v) => {
+                v.insert(u32::try_from(i).unwrap_or(NONE));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for m in &ast.modules {
+        let mut lines = Vec::new();
+        for l in &m.lines {
+            for r in refs(&l.body) {
+                if local(r.name).is_none_or(|k| k > m.nodes) {
+                    diags.push(error_at(
+                        BIT0602,
+                        r.span,
+                        file,
+                        format!("`%{}` is not defined in module {:?}", r.name, m.name),
+                    ));
+                }
+            }
+            let region = l
+                .region
+                .and_then(|(k, span)| regions.use_key(k, span, &BIT0602, file, &mut diags));
+            let mut callee = None;
+            if let Body::Inst {
+                callee: name,
+                callee_span,
+                ..
+            } = &l.body
+            {
+                match modules.get(name.as_str()) {
+                    Some(i) => callee = Some(*i),
+                    None => diags.push(error_at(
+                        BIT0602,
+                        *callee_span,
+                        file,
+                        format!("there is no module {name:?}"),
+                    )),
+                }
+            }
+            lines.push(Resolved { region, callee });
+        }
+        out.push(lines);
+    }
+    regions.report_unused(&BIT0606, "node or cell", file, &mut diags);
+    if diags.is_empty() {
+        Ok(out)
+    } else {
+        Err(diags)
+    }
+}
+
+/// The literals a body names, in text order.
+fn refs<'a>(body: &Body<'a>) -> Vec<LitRef<'a>> {
+    match body {
+        Body::Input { .. } => vec![],
+        Body::Gate { ops, .. } => ops.to_vec(),
+        Body::Dff {
+            clk,
+            d,
+            en,
+            async_ctrl,
+            sync_ctrl,
+            ..
+        } => {
+            let mut v = vec![*clk, *d];
+            v.extend(*en);
+            v.extend(async_ctrl.map(|c| c.1));
+            v.extend(sync_ctrl.map(|c| c.1));
+            v
+        }
+        Body::Latch { en, d, .. } => vec![*en, *d],
+        Body::ClockGate { clk, en, te, .. } => vec![*clk, *en, *te],
+        Body::Cell { ins, .. } | Body::Inst { ins, .. } => ins.clone(),
+        Body::Fixed { ins, .. } => ins.iter().map(|p| p.1).collect(),
+        Body::Output { driver, .. } => vec![*driver],
+        Body::Tri { en, data, .. } => vec![*en, *data],
+    }
+}
+
+// ----- build -----
+
+/// Builds the IR. The tree resolved without errors, so every lookup succeeds.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of line")]
+fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -> BitIr {
+    let mut ir = BitIr::new();
+    let mods: Vec<BModuleId> = ast.modules.iter().map(|m| ir.add_module(&m.name)).collect();
+    for ((m, ast_m), lines) in mods.iter().zip(&ast.modules).zip(resolved) {
+        // The nodes of the module are consecutive: local number k is node `base + k - 1`.
+        let base = ir.nodes.alive.len();
+        let raw = |r: &LitRef<'_>| -> u32 {
+            let k = local(r.name).unwrap_or(0);
+            let node = if k == 0 { 0 } else { base.wrapping_add(k - 1) };
+            node.wrapping_shl(1) | u32::from(r.compl)
+        };
+        let ctrl = |c: Option<Ctrl<'_>>| c.map_or(NONE, |c| raw(&c.1));
+        for (l, r) in ast_m.lines.iter().zip(lines) {
+            let dp = r.region.and_then(|i| region_ids.get(i).copied());
+            let n_out = u32::try_from(l.results.len()).unwrap_or(u32::MAX);
+            match &l.body {
+                Body::Input { name, bit } => {
+                    ir.raw_input(*m, name, *bit, dp);
+                }
+                Body::Gate { kind, ops } => {
+                    ir.raw_gate(*m, *kind, [raw(&ops[0]), raw(&ops[1])], dp);
+                }
+                Body::Dff {
+                    name,
+                    clk,
+                    d,
+                    en,
+                    async_ctrl,
+                    sync_ctrl,
+                } => {
+                    let mut flags = 0;
+                    if matches!(async_ctrl, Some((true, _))) {
+                        flags |= ASYNC_SETS;
+                    }
+                    if matches!(sync_ctrl, Some((true, _))) {
+                        flags |= SYNC_SETS;
+                    }
+                    ir.raw_seq(
+                        *m,
+                        NodeKind::Dff,
+                        [raw(clk), en.as_ref().map_or(NONE, raw)],
+                        raw(d),
+                        ctrl(*async_ctrl),
+                        ctrl(*sync_ctrl),
+                        flags,
+                        name,
+                        dp,
+                    );
+                }
+                Body::Latch { name, en, d } => {
+                    ir.raw_seq(
+                        *m,
+                        NodeKind::Latch,
+                        [raw(en), NONE],
+                        raw(d),
+                        NONE,
+                        NONE,
+                        0,
+                        name,
+                        dp,
+                    );
+                }
+                Body::ClockGate { name, clk, en, te } => {
+                    ir.raw_seq(
+                        *m,
+                        NodeKind::ClockGate,
+                        [raw(clk), raw(en)],
+                        raw(te),
+                        NONE,
+                        NONE,
+                        0,
+                        name,
+                        dp,
+                    );
+                }
+                Body::Cell { kind, lib, ins } => {
+                    let lits: Vec<Lit> = ins.iter().map(|i| Lit::from_raw(raw(i))).collect();
+                    ir.raw_cell(*m, *kind, LibCellId::new(*lib), &lits, n_out, dp);
+                }
+                Body::Fixed {
+                    lib,
+                    name,
+                    ins,
+                    outs,
+                } => {
+                    let pins: Vec<(u16, Lit)> = ins
+                        .iter()
+                        .map(|(p, i)| (*p, Lit::from_raw(raw(i))))
+                        .collect();
+                    ir.raw_fixed_cell(*m, LibCellId::new(*lib), name, &pins, outs, dp);
+                }
+                Body::Inst { name, ins, .. } => {
+                    let lits: Vec<Lit> = ins.iter().map(|i| Lit::from_raw(raw(i))).collect();
+                    let callee = BModuleId::new(r.callee.unwrap_or(NONE));
+                    ir.raw_inst(*m, callee, name, &lits, n_out);
+                }
+                Body::Output { name, bit, driver } => {
+                    ir.raw_output(*m, name, *bit, raw(driver));
+                }
+                Body::Tri {
+                    name,
+                    bit,
+                    en,
+                    data,
+                    lib,
+                } => {
+                    ir.raw_tri_output(
+                        *m,
+                        name,
+                        *bit,
+                        Lit::from_raw(raw(en)),
+                        Lit::from_raw(raw(data)),
+                        LibCellId::new(*lib),
+                    );
+                }
+            }
+        }
+    }
+    ir
+}
+
+/// Reads a Bit IR from its text form.
+///
+/// The text must be in the canonical form of [`print()`](super::print()): single spaces, two
+/// spaces of indent in a module, `\n` line ends (the last line too), the nodes of a module
+/// numbered `%1`, `%2`, ... in order, and the `dp_region` lines before the modules. A literal
+/// may name a node that a later line makes, and an instance may name a module that comes
+/// later. Region numbers are free. `file` names the text in the locations of diagnostics.
+///
+/// The verifier runs on the result. A region the text declares is created in `txn` only when
+/// the verifier finds no error, so a failing call leaves `txn` as it was. A declared region
+/// that no node or cell uses is an error (`BIT0606`).
+///
+/// # Errors
+/// `BIT0601` syntax (including every deviation from the canonical form), `BIT0602` unknown
+/// name, `BIT0603` name defined twice, `BIT0604` missing or unsupported header, `BIT0605` a
+/// limit is exceeded, `BIT0606` an unused region: each with a span of the text. Then every
+/// diagnostic of the verifier.
+pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Diagnostic>> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(vec![error_at(
+            BIT0605,
+            Span::from_range(0, 0),
+            file,
+            format!(
+                "the text has {} bytes, the limit is {MAX_TEXT_BYTES}",
+                text.len()
+            ),
+        )]);
+    }
+    let one = |e: TextError| vec![e.diag(file)];
+    let dialect = dialect();
+    let toks = lex(text, &dialect).map_err(one)?;
+    let ast = P {
+        c: Cursor::new(text, &toks, BIT0601),
+        next: 1,
+    }
+    .ast()
+    .map_err(one)?;
+    check_layout(&toks, &dialect).map_err(one)?;
+    let resolved = resolve(&ast, file)?;
+    // Verify against a table with the new regions appended; the transaction changes only
+    // when the verifier finds no error.
+    let (table, planned) = regions::plan(txn, &ast.regions);
+    let ir = build(&ast, &resolved, &planned);
+    let report = verify(&ir, &table);
+    if !report.is_ok() {
+        return Err(report.diags);
+    }
+    let ids = regions::create(txn, &ast.regions);
+    // The transaction may skip rows, so the tags come from the IDs it returns.
+    Ok(build(&ast, &resolved, &ids))
+}

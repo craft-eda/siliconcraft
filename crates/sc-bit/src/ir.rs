@@ -511,13 +511,7 @@ impl BitIr {
         }
         self.check_port_bit(m, name, bit, BitPortDir::TriOut)?;
         self.check_lits(m, &[en, data])?;
-        let id = self.tris.alive.push(true);
-        self.tris.cell.push(cell.raw());
-        self.tris.data.push(data.raw());
-        self.tris.en.push(en.raw());
-        self.tris.module.push(m.raw());
-        self.push_port(m, name, bit, BitPortDir::TriOut, id);
-        Ok(TriId::new(id))
+        Ok(self.raw_tri_output(m, name, bit, en, data, cell))
     }
 
     /// Adds `a & b`. The fanins are stored in literal order. There is no hashing and no
@@ -769,29 +763,10 @@ impl BitIr {
         let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
         self.check_lits(m, &lits)?;
         let too_many = || Diagnostic::new(BIT0002, "a cell has more pins than a Bit IR holds");
-        let n_in = u32::try_from(inputs.len()).map_err(|_| too_many())?;
+        u32::try_from(inputs.len()).map_err(|_| too_many())?;
         let n_out = u32::try_from(outputs.len()).map_err(|_| too_many())?;
         self.room(n_out)?;
-        let name = self.intern(name);
-        let start = self.cells.master_pin.len();
-        for (pin, _) in inputs {
-            self.cells.master_pin.push(*pin);
-        }
-        for pin in outputs {
-            self.cells.master_pin.push(*pin);
-        }
-        let r = self.push_cell(
-            m,
-            CellKind::Fixed,
-            cell,
-            name,
-            &lits,
-            n_in,
-            n_out,
-            dp_region,
-        );
-        self.cells.master_start.set(r.0.raw(), start);
-        Ok(r)
+        Ok(self.raw_fixed_cell(m, cell, name, inputs, outputs, dp_region))
     }
 
     #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
@@ -875,7 +850,145 @@ impl BitIr {
         }
         self.check_lits(m, inputs)?;
         self.room(n_out)?;
+        Ok(self.raw_inst(m, callee, name, inputs, n_out))
+    }
+
+    // ---- unchecked builders ----
+    //
+    // The text reader builds rows in the order of the text, where a literal may name a node
+    // that does not exist yet, and leaves every rule to the verifier. These builders check
+    // nothing and never panic; they do keep the counters that the builder rules read.
+
+    /// Adds an input port bit and its node without any check.
+    pub(crate) fn raw_input(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        let port = self.ports.bit.len();
+        let node = self.push_node(m.raw(), NodeKind::Input, [port, 0], dp_region);
+        self.push_port(m, name, bit, BitPortDir::In, node.raw() << 1);
+        node
+    }
+
+    /// Adds an output port bit driven by the raw literal `driver`.
+    pub(crate) fn raw_output(&mut self, m: BModuleId, name: &str, bit: u32, driver: u32) {
+        self.push_port(m, name, bit, BitPortDir::Out, driver);
+    }
+
+    /// Adds a tri-state output port bit.
+    pub(crate) fn raw_tri_output(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        en: Lit,
+        data: Lit,
+        cell: LibCellId,
+    ) -> TriId {
+        let id = self.tris.alive.push(true);
+        self.tris.cell.push(cell.raw());
+        self.tris.data.push(data.raw());
+        self.tris.en.push(en.raw());
+        self.tris.module.push(m.raw());
+        self.push_port(m, name, bit, BitPortDir::TriOut, id);
+        TriId::new(id)
+    }
+
+    /// Adds an `and` or `xor` node with the given raw operands, as they are.
+    pub(crate) fn raw_gate(
+        &mut self,
+        m: BModuleId,
+        kind: NodeKind,
+        fanin: [u32; 2],
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        self.push_node(m.raw(), kind, fanin, dp_region)
+    }
+
+    /// Adds a sequential element and its node. The controls are raw literals, `NONE` for none.
+    #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
+    pub(crate) fn raw_seq(
+        &mut self,
+        m: BModuleId,
+        kind: NodeKind,
+        ctrl: [u32; 2],
+        data: u32,
+        async_: u32,
+        sync: u32,
+        flags: u8,
+        name: &str,
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        self.push_seq(m, kind, ctrl, data, async_, sync, flags, name, dp_region)
+            .1
+            .node()
+    }
+
+    /// Adds a cell that is not fixed with `n_out` output nodes.
+    pub(crate) fn raw_cell(
+        &mut self,
+        m: BModuleId,
+        kind: CellKind,
+        cell: LibCellId,
+        inputs: &[Lit],
+        n_out: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> CellId {
+        let name = self.intern("");
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+        self.push_cell(m, kind, cell, name, inputs, n_in, n_out, dp_region)
+            .0
+    }
+
+    /// Adds a fixed cell.
+    pub(crate) fn raw_fixed_cell(
+        &mut self,
+        m: BModuleId,
+        cell: LibCellId,
+        name: &str,
+        inputs: &[(u16, Lit)],
+        outputs: &[u16],
+        dp_region: Option<DpRegionId>,
+    ) -> (CellId, Vec<Lit>) {
+        let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+        let n_out = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
         let name = self.intern(name);
+        let start = self.cells.master_pin.len();
+        for (pin, _) in inputs {
+            self.cells.master_pin.push(*pin);
+        }
+        for pin in outputs {
+            self.cells.master_pin.push(*pin);
+        }
+        let r = self.push_cell(
+            m,
+            CellKind::Fixed,
+            cell,
+            name,
+            &lits,
+            n_in,
+            n_out,
+            dp_region,
+        );
+        self.cells.master_start.set(r.0.raw(), start);
+        r
+    }
+
+    /// Adds an instance with `n_out` output nodes.
+    pub(crate) fn raw_inst(
+        &mut self,
+        m: BModuleId,
+        callee: BModuleId,
+        name: &str,
+        inputs: &[Lit],
+        n_out: u32,
+    ) -> (BInstId, Vec<Lit>) {
+        let name = self.intern(name);
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
         let start = self.insts.pin_lit.len();
         for l in inputs {
             self.insts.pin_lit.push(l.raw());
@@ -885,16 +998,19 @@ impl BitIr {
         self.insts.module.push(m.raw());
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
-        self.mod_ports[callee.index()][3] += 1;
+        if let Some(c) = self.mod_ports.get_mut(callee.index()) {
+            c[3] += 1;
+        }
         let outs = (0..n_out)
             .map(|k| {
-                Lit::new(
-                    self.push_node(m.raw(), NodeKind::InstOut, [id, k], None),
-                    false,
+                Lit::from_raw(
+                    self.push_node(m.raw(), NodeKind::InstOut, [id, k], None)
+                        .raw()
+                        << 1,
                 )
             })
             .collect();
-        Ok((BInstId::new(id), outs))
+        (BInstId::new(id), outs)
     }
 
     // ---- queries ----

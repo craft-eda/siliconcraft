@@ -79,6 +79,57 @@ flowchart TD
 
 Sequential AIGs (latches, properties) are read and written but not converted to a module. Cut points and the job sidecar are not part of this conversion.
 
+**Text form.** `sc_bit::text::print(ir, design)` writes a Bit IR as canonical text and `sc_bit::text::parse(text, file, txn)` reads it back. It is a format for tests and debugging, not a published format, so it has no construct inventory. It is built on the toolkit `sc-irtext`, which the Word IR text form shares: the lexer, the string escapes, the layout rules, the header, region and attribute syntax and the region plan of a parse. The AIGER files lose names, cells and sequential kinds; the text form keeps them. The grammar is line based:
+
+```text
+sc.bit 1
+dp_region #0 "mac_0"
+module "leaf" {
+  %1 = input "x" 0
+  output "y" 0 %1
+}
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "clk" 0
+  %4 = and %1, ~%2 #0
+  %5 = xor %1, %2
+  %6 = dff "q[0]" clk %3 d %4 en ~%2 async set %1 sync reset %2 #0
+  %7 = latch "l[0]" en %3 d ~%5
+  %8 = clock_gate "icg" clk %3 en %1 te %2
+  %9, %10 = full_adder lib 0 (%1, %2, %3)
+  %11, %12 = fixed lib 2 "u_cg" (5 %1, 1 ~%2) -> (7, 3)
+  %13 = inst "leaf" "u0" (%4)
+  fixed lib 4 "u_sink" (0 %1) -> ()
+  output "y" 0 ~%6
+  output "y" 1 %0
+  tri "t" 0 en %1 data %2 lib 1
+}
+```
+
+Nodes are numbered per module: `%0` is the constant node, and the other nodes of a module are `%1`, `%2`, ... in the order of the lines that make them. A literal is `%k`, or `~%k` when the edge is complemented. A line that makes several nodes (a cell or an instance) lists them in pin or port order. The forms of a line, with `L` for a literal:
+
+| Line | Meaning |
+| --- | --- |
+| `%k = input "name" <bit>` | an input port bit and its node |
+| `%k = and L, L` and `%k = xor L, L` | the operands as stored, in literal order |
+| `%k = dff "name" clk L d L [en L] [async set\|reset L] [sync set\|reset L]` | a flop; `set` and `reset` say what the control does while it is active |
+| `%k = latch "name" en L d L` | a latch |
+| `%k = clock_gate "name" clk L en L te L` | a clock gate |
+| `%a, ... = full_adder lib N (L, L, L)` | a full adder; `half_adder` takes two inputs and `compressor_4_2` five |
+| `%a, ... = fixed lib N "name" (P L, ...) -> (P, ...)` | a fixed cell: each input is a master pin index and a literal, then the master pin of each output |
+| `%a, ... = inst "module" "name" (L, ...)` | an instance; a cell or instance with no output has no `=` |
+| `output "name" <bit> L` | an output port bit and its driver |
+| `tri "name" <bit> en L data L lib N` | a tri-state output port bit |
+
+`N` after `lib` is the number of the library cell in the library set. A line that makes nodes may end with a region tag `#k`, which is the datapath region of the node or cell. Strings use `\"`, `\\`, `\n` and `\xHH` (control bytes) as escapes and other UTF-8 as it is. The printer lists live modules in ID order. In a module it lists the live nodes in ID order, then the cells and instances without outputs, then the output and tri-state ports in port order. It numbers the regions that live nodes and cells use `#k` densely in region ID order, so the text of two equal values is the same.
+
+The parser accepts exactly this form: single spaces (none before `,`, `)`, `..` and the line end, none after `(` and `~`), two spaces of indent in a module, `\n` after every line including the last, no blank lines, decimal numbers without leading zeros, the nodes of a module numbered in order, and the `dp_region` lines before the modules. Anything else is `BIT0601` with a span. A literal may name a node that a later line makes, so a flop can read a node that comes after it, and an instance may name a module that comes later. A master pin is at most 65535 (`BIT0605`). Region numbers are free.
+
+`parse` runs the verifier against the region table with the declared regions appended and returns every diagnostic of the verifier on failure. It creates the regions in the transaction only when there is no error, so a failing call leaves the transaction as it was. A declared region that no node or cell uses is `BIT0606`, because the printer lists only used regions. A number in the text is stored as it is and never sizes an allocation. Memory use is bounded by the size of the text (`MAX_TEXT_BYTES`, 2^26 bytes, `BIT0605`).
+
+Codes: `BIT0601` syntax or non-canonical form, `BIT0602` a node, region or module that is not defined, `BIT0603` a module or region defined twice, `BIT0604` a missing or unsupported header, `BIT0605` a limit exceeded, `BIT0606` an unused region; each carries a span.
+
 **Storage.** Each table is a set of columns, one checkpoint section each, under the names `bit.<table>.<column>`. Element codes are pinned by tables, never by enum order: node kind 0 const0, 1 input, 2 and, 3 xor, 4 dff, 5 latch, 6 clock_gate, 7 cell_out, 8 inst_out; port direction 0 in, 1 out, 2 tri_out; cell kind 1 full_adder, 2 half_adder, 3 compressor_4_2, 4 fixed. The master pin pool stores each pin index in 32 bits; a value above 65535 is malformed. The `fanin` column holds two literals for `and` and `xor`, `[port, 0]` for an input, `[element, 0]` for a sequential node, `[cell, pin]` for a cell output and `[instance, index]` for an instance output. A port's `driver` is the node literal of an input, the driving literal of an output, or the tri-state port node ID. The loader checks every code, every range and every reference, and never the semantic rules. Node 0 must be alive, have fanin `[0, 0]` and no tag, and be the only constant. An input port is driven by the uncomplemented literal of an `input` node that names the port back, and the port of an `input` node is an `in` port of the same module. The index of an `inst_out` node is below the output count of the callee. The loader reads whole columns without allocating by a count from the file (a column length is data it has read). Strings are one pool, `bit.strings.offsets` plus `bit.strings.bytes`, and the interner is rebuilt on load.
 
 ## Evidence
@@ -100,6 +151,7 @@ Sequential AIGs (latches, properties) are read and written but not converted to 
   The summary has `w` outputs that each read `w` inputs, so its size and its use at the instance (one dependency per read input) grow as `w` squared. That part is the floor of the new time; the removed part is the cone search, `w` outputs times `2w` nodes.
 - `crates/sc-bit/src/aiger/tests.rs`: `spec_examples_read` (the examples of both references), `write_golden_bytes`, `varint_round_trip`, `header_forms`, `ascii_binary_agree`, `reencode_orders_topologically`, one test per reader code (`huge_counts_no_allocation`, `max_var_overflow_is_bit0201`, `count_exceeds_input`, `and_cycle`, `varint_overflow`, `truncated_binary` and the others), `deep_and_chain_no_stack_overflow` (1 000 000 ANDs read, reencoded and converted), `random_bytes_never_panic` and `mutated_examples_never_panic` (512 cases each), and the property tests `bit_aig_round_trip` (64 cases: a random module, to AIG, binary file, back to a module, exhaustive simulation equal, with input names in a random order and the symbol lines of the ASCII form shuffled) and `symbols_in_any_order_read_equal`.
 - `crates/sc-bit/src/ext_tests.rs`: `bit_checkpoint_round_trip` (every node kind, a cell, an instance, a tri-state port, second write byte-identical), `bit_edit_shares_unchanged_chunks` (70 000 nodes: chunk 0 shared, chunk 1 not), `bit_load_rejects_bad_codes`, `bit_load_rejects_bad_references`, `bit_load_rejects_dp_region_out_of_range`, `bit_load_rejects_input_port_mismatches`, `bit_load_rejects_bad_node_zero_and_inst_index` and `bit_load_never_panics_on_damage` (which also runs every edit on each value that loads, with a fixed cell and named elements in the damaged file), `fixed_cell_round_trip`, `fixed_cell_pin_rows_are_checked_by_the_loader` and `seq_names_round_trip`.
+- `crates/sc-bit/src/text/tests.rs`: `canonical_examples_round_trip`, `the_builder_prints_the_example_and_the_example_reads_as_the_builder_made_it`, `every_construct_has_an_example`, `forward_references_resolve`, `escaped_names_round_trip`, `printing_is_stable_and_skips_dead_rows`, `regions_are_numbered_densely_in_id_order`, `generated_ir_round_trips` (256 cases, fixed seed), `syntax_errors_have_spans`, `canonical_spacing_is_required`, `names_must_be_defined`, `names_must_be_unique`, `header_is_checked`, `limits_are_bit0605`, `unused_region_is_bit0606`, `parse_runs_verifier`, `failed_parse_creates_no_regions`, `regions_follow_the_existing_ones`, `random_bytes_never_panic`, `random_bytes_after_a_header_never_panic` and `mutated_examples_never_panic` (512 cases each, calling `sc_bit::fuzz::text`, also the `bit_text` fuzz target); `crates/sc-bit/tests/text_alloc.rs` asserts that the largest numbers allocate nothing large.
 - `crates/sc-bit/tests/alloc.rs`: a checkpoint whose output count or name says 2^32 - 1 is refused without a large allocation.
 - `crates/sc-bit/src/verify_tests.rs` also holds `fixed_cell_pin_rows_checked` (`BIT0402`), `duplicate_seq_name_is_bit0403`, `missing_seq_name_is_bit0403`, `fixed_cell_names_are_bit0404` and `fixed_cell_master_pins_are_distinct_bit0405`; `crates/sc-bit/src/names.rs` holds `name_key_is_hierarchical`. `crates/sc-bit/src/aiger/tests.rs` holds the job tests: `cut_points_listed`, `export_job_shape_and_sidecar`, `export_job_refuses_unlisted_sources_and_repeats` (`BIT0406`), `splice_keeps_region_tag`, `splice_shape_mismatch_is_bit0401`, `splice_accepts_an_aig_out_of_binary_order` and `splice_never_touches_seq_cells_insts`; `crates/sc-check/tests/job_splice.rs` holds `export_splice_identity` (1024 patterns through `sc_check::simulate`, before and after a splice), `a_different_function_is_seen` and `is_cut_point_agrees_with_the_cut`.
 

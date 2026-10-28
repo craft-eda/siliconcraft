@@ -37,6 +37,114 @@ b0 bad\nc0 inv\nj0 live\nj1 more\nf0 fair\nl0 q\ni0 a\n",
     b"aag 0 0 0 1 0\n1\n",
 ];
 
+/// A text of the Bit IR that every construct of the grammar appears in at least once.
+pub const BASIC: &str = r#"sc.bit 1
+dp_region #0 "mac_0"
+dp_region #1 "mac_1"
+module "leaf" {
+  %1 = input "x" 0
+  output "y" 0 %1
+}
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "clk" 0
+  %4 = and %1, ~%2 #0
+  %5 = xor %1, %2
+  %6 = dff "q[0]" clk %3 d %4 en ~%2 async set %1 sync reset %2 #0
+  %7 = latch "l[0]" en %3 d ~%5
+  %8 = clock_gate "icg" clk %3 en %1 te %2
+  %9, %10 = full_adder lib 0 (%1, %2, %3)
+  %11, %12 = fixed lib 2 "u_cg" (5 %1, 1 ~%2) -> (7, 3)
+  %13 = inst "leaf" "u0" (%4)
+  fixed lib 4 "u_sink" (0 %1) -> ()
+  output "y" 0 ~%6
+  output "y" 1 %0
+  tri "t" 0 en %1 data %2 lib 1
+}
+module "other" {
+  %1 = input "p" 0
+  %2 = input "q" 0
+  %3, %4 = half_adder lib 3 (%1, %2) #1
+  output "s" 0 %3
+  output "c" 0 %4
+}
+"#;
+
+pub const SEQ: &str = r#"sc.bit 1
+module "seq" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = dff "plain" clk %1 d %2
+  %4 = dff "en" clk ~%1 d %2 en %3
+  %5 = dff "arst" clk %1 d %2 async reset ~%3
+  %6 = dff "aset" clk %1 d %2 async set %3
+  %7 = dff "srst" clk %1 d %2 sync reset %3
+  %8 = dff "sset" clk %1 d %2 sync set ~%3
+  %9 = dff "all" clk %1 d %2 en %3 async set %4 sync reset %5
+  %10 = latch "lat" en %1 d %2
+  %11 = clock_gate "cg" clk %1 en %2 te ~%3
+}
+"#;
+
+pub const FORWARD: &str = r#"sc.bit 1
+module "fw" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = dff "q" clk %1 d %4 en %5
+  %4 = xor %2, %3
+  %5 = and %2, %4
+  %6 = latch "l" en %1 d %7
+  %7 = and %4, %6
+  %8 = clock_gate "g" clk %9 en %1 te %0
+  %9 = and %1, %2
+  output "q" 0 %3
+}
+"#;
+
+pub const ZERO: &str = r#"sc.bit 1
+module "sink" {
+  %1 = input "a" 0
+}
+module "user" {
+  %1 = input "a" 0
+  fixed lib 7 "f" () -> ()
+  inst "sink" "u" (%1)
+  output "t" 0 ~%0
+}
+"#;
+
+pub const EMPTY: &str = "sc.bit 1\n";
+
+pub const EMPTY_MODULE: &str = "sc.bit 1\nmodule \"m\" {\n}\n";
+
+pub const ESCAPES: &str = "sc.bit 1\nmodule \"we\\\"ird\\\\\" {\n  %1 = input \"a\\nb\" 0\n}\nmodule \"m\" {\n  %1 = input \"a\" 0\n  %2 = dff \"q\\x01[0]\" clk %1 d %1\n  inst \"we\\\"ird\\\\\" \"u\\x7f\" (%1)\n  output \"\u{e9}\" 0 %2\n}\n";
+
+pub const CELLS: &str = r#"sc.bit 1
+module "cells" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6, %7 = full_adder lib 0 (%1, %2, %3)
+  %8, %9 = half_adder lib 0 (%1, %2)
+  %10, %11, %12 = compressor_4_2 lib 1 (%1, %2, %3, %4, %5)
+}
+"#;
+
+/// Canonical texts that cover every construct of the text form, and texts with escapes.
+pub const SEEDS_TEXT: &[&str] = &[
+    BASIC,
+    CELLS,
+    SEQ,
+    FORWARD,
+    ZERO,
+    EMPTY,
+    EMPTY_MODULE,
+    ESCAPES,
+];
+
 fn check(diags: &[Diagnostic], len: usize) {
     assert!(!diags.is_empty(), "a failure without a diagnostic");
     for d in diags {
@@ -85,5 +193,54 @@ pub fn aiger(data: &[u8]) {
         let report = verify(&ir, &DpRegionTable::default());
         assert!(report.is_ok(), "{:?}", report.diags);
         assert!(module_to_aig(&ir, m).is_ok());
+    }
+}
+
+const TEXT_FILE: &str = "fuzz.bit";
+
+/// Reads `data` as text of the Bit IR.
+///
+/// A diagnostic that has a span must have it inside the input. A text that reads must verify,
+/// print to a text that reads again, and print the same text the second time.
+///
+/// # Panics
+/// Panics when a span lies outside the input, a value that read does not verify, or a printed
+/// text does not read back to itself.
+pub fn text(data: &[u8]) {
+    use sc_db::Db;
+
+    use crate::text::{parse, print};
+
+    let src = String::from_utf8_lossy(data);
+    let mut db = Db::new();
+    let mut t = db.begin();
+    match parse(&src, TEXT_FILE, &mut t) {
+        Err(diags) => {
+            assert!(!diags.is_empty(), "a failure without a diagnostic");
+            for d in diags {
+                for l in &d.locations {
+                    if let Location::Span { file, start, end } = l {
+                        assert_eq!(file, TEXT_FILE);
+                        assert!(start <= end, "start after end in {l:?}");
+                        assert!(*end as usize <= src.len(), "span past the end in {l:?}");
+                    }
+                }
+            }
+        }
+        Ok(ir) => {
+            let _ = t.commit("fuzz");
+            let design = db.snapshot().design.clone();
+            let report = verify(&ir, &design.dp_regions);
+            assert!(report.is_ok(), "{:?}", report.diags);
+            let first = print(&ir, &design);
+            let mut db2 = Db::new();
+            let mut t = db2.begin();
+            let again = match parse(&first, TEXT_FILE, &mut t) {
+                Ok(ir) => ir,
+                Err(d) => panic!("printed text does not parse: {d:?}\n{first}"),
+            };
+            let _ = t.commit("fuzz");
+            assert_eq!(print(&again, &db2.snapshot().design), first);
+        }
     }
 }

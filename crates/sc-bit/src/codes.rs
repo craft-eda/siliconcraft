@@ -87,6 +87,19 @@ pub const BIT0405: Code = Code::error("BIT0405");
 /// A job cannot be exported.
 pub const BIT0406: Code = Code::error("BIT0406");
 
+/// The text form does not follow the grammar.
+pub const BIT0601: Code = Code::error("BIT0601");
+/// A name in the text form is not defined.
+pub const BIT0602: Code = Code::error("BIT0602");
+/// A name in the text form is defined twice.
+pub const BIT0603: Code = Code::error("BIT0603");
+/// The header of the text form is missing or not supported.
+pub const BIT0604: Code = Code::error("BIT0604");
+/// A limit of the text form is exceeded.
+pub const BIT0605: Code = Code::error("BIT0605");
+/// A region is declared in the text form and no line uses it.
+pub const BIT0606: Code = Code::error("BIT0606");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -305,6 +318,36 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0406,
         summary: "job cannot be exported",
         explanation: "A job is exported, and spliced, only when its module is live, each input literal is a live node of that module and no two input literals share a node, each output literal is the constant or a live node of that module, no input literal reads an output literal through logic (the splice would make a loop), and the logic from the output literals down to the input literals holds only `and` and `xor` nodes of the module with no loop. A source of the logic that is not an input of the job (a module input, a sequential element, a cell or an instance output) cannot be exported. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0601,
+        summary: "syntax error in the text form",
+        explanation: "The text does not follow the grammar of the Bit IR text form: a stray character, a missing token, a bad string escape, a bad number, a node result that is not the next number in the module, a line whose result count does not fit its kind, any deviation from the canonical spacing, or a blank line. The span marks the token. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0602,
+        summary: "name in the text form not defined",
+        explanation: "A literal names a node that no line of its module defines, an instance names a module that the text does not define, or a line carries a region tag that no `dp_region` line declares. The span marks the name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0603,
+        summary: "name in the text form defined twice",
+        explanation: "Two `module` lines have the same name, or two `dp_region` lines have the same number. The span marks the second definition. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0604,
+        summary: "text header missing or not supported",
+        explanation: "The text starts with `sc.bit 1`, and the first line is missing or names another format or version. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0605,
+        summary: "limit of the text form exceeded",
+        explanation: "The text has more than 2^26 bytes, or a master pin of a fixed cell is above 65535. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0606,
+        summary: "region declared and unused",
+        explanation: "A `dp_region` line declares a region that no node or cell line tags. The printer lists only used regions, so only such a text parses back to itself. Severity: error.",
     },
 ];
 
