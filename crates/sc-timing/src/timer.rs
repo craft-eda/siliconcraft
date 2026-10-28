@@ -31,7 +31,7 @@ use crate::codes::{
     TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
-use crate::cons::{Resolved, resolve};
+use crate::cons::{ClockCx, Resolved, pin_kinds, resolve};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
 use crate::graph::{ArcKind, Graph, NONE, Values};
 use crate::incr::{IncrStats, Pending};
@@ -222,7 +222,12 @@ impl Timer {
                 format!("{lines} cell arcs are lines in gain, which have no input capacitance"),
             ));
         }
-        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs))
+        let kinds = pin_kinds(&input, &graph);
+        let clk_cx = ClockCx {
+            names: src.names(),
+            kinds: &kinds,
+        };
+        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
             .map_err(|ds| first_error(&ds))?;
         diags.extend(rd);
 
@@ -248,7 +253,6 @@ impl Timer {
             });
         }
 
-        let kinds: Vec<PinKind> = info.iter().map(|i| i.kind).collect();
         // The clock network, which also makes the waveforms of the generated clocks.
         let (clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
         if cd
@@ -1345,3 +1349,6 @@ mod clock_tests;
 #[cfg(test)]
 #[path = "exc_tests.rs"]
 mod exc_tests;
+#[cfg(test)]
+#[path = "reg_tests.rs"]
+mod reg_tests;

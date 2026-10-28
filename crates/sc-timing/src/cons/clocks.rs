@@ -205,7 +205,7 @@ struct Roles {
     stops: bool,
 }
 
-fn lib_kind(g: &Graph, lib: &PackedLib, m: u32) -> Option<(LibArcKind, Sense, u32)> {
+pub(super) fn lib_kind(g: &Graph, lib: &PackedLib, m: u32) -> Option<(LibArcKind, Sense, u32)> {
     match g.models[m as usize] {
         ArcModel::Lib(a) => {
             let r = &lib.arcs[a as usize];

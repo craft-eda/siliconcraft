@@ -10,9 +10,9 @@ use sc_db::constraints::{Cmd, Constraint, Constraints, SrcSpan, Unit};
 use sc_db::{LibSet, MasterRef, PortDir};
 use sc_kernel::Job;
 
-use super::{Resolved, Target, resolve};
+use super::{ClockCx, Resolved, Target, pin_kinds, resolve};
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
+    CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
     DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, LIBS_REQUIRED, LOAD_NOT_PIN,
     LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW,
     QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY,
@@ -76,6 +76,14 @@ fn parse(files: &[(&str, &str)]) -> Constraints {
     c
 }
 
+/// What the clock network pass needs, for tests that call `resolve` themselves.
+fn clk_of<'a>(src: &'a NetlistSource, kinds: &'a [crate::source::PinKind]) -> ClockCx<'a> {
+    ClockCx {
+        names: src.names(),
+        kinds,
+    }
+}
+
 type Out = Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>>;
 
 fn run_with(fx: &Fixture, cons: &Constraints, libs: Option<&LibSet>) -> Out {
@@ -84,7 +92,12 @@ fn run_with(fx: &Fixture, cons: &Constraints, libs: Option<&LibSet>) -> Out {
     let lib = packed();
     let input = src.input(&lib, &Job::new(None)).unwrap();
     let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
-    resolve(cons, src.objects(), &g, &lib, libs)
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+    };
+    resolve(cons, src.objects(), &g, &lib, libs, clk)
 }
 
 /// Resolves SDC `text` in the library set of the design.
@@ -846,7 +859,7 @@ fn contradicting_latency_options_are_tim0219() {
 }
 
 /// The three exception commands resolve to one record per check, with their lists as
-/// vertices and clocks and their order among the exception commands; none is `TIM0203`.
+/// vertices and clocks and their order among the exception commands.
 #[test]
 fn exceptions_resolve_to_records() {
     use super::{ExcKind, PointSet};
@@ -858,8 +871,7 @@ fn exceptions_resolve_to_records() {
          set_max_delay 3 -rise_to [get_ports o] -from [get_clocks clk]\n\
          set_multicycle_path 1 -hold -end -to [get_ports o]\n"
     );
-    let (r, d) = ok(run(&fx, &text));
-    assert!(!codes(&d).contains(&CMD_NOT_YET.as_str()), "{d:?}");
+    let (r, _) = ok(run(&fx, &text));
     let (i, o, y) = (vertex(&fx, "i"), vertex(&fx, "o"), vertex(&fx, "u1/g/Y"));
     let pins = |v: VertexId| PointSet {
         pins: vec![v],
@@ -1084,14 +1096,25 @@ fn all_registers_with_flags_resolves_through_the_sequential_record() {
         &format!("{U}create_clock -name c -period 10 [all_registers]\n"),
     ));
     assert_eq!(codes(&d), [WRONG_KIND.as_str()]);
-    // A clock filter needs the clock network.
+    // A clock filter in the definition of a clock, and a clock that reaches no register.
     let d = err(run(
         &fx,
         &format!(
             "{U}{CLK}create_clock -name c2 -period 10 [all_registers -clock clk -clock_pins]\n"
         ),
     ));
-    assert_eq!(codes(&d), [CMD_NOT_YET.as_str()]);
+    assert_eq!(codes(&d), [CLOCK_FILTER_DEFINES.as_str()]);
+    let d = err(run(
+        &fx,
+        &format!("{U}{CLK}set_false_path -from [all_registers -clock clk -clock_pins]\n"),
+    ));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+    assert!(
+        d[0].message
+            .contains("`all_registers -clock clk -clock_pins`"),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]
@@ -1171,13 +1194,29 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
         }
     }
     let broke = Broke(src.objects(), LOOKUP_BUDGET);
-    let d = resolve(&cons, &broke, &g, &lib, None).unwrap_err();
+    let d = resolve(
+        &cons,
+        &broke,
+        &g,
+        &lib,
+        None,
+        clk_of(&src, &pin_kinds(&input, &g)),
+    )
+    .unwrap_err();
     let hit = only(&d, LOOKUP_BUDGET.as_str());
     assert_eq!(span_text(&text, &hit), "[get_pins u1*]");
     assert!(hit.message.contains("`u1*`"));
     // Any other error of the source is kept as it is, never reported as a spent budget.
     let broke = Broke(src.objects(), INVARIANT);
-    let d = resolve(&cons, &broke, &g, &lib, None).unwrap_err();
+    let d = resolve(
+        &cons,
+        &broke,
+        &g,
+        &lib,
+        None,
+        clk_of(&src, &pin_kinds(&input, &g)),
+    )
+    .unwrap_err();
     let hit = only(&d, INVARIANT.as_str());
     assert!(hit.message.contains("`u1*`"));
     assert!(
@@ -1254,7 +1293,15 @@ fn register_without_a_library_cell_is_tim0222() {
     let text = format!("{U}create_clock -name c -period 10 [all_registers -data_pins]\n");
     let cons = parse(&[("t.sdc", &text)]);
     let libs = snap.design.libs.clone();
-    let d = resolve(&cons, &NoLibCell(src.objects()), &g, &lib, libs.as_deref()).unwrap_err();
+    let d = resolve(
+        &cons,
+        &NoLibCell(src.objects()),
+        &g,
+        &lib,
+        libs.as_deref(),
+        clk_of(&src, &pin_kinds(&input, &g)),
+    )
+    .unwrap_err();
     let d: Vec<_> = d
         .into_iter()
         .filter(|d| d.severity() == Severity::Error)
@@ -1378,7 +1425,15 @@ fn a_list_of_pins_off_the_graph_matches_nothing() {
     ] {
         let text = format!("{U}{CLK}{cmd}\n");
         let cons = parse(&[("t.sdc", &text)]);
-        let (r, d) = resolve(&cons, &Ghost(src.objects()), &g, &lib, libs.as_deref()).unwrap();
+        let (r, d) = resolve(
+            &cons,
+            &Ghost(src.objects()),
+            &g,
+            &lib,
+            libs.as_deref(),
+            clk_of(&src, &pin_kinds(&input, &g)),
+        )
+        .unwrap();
         let hit = only(&d, "TIM0254");
         assert_eq!(hit.severity(), Severity::Warning);
         assert!(hit.message.contains("`ghost`"), "{}", hit.message);

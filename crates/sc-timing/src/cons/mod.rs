@@ -12,8 +12,10 @@
 //!   index for the propagation.
 //! - `clocks`: the clock network, a pass after [`resolve`].
 //!
-//! A form that the timer does not resolve yet (`all_registers` with a clock filter) is
-//! `TIM0203`, never ignored. See the design page `constraint-resolution`.
+//! `all_registers` with a clock filter reads the clock network, which is traced from the
+//! clocks of the whole file: [`resolve`] walks the commands once, and when a command needs the
+//! network it traces the clocks and walks the commands again. See the design page
+//! `constraint-resolution`.
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_core::id::LibCellId;
@@ -28,7 +30,7 @@ use crate::codes::{
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
-use crate::source::{ObjRef, ObjectIndex};
+use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
@@ -39,6 +41,7 @@ mod query;
 mod tests;
 mod units;
 
+use clocks::ClockNet;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 
@@ -271,6 +274,39 @@ pub(crate) struct Cx<'a> {
     io: io::IoState,
     /// The number of exception commands so far: the order of the next.
     exc_order: u32,
+    /// The clock network of the clocks of the whole file, once a first walk found a command
+    /// that reads it.
+    net: Option<&'a ClockNet>,
+    /// A command read the clock network and there is none yet: the walk is void.
+    restart: bool,
+    /// The command being resolved defines a clock: its name.
+    defining: Option<&'static str>,
+    /// Only the commands that define clocks are resolved.
+    only_clocks: bool,
+}
+
+/// What [`resolve`] needs to trace the clock network when a command reads it.
+#[derive(Clone, Copy)]
+pub struct ClockCx<'a> {
+    /// The names of the pins of the source.
+    pub names: &'a dyn Names,
+    /// The kind of the pin of every vertex of the graph ([`pin_kinds`]).
+    pub kinds: &'a [PinKind],
+}
+
+/// The kind of the pin of every vertex of `g`, which `input` was made into.
+#[must_use]
+pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
+    let rec: std::collections::BTreeMap<u32, usize> = input
+        .pins
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id.0, i))
+        .collect();
+    g.vertex_src
+        .iter()
+        .map(|p| input.pins[rec[&p.0]].kind)
+        .collect()
 }
 
 /// The edges a `-rise`/`-fall` selection stands for.
@@ -307,56 +343,91 @@ fn els_of(el: EarlyLate) -> &'static [El] {
     }
 }
 
-/// Resolves the stored constraints.
-///
-/// `src` names the objects, `g` is the graph of the same source (its vertices are the values of
-/// [`VertexId`]), `lib` the packed library and `libs` the library set it was packed from; the
-/// set gives the units of a file without `set_units` and the cells of driving cells. All
-/// diagnostics come back with `Ok`, notes among them; with an error in any command the result
-/// is `Err` with every diagnostic, so one run reports every problem.
-///
-/// # Errors
-/// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201` to `TIM0205`,
-/// `TIM0211` to `TIM0223`, `TIM0251` and `TIM0253`.
-pub fn resolve(
-    cons: &Constraints,
-    src: &dyn ObjectIndex,
-    g: &Graph,
-    lib: &PackedLib,
-    libs: Option<&LibSet>,
-) -> Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>> {
+/// What a walk over the commands reads.
+#[derive(Clone, Copy)]
+struct Env<'a> {
+    cons: &'a Constraints,
+    src: &'a dyn ObjectIndex,
+    g: &'a Graph,
+    lib: &'a PackedLib,
+    libs: Option<&'a LibSet>,
+}
+
+/// One walk over the commands in file order, with the clock network `net` if there is one.
+fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>, Resolved) {
     let mut diags = Vec::new();
-    let units = units::Units::scan(cons, &mut diags);
+    let units = units::Units::scan(e.cons, &mut diags);
     let mut cx = Cx {
-        cons,
-        src,
-        g,
-        lib,
-        libs,
+        cons: e.cons,
+        src: e.src,
+        g: e.g,
+        lib: e.lib,
+        libs: e.libs,
         budget: LOOKUP_STEPS,
         diags,
         clocks: Vec::new(),
         units,
         io: io::IoState::default(),
         exc_order: 0,
+        net,
+        restart: false,
+        defining: None,
+        only_clocks,
     };
     let mut r = Resolved::default();
-    for k in &cons.cmds {
+    for k in &e.cons.cmds {
         cx.command(k, &mut r);
+        if cx.restart {
+            break;
+        }
+    }
+    (cx, r)
+}
+
+/// Resolves the stored constraints.
+///
+/// `src` names the objects, `g` is the graph of the same source (its vertices are the values of
+/// [`VertexId`]), `lib` the packed library and `libs` the library set it was packed from; the
+/// set gives the units of a file without `set_units` and the cells of driving cells. `clk` is
+/// what the clock network pass needs. All diagnostics come back with `Ok`, notes among them;
+/// with an error in any command the result is `Err` with every diagnostic, so one run reports
+/// every problem.
+///
+/// The commands are walked in file order. A command that reads the clock network
+/// (`all_registers` with a clock filter) ends that walk: the clocks of the whole file are made
+/// and traced ([`clocks::trace`]), and the commands are walked again with the network, so the
+/// registers of a clock are those of the whole file whatever the place of the query.
+///
+/// # Errors
+/// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201` to `TIM0205`,
+/// `TIM0211` to `TIM0223`, `TIM0251`, `TIM0253` and `TIM0283`.
+pub fn resolve(
+    cons: &Constraints,
+    src: &dyn ObjectIndex,
+    g: &Graph,
+    lib: &PackedLib,
+    libs: Option<&LibSet>,
+    clk: ClockCx<'_>,
+) -> Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let env = Env {
+        cons,
+        src,
+        g,
+        lib,
+        libs,
+    };
+    let (mut cx, mut r) = walk(env, None, false);
+    let net;
+    if cx.restart {
+        // The clocks alone give the network; their diagnostics come again in the full walk.
+        let (mut only, mut rc) = walk(env, None, true);
+        only.finish_clocks(&mut rc);
+        net = clocks::trace(g, lib, &mut rc, clk.names, clk.kinds).0;
+        (cx, r) = walk(env, Some(&net), false);
     }
     cx.port_defaults();
     cx.take_io(&mut r);
-    r.clock_sources = cx
-        .clocks
-        .iter()
-        .enumerate()
-        .flat_map(|(i, c)| {
-            c.sources
-                .iter()
-                .map(move |&v| (v, ClockId(u32::try_from(i).unwrap_or(u32::MAX))))
-        })
-        .collect();
-    r.clocks = cx.clocks;
+    cx.finish_clocks(&mut r);
     cx.diags.extend(paths::from_clock_ports(&r, src, g));
     let from = paths::unclocked_ports(&r, src, g);
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
@@ -374,8 +445,31 @@ impl Cx<'_> {
         units::span(self.cons, k.file, k.at)
     }
 
+    /// Moves the clocks to `r` with the vertex of each source.
+    fn finish_clocks(&mut self, r: &mut Resolved) {
+        r.clock_sources = self
+            .clocks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                c.sources
+                    .iter()
+                    .map(move |&v| (v, ClockId(u32::try_from(i).unwrap_or(u32::MAX))))
+            })
+            .collect();
+        r.clocks = std::mem::take(&mut self.clocks);
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm per command")]
     fn command(&mut self, k: &Constraint, r: &mut Resolved) {
+        if self.only_clocks
+            && !matches!(
+                k.cmd,
+                Cmd::CreateClock { .. } | Cmd::CreateGeneratedClock { .. }
+            )
+        {
+            return;
+        }
         match &k.cmd {
             Cmd::CurrentDesign { .. } | Cmd::SetUnits { .. } => {}
             Cmd::CreateClock {
@@ -384,14 +478,18 @@ impl Cx<'_> {
                 waveform,
                 sources,
                 add,
-            } => self.create_clock(
-                k,
-                name.as_deref(),
-                *period,
-                waveform.as_deref(),
-                sources,
-                *add,
-            ),
+            } => {
+                self.defining = Some("create_clock");
+                self.create_clock(
+                    k,
+                    name.as_deref(),
+                    *period,
+                    waveform.as_deref(),
+                    sources,
+                    *add,
+                );
+                self.defining = None;
+            }
             Cmd::CreateGeneratedClock {
                 name,
                 source,
@@ -402,25 +500,29 @@ impl Cx<'_> {
                 invert,
                 add,
                 targets,
-            } => self.generated_clock(
-                k,
-                name.as_deref(),
-                source,
-                master.as_ref(),
-                GenSpec {
-                    source: Vec::new(),
-                    candidates: Vec::new(),
-                    master: None,
-                    divide_by: *divide_by,
-                    multiply_by: *multiply_by,
-                    edges: edges.clone(),
-                    invert: *invert,
-                    master_edge: [Rf::Rise, Rf::Fall],
-                    at: self.loc_of(k),
-                },
-                targets,
-                *add,
-            ),
+            } => {
+                self.defining = Some("create_generated_clock");
+                self.generated_clock(
+                    k,
+                    name.as_deref(),
+                    source,
+                    master.as_ref(),
+                    GenSpec {
+                        source: Vec::new(),
+                        candidates: Vec::new(),
+                        master: None,
+                        divide_by: *divide_by,
+                        multiply_by: *multiply_by,
+                        edges: edges.clone(),
+                        invert: *invert,
+                        master_edge: [Rf::Rise, Rf::Fall],
+                        at: self.loc_of(k),
+                    },
+                    targets,
+                    *add,
+                );
+                self.defining = None;
+            }
             Cmd::SetClockGroups {
                 groups,
                 allow_paths,

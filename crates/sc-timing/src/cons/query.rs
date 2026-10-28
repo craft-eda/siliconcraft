@@ -7,6 +7,11 @@
 //! `-hierarchical` (Table 4, p16 and p17) without saying how it searches, so this rule is the
 //! timer's own. A net is found by the flat name of every net that joined into it and reported
 //! once. Hierarchical pins and cells are not objects.
+//!
+//! `all_registers` with `-clock`, `-rise_clock` or `-fall_clock` keeps the registers whose clock
+//! pin the clock network reaches with the clock (see `Cx::filter_registers`).
+
+use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
@@ -16,14 +21,17 @@ use sc_db::library::{FnVar, Function, PinDirection};
 use sc_io::glob::Pattern;
 
 use super::Cx;
+use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
-    CMD_NOT_YET, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET, NAME_AMBIGUOUS, QUERY_EMPTY,
-    QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
+    CLOCK_FILTER_DEFINES, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET, NAME_AMBIGUOUS,
+    QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
+use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
 use crate::source::{ObjRef, QueryKind};
-use crate::types::ClockId;
+use crate::types::{ClockId, Rf, VertexId};
+use sc_db::library::ArcKind as LibArcKind;
 
 /// A kind of object a command accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +251,7 @@ impl Cx<'_> {
     /// # Errors
     /// Returns `None` after a diagnostic: `TIM0201` for a pattern or name that finds nothing,
     /// `TIM0202` for `-regexp` and `-nocase`, `TIM0204`, `TIM0216` for a kind the command does
-    /// not accept, `TIM0217` for a kind the source cannot answer, `TIM0107` and `TIM0203`.
+    /// not accept, `TIM0217` for a kind the source cannot answer, `TIM0107` and `TIM0283`.
     pub(super) fn objects(
         &mut self,
         spec: &ObjSpec,
@@ -453,19 +461,30 @@ impl Cx<'_> {
     }
 
     fn registers(&mut self, q: &Query, file: u32, what: &str) -> Option<Vec<Obj>> {
-        if !q.reg_clocks.is_empty() {
-            let loc = self.loc(file, q.at);
-            self.diags.push(
-                Diagnostic::new(
-                    CMD_NOT_YET,
-                    format!(
-                        "{what}: `all_registers` with a clock filter needs the clock network, \
-                         which issue #201 adds"
-                    ),
-                )
-                .at(loc),
-            );
-            return None;
+        let filtered = !(q.reg_clocks.is_empty()
+            && q.reg_rise_clocks.is_empty()
+            && q.reg_fall_clocks.is_empty());
+        if filtered {
+            if let Some(cmd) = self.defining {
+                let loc = self.loc(file, q.at);
+                self.diags.push(
+                    Diagnostic::new(
+                        CLOCK_FILTER_DEFINES,
+                        format!(
+                            "{what}: `{}` selects registers by a clock, and `{cmd}` defines a \
+                             clock the selection would depend on; name the pins directly",
+                            describe(q)
+                        ),
+                    )
+                    .at(loc),
+                );
+                return None;
+            }
+            if self.net.is_none() {
+                // The registers of a clock come from the clock network of the whole file.
+                self.restart = true;
+                return None;
+            }
         }
         let result = q.reg_result.unwrap_or(RegisterResult::Cells);
         let libs = if result == RegisterResult::Cells {
@@ -487,7 +506,10 @@ impl Cx<'_> {
             );
             return None;
         };
-        let cells = self.find(QueryKind::Register, "*", file, q.at)?;
+        let mut cells = self.find(QueryKind::Register, "*", file, q.at)?;
+        if filtered {
+            cells = self.filter_registers(cells, q, file, what)?;
+        }
         let Some(libs) = libs else {
             return Some(cells.into_iter().map(Obj::Src).collect());
         };
@@ -515,6 +537,119 @@ impl Cx<'_> {
         out.sort_unstable();
         out.dedup();
         Some(out)
+    }
+
+    /// The clocks of the option `opt` of a register query: those that `names` match, as
+    /// patterns. `None` after `TIM0201` for a name that matches no clock.
+    fn filter_clocks(
+        &mut self,
+        names: &[String],
+        opt: &str,
+        file: u32,
+        q: &Query,
+        what: &str,
+    ) -> Option<Vec<ClockId>> {
+        let mut out = Vec::new();
+        let mut ok = true;
+        for n in names {
+            let hits = self.lookup_clock(n, file, q.at)?;
+            if hits.is_empty() {
+                let loc = self.loc(file, q.at);
+                self.diags.push(
+                    Diagnostic::new(
+                        QUERY_EMPTY,
+                        format!("{what}: `{n}` of `{opt}` matches no clock"),
+                    )
+                    .at(loc),
+                );
+                ok = false;
+            }
+            out.extend(hits.into_iter().filter_map(|o| match o {
+                Obj::Clock(c) => Some(c),
+                Obj::Src(_) => None,
+            }));
+        }
+        ok.then_some(out)
+    }
+
+    /// The registers of `cells` that the clock filters of `q` keep, in the order of `cells`.
+    ///
+    /// A register is reached by a clock when the clock network has the clock at a clock pin of
+    /// the register (`ClockNet::pins`). The three options all have to hold, each by some clock
+    /// of its list, so the options are a conjunction and the clocks of one option a union:
+    ///
+    /// - `-clock`: the register is reached by the clock;
+    /// - `-rise_clock`: the rising edge of the clock triggers the register, or opens it if it
+    ///   is a latch: the edge at the clock pin of its clock-to-output arc, in the polarity the
+    ///   clock has at the pin (an inverted clock flips it);
+    /// - `-fall_clock`: the same for the falling edge.
+    ///
+    /// A register with no clock-to-output arc has no known edge, so it is in neither of the
+    /// last two. A generated clock reaches the registers behind its pins and its master does
+    /// not (the network of the master stops at the pins of the generated clock). `None` after a
+    /// diagnostic.
+    fn filter_registers(
+        &mut self,
+        cells: Vec<ObjRef>,
+        q: &Query,
+        file: u32,
+        what: &str,
+    ) -> Option<Vec<ObjRef>> {
+        let any = self.filter_clocks(&q.reg_clocks, "-clock", file, q, what);
+        let rise = self.filter_clocks(&q.reg_rise_clocks, "-rise_clock", file, q, what);
+        let fall = self.filter_clocks(&q.reg_fall_clocks, "-fall_clock", file, q, what);
+        let (any, rise, fall) = (any?, rise?, fall?);
+        let net = self.net?;
+        let mut out = Vec::new();
+        for c in cells {
+            let ObjRef::Cell(idx) = c else { continue };
+            let mut reached = Vec::new();
+            for pin in self.cell_pins(idx, file, q.at)? {
+                let ObjRef::Pin(p) = pin else { continue };
+                let Some(v) = self.g.vertex(p) else { continue };
+                let v = VertexId(v);
+                let edges = self.trigger_edges(v);
+                for &(_, clock, pol) in net.pins_at(v) {
+                    // The edge of the clock at its source that triggers the pin.
+                    let at_source = |e: Rf| if pol == Rf::Rise { e } else { e.flip() };
+                    reached.push((
+                        clock,
+                        edges.iter().map(|&e| at_source(e)).collect::<Vec<_>>(),
+                    ));
+                }
+            }
+            let by = |list: &[ClockId], edge: Option<Rf>| {
+                list.is_empty()
+                    || reached.iter().any(|(clock, edges)| {
+                        list.contains(clock) && edge.is_none_or(|e| edges.contains(&e))
+                    })
+            };
+            if by(&any, None) && by(&rise, Some(Rf::Rise)) && by(&fall, Some(Rf::Fall)) {
+                out.push(c);
+            }
+        }
+        Some(out)
+    }
+
+    /// The edges of the clock pin `v` that start the clock-to-output arcs of its register: the
+    /// rising edge for a rising-edge flop or a latch that opens when its enable rises, and so
+    /// on.
+    fn trigger_edges(&self, v: VertexId) -> Vec<Rf> {
+        let mut out = Vec::new();
+        for &a in self.g.fanout.row(v.0 as usize) {
+            let ArcKind::Cell(m) = self.g.arcs.kind[a.0 as usize] else {
+                continue;
+            };
+            let e = match lib_kind(self.g, self.lib, m) {
+                Some((LibArcKind::RisingEdge, ..)) => Rf::Rise,
+                Some((LibArcKind::FallingEdge, ..)) => Rf::Fall,
+                _ => continue,
+            };
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        out
     }
 }
 
@@ -557,9 +692,25 @@ fn describe(q: &Query) -> String {
         Qk::AllOutputs => "all_outputs",
         Qk::AllRegisters => "all_registers",
     };
-    if q.patterns.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name} {}", q.patterns.join(" "))
+    let mut out = name.to_owned();
+    if !q.patterns.is_empty() {
+        out.push(' ');
+        out.push_str(&q.patterns.join(" "));
     }
+    for (flag, list) in [
+        ("-clock", &q.reg_clocks),
+        ("-rise_clock", &q.reg_rise_clocks),
+        ("-fall_clock", &q.reg_fall_clocks),
+    ] {
+        if !list.is_empty() {
+            let _ = write!(out, " {flag} {}", list.join(" "));
+        }
+    }
+    out.push_str(match q.reg_result {
+        None | Some(RegisterResult::Cells) => "",
+        Some(RegisterResult::DataPins) => " -data_pins",
+        Some(RegisterResult::ClockPins) => " -clock_pins",
+        Some(RegisterResult::OutputPins) => " -output_pins",
+    });
+    out
 }

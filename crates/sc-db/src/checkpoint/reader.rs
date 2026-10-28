@@ -1811,7 +1811,7 @@ mod tests {
         let mut backwards = ok.clone();
         backwards.cmds[0].at = SrcSpan { start: 4, end: 3 };
         let mut unknown = good.clone();
-        unknown[0] = 2;
+        unknown[0] = 3;
         let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
             (
                 "constraints.bytes",

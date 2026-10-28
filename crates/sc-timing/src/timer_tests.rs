@@ -193,7 +193,11 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
     if with_hold {
         arcs.push(arc(0, 1, h, Sense::Non, hold_tables()));
     }
-    master(
+    let var = |p| Function::TruthTable {
+        vars: vec![FnVar::Pin(p)],
+        bits: 0b10,
+    };
+    let mut m = master(
         name,
         vec![
             pin("CK", sc_db::library::PinDirection::Input, 1.0, None, None),
@@ -201,7 +205,16 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
             pin("Q", sc_db::library::PinDirection::Output, 0.0, None, None),
         ],
         arcs,
-    )
+    );
+    m.seq = Some(Sequential {
+        kind: SeqKind::Flop,
+        clocked_on: Some(var(0)),
+        next_state: Some(var(1)),
+        clear: None,
+        preset: None,
+        clock_gate: None,
+    });
+    m
 }
 
 /// An integrated clock gate: `CLK` (0), `GATE` (1), `GCLK` (2).

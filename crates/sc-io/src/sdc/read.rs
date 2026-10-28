@@ -215,6 +215,8 @@ mod tests {
             nocase: false,
             hierarchical: false,
             reg_clocks: Vec::new(),
+            reg_rise_clocks: Vec::new(),
+            reg_fall_clocks: Vec::new(),
             reg_result: None,
             at: sp(src, bracket, from),
         })

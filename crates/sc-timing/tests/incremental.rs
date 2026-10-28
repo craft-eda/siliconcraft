@@ -64,13 +64,20 @@ const LATCH_SDC: &str = "set_units -time ps -capacitance fF\n\
 /// The clocks of the designs with every clock construct: a generated clock `gclk` on the port
 /// `gclk` that clocks one flop in two, a generated clock `rdiv` on the output of the divider
 /// flop `div` that clocks one flop in four and that gates read as data, and `lclk`
-/// asynchronous to all three.
+/// asynchronous to all three. The exceptions select registers by their clock
+/// (`all_registers -clock`, `-rise_clock`), which the clock network gives when the timer is
+/// built: a multicycle to the flops of `gclk`, a false path to those of `rdiv` and a false
+/// hold path from the clock pins of the flops of `clk`.
 const CLOCKS_SDC: &str = "set_units -time ps -capacitance fF\n\
                           create_generated_clock -name gclk -source [get_ports clk] -divide_by 2 \
                           [get_ports gclk]\n\
                           create_generated_clock -name rdiv -source [get_ports clk] -divide_by 2 \
                           [get_pins div/Q]\n\
-                          set_clock_groups -asynchronous -group {clk gclk rdiv} -group lclk\n";
+                          set_clock_groups -asynchronous -group {clk gclk rdiv} -group lclk\n\
+                          set_multicycle_path 2 -setup -to [all_registers -clock gclk -data_pins]\n\
+                          set_false_path -to [all_registers -rise_clock rdiv -data_pins]\n\
+                          set_false_path -hold -from \
+                          [all_registers -clock clk -rise_clock clk -clock_pins]\n";
 
 /// Exceptions of every kind: false paths with `-from` and two `-through`s, multicycles on
 /// setup and hold, one from cells, and a maximum delay to output ports.
@@ -591,6 +598,13 @@ fn run_edits(
         let q = t.vertex("div/Q").unwrap();
         assert!(t.clock_net().is_member(q) && !t.clock_net().is_ideal(q));
         assert_eq!(t.resolved().groups.len(), 1);
+        // The registers of each clock: one flop in 40 on `gclk` and on `rdiv`, and the flops
+        // on `clk` (the rest of the flops, and the divider).
+        let ex = &t.resolved().exceptions;
+        assert_eq!(ex.len(), 4, "{ex:?}");
+        assert_eq!(ex[0].to.pins.len(), cells / 40);
+        assert_eq!(ex[1].to.pins.len(), cells / 40);
+        assert_eq!(ex[3].from.pins.len(), cells / 10 - cells / 20 + 1);
         assert_eq!(t.graph().nets.tie.iter().filter(|&&x| x).count(), 2);
         assert!(
             notes.iter().all(|n| n.code().as_str() != "TIM0274"),

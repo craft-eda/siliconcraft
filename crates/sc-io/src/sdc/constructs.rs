@@ -456,9 +456,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Error("all_registers", "searching one level only is not supported"; "-no_hierarchy");
     Supported("all_registers", "";
-        "-hsc", "-clock", "-cells", "-data_pins", "-clock_pins", "-output_pins");
-    Error("all_registers", "clock edges of registers are not supported";
-        "-rise_clock", "-fall_clock");
+        "-hsc", "-clock", "-rise_clock", "-fall_clock", "-cells", "-data_pins", "-clock_pins",
+        "-output_pins");
     Error("all_registers", "this register pin set is not supported";
         "-slave_clock_pins", "-async_pins");
     Error("all_registers", "filtering registers by trigger is not supported";
@@ -582,6 +581,8 @@ mod tests {
             nocase: _,
             hierarchical: _,
             reg_clocks: _,
+            reg_rise_clocks: _,
+            reg_fall_clocks: _,
             reg_result: _,
             at: _,
         } = q;
@@ -1022,6 +1023,8 @@ mod tests {
                 nocase: false,
                 hierarchical: false,
                 reg_clocks: Vec::new(),
+                reg_rise_clocks: Vec::new(),
+                reg_fall_clocks: Vec::new(),
                 reg_result: None,
                 at: SrcSpan { start: 0, end: 0 },
             };

@@ -63,7 +63,7 @@ export function codeUrl(code: string): string {
   return `/reference/codes/#${code}`;
 }
 
-/** The tooltip of a code link: `TIM0203: summary (error)`. */
+/** The tooltip of a code link: `TIM0201: summary (error)`. */
 export function codeTitle(code: string, entry: CodeEntry): string {
   return `${code}: ${entry.summary} (${entry.severity})`;
 }

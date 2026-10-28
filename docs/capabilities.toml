@@ -765,7 +765,7 @@ need = "Clock network modelling"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [201, 130]
-note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; no ideal networks; `all_registers` with a clock filter is `TIM0203`"
+note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; `all_registers` with `-clock`, `-rise_clock` and `-fall_clock` selects the registers a clock reaches; no ideal networks"
 
 [[capability]]
 area = "Timing"

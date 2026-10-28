@@ -102,6 +102,8 @@ impl Value {
                             .patterns
                             .iter()
                             .chain(&q.reg_clocks)
+                            .chain(&q.reg_rise_clocks)
+                            .chain(&q.reg_fall_clocks)
                             .map(String::len)
                             .sum::<usize>()
                     }
@@ -556,7 +558,13 @@ impl Eval<'_> {
                 );
                 return Err(self.err(SDC0016, msg, open, end));
             }
-            for text in q.patterns.iter().chain(&q.reg_clocks) {
+            for text in q
+                .patterns
+                .iter()
+                .chain(&q.reg_clocks)
+                .chain(&q.reg_rise_clocks)
+                .chain(&q.reg_fall_clocks)
+            {
                 if let Err(msg) = flat_name(text, sep) {
                     return Err(self.err(SDC0017, msg, open, end));
                 }
@@ -873,6 +881,8 @@ impl Eval<'_> {
             nocase: false,
             hierarchical: false,
             reg_clocks: Vec::new(),
+            reg_rise_clocks: Vec::new(),
+            reg_fall_clocks: Vec::new(),
             reg_result: None,
             at: src_span(open, end),
         };
@@ -933,7 +943,9 @@ impl Eval<'_> {
             "-cells" | "-data_pins" | "-clock_pins" | "-output_pins" if reg => {
                 return self.result_option(out, opt, &mut seen.result);
             }
-            "-clock" if reg => return self.clock_option(out, opt, it),
+            "-clock" | "-rise_clock" | "-fall_clock" if reg => {
+                return self.clock_option(out, opt, it);
+            }
             "-hsc" if reg || matches!(out.kind, QueryKind::Pins | QueryKind::Nets) => {
                 let Some(val) = it.next() else {
                     self.err_at(SDC0010, "`-hsc` needs a separator", opt.span);
@@ -1000,23 +1012,29 @@ impl Eval<'_> {
         it: &mut std::slice::Iter<'_, Value>,
     ) -> bool {
         let Some(val) = it.next() else {
-            self.err_at(SDC0010, "`-clock` needs a list of clocks", opt.span);
+            let msg = format!("`{}` needs a list of clocks", opt.value);
+            self.err_at(SDC0010, msg, opt.span);
             return false;
         };
-        let Some(names) = self.clock_names(val) else {
+        let Some(names) = self.clock_names(val, &opt.value) else {
             return false;
         };
         if names.is_empty() {
-            self.err_at(SDC0010, "`-clock` needs at least one clock", val.span());
+            let msg = format!("`{}` needs at least one clock", opt.value);
+            self.err_at(SDC0010, msg, val.span());
             return false;
         }
-        out.reg_clocks.extend(names);
+        match opt.value.as_str() {
+            "-rise_clock" => out.reg_rise_clocks.extend(names),
+            "-fall_clock" => out.reg_fall_clocks.extend(names),
+            _ => out.reg_clocks.extend(names),
+        }
         true
     }
 
-    /// The clock names of `-clock`: a list of names, or plain `get_clocks` queries. `None`
-    /// after an error.
-    fn clock_names(&mut self, val: &Value) -> Option<Vec<String>> {
+    /// The clock names of the option `opt` (`-clock`, `-rise_clock` or `-fall_clock`): a list of
+    /// names, or plain `get_clocks` queries. `None` after an error.
+    fn clock_names(&mut self, val: &Value, opt: &str) -> Option<Vec<String>> {
         match val {
             Value::Str(word) => match self.split(word) {
                 Ok(list) => Some(list.into_iter().map(|item| item.value).collect()),
@@ -1040,7 +1058,7 @@ impl Eval<'_> {
                             .collect();
                             if !flags.is_empty() {
                                 let msg = format!(
-                                    "`-clock` takes plain clock names; `get_clocks {}` would lose its flags",
+                                    "`{opt}` takes plain clock names; `get_clocks {}` would lose its flags",
                                     flags.join(" ")
                                 );
                                 self.err_at(SDC0005, msg, val.span());
@@ -1050,7 +1068,7 @@ impl Eval<'_> {
                         }
                         ObjSpec::Name { text, .. } => out.push(text.clone()),
                         ObjSpec::Query(_) => {
-                            let msg = "`-clock` takes clock names or `get_clocks`";
+                            let msg = format!("`{opt}` takes clock names or `get_clocks`");
                             self.err_at(SDC0005, msg, val.span());
                             return None;
                         }
@@ -1654,6 +1672,27 @@ mod tests {
         assert!(d[0].message.contains("-regexp"));
         assert_eq!(names(&c), ["e"]);
         assert_eq!(q(&c[0].args[0]).reg_clocks, ["c1", "c2"].map(str::to_owned));
+    }
+
+    #[test]
+    fn rise_and_fall_clock_options_are_kept_apart() {
+        let src = "a [all_registers -clock c0 -rise_clock {c1 c2} -fall_clock [get_clocks c3] -clock_pins]\n\
+                   b [all_registers -rise_clock]\n\
+                   c [all_registers -fall_clock {}]\n\
+                   d [all_registers -rise_clock [get_clocks -nocase c1]]\n\
+                   e [all_registers -fall_clock [get_ports p]]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0010", "SDC0010", "SDC0005", "SDC0005"]);
+        assert!(d[0].message.contains("`-rise_clock`"), "{}", d[0].message);
+        assert!(d[1].message.contains("`-fall_clock`"), "{}", d[1].message);
+        assert!(d[2].message.contains("`-rise_clock`"), "{}", d[2].message);
+        assert!(d[3].message.contains("`-fall_clock`"), "{}", d[3].message);
+        assert_eq!(names(&c), ["a"]);
+        let r = q(&c[0].args[0]);
+        assert_eq!(r.reg_clocks, ["c0"].map(str::to_owned));
+        assert_eq!(r.reg_rise_clocks, ["c1", "c2"].map(str::to_owned));
+        assert_eq!(r.reg_fall_clocks, ["c3"].map(str::to_owned));
+        assert_eq!(r.reg_result, Some(RegisterResult::ClockPins));
     }
 
     #[test]

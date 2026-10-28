@@ -46,7 +46,7 @@ Two checks apply the same rule (tested on the same cases, `docs/site/test/citati
 
 ## Diagnostic codes
 
-A registered code named in the text, or as a whole code span (`` `TIM0203` ``), links to its entry on the [Diagnostic codes](/reference/codes/) page, with its summary and severity as the tooltip. A code is a word of two to four capital letters and four digits whose letters are the prefix of a registered code; a code span with more text in it, code blocks, HTML and link text are left alone. Every page gets the links, generated pages included.
+A registered code named in the text, or as a whole code span (`` `TIM0201` ``), links to its entry on the [Diagnostic codes](/reference/codes/) page, with its summary and severity as the tooltip. A code is a word of two to four capital letters and four digits whose letters are the prefix of a registered code; a code span with more text in it, code blocks, HTML and link text are left alone. Every page gets the links, generated pages included.
 
 A code that is not registered fails `cargo xtask docs` (with the page and line) and the site build. Both apply the same rule, tested on the cases of `docs/site/test/code-cases.json`. `cargo xtask docs` writes the table of codes that the site reads (`docs/site/generated/codes.json`).
 

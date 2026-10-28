@@ -231,7 +231,7 @@ mod tests {
         let t = table();
         assert!(t.codes.len() > 100);
         assert!(t.prefixes.contains("TIM") && t.prefixes.contains("API"));
-        let c = &t.codes["TIM0203"];
+        let c = &t.codes["TIM0201"];
         assert_eq!(c.severity, "error");
         assert_ne!(c.summary, "");
     }

@@ -51,8 +51,8 @@ pub const ARC_MODEL_BAD: Code = Code::error("TIM0109");
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
 /// A query uses `-regexp` or `-nocase`.
 pub const QUERY_FLAG: Code = Code::error("TIM0202");
-/// A constraint command that the timer does not resolve yet.
-pub const CMD_NOT_YET: Code = Code::error("TIM0203");
+// `TIM0203` (a constraint form the timer does not resolve yet) is retired and never reused:
+// every form the SDC reader passes on is resolved.
 /// A bare name matches objects of two kinds that the command accepts.
 pub const NAME_AMBIGUOUS: Code = Code::error("TIM0204");
 /// A driving cell, or a pin of it, is not in the library.
@@ -145,6 +145,8 @@ pub const GEN_TOO_FINE: Code = Code::error("TIM0280");
 pub const GEN_SOURCE_OPPOSITE: Code = Code::error("TIM0281");
 /// The setup and hold relation of two clocks cannot be computed exactly.
 pub const RELATION_TOO_FINE: Code = Code::error("TIM0282");
+/// A command that defines a clock takes a register set chosen by a clock.
+pub const CLOCK_FILTER_DEFINES: Code = Code::error("TIM0283");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 // `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
@@ -292,14 +294,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A query uses `-regexp` or `-nocase`. The timer matches the wildcards `*` \
                       and `?` only, in the case of the name. Write the names with wildcards. \
                       Severity: error.",
-    },
-    CodeInfo {
-        code: CMD_NOT_YET,
-        summary: "constraint command not resolved yet",
-        explanation: "The constraint file has a command or an argument form that the timer \
-                      does not resolve yet: `all_registers` with a clock filter. The message \
-                      names the command and the work that adds it. The command is never \
-                      ignored. Remove it to time the rest. Severity: error.",
     },
     CodeInfo {
         code: NAME_AMBIGUOUS,
@@ -759,6 +753,16 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: CLOCK_FILTER_DEFINES,
+        summary: "register set by a clock in the definition of a clock",
+        explanation: "A `create_clock` or `create_generated_clock` takes an `all_registers` \
+                      query with `-clock`, `-rise_clock` or `-fall_clock` in one of its object \
+                      lists. The registers a clock reaches come from the clock network, which \
+                      is traced from the clocks the file defines, so the list would depend on \
+                      the clock it defines. The message names the command. Name the pins \
+                      directly, or select them without a clock filter. Severity: error.",
+    },
+    CodeInfo {
         code: UNCONSTRAINED,
         summary: "endpoints not timed: no capture clock",
         explanation: "These endpoints have no capture clock: a register whose clock pin no \
@@ -985,13 +989,13 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [
                 "TIM0001", "TIM0002", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0203",
-                "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
-                "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
-                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
-                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
-                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
-                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0204",
+                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
+                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
+                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252", "TIM0253",
+                "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272",
+                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
+                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304",
                 "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
                 "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
                 "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
