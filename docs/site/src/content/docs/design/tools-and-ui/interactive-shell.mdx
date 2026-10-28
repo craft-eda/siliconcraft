@@ -2,9 +2,24 @@
 title: Interactive shell
 ---
 
+import ShellComplete from "../../../../components/ShellComplete.tsx";
+
 ## Decision
 
 `sc shell` is an interactive console on a checkpoint-backed session: every line that runs is a step whose design is a checkpoint in a temporary store. It is built with the cargo feature `shell` of `sc-cli`, which is off by default (`cargo build -p sc-cli --features shell`), like `tui` and `tracy`. Without the feature the command does not exist. `cargo xtask ci` runs clippy and the tests of `sc-cli` with the feature. It needs a terminal on standard input and output (`APP0405`, the code of `sc watch` too). The entry point `run` never starts an interactive command, so tests do not depend on the terminal they run in; `main_with` passes the real terminal state. `--hermetic`, `--set`, `--run-dir` and `--sarif` are refused (`APP0413`): the shell has no run directory or sink, and `set` is a built-in.
+
+One line runs like this; `undo` and `redo` move a step between the flow and a stack:
+
+```mermaid
+flowchart TD
+  line["A line"] --> lex["lex.rs: split into words"]
+  lex --> parse["line.rs: built-in, or registry command parsed by the clap tree"]
+  parse -->|"bad line"| bad["A diagnostic, nothing changes"]
+  parse --> add["engine.rs: append step sN"]
+  add --> run["Session::run_flow on the checkpoint of the step before"]
+  run -->|ok| out["Print the output as JSON"]
+  run -->|"fails or refused"| rm["Remove the step again"]
+```
 
 - **One line, one step.** A line is a built-in or one registry command with its options, such as `io.read_bookshelf --nodes a.nodes ...`. `db stats` means `db.stats`. The options are parsed by the clap tree that `sc <command>` uses (`args.rs`), so a line takes the same options with the same types, enumerations and required checks, and no command has hand-written shell syntax. A command that the registry gains is in the shell with no change. The options `--set`, `--hermetic`, `--run-dir` and `--sarif` do not apply (`set` is a built-in). The words are split by `lex.rs`: white space, single and double quotes and a backslash; no variable, no comment and no other expansion.
 - **The same runner as a flow.** The lines that ran are the steps `s1`, `s2`, ... of a growing flow. A new line is appended and run alone (`from` and `to` are that step) by `Session::run_flow` on the checkpoint of the step before. So a line gets the contract checks (`APP0701`), the knobs, the severity policy, the step hash and the diagnostics of `sc flow run`. A step that fails or is refused is removed again; the flow holds only steps that ran. The output of a command is printed as JSON, like `sc <command>`.
@@ -17,6 +32,10 @@ title: Interactive shell
 - **Signals.** One thread waits for SIGINT, SIGTERM and SIGHUP (`signal-hook`; handlers only forward the signal). SIGINT while a command runs requests cancellation of its job (`CancelHandle` in `sc-app`): a command that checks its job stops with `KRN0003` and the shell goes on; a command that does not check it runs to the end. At the prompt the terminal is in raw mode, so Ctrl-C is a key for the editor and clears the line; a SIGINT sent from outside while idle is ignored. SIGTERM and SIGHUP restore the terminal mode, remove the temporary folder and end the process with 128 plus the signal. Tests send real signals to the test process (`real_signals_cancel_or_clean_up`) and test the mapping; the terminal restore and the stop of a real long-running command are not tested, because no registry command runs long enough to be cancelled in a test.
 - **History.** The line history is in `$XDG_STATE_HOME/siliconcraft/shell-history` (an absolute path), or `~/.local/state/siliconcraft/shell-history`. If neither variable is set there is no history. `--history FILE` chooses a file and `--no-history` keeps none. The file is outside any run directory, because the shell has no run directory. It holds the typed lines (paths included) and keeps the last 1000. A history file that cannot be opened is reported as `IO0002` and the shell goes on without it.
 - **Bad lines.** A line that cannot be parsed or run is `APP0406` with a message that says why (unknown command with the near ids, unclosed quote, unknown or missing option, wrong type), never a panic. A command that panics is caught by the session like in a flow.
+The figure ports the completer, the hinter and the highlighter to a small catalog. Type a line and read what Tab offers at its end.
+
+<ShellComplete client:visible />
+
 - **Completion, hints and highlighting.** All three are functions of the line and a catalog read from the registry and the clap tree (`complete.rs`, `catalog.rs`); `term.rs` only adapts them to reedline. Tab completes built-ins and command ids (with the first sentence of the command doc as description), the group form (`db ` then `stats`), `--option` names that are not yet given (required ones marked), the values of an enumeration, knob names for `set`, `unset` and `knobs`, and file names for options that are files and for `save`. A hint after the cursor shows the summary of a command, the required options still missing, or the allowed values. Command ids and known options are coloured, unknown ones are red.
 - **Not included.** The shell does not attach to a running job. It works only on its own session.
 - **Structure.** `crates/sc-cli/src/shell/`: `lex.rs` (words), `catalog.rs` (commands, options and knobs from the registry), `line.rs` (the parser), `complete.rs` (completion, highlighting, hints), `engine.rs` (the session and the execution of a line), `term.rs` (reedline, the only terminal code) and `mod.rs` (entry and history path). Everything except `term.rs` is tested without a terminal.

@@ -2,15 +2,31 @@
 title: Terminal dashboard
 ---
 
+import WatchScreen from "../../../../components/WatchScreen.tsx";
+
 ## Decision
 
 `sc watch <run>` shows a run in a terminal. It is built with the cargo feature `tui` of `sc-cli`, which is off by default (`cargo build -p sc-cli --features tui`), like `tracy`. Without the feature the command does not exist. `cargo xtask ci` runs clippy and the tests of `sc-cli` with the feature.
+
+The data flows one way, from the engine to the screen:
+
+```mermaid
+flowchart TD
+  eng["Engine writes events.jsonl"] --> tail["tail.rs: poll the file, bounded reads"]
+  tail --> model["model.rs: State, capped lists and counters"]
+  model --> ui["ui.rs: draw with ratatui"]
+  keys["Keys: q, f, scroll, End"] --> model
+```
 
 - **Source.** The dashboard follows `<run>/events.jsonl`. There is no live-attach protocol yet, no socket and no metrics reader. It is display only: it opens the file read-only on every poll, never writes into the run directory, and the engine never waits for it (the engine flushes the file as it goes and does not know the reader).
 - **Polling, no threads.** One loop reads the file, draws, and waits at most 200 ms for a key. There is no file-watch crate and no thread: a poll of one file at 5 Hz costs one `open`, one `stat` and a read of the new bytes, and the repository bans `std::thread::spawn`. The loop does not read the clock, so it needs no exception to the `Instant::now` ban.
 - **Reading is bounded.** A line is at most 1 MiB; a longer one is skipped and shown as a diagnostic of the dashboard. One poll reads at most 4 MiB. A last line without a line end waits for the next poll. A file that is replaced (another device or inode on unix) or becomes shorter is read again from the start, and the counters and lists start over. A path that is not a regular file (a FIFO) is a read error, so it cannot block the display. While a poll hit its cap, the loop polls again without waiting. A missing file shows "waiting". No size, count or length from the file chooses an allocation: the step list (10 000 rows), the diagnostics list (the newest 10 000 rows) and every text (400 characters) are capped, and the counters keep counting past the caps.
 - **A bad line never panics.** A line that is not an event (bad JSON, an unknown kind, invalid UTF-8, too long) adds a row `watch: line N is not an event: ...` to the diagnostics list, counts in the header, and reading goes on. These rows come from the dashboard, not from the run, and they carry no code, so they are not in the diagnostic code registry.
 - **What it shows.** The header counts steps (ok, failed, disabled, running), diagnostics by severity, lines read and malformed lines, and the state of the file. The step list shows each step with its status, command, diagnostic counts and the backends that ran. The diagnostics list shows the newest rows first at the bottom, can be filtered (all, warnings and errors, errors) and scrolled. Keys: `q` or `Esc` quit, `f` filter, `Up`/`Down`/`PgUp`/`PgDn` scroll, `End` follow.
+The figure is the screen of the snapshot test. Press the button for the `f` key.
+
+<WatchScreen client:visible />
+
 - **What it does not show.** `events.jsonl` carries steps and diagnostics only. Metrics (wirelength, slack, density) are written to `metrics.parquet`, and no event carries a budget, so the dashboard has no metrics panel and no job budgets. The flow is not in the events either, so there is no percentage, only counts.
 - **Structure.** `crates/sc-cli/src/watch/`: `tail.rs` (file follower and line splitter), `model.rs` (the state, fed one line at a time), `ui.rs` (drawing), `mod.rs` (terminal setup and the loop). The model and the follower know nothing about the terminal. `sc watch` without a terminal on standard input and output is `APP0405`.
 

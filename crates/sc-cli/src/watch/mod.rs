@@ -2,7 +2,7 @@
 //!
 //! It is display only. It opens the file read-only, reads it on a timer in the same thread
 //! that draws, and never writes into the run directory, so it cannot block the engine.
-//! There is no live-attach protocol yet; see the design page `design/tools-and-ui/terminal-dashboard.md`.
+//! There is no live-attach protocol yet; see the design page `design/tools-and-ui/terminal-dashboard.mdx`.
 
 mod model;
 mod tail;

@@ -2,9 +2,25 @@
 title: Run directory and resume
 ---
 
+import ResumeCheck from "../../../../components/ResumeCheck.tsx";
+
 ## Decision
 
 A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step (a checkpoint, or an alias for a query step), `report/`, and `work/`. `work/` is created when the first step starts and holds one scratch folder per step (named by the step path) for worker job directories. A step that succeeds has its folder removed; a step that fails keeps it, so the job directories can be debugged. Nothing in `work/` reaches `events.jsonl`, the checkpoints or `report/`.
+
+```mermaid
+flowchart LR
+  run["Run directory"] --> lock["config.lock"]
+  run --> local["config.local"]
+  run --> ev["events.jsonl"]
+  run --> met["metrics.parquet"]
+  run --> ck["checkpoints/"]
+  run --> rep["report/"]
+  run --> work["work/"]
+  ck --> sck["STEP.sckpt: a design"]
+  ck --> ali["STEP.alias: a query step"]
+  work --> job["STEP/: worker job directories"]
+```
 
 A query step does not change the design, so it writes no checkpoint. A step is a query step if it is enabled, its command and every hook command are registered queries, and it has no Python hook. The next step takes the design from memory, as after any step. The store writes `<step>.alias` instead: three lines (`hash`, `source`, `source_hash`) with the step hash, the step that holds the design and that step's hash. A step has a checkpoint or an alias, never both: saving one removes the other, also when a session runs several flows into one store. Loading a query step's output checks the alias hash (`APP0602` if it differs, so a changed knob of the query step still refuses a resume after it), then loads the source checkpoint and checks its hash. A missing source is `APP0601` and a replaced one `APP0602`; both name the query step and its alias source, and `APP0603` notes name the query step too. A damaged alias is `APP0604`. The alias is only written when the design is in this run (the input step was saved or aliased by this run). When a query step is the first step of a resumed run, its input lives in the input run, so the step writes a full checkpoint, and a later resume from that run does not need the input run. The step compares the database itself (by pointer), the epoch, the high-water marks and the name count before and after it runs. If a query changed any of them, the step writes a full checkpoint. `resolve_step(run, step)` (`store.rs`) gives the path of the checkpoint that holds the design of a step, following an alias and checking the source hash the alias records. A tool that opens a step of a run (a viewer, a server) uses it. Disabled steps still write a checkpoint. `events.jsonl`, metrics and the hash chain are the same as without aliases: the hash of a query step is computed as for any step and the next step covers it.
 
@@ -17,6 +33,22 @@ A resumed run (`--from`) loads its input once, before it claims its own director
 3. The facts recorded in that checkpoint must equal the facts the flow derives from its root, otherwise `APP0704`.
 4. `config.lock` is built and `run.threads` is checked.
 5. Only then does the run claim its directory, write the lock files, create the sinks and start. If a sink cannot be created, the sinks already built are finished.
+
+The same order as a flow chart. Every check is before the run directory exists:
+
+```mermaid
+flowchart TD
+  prep["prepare: check the flow, hash the steps, derive the facts"] --> load["load the input checkpoint of the first selected step"]
+  load -->|"missing: APP0601. other hash: APP0602"| facts["facts equal the derived facts?"]
+  load -.->|"other build or pins: note APP0603, error APP0605 if hermetic"| facts
+  facts -->|"no: APP0704"| stop(["refused, nothing on disk"])
+  facts -->|yes| lock["build config.lock, check run.threads"]
+  lock --> claim["claim the run directory and start"]
+```
+
+The figure lets you change one thing since the earlier run and pick the step to resume from.
+
+<ResumeCheck client:visible />
 
 A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`). Run-start notes (`APP0502`, `APP0503` and the unknown build id note `APP0302` of the CLI) go through `diag.policy`: `allow` drops one, `deny` refuses the run before the run directory exists.
 

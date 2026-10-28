@@ -9,7 +9,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
 - The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`.
-- Design pages: `design/timing/timing-engine.md`, `design/frontend-and-synthesis/rtl-frontend.md`, `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/step-contracts.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/formats-and-io/bookshelf-masters.md`, `design/formats-and-io/def-import.md`, `design/formats-and-io/tie-cells.md`, `design/floorplan-and-placement/floorplan-init.md`, `design/tools-and-ui/command-help.md`.
+- Design pages: `design/timing/timing-engine.md`, `design/frontend-and-synthesis/rtl-frontend.md`, `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/step-contracts.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/formats-and-io/bookshelf-masters.md`, `design/formats-and-io/def-import.md`, `design/formats-and-io/tie-cells.md`, `design/floorplan-and-placement/floorplan-init.md`, `design/tools-and-ui/command-help.mdx`.
 
 ## Invariants
 

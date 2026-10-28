@@ -2,6 +2,8 @@
 title: Flows and step hashes
 ---
 
+import HashChain from "../../../../components/HashChain.tsx";
+
 ## Decision
 
 A flow is a tree. Each step reads one input: the previous step's output, or the step named by `after`. File order is a valid run order. A disabled step is skipped and passes its input through. The step contracts reject a flow where that leaves a later step without a fact it requires (see Step contracts).
@@ -12,6 +14,18 @@ The hash of a step covers:
 - the schema version,
 - the command and the step path,
 - the canonical step key: the declared semantic knobs, `run.seed`, `diag.*`, the params, the hooks and the digests of the input files.
+
+```mermaid
+flowchart TD
+  input["Input step hash"] --> hash
+  meta["Schema version, command, step path"] --> hash
+  key["Step key: knobs, params, hooks, input digests"] --> hash
+  hash(["blake3: the step hash"])
+```
+
+The figure shows a chain of five steps. Pick a change between two runs to see which step hashes change.
+
+<HashChain client:visible />
 
 The declared semantic knobs are those in the namespaces that the command and its hook commands list. The step key is hashed as canonical JSON (sorted keys), so the order of keys in a flow file does not matter.
 

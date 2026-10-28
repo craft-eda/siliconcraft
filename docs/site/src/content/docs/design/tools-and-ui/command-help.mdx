@@ -6,6 +6,15 @@ title: Command help
 
 The help of a command is part of its registry entry, so one source feeds every place that shows it. `CommandMeta` carries a one-line `summary`, a `description` of a few paragraphs, `examples`, `see_also` (command ids) and `diagnostics` (codes). The options come from the params schema, the knobs from the knob registry, the facts from the contract and the file params from `inputs` and `outputs`. Nothing is typed twice.
 
+```mermaid
+flowchart TD
+  meta["CommandMeta: text, examples, facts, files"] --> page
+  schema["Params schema and knob registry"] --> page
+  rec["help/examples.json: recorded outputs"] --> page
+  page["help::command_page: one page"] --> text["Text writer: sc help, --help, shell help"]
+  page --> md["Markdown writer: reference/commands/"]
+```
+
 `sc_app::help` builds a page from these parts: name, synopsis, description, properties, options, knobs, facts, files, diagnostics, examples and related commands. Two writers print it:
 
 - Plain text for the terminal: `sc help <command>`, `sc help knob <name>`, `sc <command> --help` and `help` in `sc shell`. The text wraps to the terminal width (at most 100 columns). Standard output that is not a terminal gets 80 columns and no escape codes; on a terminal the section titles are bold unless `NO_COLOR` is set or `--color never` is given.
