@@ -37,24 +37,27 @@ const BENCH_PACKAGES: [(&str, &str); 4] = [
 
 /// The packages that only `nix develop .#ref` needs: the external timing references
 /// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal) and the RTL
-/// of the pinned gate-level designs (Ibex and `common_cells`).
-const REF_PACKAGES: [(&str, &str); 6] = [
+/// of the pinned gate-level designs (Ibex and `common_cells`), and the PULP suite, whose
+/// elaboration flow Yosys runs.
+const REF_PACKAGES: [(&str, &str); 7] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
     (".#kepler-formal", "kepler-formal"),
     (".#ibex-src", "ibex-src"),
     (".#common-cells-src", "common-cells-src"),
+    (".#pulp-bench", "pulp-bench"),
 ];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
-/// corpus (Ibex, the EPFL suite, sv-tests and `common_cells`).
-const SYNTH_PACKAGES: [(&str, &str); 5] = [
+/// corpus (Ibex, the EPFL suite, sv-tests, `common_cells` and the PULP suite).
+const SYNTH_PACKAGES: [(&str, &str); 6] = [
     (".#sc-workers", "sc-workers"),
     (".#ibex-src", "ibex-src"),
     (".#epfl", "epfl"),
     (".#sv-tests", "sv-tests"),
     (".#common-cells-src", "common-cells-src"),
+    (".#pulp-bench", "pulp-bench"),
 ];
 
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
@@ -141,7 +144,8 @@ mod tests {
                 "ibex-src",
                 "epfl",
                 "sv-tests",
-                "common-cells-src"
+                "common-cells-src",
+                "pulp-bench"
             ]
         );
     }
@@ -162,7 +166,8 @@ mod tests {
                 "yosys",
                 "kepler-formal",
                 "ibex-src",
-                "common-cells-src"
+                "common-cells-src",
+                "pulp-bench"
             ]
         );
     }

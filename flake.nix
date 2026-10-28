@@ -30,6 +30,8 @@
         # The clock domain crossing FIFO of the pinned gate-level designs (`bench/designs`).
         common-cells-src = pkgs.callPackage ./nix/common-cells-src.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
+        # The PULP benchmark suite, release package (`bench/corpus/pulp.toml`).
+        pulp-bench = pkgs.callPackage ./nix/pulp-bench.nix { };
         # External timing references (GPL-3.0 OpenSTA, BSD-3-Clause OpenROAD). Only the
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
         opensta = pkgs.callPackage ./nix/opensta.nix { };
@@ -106,14 +108,17 @@
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
+          SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
         });
         # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
-        # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS` and `SC_COMMON_CELLS`.
+        # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the PULP suite
+        # `SC_PULP_BENCH`.
         synth = default.overrideAttrs (_: {
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
           SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
+          SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
       });
