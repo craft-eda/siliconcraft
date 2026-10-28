@@ -461,7 +461,7 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
     for line in header.lines() {
         let _ = writeln!(s, "# {line}");
     }
-    s.push_str("VERSION 5.8 ;\nNAMESCASESENSITIVE ON ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\n");
+    s.push_str("VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\n");
     s.push_str("UNITS\n  DATABASE MICRONS 1000 ;\nEND UNITS\n");
     s.push_str("PROPERTYDEFINITIONS\n  MACRO sc_abstract STRING ;\nEND PROPERTYDEFINITIONS\n");
     let _ = writeln!(s, "MACRO {}", spec.name);

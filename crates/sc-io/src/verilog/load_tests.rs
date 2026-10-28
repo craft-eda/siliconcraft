@@ -667,3 +667,44 @@ fn joined_note_counts_net_bits() {
     assert_eq!(count(&notes, "VLG0113"), 1);
     assert!(notes[0].message.starts_with("2 net bits"), "{}", notes[0].message);
 }
+
+#[test]
+fn a_bus_port_of_a_library_cell_takes_its_bit_pins_most_significant_first() {
+    // BUS2 has the pins D[0], D[1]: the port D is [1:0], so the first bit of the connection
+    // goes to D[1].
+    let src = "module m (input [1:0] a, output y); BUS2 u (.D(a), .Q(y)); endmodule";
+    let (d, _, diags) = ok(&[src]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let pins = inst_pins(&d, "u");
+    let net_of = |name: &str| pins.iter().find(|p| p.0 == name).unwrap().2;
+    let top = d.top.unwrap();
+    let port_net = |bit: i32| {
+        let p = (0..d.ports.len())
+            .find(|&i| {
+                *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit)
+            })
+            .unwrap();
+        Some(NetId::new(*d.ports.net.get(p)))
+    };
+    assert_eq!(net_of("D[1]"), port_net(1));
+    assert_eq!(net_of("D[0]"), port_net(0));
+    assert_ne!(net_of("D[1]"), net_of("D[0]"));
+}
+
+#[test]
+fn a_bus_connection_of_the_wrong_width_is_vlg0104() {
+    let src = "module m (input [2:0] a, output y); BUS2 u (.D(a), .Q(y)); endmodule";
+    let d = fail(&[src], None);
+    assert_eq!(codes(&d), ["VLG0104"]);
+    assert!(
+        d[0].message.contains("3 bits wide and the pin is 2"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_name_that_is_neither_a_pin_nor_a_bus_is_still_vlg0102() {
+    let src = "module m (input [1:0] a, output y); BUS2 u (.E(a), .Q(y)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+}

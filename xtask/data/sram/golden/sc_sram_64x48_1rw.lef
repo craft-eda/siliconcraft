@@ -2,7 +2,6 @@
 # 64 words x 48 bits, 1 words per row, ports 1rw, write mask 0 bits.
 # An abstract estimated view, not a layout: sky130-openram-v1 abstract estimate: area +-27%, timing +-9%, leakage +-16% (leave-one-out).
 VERSION 5.8 ;
-NAMESCASESENSITIVE ON ;
 BUSBITCHARS "[]" ;
 DIVIDERCHAR "/" ;
 UNITS

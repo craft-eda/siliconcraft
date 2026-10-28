@@ -170,8 +170,10 @@ enum Master {
 struct InstPlan<'a> {
     inst: &'a Instance,
     master: Master,
-    /// The connected pins by index in the master, ascending.
-    conns: Vec<(usize, &'a Expr)>,
+    /// The connected pins by index in the master, ascending, each with the expression and
+    /// the position of the bit of the expression that it takes: 0 except for a pin of a bus
+    /// port of a library cell.
+    conns: Vec<(usize, &'a Expr, usize)>,
 }
 
 /// The nets and instances of one module, checked.
@@ -289,8 +291,9 @@ fn sum_xz(v: &[Expr], times: u64) -> (u64, Option<Span>) {
     (n.saturating_mul(times), span)
 }
 
-/// A connection of an instance: the pin index, the expression if any, and the span.
-type ConnPair<'a> = (usize, Option<&'a Expr>, Span);
+/// A connection of an instance: the pin index, the expression if any, the span, the position of
+/// the bit of the expression that the pin takes and the width the expression must have.
+type ConnPair<'a> = (usize, Option<&'a Expr>, Span, usize, Option<u64>);
 
 type PortSlot = Option<(DeclKind, Option<(i32, i32)>)>;
 
@@ -356,6 +359,28 @@ impl Ctx<'_> {
             })
             .get(name)
             .copied()
+    }
+
+    /// The pins `name[n]` of a library cell as a bus port: the pin indices from the highest
+    /// number `n` to the lowest, so the first takes the most significant bit of a connection.
+    /// `None` unless the numbers are a whole range. A library cell has no declared port range;
+    /// like a Verilog port `[hi:lo]`, the highest number is the most significant bit.
+    fn lib_bus(&self, cell: LibCellId, name: &str) -> Option<Vec<usize>> {
+        let mut pins: Vec<(u32, usize)> = Vec::new();
+        for (i, p) in self.libs.master(cell).pins.iter().enumerate() {
+            let n = p
+                .name
+                .strip_prefix(name)
+                .and_then(|r| r.strip_prefix('['))
+                .and_then(|r| r.strip_suffix(']'))
+                .and_then(|r| r.parse::<u32>().ok());
+            if let Some(n) = n {
+                pins.push((n, i));
+            }
+        }
+        pins.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let whole = pins.windows(2).all(|w| w[0].0 == w[1].0 + 1);
+        (whole && !pins.is_empty()).then(|| pins.into_iter().map(|p| p.1).collect())
     }
 }
 
@@ -844,6 +869,15 @@ impl<'a> ModPlan<'a> {
                         (None, Master::Module(_)) => None,
                     };
                     let Some(ix) = ix else {
+                        if let (None, Master::Lib(c)) = (sig, master)
+                            && let Some(bus) = ctx.lib_bus(c, &pin.value)
+                        {
+                            let width = bus.len() as u64;
+                            for (k, ix) in bus.into_iter().enumerate() {
+                                pairs.push((ix, e.as_ref(), pin.span, k, Some(width)));
+                            }
+                            continue;
+                        }
                         errs.push(error(
                             VLG0102,
                             m,
@@ -852,7 +886,7 @@ impl<'a> ModPlan<'a> {
                         ));
                         continue;
                     };
-                    pairs.push((ix, e.as_ref(), pin.span));
+                    pairs.push((ix, e.as_ref(), pin.span, 0, None));
                 }
             }
             Conns::Ordered(v) => {
@@ -883,7 +917,7 @@ impl<'a> ModPlan<'a> {
                     return None;
                 }
                 for (i, e) in v.iter().enumerate() {
-                    pairs.push((i, e.as_ref(), inst.name.span));
+                    pairs.push((i, e.as_ref(), inst.name.span, 0, None));
                 }
             }
         }
@@ -929,7 +963,7 @@ impl<'a> ModPlan<'a> {
         pairs.sort_by_key(|p| p.0);
         let mut conns = Vec::new();
         let mut last = None;
-        for (ix, e, span) in pairs {
+        for (ix, e, span, bit, bus_width) in pairs {
             if last == Some(ix) {
                 errs.push(error(
                     VLG0120,
@@ -941,9 +975,15 @@ impl<'a> ModPlan<'a> {
             }
             last = Some(ix);
             let Some(e) = e else { continue };
-            let want = sig.as_ref().map_or(1, |s| u64::from(s.ports[ix].width));
+            let want = bus_width.unwrap_or_else(|| {
+                sig.as_ref().map_or(1, |s| u64::from(s.ports[ix].width))
+            });
             match self.width(e) {
                 Err(d) => errs.push(d),
+                // One error for a bus connection, with its first pin.
+                Ok(w) if w != want && bit != 0 => {
+                    let _ = w;
+                }
                 Ok(w) if w != want => errs.push(error(
                     VLG0104,
                     m,
@@ -951,11 +991,14 @@ impl<'a> ModPlan<'a> {
                     format!("the connection is {w} bits wide and the pin is {want}"),
                 )),
                 Ok(_) => {
-                    let (n, s) = xz_bits(e);
-                    if let Some(s) = s {
-                        self.xz.add(n, s);
+                    // The bits of a bus connection count once, with the first pin of the bus.
+                    if bit == 0 {
+                        let (n, s) = xz_bits(e);
+                        if let Some(s) = s {
+                            self.xz.add(n, s);
+                        }
                     }
-                    conns.push((ix, e));
+                    conns.push((ix, e, bit));
                 }
             }
         }
@@ -1394,7 +1437,7 @@ impl ModPlan<'_> {
                 Master::Module(j) => {
                     for (pi, port) in ctx.sigs[j].ports.iter().enumerate() {
                         atoms.clear();
-                        if let Some(&(_, e)) = conns.next_if(|c| c.0 == pi) {
+                        if let Some(&(_, e, _)) = conns.next_if(|c| c.0 == pi) {
                             self.atoms(e, &mut atoms)?;
                         }
                         for k in 0..port.width {
@@ -1409,10 +1452,10 @@ impl ModPlan<'_> {
                 Master::Lib(c) => {
                     for (pi, mp) in ctx.libs.master(c).pins.iter().enumerate() {
                         let pin = txn.add_pin(inst, &mp.name)?;
-                        if let Some(&(_, e)) = conns.next_if(|c| c.0 == pi) {
+                        if let Some(&(_, e, bit)) = conns.next_if(|c| c.0 == pi) {
                             atoms.clear();
                             self.atoms(e, &mut atoms)?;
-                            if let Some(&a) = atoms.first() {
+                            if let Some(&a) = atoms.get(bit) {
                                 self.connect_atom(txn, &mut rows, sum, pin, a)?;
                             }
                         }

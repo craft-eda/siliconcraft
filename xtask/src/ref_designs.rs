@@ -361,7 +361,7 @@ pub fn sc_binary(root: &Path) -> Result<PathBuf> {
 }
 
 /// Runs `sc` with `args` and returns its output, or an error with it when `sc` fails.
-fn sc(bin: &Path, args: &[String]) -> Result<String> {
+pub(crate) fn sc(bin: &Path, args: &[String]) -> Result<String> {
     let out = Command::new(bin)
         .args(args)
         .args(["--color", "never"])
@@ -507,7 +507,7 @@ const ALLOWED_STA_WARNINGS: &[&str] = &[];
 
 /// Runs `OpenSTA` on `script`; any warning outside `ALLOWED_STA_WARNINGS` is an error. The output
 /// of both streams is kept in `log`.
-fn run_sta(bin: &Path, script: &Path, log: &Path) -> Result<String> {
+pub(crate) fn run_sta(bin: &Path, script: &Path, log: &Path) -> Result<String> {
     let out = Command::new(bin)
         .args(["-no_init", "-no_splash", "-exit"])
         .arg(script)
