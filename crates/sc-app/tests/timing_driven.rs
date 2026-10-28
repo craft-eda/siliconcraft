@@ -316,9 +316,16 @@ fn positions(ctx: &Ctx) -> Vec<(i32, i32)> {
         .collect()
 }
 
-fn timing_on(ctx: &mut Ctx, start: i64, interval: i64) {
+/// Timing on from iteration `start` and the first iteration from there on that starts at an
+/// overflow of at most `start_overflow`, every `interval` iterations.
+fn timing_on(ctx: &mut Ctx, start: i64, start_overflow: f64, interval: i64) {
     set(ctx, "place.timing.enabled", KnobValue::Bool(true));
     set(ctx, "place.timing.start_iter", KnobValue::Int(start));
+    set(
+        ctx,
+        "place.timing.start_overflow",
+        KnobValue::Float(start_overflow),
+    );
     set(ctx, "place.timing.interval", KnobValue::Int(interval));
 }
 
@@ -341,7 +348,7 @@ fn timing_driven_bits_1_8_16() {
     let mut first: Option<Run> = None;
     for threads in [1, 8, 16] {
         let mut ctx = session(&reg, dir.path(), 3000, 4800, &Measure::default());
-        timing_on(&mut ctx, 20, 15);
+        timing_on(&mut ctx, 20, 1.0, 15);
         let out = run_at(threads, || {
             run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap()
         })
@@ -381,7 +388,7 @@ fn sky130_reference_change_is_in_microns() {
 }
 
 /// What a flow gives: WNS and TNS of the setup check at the end, and the HPWL.
-fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) {
+fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<(u32, f64)>, u64) {
     #[allow(
         clippy::disallowed_methods,
         reason = "the measurement prints the seconds of the solver; nothing reads them back"
@@ -390,10 +397,10 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) 
     let g = run(reg, "place.global", ctx, json!({"init": "center"})).unwrap();
     println!("  place.global {:.1} s", t0.elapsed().as_secs_f64());
     let (_, m) = ctx.env.events.take_sorted();
-    let wns_series: Vec<f64> = m
+    let wns_series: Vec<(u32, f64)> = m
         .iter()
         .filter(|m| m.name == "place.timing.wns")
-        .map(|m| m.value)
+        .map(|m| (m.iter.unwrap_or(0), m.value))
         .collect();
     run(reg, "place.legalize", ctx, json!({"scope": "all"})).unwrap();
     run(reg, "place.detailed", ctx, json!({})).unwrap();
@@ -435,14 +442,16 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) 
 /// (`SC_TD_CELLS` and `SC_TD_PERIOD` are then ignored); the seconds of `place.global` are printed.
 ///
 /// `SC_TD_CELLS` (default 20000), `SC_TD_PERIOD` in ps (default 10000) and `SC_TD_CONFIGS`, a
-/// comma list of `start_iter:interval:weight_max:alpha` (default `100:15:5:0.5`).
+/// comma list of `start_iter:start_overflow:interval:weight_max:alpha` (default
+/// `1:0.5:15:3:0.5`, the defaults of the knobs). The first update and the number of updates
+/// are printed.
 #[test]
 #[ignore = "measurement; needs SC_SKY130_HD (nix develop)"]
 fn measure_timing_driven() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
     let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
     let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
-    let configs = env("SC_TD_CONFIGS", "100:15:5:0.5");
+    let configs = env("SC_TD_CONFIGS", "1:0.5:15:3:0.5");
     let ms = Measure::from_env();
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -456,21 +465,27 @@ fn measure_timing_driven() {
     for c in configs.split(',') {
         let f: Vec<&str> = c.split(':').collect();
         let mut on = session(&reg, dir.path(), cells, period, &ms);
-        timing_on(&mut on, f[0].parse().unwrap(), f[1].parse().unwrap());
+        timing_on(
+            &mut on,
+            f[0].parse().unwrap(),
+            f[1].parse().unwrap(),
+            f[2].parse().unwrap(),
+        );
         set(
             &mut on,
             "place.timing.weight_max",
-            KnobValue::Float(f[2].parse().unwrap()),
+            KnobValue::Float(f[3].parse().unwrap()),
         );
         set(
             &mut on,
             "place.timing.alpha",
-            KnobValue::Float(f[3].parse().unwrap()),
+            KnobValue::Float(f[4].parse().unwrap()),
         );
         let (w1, t1, h1, s, i1) = flow_result(&reg, &mut on);
         println!(
-            "on {c}: WNS {w1:.2} ps  TNS {t1:.1} ps  HPWL {h1:.0}  iters {i1}  ({} updates; dWNS {:+.1}%  dTNS {:+.1}%  dHPWL {:+.2}%)",
+            "on {c}: WNS {w1:.2} ps  TNS {t1:.1} ps  HPWL {h1:.0}  iters {i1}  ({} updates from {:?}; dWNS {:+.1}%  dTNS {:+.1}%  dHPWL {:+.2}%)",
             s.len(),
+            s.first().map(|u| u.0),
             100.0 * (w1 - w0) / w0.abs(),
             100.0 * (t1 - t0) / t0.abs(),
             100.0 * (h1 - h0) / h0

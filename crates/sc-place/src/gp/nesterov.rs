@@ -329,7 +329,7 @@ pub(crate) fn descend(
     while iters < phase.max_iters {
         let k = iters;
         iters += 1;
-        if weigher.as_deref().is_some_and(|w| w.due(iters)) {
+        if weigher.as_deref_mut().is_some_and(|w| w.due(iters, tau)) {
             s.put(&v);
             weights = s.weights(weigher, iters, &v, &job)?;
         }

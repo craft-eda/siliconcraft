@@ -16,7 +16,8 @@ use sc_core::geom::{Dbu, Point};
 use sc_db::Snapshot;
 use sc_kernel::{Job, round_dbu};
 use sc_place::codes::{
-    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_WIRE_OVERRIDDEN,
+    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_OVERFLOW_NOT_REACHED,
+    TIMING_WIRE_OVERRIDDEN,
 };
 use sc_place::knobs::PlaceTimingKnobs;
 use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
@@ -107,7 +108,8 @@ pub(crate) struct UpdateStat {
     pub capped: usize,
 }
 
-/// A [`NetWeigher`] that times the placement every `interval` iterations from `start_iter` on.
+/// A [`NetWeigher`] that times the placement every `interval` iterations from the first
+/// iteration at or after `start_iter` that starts at an overflow of at most `start_overflow`.
 pub(crate) struct TimerWeigher {
     timer: Timer,
     buf: Arc<PositionBuf>,
@@ -121,7 +123,12 @@ pub(crate) struct TimerWeigher {
     state: MomentumWeights,
     weights: Vec<f64>,
     start: usize,
+    start_overflow: f64,
     interval: usize,
+    /// The iteration of the first update in the current phase, once found.
+    first: Option<usize>,
+    /// The lowest overflow `due` was asked with from `start` on, over all phases.
+    lowest: f64,
     stats: Vec<UpdateStat>,
     notes: Vec<Diagnostic>,
     no_endpoint: bool,
@@ -212,7 +219,10 @@ impl TimerWeigher {
             state: MomentumWeights::new(m.net_count(), knobs.alpha, knobs.weight_max),
             weights: vec![1.0; m.net_count()],
             start,
+            start_overflow: knobs.start_overflow,
             interval,
+            first: None,
+            lowest: f64::INFINITY,
             stats: Vec::new(),
             notes,
             no_endpoint: false,
@@ -253,7 +263,8 @@ impl TimerWeigher {
         &self.stats
     }
 
-    /// Emits the notes of the timer, `PLC0803` when no phase reached the first update, and
+    /// Emits the notes of the timer, `PLC0803` when no phase reached `start_iter`, `PLC0805`
+    /// when one did but no iteration from there on started at `start_overflow`, and
     /// the metrics: `place.timing.<name>` for the first phase and `place.timing.cgp.<name>`
     /// for cGP (the suffix of the solver prefix after `place.global`), per update, and
     /// `place.timing.work`. `phases` gives the metric prefix and the iterations of each solver
@@ -286,7 +297,7 @@ impl TimerWeigher {
             .metric(None, "place.timing.work", self.work as f64);
     }
 
-    /// `PLC0803` when no timing update ran in any phase of `phases`.
+    /// `PLC0803` or `PLC0805` when no timing update ran in any phase of `phases`.
     fn never_ran(&self, phases: &[(&str, usize)]) -> Option<Diagnostic> {
         if !self.stats.is_empty() || self.no_endpoint {
             return None;
@@ -299,11 +310,20 @@ impl TimerWeigher {
                 .collect::<Vec<_>>()
                 .join(" and "),
         };
+        if phases.iter().all(|&(_, n)| n < self.start) {
+            return Some(Diagnostic::new(
+                TIMING_NEVER_RAN,
+                format!(
+                    "global placement ran {ran} and place.timing.start_iter is {}, so no net was weighted",
+                    self.start
+                ),
+            ));
+        }
         Some(Diagnostic::new(
-            TIMING_NEVER_RAN,
+            TIMING_OVERFLOW_NOT_REACHED,
             format!(
-                "global placement ran {ran} and place.timing.start_iter is {}, so no net was weighted",
-                self.start
+                "global placement ran {ran} and none from place.timing.start_iter {} on started at an overflow of at most place.timing.start_overflow {} (the lowest was {}), so no net was weighted",
+                self.start, self.start_overflow, self.lowest
             ),
         ))
     }
@@ -380,10 +400,24 @@ impl TimerWeigher {
 impl NetWeigher for TimerWeigher {
     fn phase(&mut self, prefix: &str) {
         prefix.clone_into(&mut self.phase);
+        self.first = None;
     }
 
-    fn due(&self, iter: usize) -> bool {
-        iter >= 1 && iter >= self.start && (iter - self.start).is_multiple_of(self.interval)
+    fn due(&mut self, iter: usize, overflow: f64) -> bool {
+        if iter < 1 || iter < self.start {
+            return false;
+        }
+        let first = if let Some(f) = self.first {
+            f
+        } else {
+            self.lowest = self.lowest.min(overflow);
+            if overflow > self.start_overflow {
+                return false;
+            }
+            self.first = Some(iter);
+            iter
+        };
+        (iter - first).is_multiple_of(self.interval)
     }
 
     fn weights(
@@ -394,7 +428,8 @@ impl NetWeigher for TimerWeigher {
         m: &PlaceModel,
         job: &Job,
     ) -> Result<Vec<f64>, Diagnostic> {
-        if self.due(iter) {
+        // The solver calls this only at iteration 0 and at iterations `due` accepted.
+        if iter >= 1 {
             self.update(iter, x, y, m, job)?;
         }
         Ok(self.weights.clone())

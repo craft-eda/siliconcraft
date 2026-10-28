@@ -415,16 +415,18 @@ fn weigher_of_ones_equals_none() {
 }
 
 /// A weigher that is due every `n` iterations from `from` on, and records the iterations of
-/// its calls.
+/// its calls and the iteration and overflow of every `due` question.
 struct Every {
     n: usize,
     from: usize,
     seen: Vec<usize>,
+    asked: Vec<(usize, f64)>,
     heavy: Vec<f64>,
 }
 
 impl NetWeigher for Every {
-    fn due(&self, iter: usize) -> bool {
+    fn due(&mut self, iter: usize, overflow: f64) -> bool {
+        self.asked.push((iter, overflow));
         iter >= self.from && (iter - self.from).is_multiple_of(self.n)
     }
 
@@ -494,17 +496,33 @@ fn weigher_is_called_before_the_start_and_when_due() {
         n: 7,
         from: 10,
         seen: Vec::new(),
+        asked: Vec::new(),
         heavy: (0..m.net_count())
             .map(|n| if n % 3 == 0 { 3.0 } else { 1.0 })
             .collect(),
     };
-    let (r, _, _, _) = run(&m, Init::Center, &k, Some(&mut f));
+    let (r, _, met, _) = run(&m, Init::Center, &k, Some(&mut f));
     let r = r.unwrap();
     assert!(r.iters > 40, "{}", r.iters);
     // The call before the first gradient, then iterations 10, 17, 24, ... up to the last.
     let mut want = vec![0];
     want.extend((10..=r.iters).step_by(7));
     assert_eq!(f.seen, want);
+    // `due` is asked once per iteration, in order, with the overflow of the positions the
+    // weights would be taken for: that of the start at iteration 1 (above the stop), then the
+    // overflow the iteration before ended with (its metric).
+    let iters: Vec<usize> = f.asked.iter().map(|a| a.0).collect();
+    assert_eq!(iters, (1..=r.iters).collect::<Vec<_>>());
+    assert!(f.asked[0].1 > k.overflow_stop, "{}", f.asked[0].1);
+    for &(it, tau) in &f.asked[1..] {
+        let before = met
+            .iter()
+            .find(|m| {
+                m.name == "place.global.overflow" && m.iter == Some(u32::try_from(it - 1).unwrap())
+            })
+            .unwrap();
+        assert_eq!(tau.to_bits(), before.value.to_bits(), "iteration {it}");
+    }
     // The weights of the first call (iteration 0) are in force until iteration 10, so the
     // run differs from one that never weights.
     let (a, _, _, _) = run(&m, Init::Center, &k, None);

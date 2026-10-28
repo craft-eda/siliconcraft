@@ -549,24 +549,41 @@ sc_api::knobs! {
         /// Whether `place.global` weights nets by timing criticality. Needs constraints
         /// (`PLC0801`). Off by default.
         enabled: bool = false, any, proposed, experimental, semantic;
-        /// The first iteration of global placement at which timing is evaluated, counted from 1:
-        /// the cells are "roughly even out by density forces" by then (DP4-22 section IV-B,
-        /// p. 943). The paper counts iterations of DREAMPlace, which stops at overflow 0.1 after
-        /// about 1000; a design that converges sooner never reaches it (`PLC0803`). A mixed-size
-        /// run counts from 1 in each phase.
-        start_iter: i64 = 500, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
-        /// Timing is evaluated and the weights updated every this many iterations after
-        /// `start_iter` (DP4-22 section IV-B, p. 943).
+        /// The first iteration of global placement at which timing may be evaluated, counted
+        /// from 1; the first update is at the first iteration from here on that starts at an
+        /// overflow of at most `start_overflow`. The papers start at iteration 500 of
+        /// DREAMPlace, when the cells are "roughly even out by density forces" (DP4-22 section
+        /// IV-B, p. 943); the designs measured here converge in fewer than 300, so the default
+        /// 1 leaves the start to the overflow. Past the last iteration of every phase it is
+        /// `PLC0803`. A mixed-size run counts from 1 in each phase.
+        start_iter: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The first update is at the first iteration from `start_iter` on that starts at a
+        /// density overflow (ePlace15 Eq. 37) of at most this: the cells are even enough for
+        /// the timing to mean something (the papers' reason for their start, DP4-22 section
+        /// IV-B, p. 943). The papers give an iteration, not an overflow; the value is measured
+        /// (design page): starts from iteration 1 down to 0.5 gave about the same slack (the
+        /// best WNS of `ibex-small` was at iteration 1), 0.45 was not distinguishable from 0.5,
+        /// and the gain dropped from 0.4 down. Two designs, one seed: neighbouring values are
+        /// within the spread. A small design can be below it after one iteration and start at
+        /// once. 1 starts at `start_iter` whatever the overflow. A value the run never
+        /// reaches (at or below `place.global.overflow_stop`) is `PLC0805`. A mixed-size run
+        /// looks for the start in each phase.
+        start_overflow: f64 = 0.5, range(0.0, 1.0), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
+        /// Timing is evaluated and the weights updated every this many iterations after the
+        /// first update (DP4-22 section IV-B, p. 943).
         interval: i64 = 15, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
         /// The decay `alpha` of the velocity of the log weights; the weight of the new
         /// criticality is `1 - alpha` (DP4-23 section III-C and section V-B, pp. 3379 and 3383).
         /// The paper notes the best value varies by design.
         alpha: f64 = 0.5, range(0.0, 1.0), literature("DP4-23 section V-B, p. 3383"), experimental, semantic;
-        /// The largest net weight. The paper puts no bound on a weight, and a net that stays
-        /// critical doubles per update; the bound is ours, measured on a generated design and
-        /// the pinned designs (design page): 5 costs about half the wirelength of 10, with slack
-        /// within the spread of the other settings for 3 to 30. 1 keeps every weight at 1.
-        weight_max: f64 = 5.0, range(1.0, 1.0e30), proposed, experimental, semantic;
+        /// The largest net weight. A net that stays critical doubles per update; DP4-23
+        /// (p. 3384) suggests an optional upper bound and gives no value. The value is ours,
+        /// measured on the pinned designs (design page): 3 gives the most slack per unit of
+        /// wirelength. Against 5 it gives up 5.3 points WNS and 6.5 TNS on `ibex-small` (HPWL
+        /// +2.87 % against +5.46 %) and 8.1 points WNS and 10.9 TNS on `cdc-fifo-gray` (HPWL
+        /// +3.29 % against +11.00 %). Two designs, one seed: neighbouring values are within
+        /// the spread. 1 keeps every weight at 1.
+        weight_max: f64 = 3.0, range(1.0, 1.0e30), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
     }
 }
 

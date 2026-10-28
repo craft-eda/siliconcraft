@@ -175,9 +175,12 @@ fn knob(ctx: &mut Ctx, name: &'static str, v: KnobValue) {
     ctx.env.knobs.insert(name.to_owned(), v);
 }
 
+/// Timing on, from iteration `start` (whatever the overflow: `start_overflow` 1), every
+/// `interval` iterations.
 fn timing_on(ctx: &mut Ctx, start: i64, interval: i64) {
     knob(ctx, "place.timing.enabled", KnobValue::Bool(true));
     knob(ctx, "place.timing.start_iter", KnobValue::Int(start));
+    knob(ctx, "place.timing.start_overflow", KnobValue::Float(1.0));
     knob(ctx, "place.timing.interval", KnobValue::Int(interval));
 }
 
@@ -203,15 +206,18 @@ fn weigher_schedule_hand_values() {
     let snap = ctx.db.snapshot();
     let job = Job::new(None);
     let (m, _) = PlaceModel::build(&snap, &job).unwrap();
-    let due = |start: i64, interval: i64| {
+    // The iterations from 1 to 60 at which `due` accepts, asked in order with the overflow
+    // `tau(iter)`.
+    let make = |start: i64, start_overflow: f64, interval: i64| {
         let knobs = PlaceTimingKnobs {
             enabled: true,
             start_iter: start,
+            start_overflow,
             interval,
             alpha: 0.5,
             weight_max: 1000.0,
         };
-        let w = TimerWeigher::new(
+        TimerWeigher::new(
             &snap,
             &m,
             &knobs,
@@ -219,20 +225,79 @@ fn weigher_schedule_hand_values() {
             &WireKnobs::default(),
             &job,
         )
-        .unwrap();
-        (0..=60).filter(|&i| w.due(i)).collect::<Vec<usize>>()
+        .unwrap()
     };
-    // The defaults of DP4-22 section IV-B: from iteration 500, every 15.
+    let due = |start: i64, start_overflow: f64, interval: i64, tau: &dyn Fn(usize) -> f64| {
+        let mut w = make(start, start_overflow, interval);
+        (1..=60)
+            .filter(|&i| w.due(i, tau(i)))
+            .collect::<Vec<usize>>()
+    };
     let d = PlaceTimingKnobs::default();
     assert_eq!(
-        (d.start_iter, d.interval, d.alpha, d.enabled, d.weight_max),
-        (500, 15, 0.5, false, 5.0)
+        (
+            d.start_iter,
+            d.start_overflow,
+            d.interval,
+            d.alpha,
+            d.enabled,
+            d.weight_max
+        ),
+        (1, 0.5, 15, 0.5, false, 3.0)
     );
-    assert_eq!(due(20, 15), [20, 35, 50]);
-    // Iteration 0 is the call before the first gradient, never a timing iteration.
-    assert_eq!(due(1, 20), [1, 21, 41]);
-    assert_eq!(due(58, 1), [58, 59, 60]);
-    assert_eq!(due(61, 5), Vec::<usize>::new());
+    let any = |_: usize| 0.9;
+    // The iteration form alone (`start_overflow` 1 accepts every overflow).
+    assert_eq!(due(20, 1.0, 15, &any), [20, 35, 50]);
+    assert_eq!(due(1, 1.0, 20, &any), [1, 21, 41]);
+    assert_eq!(due(58, 1.0, 1, &any), [58, 59, 60]);
+    assert_eq!(due(61, 1.0, 5, &any), Vec::<usize>::new());
+    // The overflow falls by 1/128 per iteration from 0.75: 0.5 at iteration 32, 0.3125 at 56.
+    let falls = |i: usize| 0.75 - f64::from(u32::try_from(i).unwrap()) / 128.0;
+    assert_eq!(due(1, 0.5, 15, &falls), [32, 47]);
+    assert_eq!(due(1, 0.3125, 15, &falls), [56]);
+    assert_eq!(due(1, 0.25, 15, &falls), Vec::<usize>::new());
+    // Both: the first iteration at or after `start_iter` with the overflow at most
+    // `start_overflow`.
+    assert_eq!(due(45, 0.5, 15, &falls), [45, 60]);
+    assert_eq!(due(10, 0.5, 15, &falls), [32, 47]);
+    // The start is kept once found: an overflow that rises again does not stop the updates.
+    let bump = |i: usize| {
+        if i < 20 || (25..30).contains(&i) {
+            0.9
+        } else {
+            0.2
+        }
+    };
+    assert_eq!(due(1, 0.5, 5, &bump), [20, 25, 30, 35, 40, 45, 50, 55, 60]);
+    // A new phase looks for its own start.
+    let mut w = make(1, 0.5, 10);
+    let mgp: Vec<usize> = (1..=30).filter(|&i| w.due(i, falls(i + 22))).collect();
+    assert_eq!(mgp, [10, 20, 30]);
+    w.phase("place.global.cgp");
+    let cgp: Vec<usize> = (1..=30)
+        .filter(|&i| w.due(i, if i < 7 { 0.6 } else { 0.4 }))
+        .collect();
+    assert_eq!(cgp, [7, 17, 27]);
+}
+
+#[test]
+fn start_overflow_out_of_range_is_api0004() {
+    let d = PlaceTimingKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "place.timing.start_overflow")
+        .unwrap();
+    for bad in [-0.1, 1.5, f64::NAN] {
+        let e = d.check(&KnobValue::Float(bad)).unwrap_err();
+        assert_eq!(e.code().as_str(), "API0004", "{bad}");
+        assert!(
+            e.message.contains("`place.timing.start_overflow` expects"),
+            "{}",
+            e.message
+        );
+    }
+    for good in [0.0, 0.5, 1.0] {
+        assert!(d.check(&KnobValue::Float(good)).is_ok(), "{good}");
+    }
 }
 
 #[test]
@@ -266,6 +331,7 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
     let knobs = PlaceTimingKnobs {
         enabled: true,
         start_iter: 1,
+        start_overflow: 1.0,
         interval: 1,
         alpha: 0.5,
         weight_max,
@@ -471,7 +537,14 @@ fn start_after_the_last_iteration_is_plc0803() {
     let dir = tempfile::tempdir().unwrap();
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
     let mut ctx = session(&reg, dir.path(), Some(&text));
-    knob(&mut ctx, "place.timing.enabled", KnobValue::Bool(true));
+    timing_on(&mut ctx, 500, 15);
+    // The overflow alone would start the updates within the run; the iteration is not
+    // reached, so it is PLC0803 and not PLC0805.
+    knob(
+        &mut ctx,
+        "place.timing.start_overflow",
+        KnobValue::Float(PlaceTimingKnobs::default().start_overflow),
+    );
     let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     let iters = out["iters"].as_u64().unwrap();
     assert!(iters < 500);
@@ -486,6 +559,90 @@ fn start_after_the_last_iteration_is_plc0803() {
         format!(
             "global placement ran {iters} iterations and place.timing.start_iter is 500, so no net was weighted"
         )
+    );
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0805"),
+        "{diags:?}"
+    );
+    assert!(
+        met.iter()
+            .all(|m| !m.name.starts_with("place.timing") || m.name == "place.timing.work")
+    );
+}
+
+#[test]
+fn the_first_update_follows_the_overflow() {
+    // The first update is at the first iteration that starts at an overflow of at most
+    // `start_overflow` (the overflow the iteration before ended with), then every `interval`
+    // iterations. The small design is below the default 0.5 after its first iteration, so the
+    // test takes 0.3, which it reaches later.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    knob(&mut ctx, "place.timing.enabled", KnobValue::Bool(true));
+    knob(
+        &mut ctx,
+        "place.timing.start_overflow",
+        KnobValue::Float(0.3),
+    );
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut ctx);
+    assert!(
+        diags
+            .iter()
+            .all(|d| !["PLC0803", "PLC0805"].contains(&d.code().as_str())),
+        "{diags:?}"
+    );
+    let tau = series(&met, "place.global.overflow");
+    let first = tau.iter().find(|t| t.1 <= 0.3).unwrap().0 + 1;
+    assert!(first > 2, "{first}");
+    let last = u32::try_from(tau.len()).unwrap();
+    let at: Vec<u32> = series(&met, "place.timing.wns")
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(at, (first..=last).step_by(15).collect::<Vec<_>>());
+}
+
+#[test]
+fn overflow_never_at_the_start_is_plc0805() {
+    // The run stops at overflow 0.1 and `due` sees the overflow of the iteration before, so a
+    // start overflow of 0.05 is never reached.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    timing_on(&mut ctx, 1, 15);
+    knob(
+        &mut ctx,
+        "place.timing.start_overflow",
+        KnobValue::Float(0.05),
+    );
+    let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let iters = out["iters"].as_u64().unwrap();
+    let (diags, met) = events(&mut ctx);
+    let w: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0805")
+        .collect();
+    assert_eq!(w.len(), 1, "{diags:?}");
+    // The lowest overflow an iteration started at: the one the last but one ended with.
+    let tau = series(&met, "place.global.overflow");
+    let lowest = tau[..tau.len() - 1]
+        .iter()
+        .map(|t| t.1)
+        .fold(f64::INFINITY, f64::min);
+    assert!(lowest > 0.1 && lowest < 0.2, "{lowest}");
+    assert_eq!(
+        w[0].message,
+        format!(
+            "global placement ran {iters} iterations and none from place.timing.start_iter 1 on started at an overflow of at most place.timing.start_overflow 0.05 (the lowest was {lowest}), so no net was weighted"
+        )
+    );
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0803"),
+        "{diags:?}"
     );
     assert!(
         met.iter()
@@ -576,6 +733,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
     let knobs = PlaceTimingKnobs {
         enabled: true,
         start_iter: 1,
+        start_overflow: 1.0,
         interval: 1,
         alpha: 0.5,
         weight_max: 1000.0,
@@ -636,11 +794,58 @@ fn macro_session(reg: &Registry, dir: &std::path::Path, start: i64, interval: i6
     ctx
 }
 
+/// The iteration (from 1) of the first entry of the overflow series `tau` (one entry per
+/// iteration, the overflow it ended with) after which an iteration starts at an overflow of at
+/// most `limit`: iteration `i` starts at the overflow iteration `i - 1` ended with.
+fn first_start_at(tau: &[(u32, f64)], limit: f64) -> u32 {
+    tau.iter().find(|t| t.1 <= limit).unwrap().0 + 1
+}
+
+#[test]
+fn mixed_size_each_phase_finds_its_overflow_start() {
+    // With an overflow start, mGP and cGP each look for their own first update and then update
+    // every `interval` iterations of the phase. mGP starts above 0.3 and reaches it after a
+    // few iterations; cGP starts below it (mLG and the fillers leave the cells spread), so its
+    // first update is its iteration 1, not the next step of the mGP schedule.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = macro_session(&reg, dir.path(), 1, 4);
+    knob(
+        &mut ctx,
+        "place.timing.start_overflow",
+        KnobValue::Float(0.3),
+    );
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut ctx);
+    let mgp = series(&met, "place.global.overflow");
+    let cgp = series(&met, "place.global.cgp.overflow");
+    let at = |n| -> Vec<u32> { series(&met, n).iter().map(|s| s.0).collect() };
+    let first = first_start_at(&mgp, 0.3);
+    assert!(first > 2, "{first}");
+    let last = u32::try_from(mgp.len()).unwrap();
+    assert_eq!(
+        at("place.timing.wns"),
+        (first..=last).step_by(4).collect::<Vec<_>>()
+    );
+    let last = u32::try_from(cgp.len()).unwrap();
+    assert_eq!(
+        at("place.timing.cgp.wns"),
+        (1..=last).step_by(4).collect::<Vec<_>>()
+    );
+    assert!(
+        diags
+            .iter()
+            .all(|d| !["PLC0803", "PLC0805"].contains(&d.code().as_str())),
+        "{diags:?}"
+    );
+}
+
 #[test]
 fn mixed_size_updates_per_phase() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = macro_session(&reg, dir.path(), 3, 2);
+    knob(&mut ctx, "place.timing.weight_max", KnobValue::Float(5.0));
     let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     assert_eq!(out["macros"], 1);
     let (diags, met) = events(&mut ctx);

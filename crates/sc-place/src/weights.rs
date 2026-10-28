@@ -19,9 +19,12 @@ use crate::model::PlaceModel;
 pub trait NetWeigher {
     /// Whether `weights` is called at iteration `iter` of the solver (iterations count from 1
     /// in each phase; the call before the first gradient is `weights(0, ..)` and is always
-    /// made). At an iteration that is not due the solver keeps the weights of the last call.
-    /// The default is every iteration.
-    fn due(&self, _iter: usize) -> bool {
+    /// made). The solver asks once per iteration, in order, before the work of the iteration,
+    /// with `overflow`, the density overflow (ePlace15 Eq. 37) of the positions the weights
+    /// would be taken for: that of the start at iteration 1, then the one the iteration before
+    /// ended with. At an iteration that is not due the solver keeps the weights of the last
+    /// call. The default is every iteration.
+    fn due(&mut self, _iter: usize, _overflow: f64) -> bool {
         true
     }
 
