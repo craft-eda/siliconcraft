@@ -23,9 +23,9 @@ The figure shows how some spellings are stored and written back. Pick a row to s
 A vector with bits but no `BusTable` row reaches a fixed point after one write and load:
 
 ```mermaid
-flowchart LR
-  a["Nets a[3] and a[1], no bus row"] -->|"write"| b["Declares a [3:1]"]
-  b -->|"load"| c["Bits 3, 2, 1 and a bus row 3 to 1"]
+flowchart TD
+  a["Bits a[3], a[1], no bus row"] -->|"write"| b["Declares a [3:1]"]
+  b -->|"load"| c["Bits 3, 2, 1 and a bus row"]
   c -->|"write"| d["Declares a [3:1]"]
   d -->|"load"| c
 ```

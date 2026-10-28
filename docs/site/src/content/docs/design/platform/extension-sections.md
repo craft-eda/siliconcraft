@@ -10,16 +10,16 @@ The reader decides which extensions a file holds in this order:
 
 ```mermaid
 flowchart TD
-  start["Each section name in the file"] --> core{"Core section in SECTIONS?"}
+  start["Each section in the file"] --> core{"Core section in SECTIONS?"}
   core -- yes --> next["Accepted"]
-  core -- no --> owner{"A registered definition lists it?"}
+  core -- no --> owner{"Listed by a registered definition?"}
   owner -- no --> unknown["UnknownSection, DB0108"]
   owner -- yes --> next
-  next --> ext{"Per registered extension: any of its sections in the file?"}
+  next --> ext{"Per extension: any section in the file?"}
   ext -- none --> absent["Extension absent"]
-  ext -- some --> all{"All its sections present, with the right element types?"}
-  all -- no --> bad["Malformed, DB0106, names the missing section"]
-  all -- yes --> present["Extension present: its loader builds the value"]
+  ext -- some --> all{"All sections present, right types?"}
+  all -- no --> bad["Malformed, DB0106"]
+  all -- yes --> present["Present: its loader builds the value"]
 ```
 
 Ownership is by exact section name: a core section from `SECTIONS`, else the registered definition that lists it. A file section with no owner is `UnknownSection` (`DB0108`), so a file from a build with more extensions is refused and not read with data dropped. An extension is present when any of its sections is. Then all of its sections must be present with their element types, else the file is malformed (`DB0106`) and the message names the missing section. A registered extension with no section in the file is absent.

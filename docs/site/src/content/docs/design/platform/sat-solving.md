@@ -12,15 +12,15 @@ One call of `solve` goes like this:
 flowchart TD
   call["solve(assumptions, budget, job)"] --> pre{"Job cancelled?"}
   pre -- yes --> c1["KRN0003, no search"]
-  pre -- no --> lim["Limits: budget conflicts, units left in the job"]
-  lim --> search["Search, with two hooks: on_new_clause counts learnt clauses, stop is checked once per step"]
+  pre -- no --> lim["Limits: budget, units left in the job"]
+  lim --> search["Search with two hooks:<br/>on_new_clause counts learnt clauses<br/>stop is checked once per step"]
   search --> stop{"What ended the search?"}
   stop -- "answer" --> ans["Sat(model) or Unsat(core)"]
-  stop -- "conflicts reached the budget" --> ex["Exhausted"]
-  stop -- "conflicts reached the job's units, or the job was cancelled" --> chg
+  stop -- "budget reached" --> ex["Exhausted"]
+  stop -- "job units reached or cancelled" --> chg
   ans --> chg["Charge the job conflicts + 1 units"]
   ex --> chg
-  chg --> over{"Job over its limit or cancelled?"}
+  chg --> over{"Job over limit or cancelled?"}
   over -- "limit" --> k2["KRN0002"]
   over -- "cancelled" --> k3["KRN0003"]
   over -- no --> ret["Return the result"]
