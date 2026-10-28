@@ -1014,9 +1014,9 @@ area = "Optimisation"
 name = "Dont-use and dont-touch constraints"
 need = "Exclude cells or objects from optimisation"
 reference = "rsz set_dont_use, set_dont_touch"
-status = "planned"
-issues = [205]
-note = "Needed by mapping and sizing"
+status = "in-progress"
+issues = [205, 533]
+note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. Sizing and dont_touch do not read them yet."
 
 [[capability]]
 area = "Optimisation"

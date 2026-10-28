@@ -29,5 +29,6 @@ flowchart LR
 6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
 7. [Benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/): the PULP benchmark suite, its targets and the elaboration results.
 8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
+9. [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): the usable library cells by NPN class, and `dont_use`.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

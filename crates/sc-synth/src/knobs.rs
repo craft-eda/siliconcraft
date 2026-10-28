@@ -13,6 +13,13 @@ sc_api::knobs! {
         /// The number of random patterns of the self-check. The first two are all zeros and
         /// all ones. More patterns find more faults and cost more work units.
         self_check_patterns: i64 = 64, range(2, 1_000_000), proposed, experimental, semantic;
+        /// Library cells that synthesis must not choose, as name patterns on top of the
+        /// Liberty `dont_use` flag: `*` stands for any run of characters, `?` for one
+        /// character and `\` makes the next character plain. A pattern matches the whole cell
+        /// name; an empty pattern or one that ends in `\` is `SYN0303`. A cell that the RTL
+        /// instantiates by name stays and is noted (`SYN0302`). The default is the empty list:
+        /// only the Liberty flag keeps a cell out.
+        dont_use: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }
 }
 

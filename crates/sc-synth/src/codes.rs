@@ -17,6 +17,14 @@ pub const SYN0004: Code = Code::error("SYN0004");
 pub const SYN0005: Code = Code::note("SYN0005");
 /// The input of a pass fails the IR verifier.
 pub const SYN0006: Code = Code::error("SYN0006");
+/// No usable cell implements a function the synthesis needs.
+pub const SYN0301: Code = Code::error("SYN0301");
+/// A cell that the RTL instantiates is not usable.
+pub const SYN0302: Code = Code::note("SYN0302");
+/// A pattern of `synth.dont_use` is not valid.
+pub const SYN0303: Code = Code::error("SYN0303");
+/// The libraries have no usable inverter.
+pub const SYN0304: Code = Code::error("SYN0304");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -72,5 +80,25 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A synthesis pass was given an IR that fails the IR verifier, so the pass \
                       did not run. The verifier diagnostics are reported first. An earlier step \
                       left a bad IR. The IR is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0301,
+        summary: "no usable cell implements a needed function",
+        explanation: "The synthesis needs a function that no usable cell of the loaded libraries implements, in any input order or phase (any NPN class member). The message names the function. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Load a library that has the function, or narrow the patterns. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0302,
+        summary: "a cell that the RTL instantiates is not usable",
+        explanation: "The RTL instantiates a library cell by name, and the cell is marked `dont_use` in Liberty or a pattern of `synth.dont_use` matches its name. The instance stays as written: synthesis never replaces a cell that the design names. It is not chosen for any other function. The message names the instance, the cell and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0303,
+        summary: "a dont_use pattern is not valid",
+        explanation: "An entry of `synth.dont_use` is empty or ends in a lone backslash. A pattern is a cell name pattern: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position of the entry and its text. Fix the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0304,
+        summary: "the libraries have no usable inverter",
+        explanation: "No usable cell of the loaded libraries has one input and the negated input as its output. Mapping inserts inverters to fix the phase of a signal, so it cannot run. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Severity: error.",
     },
 ];

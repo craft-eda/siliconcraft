@@ -10,7 +10,14 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-word = { path = "../sc-word" }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+sc-io = { path = "../sc-io", features = ["testing"] }
+sc-libbuild = { path = "../sc-libbuild" }
+toml = "1.1.7"

@@ -3940,10 +3940,14 @@ name = "sc-synth"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-core",
  "sc-db",
+ "sc-io",
  "sc-kernel",
+ "sc-libbuild",
  "sc-word",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

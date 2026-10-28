@@ -83,6 +83,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
+| NPN class | The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set. | `sc_synth::matchlib::npn::canonical` |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
 | Overflow list | The vertices of one level of the timing graph whose ID lies outside the range of that level: added by a topology edit without a spare slot, or moved to that level by one. A pass runs them after the range. | `sc_timing::Graph::overflow` |
@@ -137,6 +138,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`), that no launch reaches (`TIM0505`), that only constant nets reach (`TIM0275`) or that only clocks of other clock groups than its capture clocks reach (`TIM0510`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
+| Usable cell | A library cell that synthesis may choose: its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. | `sc_synth::usable` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |

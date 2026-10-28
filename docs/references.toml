@@ -527,6 +527,12 @@ pages = "70-87"
 year = 2011
 doi = "10.1007/978-3-642-18275-4_7"
 
+[burch-iccad92]
+authors = ["Jerry R. Burch", "David E. Long"]
+title = "Efficient Boolean Function Matching"
+venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1992)"
+year = 1992
+
 [abc-cav10]
 authors = ["Robert Brayton", "Alan Mishchenko"]
 title = "ABC: An Academic Industrial-Strength Verification Tool"
