@@ -1,0 +1,336 @@
+//! The Word IR side of the pass runner.
+//!
+//! [`WordSubject`] is a Word IR with the datapath region table its verifier needs.
+//! [`WordRefinement`] runs each module before and after a pass on the same random patterns
+//! with the reference evaluator and compares with [`sc_word::refines`], so a bit that the
+//! module before cares about must be cared about and equal after the pass.
+//!
+//! What is compared, per module, with one pairing key per object:
+//!
+//! - the value driving each output, keyed by the output name;
+//! - each operand of each `reg`, `latch`, `clock_gate` and `inst`, keyed by the kind, the
+//!   position among ops of that kind in the module, and the operand index.
+//!
+//! The free values of a pattern are the inputs (keyed by name) and the results of those four
+//! kinds of op (keyed by kind, position and result index). They get the same bits on both
+//! sides. Modules pair by name; library modules are not compared.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_db::DpRegionTable;
+use sc_kernel::{Env, TaskKey};
+use sc_word::{
+    Bits, Evaluator, OpKind, StrId, Val, ValueId, VerifyOptions, WModuleId, WordIr, refines, verify,
+};
+
+use crate::codes::{SYN0003, SYN0004};
+use crate::runner::{Mismatch, Refinement, Subject};
+
+/// A Word IR with what its verifier needs.
+#[derive(Clone, Debug)]
+pub struct WordSubject {
+    /// The Word IR.
+    pub ir: WordIr,
+    /// The datapath regions of the design.
+    pub regions: DpRegionTable,
+    /// The conflict budget of one one-hot proof of the verifier (`word.onehot_conflicts`).
+    pub onehot_conflicts: u64,
+}
+
+impl Subject for WordSubject {
+    fn verify(&self) -> Vec<Diagnostic> {
+        verify(
+            &self.ir,
+            &self.regions,
+            &VerifyOptions::structural(self.onehot_conflicts),
+        )
+        .diags
+    }
+
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        let mut ops = 0u32;
+        let mut state = 0u32;
+        let mut modules = 0u32;
+        for m in self.ir.modules() {
+            if self.ir.is_library(m) {
+                continue;
+            }
+            modules += 1;
+            for op in self.ir.ops_of(m) {
+                ops += 1;
+                if is_state(self.ir.op_kind(op)) {
+                    state += 1;
+                }
+            }
+        }
+        vec![
+            ("modules", f64::from(modules)),
+            ("ops", f64::from(ops)),
+            ("state_ops", f64::from(state)),
+        ]
+    }
+
+    fn work(&self) -> u64 {
+        let ops = self
+            .ir
+            .modules()
+            .into_iter()
+            .filter(|m| !self.ir.is_library(*m))
+            .map(|m| self.ir.ops_of(m).len() as u64)
+            .sum::<u64>();
+        ops.max(1)
+    }
+}
+
+/// Registers, latches, clock gates and instances: the ops whose results are free values.
+fn is_state(k: OpKind) -> bool {
+    matches!(
+        k,
+        OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+    )
+}
+
+/// The pairing key of a compared or free object. The order is the order of comparison.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Input(String),
+    Result(&'static str, u32, u32),
+    Output(String),
+    Operand(&'static str, u32, u32),
+}
+
+impl Key {
+    fn describe(&self) -> String {
+        match self {
+            Key::Input(n) => format!("input {n}"),
+            Key::Result(k, o, i) => format!("result {i} of {k} {o}"),
+            Key::Output(n) => format!("output {n}"),
+            Key::Operand(k, o, i) => format!("operand {i} of {k} {o}"),
+        }
+    }
+}
+
+/// The objects of one module.
+struct Side {
+    /// The free values: key, value and width.
+    free: BTreeMap<Key, (ValueId, u32)>,
+    /// The compared values.
+    cuts: BTreeMap<Key, ValueId>,
+}
+
+fn side(ir: &WordIr, m: WModuleId) -> Side {
+    let mut free = BTreeMap::new();
+    let mut cuts = BTreeMap::new();
+    let mut ordinal: BTreeMap<&'static str, u32> = BTreeMap::new();
+    for op in ir.ops_of(m) {
+        let kind = ir.op_kind(op);
+        let port = || ir.str(StrId::new(ir.op_attr(op)[0])).to_owned();
+        match kind {
+            OpKind::Input => {
+                let v = ValueId::new(ir.op_results(op).start);
+                free.insert(Key::Input(port()), (v, ir.value_width(v)));
+            }
+            OpKind::Output => {
+                if let Some(v) = ir.op_args(op).first() {
+                    cuts.insert(Key::Output(port()), *v);
+                }
+            }
+            k if is_state(k) => {
+                let name = k.name();
+                let o = ordinal.entry(name).or_insert(0);
+                let at = *o;
+                *o += 1;
+                for (i, r) in (0u32..).zip(ir.op_results(op)) {
+                    let v = ValueId::new(r);
+                    free.insert(Key::Result(name, at, i), (v, ir.value_width(v)));
+                }
+                for (i, a) in (0u32..).zip(ir.op_args(op)) {
+                    cuts.insert(Key::Operand(name, at, i), a);
+                }
+            }
+            _ => {}
+        }
+    }
+    Side { free, cuts }
+}
+
+/// The refinement check of the Word IR.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WordRefinement;
+
+fn unpaired(module: &str, what: &str) -> Diagnostic {
+    Diagnostic::new(
+        SYN0003,
+        format!("module {module}: {what}, so the result cannot be compared with the input"),
+    )
+    .with_payload(serde_json::json!({ "module": module, "what": what }))
+}
+
+fn cannot_evaluate(module: &str, side: &str, e: &Diagnostic) -> Diagnostic {
+    Diagnostic::new(
+        SYN0004,
+        format!(
+            "module {module} {side} the pass cannot be evaluated: {}",
+            e.message
+        ),
+    )
+    .with_payload(serde_json::json!({ "module": module, "side": side, "code": e.code().as_str() }))
+}
+
+/// `bits` as `0x` and lower-case hex, most significant digit first.
+fn hex(b: &Bits) -> String {
+    let mut s = String::from("0x");
+    let digits = b.width().div_ceil(4).max(1);
+    for d in (0..digits).rev() {
+        let mut n = 0u32;
+        for k in 0..4 {
+            if b.bit(d * 4 + k) {
+                n |= 1 << k;
+            }
+        }
+        s.push(char::from_digit(n, 16).unwrap_or('0'));
+    }
+    s
+}
+
+fn text(v: &Val) -> String {
+    if v.is_known() {
+        hex(&v.bits)
+    } else {
+        format!("{} with care {}", hex(&v.bits), hex(&v.care))
+    }
+}
+
+/// A random value of `width` bits.
+fn random_bits(env_rng: &mut sc_kernel::Rng, width: u32) -> Bits {
+    let n = (width as usize).div_ceil(32);
+    let mut words: Vec<u32> = (0..n).map(|_| env_rng.next_u32()).collect();
+    if let (Some(last), rem @ 1..=31) = (words.last_mut(), width % 32) {
+        *last &= (1u32 << rem) - 1;
+    }
+    Bits::from_words(width, &words).unwrap_or_else(|_| Bits::zero(width))
+}
+
+/// All ones in `width` bits.
+fn ones(width: u32) -> Bits {
+    let n = (width as usize).div_ceil(32);
+    let mut words = vec![u32::MAX; n];
+    if let (Some(last), rem @ 1..=31) = (words.last_mut(), width % 32) {
+        *last = (1u32 << rem) - 1;
+    }
+    Bits::from_words(width, &words).unwrap_or_else(|_| Bits::zero(width))
+}
+
+fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
+    vals.binary_search_by_key(&v, |(id, _)| *id)
+        .ok()
+        .map(|i| &vals[i].1)
+}
+
+impl Refinement<WordSubject> for WordRefinement {
+    fn check(
+        &self,
+        before: &WordSubject,
+        after: &WordSubject,
+        env: &Env,
+        patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let (b, a) = (&before.ir, &after.ir);
+        let live = |ir: &WordIr| -> Vec<WModuleId> {
+            ir.modules()
+                .into_iter()
+                .filter(|m| !ir.is_library(*m))
+                .collect()
+        };
+        let after_modules = live(a);
+        let before_names: BTreeSet<&str> = live(b).iter().map(|m| b.module_name(*m)).collect();
+        for m in &after_modules {
+            if !before_names.contains(a.module_name(*m)) {
+                return Err(unpaired(a.module_name(*m), "the module is new"));
+            }
+        }
+        let mut found = Vec::new();
+        for (index, mb) in (0u64..).zip(live(b)) {
+            let name = b.module_name(mb);
+            let Some(ma) = after_modules.iter().find(|m| a.module_name(**m) == name) else {
+                return Err(unpaired(name, "the module is missing"));
+            };
+            let (sb, sa) = (side(b, mb), side(a, *ma));
+            for (k, (_, wb)) in &sb.free {
+                match sa.free.get(k) {
+                    None => return Err(unpaired(name, &format!("{} is missing", k.describe()))),
+                    Some((_, wa)) if wa != wb => {
+                        return Err(unpaired(
+                            name,
+                            &format!("{} has {wa} bits instead of {wb}", k.describe()),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            if let Some(k) = sa.free.keys().find(|k| !sb.free.contains_key(*k)) {
+                return Err(unpaired(name, &format!("{} is new", k.describe())));
+            }
+            for k in sb.cuts.keys() {
+                if !sa.cuts.contains_key(k) {
+                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
+                }
+            }
+            if let Some(k) = sa.cuts.keys().find(|k| !sb.cuts.contains_key(*k)) {
+                return Err(unpaired(name, &format!("{} is new", k.describe())));
+            }
+            let eb = Evaluator::new(b, mb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+            let ea = Evaluator::new(a, *ma).map_err(|e| cannot_evaluate(name, "after", &e))?;
+            let mut rng = env.rng(TaskKey(index));
+            let mut bad: BTreeSet<&Key> = BTreeSet::new();
+            for p in 0..patterns {
+                let mut fb = Vec::with_capacity(sb.free.len());
+                let mut fa = Vec::with_capacity(sb.free.len());
+                for (k, (vb, w)) in &sb.free {
+                    let bits = match p {
+                        0 => Bits::zero(*w),
+                        1 => ones(*w),
+                        _ => random_bits(&mut rng, *w),
+                    };
+                    fb.push((*vb, bits.clone()));
+                    if let Some((va, _)) = sa.free.get(k) {
+                        fa.push((*va, bits));
+                    }
+                }
+                // The evaluator wants no particular order, but a fixed one is cheap.
+                let rb = eb
+                    .eval(&fb)
+                    .map_err(|e| cannot_evaluate(name, "before", &e))?;
+                let ra = ea
+                    .eval(&fa)
+                    .map_err(|e| cannot_evaluate(name, "after", &e))?;
+                for (k, vb) in &sb.cuts {
+                    if bad.contains(k) {
+                        continue;
+                    }
+                    let (Some(x), Some(y)) = (
+                        lookup(&rb, *vb),
+                        sa.cuts.get(k).and_then(|va| lookup(&ra, *va)),
+                    ) else {
+                        return Err(unpaired(
+                            name,
+                            &format!("{} has no value in the evaluation", k.describe()),
+                        ));
+                    };
+                    if !refines(x, y) {
+                        bad.insert(k);
+                        found.push(Mismatch {
+                            unit: name.to_owned(),
+                            what: k.describe(),
+                            pattern: p,
+                            before: text(x),
+                            after: text(y),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+}

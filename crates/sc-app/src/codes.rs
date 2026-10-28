@@ -679,6 +679,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_sat::CODES],
         },
         CrateCodes {
+            krate: "sc-synth",
+            about: "The synthesis passes (`SYN`).",
+            codes: &[sc_synth::CODES],
+        },
+        CrateCodes {
             krate: "sc-timing",
             about: "The timer (`TIM`).",
             codes: &[sc_timing::CODES],

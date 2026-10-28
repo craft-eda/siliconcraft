@@ -3729,6 +3729,7 @@ dependencies = [
  "sc-libbuild",
  "sc-place",
  "sc-sat",
+ "sc-synth",
  "sc-timing",
  "sc-word",
  "sc-worker",
@@ -3932,6 +3933,17 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-kernel",
+]
+
+[[package]]
+name = "sc-synth"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-db",
+ "sc-kernel",
+ "sc-word",
+ "serde_json",
 ]
 
 [[package]]

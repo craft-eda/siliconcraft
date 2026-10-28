@@ -114,6 +114,7 @@ mod tests {
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),
+            ("sc-synth", vec!["SYN"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-floorplan", vec!["FLP"]),
             ("sc-place", vec!["PLC"]),

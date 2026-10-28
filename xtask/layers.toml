@@ -15,8 +15,8 @@
 "sc-worker" = 2
 "sc-frontend" = 2
 "sc-libbuild" = 2
-# sc-synth (layer 3) will depend on sc-sat and list it under same-layer when it lands.
 "sc-sat" = 3
+"sc-synth" = 3
 "sc-timing" = 3
 "sc-floorplan" = 3
 "sc-place" = 3
