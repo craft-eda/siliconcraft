@@ -10,7 +10,7 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 | Layer | Crates |
 |---|---|
 | 0 | [sc-core](/crates/sc-core/), [sc-api](/crates/sc-api/), [sc-alloc-probe](/crates/sc-alloc-probe/) |
-| 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/) |
+| 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/), [sc-irtext](/crates/sc-irtext/) |
 | 2 | [sc-kernel](/crates/sc-kernel/), [sc-io](/crates/sc-io/), [sc-worker](/crates/sc-worker/), [sc-frontend](/crates/sc-frontend/), [sc-libbuild](/crates/sc-libbuild/) |
 | 3 | [sc-sat](/crates/sc-sat/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/) |
 | 4 | [sc-app](/crates/sc-app/) |

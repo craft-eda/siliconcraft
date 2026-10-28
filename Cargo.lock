@@ -3754,6 +3754,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-irtext",
  "serde_json",
  "tempfile",
 ]
@@ -3877,6 +3878,16 @@ dependencies = [
  "sc-db",
  "serde_json",
  "winnow",
+]
+
+[[package]]
+name = "sc-irtext"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-db",
 ]
 
 [[package]]
@@ -4009,6 +4020,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-irtext",
  "serde_json",
  "tempfile",
 ]

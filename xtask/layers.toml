@@ -10,6 +10,7 @@
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-bit" = 1
+"sc-irtext" = 1
 "sc-kernel" = 2
 "sc-io" = 2
 "sc-worker" = 2
@@ -35,6 +36,7 @@
 "sc-bit" = ["sc-db"]
 "sc-check" = ["sc-sat"]
 "sc-synth" = ["sc-sat", "sc-check"]
+"sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-worker"]
 "sc-libbuild" = ["sc-io"]
