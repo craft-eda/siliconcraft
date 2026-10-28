@@ -4,9 +4,9 @@ title: Constraint resolution
 
 ## Decision
 
-`sc_timing::cons::resolve(constraints, source objects, graph, packed library, library set)` turns the stored commands of `sc_db::constraints` into `Resolved`: clocks (generated clocks among them), clock source vertices, clock groups, I/O delays, port slews, port drives, output loads, clock uncertainty and latency. Every value is in ps and fF. The commands are walked in file order, so a clock must be defined before a command that names it, and clock IDs follow command order. All diagnostics of a run come back together: `Ok` with the notes, or `Err` with every diagnostic when one is an error.
+`sc_timing::cons::resolve(constraints, source objects, graph, packed library, library set)` turns the stored commands of `sc_db::constraints` into `Resolved`: clocks (generated clocks among them), clock source vertices, clock groups, I/O delays, port slews, port drives, output loads, clock uncertainty and latency, and the timing exceptions with their index for the propagation. Every value is in ps and fF. The commands are walked in file order, so a clock must be defined before a command that names it, and clock IDs follow command order. All diagnostics of a run come back together: `Ok` with the notes, or `Err` with every diagnostic when one is an error.
 
-A command or form that is not resolved yet is `TIM0203` and names the command and the issue that adds it: false paths, multicycle paths and maximum delays (#200), and `all_registers` with a clock filter (#201). It is never ignored. `Resolved::exceptions` stays empty until then.
+A form that is not resolved yet is `TIM0203` and names the form and the issue that adds it: `all_registers` with a clock filter. It is never ignored.
 
 ### Units
 
@@ -27,6 +27,8 @@ A bare name is read by the kinds the command takes, in tiers. The kinds of one t
 | objects of `set_load` | port, then net |
 | clock sources | port or pin |
 | objects of a latency or an uncertainty | clock, port or pin |
+| `-from` and `-to` of an exception | port, pin or cell, then clock |
+| `-through` of an exception | port, pin or cell, then net |
 
 `all_inputs` and `all_outputs` are the ports by direction (a bidirectional port is in both). `all_registers` is the flops and latches of the source. With `-cells`, `-data_pins`, `-clock_pins` or `-output_pins` the pins come from the `Sequential` record of the library cell: the pins of `clocked_on`, of `next_state`, and the output pins. A pin query without a library set is `TIM0221`, and a register cell that the source has no library cell for is `TIM0222`. A clock filter (`-clock`, `-rise_clock`, `-fall_clock`) needs the clock network, which is traced after resolution, and is `TIM0203`.
 
@@ -53,6 +55,14 @@ The latency of a generated clock follows Bhasker and Chadha [@bc09, section 7.3,
 
 `set_clock_groups` gives `Resolved::groups`: per command its groups of clocks. Clocks in different groups of one command have no paths between them, for every kind (`-asynchronous`, `-logically_exclusive`, `-physically_exclusive`): that is the timing spec; the held sources give the syntax only [@sdc22, p. 19; @bc09, p. 455] and describe asynchronous and mutually exclusive clocks as clocks with no real paths between them [@bc09, section 2.9, pp. 36 to 38]. A clock in two groups of one command is not exclusive with itself. A single `-group` is `TIM0272`: no held source gives its meaning, so the timer does not guess one. `-allow_paths` is `TIM0273`, not in the spec subset. A group that names no clock is `TIM0201`.
 
+### Exceptions
+
+`set_false_path`, `set_multicycle_path` and `set_max_delay` give `Resolved::exceptions`, one `Exception` per check the command applies to, in command order: a false path with neither or both of `-setup` and `-hold` gives a setup and a hold record, `-setup` or `-hold` one; a maximum delay gives a setup record only (it bounds the late side); a multicycle with `-setup` or `-hold` one record, with both two. A multicycle with neither is a setup multicycle with the note `TIM0252`: the SDC application note lists both options [@sdc22, Table 5, p. 23] and gives no default, and Bhasker and Chadha write one without either and state that "-setup is assumed", with a hold multiplier of 0 [@bc09, section 8.3, pp. 266 and 268]. A setup multicycle counts capture clock periods unless it has `-start`, a hold multicycle launch clock periods unless it has `-end` [@bc09, section 8.8, p. 288]. Each record keeps the edge of `-rise_to` or `-fall_to` (both for `-to`), the value of a maximum delay in ps and the position of its command among the exception commands, which breaks ties of precedence (see "Timing exceptions" on [Timing graph](/design/timing/timing-graph/)).
+
+The `-from`, `-to` and each `-through` list resolve to a `PointSet`: pins and ports as vertices, cells with the pins they stand for, and clocks (generated clocks among them). A net in a `-through` stands for its driver and sinks. A pin that is not in the graph (not connected) is on no path and is left out. A `-from` pin must start a path: an input port, the clock pin of a register or latch (the start of a clock-to-output arc), or the output of one [@bc09, pp. 260 and 266]. A `-to` pin must end one: an output port or a pin that a check arc ends at. A `-from` cell stands for its startpoint pins and a `-to` cell for its endpoint pins, and must have one; a `-through` cell stands for all its pins. Another pin or cell would match no path: for a maximum delay it is `TIM0251`, since the pin would have to become a start or end of the paths through it (path segmentation [@bc09, section 7.11, p. 223]), which the timer does not do; for a false path or a multicycle it is `TIM0253`. Both carry the span of the command and name the pin or cell. The SDC reader refuses an exception with no list.
+
+`ExcIndex` is built from the records at the end of the resolution: the tracked exceptions (with a `-from` or a `-through`) by the clocks and pins of their `-from` and the vertices of their `-through` lists, the others by the pins and clocks of their `-to`.
+
 ### I/O delays
 
 Without `-add_delay`, a new delay replaces the earlier ones of the same port, direction, minimum or maximum, and rise or fall, whatever their clock. With it, delays of another clock or clock edge stay next to it, and one of the same clock and edge is replaced. `-clock_fall` refers the delay to the falling clock edge. A delay on a port of the wrong direction is `TIM0220`.
@@ -65,7 +75,7 @@ Port drive is a driving cell, else an input transition, else slew 0. A driving c
 
 ## Evidence
 
-Sources: the SDC application note [@sdc22, pp. 9 and 15] (`set_units`), [@sdc22, p. 12] (wildcards, hierarchy, default pattern), [@sdc22, Table 4, pp. 16 and 17] (the query flags), [@sdc22, Table 5, pp. 18 and 19] (the arguments of `create_generated_clock` and `set_clock_groups`), [@sdc22, pp. 21 and 23] (`-add_delay` in the I/O delay commands). Bhasker and Chadha [@bc09], section 7.3 (generated clocks: edges, divide and multiply, invert, latency) and section 2.9 (clock domains).
+Sources: the SDC application note [@sdc22, pp. 9 and 15] (`set_units`), [@sdc22, p. 12] (wildcards, hierarchy, default pattern), [@sdc22, Table 4, pp. 16 and 17] (the query flags), [@sdc22, Table 5, pp. 18 and 19] (the arguments of `create_generated_clock` and `set_clock_groups`), [@sdc22, pp. 21 and 23] (`-add_delay` in the I/O delay commands), [@sdc22, Table 5, pp. 20, 22 and 23] (the arguments of the exceptions). Bhasker and Chadha [@bc09], section 7.3 (generated clocks: edges, divide and multiply, invert, latency) and section 2.9 (clock domains).
 
 Own tests (`cons/tests.rs`):
 
@@ -75,7 +85,7 @@ Own tests (`cons/tests.rs`):
 - A joined net is found by every member name and listed once, in the netlist source and through the resolver (`a_joined_net_is_found_by_every_member_name_and_listed_once`, `a_joined_net_is_found_by_any_member_name_and_reported_once`).
 - Units from `set_units`, from the libraries, per file, and the disagreement and missing-record errors (`set_units_ns_converts_to_ps`, `units_apply_to_the_file_they_are_in`, `missing_units_take_library_units_tim0207`, `libraries_disagree_on_units_is_tim0212`, `no_library_with_units_is_tim0212`).
 - Replacing and added I/O delays, the arc of a driving cell, the notes for missing slew and load, and `TIM0211` (`input_delay_without_add_replaces`, `add_delay_keeps_both`, `driving_cell_resolves_the_arc_and_notes_the_missing_slew`, `no_input_transition_is_zero_with_tim0209`, `output_without_load_is_zero_with_tim0210`, `set_load_on_net_is_tim0211`).
-- Generated clocks and groups resolve to their pins, sources, master candidates and clock lists (`generated_clock_resolves_its_pins_source_and_master`, `clock_groups_resolve_to_clock_lists`); a generated clock on a pin with a clock and no `-add`, or with a name in use, is `TIM0214` (`generated_clock_twice_is_tim0214`); `-allow_paths` and a single group are `TIM0273` and `TIM0272` with the span (`allow_paths_is_tim0273_and_one_group_is_tim0272`); the exceptions are `TIM0203` naming #200 (`exceptions_before_issue_200_are_tim0203`). The derivations, the exact periods, the polarity at the source pin, the latency, `TIM0270`, `TIM0271`, `TIM0279`, `TIM0280`, `TIM0281` and `TIM0282` are tested through the timer (`timer::clock_tests`, see [Timing engine crate](/design/timing/timing-engine/)).
+- Generated clocks and groups resolve to their pins, sources, master candidates and clock lists (`generated_clock_resolves_its_pins_source_and_master`, `clock_groups_resolve_to_clock_lists`); a generated clock on a pin with a clock and no `-add`, or with a name in use, is `TIM0214` (`generated_clock_twice_is_tim0214`); `-allow_paths` and a single group are `TIM0273` and `TIM0272` with the span (`allow_paths_is_tim0273_and_one_group_is_tim0272`); the three exception commands resolve to one record per check with their lists, edges, values, multicycle references and order, and no `TIM0203` (`exceptions_resolve_to_records`); a `-through` with a clock and a `-from` with a net are `TIM0216` (`exception_lists_take_their_kinds`). The rules of start and end pins, `TIM0251`, `TIM0252` and `TIM0253` are tested through the timer (`timer::exc_tests`, see [Timing graph](/design/timing/timing-graph/)). The derivations, the exact periods, the polarity at the source pin, the latency, `TIM0270`, `TIM0271`, `TIM0279`, `TIM0280`, `TIM0281` and `TIM0282` are tested through the timer (`timer::clock_tests`, see [Timing engine crate](/design/timing/timing-engine/)).
 - Mutations: dropping the replacement in `io_delay` fails `input_delay_without_add_replaces`, and dropping the last-level filter fails `hierarchical_flag_matches_any_level`.
 
 The step budget of one run (`1 << 30` steps) limits hostile patterns; it is not a model default.
@@ -84,6 +94,6 @@ The step budget of one run (`1 << 30` steps) limits hostile patterns; it is not 
 
 - The `all_registers` clock filter is resolved (#201): `TIM0203` for it then goes.
 - A held source gives the meaning of a single `-group`, of `-divide_by N` for `N` other than 2, or says that the network latency of the master is part of the latency of a generated clock.
-- Issue #200 adds the exceptions.
+- Path segmentation lets a maximum delay start or end at an internal pin (`TIM0251` then goes), or a reference timer reads a multicycle without `-setup` or `-hold` otherwise.
 - SDC 2.2 or a later version publishes the search of `-hierarchical`, a default waveform or default units: the rules above then follow it.
 - Real constraint files need `create_clock` to replace a clock (`TIM0214`) or a latency on a pin to be an error.

@@ -3,8 +3,10 @@
 //! The required time at an endpoint comes from its check (`checks::flop::required_at`). Then,
 //! one level at a time from the last, the required time of a slot is the required time of the
 //! same tag at the end of each fan-out arc minus the delay of the arc: the minimum over the
-//! fan-out for late (setup) and the maximum for early (hold). The arc delays are those the
-//! forward pass found, so the two passes cannot disagree.
+//! fan-out for late (setup) and the maximum for early (hold). The same tag is the one the path
+//! has at the end of the arc, whose exception state a pin of a `-through` list moves on
+//! ([`Stepper`]). The arc delays are those the forward pass found, so the two passes cannot
+//! disagree.
 //!
 //! A level reads only higher levels, whose slots lie after the slots of the level, so the slots
 //! of the level are a disjoint mutable slice and `for_chunks_mut` computes them in parallel.
@@ -12,6 +14,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, for_chunks_mut};
 
+use super::exc::Stepper;
 use super::{ArcDelay, merge_into};
 use crate::checks::Endpoint;
 use crate::checks::flop::{CheckEnv, required_at};
@@ -63,6 +66,7 @@ pub fn endpoint_requirements(
 /// `KRN0002` or `KRN0003` from the job.
 pub fn backward(
     graph: &Graph,
+    step: Stepper<'_>,
     init: &[Vec<(usize, super::Arr)>],
     vals: &mut Values,
     arc_delay: &[ArcDelay],
@@ -101,6 +105,7 @@ pub fn backward(
                 let u = owner[slot] as usize;
                 fanout_required(
                     graph,
+                    step,
                     offs,
                     slot_tags,
                     arc_delay,
@@ -116,12 +121,13 @@ pub fn backward(
 }
 
 /// Merges into `cell` (`[el * 2 + rf]`) the required times that the fan-out of vertex `u` gives
-/// tag `tag`: the required time of the tag at the end of each fan-out arc minus the delay of
-/// the arc, in fan-out order. `req(i)` reads the required array at index `i`, which lies in a
+/// tag `tag`: the required time of the tag the path has at the end of each fan-out arc minus
+/// the delay of the arc, in fan-out order. `req(i)` reads the required array at index `i`, which lies in a
 /// higher level than `u`.
 #[allow(clippy::too_many_arguments, reason = "the arrays of one scenario")]
 pub(crate) fn fanout_required(
     graph: &Graph,
+    step: Stepper<'_>,
     offs: &[u32],
     slot_tags: &[crate::types::TagId],
     arc_delay: &[ArcDelay],
@@ -139,7 +145,10 @@ pub(crate) fn fanout_required(
             continue;
         }
         let v = graph.arcs.to[ai] as usize;
-        let Some(sv) = find_slot(offs, slot_tags, v, tag) else {
+        let Some(sv) = step
+            .at(tag, v)
+            .and_then(|t| find_slot(offs, slot_tags, v, t))
+        else {
             continue;
         };
         let d = &arc_delay[ai];

@@ -1,6 +1,7 @@
 //! Propagation: arrival, slew and required times over the levelised graph.
 //!
 //! - `tags`: [`Tag`](tags::Tag) and the interned [`TagTable`](tags::TagTable).
+//! - `exc`: the exception states of tags.
 //! - `fwd`: the forward pass, which finds arrival times and slews.
 //! - `bwd`: the backward pass, which finds required times from the endpoint checks.
 //! - `wire`: the per-net wire model of `timing.wire = steiner`.
@@ -22,6 +23,7 @@ use crate::types::VertexId;
 use crate::wire::Fallback;
 
 pub mod bwd;
+pub mod exc;
 pub mod fwd;
 pub mod tags;
 pub mod wire;
@@ -126,6 +128,8 @@ pub struct VOut {
     pub clamped: u32,
     /// The fallbacks of the wire model: the kind, the net and the residual of a solve.
     pub fallbacks: Vec<(Fallback, u32, Option<f64>)>,
+    /// The exception states of the tags that the tag table does not have yet (`prop::exc`).
+    pub states: Vec<Vec<crate::cons::paths::Entry>>,
 }
 
 impl VOut {

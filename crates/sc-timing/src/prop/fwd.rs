@@ -30,6 +30,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 
+use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
@@ -235,6 +236,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
     let g = env.graph;
     // A clock that stops being a clock starts as data at its ideal arrival, slew 0.
     for &(_, c, pol) in env.clk.starts_at(vid) {
+        let exc = exc::launch(env, tags, &mut out, c, &[v]);
         for pin_edge in Rf::ALL {
             for el in El::ALL {
                 let (edge, at) = clock_arrival(env.res, vid, c, pol, pin_edge, el);
@@ -242,7 +244,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                     clock: c,
                     edge,
                     from: Origin::Internal,
-                    exc: ExcState::NONE,
+                    exc,
                 };
                 merge_into(el, &mut entry(&mut out, tag)[el.idx()][pin_edge.idx()], at);
                 merge_into(el, &mut out.slew[el.idx()][pin_edge.idx()], 0.0);
@@ -265,7 +267,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                 clock: d.clock,
                 edge,
                 from: Origin::Port,
-                exc: ExcState::NONE,
+                exc: exc::launch(env, tags, &mut out, d.clock, &[v]),
             };
             merge_into(
                 d.el,
@@ -323,20 +325,31 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             ArcKind::Cell(m) => {
                 let Some(rec) = env.rec(m) else { continue };
                 if g.arcs.cut[ai] && rec.kind == LibArcKind::Combinational {
-                    borrow(env, rec, u, vi, a, &mut out);
+                    borrow(env, tags, rec, u, vi, a, &mut out);
                 } else if g.arcs.cut[ai] {
-                    launch(env, rec, u, vi, a, &mut out);
+                    launch(env, tags, rec, u, vi, a, &mut out);
                 } else if !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE))) {
                     comb(env, vals, tags, rec, u, vi, a, &mut out);
                 }
             }
         }
     }
+    // A pin of a `-through` list moves the exception states of its paths on.
+    exc::settle(env, tags, &mut out, v);
     out
 }
 
-/// A clock-to-output arc: the paths of the output start at the ideal arrival of the clock.
-fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut VOut) {
+/// A clock-to-output arc: the paths of the output start at the ideal arrival of the clock, in
+/// the exception state of the startpoint (the clock pin `u` and the output `v`).
+fn launch(
+    env: &Env<'_>,
+    tags: &TagTable,
+    rec: &ArcRec,
+    u: usize,
+    v: usize,
+    a: ArcId,
+    out: &mut VOut,
+) {
     let pin_edge = match rec.kind {
         LibArcKind::RisingEdge => Rf::Rise,
         LibArcKind::FallingEdge => Rf::Fall,
@@ -344,14 +357,19 @@ fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut V
     };
     let uid = VertexId(u32::try_from(u).unwrap_or(NONE));
     let mut ad = NAN_DELAY;
+    let pins = [
+        u32::try_from(u).unwrap_or(NONE),
+        u32::try_from(v).unwrap_or(NONE),
+    ];
     for &(_, c, pol) in env.clk.pins_at(uid) {
+        let exc = exc::launch(env, tags, out, c, &pins);
         for el in El::ALL {
             let (edge, at) = clock_arrival(env.res, uid, c, pol, pin_edge, el);
             let tag = Tag {
                 clock: c,
                 edge,
                 from: Origin::Internal,
-                exc: ExcState::NONE,
+                exc,
             };
             for &out_rf in out_edges(rec.sense, pin_edge) {
                 let Some(r) = eval_cell(env, rec, v, 0.0, el, out_rf, out) else {
@@ -416,10 +434,46 @@ fn slew_corners(env: &Env<'_>, rec: &ArcRec, out_rf: Rf, top: f64) -> Vec<f64> {
 /// and output slew are the smallest over the slews from 0 to the largest early slew the data
 /// pin had (`slew_corners`), so they are never later than at the real slew whatever way the
 /// table runs; the result merges with the enable-to-output launch by the minimum
-/// (`checks::latch`). A latch without a seed gives no arrival.
-fn borrow(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut VOut) {
+/// (`checks::latch`). A latch without a seed gives no arrival. The output starts paths of the
+/// latch clock, in the exception state of the latch as a startpoint (its enable pins and the
+/// output `v`), as the enable-to-output launch does.
+#[allow(
+    clippy::too_many_lines,
+    reason = "late and early in one walk over the seed"
+)]
+fn borrow(
+    env: &Env<'_>,
+    tags: &TagTable,
+    rec: &ArcRec,
+    u: usize,
+    v: usize,
+    a: ArcId,
+    out: &mut VOut,
+) {
     let mut ad = NAN_DELAY;
     if let Some(seed) = env.seeds.get(&u32::try_from(u).unwrap_or(NONE)) {
+        let g = env.graph;
+        let mut pins: Vec<u32> = g
+            .fanin
+            .row(v)
+            .iter()
+            .filter(|f| g.arcs.cut[f.0 as usize])
+            .filter(|f| {
+                let ArcKind::Cell(m) = g.arcs.kind[f.0 as usize] else {
+                    return false;
+                };
+                env.rec(m).is_some_and(|r| {
+                    matches!(r.kind, LibArcKind::RisingEdge | LibArcKind::FallingEdge)
+                })
+            })
+            .map(|f| g.arcs.from[f.0 as usize])
+            .collect();
+        pins.push(u32::try_from(v).unwrap_or(NONE));
+        pins.sort_unstable();
+        let mut excs: Vec<ExcState> = Vec::with_capacity(seed.tags.len());
+        for l in &seed.tags {
+            excs.push(exc::launch(env, tags, out, l.tag.clock, &pins));
+        }
         for el in El::ALL {
             for in_rf in Rf::ALL {
                 let s_in = seed.slew[el.idx()][in_rf.idx()];
@@ -461,12 +515,12 @@ fn borrow(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut V
                     out.clamped += u32::from(r.clamped);
                     ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                     merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
-                    for l in &seed.tags {
+                    for (l, &exc) in seed.tags.iter().zip(&excs) {
                         let x = l.at[el.idx()][in_rf.idx()];
                         if x.is_finite() {
                             merge_into(
                                 el,
-                                &mut entry(out, l.tag)[el.idx()][out_rf.idx()],
+                                &mut entry(out, Tag { exc, ..l.tag })[el.idx()][out_rf.idx()],
                                 x + r.delay,
                             );
                         }
@@ -608,8 +662,9 @@ pub fn forward(
         job.charge(range.len() as u64)?;
         let n = range.len();
         let verts: Vec<u32> = range.clone().collect();
-        let outs = eval(env, vals, tags, &verts, grain);
-        // The barrier. New tags first, in sorted order.
+        let mut outs = eval(env, vals, tags, &verts, grain);
+        // The barrier. New exception states first, then new tags, each in sorted order.
+        exc::intern_states(tags, &mut outs);
         tags.intern_level(
             outs.iter()
                 .flat_map(|o| o.tags.iter().map(|t| t.0))

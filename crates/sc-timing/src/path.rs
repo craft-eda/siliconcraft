@@ -543,6 +543,22 @@ impl Timer {
         }
     }
 
+    /// The slots of vertex `u` whose tag the path has as `tag` at vertex `v`, the end of an arc
+    /// from `u`: the slot of `tag` itself unless `v` is in a `-through` list, which moves the
+    /// exception state on. In slot order.
+    fn pred_slots(&self, u: usize, v: usize, tag: TagId) -> Vec<usize> {
+        let through = u32::try_from(v).is_ok_and(|x| self.res.exc_index.is_through(x));
+        if !through {
+            return find_slot(&self.vals.tag_off, &self.vals.tag_slots, u, tag)
+                .into_iter()
+                .collect();
+        }
+        let step = self.stepper();
+        self.slots(VertexId(u32::try_from(u).unwrap_or(NONE)))
+            .filter(|&s| step.at(self.vals.tag_slots[s], v) == Some(tag))
+            .collect()
+    }
+
     /// The arc that gives vertex `v` the arrival `x` of `tag` for `el` and `rf`.
     #[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
     fn step_back(&self, v: VertexId, tag_id: TagId, el: El, rf: Rf, x: f64) -> Option<Step> {
@@ -559,18 +575,17 @@ impl Timer {
             match g.arcs.kind[ai] {
                 ArcKind::Check(_) => {}
                 ArcKind::Net(_) => {
-                    let Some(su) = find_slot(&vals.tag_off, &vals.tag_slots, u, tag_id) else {
-                        continue;
-                    };
-                    let xu = vals.arrival[Values::time_ix(su, el, rf)];
-                    let d = self.arc_delay[ai][el.idx()][rf.idx()][rf.idx()];
-                    if same(xu + d, x) {
-                        return Some(Step::Pred {
-                            u: uid,
-                            slot: su,
-                            rf,
-                            arc: a,
-                        });
+                    for su in self.pred_slots(u, v.0 as usize, tag_id) {
+                        let xu = vals.arrival[Values::time_ix(su, el, rf)];
+                        let d = self.arc_delay[ai][el.idx()][rf.idx()][rf.idx()];
+                        if same(xu + d, x) {
+                            return Some(Step::Pred {
+                                u: uid,
+                                slot: su,
+                                rf,
+                                arc: a,
+                            });
+                        }
                     }
                 }
                 ArcKind::Cell(m) => {
@@ -609,23 +624,22 @@ impl Timer {
                             }
                         }
                     } else if !self.clk.is_ideal(uid) {
+                        let preds = self.pred_slots(u, v.0 as usize, tag_id);
                         for in_rf in Rf::ALL {
                             if !out_edges(rec.sense, in_rf).contains(&rf) {
                                 continue;
                             }
-                            let Some(su) = find_slot(&vals.tag_off, &vals.tag_slots, u, tag_id)
-                            else {
-                                continue;
-                            };
-                            let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
-                            let d = self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()];
-                            if same(xu + d, x) {
-                                return Some(Step::Pred {
-                                    u: uid,
-                                    slot: su,
-                                    rf: in_rf,
-                                    arc: a,
-                                });
+                            for &su in &preds {
+                                let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
+                                let d = self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()];
+                                if same(xu + d, x) {
+                                    return Some(Step::Pred {
+                                        u: uid,
+                                        slot: su,
+                                        rf: in_rf,
+                                        arc: a,
+                                    });
+                                }
                             }
                         }
                     }
@@ -668,7 +682,12 @@ impl Timer {
             return None;
         };
         let sense = self.lib.arcs[la as usize].sense;
-        let l = self.seeds.get(&d.0)?.tags.iter().find(|l| l.tag == tag)?;
+        // The seed tags carry no exception state; the output tag has the state of the latch
+        // as a startpoint.
+        let l =
+            self.seeds.get(&d.0)?.tags.iter().find(|l| {
+                (l.tag.clock, l.tag.edge, l.tag.from) == (tag.clock, tag.edge, tag.from)
+            })?;
         for in_rf in Rf::ALL {
             if !out_edges(sense, in_rf).contains(&rf) {
                 continue;
@@ -856,7 +875,8 @@ impl Timer {
     fn extend_forward(&self, back: Walk, el: El) -> Result<(Walk, usize), Diagnostic> {
         let g = &self.graph;
         let first = back.hops[0];
-        let tag_id = self.vals.tag_slots[first.slot];
+        let mut tag_id = self.vals.tag_slots[first.slot];
+        let step = self.stepper();
         let mut fwd: Vec<Hop> = Vec::new();
         let mut cur = first;
         for _ in 0..=g.vertices() {
@@ -886,33 +906,37 @@ impl Timer {
                     }
                 };
                 let to = VertexId(g.arcs.to[ai]);
-                let Some(sv) = find_slot(
-                    &self.vals.tag_off,
-                    &self.vals.tag_slots,
-                    to.0 as usize,
-                    tag_id,
-                ) else {
+                let Some(tv) = step.at(tag_id, to.0 as usize) else {
+                    continue;
+                };
+                let Some(sv) =
+                    find_slot(&self.vals.tag_off, &self.vals.tag_slots, to.0 as usize, tv)
+                else {
                     continue;
                 };
                 for &out_rf in outs {
                     let d = self.arc_delay[ai][el.idx()][cur.rf.idx()][out_rf.idx()];
                     let rv = self.vals.required[Values::time_ix(sv, el, out_rf)];
                     if d.is_finite() && rv.is_finite() && same(rv - d, r) {
-                        next = Some(Hop {
-                            v: to,
-                            slot: sv,
-                            rf: out_rf,
-                            via: Some(a),
-                            at: cur.at + d,
-                        });
+                        next = Some((
+                            Hop {
+                                v: to,
+                                slot: sv,
+                                rf: out_rf,
+                                via: Some(a),
+                                at: cur.at + d,
+                            },
+                            tv,
+                        ));
                         break 'arcs;
                     }
                 }
             }
             match next {
-                Some(h) => {
+                Some((h, tv)) => {
                     fwd.push(h);
                     cur = h;
+                    tag_id = tv;
                 }
                 None => {
                     // Only an endpoint can end a path without a check of its own.
@@ -1249,48 +1273,59 @@ impl Timer {
                 }
             }
         }
+        let step = self.stepper();
         let mut out = Vec::new();
         for rf_y in Rf::ALL {
-            let Some(slot_y) = find_slot(
-                &self.vals.tag_off,
-                &self.vals.tag_slots,
-                y.0 as usize,
-                tag_id,
-            ) else {
-                continue;
-            };
-            let mut hops = Vec::new();
             let (mut v, mut rf) = (y.0 as usize, rf_y);
             let reached = if v == t.v.0 as usize {
                 rf == t.rf
             } else {
                 best[at_pos(v)][rf.idx()].is_some()
             };
-            if !reached || !self.vals.required[Values::time_ix(slot_y, el, rf_y)].is_finite() {
+            if !reached {
                 continue;
             }
+            // The arcs from `y` back to `t`, then the tag of the path at each pin from `t` on:
+            // a pin of a `-through` list moves its exception state on.
+            let mut chain = Vec::new();
             while v != t.v.0 as usize {
                 let Some((at, arc, in_rf)) = best[at_pos(v)][rf.idx()] else {
                     break;
                 };
+                chain.push((v, rf, arc, at));
+                v = g.arcs.from[arc.0 as usize] as usize;
+                rf = in_rf;
+            }
+            let mut tag = tag_id;
+            let mut slots = vec![0; chain.len()];
+            for (k, &(v, ..)) in chain.iter().enumerate().rev() {
                 let vid = VertexId(u32::try_from(v).unwrap_or(u32::MAX));
-                let slot = find_slot(&self.vals.tag_off, &self.vals.tag_slots, v, tag_id)
+                slots[k] = step
+                    .at(tag, v)
+                    .inspect(|&x| tag = x)
+                    .and_then(|x| find_slot(&self.vals.tag_off, &self.vals.tag_slots, v, x))
                     .ok_or_else(|| {
                         invariant(format!(
                             "pin `{}` on a path has no slot of its tag",
                             self.name(vid)
                         ))
                     })?;
-                hops.push(Hop {
-                    v: vid,
+            }
+            let slot_y = slots.first().copied().unwrap_or(t.slot);
+            if !self.vals.required[Values::time_ix(slot_y, el, rf_y)].is_finite() {
+                continue;
+            }
+            let mut hops: Vec<Hop> = chain
+                .iter()
+                .zip(&slots)
+                .map(|(&(v, rf, arc, at), &slot)| Hop {
+                    v: VertexId(u32::try_from(v).unwrap_or(u32::MAX)),
                     slot,
                     rf,
                     via: Some(arc),
                     at,
-                });
-                v = g.arcs.from[arc.0 as usize] as usize;
-                rf = in_rf;
-            }
+                })
+                .collect();
             hops.extend(back.hops.iter().copied());
             out.push(Walk {
                 hops,

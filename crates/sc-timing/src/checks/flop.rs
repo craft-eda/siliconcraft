@@ -20,15 +20,24 @@
 //! arcs of a latch are. So setup is at `t0 + R.setup + w` and hold at `t0 - R.hold + w`, the
 //! setup closing edge less one period. Data that arrives after the latch opens borrows time
 //! (`latch`).
+//!
+//! The timing exceptions apply here, per check, capture clock and data edge: the one that
+//! applies (`cons::paths::ExcIndex::winner`) drops a false path, sets the setup edge of a
+//! maximum delay to the launch edge plus its value, and moves the edge of a multicycle by
+//! periods of its reference clock (BC09 section 8.3): a setup multicycle `N` by `N - 1`
+//! periods later, the hold edge with it (the default hold edge is the new setup edge less one
+//! capture period, BC09 p. 264) and a hold multicycle `M` by `M` periods earlier than that.
 
-use sc_db::constraints::SetupHold;
+use sc_db::constraints::{SetupHold, StartEnd};
 use sc_db::library::ArcKind as LibArcKind;
 
 use super::{
-    EndKind, Endpoint, Relations, first_edge, network_latency, source_latency, uncertainty,
+    EndKind, Endpoint, Relations, exact, first_edge, network_latency, source_latency, to_ps,
+    uncertainty,
 };
-use crate::cons::Resolved;
 use crate::cons::clocks::ClockNet;
+use crate::cons::paths::Entry;
+use crate::cons::{ExcKind, Resolved};
 use crate::delay::{ArcModel, DelayCalc, PackedLib};
 use crate::graph::{ArcKind, Graph, Values};
 use crate::prop::Arr;
@@ -138,6 +147,8 @@ pub struct Capture {
 /// [`required_at`] merges them. The setup check of a latch reads the late arrival of the slot.
 /// A capture clock in another group of a `set_clock_groups` than the launch clock gives none
 /// (the timing spec: clocks in different groups have no paths between them).
+/// The timing exceptions apply: a false path gives no capture, a maximum delay or a multicycle
+/// moves the capture edge (see the module comment).
 #[must_use]
 pub fn captures(
     env: &CheckEnv<'_>,
@@ -145,10 +156,31 @@ pub fn captures(
     tag: &Tag,
     slot: usize,
 ) -> Vec<(El, Rf, Capture)> {
+    collect(env, ep, tag, slot, true)
+}
+
+/// Whether the tag in slot `slot` of endpoint `ep` has captures for analysis kind `el` and the
+/// timing exceptions drop all of them: only false paths reach the endpoint there.
+#[must_use]
+pub fn false_only(env: &CheckEnv<'_>, ep: &Endpoint, tag: &Tag, slot: usize, el: El) -> bool {
+    collect(env, ep, tag, slot, false).iter().any(|c| c.0 == el)
+        && !collect(env, ep, tag, slot, true).iter().any(|c| c.0 == el)
+}
+
+/// The captures of [`captures`], with the exceptions applied when `apply` is set.
+fn collect(
+    env: &CheckEnv<'_>,
+    ep: &Endpoint,
+    tag: &Tag,
+    slot: usize,
+    apply: bool,
+) -> Vec<(El, Rf, Capture)> {
     let launch = Launch {
         clock: tag.clock,
         edge: tag.edge,
         t0: first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge),
+        state: (apply && !env.res.exceptions.is_empty())
+            .then(|| env.tags.states().get(tag.exc).unwrap_or(&[])),
     };
     let mut out = Vec::new();
     if ep.kind == EndKind::Output {
@@ -225,6 +257,11 @@ fn output_required(
             El::Late => (launch.t0 + rel.setup, -unc),
             El::Early => (launch.t0 - rel.hold, unc),
         };
+        let (edge_time, unc_delta) = match effect(env, launch, ep.vertex, d.clock, d.rf, kind) {
+            Effect::Drop => continue,
+            Effect::Max(t) => (t, unc_delta),
+            Effect::Shift(s) => (plus(edge_time, s), unc_delta),
+        };
         let latency = lat(lat_el);
         out.push((
             d.el,
@@ -246,11 +283,82 @@ fn output_required(
     }
 }
 
-/// The launch a required time is for: the clock, its source edge and the nominal edge time.
-struct Launch {
+/// The launch a required time is for: the clock, its source edge, the nominal edge time and
+/// the exception state of the path (`None` when no exception applies).
+struct Launch<'a> {
     clock: ClockId,
     edge: Rf,
     t0: f64,
+    state: Option<&'a [Entry]>,
+}
+
+/// What the exceptions do to one check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    /// No check: a false path.
+    Drop,
+    /// The check edge is at this time: the launch edge plus a maximum delay.
+    Max(f64),
+    /// The check edge moves by this time: a multicycle, or 0.
+    Shift(f64),
+}
+
+/// `x + s`, and `x` itself when `s` is 0, so that a check no exception moves keeps its bits.
+fn plus(x: f64, s: f64) -> f64 {
+    if s == 0.0 { x } else { x + s }
+}
+
+/// `k` periods in ps of the reference clock of a multicycle: the launch clock for `Start`, the
+/// capture clock for `End`. The product is exact on the fraction of a femtosecond the clock is
+/// held in.
+fn periods(env: &CheckEnv<'_>, launch: &Launch<'_>, capture: ClockId, r: StartEnd, k: i64) -> f64 {
+    let c = match r {
+        StartEnd::Start => launch.clock,
+        StartEnd::End => capture,
+    };
+    let x = exact(&env.res.clocks[c.0 as usize]);
+    let den = i128::from(x.den);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "only a product past 128 bits takes the float path"
+    )]
+    x.period
+        .checked_mul(i128::from(k))
+        .map_or_else(|| to_ps(x.period, den) * k as f64, |p| to_ps(p, den))
+}
+
+/// What the exceptions do to check `check` of `launch` at endpoint `ep` for the data edge `rf`
+/// and the capture clock `capture`. A hold check follows the setup multicycle that applies to
+/// the same path; a maximum delay only sets the setup check.
+fn effect(
+    env: &CheckEnv<'_>,
+    launch: &Launch<'_>,
+    ep: VertexId,
+    capture: ClockId,
+    rf: Rf,
+    check: SetupHold,
+) -> Effect {
+    let Some(state) = launch.state else {
+        return Effect::Shift(0.0);
+    };
+    let (x, list) = (&env.res.exc_index, &env.res.exceptions);
+    let kind = |c| x.winner(list, state, ep, capture, rf, c).map(|e| e.kind);
+    let setup_shift = |k: Option<ExcKind>| match k {
+        Some(ExcKind::Multicycle { mult, reference }) => {
+            periods(env, launch, capture, reference, i64::from(mult) - 1)
+        }
+        _ => 0.0,
+    };
+    match (check, kind(check)) {
+        (_, Some(ExcKind::False)) => Effect::Drop,
+        (SetupHold::Setup, Some(ExcKind::MaxDelay(v))) => Effect::Max(launch.t0 + v),
+        (SetupHold::Setup, k) => Effect::Shift(setup_shift(k)),
+        (_, Some(ExcKind::Multicycle { mult, reference })) => {
+            let s = setup_shift(kind(SetupHold::Setup));
+            Effect::Shift(s - periods(env, launch, capture, reference, i64::from(mult)))
+        }
+        (_, _) => Effect::Shift(setup_shift(kind(SetupHold::Setup))),
+    }
 }
 
 /// The setup check `c` of a latch as BC09 reports it (J. Bhasker, R. Chadha, "Static Timing
@@ -283,6 +391,10 @@ fn borrowed(env: &CheckEnv<'_>, c: Capture, open_time: f64, arrival: f64) -> Cap
 }
 
 /// The required times of a register-like endpoint for one launch tag in tag slot `slot`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one capture per check arc, clock and edge"
+)]
 fn register_required(
     env: &CheckEnv<'_>,
     ep: &Endpoint,
@@ -354,9 +466,14 @@ fn register_required(
                 let Some(value) = env.calc.check(env.lib, rec, slew, 0.0, rf) else {
                     continue;
                 };
+                let (shift, max) = match effect(env, launch, ep.vertex, clock, rf, kind) {
+                    Effect::Drop => continue,
+                    Effect::Max(t) => (0.0, Some(t)),
+                    Effect::Shift(s) => (s, None),
+                };
                 let (edge_time, check_delta, unc_delta, label, lat_el) = if is_setup {
                     (
-                        launch.t0 + rel.setup + width,
+                        max.unwrap_or_else(|| plus(launch.t0 + rel.setup, shift) + width),
                         -value,
                         -unc,
                         CheckLabel::LibSetup,
@@ -364,7 +481,7 @@ fn register_required(
                     )
                 } else {
                     (
-                        launch.t0 - rel.hold + width,
+                        plus(launch.t0 - rel.hold, shift) + width,
                         value,
                         unc,
                         CheckLabel::LibHold,
@@ -387,7 +504,7 @@ fn register_required(
                 };
                 let c = if ep.kind == EndKind::LatchD && is_setup {
                     let arrival = env.vals.arrival[Values::time_ix(slot, El::Late, rf)];
-                    borrowed(env, c, launch.t0 + rel.setup, arrival)
+                    borrowed(env, c, plus(launch.t0 + rel.setup, shift), arrival)
                 } else {
                     c
                 };

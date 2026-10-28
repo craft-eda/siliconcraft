@@ -1,9 +1,10 @@
 //! Tags: what an arrival carries with it.
 //!
-//! An arrival belongs to the launch clock, the clock edge that launched it and an exception
-//! state. Arrivals that agree in all three merge into one slot of a vertex (late takes the
-//! maximum, early the minimum; spec section 3). The exception state is [`ExcState::NONE`] until
-//! the exceptions arrive (#200).
+//! An arrival belongs to the launch clock, the clock edge that launched it, the origin of its
+//! path and an exception state. Arrivals that agree in all four merge into one slot of a vertex
+//! (late takes the maximum, early the minimum; spec section 3). The exception state is an ID of
+//! the [`ExcStates`](super::exc::ExcStates) of the table: the exceptions the path is in and how
+//! far it is through their `-through` lists (`prop::exc`).
 //!
 //! Tags get their IDs at the barrier of a level: the tags that are new in the level are
 //! collected from all of its vertices, sorted by `(clock, edge, origin, exception)` and numbered in that
@@ -14,7 +15,8 @@ use std::collections::BTreeMap;
 
 use crate::types::{ClockId, Rf, TagId};
 
-/// The state of the timing exceptions a path is in. Filled by #200.
+/// The state of the timing exceptions a path is in: an ID of the
+/// [`ExcStates`](super::exc::ExcStates) of the tag table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExcState(pub u32);
 
@@ -47,11 +49,12 @@ pub struct Tag {
     pub exc: ExcState,
 }
 
-/// The tags of one scenario, interned.
+/// The tags of one scenario, interned, with the exception states they name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagTable {
     tags: Vec<Tag>,
     index: BTreeMap<Tag, TagId>,
+    states: super::exc::ExcStates,
 }
 
 impl TagTable {
@@ -79,6 +82,16 @@ impl TagTable {
         self.tags.get(id.0 as usize).copied()
     }
 
+    /// The exception states.
+    #[must_use]
+    pub fn states(&self) -> &super::exc::ExcStates {
+        &self.states
+    }
+
+    pub(crate) fn states_mut(&mut self) -> &mut super::exc::ExcStates {
+        &mut self.states
+    }
+
     /// The ID of `tag`, if it was interned.
     #[must_use]
     pub fn id_of(&self, tag: &Tag) -> Option<TagId> {
@@ -87,7 +100,8 @@ impl TagTable {
 
     /// Interns the tags that a level made. `new` holds them in any order and may hold
     /// duplicates; the tags the table does not have yet get the next IDs in the order of
-    /// `(clock, edge, exception)`.
+    /// `(clock, edge, origin, exception)`. Their states must be interned already
+    /// (`prop::exc::intern_states`).
     pub fn intern_level(&mut self, mut new: Vec<Tag>) {
         new.sort_unstable();
         new.dedup();

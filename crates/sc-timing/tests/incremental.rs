@@ -72,6 +72,16 @@ const CLOCKS_SDC: &str = "set_units -time ps -capacitance fF\n\
                           [get_pins div/Q]\n\
                           set_clock_groups -asynchronous -group {clk gclk rdiv} -group lclk\n";
 
+/// Exceptions of every kind: false paths with `-from` and two `-through`s, multicycles on
+/// setup and hold, one from cells, and a maximum delay to output ports.
+const EXC_SDC: &str = "set_units -time ps -capacitance fF\n\
+                       set_false_path -from [get_ports in1*] -through [get_pins g1*/Y]\n\
+                       set_false_path -through [get_pins g2*/X] -through [get_pins g3*/Y]\n\
+                       set_multicycle_path 2 -setup -to [get_pins f1*9/D]\n\
+                       set_multicycle_path 1 -hold -to [get_pins f1*9/D]\n\
+                       set_multicycle_path 3 -setup -from [get_cells f2*9]\n\
+                       set_max_delay 1500 -from [get_clocks clk] -to [get_ports out1*]\n";
+
 /// What a test design holds besides gates and flops on `clk`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
@@ -82,6 +92,8 @@ enum Extra {
     /// The latches, a generated clock on half of the flops, clock groups and a tie cell whose
     /// constant nets the gates may read (`CLOCKS_SDC`).
     Clocks,
+    /// The exceptions of `EXC_SDC`.
+    Exceptions,
 }
 
 const INPUTS: usize = 200;
@@ -111,7 +123,7 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
 /// `LATCH_SDC`) and the clock constructs of [`Extra::Clocks`].
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
-    let latches = extra != Extra::None;
+    let latches = matches!(extra, Extra::Latches | Extra::Clocks);
     let clocks = extra == Extra::Clocks;
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
@@ -284,6 +296,10 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     }
     if clocks {
         t.add_constraints("c.sdc", common::sdc(CLOCKS_SDC, "c.sdc"))
+            .unwrap();
+    }
+    if extra == Extra::Exceptions {
+        t.add_constraints("x.sdc", common::sdc(EXC_SDC, "x.sdc"))
             .unwrap();
     }
     let _ = t.commit("netlist");
@@ -581,6 +597,10 @@ fn run_edits(
             "{notes:?}"
         );
     }
+    if extra == Extra::Exceptions {
+        // The exceptions are there: two records for each false path, one for the rest.
+        assert_eq!(t.resolved().exceptions.len(), 8);
+    }
     let latches = extra == Extra::Latches;
     // The latches borrow: the iteration has more than one round and some setup path starts at
     // a latch that borrowed.
@@ -683,6 +703,23 @@ proptest! {
         wires in any::<bool>(),
     ) {
         run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Clocks);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+
+    /// The same with false paths, multicycles and a maximum delay (`Extra::Exceptions`): the
+    /// exception states are part of the tags, so a local update that would change them runs a
+    /// full update, and the checks apply the exceptions with the code of the full pass.
+    #[test]
+    fn incremental_equals_full_with_exceptions(
+        edits in prop::collection::vec(arb_edit(), 30),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Exceptions);
     }
 }
 

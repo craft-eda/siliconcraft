@@ -1,0 +1,220 @@
+//! The exception states of tags.
+//!
+//! A state is the sorted list of the tracked exceptions a path is in, each with the position of
+//! the next `-through` list it must pass ([`Entry`]). States are interned in the [`ExcStates`]
+//! of the tag table; `ExcState::NONE` is the empty state. A launch starts in the exceptions
+//! whose `-from` it matches (`ExcIndex::start`) and a vertex in a `-through` list moves the
+//! state on (`ExcIndex::step`). Tags with different states never merge.
+//!
+//! A vertex is computed in parallel with the others of its level, so it cannot intern a state
+//! the table does not have: it keeps it in its result as a pending state (the high bit of
+//! `ExcState` set, the rest an index into `VOut::states`). At the barrier of the level the new
+//! states of all vertices are sorted by their entries and interned in that order, before the
+//! tags (`intern_states`), so a state ID depends on the design and never on the thread
+//! count.
+
+use std::collections::BTreeMap;
+
+use super::tags::{ExcState, Tag, TagTable};
+use super::{Arr, Env, VOut, merge_into};
+use crate::cons::Resolved;
+use crate::cons::paths::Entry;
+use crate::types::{El, Rf, TagId};
+
+/// The bit of a pending state: one that only a vertex result holds.
+const PENDING: u32 = 1 << 31;
+
+/// The interned exception states. State 0 is the empty state, [`ExcState::NONE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExcStates {
+    list: Vec<Box<[Entry]>>,
+    index: BTreeMap<Box<[Entry]>, ExcState>,
+}
+
+impl Default for ExcStates {
+    fn default() -> Self {
+        let empty: Box<[Entry]> = Box::new([]);
+        ExcStates {
+            list: vec![empty.clone()],
+            index: BTreeMap::from([(empty, ExcState::NONE)]),
+        }
+    }
+}
+
+impl ExcStates {
+    /// The number of states, the empty one included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Always false: the empty state is always there.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The entries of state `s`, if it is interned.
+    #[must_use]
+    pub fn get(&self, s: ExcState) -> Option<&[Entry]> {
+        self.list.get(s.0 as usize).map(|b| &**b)
+    }
+
+    /// The ID of the state with the entries `entries`, if it is interned.
+    #[must_use]
+    pub fn id_of(&self, entries: &[Entry]) -> Option<ExcState> {
+        self.index.get(entries).copied()
+    }
+
+    fn intern(&mut self, entries: Vec<Entry>) {
+        if self.index.contains_key(entries.as_slice()) {
+            return;
+        }
+        let id = ExcState(u32::try_from(self.list.len()).unwrap_or(u32::MAX));
+        let b: Box<[Entry]> = entries.into_boxed_slice();
+        self.list.push(b.clone());
+        self.index.insert(b, id);
+    }
+}
+
+/// Whether `s` is a pending state of a vertex result.
+fn is_pending(s: ExcState) -> bool {
+    s.0 & PENDING != 0
+}
+
+/// The entries of state `s` of the result `out`: a pending state of `out` or one of `tags`.
+fn entries<'a>(tags: &'a TagTable, out: &'a VOut, s: ExcState) -> &'a [Entry] {
+    if is_pending(s) {
+        out.states
+            .get((s.0 & !PENDING) as usize)
+            .map_or(&[], Vec::as_slice)
+    } else {
+        tags.states().get(s).unwrap_or(&[])
+    }
+}
+
+/// The state with the entries `e` for the result `out`: its ID when `tags` has it, else a
+/// pending state of `out` (one per distinct list of entries).
+fn put(tags: &TagTable, out: &mut VOut, e: Vec<Entry>) -> ExcState {
+    if let Some(s) = tags.states().id_of(&e) {
+        return s;
+    }
+    let k = out.states.iter().position(|x| *x == e).unwrap_or_else(|| {
+        out.states.push(e);
+        out.states.len() - 1
+    });
+    ExcState(PENDING | u32::try_from(k).unwrap_or(0))
+}
+
+/// The state a launch of `clock` at the startpoint pins `pins` (vertex numbers) starts in.
+pub(crate) fn launch(
+    env: &Env<'_>,
+    tags: &TagTable,
+    out: &mut VOut,
+    clock: crate::types::ClockId,
+    pins: &[u32],
+) -> ExcState {
+    let e = env.res.exc_index.start(clock, pins);
+    if e.is_empty() {
+        ExcState::NONE
+    } else {
+        put(tags, out, e)
+    }
+}
+
+/// Moves the states of the tags of the result `out` of vertex `v` past `v`; tags that become
+/// equal merge (late the larger, early the smaller arrival).
+pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
+    let x = &env.res.exc_index;
+    if !x.is_through(v) {
+        return;
+    }
+    let old = std::mem::take(&mut out.tags);
+    let mut new: Vec<(Tag, Arr)> = Vec::with_capacity(old.len());
+    for (mut t, a) in old {
+        if let Some(e) = x.step(&env.res.exceptions, entries(tags, out, t.exc), v) {
+            t.exc = put(tags, out, e);
+        }
+        if let Some((_, cur)) = new.iter_mut().find(|(n, _)| *n == t) {
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    merge_into(el, &mut cur[el.idx()][rf.idx()], a[el.idx()][rf.idx()]);
+                }
+            }
+        } else {
+            new.push((t, a));
+        }
+    }
+    out.tags = new;
+}
+
+/// Interns the pending states of the results `outs` of one level, sorted by their entries, and
+/// gives their tags the IDs.
+pub(crate) fn intern_states(tags: &mut TagTable, outs: &mut [VOut]) {
+    let mut fresh: Vec<Vec<Entry>> = Vec::new();
+    for o in outs.iter() {
+        for (t, _) in &o.tags {
+            if is_pending(t.exc) {
+                fresh.push(entries(tags, o, t.exc).to_vec());
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return;
+    }
+    fresh.sort_unstable();
+    fresh.dedup();
+    for e in fresh {
+        tags.states_mut().intern(e);
+    }
+    for o in outs.iter_mut() {
+        let ids: Vec<ExcState> = o
+            .tags
+            .iter()
+            .map(|(t, _)| {
+                if is_pending(t.exc) {
+                    tags.states()
+                        .id_of(entries(tags, o, t.exc))
+                        .unwrap_or(ExcState::NONE)
+                } else {
+                    t.exc
+                }
+            })
+            .collect();
+        for ((t, _), id) in o.tags.iter_mut().zip(ids) {
+            t.exc = id;
+        }
+        o.states.clear();
+    }
+}
+
+/// The tag of a path at a vertex from the tag it has one arc before.
+#[derive(Clone, Copy)]
+pub struct Stepper<'a> {
+    /// The resolved constraints with the exceptions.
+    pub res: &'a Resolved,
+    /// The tags, with their states.
+    pub tags: &'a TagTable,
+}
+
+impl Stepper<'_> {
+    /// The tag that `tag` becomes at vertex `v`: the same unless `v` moves its state on;
+    /// `None` when that tag does not exist.
+    #[must_use]
+    pub fn at(&self, tag: TagId, v: usize) -> Option<TagId> {
+        let index = &self.res.exc_index;
+        let vertex = u32::try_from(v).ok()?;
+        if !index.is_through(vertex) {
+            return Some(tag);
+        }
+        let old = self.tags.get(tag)?;
+        let state = self.tags.states().get(old.exc)?;
+        match index.step(&self.res.exceptions, state, vertex) {
+            None => Some(tag),
+            Some(next) => {
+                let exc = self.tags.states().id_of(&next)?;
+                self.tags.id_of(&Tag { exc, ..old })
+            }
+        }
+    }
+}

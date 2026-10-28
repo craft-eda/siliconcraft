@@ -69,4 +69,4 @@ kepler-formal `-v sec` of the golden RTL form (`bench/reference/golden.ys`) agai
 
 ## Revisit when
 
-`sc` resolves `set_false_path` (#200) and times recovery and removal (#123): the reset ports can then get an input delay or a false path. Also when our frontend reads net initialisers (#236) and a clock gate built from a latch and a gate (#238). Also when kepler-formal models library clock gates or checks across clock domains, when nixpkgs moves Yosys past 0.70, or when the timing correlation (T18) needs larger designs.
+`sc` times recovery and removal (#123): the reset ports can then get an input delay or a false path. Also when our frontend reads net initialisers (#236) and a clock gate built from a latch and a gate (#238). Also when kepler-formal models library clock gates or checks across clock domains, when nixpkgs moves Yosys past 0.70, or when the timing correlation (T18) needs larger designs.

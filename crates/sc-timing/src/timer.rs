@@ -9,7 +9,7 @@
 //!
 //! Unconstrained endpoints (no capture clock, `TIM0501`; no launch reaches them, `TIM0505`;
 //! only constant nets reach them, `TIM0275`; only clocks of other clock groups reach them,
-//! `TIM0510`) have no slack and never enter the worst or the total negative slack.
+//! `TIM0510`; only false paths reach them, `TIM0511`) have no slack and never enter the worst or the total negative slack.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -26,8 +26,9 @@ use crate::checks::latch::{
 };
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, GROUPS_ONLY, INPUT_DELAY_DROPPED, INVARIANT,
-    LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
+    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, FALSE_ONLY, GROUPS_ONLY,
+    INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY,
+    TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{Resolved, resolve};
@@ -548,6 +549,10 @@ impl Timer {
         }
         backward(
             &self.graph,
+            crate::prop::exc::Stepper {
+                res: &self.res,
+                tags: &tags,
+            },
             &init,
             &mut vals,
             &fwd.arc_delay,
@@ -640,7 +645,7 @@ impl Timer {
     }
 
     /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
-    /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508` and `TIM0510`. Built from what each vertex found, in vertex order, so an
+    /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510` and `TIM0511`. Built from what each vertex found, in vertex order, so an
     /// incremental update gives the notes of a full one.
     #[allow(clippy::too_many_lines, reason = "one note per finding")]
     pub(crate) fn make_notes(&mut self) {
@@ -675,9 +680,10 @@ impl Timer {
                     .binary_search(&u32::try_from(i).unwrap_or(NONE))
                     .is_err()
         };
-        // Endpoints with no slack: no launch reaches them, or only launches of clocks in other
-        // clock groups than every capture clock.
-        let (mut unreached, mut grouped): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        // Endpoints with no slack: no launch reaches them, only launches of clocks in other
+        // clock groups than every capture clock, or only false paths.
+        let (mut unreached, mut grouped, mut falsed): (Vec<String>, Vec<String>, Vec<String>) =
+            (Vec::new(), Vec::new(), Vec::new());
         for i in (0..self.endpoints.len()).filter(|&i| timed(i)) {
             let v = self.endpoints[i].vertex;
             if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
@@ -686,6 +692,8 @@ impl Timer {
             let name = format!("`{}`", names.pin(self.graph.vertex_src[v.0 as usize]));
             if self.groups_only(i) {
                 grouped.push(name);
+            } else if El::ALL.iter().any(|&el| self.dropped(i, el)) {
+                falsed.push(name);
             } else {
                 unreached.push(name);
             }
@@ -699,7 +707,9 @@ impl Timer {
                 .filter(|&i| timed(i))
                 .filter(|&i| {
                     let v = self.endpoints[i].vertex;
-                    self.slack_of(v, el).is_none() && self.slack_of(v, other).is_some()
+                    self.slack_of(v, el).is_none()
+                        && self.slack_of(v, other).is_some()
+                        && !self.dropped(i, el)
                 })
                 .map(|i| {
                     format!(
@@ -806,6 +816,16 @@ impl Timer {
                 ),
             ));
         }
+        if !falsed.is_empty() {
+            notes.push(Diagnostic::new(
+                FALSE_ONLY,
+                format!(
+                    "{} endpoints are reached only by false paths and are not timed; first: {}",
+                    falsed.len(),
+                    first_names(&falsed)
+                ),
+            ));
+        }
         if !unreached.is_empty() {
             notes.push(Diagnostic::new(
                 NO_LAUNCH,
@@ -822,6 +842,29 @@ impl Timer {
             ));
         }
         self.notes = notes;
+    }
+
+    /// Whether a tag at endpoint `i` has captures for `el` that false paths drop
+    /// (`checks::flop::false_only`).
+    fn dropped(&self, i: usize, el: El) -> bool {
+        if self.res.exceptions.is_empty() {
+            return false;
+        }
+        let ep = &self.endpoints[i];
+        let ce = self.check_env_of(&self.tags, &self.vals);
+        self.slots(ep.vertex).any(|s| {
+            self.tags
+                .get(self.vals.tag_slots[s])
+                .is_some_and(|t| crate::checks::flop::false_only(&ce, ep, &t, s, el))
+        })
+    }
+
+    /// The tag a path has at a vertex from the one it has one arc before (`prop::exc`).
+    pub(crate) fn stepper(&self) -> crate::prop::exc::Stepper<'_> {
+        crate::prop::exc::Stepper {
+            res: &self.res,
+            tags: &self.tags,
+        }
     }
 
     /// Whether endpoint `i` has launches and every one is of a clock in another clock group
@@ -869,7 +912,7 @@ impl Timer {
     }
 
     /// The notes of the values, once every value is up to date: `TIM0303`, the wire
-    /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508` and `TIM0510`.
+    /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510` and `TIM0511`.
     ///
     /// # Errors
     /// The errors of [`Timer::update`].
@@ -1259,3 +1302,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "clock_tests.rs"]
 mod clock_tests;
+
+#[cfg(test)]
+#[path = "exc_tests.rs"]
+mod exc_tests;

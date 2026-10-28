@@ -845,29 +845,84 @@ fn contradicting_latency_options_are_tim0219() {
     assert_eq!(codes(&d), [OPTIONS_CONTRADICT.as_str()]);
 }
 
-/// The exceptions are refused by name and issue, never ignored.
+/// The three exception commands resolve to one record per check, with their lists as
+/// vertices and clocks and their order among the exception commands; none is `TIM0203`.
 #[test]
-fn exceptions_before_issue_200_are_tim0203() {
+fn exceptions_resolve_to_records() {
+    use super::{ExcKind, PointSet};
+    use sc_db::constraints::{RiseFall, SetupHold, StartEnd};
     let fx = design();
-    for (cmd, name) in [
-        ("set_false_path -from [get_ports i]", "set_false_path"),
-        (
-            "set_multicycle_path 2 -setup -from [get_ports i]",
-            "set_multicycle_path",
-        ),
-        ("set_max_delay 3 -from [get_ports i]", "set_max_delay"),
+    let text = format!(
+        "{U}{CLK}set_false_path -from [get_ports i] -to [get_ports o]\n\
+         set_multicycle_path 2 -setup -through [get_pins u1/g/Y] -to o\n\
+         set_max_delay 3 -rise_to [get_ports o] -from [get_clocks clk]\n\
+         set_multicycle_path 1 -hold -end -to [get_ports o]\n"
+    );
+    let (r, d) = ok(run(&fx, &text));
+    assert!(!codes(&d).contains(&CMD_NOT_YET.as_str()), "{d:?}");
+    let (i, o, y) = (vertex(&fx, "i"), vertex(&fx, "o"), vertex(&fx, "u1/g/Y"));
+    let pins = |v: VertexId| PointSet {
+        pins: vec![v],
+        ..PointSet::default()
+    };
+    let x = &r.exceptions;
+    assert_eq!(x.len(), 5);
+    assert_eq!(
+        x.iter().map(|e| (e.check, e.order)).collect::<Vec<_>>(),
+        [
+            (SetupHold::Setup, 0),
+            (SetupHold::Hold, 0),
+            (SetupHold::Setup, 1),
+            (SetupHold::Setup, 2),
+            (SetupHold::Hold, 3)
+        ]
+    );
+    assert_eq!(x[0].kind, ExcKind::False);
+    assert_eq!((&x[0].from, &x[0].to), (&pins(i), &pins(o)));
+    assert_eq!(x[0].through.len(), 0);
+    // The setup multicycle counts capture cycles by default; `-hold -end` capture cycles too.
+    assert_eq!(
+        x[2].kind,
+        ExcKind::Multicycle {
+            mult: 2,
+            reference: StartEnd::End
+        }
+    );
+    assert_eq!(x[2].through, [pins(y)]);
+    assert_eq!(x[2].to, pins(o));
+    assert_eq!(x[3].kind, ExcKind::MaxDelay(3.0));
+    assert_eq!(x[3].rf, RiseFall::Rise);
+    assert_eq!(x[3].from.clocks, [ClockId(0)]);
+    assert_eq!(
+        x[4].kind,
+        ExcKind::Multicycle {
+            mult: 1,
+            reference: StartEnd::End
+        }
+    );
+    // A hold multicycle without `-end` counts launch cycles.
+    let text = format!("{U}{CLK}set_multicycle_path 1 -hold -to [get_ports o]\n");
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(
+        r.exceptions[0].kind,
+        ExcKind::Multicycle {
+            mult: 1,
+            reference: StartEnd::Start
+        }
+    );
+}
+
+/// A `-through` takes no clock and a `-from` no net: `TIM0216`.
+#[test]
+fn exception_lists_take_their_kinds() {
+    let fx = design();
+    for cmd in [
+        "set_false_path -through [get_clocks clk]",
+        "set_false_path -from [get_nets a]",
     ] {
         let text = format!("{U}{CLK}{cmd}\n");
         let d = err(run(&fx, &text));
-        assert_eq!(codes(&d), [CMD_NOT_YET.as_str()], "{cmd}");
-        assert_eq!(
-            d[0].message,
-            format!("`{name}` is not resolved yet; issue #200 adds it")
-        );
-        assert_eq!(
-            span_text(&text, &d[0]).split_whitespace().next(),
-            Some(name)
-        );
+        assert_eq!(codes(&d), [WRONG_KIND.as_str()], "{cmd}");
     }
 }
 

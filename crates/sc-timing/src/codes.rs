@@ -91,6 +91,13 @@ pub const LIBS_REQUIRED: Code = Code::error("TIM0221");
 pub const REGISTER_NO_LIB_CELL: Code = Code::error("TIM0222");
 /// A second `set_units` in one file names another unit.
 pub const UNITS_CONFLICT: Code = Code::error("TIM0223");
+/// A `set_max_delay` names a `-from` pin that starts no path or a `-to` pin that ends none.
+pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
+/// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
+pub const MCP_DEFAULT_SETUP: Code = Code::note("TIM0252");
+/// A false path or multicycle names a `-from` pin that starts no path or a `-to` pin that ends
+/// none.
+pub const EXC_POINT_NOT_END: Code = Code::error("TIM0253");
 
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
@@ -151,6 +158,8 @@ pub const LATCH_LOOP_CLIPPED: Code = Code::warning("TIM0508");
 pub const CHECK_NOT_DONE: Code = Code::note("TIM0509");
 /// Endpoints that only paths between clocks of exclusive clock groups reach are not timed.
 pub const GROUPS_ONLY: Code = Code::note("TIM0510");
+/// Endpoints that only false paths reach are not timed.
+pub const FALSE_ONLY: Code = Code::note("TIM0511");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -276,10 +285,9 @@ pub const CODES: &[CodeInfo] = &[
         code: CMD_NOT_YET,
         summary: "constraint command not resolved yet",
         explanation: "The constraint file has a command or an argument form that the timer \
-                      does not resolve yet: false paths, multicycle paths and maximum delays, \
-                      and `all_registers` with a clock filter. The message names the \
-                      command and the work that adds it. The command is never ignored. \
-                      Remove it to time the rest. Severity: error.",
+                      does not resolve yet: `all_registers` with a clock filter. The message \
+                      names the command and the work that adds it. The command is never \
+                      ignored. Remove it to time the rest. Severity: error.",
     },
     CodeInfo {
         code: NAME_AMBIGUOUS,
@@ -430,6 +438,35 @@ pub const CODES: &[CodeInfo] = &[
                       different units. Values before the second command would change meaning, \
                       so the timer does not guess. The message names the file and both units. \
                       Declare the units once, at the top of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: MAX_DELAY_INTERNAL,
+        summary: "set_max_delay on a pin that is no startpoint or endpoint",
+        explanation: "A `set_max_delay` names, in `-from`, a pin that starts no path (an input \
+                      port, or the clock pin or output of a register) or, in `-to`, a pin \
+                      that ends none (an output port, or a data pin with a check). Such a pin \
+                      would cut the paths through it into two (path segmentation), which the \
+                      timer does not do; the message names the pin and the issue that adds \
+                      it. Name the startpoints and endpoints of the paths, or use `-through` \
+                      for the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: MCP_DEFAULT_SETUP,
+        summary: "set_multicycle_path without -setup or -hold applies to setup",
+        explanation: "A `set_multicycle_path` has neither `-setup` nor `-hold`. The timer \
+                      applies it to the setup check, and the hold check follows the moved \
+                      setup edge. Write `-setup` to say so, or add a `-hold` multicycle to \
+                      move the hold check back. Severity: note.",
+    },
+    CodeInfo {
+        code: EXC_POINT_NOT_END,
+        summary: "exception -from or -to names a pin that starts or ends no path",
+        explanation: "A `set_false_path` or `set_multicycle_path` names, in `-from`, a pin \
+                      that starts no path (an input port, or the clock pin or output of a \
+                      register) or, in `-to`, a pin that ends none (an output port, or a data \
+                      pin with a check), or a cell with no such pin. The exception would \
+                      match nothing there. The message names the pin or cell. Use \
+                      `-through` for a pin inside a path. Severity: error.",
     },
     CodeInfo {
         code: NO_FIT,
@@ -768,6 +805,14 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first ten. Severity: note.",
     },
     CodeInfo {
+        code: FALSE_ONLY,
+        summary: "endpoints not timed: only false paths reach them",
+        explanation: "Every path that reaches these endpoints and has a capture clock is a \
+                      false path of a `set_false_path`, so no check is done there. They have \
+                      no slack and never enter the worst or total negative slack. The message \
+                      gives the count and names the first ten. Severity: note.",
+    },
+    CodeInfo {
         code: REPORT_DIR,
         summary: "report directory or file cannot be written",
         explanation: "`timing.report` could not create its output directory or write one of \
@@ -874,14 +919,14 @@ mod tests {
                 "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0203",
                 "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
                 "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
-                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0270", "TIM0271",
-                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
-                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0302", "TIM0303", "TIM0304",
-                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
-                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
-                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0601", "TIM0602", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706"
+                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
+                "TIM0253", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274", "TIM0275",
+                "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282",
+                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0401", "TIM0402",
+                "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
+                "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0601", "TIM0602", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706"
             ]
         );
     }

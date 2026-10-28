@@ -384,3 +384,74 @@ fn a_query_for_ten_paths_walks_ten_times() {
     // There were thousands of candidates.
     assert!(t.endpoints().len() > 1_000);
 }
+
+/// Exceptions of every kind on the random netlist: false paths with `-from` and two
+/// `-through`s, multicycles on setup and hold, one from cells, and a maximum delay to output
+/// ports.
+const EXC_SDC: &str = "set_false_path -from [get_ports in1*] -through [get_pins g1*/Y]\n\
+                       set_false_path -through [get_pins g2*/X] -through [get_pins g3*/Y]\n\
+                       set_multicycle_path 2 -setup -to [get_pins f1*9/D]\n\
+                       set_multicycle_path 1 -hold -to [get_pins f1*9/D]\n\
+                       set_multicycle_path 3 -setup -from [get_cells f2*9]\n\
+                       set_max_delay 1500 -from [get_clocks clk] -to [get_ports out1*]\n";
+
+/// The number of tags of a timer of `snap`.
+fn tag_count(snap: &Snapshot) -> usize {
+    let (mut t, _) = Timer::new(
+        snap,
+        &TimingKnobs::default(),
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    t.tags().unwrap().len()
+}
+
+/// The tags of the exception states, their IDs, every value and the paths do not depend on
+/// the thread count or the grain.
+#[test]
+fn exception_tags_deterministic_1_8_16() {
+    let sdc = format!("{SDC}{EXC_SDC}");
+    let snap = netlist_with(8_000, 29, &sdc, false);
+    let plain = netlist_with(8_000, 29, SDC, false);
+    let run = |snap: &Snapshot, threads: usize, grain: i64| {
+        run_at(threads, || {
+            let knobs = TimingKnobs {
+                grain,
+                ..TimingKnobs::default()
+            };
+            let mut bits = everything(snap, &knobs);
+            let (mut t, _) =
+                Timer::new(snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
+            for el in El::ALL {
+                let f = sc_timing::PathFilter {
+                    clock: None,
+                    endpoint: None,
+                    through: None,
+                    tag: None,
+                    el,
+                };
+                for p in t.critical_paths(300, &f).unwrap() {
+                    bits.push(u64::from(p.tag.0));
+                    bits.push(p.slack.to_bits());
+                    bits.extend(p.points.iter().map(|x| x.at.to_bits()));
+                }
+            }
+            bits
+        })
+        .unwrap()
+    };
+    // The exceptions split tags and change slacks.
+    let (with, without) = (tag_count(&snap), tag_count(&plain));
+    assert!(
+        with > without,
+        "{with} tags with exceptions, {without} without"
+    );
+    let one = run(&snap, 1, 1024);
+    let changed = run(&plain, 1, 1024) != one;
+    assert!(changed, "the exceptions change nothing");
+    for threads in [8, 16] {
+        assert!(run(&snap, threads, 1024) == one, "{threads} threads differ");
+    }
+    assert!(run(&snap, 8, 3) == one, "a grain of 3 differs");
+}

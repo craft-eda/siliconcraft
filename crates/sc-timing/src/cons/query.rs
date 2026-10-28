@@ -139,6 +139,28 @@ impl Cx<'_> {
         }
     }
 
+    /// The pins of cell `cell` (an index of the source cells) by the pin names of its library
+    /// cell, in index order; none for a cell without a library cell. `None` after `TIM0107`.
+    pub(super) fn cell_pins(&mut self, cell: u32, file: u32, at: SrcSpan) -> Option<Vec<ObjRef>> {
+        let Some(id) = self.src.lib_cell(cell) else {
+            return Some(Vec::new());
+        };
+        let cell_name = self.src.name(ObjRef::Cell(cell));
+        let names: Vec<String> = self
+            .lib
+            .pins_of(id)
+            .iter()
+            .map(|p| format!("{cell_name}/{}", p.name))
+            .collect();
+        let mut out = Vec::new();
+        for name in names {
+            out.extend(self.find(QueryKind::Pin, &escape(&name), file, at)?);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
     /// The objects of `want` whose name matches the pattern `text`.
     fn lookup(
         &mut self,

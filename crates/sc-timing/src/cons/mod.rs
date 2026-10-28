@@ -8,10 +8,12 @@
 //! - `units`: the time and capacitance units of each file.
 //! - `query`: object queries and bare names.
 //! - `io`: I/O delays, loads, driving cells and input transitions.
+//! - `paths`: the timing exceptions (false paths, multicycle paths, maximum delays) and their
+//!   index for the propagation.
 //! - `clocks`: the clock network, a pass after [`resolve`].
 //!
-//! A command that the timer does not resolve yet (the exceptions) is `TIM0203`, never ignored.
-//! See the design page `constraint-resolution`.
+//! A form that the timer does not resolve yet (`all_registers` with a clock filter) is
+//! `TIM0203`, never ignored. See the design page `constraint-resolution`.
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_core::id::LibCellId;
@@ -21,7 +23,7 @@ use sc_db::constraints::{
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
     OPTIONS_CONTRADICT,
 };
 use crate::delay::PackedLib;
@@ -31,11 +33,13 @@ use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
 mod io;
+pub mod paths;
 mod query;
 #[cfg(test)]
 mod tests;
 mod units;
 
+pub use paths::{ExcIndex, ExcKind, Exception, PointSet};
 use query::{Obj, Want};
 
 /// Glob steps one resolution may spend in all. A step is a few nanoseconds, so this bounds a
@@ -225,10 +229,6 @@ pub struct ClockGroups {
     pub groups: Vec<Vec<ClockId>>,
 }
 
-/// A timing exception. Filled by #200.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Exception;
-
 /// The constraints resolved against a design, in ps and fF.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
@@ -251,8 +251,10 @@ pub struct Resolved {
     pub latency: Vec<Latency>,
     /// The clock groups, in command order.
     pub groups: Vec<ClockGroups>,
-    /// The exceptions (#200).
+    /// The timing exceptions, one per command and check, in command order.
     pub exceptions: Vec<Exception>,
+    /// The exceptions as the propagation reads them.
+    pub exc_index: ExcIndex,
 }
 
 /// The state of one resolution.
@@ -267,6 +269,8 @@ pub(crate) struct Cx<'a> {
     clocks: Vec<Clock>,
     units: units::Units,
     io: io::IoState,
+    /// The number of exception commands so far: the order of the next.
+    exc_order: u32,
 }
 
 /// The edges a `-rise`/`-fall` selection stands for.
@@ -284,6 +288,14 @@ pub(crate) fn els(mm: MinMax) -> &'static [El] {
         MinMax::Both => &El::ALL,
         MinMax::Min => &[El::Early],
         MinMax::Max => &[El::Late],
+    }
+}
+
+/// The checks a `-setup`/`-hold` selection stands for, each once.
+fn checks_of(sh: SetupHold) -> Vec<SetupHold> {
+    match sh {
+        SetupHold::Both => vec![SetupHold::Setup, SetupHold::Hold],
+        one => vec![one],
     }
 }
 
@@ -305,7 +317,7 @@ fn els_of(el: EarlyLate) -> &'static [El] {
 ///
 /// # Errors
 /// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201` to `TIM0205`,
-/// `TIM0211` to `TIM0220`.
+/// `TIM0211` to `TIM0223`, `TIM0251` and `TIM0253`.
 pub fn resolve(
     cons: &Constraints,
     src: &dyn ObjectIndex,
@@ -326,6 +338,7 @@ pub fn resolve(
         clocks: Vec::new(),
         units,
         io: io::IoState::default(),
+        exc_order: 0,
     };
     let mut r = Resolved::default();
     for k in &cons.cmds {
@@ -343,6 +356,7 @@ pub fn resolve(
                 .map(move |&v| (v, ClockId(u32::try_from(i).unwrap_or(u32::MAX))))
         })
         .collect();
+    r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), cx.clocks.len());
     r.clocks = cx.clocks;
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
     if failed {
@@ -355,16 +369,6 @@ pub fn resolve(
 impl Cx<'_> {
     fn loc_of(&self, k: &Constraint) -> sc_api::diag::Location {
         units::span(self.cons, k.file, k.at)
-    }
-
-    fn not_yet(&mut self, k: &Constraint, cmd: &str, issue: &str) {
-        self.diags.push(
-            Diagnostic::new(
-                CMD_NOT_YET,
-                format!("`{cmd}` is not resolved yet; issue {issue} adds it"),
-            )
-            .at(self.loc_of(k)),
-        );
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per command")]
@@ -419,9 +423,61 @@ impl Cx<'_> {
                 allow_paths,
                 ..
             } => self.clock_groups(k, r, groups, *allow_paths),
-            Cmd::SetFalsePath { .. } => self.not_yet(k, "set_false_path", "#200"),
-            Cmd::SetMulticyclePath { .. } => self.not_yet(k, "set_multicycle_path", "#200"),
-            Cmd::SetMaxDelay { .. } => self.not_yet(k, "set_max_delay", "#200"),
+            Cmd::SetFalsePath { sh, rf, path } => self.exception(
+                k,
+                r,
+                &paths::ExcCmd {
+                    name: "set_false_path",
+                    kind: ExcKind::False,
+                    checks: checks_of(*sh),
+                    reference: None,
+                    rf: *rf,
+                    path,
+                },
+            ),
+            Cmd::SetMulticyclePath {
+                multiplier,
+                sh,
+                rf,
+                reference,
+                path,
+            } => {
+                if sh.is_none() {
+                    self.mcp_default_note(k);
+                }
+                self.exception(
+                    k,
+                    r,
+                    &paths::ExcCmd {
+                        name: "set_multicycle_path",
+                        kind: ExcKind::Multicycle {
+                            mult: *multiplier,
+                            reference: sc_db::constraints::StartEnd::End,
+                        },
+                        checks: checks_of(sh.unwrap_or(SetupHold::Setup)),
+                        reference: *reference,
+                        rf: *rf,
+                        path,
+                    },
+                );
+            }
+            Cmd::SetMaxDelay { value, rf, path } => {
+                let Some(ps) = self.ps(*value, k.file, k.at) else {
+                    return;
+                };
+                self.exception(
+                    k,
+                    r,
+                    &paths::ExcCmd {
+                        name: "set_max_delay",
+                        kind: ExcKind::MaxDelay(ps),
+                        checks: vec![SetupHold::Setup],
+                        reference: None,
+                        rf: *rf,
+                        path,
+                    },
+                );
+            }
             Cmd::SetClockLatency {
                 value,
                 source,

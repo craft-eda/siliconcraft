@@ -602,6 +602,10 @@ impl Timer {
                 }
                 fanout_required(
                     &self.graph,
+                    crate::prop::exc::Stepper {
+                        res: &self.res,
+                        tags: &self.tags,
+                    },
                     &vals.tag_off,
                     &vals.tag_slots,
                     &self.arc_delay,
