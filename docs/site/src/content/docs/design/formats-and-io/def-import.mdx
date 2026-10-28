@@ -33,15 +33,23 @@ flowchart TD
   ann --> done
 ```
 
-A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments). Issue #149 reads and writes the wiring.
+A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments).
+
+The reference is LEF/DEF 6.0 [@lefdef60]. The reader accepts `VERSION` 5.7, 5.8 and 6.0 and takes the differences between them from the What's New documents:
+
+- 5.8 only adds constructs (multi-patterning masks, `RECT` and `VIRTUAL` route points, special net vias) and lets the `COMPONENT`, `PUSHDOWN` and `EXCEPTPGNET` options of a blockage appear together, with their meaning unchanged [@lefdef58wn, pp. 12 to 17]. A 5.7 file is read with the 5.8 rules without the additions.
+- 6.0 adds constructs [@lefdef60wn, pp. 17 to 27] and removes others [@lefdef60wn, pp. 28 to 33]. Two changes alter what a construct means: pin shapes are absolute and pins have no point ([@lefdef60wn, p. 20]), and a soft placement blockage takes a density ([@lefdef60wn, p. 18]). The reader applies both only to a file that declares 6.0, so a 5.8 file keeps its relative pin shapes.
+- A construct that the declared version does not define, one that a later version adds or one that 6.0 removes, gives a folded warning (`DEF0008`) and is read or skipped as the construct table says. A file without `VERSION` (`DEF0009`) or with another version (`DEF0011`) is read without these checks.
+
+The construct table classifies every construct of the 6.0 reference, the constructs that 6.0 removes (from the 5.8 reference) and the sections that only the Si2 5.8 parser reads. Of the 6.0 additions, the loader uses the absolute pin shapes, the pin status without a point and the `COMPONENTS` list of a group. It rejects what would change the placement if dropped (`SOFTFIXED`, `ONLYBLOCKS`, `NOFLOPS`, hierarchical groups) and skips the rest with a note: properties, names, `PHYSICAL`, `PINPROPERTY`, `ONLYPGNET`, `POWERDOMAIN`, the density of a layer blockage, track widths and rules, and route widths and shields, as routes are not read.
 
 Rulings that the loader applies:
 
 - **Rectangles are normalised.** Any two opposite corners give a rectangle with the low corner first.
 - **Untyped `REGION` is Inclusive.** A region with no `TYPE` is an inclusive region; `FENCE` and `GUIDE` map to their own kinds.
-- **`SOFT` and `PARTIAL`.** `PARTIAL n` stores the density `n`. `SOFT` is a soft placement blockage. DEF 6.0 gives `SOFT` a `maxDensity`; the database has no density for it, so a value below 100 is dropped with a note (`DEF0127`).
+- **`SOFT` and `PARTIAL`.** `PARTIAL n` stores the density `n`. `SOFT` is a soft placement blockage. DEF 6.0 gives `SOFT` a `maxDensity` [@lefdef60, p. 549]; the database has no density for it, so a value below 100 is dropped with a note (`DEF0127`).
 - **`POWER` and `GROUND` nets are plain nets.** The loader does not make them constants and notes them (`DEF0124`). Only a net that a Verilog `1'b0` or `1'b1` made is a constant.
-- **`%` is a one-character wildcard** in a group member, and `*` matches any run ([@lefdef58, p. 536]). A backslash makes either one literal. `?` is a plain character.
+- **`%` is a one-character wildcard** in a group member, and `*` matches any run ([@lefdef60, pp. 539 and 540]). A backslash makes either one literal. `?` is a plain character.
 - **`DIVIDERCHAR`.** In annotate mode the divider of the file becomes `/`, the divider of the database, before names are compared. In build mode names are stored as written, and a note (`DEF0132`) counts the names that contain a divider other than `/`: the writer always declares `/`, so such a name does not round-trip.
 - **Rows.** `ROW DO a BY b` with both values above 1 is `DEF0005`. The database stores a row as a count and a step along the row, so a row of more than one site needs a STEP along it and none across it, else `DEF0002`. A row of one site is horizontal, whatever its STEP says.
 - **`UNPLACED` wins.** In annotate mode a component that the file marks `UNPLACED` unplaces an instance the netlist had placed, with a note (`DEF0130`).
@@ -50,7 +58,7 @@ Rulings that the loader applies:
 - **Pins on top ports.** A `SPECIAL` pin or one with `USE POWER` or `USE GROUND` that names a top port is handled as that port. When `PINS` disagrees with the port (direction, or net when the file has no `NETS`), the error is `DEF0128`.
 - **Group matching has a limit.** A wildcard group member is matched against every component name. The matcher counts the steps it takes: one for the call, one for every pass of its loop (a backtrack is a pass) and one for each pattern item left at the end. All members of the file share one budget of `MAX_GROUP_WORK = 2^32` steps, and the load fails with `DEF0133` when it runs out. A step takes a few nanoseconds, so a full budget is seconds. A pattern such as `u_core/*` costs about the length of the name for each name it matches and a few steps for the others, so a design with 10^6 components of 20 characters and 100 patterns that all match uses about 2 * 10^9 steps. A crafted pattern such as `*aaaa...b` against long names costs about the pattern length per start in the name and runs out of the budget quickly. Without a limit such a file could take hours.
 - **`COVER`.** A `COVER` status is stored as fixed, with a note (`DEF0120`).
-- **6.0 pin shapes.** A DEF 6.0 pin shape is absolute, so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps its absolute shape too.
+- **6.0 pin shapes.** A DEF 6.0 pin shape is absolute ([@lefdef60wn, p. 20]), so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps only the size of its shape (`DEF0014`).
 - **Units.** The DEF units per micron must divide the library units; the loader scales by the exact integer factor, else `DEF0006`.
 
 The first figure shows the divider rule for a few names, the second the row rule. Change the divider of the file, or the numbers of the row.
@@ -73,16 +81,18 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 - [Step contracts](/design/tools-and-ui/step-contracts/) say a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
 - Build mode and annotate mode follow the two flows in use: a placed DEF alone (benchmarks), and Verilog plus DEF (synthesis output with a floorplan). Choosing from the design avoids a parameter that could disagree with it.
-- The reference pages, checked against the local copy of LEF/DEF 5.8 [@lefdef58] and 6.0:
-  - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): [@lefdef58, p. 535];
-  - `*` matches any run and `%` any single character in `GROUPS` and `SPECIALNETS` member names, and a backslash makes either one literal: [@lefdef58, pp. 536 and 537]; `?` is a plain character: [@lefdef58, p. 535] allows it in names and [@lefdef58, p. 536] does not list it among the special characters;
-  - a region with no `TYPE` is placed inside, and other cells may be inside too: [@lefdef58, p. 604];
-  - `ROW DO` needs one of its two values to be 1, and a row of one site is horizontal: [@lefdef58, p. 605];
-  - two corners of a rectangle in any order (the reference says it for `DIEAREA`): [@lefdef58, p. 552];
-  - the units rule: [@lefdef58, p. 644];
-  - `SOFT` with a density: LEF/DEF 6.0, p. 549.
+- The reference pages, checked against the local copy of LEF/DEF 6.0 [@lefdef60]:
+  - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): [@lefdef60, p. 539];
+  - `*` matches any run and `%` any single character in `GROUPS` and `SPECIALNETS` member names, and a backslash makes either one literal: [@lefdef60, pp. 539 to 541]; `?` is a plain character: [@lefdef60, p. 539] allows it in names and does not list it among the special characters;
+  - a region with no `TYPE` is placed inside, and other cells may be inside too: [@lefdef60, p. 600];
+  - `ROW DO` needs one of its two values to be 1, and a row of one site is horizontal: [@lefdef60, p. 600];
+  - two corners of a rectangle in any order (the reference says it for `DIEAREA`): [@lefdef60, p. 558];
+  - the units rule: [@lefdef60, p. 634];
+  - `SOFT` with a density: [@lefdef60, p. 549].
+- The inventory (`crates/sc-io/data/def-inventory.tsv`) cites a page of the 6.0 reference for every construct it has, the 5.8 reference [@lefdef58] for the constructs that 6.0 removes, and the What's New page of every addition and removal. A test checks each citation against the local copies: the name is on the cited page and the heading opens its section. A second test checks that the version ranges of the construct table are the ones the inventory notes give.
+- Tests read a hand-written DEF 6.0 design (`crates/sc-io/testdata/def/sky130_60.def`: the new property types, absolute pin shapes, `PHYSICAL` and `PINPROPERTY`, blockage names and `ONLYPGNET`, route `WIDTH` and `SHIELD`, track `WIDTH`, a named ordered scan chain, a group with `POWERDOMAIN` and `COMPONENTS`) with notes only, load it in build mode with each pin at the low corner of its shape, and read it declared as 5.8 with a `DEF0008` warning for each 6.0 construct the reader meets. No LEF or DEF file of the sky130 libraries or the OpenROAD sources in the development shell declares 6.0.
 - Tests run on a hand-written DEF of sky130 high-density cells (`crates/sc-io/testdata/def/sky130_small.def`: site `unithd`, tracks on `met1` and `met2`, 20 components, 7 pins, 20 nets, a blockage, a region and a group). They read it in build mode, annotate a flat Verilog netlist with a constant net, write 5.8 and read it back to an equal design, and check that a failed read leaves the epoch and the undo stack as they were.
 
 ## Revisit when
 
-A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. Issue #149 is done.
+A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. A later LEF/DEF version changes the meaning of a construct the loader uses.

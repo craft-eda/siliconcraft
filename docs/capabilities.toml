@@ -152,7 +152,7 @@ need = "Read technology and abstract cell geometry"
 reference = "odb lefin"
 status = "done"
 issues = [45]
-note = "sc-io `lef/`, versions 5.7 to 6.0"
+note = "sc-io `lef/`, LEF/DEF 6.0 reference, reads versions 5.7 to 6.0 with version checks"
 
 [[capability]]
 area = "Formats"

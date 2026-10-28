@@ -16,6 +16,6 @@ Reading a design that was built from DEF, writing it as 5.8, and reading that fi
 
 ## Coverage
 
-The versions are 5.7, 5.8 [@lefdef58] and 6.0. Every construct is supported, ignored with a note, or an error; ignored and unknown constructs give one folded diagnostic with a count (`DEF0003`, `DEF0004`).
+The reference is LEF/DEF 6.0 [@lefdef60]; the reader accepts `VERSION` 5.7, 5.8 and 6.0, and the constructs that 6.0 removes are cited from the 5.8 reference [@lefdef58]. Every construct is supported, ignored with a note, or an error; ignored and unknown constructs give one folded diagnostic with a count (`DEF0003`, `DEF0004`). A construct that the declared version does not define gives `DEF0008`. A 6.0 pin shape is absolute and a 5.8 one is relative to the pin; the reader reads each by the declared version. See [DEF import](/design/formats-and-io/def-import/) for what each version changes.
 
 See the [DEF coverage](/coverage/def/), which also lists what the writer emits, and the codes with prefix `DEF` in the [code reference](/reference/codes/). Code: `crates/sc-io/src/def/`.
