@@ -58,6 +58,13 @@ sc_api::knobs! {
         /// without a spare slot or moved to another level. `update_full` renumbers a graph
         /// with any overflow. Proposed; to be measured on an edit trace.
         overflow_rebuild: f64 = 0.01, range(0.0, 1.0), proposed, experimental, non_semantic;
+        /// The most vertices the cone of one `Timer::evaluate` computes before it stops and
+        /// says it is truncated (cut in the order of level, then source pin). A larger cone
+        /// shows more of the effect of a move and costs more work; a cone that reaches no
+        /// further than the limit gives the committed change exactly. This is the default
+        /// of the callers of `evaluate`, which take the cone limit as an argument. Proposed;
+        /// to be measured from the statistic of `Timer::cone_stats` on an optimisation run.
+        cone_limit: i64 = 2000, range(1, i64::MAX), proposed, experimental, non_semantic;
     }
 }
 

@@ -231,33 +231,84 @@ fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, D
     let Some(tree) = net_tree(w, n)? else {
         return Ok(None);
     };
+    let caps: [Vec<f64>; 2] =
+        Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect());
+    Ok(Some(wire_of_tree(w, &tree, &caps)))
+}
+
+/// The capacitance sink vertex `s` puts on its net by edge at the sinks, in fF: the input
+/// capacitance of a cell pin, or the largest load the constraints give an output port.
+#[must_use]
+pub fn sink_caps(w: &WireIn<'_>, s: u32) -> [f64; 2] {
+    let i = &w.info[s as usize];
+    Rf::ALL.map(|rf| match i.cell {
+        Some(c) => w.lib.pin_cap_ff(c, i.pin, rf),
+        None => w
+            .res
+            .out_load
+            .binary_search_by_key(&VertexId(s), |l| l.0)
+            .map_or(0.0, |k| w.res.out_load[k].1[El::Late.idx()]),
+    })
+}
+
+/// The pi model and the Elmore delays of the sinks of `tree`, whose sink capacitances by edge
+/// at the sinks are `caps` (in sink order).
+fn wire_of_tree(w: &WireIn<'_>, tree: &Tree, caps: &[Vec<f64>; 2]) -> (NetWire, Vec<Fallback>) {
     let mut fallbacks = Vec::new();
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];
     for rf in Rf::ALL {
-        let mut caps = vec![0.0];
-        for &s in sinks {
-            let i = &w.info[s as usize];
-            caps.push(match i.cell {
-                Some(c) => w.lib.pin_cap_ff(c, i.pin, rf),
-                // A port: its load is the largest the constraints give.
-                None => w
-                    .res
-                    .out_load
-                    .binary_search_by_key(&VertexId(s), |l| l.0)
-                    .map_or(0.0, |k| w.res.out_load[k].1[El::Late.idx()]),
-            });
-        }
-        let rc = RcTree::build(&tree, w.unit, w.dbu_per_um, &caps);
+        let mut cs = vec![0.0];
+        cs.extend_from_slice(&caps[rf.idx()]);
+        let rc = RcTree::build(tree, w.unit, w.dbu_per_um, &cs);
         let (p, fb) = pi_model(&rc);
         if let Some(f) = fb {
             fallbacks.push(f);
         }
         pi[rf.idx()] = p;
         let delays = elmore(&rc);
-        el[rf.idx()] = (0..sinks.len())
+        el[rf.idx()] = (0..caps[rf.idx()].len())
             .map(|s| delays[rc.node[s + 1] as usize])
             .collect();
     }
-    Ok(Some((NetWire { pi, elmore: el }, fallbacks)))
+    (NetWire { pi, elmore: el }, fallbacks)
+}
+
+/// A pin of a net that does not exist in the graph: where it is, a number that orders it among
+/// the pins of its net, its name for messages and its capacitance by edge at the sinks (0 for
+/// a driver).
+pub struct HypoPin {
+    /// Where the pin is.
+    pub at: Option<Point>,
+    /// The ID that breaks ties among the pins of the tree.
+    pub id: u32,
+    /// The name, for the message of an unplaced pin.
+    pub name: String,
+    /// The capacitance of the pin by edge, in fF.
+    pub cap: [f64; 2],
+}
+
+/// The wire model of a net that is not in the graph: the driver `drv` and the sinks `sinks`,
+/// in the order the model gives their Elmore delays.
+///
+/// # Errors
+/// `TIM0401` when a pin has no location.
+pub fn hypothetical_net(
+    w: &WireIn<'_>,
+    name: &str,
+    drv: &HypoPin,
+    sinks: &[HypoPin],
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    let pins: Vec<NetPin> = std::iter::once(drv)
+        .chain(sinks)
+        .map(|p| NetPin {
+            at: p.at,
+            id: p.id,
+            name: p.name.clone(),
+        })
+        .collect();
+    let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
+    let tree = steiner(&located, &w.knobs, w.lut);
+    let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
+    Ok(wire_of_tree(w, &tree, &caps))
 }

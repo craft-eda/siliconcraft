@@ -33,14 +33,16 @@ use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 
 use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
+use super::wire::NetWire;
 use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
 use crate::codes::INVARIANT;
-use crate::delay::{ArcOut, ArcRec};
+use crate::delay::{ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
 use crate::wire::Fallback;
 use crate::wire::ceff::ceff;
+use crate::wire::pi::Pi;
 use crate::wire::sink::{SinkOut, sink_ceff, sink_lumped};
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
@@ -96,39 +98,60 @@ fn eval_cell(
     out: &mut VOut,
 ) -> Option<ArcOut> {
     let n = env.drives[v];
-    if n != NONE
-        && env.ceff
-        && let Some(w) = env.wire
-        && let Some(nw) = &w.nets[n as usize]
-        && let Some(thr) = env.thresholds(v)
-    {
-        let co = ceff(
-            env.lib,
-            rec,
-            thr,
-            out_rf,
-            in_slew,
-            nw.pi[out_rf.idx()],
-            env.calc,
-            env.iters,
-        )?;
-        if let Some(f) = co.fallback {
-            let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
-            out.fallbacks.push((f, n, resid));
-        }
-        return Some(ArcOut {
-            delay: co.drv_delay,
-            slew: co.drv_slew,
-            clamped: co.clamped,
-        });
-    }
-    env.calc.arc(
-        env.lib,
+    let pi = (n != NONE)
+        .then(|| env.wire.and_then(|w| w.nets[n as usize].as_ref()))
+        .flatten()
+        .map(|nw| nw.pi[out_rf.idx()]);
+    let (r, fb) = cell_hop(
+        env,
         rec,
-        in_slew,
+        env.thresholds(v),
+        pi,
         total_load(env, v, el, out_rf),
+        in_slew,
         out_rf,
-    )
+    );
+    if let Some(f) = fb {
+        out.fallbacks.push((f.0, n, f.1));
+    }
+    r
+}
+
+/// The evaluation of a cell arc `rec` driving a net, for output edge `out_rf` and input slew
+/// `in_slew`: with `timing.net_model = ceff`, the pi model `pi` of the net and the output
+/// thresholds `thr` of the driver pin, the effective capacitance solve; otherwise the table
+/// at the total load `load` in fF. The second value is the fallback of the solve, with its
+/// residual when it did not converge.
+pub(crate) fn cell_hop(
+    env: &Env<'_>,
+    rec: &ArcRec,
+    thr: Option<&PinThr>,
+    pi: Option<Pi>,
+    load: f64,
+    in_slew: f64,
+    out_rf: Rf,
+) -> (Option<ArcOut>, Option<(Fallback, Option<f64>)>) {
+    if env.ceff
+        && let Some(pi) = pi
+        && let Some(thr) = thr
+    {
+        let Some(co) = ceff(env.lib, rec, thr, out_rf, in_slew, pi, env.calc, env.iters) else {
+            return (None, None);
+        };
+        let fb = co.fallback.map(|f| {
+            let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
+            (f, resid)
+        });
+        return (
+            Some(ArcOut {
+                delay: co.drv_delay,
+                slew: co.drv_slew,
+                clamped: co.clamped,
+            }),
+            fb,
+        );
+    }
+    (env.calc.arc(env.lib, rec, in_slew, load, out_rf), None)
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
@@ -142,19 +165,40 @@ fn net_eval(
     rf: Rf,
     drv_slew: f64,
 ) -> (f64, f64, Option<Fallback>) {
-    let Some(w) = env.wire else {
-        return (0.0, drv_slew, None);
-    };
-    let Some(nw) = &w.nets[n as usize] else {
+    let nw = env.wire.and_then(|w| w.nets[n as usize].as_ref());
+    sink_hop(
+        env.ceff,
+        nw,
+        sink,
+        env.thresholds(u),
+        env.thresholds(v),
+        rf,
+        drv_slew,
+    )
+}
+
+/// The delay and slew of the sink `sink` (its place in the sink order of the net) of a net
+/// with the wire model `nw`, for edge `rf`, when the driver slew is `drv_slew` and the driver
+/// and sink pins have the thresholds `dthr` and `sthr`. Without a wire model the net has no
+/// delay and passes the slew on.
+pub(crate) fn sink_hop(
+    ceff: bool,
+    nw: Option<&NetWire>,
+    sink: usize,
+    dthr: Option<&PinThr>,
+    sthr: Option<&PinThr>,
+    rf: Rf,
+    drv_slew: f64,
+) -> (f64, f64, Option<Fallback>) {
+    let Some(nw) = nw else {
         return (0.0, drv_slew, None);
     };
     let t = nw.elmore[rf.idx()][sink];
-    let (dthr, sthr) = (env.thresholds(u), env.thresholds(v));
     let (Some(a), Some(b)) = (sthr.or(dthr), dthr.or(sthr)) else {
         // A net between two ports: no thresholds to take the waveform from.
         return (t, drv_slew, Some(Fallback::Sink));
     };
-    let r: SinkOut = if env.ceff {
+    let r: SinkOut = if ceff {
         sink_ceff(t, drv_slew, b, a, rf)
     } else {
         sink_lumped(t, drv_slew, a, rf)

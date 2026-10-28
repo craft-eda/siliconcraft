@@ -103,6 +103,9 @@ enum Extra {
     Exceptions,
     /// All of the above: the latches, the clock constructs of `Clocks` and the exceptions.
     All,
+    /// The clock constructs and the exceptions of `All` with no latch cell (the clock `lclk`
+    /// stays, with nothing to clock): no time borrowing, so a cone shows a whole effect.
+    Mixed,
 }
 
 const INPUTS: usize = 200;
@@ -141,7 +144,7 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     let latches = extra != Extra::None;
-    let clocks = matches!(extra, Extra::Clocks | Extra::All);
+    let clocks = matches!(extra, Extra::Clocks | Extra::All | Extra::Mixed);
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
@@ -250,7 +253,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
         };
-        let inst = if latches && i % 10 == 4 {
+        let inst = if latches && extra != Extra::Mixed && i % 10 == 4 {
             let inst = t
                 .add_inst(&format!("l{i}"), top, MasterRef::LibCell(latch))
                 .unwrap();
@@ -320,7 +323,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         t.add_constraints("c.sdc", common::sdc(CLOCKS_SDC, "c.sdc"))
             .unwrap();
     }
-    if matches!(extra, Extra::Exceptions | Extra::All) {
+    if matches!(extra, Extra::Exceptions | Extra::All | Extra::Mixed) {
         t.add_constraints("x.sdc", common::sdc(EXC_SDC, "x.sdc"))
             .unwrap();
     }
@@ -1749,5 +1752,257 @@ proptest! {
         wires in any::<bool>(),
     ) {
         check_topology(&edits, seed, correlate, wires, 2_000, true)?;
+    }
+}
+
+/// The setup slack by edge of every timed endpoint, by vertex.
+fn setups(t: &mut Timer) -> BTreeMap<VertexId, [f64; 2]> {
+    let eps: Vec<VertexId> = t
+        .endpoints()
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| t.is_constrained(i))
+        .map(|(_, e)| e.vertex)
+        .collect();
+    eps.into_iter()
+        .filter_map(|v| t.slack(v, SC, El::Late).unwrap().map(|s| (v, s)))
+        .collect()
+}
+
+/// The change of each endpoint from `before` to `after` that is not zero, in the order of
+/// `Graph::key`, as bits.
+fn setup_changes(
+    t: &Timer,
+    before: &BTreeMap<VertexId, [f64; 2]>,
+    after: &BTreeMap<VertexId, [f64; 2]>,
+) -> Vec<(VertexId, [u64; 2])> {
+    let none = [f64::INFINITY; 2];
+    let mut out = Vec::new();
+    for v in before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let (a, b) = (
+            before.get(v).unwrap_or(&none),
+            after.get(v).unwrap_or(&none),
+        );
+        let d: [f64; 2] = std::array::from_fn(|k| {
+            if a[k].is_finite() || b[k].is_finite() {
+                (b[k] - a[k]) + 0.0
+            } else {
+                0.0
+            }
+        });
+        if d.iter().any(|x| x.to_bits() != 0) {
+            out.push((*v, d.map(f64::to_bits)));
+        }
+    }
+    out.sort_by_key(|&(v, _)| t.graph().key(v.0));
+    out
+}
+
+fn delta_bits(d: &sc_timing::Delta) -> Vec<(VertexId, [u64; 2])> {
+    d.endpoints
+        .iter()
+        .map(|&(v, x)| (v, x.map(f64::to_bits)))
+        .collect()
+}
+
+/// The resize of `inst` to the cell with `_2` for its `_1`, if there is one.
+fn bigger(d: &Design, libs: &LibSet, inst: InstId) -> Option<sc_timing::Move> {
+    let MasterRef::LibCell(c) = *d.db.snapshot().design.insts.master.get(inst.raw()) else {
+        return None;
+    };
+    let name = libs.master(c).name.clone();
+    let base = name.strip_suffix("_1")?;
+    let to = libs.cell(&format!("{base}_2"))?;
+    Some(sc_timing::Move::Resize { inst, to })
+}
+
+/// Commits `mv`, a resize.
+fn commit_resize(d: &mut Design, mv: &sc_timing::Move) {
+    let sc_timing::Move::Resize { inst, to } = mv else {
+        unreachable!()
+    };
+    let mut x = d.db.begin();
+    x.set_master(*inst, MasterRef::LibCell(*to)).unwrap();
+    let _ = x.commit("resize");
+}
+
+/// The cone of a resize equals the committed resize bit for bit on a design with generated
+/// clocks, clock groups, a divider flop that gates read as data, a tie cell and exceptions of
+/// every kind (false paths with `-through` lists, multicycles, a maximum delay), with Steiner
+/// wires and the Ceff model: the frozen boundary values carry the tags with their exception
+/// states, and the checks apply the exceptions and the clock relations as the update does.
+#[test]
+fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
+    let k = knobs("estimate");
+    let libs = libs();
+    let mut d = design_with(1500, 61, libs.clone(), Extra::Mixed);
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert!(
+        t.resolved().clocks.len() >= 4,
+        "{} clocks",
+        t.resolved().clocks.len()
+    );
+    let (mut compared, mut moved) = (0, 0);
+    let mut names = std::collections::BTreeSet::new();
+    for inst in d.insts.clone().into_iter().step_by(3) {
+        let Some(mv) = bigger(&d, &libs, inst) else {
+            continue;
+        };
+        let before = setups(&mut t);
+        let state_before = state(&mut t);
+        let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+        assert!(state(&mut t) == state_before, "{mv:?} changed the state");
+        assert!(!delta.truncated);
+        commit_resize(&mut d, &mv);
+        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.update(&Job::new(None)).unwrap();
+        let after = setups(&mut t);
+        assert_eq!(
+            delta_bits(&delta),
+            setup_changes(&t, &before, &after),
+            "{mv:?}"
+        );
+        assert_eq!(t.incr_stats().rebuilds, 0);
+        compared += 1;
+        moved += usize::from(!delta.endpoints.is_empty());
+        names.extend(delta.endpoints.iter().map(|&(v, _)| t.name(v)));
+        if compared == 30 {
+            break;
+        }
+    }
+    assert!(
+        compared >= 30 && moved >= 15,
+        "{compared} compared, {moved} moved"
+    );
+    // Endpoints of the generated clock `gclk` (every twentieth flop, which the multicycle
+    // moves) and of the divider clock were reached.
+    let flops = |f: &dyn Fn(u32) -> bool| {
+        names.iter().any(|n| {
+            n.strip_prefix('f')
+                .and_then(|r| r.strip_suffix("/D"))
+                .and_then(|r| r.parse::<u32>().ok())
+                .is_some_and(f)
+        })
+    };
+    assert!(flops(&|i| i % 20 == 19 && i % 40 != 39), "{names:?}");
+    assert!(flops(&|i| i % 10 == 9 && i % 20 != 19), "{names:?}");
+    // The statistic counted the commits and found no disagreement.
+    let s = t.cone_stats();
+    assert_eq!((s.evaluated, s.disagreed), (30, 0), "{s:?}");
+}
+
+/// The cone of a move on a design with latches: the time borrowing is not iterated, the
+/// borrows of the update before are held, so the cone equals the commit unless a borrow
+/// changes. The values around it stay as they were.
+#[test]
+fn evaluate_in_a_design_with_latches_leaves_the_state() {
+    let k = knobs("estimate");
+    let libs = libs();
+    let d = design_with(1500, 63, libs.clone(), Extra::Latches);
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert!(t.latch_rounds().unwrap() > 1, "no latch borrows");
+    let before = state(&mut t);
+    let mut ok = 0;
+    for inst in d.insts.iter().step_by(11) {
+        let Some(mv) = bigger(&d, &libs, *inst) else {
+            continue;
+        };
+        let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+        assert!(!delta.truncated);
+        ok += 1;
+    }
+    assert!(ok > 10);
+    assert!(state(&mut t) == before, "evaluate changed the state");
+}
+
+/// 30 moves (resizes and buffers, some with a cone cut short, some that do not apply) on the
+/// 20 000-cell design give the same answers at 1, 8 and 16 threads, leave the state of the
+/// timer as it was, and the whole resizes among them equal their commits.
+#[test]
+fn evaluate_bit_identical_1_8_16_on_20k() {
+    let k = knobs("correlate");
+    let run = |threads: usize| {
+        run_at(threads, || {
+            let mut d = design(20_000, 20_261_027, libs());
+            let libs = libs();
+            let (mut t, _) =
+                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+            t.update(&Job::new(None)).unwrap();
+            let mut moves: Vec<sc_timing::Move> = d
+                .insts
+                .iter()
+                .step_by(997)
+                .filter_map(|&i| bigger(&d, &libs, i))
+                .take(16)
+                .collect();
+            let buf = libs.cell("sky130_fd_sc_hd__buf_2").unwrap();
+            let snap = d.db.snapshot();
+            for (n, &p) in d.inputs.iter().step_by(1_499).take(14).enumerate() {
+                let net = (*snap.design.pins.net.get(p.raw())).unwrap();
+                moves.push(sc_timing::Move::Buffer {
+                    net,
+                    cell: buf,
+                    sinks: vec![p],
+                    at: Point {
+                        x: 100_000 * i32::try_from(n + 1).unwrap(),
+                        y: 400_000,
+                    },
+                });
+            }
+            assert!(moves.len() >= 24, "{} moves", moves.len());
+            let before = state(&mut t);
+            let mut out: Vec<u64> = Vec::new();
+            let mut whole: Vec<sc_timing::Move> = Vec::new();
+            for (n, mv) in moves.iter().enumerate() {
+                // Every third move with its cone cut short.
+                let limit = if n % 3 == 2 { 40 } else { u32::MAX };
+                match t.evaluate(mv, limit, &Job::new(None)) {
+                    Ok(delta) => {
+                        out.push(u64::from(delta.truncated));
+                        for (v, x) in delta_bits(&delta) {
+                            out.extend([u64::from(v.0), x[0], x[1]]);
+                        }
+                        out.extend([delta.wns.to_bits(), delta.tns.to_bits()]);
+                        if limit == u32::MAX && matches!(mv, sc_timing::Move::Resize { .. }) {
+                            whole.push(mv.clone());
+                        }
+                    }
+                    Err(e) => out.extend(e.code().as_str().bytes().map(u64::from)),
+                }
+                out.push(u64::MAX);
+            }
+            assert!(
+                state(&mut t) == before,
+                "{threads} threads: the state changed"
+            );
+            assert!(out.len() > 100, "{}", out.len());
+            // The whole resizes equal their commits, one at a time (each evaluated again on
+            // the design the earlier commits left).
+            assert!(whole.len() >= 5, "{} whole resizes", whole.len());
+            for mv in whole.into_iter().take(5) {
+                let a = setups(&mut t);
+                let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+                commit_resize(&mut d, &mv);
+                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.update(&Job::new(None)).unwrap();
+                let b = setups(&mut t);
+                assert_eq!(delta_bits(&delta), setup_changes(&t, &a, &b), "{mv:?}");
+            }
+            out
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    for threads in [8, 16] {
+        assert!(
+            run(threads) == one,
+            "{threads} threads differ from 1 thread"
+        );
     }
 }

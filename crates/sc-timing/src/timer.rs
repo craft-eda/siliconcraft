@@ -144,6 +144,12 @@ pub struct Timer {
     pub(crate) latch_cap: u32,
     /// The full updates run so far, so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
+    /// The moves evaluated since the last sync, with their answers (`incr::cone`).
+    pub(crate) last_eval: Vec<(crate::incr::cone::Move, crate::incr::cone::Delta)>,
+    /// How the evaluated moves compared with their commits.
+    pub(crate) cone_stats: crate::incr::cone::ConeStats,
+    /// The comparison of the one move a sync saw committed, made when the update ends.
+    pub(crate) cone_check: Option<crate::incr::cone::ConeCheck>,
 }
 
 pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
@@ -502,6 +508,9 @@ impl Timer {
                 .unwrap_or(u32::MAX)
                 .saturating_add(u32::try_from(n_latches).unwrap_or(u32::MAX)),
             full_runs: 0,
+            last_eval: Vec::new(),
+            cone_stats: crate::incr::cone::ConeStats::default(),
+            cone_check: None,
         };
         Ok((timer, diags))
     }
@@ -521,7 +530,9 @@ impl Timer {
         if self.graph.overflow_len() > 0 {
             self.renumber(job)?;
         }
-        self.update_values(job)
+        self.update_values(job)?;
+        self.settle_cone_check();
+        Ok(())
     }
 
     /// Runs the forward and the backward pass over the whole graph as it is laid out.
@@ -1366,8 +1377,26 @@ pub(crate) fn net_load(
     info: &[VInfo],
     n: usize,
 ) -> NetLoad {
+    sinks_load(
+        lib,
+        res,
+        info,
+        graph.nets.sinks.row(n).iter().copied(),
+        None,
+    )
+}
+
+/// The load of the sink vertices `sinks`, in that order, and then of one more input pin
+/// `extra` (its capacitance by edge): as [`net_load`] for a net with those sinks.
+pub(crate) fn sinks_load(
+    lib: &PackedLib,
+    res: &Resolved,
+    info: &[VInfo],
+    sinks: impl Iterator<Item = u32>,
+    extra: Option<[f64; 2]>,
+) -> NetLoad {
     let mut load = NetLoad::default();
-    for &s in graph.nets.sinks.row(n) {
+    for s in sinks {
         let i = &info[s as usize];
         if let Some(c) = i.cell {
             for rf in Rf::ALL {
@@ -1377,6 +1406,11 @@ pub(crate) fn net_load(
             for el in El::ALL {
                 load.port[el.idx()] += res.out_load[k].1[el.idx()];
             }
+        }
+    }
+    if let Some(cap) = extra {
+        for rf in Rf::ALL {
+            load.pin[rf.idx()] += cap[rf.idx()];
         }
     }
     load

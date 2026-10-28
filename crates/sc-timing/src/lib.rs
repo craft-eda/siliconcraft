@@ -39,6 +39,7 @@ pub mod wire;
 
 pub use codes::CODES;
 pub use graph::Graph;
+pub use incr::cone::{ConeStats, Delta, Move};
 pub use knobs::{TimingKnobs, WireKnobs};
 pub use path::{Path, PathFilter};
 pub use source::TimingSource;

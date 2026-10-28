@@ -182,6 +182,14 @@ pub const INCR_MISMATCH: Code = Code::error("TIM0601");
 pub const CACHE_MISMATCH: Code = Code::error("TIM0602");
 /// A graph that topology edits patched differs from the graph a fresh build makes.
 pub const GRAPH_MISMATCH: Code = Code::error("TIM0603");
+/// A move names a datapath candidate, which the timer cannot evaluate without a datapath source.
+pub const MOVE_NO_DATAPATH: Code = Code::error("TIM0604");
+/// A resize to a cell that does not time like the cell of the instance, so a cone cannot show it.
+pub const MOVE_SHAPE: Code = Code::error("TIM0605");
+/// A move names an instance, net, pin or cell that the timer cannot use for it.
+pub const MOVE_UNUSABLE: Code = Code::error("TIM0606");
+/// A move changes the tags of a vertex, so a cone cannot show it.
+pub const MOVE_TAGS: Code = Code::error("TIM0607");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -979,6 +987,44 @@ pub const CODES: &[CodeInfo] = &[
                       message and the edits that led to it. Severity: error.",
     },
     CodeInfo {
+        code: MOVE_NO_DATAPATH,
+        summary: "datapath candidate cannot be evaluated",
+        explanation: "A `SwapCandidate` move names a candidate of a datapath region. The timer \
+                      reads candidates from a datapath source, and the design has none, so it \
+                      cannot judge the move. The message names the region and the candidate. \
+                      Commit the move and sync the timer instead. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_SHAPE,
+        summary: "resize to a cell of another shape",
+        explanation: "The cone of a `Resize` move shows the effect of a cell that times like \
+                      the cell of the instance: the same pins, arcs and sequential kind, with \
+                      other tables and capacitances. The new cell differs, so it changes the \
+                      graph and no cone can show it. The message names the instance and both \
+                      cells. Commit the resize and sync the timer, which patches or builds the \
+                      graph again. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_UNUSABLE,
+        summary: "move does not apply to the design",
+        explanation: "A move names something the timer cannot use for it. A `Resize` names an \
+                      instance that has no pin of a library cell in the timing graph. A \
+                      `Buffer` names a net that has no driver, is on the clock network or is \
+                      constant, a pin that is not a sink of the net (or is bidirectional), no \
+                      sink at all, or a cell that is not a plain buffer with one input, one \
+                      output and one positive unate combinational arc. The message says \
+                      which. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_TAGS,
+        summary: "move changes the tags of a vertex",
+        explanation: "The cone of a move computes a vertex again and finds other tags at it \
+                      than the vertex holds, for example an arc that gains or loses its delay \
+                      table. The tags of a vertex never move in a cone, so the effect of the \
+                      move cannot be shown. The message names the vertex. Commit the move and \
+                      sync the timer, which runs a full update. Severity: error.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -1025,8 +1071,9 @@ mod tests {
                 "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
                 "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
                 "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
+                "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
+                "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

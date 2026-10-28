@@ -16,7 +16,7 @@ use crate::incr::tests::{chain, common};
 use crate::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 /// `timing.check_full` on, with the spare fraction and the overflow bound given.
-fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
+pub(crate) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
     TimingKnobs {
         check_full: true,
         level_spare: spare,
@@ -26,14 +26,14 @@ fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
 }
 
 /// A timer of `db`, up to date.
-fn timer(db: &Db, k: &TimingKnobs) -> Timer {
+pub(crate) fn timer(db: &Db, k: &TimingKnobs) -> Timer {
     let (mut t, _) = Timer::from_db(db, k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     t
 }
 
 /// The instance named `name`.
-fn inst(db: &Db, name: &str) -> InstId {
+pub(crate) fn inst(db: &Db, name: &str) -> InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
@@ -43,7 +43,7 @@ fn inst(db: &Db, name: &str) -> InstId {
 }
 
 /// Pin `pin` of instance `name`.
-fn pin(db: &Db, name: &str, pin: &str) -> PinId {
+pub(crate) fn pin(db: &Db, name: &str, pin: &str) -> PinId {
     let snap = db.snapshot();
     let d = &snap.design;
     d.pins_of(inst(db, name))
@@ -53,13 +53,13 @@ fn pin(db: &Db, name: &str, pin: &str) -> PinId {
 }
 
 /// The net of a pin.
-fn net(db: &Db, p: PinId) -> NetId {
+pub(crate) fn net(db: &Db, p: PinId) -> NetId {
     (*db.snapshot().design.pins.net.get(p.raw())).unwrap()
 }
 
 /// Inserts the buffer `name` in front of the pins `sinks` (instance, pin): its input on their
 /// net, its output on a new net that they move to. One commit.
-fn insert_buffer(db: &mut Db, name: &str, sinks: &[(&str, &str)]) {
+pub(crate) fn insert_buffer(db: &mut Db, name: &str, sinks: &[(&str, &str)]) {
     let buf = common::sky130().cell("sky130_fd_sc_hd__buf_1").unwrap();
     let pins: Vec<PinId> = sinks.iter().map(|&(i, p)| pin(db, i, p)).collect();
     let n = net(db, pins[0]);

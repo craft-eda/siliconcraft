@@ -54,6 +54,9 @@ use crate::timer::{Step, Timer, invariant, net_load};
 use crate::types::{El, Rf, TagId, VertexId};
 use crate::wire::steiner::Lut;
 
+pub mod cone;
+#[cfg(test)]
+mod cone_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
@@ -194,6 +197,9 @@ impl Timer {
             return Ok(());
         }
         let changes = since.and_then(|e| db.changes_since(e));
+        // The moves evaluated so far are compared with this sync, before it patches anything.
+        let check = self.take_cone_check(&snap);
+        let cone_stats = self.cone_stats;
         let plan = match (changes, self.src.as_netlist_mut()) {
             (Some(d), Some(nl)) => classify(nl.design(), &snap.design, &d, &self.lib),
             _ => Plan::Rebuild(Rebuild::NoLog),
@@ -222,6 +228,9 @@ impl Timer {
                 Rebuild::Overflow => self.stats.rebuilds_overflow += 1,
             }
         }
+        // A rebuild made the timer again: the statistic and the pending comparison go on.
+        self.cone_stats = cone_stats;
+        self.cone_check = check;
         self.bound = Some((db.id(), snap.epoch));
         Ok(())
     }
@@ -236,7 +245,9 @@ impl Timer {
     pub fn update(&mut self, job: &Job) -> Result<(), Diagnostic> {
         self.usable()?;
         if self.stale {
-            return self.update_values(job);
+            self.update_values(job)?;
+            self.settle_cone_check();
+            return Ok(());
         }
         self.forward_all(job)?;
         self.refresh_endpoints(job)?;
@@ -245,6 +256,7 @@ impl Timer {
             self.make_notes();
             self.pending.notes = false;
         }
+        self.settle_cone_check();
         Ok(())
     }
 
@@ -741,8 +753,13 @@ impl Timer {
     fn vertex_required(&self, u: usize) -> Vec<[f64; 4]> {
         let init = match self.ep_of[u] {
             NONE => None,
-            e => self.init.get(e as usize),
+            e => self.init.get(e as usize).map(Vec::as_slice),
         };
+        self.required_from(u, init)
+    }
+
+    /// [`Timer::vertex_required`] with the check rows `init` of the vertex given.
+    pub(crate) fn required_from(&self, u: usize, init: Option<&[(usize, Arr)]>) -> Vec<[f64; 4]> {
         let vals = &self.vals;
         vals.slots(u)
             .map(|slot| {
@@ -913,6 +930,24 @@ impl Timer {
             }
             verts.extend(self.graph.nets.sinks.row(n as usize).iter().copied());
         }
+        self.rebuild_wire(list)?;
+        if !self.stale && (!verts.is_empty() || !ends.is_empty()) {
+            for v in verts {
+                self.mark_fwd(v);
+            }
+            self.pending.ends.extend(ends);
+            self.pending.notes = true;
+            self.pending.latches = true;
+        }
+        Ok(())
+    }
+
+    /// Builds the wire model of `list` (ascending) again, with `timing.wire = steiner`; every
+    /// other net keeps its model.
+    ///
+    /// # Errors
+    /// `TIM0401` for a net with a pin without a location.
+    pub(crate) fn rebuild_wire(&mut self, list: &[u32]) -> Result<(), Diagnostic> {
         if let (Some(mut model), Some(ctx)) = (self.wire.take(), self.wire_ctx) {
             let lut = Lut::load()?;
             let r = rebuild_nets(
@@ -934,14 +969,6 @@ impl Timer {
             );
             self.wire = Some(model);
             r?;
-        }
-        if !self.stale && (!verts.is_empty() || !ends.is_empty()) {
-            for v in verts {
-                self.mark_fwd(v);
-            }
-            self.pending.ends.extend(ends);
-            self.pending.notes = true;
-            self.pending.latches = true;
         }
         Ok(())
     }

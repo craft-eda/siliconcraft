@@ -183,6 +183,31 @@ impl NetlistSource {
         &self.d
     }
 
+    /// Where pin `pin` (its position in the master) of a cell of master `master` is when the
+    /// cell sits at `at`, the lower-left corner of its bounding box (as `Txn::place` takes
+    /// it), with orientation `orient`: the pin location of a placed instance.
+    pub(crate) fn point_in(
+        master: &Master,
+        pin: usize,
+        at: Point,
+        orient: sc_core::geom::Orient,
+    ) -> Option<Point> {
+        let mp = master.pins.get(pin)?;
+        let c2 = centre2(mp.shapes.iter().map(|s| s.rect))?;
+        let off = oriented2(c2, [master.size.x, master.size.y], orient);
+        Self::shifted(at, off)
+    }
+
+    /// Gives instance `inst` the master `m` in the design the source reads and returns the
+    /// master it had. The pins keep their places in the source (only the locations of the
+    /// pins follow the new cell): a scratch change for the cone of a move, which puts the old
+    /// master back.
+    pub(crate) fn swap_master(&mut self, inst: InstId, m: MasterRef) -> MasterRef {
+        let old = *self.d.insts.master.get(inst.raw());
+        self.d.insts.master.set(inst.raw(), m);
+        old
+    }
+
     /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
     pub(crate) fn flat_net_of(&self, n: NetId) -> Option<u32> {
         self.flat_net.get(n.index()).copied().filter(|&f| f != NONE)
@@ -761,19 +786,15 @@ impl TimingSource for NetlistSource {
         }
         let (_, master) = self.master_of(inst)?;
         let name = d.names.get(d.pins.port.get(pin.0).raw());
-        let mp = master.pins.iter().find(|mp| mp.name == **name)?;
-        let c2 = centre2(mp.shapes.iter().map(|s| s.rect))?;
-        let off = oriented2(
-            c2,
-            [master.size.x, master.size.y],
-            *d.insts.orient.get(inst),
-        );
-        Self::shifted(
+        let ix = master.pins.iter().position(|mp| mp.name == **name)?;
+        Self::point_in(
+            master,
+            ix,
             Point {
                 x: *d.insts.x.get(inst),
                 y: *d.insts.y.get(inst),
             },
-            off,
+            *d.insts.orient.get(inst),
         )
     }
 }
