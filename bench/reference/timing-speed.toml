@@ -46,4 +46,10 @@ correlate_ceff_s = 8.196
 resize_slack_us = 1103.6
 evaluate_us = 1540.27
 bytes_per_pin = 406.0
-known_misses = ["full_estimate_s", "correlate_ceff_s", "resize_slack_us", "evaluate_us", "bytes_per_pin"]
+known_misses = [
+  "full_estimate_s",
+  "correlate_ceff_s",
+  "resize_slack_us",
+  "evaluate_us",
+  "bytes_per_pin",
+]
