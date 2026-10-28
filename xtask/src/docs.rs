@@ -1731,12 +1731,19 @@ mod tests {
         texts.push(("codes".into(), codes_page()));
         let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/site/src/content/docs");
         for dir in ["design", "overview", "contributing"] {
-            for e in std::fs::read_dir(docs.join(dir)).unwrap() {
-                let p = e.unwrap().path();
-                texts.push((
-                    p.display().to_string(),
-                    std::fs::read_to_string(&p).unwrap(),
-                ));
+            let mut todo = vec![docs.join(dir)];
+            while let Some(d) = todo.pop() {
+                for e in std::fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else {
+                        texts.push((
+                            p.display().to_string(),
+                            std::fs::read_to_string(&p).unwrap(),
+                        ));
+                    }
+                }
             }
         }
         for (name, text) in &texts {
