@@ -5,7 +5,7 @@
 //! into option groups; each group is classified by the construct table. The reader never
 //! allocates from a declared count.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -14,6 +14,7 @@ use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
     DEF0012, DEF0013, DEF0014,
 };
+pub(crate) use crate::coverage::Folds;
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
 use crate::def::model::{
@@ -138,62 +139,6 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
         name: plain(n),
         bit: None,
     })
-}
-
-/// Folded notes and warnings, one diagnostic per (code, context, name).
-#[derive(Default)]
-pub(crate) struct Folds {
-    rows: BTreeMap<(String, String, String), Fold>,
-}
-
-struct Fold {
-    code: Code,
-    first: Span,
-    count: u64,
-    msg: String,
-}
-
-impl Folds {
-    pub(crate) fn add(
-        &mut self,
-        code: Code,
-        context: &str,
-        name: &str,
-        span: Span,
-        msg: impl FnOnce() -> String,
-    ) {
-        let key = (
-            code.as_str().to_owned(),
-            context.to_owned(),
-            name.to_owned(),
-        );
-        self.rows
-            .entry(key)
-            .and_modify(|f| f.count += 1)
-            .or_insert_with(|| Fold {
-                code,
-                first: span,
-                count: 1,
-                msg: msg(),
-            });
-    }
-
-    pub(crate) fn finish(self, file: &str) -> Vec<Diagnostic> {
-        let mut rows: Vec<_> = self.rows.into_iter().collect();
-        rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
-        rows.into_iter()
-            .map(|((_, context, name), f)| {
-                let msg = format!("{} ({})", f.msg, crate::coverage::times(f.count));
-                Diagnostic::new(f.code, msg)
-                    .at(f.first.loc(file))
-                    .with_payload(serde_json::json!({
-                        "count": f.count,
-                        "context": context,
-                        "construct": name,
-                    }))
-            })
-            .collect()
-    }
 }
 
 /// A cursor over the tokens of one statement or option group.
@@ -541,19 +486,11 @@ impl<'a> Reader<'a> {
         let Some((first, removed)) = introduced(ctx, kw) else {
             return;
         };
-        if declared < first {
+        if let Some((why, limit)) = crate::lefdef::outside(declared, first, removed) {
             self.folds.add(DEF0008, ctx, kw, span, || {
                 format!(
-                    "`{kw}` in `{ctx}` is defined from DEF {} but the file declares VERSION {}",
-                    first.as_str(),
-                    declared.as_str()
-                )
-            });
-        } else if let Some(r) = removed.filter(|r| declared >= *r) {
-            self.folds.add(DEF0008, ctx, kw, span, || {
-                format!(
-                    "`{kw}` in `{ctx}` is removed in DEF {} but the file declares VERSION {}",
-                    r.as_str(),
+                    "`{kw}` in `{ctx}` is {why} DEF {} but the file declares VERSION {}",
+                    limit.as_str(),
                     declared.as_str()
                 )
             });
@@ -855,11 +792,9 @@ impl<'a> Reader<'a> {
                     self.report(dup("VERSION is given twice", span));
                 } else {
                     self.version_seen = true;
-                    match text.as_str() {
-                        "5.7" => self.set_version(Version::V5_7, span),
-                        "5.8" => self.set_version(Version::V5_8, span),
-                        "6.0" => self.set_version(Version::V6_0, span),
-                        _ => {
+                    match Version::parse(&text) {
+                        Some(version) => self.set_version(version, span),
+                        None => {
                             self.diags.push(
                                 Diagnostic::new(
                                     DEF0011,

@@ -16,29 +16,8 @@
 //! that range, and still reads or skips it as the table says.
 
 use crate::coverage::{Construct, construct_table};
-
-/// A published DEF version the reader checks constructs against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Version {
-    /// DEF 5.7, also used for the older versions the 5.8 rules cover.
-    V5_7,
-    /// DEF 5.8.
-    V5_8,
-    /// DEF 6.0.
-    V6_0,
-}
-
-impl Version {
-    /// The version as written in a `VERSION` statement.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Version::V5_7 => "5.7",
-            Version::V5_8 => "5.8",
-            Version::V6_0 => "6.0",
-        }
-    }
-}
+use crate::lefdef::Introduced;
+pub use crate::lefdef::Version;
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
 /// The name is the first keyword of the statement or section, or the keyword of the clause. A
@@ -249,7 +228,7 @@ pub const WRITTEN: &[(&str, &str)] = &[
 /// Constructs that a version adds or removes: (context, name, first version, version that
 /// removes it). A construct that is not listed exists in every checked version. The first
 /// version `V5_7` means "in 5.7 already", as the 5.8 What's New lists only what 5.8 adds.
-const INTRODUCED: &[(&str, &str, Version, Option<Version>)] = &[
+pub const INTRODUCED: &[Introduced] = &[
     ("top", "COMPONENTMASKSHIFT", Version::V5_8, None),
     ("COMPONENTS", "MASKSHIFT", Version::V5_8, None),
     ("BLOCKAGES", "MASK", Version::V5_8, None),
@@ -428,10 +407,7 @@ const INTRODUCED: &[(&str, &str, Version, Option<Version>)] = &[
 /// defines and for a construct that is not in the table.
 #[must_use]
 pub fn introduced(context: &str, name: &str) -> Option<(Version, Option<Version>)> {
-    INTRODUCED
-        .iter()
-        .find(|(c, n, _, _)| *c == context && *n == name)
-        .map(|(_, _, first, removed)| (*first, *removed))
+    crate::lefdef::range(INTRODUCED, context, name)
 }
 
 /// Finds the row for `name` inside `context`.
