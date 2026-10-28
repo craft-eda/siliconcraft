@@ -61,7 +61,7 @@ flowchart LR
 ```
 ````
 
-The diagram is drawn in the browser, in the colours of the current theme. Without JavaScript the reader sees its source text, so keep the labels readable as text.
+The diagram is drawn in the browser, in the colours of the current theme. Without JavaScript the reader sees its source text, so keep the labels readable as text. A diagram flows top-down (`flowchart TD`) unless it is short, and long labels are shortened. A diagram keeps its natural size and scrolls in its box when it is wider than the page; the reader can open any diagram enlarged.
 
 ## Interactive figures
 

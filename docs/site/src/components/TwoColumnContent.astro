@@ -1,0 +1,16 @@
+---
+// Replaces Starlight's two-column layout: no right-hand "On this page" column. The page
+// table of contents is a compact control under the title (see PageTitle.astro), so the
+// whole width beside the left navigation belongs to the content.
+---
+
+<div class="main-pane"><slot /></div>
+
+<style>
+  @layer starlight.core {
+    .main-pane {
+      isolation: isolate;
+      width: 100%;
+    }
+  }
+</style>

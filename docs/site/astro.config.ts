@@ -15,7 +15,13 @@ export default defineConfig({
     // Mermaid and the citations come before Starlight: Mermaid claims the ```mermaid blocks
     // before the code highlighter, the citations claim `::bibliography` before Starlight
     // restores unclaimed directives as text.
-    mermaid({ theme: "neutral", autoTheme: true, enableLog: false }),
+    // useMaxWidth off: a diagram keeps its natural size (legible text) and scrolls in its box.
+    mermaid({
+      theme: "neutral",
+      autoTheme: true,
+      enableLog: false,
+      mermaidConfig: { flowchart: { useMaxWidth: false } },
+    }),
     citations({ file: fileURLToPath(new URL("../references.toml", import.meta.url)) }),
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     starlight({
@@ -23,7 +29,14 @@ export default defineConfig({
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
       customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],
-      head: [{ tag: "script", attrs: { src: "/coverage-filter.js", defer: true } }],
+      components: {
+        TwoColumnContent: "./src/components/TwoColumnContent.astro",
+        PageTitle: "./src/components/PageTitle.astro",
+      },
+      head: [
+        { tag: "script", attrs: { src: "/coverage-filter.js", defer: true } },
+        { tag: "script", attrs: { src: "/mermaid-zoom.js", defer: true } },
+      ],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
         { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },

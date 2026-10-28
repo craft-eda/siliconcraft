@@ -1,0 +1,50 @@
+---
+import Default from "@astrojs/starlight/components/PageTitle.astro";
+
+// A heading item of the table of contents; its children are the headings one level below.
+interface Item {
+  text: string;
+  slug: string;
+  children: Item[];
+}
+
+const { toc } = Astro.locals.starlightRoute;
+const items: Item[] = toc?.items ?? [];
+const label = Astro.locals.t("tableOfContents.onThisPage");
+---
+
+<Default {...Astro.props}><slot /></Default>
+{
+  items.length > 0 && (
+    <nav class="page-toc" aria-label={label}>
+      <details>
+        <summary>{label}</summary>
+        <ol>
+          {items.map((item) => (
+            <li>
+              <a href={`#${item.slug}`}>{item.text}</a>
+              {item.children.length > 0 && (
+                <ol>
+                  {item.children.map((child) => (
+                    <li>
+                      <a href={`#${child.slug}`}>{child.text}</a>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </nav>
+  )
+}
+
+<script>
+  // The list closes after a jump; without the script it stays a plain disclosure.
+  document.querySelectorAll<HTMLDetailsElement>(".page-toc details").forEach((details) => {
+    details.addEventListener("click", (event) => {
+      if ((event.target as Element).closest("a")) details.open = false;
+    });
+  });
+</script>
