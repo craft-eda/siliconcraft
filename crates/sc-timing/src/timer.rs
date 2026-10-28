@@ -145,7 +145,7 @@ pub struct Timer {
     /// The full updates run so far, so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
     /// The moves evaluated since the last sync, with their answers (`incr::cone`).
-    pub(crate) last_eval: Vec<crate::incr::cone::Evaluated>,
+    pub(crate) last_eval: BTreeMap<crate::incr::cone::Move, crate::incr::cone::Evaluated>,
     /// How the evaluated moves compared with their commits.
     pub(crate) cone_stats: crate::incr::cone::ConeStats,
     /// The comparison of the one move a sync saw committed, made when the update ends.
@@ -508,7 +508,7 @@ impl Timer {
                 .unwrap_or(u32::MAX)
                 .saturating_add(u32::try_from(n_latches).unwrap_or(u32::MAX)),
             full_runs: 0,
-            last_eval: Vec::new(),
+            last_eval: BTreeMap::new(),
             cone_stats: crate::incr::cone::ConeStats::default(),
             cone_check: None,
         };

@@ -421,7 +421,8 @@ fn cone_stats_count_disagreement() {
         t.cone_stats(),
         ConeStats {
             evaluated: 1,
-            disagreed: 0
+            disagreed: 0,
+            truncated: 0
         }
     );
     // The statistic survives the next sync, and an evaluated move that is not the one
@@ -448,7 +449,8 @@ fn cone_stats_count_disagreement() {
         t.cone_stats(),
         ConeStats {
             evaluated: 1,
-            disagreed: 0
+            disagreed: 0,
+            truncated: 0
         }
     );
     // Two evaluated moves committed together have no single prediction: nothing is counted.
@@ -647,6 +649,7 @@ fn stats(evaluated: u64, disagreed: u64) -> ConeStats {
     ConeStats {
         evaluated,
         disagreed,
+        truncated: 0,
     }
 }
 
@@ -684,7 +687,8 @@ fn cone_stats_ignore_a_move_the_design_already_holds() {
 }
 
 /// The statistic compares the endpoints the cone reached, not every endpoint, and charges the
-/// job for them.
+/// job for each of them, one that does not change included: `out1` is not in the cone of the
+/// resize of `g1`, and is added to the reached endpoints with no change.
 #[test]
 fn cone_stats_cost_the_endpoints_of_the_cone() {
     let work = |evaluate: bool| {
@@ -692,7 +696,20 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
         let mut t = timer(&db, &TimingKnobs::default());
         let mv = resize_move(&db, "g1", "inv_2");
         let reached = if evaluate {
-            t.evaluate(&mv, BIG, &NOJOB()).unwrap().endpoints.len() as u64
+            let d = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+            let v = t.vertex("out1").unwrap();
+            let old = t.slack(v, SC, El::Late).unwrap().unwrap();
+            let base = t.src.as_netlist().unwrap().pin_base();
+            let pin = t.graph.vertex_src[v.0 as usize].0 - base;
+            let e = t.last_eval.values_mut().next().unwrap();
+            assert_eq!(e.reached.len(), d.endpoints.len());
+            e.reached.push(crate::incr::cone::Reach {
+                pin,
+                port: true,
+                old,
+                pred: [0, 0],
+            });
+            e.reached.len() as u64
         } else {
             0
         };
@@ -705,7 +722,7 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
     let (with, reached, counted) = work(true);
     let (without, _, none) = work(false);
     assert_eq!((counted, none), (1, 0));
-    assert!(reached >= 1);
+    assert_eq!(reached, 3);
     assert_eq!(with - without, reached);
     // A budget that covers the update but not the comparison fails and keeps the comparison.
     let (mut db, _) = chain();
@@ -785,7 +802,7 @@ fn cone_stats_count_a_disagreeing_endpoint() {
     let _ = t
         .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
-    t.last_eval[0].reached[0].pred[0] ^= 1;
+    t.last_eval.values_mut().next().unwrap().reached[0].pred[0] ^= 1;
     resize(&mut db, "g1", "inv_2");
     synced(&mut t, &db);
     assert_eq!(t.cone_stats(), stats(1, 1));
@@ -830,11 +847,12 @@ fn a_panic_in_a_cone_restores_the_timer() {
     }
 }
 
-/// A retained sink that is an output port sits after the cell pins, and the buffer input
-/// before it, as in the graph of the committed buffer: with Steiner wires the answer equals
-/// the commit.
+/// A net with a retained output port beside cell pins, under Steiner wires: the answer equals
+/// the commit bit for bit. The buffer input is placed among the sinks as in the committed
+/// graph (after the cell pins, before the ports); no case found makes that order change a
+/// bit, so this test pins the equality, not the order.
 #[test]
-fn evaluate_buffer_orders_the_new_sink_before_the_ports() {
+fn evaluate_buffer_matches_commit_with_a_retained_port() {
     for model in ["ceff", "lumped"] {
         let mut db = placed_chain_with(true);
         let k = TimingKnobs {
@@ -853,4 +871,84 @@ fn evaluate_buffer_orders_the_new_sink_before_the_ports() {
         let after = commit_and_read(&mut t, &db);
         assert_eq!(got, changes(&before, &after), "{model}");
     }
+}
+
+/// Many evaluations between syncs keep one answer per move, not one per evaluation.
+#[test]
+fn last_evaluations_are_kept_once_per_move() {
+    let (db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let g1 = resize_move(&db, "g1", "inv_2");
+    for limit in 1..200 {
+        let _ = t.evaluate(&g1, limit, &NOJOB()).unwrap();
+    }
+    assert_eq!(t.last_eval.len(), 1);
+    let _ = t
+        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .unwrap();
+    let _ = t
+        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .unwrap();
+    assert_eq!(t.last_eval.len(), 3);
+    // The kept answer of the first is the last one asked for.
+    let _ = t.evaluate(&g1, 1, &NOJOB()).unwrap();
+    let cut = t.last_eval.get(&g1).unwrap();
+    assert!(cut.truncated && cut.reached.is_empty());
+    let whole = t.evaluate(&g1, BIG, &NOJOB()).unwrap();
+    assert!(!whole.truncated);
+    let kept = t.last_eval.get(&g1).unwrap();
+    assert!(!kept.truncated && kept.reached.len() == 2);
+}
+
+/// A buffer evaluated at one place and committed at another is not the evaluated move.
+#[test]
+fn cone_stats_need_the_place_of_the_buffer() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let Move::Buffer {
+        net, cell, sinks, ..
+    } = buffer_move(&db, &[("g3", "A")])
+    else {
+        unreachable!()
+    };
+    let at = |x| Move::Buffer {
+        net,
+        cell,
+        sinks: sinks.clone(),
+        at: Point { x, y: 0 },
+    };
+    // Evaluated at P = 5000, committed at Q = 920 (where `insert_buffer` places it).
+    let _ = t.evaluate(&at(5000), BIG, &NOJOB()).unwrap();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), ConeStats::default());
+    // Evaluated at Q it is the move.
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let _ = t.evaluate(&at(5000), BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate(&at(920), BIG, &NOJOB()).unwrap();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    synced(&mut t, &db);
+    assert_eq!(t.cone_stats(), stats(1, 0));
+}
+
+/// A sample whose cone was cut is counted apart.
+#[test]
+fn cone_stats_count_the_truncated_samples() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &TimingKnobs::default());
+    let d = t
+        .evaluate(&resize_move(&db, "g1", "inv_2"), 1, &NOJOB())
+        .unwrap();
+    assert!(d.truncated);
+    resize(&mut db, "g1", "inv_2");
+    synced(&mut t, &db);
+    assert_eq!(
+        t.cone_stats(),
+        ConeStats {
+            evaluated: 1,
+            disagreed: 0,
+            truncated: 1
+        }
+    );
 }

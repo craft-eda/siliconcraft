@@ -71,7 +71,7 @@ use crate::wire::Fallback;
 use crate::wire::steiner::Lut;
 
 /// A change to the design that an optimiser asks the timer to judge before it commits it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Move {
     /// Instance `inst` takes library cell `to`, a cell that times like its own
     /// ([`same_shape`]).
@@ -125,14 +125,19 @@ pub struct Delta {
     pub truncated: bool,
 }
 
-/// How often the cone of a move agreed with the commit of that move.
+/// How often the cone of a move agreed with the commit of that move. The comparison covers
+/// the endpoints the cone reached only: an endpoint it did not reach is not checked, so a
+/// cone that is `truncated` can agree and still have missed a change. `truncated` counts
+/// those samples; read the agreement of the others and of these apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConeStats {
     /// Moves that were evaluated and then committed, one commit each, and compared.
     pub evaluated: u64,
-    /// Of those: the committed slack changes of the endpoints differ from the evaluated ones
-    /// in some bit.
+    /// Of those: the committed slack changes of the endpoints the cone reached differ from the
+    /// evaluated ones in some bit.
     pub disagreed: u64,
+    /// Of those: the evaluation was `Delta::truncated`.
+    pub truncated: u64,
 }
 
 /// An endpoint a cone reached: where it is, its setup slack before the move, and the
@@ -150,8 +155,8 @@ pub(crate) struct Reach {
 /// The last evaluation of a move since the last sync.
 #[derive(Clone, Debug)]
 pub(crate) struct Evaluated {
-    pub(crate) mv: Move,
     pub(crate) reached: Vec<Reach>,
+    pub(crate) truncated: bool,
 }
 
 /// The comparison of the evaluation of one move with its commit, made when the update after
@@ -159,6 +164,7 @@ pub(crate) struct Evaluated {
 #[derive(Clone, Debug)]
 pub(crate) struct ConeCheck {
     reached: Vec<Reach>,
+    truncated: bool,
 }
 
 /// The values a cone wrote and the tables it patched, as they were.
@@ -252,7 +258,9 @@ impl Timer {
         u32::try_from(self.knobs.cone_limit).unwrap_or(u32::MAX)
     }
 
-    /// How the evaluated moves compared with their commits. A comparison is made when the
+    /// How the evaluated moves compared with their commits, on the endpoints each cone reached
+    /// (an endpoint it did not reach is not compared; `ConeStats::truncated` counts the
+    /// samples whose cone was cut or held a latch output). A comparison is made when the
     /// update after the sync that saw one move committed (alone, in one sync) ends, so call
     /// [`Timer::update`] first.
     #[must_use]
@@ -342,11 +350,13 @@ impl Timer {
             .as_netlist()
             .is_some_and(|nl| holds(mv, nl.design()));
         if !held {
-            self.last_eval.retain(|e| e.mv != *mv);
-            self.last_eval.push(Evaluated {
-                mv: mv.clone(),
-                reached,
-            });
+            self.last_eval.insert(
+                mv.clone(),
+                Evaluated {
+                    reached,
+                    truncated: delta.truncated,
+                },
+            );
         }
         Ok(delta)
     }
@@ -1031,12 +1041,13 @@ impl Timer {
         let dirty = dirty?;
         let mut matched = evaluated
             .iter()
-            .filter(|e| committed(&e.mv, &snap.design, dirty));
-        let (Some(e), None) = (matched.next(), matched.next()) else {
+            .filter(|(mv, _)| committed(mv, &snap.design, dirty));
+        let (Some((_, e)), None) = (matched.next(), matched.next()) else {
             return None;
         };
         up_to_date.then(|| ConeCheck {
             reached: e.reached.clone(),
+            truncated: e.truncated,
         })
     }
 
@@ -1079,6 +1090,7 @@ impl Timer {
         }
         self.cone_stats.evaluated += 1;
         self.cone_stats.disagreed += u64::from(disagreed);
+        self.cone_stats.truncated += u64::from(check.truncated);
         Ok(())
     }
 }
@@ -1113,7 +1125,10 @@ fn committed(mv: &Move, design: &sc_db::Design, dirty: &sc_db::Dirty) -> bool {
             holds(mv, design) && dirty.insts == [*inst] && dirty.nets.is_empty()
         }
         Move::Buffer {
-            net, cell, sinks, ..
+            net,
+            cell,
+            sinks,
+            at,
         } => {
             let live = |p: &PinId| p.raw() < design.pins.len() && design.pins.is_alive(*p);
             if !sinks.iter().all(live) {
@@ -1145,6 +1160,11 @@ fn committed(mv: &Move, design: &sc_db::Design, dirty: &sc_db::Dirty) -> bool {
                 && buf.raw() < design.insts.len()
                 && design.insts.is_alive(buf)
                 && *design.insts.master.get(buf.raw()) == MasterRef::LibCell(*cell)
+                && (
+                    *design.insts.x.get(buf.raw()),
+                    *design.insts.y.get(buf.raw()),
+                ) == (at.x, at.y)
+                && *design.insts.orient.get(buf.raw()) == Orient::N
                 && design
                     .pins_of(buf)
                     .iter()

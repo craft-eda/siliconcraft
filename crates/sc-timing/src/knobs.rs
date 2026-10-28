@@ -65,9 +65,12 @@ sc_api::knobs! {
         /// a cone that reaches the output of a latch holds its departure (the time borrowing
         /// is not iterated) and says it is truncated; an endpoint with fan-out (a latch data
         /// pin) reads the required times behind it as they are; a buffer with Steiner wires
-        /// may differ where equal trees tie. This is the default
+        /// may differ where equal trees tie, in the levels behind the buffer and in the wire
+        /// fallbacks of its two nets. This is the default
         /// of the callers of `evaluate`, which take the cone limit as an argument. Proposed;
-        /// to be measured from the statistic of `Timer::cone_stats` on an optimisation run.
+        /// to be measured on an optimisation run from `Timer::cone_stats` (which compares the
+        /// endpoints a cone reached only, and counts the truncated samples apart) and the share
+        /// of truncated answers.
         cone_limit: i64 = 2000, range(1, i64::MAX), proposed, experimental, non_semantic;
     }
 }
