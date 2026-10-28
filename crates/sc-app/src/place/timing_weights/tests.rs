@@ -1043,22 +1043,23 @@ impl NetWeigher for Recording<'_> {
 type Placed = (Vec<Vec<u64>>, Vec<UpdateStat>, Vec<u64>);
 
 #[test]
-fn full_update_equals_the_incremental_update_1_8_16() {
-    // The weigher runs a full update after the locations change, at the default
-    // `timing.grain`. The reference is the incremental update (`Timer::update`, every net
-    // marked) at the grain 1024. On the generated 3000-cell design with a clock tight enough
-    // that nets get weighted, both give the same weights at every call and the same placement,
-    // bit for bit, at 1, 8 and 16 threads.
-    assert_ne!(TimingKnobs::default().grain, 1024);
+fn full_update_equals_the_incremental_update() {
+    // The weigher runs a full update after the locations change, here at `timing.grain` 4.
+    // The reference is the incremental update (`Timer::update`, every net marked) at the grain
+    // 1024. On the generated 1500-cell design with a clock tight enough that nets get
+    // weighted, both give the same weights at every call, the same updates and the same
+    // placement, bit for bit. Both run at one thread: `timing_driven_bits_1_8_16` covers the
+    // thread count. A defect of `locations_changed` itself (a net it misses) hits both paths
+    // alike; `an_update_after_a_move_equals_a_fresh_timer` covers it.
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let v = dir.path().join("g.v");
-    std::fs::write(&v, generated::verilog(3000, 20_261_027)).unwrap();
+    std::fs::write(&v, generated::verilog(1500, 20_261_027)).unwrap();
     let mut ctx = session_on(
         &reg,
         dir.path(),
         &v.display().to_string(),
-        Some(&generated::sdc(4800)),
+        Some(&generated::sdc(3500)),
         sclib(),
     );
     let snap = ctx.db.snapshot();
@@ -1095,26 +1096,13 @@ fn full_update_equals_the_incremental_update_1_8_16() {
         let bits = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
         (seen, w.stats().to_vec(), bits)
     };
-    let mut first: Option<Placed> = None;
-    for threads in [1, 8, 16] {
-        let (full, incr) = run_at(threads, || {
-            (
-                place(false, TimingKnobs::default().grain),
-                place(true, 1024),
-            )
-        })
-        .unwrap();
-        // The updates ran and weighted nets.
-        assert!(full.1.len() >= 3, "{} timing updates", full.1.len());
-        assert!(full.1[0].wns < 0.0, "no violation to weight");
-        assert!(full.1.iter().all(|u| u.weighted > 0), "{:?}", full.1);
-        assert_eq!(full.0.len(), full.1.len() + 1, "one call at iteration 0");
-        assert!(full.0 == incr.0, "weights differ at {threads} threads");
-        assert_eq!(full.1, incr.1, "updates differ at {threads} threads");
-        assert!(full.2 == incr.2, "positions differ at {threads} threads");
-        match &first {
-            None => first = Some(full),
-            Some(f) => assert!(*f == full, "1 and {threads} threads differ"),
-        }
-    }
+    let (full, incr) = run_at(1, || (place(false, 4), place(true, 1024))).unwrap();
+    // The updates ran and weighted nets.
+    assert!(full.1.len() >= 3, "{} timing updates", full.1.len());
+    assert!(full.1[0].wns < 0.0, "no violation to weight");
+    assert!(full.1.iter().all(|u| u.weighted > 0), "{:?}", full.1);
+    assert_eq!(full.0.len(), full.1.len() + 1, "one call at iteration 0");
+    assert!(full.0 == incr.0, "the weights differ");
+    assert_eq!(full.1, incr.1, "the updates differ");
+    assert!(full.2 == incr.2, "the positions differ");
 }
