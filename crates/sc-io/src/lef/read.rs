@@ -2160,7 +2160,7 @@ END m
             ("OBS LAYER", "EXCEPTPGNET"),
             ("OBS LAYER", "NOROUTE"),
             ("MACRO", "OBSSPACING"),
-            ("MACRO", "PROPERTY"),
+            ("PROPERTY", "LEF_CDN_CLASS"),
         ] {
             assert!(
                 ignored.contains(&(want.0.to_owned(), want.1.to_owned())),
