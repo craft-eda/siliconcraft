@@ -102,6 +102,7 @@ fn swap_hand_case_improves() {
     let before = wire(&m, &m.objs.at, &m.objs.orient);
     assert_eq!(before, 2 * 170);
     let k = knobs(|k| {
+        k.ism = false;
         k.reorder = false;
         k.rounds = 1;
     });
@@ -123,7 +124,8 @@ fn swap_into_a_slot_that_is_too_small_does_not_happen() {
     // net with T1 far to the right and b with T2 at the left end, so a and b want each other's
     // place. The slot of b is 2 wide, so a does not fit; no cell has room to shift. l and r
     // swap with no change of length. Nothing moves. (Local re-ordering is off: it could
-    // permute a, l and b, which have different widths, and would gain.)
+    // permute a, l and b, which have different widths, and would gain; matching is off for the
+    // same reason: l, b and r have one width and would be matched to each other's places.)
     let p = parts(
         &[
             ("a", 4, 0, 0),
@@ -136,7 +138,13 @@ fn swap_into_a_slot_that_is_too_small_does_not_happen() {
         &[(0, 10)],
     );
     let (m, _) = model(&design(&p));
-    let (pos, orient, stats) = run(&m, &knobs(|k| k.reorder = false));
+    let (pos, orient, stats) = run(
+        &m,
+        &knobs(|k| {
+            k.reorder = false;
+            k.ism = false;
+        }),
+    );
     assert_eq!(pos, m.objs.at);
     assert_eq!(stats.moves, 0);
     assert_legal(&m, &pos, &orient);
@@ -191,6 +199,7 @@ fn reorder_spreads_the_cells_over_the_free_space_of_the_group() {
     let (m, _) = model(&design(&p));
     let k = knobs(|k| {
         k.swap = false;
+        k.ism = false;
         k.rounds = 1;
     });
     let (pos, orient, stats) = run(&m, &k);
@@ -311,7 +320,7 @@ fn illegal_input_is_plc0701() {
 fn knobs_out_of_range_are_plc0703() {
     let p = parts(&[("a", 2, 0, 0)], &[], &[&["a"]], &[(0, 20)]);
     let (m, _) = model(&design(&p));
-    let cases: [(&str, DpKnobs); 6] = [
+    let cases: [(&str, DpKnobs); 9] = [
         ("place.dp.rounds` is -1", knobs(|k| k.rounds = -1)),
         (
             "place.dp.min_gain` is NaN",
@@ -324,6 +333,9 @@ fn knobs_out_of_range_are_plc0703() {
             knobs(|k| k.net_degree_max = 1),
         ),
         ("place.dp.window` is 5", knobs(|k| k.window = 5)),
+        ("place.dp.ism_size` is 1", knobs(|k| k.ism_size = 1)),
+        ("place.dp.ism_size` is 1025", knobs(|k| k.ism_size = 1025)),
+        ("place.dp.ism_window` is 0", knobs(|k| k.ism_window = 0)),
     ];
     for (want, k) in cases {
         let e = detailed(&m, &m.objs.at, &k, &Job::new(None)).unwrap_err();
@@ -620,10 +632,18 @@ fn dp_bits_1_8_16() {
     let k = knobs(|k| k.rounds = 3);
     let go = || {
         let (pos, orient, stats) = detailed(&m, &m.objs.at, &k, &Job::new(None)).unwrap();
-        (pos, orient, stats.moves, stats.gain_dbu.to_bits())
+        (
+            pos,
+            orient,
+            stats.moves,
+            stats.gain_dbu.to_bits(),
+            stats.sets_won,
+        )
     };
     let one = run_at(1, go).unwrap();
     assert!(one.2 > 1000, "{} moves", one.2);
+    // Matching ran and committed sets, or the test would not cover it.
+    assert!(one.4 > 100, "{} sets", one.4);
     assert_legal(&m, &one.0, &one.1);
     assert!(wire(&m, &one.0, &one.1) < wire(&m, &m.objs.at, &m.objs.orient));
     for threads in [8, 16] {
@@ -798,6 +818,7 @@ fn two_moves_on_a_left_out_net_that_make_it_longer_are_rolled_back() {
     let k = knobs(|k| {
         k.net_degree_max = 2;
         k.reorder = false;
+        k.ism = false;
     });
     let (pos, orient, stats) = run(&m, &k);
     assert_eq!(pos, m.objs.at);
@@ -808,7 +829,11 @@ fn two_moves_on_a_left_out_net_that_make_it_longer_are_rolled_back() {
     assert_eq!(stats.rounds, 1);
     assert_eq!(stats.round_hpwl_dbu, [before as f64 / 2.0]);
     // With every net claimed the two proposals conflict, one commits and the length falls.
-    let (pos, orient, _) = run(&m, &knobs(|k| k.reorder = false));
+    let k = knobs(|k| {
+        k.reorder = false;
+        k.ism = false;
+    });
+    let (pos, orient, _) = run(&m, &k);
     assert!(wire(&m, &pos, &orient) < before);
     assert_legal(&m, &pos, &orient);
 }
@@ -884,4 +909,202 @@ fn a_net_through_every_cell_costs_linear_work() {
     assert!(large < 20 * 20_000, "{large} visits at 20000 cells");
     // Without the net there are no such visits.
     assert_eq!(visits(5_000, false), 0);
+}
+
+/// Three cells of width 2 in one row at x 2, 14 and 26, each with a terminal over the place of
+/// the next one: a over b, b over c, c over a. Pins are at the centres; the terminals are 2 by 4
+/// at y 40, so every net has a height of 40 and only x counts.
+fn cycle_parts() -> Parts {
+    parts(
+        &[("a", 2, 2, 0), ("b", 2, 14, 0), ("c", 2, 26, 0)],
+        &[
+            ("TA", 2, 4, 14, 40),
+            ("TB", 2, 4, 26, 40),
+            ("TC", 2, 4, 2, 40),
+        ],
+        &[&["a", "TA"], &["b", "TB"], &["c", "TC"]],
+        &[(0, 30)],
+    )
+}
+
+/// Only matching: swap and re-ordering off, one pass.
+fn only_ism(f: impl FnOnce(&mut DpKnobs)) -> DpKnobs {
+    knobs(|k| {
+        k.swap = false;
+        k.reorder = false;
+        k.rounds = 1;
+        f(k);
+    })
+}
+
+#[test]
+fn ism_hand_permutation() {
+    // Before: a (centre x 3) is 12 from TA (15), b (15) is 12 from TB (27) and c (27) is 24
+    // from TC (3); every net is 40 high: 52 + 52 + 64 = 168. The best assignment of the three
+    // slots is the cycle a to the slot of b (x 14), b to the slot of c (x 26), c to the slot of
+    // a (x 2): every net is 0 wide, 120 in all, gain 48. The best swap of two of them, a and
+    // c, gains 24 on c and 0 on a.
+    let (m, _) = model(&design(&cycle_parts()));
+    assert_eq!(wire(&m, &m.objs.at, &m.objs.orient), 2 * 168);
+    let (pos, orient, stats) = run(&m, &only_ism(|_| {}));
+    assert_eq!(at(&m, &pos, "a"), (14, 0));
+    assert_eq!(at(&m, &pos, "b"), (26, 0));
+    assert_eq!(at(&m, &pos, "c"), (2, 0));
+    assert_eq!(wire(&m, &pos, &orient), 2 * 120);
+    assert_eq!(stats.gain_dbu, 48.0);
+    assert_eq!(stats.committed_gain_dbu, 48.0);
+    assert_eq!(stats.moves, 3);
+    assert_eq!((stats.sets, stats.sets_won), (1, 1));
+    assert_legal(&m, &pos, &orient);
+    // Without matching nothing moves (swap and re-ordering are off).
+    let (pos, _, stats) = run(&m, &only_ism(|k| k.ism = false));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.moves, stats.sets), (0, 0));
+}
+
+#[test]
+fn ism_size_limits_the_set() {
+    // With sets of 2 the cycle cannot be found. The set is a and b (the seed and its nearest):
+    // swapped, a gains 12 and b loses 12.
+    let (m, _) = model(&design(&cycle_parts()));
+    let (pos, _, stats) = run(&m, &only_ism(|k| k.ism_size = 2));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.moves, stats.sets_won), (0, 0));
+}
+
+#[test]
+fn ism_window_limits_the_set() {
+    // A window of 1 row height (4) puts a, b and c (x 2, 14, 26) in bins 0, 3 and 6, which are
+    // not next to each other, so they are never in one set.
+    let (m, _) = model(&design(&cycle_parts()));
+    let (pos, _, stats) = run(&m, &only_ism(|k| k.ism_window = 1));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.moves, stats.sets), (0, 0));
+    // A window of 4 row heights (16): bins 0, 0 and 1 hold them (a and b in bin 0, c in bin 1),
+    // all next to each other: the cycle is found.
+    let (pos, _, stats) = run(&m, &only_ism(|k| k.ism_window = 4));
+    assert_eq!(stats.moves, 3);
+    assert_eq!(at(&m, &pos, "a"), (14, 0));
+}
+
+#[test]
+fn ism_skips_connected_cells() {
+    // a at x 2 and b at x 26 are on one net, and each is on a net with a terminal over the
+    // other's place (centres 27 and 3). Swapped, the net between them keeps its length 24, so
+    // the real gain is 24 + 24 = 48; matched as independent, each would count the 24 of the
+    // shared net as well and claim 96. They are never in one set, and no other cell has their
+    // width, so nothing moves.
+    let p = parts(
+        &[("a", 2, 2, 0), ("b", 2, 26, 0)],
+        &[("T1", 2, 4, 26, 40), ("T2", 2, 4, 2, 40)],
+        &[&["a", "b"], &["a", "T1"], &["b", "T2"]],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, _, stats) = run(&m, &only_ism(|_| {}));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.moves, stats.sets), (0, 0));
+    // The swap itself is legal and gains 48 (twice that, doubled), not 96.
+    let mut swapped = m.objs.at.clone();
+    swapped[obj(&m, "a")] = Point { x: 26, y: 0 };
+    swapped[obj(&m, "b")] = Point { x: 2, y: 0 };
+    assert_legal(&m, &swapped, &m.objs.orient);
+    assert_eq!(
+        wire(&m, &m.objs.at, &m.objs.orient) - wire(&m, &swapped, &m.objs.orient),
+        2 * 48
+    );
+}
+
+#[test]
+fn ism_equal_width_only() {
+    // a is 2 wide at x 2 and b is 4 wide at x 22, each with a terminal over the place of the
+    // other. The row is empty, so the swap would be legal, but cells of different widths are
+    // never matched: nothing moves.
+    let p = parts(
+        &[("a", 2, 2, 0), ("b", 4, 22, 0)],
+        &[("T1", 2, 4, 22, 40), ("T2", 2, 4, 2, 40)],
+        &[&["a", "T1"], &["b", "T2"]],
+        &[(0, 40)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, _, stats) = run(&m, &only_ism(|_| {}));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.moves, stats.sets), (0, 0));
+}
+
+#[test]
+fn ism_works_across_rows() {
+    // Three cells of width 2 at x 2 in rows 0, 4 and 8, and terminals at x 20 (outside the
+    // rows) with centre y 10 for a, 2 for b and 6 for c. Pins are at the centres; x is the
+    // same before and after. Before: a (centre y 2) is 8 away, b (6) 4 away, c (10) 4 away.
+    // The best assignment is the cycle a to row 8, b to row 0, c to row 4: every net is flat,
+    // gain 16.
+    let p = parts(
+        &[("a", 2, 2, 0), ("b", 2, 2, 4), ("c", 2, 2, 8)],
+        &[
+            ("TA", 2, 4, 20, 8),
+            ("TB", 2, 4, 20, 0),
+            ("TC", 2, 4, 20, 4),
+        ],
+        &[&["a", "TA"], &["b", "TB"], &["c", "TC"]],
+        &[(0, 10), (4, 10), (8, 10)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, stats) = run(&m, &only_ism(|_| {}));
+    assert_eq!(at(&m, &pos, "a"), (2, 8));
+    assert_eq!(at(&m, &pos, "b"), (2, 0));
+    assert_eq!(at(&m, &pos, "c"), (2, 4));
+    assert_eq!(stats.gain_dbu, 16.0);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn ism_leaves_out_cells_with_no_net() {
+    // a sits under its terminal. d1 and d2 are of the same class and have no net. Without the
+    // exclusion they would form a set with a, whose matrix is all zero: it would be claimed
+    // for nothing. With it there is no set at all.
+    let p = parts(
+        &[("a", 2, 2, 0), ("d1", 2, 10, 0), ("d2", 2, 18, 0)],
+        &[("T", 2, 4, 2, 40)],
+        &[&["a", "T"]],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, _, stats) = run(&m, &only_ism(|_| {}));
+    assert_eq!(pos, m.objs.at);
+    assert_eq!((stats.sets_made, stats.sets), (0, 0));
+}
+
+#[test]
+fn ism_with_a_net_left_out_through_the_set_stays_legal_and_never_longer() {
+    // The cycle of `cycle_parts` and a net through a, b and c, which `net_degree_max` 2 leaves
+    // out of the claims: matching is exact on the counted nets only, so the run checks the real
+    // length after each pass. The cells only permute their places, so the box of that net is
+    // the same: the gain is 48. Counted, the net makes them dependent.
+    let mut p = cycle_parts();
+    p.nets = nets_text(&[
+        &[("a", 0.0, 0.0), ("TA", 0.0, 0.0)],
+        &[("b", 0.0, 0.0), ("TB", 0.0, 0.0)],
+        &[("c", 0.0, 0.0), ("TC", 0.0, 0.0)],
+        &[("a", 0.0, 0.0), ("b", 0.0, 0.0), ("c", 0.0, 0.0)],
+    ]);
+    let (m, _) = model(&design(&p));
+    let before = wire(&m, &m.objs.at, &m.objs.orient);
+    assert_eq!(before, 2 * (168 + 24));
+    for max in [2, 1000] {
+        let (pos, orient, stats) = run(&m, &only_ism(|k| k.net_degree_max = max));
+        assert_legal(&m, &pos, &orient);
+        let after = wire(&m, &pos, &orient);
+        assert!(after <= before, "max {max}");
+        // Counted (max 1000), the net joins a, b and c: they are never in one set and nothing
+        // moves. Left out (max 2), they are independent and the cycle is found.
+        let (want, gain) = if max == 2 {
+            (120 + 24, 48.0)
+        } else {
+            (168 + 24, 0.0)
+        };
+        assert_eq!(after, 2 * want, "max {max}");
+        assert_eq!(stats.gain_dbu, gain, "max {max}");
+        assert!(stats.round_hpwl_dbu.windows(2).all(|w| w[1] <= w[0]));
+    }
 }

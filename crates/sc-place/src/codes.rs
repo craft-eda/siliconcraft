@@ -126,6 +126,10 @@ pub const DP_INPUT_NOT_LEGAL: Code = Code::error("PLC0701");
 pub const DP_ILLEGAL_RESULT: Code = Code::error("PLC0702");
 /// A detailed placement knob is out of range.
 pub const BAD_DP_KNOB: Code = Code::error("PLC0703");
+/// An independent set is larger than `place.dp.ism_size` allows.
+pub const ISM_SET_TOO_LARGE: Code = Code::error("PLC0751");
+/// Independent-set matching left sets unmatched because a gain was too large to sum.
+pub const ISM_SETS_SKIPPED: Code = Code::note("PLC0752");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -332,7 +336,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_DP_KNOB,
         summary: "detailed placement knob out of range",
-        explanation: "A knob of `place.dp` is outside its range: `rounds` must be from 0 to 1000, `candidates` from 1 to 4096, `min_gain` from 0 to 1 (not NaN), `net_degree_max` from 2 to 1000000000 and `window` 2, 3 or 4. The message names the knob and its value. Severity: error.",
+        explanation: "A knob of `place.dp` is outside its range: `rounds` must be from 0 to 1000, `candidates` from 1 to 4096, `min_gain` from 0 to 1 (not NaN), `net_degree_max` from 2 to 1000000000, `window` 2, 3 or 4, `ism_size` from 2 to 1024 and `ism_window` from 1 to 1000. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: ISM_SET_TOO_LARGE,
+        summary: "independent set larger than the knob allows",
+        explanation: "An internal guard that only a unit test reaches: independent-set matching was given a set of cells with more cells than `place.dp.ism_size` allows, which the builder of the sets never makes. The matrix of the assignment has the square of the set size in entries, so a set above the limit is refused before it is built. Nothing is committed. The message gives the size of the set and the limit. Report it with the input design. Severity: error.",
+    },
+    CodeInfo {
+        code: ISM_SETS_SKIPPED,
+        summary: "independent-set matching left sets unmatched",
+        explanation: "Independent-set matching did not match some sets of cells because the gain of one cell at one place was larger than 2^52 (twice the DBU), which would let a sum of gains overflow; this takes a cell with more than 2^18 nets at the largest die. Those sets keep their places and the rest of the run is unchanged. The message gives the number of sets. Severity: note.",
     },
 ];
 

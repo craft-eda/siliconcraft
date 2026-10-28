@@ -1,4 +1,5 @@
-//! Detailed placement: global swap and local re-ordering on a legal placement.
+//! Detailed placement: independent-set matching, global swap and local re-ordering on a legal
+//! placement.
 //!
 //! M. Pan, N. Viswanathan, C. Chu, "An Efficient and Effective Detailed Placement Algorithm",
 //! ICCAD 2005 (FastPlace-DP). Page numbers are those of the 8-page author copy. See the design
@@ -9,10 +10,14 @@
 //!   in it, and the benefit of Eq. 2 (p. 4).
 //! - `reorder`: local re-ordering (section III-C, p. 4): all orders of `window` consecutive
 //!   cells of a segment, the cells spread evenly over the span of the group.
+//! - `ism`: independent-set matching (`NTUplace3` section III-C, p. 1235; `ABCDPlace` section
+//!   III-A, pp. 3 to 4): cells of one size that share no net are matched to each other's
+//!   places by a linear assignment.
 //!
 //! The flow is the main loop of Fig. 1 (p. 2) without vertical swap and without the clustering
-//! before and after it: a pass of global swap and local re-ordering, repeated until a pass
-//! gains little.
+//! before and after it, in the order of `ABCDPlace` (section VI-D, p. 9): a pass of local
+//! re-ordering, matching, global swap and local re-ordering, repeated until a pass gains
+//! little. Each stage freezes the placement, proposes in parallel and commits on its own.
 //!
 //! Where this differs from the paper:
 //!
@@ -53,6 +58,7 @@
     reason = "coordinates, segment ends and window cells"
 )]
 
+mod ism;
 mod reorder;
 mod swap;
 
@@ -74,6 +80,9 @@ const GRAIN: usize = 256;
 
 /// Segments per task of the parallel proposals of local re-ordering.
 const SEG_GRAIN: usize = 16;
+
+/// Independent sets per task of the parallel proposals of matching.
+const ISM_GRAIN: usize = 4;
 
 /// The most site resources a pass numbers: a row too long for one resource per site is
 /// numbered in groups of sites. Larger groups only make more proposals conflict.
@@ -101,6 +110,14 @@ pub struct DpStats {
     /// can add to a pass: it grows with the pins of such nets, not with the product of the
     /// candidates and the pins.
     pub pin_visits: u64,
+    /// The independent sets that matching proposed a change for, summed over the passes.
+    pub sets: u64,
+    /// The proposals of matching that committed, summed over the passes.
+    pub sets_won: u64,
+    /// The sets that matching left unmatched because a gain was beyond the limit (`PLC0752`).
+    pub sets_skipped: u64,
+    /// The sets of two cells or more that matching made, summed over the passes.
+    pub sets_made: u64,
 }
 
 /// A segment in 64-bit coordinates.
@@ -665,6 +682,196 @@ fn ranges(n: usize, grain: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// A stage of a pass.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Stage {
+    /// Independent-set matching.
+    Matching,
+    /// Global swap.
+    Swap,
+    /// Local re-ordering.
+    Reorder,
+}
+
+/// The stages of a pass, in order.
+const STAGES: [Stage; 4] = [Stage::Reorder, Stage::Matching, Stage::Swap, Stage::Reorder];
+
+/// What a stage reads about the nets, the same for every stage of a run.
+struct Flags<'a> {
+    slot_net: &'a [u32],
+    net_ok: &'a [bool],
+    net_live: &'a [bool],
+}
+
+/// What a stage did.
+struct StageResult {
+    evaluated: u64,
+    gained: i64,
+    /// Proposals that committed.
+    won: usize,
+    /// Proposals that were made.
+    proposed: u64,
+    /// Sets of matching left unmatched because of a gain beyond the limit.
+    skipped: u64,
+    /// Sets of matching that were made.
+    made: u64,
+    pin_visits: u64,
+}
+
+/// One stage: freezes the placement, proposes in parallel, commits what does not conflict and
+/// applies it to `at` (positions and orientations), pushing what it overwrote on `undo`.
+/// `None` when there is no cell to move.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function per stage: the frozen state, the proposals and the commit, in order"
+)]
+fn run_stage(
+    m: &PlaceModel,
+    knobs: &DpKnobs,
+    stage: Stage,
+    flags: &Flags<'_>,
+    at: (&mut [Point], &mut [Orient]),
+    undo: &mut Vec<(usize, Point, Orient)>,
+) -> Result<Option<StageResult>, Diagnostic> {
+    let (pos, orient) = at;
+    let occ = Occ::build(m, &*pos, &*orient);
+    if occ.cells.is_empty() {
+        return Ok(None);
+    }
+    let window = usize::try_from(knobs.window).unwrap_or(3);
+    let perms = reorder::permutations(window);
+    let cap = u64::try_from(knobs.candidates).unwrap_or(1);
+    let sites = Sites::new(&occ.segs);
+    let visits = AtomicU64::new(0);
+    // The box of every net that is left out of the claims, once per stage.
+    let boxes: Vec<Option<NetBox>> = {
+        let tmp = Sh {
+            m,
+            pos: &*pos,
+            orient: &*orient,
+            occ: &occ,
+            sites: &sites,
+            slot_net: flags.slot_net,
+            net_ok: flags.net_ok,
+            net_live: flags.net_live,
+            boxes: &[],
+            visits: &visits,
+        };
+        (0..m.net_count())
+            .map(|n| (flags.net_live[n] && !flags.net_ok[n]).then(|| tmp.net_box(n)))
+            .collect()
+    };
+    let sh = Sh {
+        m,
+        pos: &*pos,
+        orient: &*orient,
+        occ: &occ,
+        sites: &sites,
+        slot_net: flags.slot_net,
+        net_ok: flags.net_ok,
+        net_live: flags.net_live,
+        boxes: &boxes,
+        visits: &visits,
+    };
+    let mut props: Vec<Prop> = Vec::new();
+    let mut evaluated = 0_u64;
+    let mut skipped = 0_u64;
+    let mut made = 0_u64;
+    match stage {
+        Stage::Matching => {
+            let size = usize::try_from(knobs.ism_size).unwrap_or(2);
+            let window = i64::from(m.rows.height).saturating_mul(knobs.ism_window);
+            let sets = ism::build_sets(&sh, size, window);
+            made = sets.len() as u64;
+            let parts = try_map(&ranges(sets.len(), ISM_GRAIN), |_, &(a, b)| {
+                let mut out = Vec::new();
+                let mut evals = 0_u64;
+                let mut skips = 0_u64;
+                for set in &sets[a..b] {
+                    match ism::propose(&sh, set, size, &mut evals)? {
+                        ism::Outcome::Proposal(p) => out.push(p),
+                        ism::Outcome::Skipped => skips += 1,
+                        ism::Outcome::None => {}
+                    }
+                }
+                Ok((out, evals, skips))
+            })?;
+            for (p, e, k) in parts {
+                props.extend(p);
+                evaluated += e;
+                skipped += k;
+            }
+        }
+        Stage::Swap => {
+            let parts = try_map(&ranges(occ.cells.len(), GRAIN), |_, &(a, b)| {
+                let mut out = Vec::new();
+                let mut evals = 0_u64;
+                for &i in &occ.cells[a..b] {
+                    if let Some(p) = swap::propose(&sh, i as usize, cap, &mut evals) {
+                        out.push(p);
+                    }
+                }
+                Ok((out, evals))
+            })?;
+            for (p, e) in parts {
+                props.extend(p);
+                evaluated += e;
+            }
+        }
+        Stage::Reorder => {
+            let parts = try_map(&ranges(occ.segs.len(), SEG_GRAIN), |_, &(a, b)| {
+                let mut out = Vec::new();
+                let mut evals = 0_u64;
+                for s in a..b {
+                    reorder::propose(&sh, s, window, &perms, &mut evals, &mut out);
+                }
+                Ok((out, evals))
+            })?;
+            for (p, e) in parts {
+                props.extend(p);
+                evaluated += e;
+            }
+        }
+    }
+    let pin_visits = visits.load(Ordering::Relaxed);
+    let proposed = props.len() as u64;
+    let resources = (sites.total as usize)
+        .saturating_add(m.net_count())
+        .saturating_add(m.objs.len());
+    let keyed: Vec<(CommitKey, Prop)> = props
+        .into_iter()
+        .map(|p| {
+            (
+                CommitKey {
+                    priority: -p.gain2,
+                    id: p.id,
+                },
+                p,
+            )
+        })
+        .collect();
+    let round = commit_round(keyed, resources, |p| &p.claims)?;
+    let mut gained = 0_i64;
+    for p in &round.won {
+        gained += p.gain2;
+        for mv in &p.moves {
+            let o = mv.obj as usize;
+            undo.push((o, pos[o], orient[o]));
+            pos[o] = mv.to;
+            orient[o] = mv.orient;
+        }
+    }
+    Ok(Some(StageResult {
+        evaluated,
+        gained,
+        won: round.won.len(),
+        proposed,
+        skipped,
+        made,
+        pin_visits,
+    }))
+}
+
 /// Improves a legal placement by global swap and local re-ordering, and returns the positions
 /// and orientations of all objects and what was done.
 ///
@@ -740,113 +947,56 @@ pub fn detailed(
             slot_net[p.slot as usize] = u32::try_from(n).unwrap_or(NONE);
         }
     }
-    let window = usize::try_from(knobs.window).unwrap_or(3);
-    let perms = reorder::permutations(window);
-    let cap = u64::try_from(knobs.candidates).unwrap_or(1);
-
+    let flags = Flags {
+        slot_net: &slot_net,
+        net_ok: &net_ok,
+        net_live: &net_live,
+    };
     let start_len = hpwl(m, &pos, &orient).twice_dbu;
     let mut len = start_len;
     let mut stats = DpStats::default();
-    for _ in 0..knobs.rounds {
+    'rounds: for _ in 0..knobs.rounds {
         job.check()?;
-        let occ = Occ::build(m, &pos, &orient);
-        if occ.cells.is_empty() {
-            break;
-        }
-        let sites = Sites::new(&occ.segs);
-        let visits = AtomicU64::new(0);
-        // The box of every net that is left out of the claims, once per pass.
-        let boxes: Vec<Option<NetBox>> = {
-            let tmp = Sh {
-                m,
-                pos: &pos,
-                orient: &orient,
-                occ: &occ,
-                sites: &sites,
-                slot_net: &slot_net,
-                net_ok: &net_ok,
-                net_live: &net_live,
-                boxes: &[],
-                visits: &visits,
-            };
-            (0..m.net_count())
-                .map(|n| (net_live[n] && !net_ok[n]).then(|| tmp.net_box(n)))
-                .collect()
-        };
-        let sh = Sh {
-            m,
-            pos: &pos,
-            orient: &orient,
-            occ: &occ,
-            sites: &sites,
-            slot_net: &slot_net,
-            net_ok: &net_ok,
-            net_live: &net_live,
-            boxes: &boxes,
-            visits: &visits,
-        };
-        let mut props: Vec<Prop> = Vec::new();
+        // The stages of a pass, each from the placement the one before left: local
+        // re-ordering, independent-set matching, global swap and local re-ordering, the order
+        // of ABCDPlace (section VI-D, p. 9).
         let mut evaluated = 0_u64;
-        if knobs.swap {
-            let parts = try_map(&ranges(occ.cells.len(), GRAIN), |_, &(a, b)| {
-                let mut out = Vec::new();
-                let mut evals = 0_u64;
-                for &i in &occ.cells[a..b] {
-                    if let Some(p) = swap::propose(&sh, i as usize, cap, &mut evals) {
-                        out.push(p);
-                    }
-                }
-                Ok((out, evals))
-            })?;
-            for (p, e) in parts {
-                props.extend(p);
-                evaluated += e;
+        let mut gained = 0_i64;
+        let mut won = 0_usize;
+        let mut undo: Vec<(usize, Point, Orient)> = Vec::new();
+        for stage in STAGES {
+            let on = match stage {
+                Stage::Matching => knobs.ism,
+                Stage::Swap => knobs.swap,
+                Stage::Reorder => knobs.reorder,
+            };
+            if !on {
+                continue;
             }
-        }
-        if knobs.reorder {
-            let parts = try_map(&ranges(occ.segs.len(), SEG_GRAIN), |_, &(a, b)| {
-                let mut out = Vec::new();
-                let mut evals = 0_u64;
-                for s in a..b {
-                    reorder::propose(&sh, s, window, &perms, &mut evals, &mut out);
-                }
-                Ok((out, evals))
-            })?;
-            for (p, e) in parts {
-                props.extend(p);
-                evaluated += e;
+            let Some(r) = run_stage(
+                m,
+                knobs,
+                stage,
+                &flags,
+                (&mut pos[..], &mut orient[..]),
+                &mut undo,
+            )?
+            else {
+                break 'rounds;
+            };
+            evaluated += r.evaluated;
+            gained += r.gained;
+            won += r.won;
+            stats.pin_visits += r.pin_visits;
+            if stage == Stage::Matching {
+                stats.sets += r.proposed;
+                stats.sets_won += r.won as u64;
+                stats.sets_skipped += r.skipped;
+                stats.sets_made += r.made;
             }
         }
         job.charge(evaluated)?;
-        stats.pin_visits += visits.load(Ordering::Relaxed);
         stats.rounds += 1;
-        let resources = (sites.total as usize)
-            .saturating_add(m.net_count())
-            .saturating_add(objs.len());
-        let keyed: Vec<(CommitKey, Prop)> = props
-            .into_iter()
-            .map(|p| {
-                (
-                    CommitKey {
-                        priority: -p.gain2,
-                        id: p.id,
-                    },
-                    p,
-                )
-            })
-            .collect();
-        let round = commit_round(keyed, resources, |p| &p.claims)?;
-        let mut gained = 0_i64;
-        let mut undo: Vec<(usize, Point, Orient)> = Vec::new();
-        for p in &round.won {
-            gained += p.gain2;
-            for mv in &p.moves {
-                let o = mv.obj as usize;
-                undo.push((o, pos[o], orient[o]));
-                pos[o] = mv.to;
-                orient[o] = mv.orient;
-            }
-        }
         let before = len;
         let after = hpwl(m, &pos, &orient).twice_dbu;
         debug_assert!(
@@ -867,13 +1017,26 @@ pub fn detailed(
         stats.moves += undo.len() as u64;
         stats.committed_gain_dbu += gained as f64 / 2.0;
         stats.round_hpwl_dbu.push(len as f64 / 2.0);
-        if ((before - len) as f64) < knobs.min_gain * before as f64 || round.won.is_empty() {
+        if ((before - len) as f64) < knobs.min_gain * before as f64 || won == 0 {
             break;
         }
     }
     stats.gain_dbu = (start_len - len) as f64 / 2.0;
     verify(m, &pos, &orient)?;
     Ok((pos, orient, stats))
+}
+
+/// The note `PLC0752` for `skipped` sets that matching left unmatched, if there are any.
+#[must_use]
+pub fn skipped_note(skipped: u64) -> Option<Diagnostic> {
+    (skipped > 0).then(|| {
+        Diagnostic::new(
+            crate::codes::ISM_SETS_SKIPPED,
+            format!(
+                "{skipped} independent sets were left unmatched because a gain was beyond the limit"
+            ),
+        )
+    })
 }
 
 /// Checks the result of detailed placement with [`check`].
@@ -905,6 +1068,18 @@ mod tests {
             pitch: 2,
             orient: Orient::N,
         }
+    }
+
+    #[test]
+    fn skipped_sets_give_one_note_with_the_count() {
+        assert!(skipped_note(0).is_none());
+        let n = skipped_note(3).unwrap();
+        assert_eq!(n.code().as_str(), "PLC0752");
+        assert_eq!(
+            n.message,
+            "3 independent sets were left unmatched because a gain was beyond the limit"
+        );
+        assert_eq!(n.code().severity(), Some(sc_api::diag::Severity::Note));
     }
 
     #[test]

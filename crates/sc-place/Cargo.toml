@@ -15,6 +15,7 @@ sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
 libm = { workspace = true }
 rustfft = "=6.4.1"
+pathfinding = "=4.16.0"
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }

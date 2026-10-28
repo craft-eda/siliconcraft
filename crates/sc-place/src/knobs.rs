@@ -259,6 +259,9 @@ impl PlaceGlobalKnobs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MlgKnobs;
 
+/// The most cells `place.dp.ism_size` allows: the assignment matrix has its square entries.
+pub const ISM_SIZE_MAX: i64 = 1024;
+
 sc_api::knobs! {
     /// Knobs of `place.detailed` (namespace `place.dp`). The paper (Pan, Viswanathan, Chu,
     /// ICCAD 2005) prints the window size of local re-ordering and no other default: it
@@ -287,6 +290,16 @@ sc_api::knobs! {
         /// paper sets 3 (page 4, section III-C) and finds 2 too constrained and 4 four times
         /// slower with little more gain.
         window: i64 = 3, range(2, 4), literature("Pan, Viswanathan, Chu, ICCAD 2005, section III-C, page 4"), experimental, semantic;
+        /// Whether a pass runs independent-set matching (cells of one width with no net in
+        /// common are matched to each other's places by a linear assignment).
+        ism: bool = true, any, proposed, experimental, semantic;
+        /// The most cells in one independent set. ABCDPlace (Lin et al., TCAD 2020, page 3)
+        /// limits the set "usually" to around 100; NTUplace3 (Chen et al., TCAD 2008, page
+        /// 1235) finds the matching fast below 100 cells.
+        ism_size: i64 = 100, range(2, 1024), proposed, experimental, semantic;
+        /// The side of the window that gathers the cells of a set, in row heights. A set
+        /// takes cells of the seed's window and the eight next to it.
+        ism_window: i64 = 8, range(1, 1000), proposed, experimental, semantic;
     }
 }
 
@@ -316,6 +329,12 @@ impl DpKnobs {
         }
         if !(2..=4).contains(&self.window) {
             return bad("window", self.window.to_string());
+        }
+        if !(2..=ISM_SIZE_MAX).contains(&self.ism_size) {
+            return bad("ism_size", self.ism_size.to_string());
+        }
+        if !(1..=1000).contains(&self.ism_window) {
+            return bad("ism_window", self.ism_window.to_string());
         }
         Ok(())
     }

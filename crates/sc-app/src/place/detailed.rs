@@ -68,6 +68,9 @@ impl Command<Ctx> for PlaceDetailedCmd {
             ctx.env.emit(n);
         }
         let (pos, orient, stats) = detailed(&model, &model.objs.at, &knobs, &ctx.env.job)?;
+        if let Some(n) = sc_place::dp::skipped_note(stats.sets_skipped) {
+            ctx.env.emit(n);
+        }
         let wire = hpwl(&model, &pos, &orient);
         ctx.env.job.charge(model.net_count() as u64)?;
 
@@ -276,6 +279,7 @@ mod tests {
         // One pass of global swap: a and b swap places (the design page works it out).
         set(&mut ctx, "place.dp.rounds", KnobValue::Int(1));
         set(&mut ctx, "place.dp.reorder", KnobValue::Bool(false));
+        set(&mut ctx, "place.dp.ism", KnobValue::Bool(false));
         let before = ctx.db.snapshot();
         let out = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
         let (diags, metrics) = events(&mut ctx);
@@ -314,11 +318,13 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = swap_design(&reg);
         let out = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
-        // The swap gains 49; b then shifts one site left to its terminal (gain 1); a third pass
-        // finds nothing. 170 - 50 = 120.
+        // Matching puts a and b in each other's places (gain 48, a and b are 2 wide like c);
+        // global swap then shifts each one site to its terminal (gain 2); a second pass finds
+        // nothing. 170 - 50 = 120.
         assert_eq!(out["gain_dbu"], 50.0);
         assert_eq!(out["hpwl_dbu"], 120.0);
-        assert_eq!(out["rounds"], 3);
+        assert_eq!(out["rounds"], 2);
+        assert_eq!(out["moves"], 4);
         let check = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(check["violations"], json!([]));
         // A second run on the result finds nothing: no move, and the epoch stays.
