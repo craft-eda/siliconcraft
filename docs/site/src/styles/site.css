@@ -522,3 +522,13 @@
   color: var(--sl-color-red);
   font-weight: 600;
 }
+
+/* Long typed text wraps instead of widening the figure. */
+.figure .fig-split > * {
+  min-width: 0;
+}
+.figure .fig-wrap,
+.figure .fig-wrap code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

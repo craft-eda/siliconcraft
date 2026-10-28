@@ -126,6 +126,7 @@ export default function TieCells() {
   const [override, setOverride] = useState<Override>("none");
   const [limit, setLimit] = useState(3);
   const [fanout, setFanout] = useState(0);
+  const [fanoutText, setFanoutText] = useState("0");
   const [ready, setReady] = useState(false);
   const [touched, setTouched] = useState(false);
   const id = useId();
@@ -160,7 +161,15 @@ export default function TieCells() {
                   const chosen = (v === 0 ? p.low : p.high) === i;
                   return (
                     <td key={v}>
-                      {chosen ? <strong>chosen</strong> : why ? <span className="fig-note">{why}</span> : "usable, larger"}
+                      {chosen ? (
+                        <strong>chosen</strong>
+                      ) : why ? (
+                        <span className="fig-note">{why}</span>
+                      ) : override === "conb_1" ? (
+                        "not chosen, tie.cell names conb_1"
+                      ) : (
+                        "usable, larger"
+                      )}
                     </td>
                   );
                 })}
@@ -225,8 +234,18 @@ export default function TieCells() {
             type="number"
             min={0}
             max={10}
-            value={fanout}
-            onChange={(e) => touch(() => setFanout(Math.max(0, Math.min(10, Math.floor(Number(e.target.value) || 0)))))}
+            value={fanoutText}
+            onChange={(e) => setFanoutText(e.target.value)}
+            onBlur={() =>
+              touch(() => {
+                const v = Math.max(0, Math.min(10, Math.floor(Number(fanoutText) || 0)));
+                setFanout(v);
+                setFanoutText(String(v));
+              })
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
           />
         </div>
       )}

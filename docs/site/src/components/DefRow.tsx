@@ -51,6 +51,7 @@ export default function DefRow() {
   const [inp, setInp] = useState<Input>(DEFAULT);
   const [ready, setReady] = useState(false);
   const [touched, setTouched] = useState(false);
+  const [draft, setDraft] = useState<Partial<Record<"a" | "b" | "sx" | "sy", string>>>({});
   const id = useId();
   useEffect(() => setReady(true), []);
   const set = (p: Partial<Input>) => {
@@ -66,8 +67,16 @@ export default function DefRow() {
         type="number"
         min={min}
         max={100000}
-        value={inp[key]}
-        onChange={(e) => set({ [key]: Math.max(min, Math.floor(Number(e.target.value) || 0)) } as Partial<Input>)}
+        value={draft[key] ?? String(inp[key])}
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+        onBlur={() => {
+          const t = draft[key];
+          if (t !== undefined) set({ [key]: Math.min(100000, Math.max(min, Math.floor(Number(t) || 0))) } as Partial<Input>);
+          setDraft((d) => ({ ...d, [key]: undefined }));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
       />
     </label>
   );
@@ -77,7 +86,7 @@ export default function DefRow() {
       <div className="fig-split">
         <div>
           <p className="fig-note">DEF text</p>
-          <pre className="fig-code" tabIndex={0} aria-label="DEF row statement">
+          <pre className="fig-code" tabIndex={0} role="region" aria-label="DEF row statement">
             <code>{text}</code>
           </pre>
         </div>
@@ -126,10 +135,16 @@ export default function DefRow() {
           </label>
           {num("sx", "x", 0)}
           {num("sy", "y", 0)}
-          <button type="button" onClick={() => set({ a: 1, b: 40, step: true, sx: 0, sy: 2720 })}>
+          <button type="button" onClick={() => {
+              setDraft({});
+              set({ a: 1, b: 40, step: true, sx: 0, sy: 2720 });
+            }}>
             Vertical example
           </button>
-          <button type="button" onClick={() => setInp(DEFAULT)}>
+          <button type="button" onClick={() => {
+              setDraft({});
+              setInp(DEFAULT);
+            }}>
             Reset
           </button>
         </div>

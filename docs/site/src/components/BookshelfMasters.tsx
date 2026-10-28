@@ -83,8 +83,6 @@ const EDITS: Edit[] = [
       ),
     ],
   },
-  { label: "t is terminal_NI", apply: (n, e) => [n.map((x) => (x.name === "t" ? { ...x, kind: "terminal_NI" as Kind } : x)), e] },
-  { label: ".nets in the other order", apply: (n, e) => [n, [...e].reverse()] },
 ];
 
 const off = (o: [number, number] | null) => (o === null ? "(0, 0)" : `(${o[0]}, ${o[1]})`);

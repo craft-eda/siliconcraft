@@ -24,11 +24,11 @@ flowchart TD
   par --> recs["One SpefNet per net: connections, capacitors, resistors"]
   recs --> chk["Check names, values and nodes"]
   chk -->|"SPF0001 to SPF0006"| none["Nothing is written"]
-  chk --> text["Header, optional name map, ports, one D_NET per net"]
+  chk --> text["Header, ports, one D_NET per net (name map off)"]
   text --> file["SPEF file"]
 ```
 
-The figure writes one net from a small Steiner tree. Move the Steiner point, turn the name map on, or pick the bus bit net.
+The figure writes one net from the Steiner tree of three pins. The command leaves the name map of the writer off; turn it on, or pick the bus bit net, to see the writer options.
 
 <SpefNet client:visible />
 

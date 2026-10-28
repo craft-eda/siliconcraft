@@ -141,7 +141,7 @@ export default function SdcScope() {
       <div className="fig-split">
         <div>
           <p className="fig-note">SDC text</p>
-          <pre className="fig-code" tabIndex={0} aria-label="SDC text">
+          <pre className="fig-code" tabIndex={0} role="region" aria-label="SDC text">
             <code>{script}</code>
           </pre>
         </div>
@@ -155,7 +155,7 @@ export default function SdcScope() {
               </li>
             ))}
           </ol>
-          <p>
+          <p className="fig-wrap">
             Result:{" "}
             {out.result.ok ? (
               <span className="fig-ok">
@@ -225,7 +225,7 @@ export default function SdcScope() {
           </span>
         </div>
       )}
-      <p className="figure-stats" aria-live={touched ? "polite" : undefined}>
+      <p className="figure-stats fig-wrap" aria-live={touched ? "polite" : undefined}>
         {out.result.ok
           ? out.result.pattern === null
             ? "The query is kept as it is."
