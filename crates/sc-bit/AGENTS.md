@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Bit IR, the bit-level circuit of synthesis (an XAG with complemented edges): the model (`ir.rs`, `kind.rs`, `lit.rs`, `ids.rs`), the checkpoint extension (`ext.rs`, value `BIT`), the verifier (`verify.rs`) and AIGER 1.9 reading, writing and conversion (`aiger/`).
+Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Bit IR, the bit-level circuit of synthesis (an XAG with complemented edges): the model (`ir.rs`, `kind.rs`, `lit.rs`, `ids.rs`), cut point types (`cut.rs`) and pairing keys by name (`names.rs`), the checkpoint extension (`ext.rs`, value `BIT`), the verifier (`verify.rs`) and AIGER 1.9 reading, writing and conversion (`aiger/`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`; `sc-alloc-probe` is a dev-dependency. The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `BIT`, in `CODES` (`src/codes.rs`).
@@ -16,6 +16,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 - A region tag changes only through `clear_dp_region` and `merge_dp_region`. `retag` counts and changes dead rows too.
 - The AIGER reader is strict and allocates by input size, never by header counts. `tests/alloc.rs` asserts this with `sc-alloc-probe`. The writer is deterministic.
 - Verifier diagnostics are sorted by code, then by kind of object.
+- Every sequential element has a name, unique in its module (`BIT0403`). A fixed cell keeps its pins by master pin index; `bit.cell_pins.master_pin` holds the rows of the fixed cells in cell order and the loader checks its length without allocating by a count.
 
 ## Recurring mistakes
 

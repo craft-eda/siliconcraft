@@ -770,7 +770,7 @@ fn sequential_module_not_convertible_is_bit0302() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (_, q) = ir.dff(m, spec, None).unwrap();
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.add_output(m, "q", 0, q).unwrap();
     assert_eq!(
         module_to_aig(&ir, m).unwrap_err().code().as_str(),

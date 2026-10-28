@@ -74,6 +74,11 @@ pub const BIT0304: Code = Code::error("BIT0304");
 /// The comment cannot be written.
 pub const BIT0305: Code = Code::error("BIT0305");
 
+/// Fixed cell pin rows do not match the cell.
+pub const BIT0402: Code = Code::error("BIT0402");
+/// A sequential element name is missing or repeated.
+pub const BIT0403: Code = Code::error("BIT0403");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -123,9 +128,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0106,
         summary: "cell shape not valid",
-        explanation: "A cell node needs the input and output pin counts of its kind: 3 inputs \
-                      and 2 outputs for a full adder, 2 and 2 for a half adder, 5 and 3 for a \
-                      4:2 compressor. Severity: error.",
+        explanation: "A cell node other than a fixed cell needs the input and output pin counts of its \
+                      kind: 3 inputs and 2 outputs for a full adder, 2 and 2 for a half adder, 5 \
+                      and 3 for a 4:2 compressor. A fixed cell is added by `fixed_cell`, not \
+                      `cell`. Severity: error.",
     },
     CodeInfo {
         code: BIT0107,
@@ -259,6 +265,16 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0305,
         summary: "comment cannot be written",
         explanation: "A non-empty comment section must end with a line feed, as the reader requires, so the writer refuses a comment that does not and never writes a file the reader would reject. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0402,
+        summary: "fixed cell pin rows do not match",
+        explanation: "A fixed cell owns one master pin row for each of its input literals and one for each of its output pins (`bit.cells.n_out`), in that order, and the rows of all fixed cells fill `bit.cell_pins.master_pin` in cell order, with no gap and no row left over. A loader and the verifier refuse a pool of another length. A cell that is not fixed has the pin counts of its kind. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0403,
+        summary: "element name missing or repeated",
+        explanation: "Every live `dff`, `latch` and `clock_gate` has a non-empty name, and no two live elements of one module have the same name. Passes pair elements across circuits by name. Severity: error.",
     },
 ];
 

@@ -67,10 +67,15 @@ fn codes_are_pinned() {
     for (k, c, i, o) in cells {
         assert_eq!(k.code(), c);
         assert_eq!(CellKind::from_code(c), Some(k));
-        assert_eq!((k.input_count(), k.output_count()), (i, o));
+        assert_eq!((k.input_count(), k.output_count()), (Some(i), Some(o)));
     }
+    // A fixed cell has the pin counts it was built with.
+    assert_eq!(CellKind::Fixed.code(), 4);
+    assert_eq!(CellKind::from_code(4), Some(CellKind::Fixed));
+    assert_eq!(CellKind::Fixed.input_count(), None);
+    assert_eq!(CellKind::Fixed.output_count(), None);
     assert_eq!(CellKind::from_code(0), None);
-    assert_eq!(CellKind::from_code(4), None);
+    assert_eq!(CellKind::from_code(5), None);
 
     assert_eq!((ASYNC_SETS, SYNC_SETS), (1, 2));
     assert_eq!(NONE, u32::MAX);
@@ -182,7 +187,7 @@ fn dff_spec_is_stored() {
         async_ctrl: Some((rst.not(), SetReset::Set)),
         sync_ctrl: Some((srst, SetReset::Reset)),
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::Dff);
     assert_eq!(*ir.seqs.ctrl.get(seq.raw()), [clk.raw(), en.raw()]);
     assert_eq!(*ir.seqs.data.get(seq.raw()), d.raw());
@@ -206,18 +211,18 @@ fn dff_spec_is_stored() {
         async_ctrl: None,
         sync_ctrl: Some((srst, SetReset::Set)),
     };
-    let (s2, _) = ir.dff(m, spec, None).unwrap();
+    let (s2, _) = ir.dff(m, spec, "r", None).unwrap();
     assert_eq!(*ir.seqs.ctrl.get(s2.raw()), [clk.raw(), NONE]);
     assert_eq!(*ir.seqs.async_.get(s2.raw()), NONE);
     assert_eq!(*ir.seqs.flags.get(s2.raw()), 0b10);
 
     // Latch and clock gate.
-    let (l, q) = ir.latch(m, en, d, None).unwrap();
+    let (l, q) = ir.latch(m, en, d, "l", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::Latch);
     assert_eq!(*ir.seqs.ctrl.get(l.raw()), [en.raw(), NONE]);
     assert_eq!(ir.seq_info(l).clk, None);
     let te = ir.add_input(m, "te", 0).unwrap();
-    let (g, q) = ir.clock_gate(m, clk, en, te, None).unwrap();
+    let (g, q) = ir.clock_gate(m, clk, en, te, "g", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::ClockGate);
     assert_eq!(*ir.seqs.ctrl.get(g.raw()), [clk.raw(), en.raw()]);
     assert_eq!(*ir.seqs.data.get(g.raw()), te.raw());
@@ -233,7 +238,7 @@ fn set_seq_data_closes_feedback() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     assert_eq!(*ir.seqs.data.get(seq.raw()), q.not().raw());
     let (other, _) = {
@@ -573,7 +578,7 @@ fn replace_uses_skips_rows_owned_by_new() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     let users = ir.and(m, x, c, None).unwrap();
     assert_eq!(ir.replace_uses(x, q).unwrap(), 1);
     assert_eq!(ir.seq_info(seq).data, x);
@@ -660,12 +665,12 @@ fn self_loop_dff_can_be_killed() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     ir.kill_node(q.node()).unwrap();
     assert!(!ir.is_alive(q.node()));
     // Another reader keeps it alive.
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     let r = ir.and(m, q, clk, None).unwrap();
     assert_eq!(code(&ir.kill_node(q.node()).unwrap_err()), "BIT0001");
@@ -731,7 +736,7 @@ proptest! {
                         async_ctrl: None,
                         sync_ctrl: None,
                     };
-                    if ir.dff(m, spec, reg(r)).is_ok() { model.push(r); }
+                    if ir.dff(m, spec, "r", reg(r)).is_ok() { model.push(r); }
                 }
                 Step::Kill(n) => {
                     let n = lit(&ir, n, false).node();
@@ -775,4 +780,76 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn fixed_cell_keeps_master_pins() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (id, outs) = ir
+        .fixed_cell(m, lc(9), "u_cg", &[(5, a), (1, b), (2, c)], &[7, 3], None)
+        .unwrap();
+    assert_eq!(outs.len(), 2);
+    assert_eq!(outs[1].node().raw(), outs[0].node().raw() + 1);
+    for (pin, o) in outs.iter().enumerate() {
+        assert_eq!(ir.node_kind(o.node()), NodeKind::CellOut);
+        assert_eq!(
+            *ir.nodes.fanin.get(o.node().raw()),
+            [id.raw(), u32::try_from(pin).unwrap()]
+        );
+    }
+    assert_eq!(ir.cell_kind(id), CellKind::Fixed);
+    assert_eq!(ir.cell_libcell(id), lc(9));
+    assert_eq!(ir.cell_inputs(id), vec![a, b, c]);
+    assert_eq!(ir.cell_output_count(id), 2);
+    assert_eq!(ir.cell_master_pins(id), (vec![5, 1, 2], vec![7, 3]));
+    assert_eq!(ir.str(ir.cell_name(id)), "u_cg");
+    // A second fixed cell starts after the first one's rows.
+    let (id2, _) = ir
+        .fixed_cell(m, lc(9), "u2", &[(0, a)], &[1], None)
+        .unwrap();
+    assert_eq!(ir.cell_master_pins(id2), (vec![0], vec![1]));
+    assert_eq!(ir.cell_master_pins(id), (vec![5, 1, 2], vec![7, 3]));
+    // A cell that is not fixed has no master pins.
+    let (fa, _) = ir
+        .cell(m, CellKind::FullAdder, lc(1), &[a, b, c], None)
+        .unwrap();
+    assert_eq!(ir.cell_master_pins(fa), (Vec::new(), Vec::new()));
+    assert_eq!(ir.str(ir.cell_name(fa)), "");
+    // `cell` does not take a fixed cell.
+    let err = ir.cell(m, CellKind::Fixed, lc(1), &[a], None).unwrap_err();
+    assert_eq!(code(&err), "BIT0106");
+    assert!(err.message.contains("fixed_cell"), "{}", err.message);
+    // A bad input literal changes nothing.
+    let other = ir.add_module("o");
+    let x = ir.add_input(other, "x", 0).unwrap();
+    let (nodes, rows) = (ir.node_count(), ir.cells.master_pin.len());
+    let err = ir
+        .fixed_cell(m, lc(9), "bad", &[(0, x)], &[1], None)
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0101");
+    assert_eq!((ir.node_count(), ir.cells.master_pin.len()), (nodes, rows));
+    // A fixed cell with no output.
+    let (sink, outs) = ir
+        .fixed_cell(m, lc(9), "sink", &[(0, a)], &[], None)
+        .unwrap();
+    assert_eq!(outs.len(), 0);
+    assert_eq!(ir.cell_master_pins(sink), (vec![0], Vec::new()));
+}
+
+#[test]
+fn seq_names_are_stored() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (s, _) = ir.dff(m, spec, "cnt[0]", None).unwrap();
+    let (l, _) = ir.latch(m, en, d, "hold[3]", None).unwrap();
+    let (g, _) = ir.clock_gate(m, clk, en, d, "icg", None).unwrap();
+    assert_eq!(ir.str(ir.seq_name(s)), "cnt[0]");
+    assert_eq!(ir.str(ir.seq_name(l)), "hold[3]");
+    assert_eq!(ir.str(ir.seq_name(g)), "icg");
 }

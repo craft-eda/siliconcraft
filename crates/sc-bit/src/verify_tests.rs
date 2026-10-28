@@ -85,10 +85,10 @@ fn verify_accepts_every_kind() {
     let (mut ir, m, [a, b, c]) = base();
     let g = ir.and(m, a, b.not(), None).unwrap();
     let x = ir.xor(m, g, c.not(), None).unwrap();
-    let (s, q) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, q) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.set_seq_data(s, x).unwrap();
-    let (_, l) = ir.latch(m, a, q, None).unwrap();
-    let (_, cg) = ir.clock_gate(m, a, b, c, None).unwrap();
+    let (_, l) = ir.latch(m, a, q, "l", None).unwrap();
+    let (_, cg) = ir.clock_gate(m, a, b, c, "g", None).unwrap();
     let (_, outs) = ir
         .cell(m, CellKind::FullAdder, lc(0), &[a, b, c], None)
         .unwrap();
@@ -144,7 +144,7 @@ fn xor_unsorted_fanins_is_bit0102() {
 #[test]
 fn other_kinds_have_no_second_fanin_value() {
     let (mut ir, m, [a, b, _]) = base();
-    let (_, q) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (_, q) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.nodes.fanin.set(q.node().raw(), [0, 5]);
     assert_only(&ir, "BIT0102");
     let (mut ir, _, [a, _, _]) = base();
@@ -180,7 +180,7 @@ fn every_slot_checks_its_literals() {
     let (mut ir, m, [a, b, _]) = base();
     let m2 = ir.add_module("other");
     let x = ir.add_input(m2, "x", 0).unwrap();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.data.set(s.raw(), x.raw());
     assert_only(&ir, "BIT0101");
     let (mut ir, m, [a, b, _]) = base();
@@ -213,12 +213,12 @@ fn comb_cycle_is_bit0103() {
 #[test]
 fn dff_breaks_cycle() {
     let (mut ir, m, [a, b, _]) = base();
-    let (s, q) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, q) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     let g = ir.and(m, q, a, None).unwrap();
     ir.set_seq_data(s, g).unwrap();
     assert_ok(&ir);
     // The clock and the controls are cut too.
-    let (s2, q2) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s2, q2) = ir.dff(m, dff_spec(a, b), "r2", None).unwrap();
     let g2 = ir.xor(m, q2, a, None).unwrap();
     ir.seqs.ctrl.set(s2.raw(), [g2.raw(), g2.raw()]);
     ir.seqs.async_.set(s2.raw(), g2.raw());
@@ -229,7 +229,7 @@ fn dff_breaks_cycle() {
 #[test]
 fn latch_cycle_allowed() {
     let (mut ir, m, [a, b, c]) = base();
-    let (s, q) = ir.latch(m, a, b, None).unwrap();
+    let (s, q) = ir.latch(m, a, b, "l", None).unwrap();
     let g = ir.and(m, q, c, None).unwrap();
     ir.set_seq_data(s, g).unwrap();
     assert_ok(&ir);
@@ -240,7 +240,7 @@ fn latch_cycle_allowed() {
 #[test]
 fn clock_gate_enable_cuts_cycle() {
     let (mut ir, m, [a, b, c]) = base();
-    let (s, q) = ir.clock_gate(m, a, b, c, None).unwrap();
+    let (s, q) = ir.clock_gate(m, a, b, c, "g", None).unwrap();
     let g = ir.and(m, q, a, None).unwrap();
     // The enable and the test enable are cut.
     ir.seqs.ctrl.set(s.raw(), [a.raw(), g.raw()]);
@@ -344,15 +344,15 @@ fn input_port_back_reference_is_bit0104() {
 #[test]
 fn seq_backpointer_mismatch_is_bit0105() {
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.node.set(s.raw(), a.node().raw());
     assert_only(&ir, "BIT0105");
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.kind.set(s.raw(), NodeKind::Latch);
     assert_only(&ir, "BIT0105");
     let (mut ir, m, [a, b, _]) = base();
-    let (_, q) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (_, q) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.nodes.fanin.set(q.node().raw(), [7, 0]);
     assert_only(&ir, "BIT0105");
 }
@@ -360,7 +360,7 @@ fn seq_backpointer_mismatch_is_bit0105() {
 #[test]
 fn dff_without_clock_is_bit0105() {
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.ctrl.set(s.raw(), [NONE, NONE]);
     assert_only(&ir, "BIT0105");
 }
@@ -368,29 +368,29 @@ fn dff_without_clock_is_bit0105() {
 #[test]
 fn seq_required_slots_are_bit0105() {
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.latch(m, a, b, None).unwrap();
+    let (s, _) = ir.latch(m, a, b, "l", None).unwrap();
     ir.seqs.ctrl.set(s.raw(), [NONE, NONE]);
     assert_only(&ir, "BIT0105");
     let (mut ir, m, [a, b, c]) = base();
-    let (s, _) = ir.clock_gate(m, a, b, c, None).unwrap();
+    let (s, _) = ir.clock_gate(m, a, b, c, "g", None).unwrap();
     ir.seqs.ctrl.set(s.raw(), [a.raw(), NONE]);
     assert_only(&ir, "BIT0105");
     let (mut ir, m, [a, b, c]) = base();
-    let (s, _) = ir.clock_gate(m, a, b, c, None).unwrap();
+    let (s, _) = ir.clock_gate(m, a, b, c, "g", None).unwrap();
     ir.seqs.data.set(s.raw(), NONE);
     assert_only(&ir, "BIT0105");
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.data.set(s.raw(), NONE);
     assert_only(&ir, "BIT0105");
     // A latch with a flop slot.
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.latch(m, a, b, None).unwrap();
+    let (s, _) = ir.latch(m, a, b, "l", None).unwrap();
     ir.seqs.async_.set(s.raw(), a.raw());
     assert_only(&ir, "BIT0105");
     // A set flag without a control.
     let (mut ir, m, [a, b, _]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.seqs.flags.set(s.raw(), ASYNC_SETS);
     assert_only(&ir, "BIT0105");
 }
@@ -704,7 +704,7 @@ fn diagnostics_are_sorted_by_kind_then_id() {
 #[test]
 fn verifier_survives_out_of_range_values() {
     let (mut ir, m, [a, b, c]) = base();
-    let (s, _) = ir.dff(m, dff_spec(a, b), None).unwrap();
+    let (s, _) = ir.dff(m, dff_spec(a, b), "r", None).unwrap();
     ir.cell(m, CellKind::FullAdder, lc(0), &[a, b, c], None)
         .unwrap();
     let l = leaf(&mut ir, true);
@@ -773,7 +773,7 @@ fn op() -> impl Strategy<Value = Op> {
         (ix.clone(), ix.clone(), ix.clone()).prop_map(|(a, b, c)| Op::Gate(a, b, c)),
         (ix.clone(), ix.clone()).prop_map(|(a, b)| Op::SetData(a, b)),
         (
-            0u8..3,
+            0u8..4,
             [ix.clone(), ix.clone(), ix.clone(), ix.clone(), ix.clone()],
             r
         )
@@ -849,12 +849,14 @@ impl Run {
                     async_ctrl: (k & 2 != 0).then_some((e, SetReset::Set)),
                     sync_ctrl: (k & 4 != 0).then_some((d, SetReset::Reset)),
                 };
-                let (s, _) = ir.dff(m, spec, self.tag(r)).unwrap();
+                let name = format!("s{}", self.seqs.len());
+                let (s, _) = ir.dff(m, spec, &name, self.tag(r)).unwrap();
                 self.seqs.push(s);
             }
             Op::Latch(a, b) => {
                 let (a, b) = (self.lit(ir, a, false), self.lit(ir, b, true));
-                let (s, _) = ir.latch(m, a, b, None).unwrap();
+                let name = format!("s{}", self.seqs.len());
+                let (s, _) = ir.latch(m, a, b, &name, None).unwrap();
                 self.seqs.push(s);
             }
             Op::Gate(a, b, c) => {
@@ -863,7 +865,8 @@ impl Run {
                     self.lit(ir, b, false),
                     self.lit(ir, c, false),
                 );
-                let (s, _) = ir.clock_gate(m, a, b, c, None).unwrap();
+                let name = format!("s{}", self.seqs.len());
+                let (s, _) = ir.clock_gate(m, a, b, c, &name, None).unwrap();
                 self.seqs.push(s);
             }
             Op::SetData(s, d) => {
@@ -875,14 +878,24 @@ impl Run {
                 }
             }
             Op::Cell(k, v, r) => {
+                if k == 3 {
+                    // A fixed cell: two inputs on master pins 4 and 1, outputs on 7 and 2.
+                    let pins = [
+                        (4, self.lit(ir, v[0], false)),
+                        (1, self.lit(ir, v[1], true)),
+                    ];
+                    let name = format!("f{}", ir.cell_count());
+                    ir.fixed_cell(m, LibCellId::new(0), &name, &pins, &[7, 2], self.tag(r))
+                        .unwrap();
+                    return;
+                }
                 let kind = [
                     CellKind::FullAdder,
                     CellKind::HalfAdder,
                     CellKind::Compressor42,
                 ][usize::from(k)];
-                let ins: Vec<Lit> = (0..kind.input_count() as usize)
-                    .map(|i| self.lit(ir, v[i], false))
-                    .collect();
+                let n_in = kind.input_count().unwrap() as usize;
+                let ins: Vec<Lit> = (0..n_in).map(|i| self.lit(ir, v[i], false)).collect();
                 ir.cell(m, kind, LibCellId::new(0), &ins, self.tag(r))
                     .unwrap();
             }
@@ -982,4 +995,130 @@ proptest! {
         let r = verify(&ir, &regions(4));
         prop_assert!(r.is_ok(), "{:?}", r.diags.iter().map(|d| (d.code().as_str(), d.message.clone())).collect::<Vec<_>>());
     }
+}
+
+fn fixed_base() -> (BitIr, BModuleId, CellId, Vec<Lit>) {
+    let (mut ir, m, [a, b, c]) = base();
+    let (cell, outs) = ir
+        .fixed_cell(m, lc(2), "u_cg", &[(5, a), (1, b), (2, c)], &[7, 3], None)
+        .unwrap();
+    (ir, m, cell, outs)
+}
+
+#[test]
+fn fixed_cell_verifies() {
+    let (ir, ..) = fixed_base();
+    assert_ok(&ir);
+}
+
+#[test]
+fn fixed_cell_pin_rows_checked() {
+    // A row too many in the pool.
+    let (mut ir, ..) = fixed_base();
+    ir.cells.master_pin.push(9);
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0402");
+    assert!(
+        r.diags[0]
+            .message
+            .contains("own 5 master pin rows, but the pool has 6"),
+        "{}",
+        r.diags[0].message
+    );
+    // A pool too short for the rows the cell owns.
+    let (mut ir, ..) = fixed_base();
+    let mut short = sc_db::Column::new();
+    for k in 0..4 {
+        short.push(*ir.cells.master_pin.get(k));
+    }
+    ir.cells.master_pin = short;
+    assert_only(&ir, "BIT0402");
+    // The output count disagrees with the rows, so the rows no longer fit.
+    let (mut ir, _, cell, _) = fixed_base();
+    ir.cells.n_out.set(cell.raw(), 3);
+    let r = verify(&ir, &regions(4));
+    assert!(
+        r.diags.iter().any(|d| d.code().as_str() == "BIT0402"
+            && d.message
+                .contains("own 6 master pin rows, but the pool has 5")),
+        "{:?}",
+        r.diags
+    );
+    // The input count disagrees with the rows.
+    let (mut ir, _, cell, _) = fixed_base();
+    let [start, _] = *ir.cells.pins.get(cell.raw());
+    ir.cells.pins.set(cell.raw(), [start, 2]);
+    assert_only(&ir, "BIT0402");
+    // The derived start is wrong.
+    let (mut ir, _, cell, _) = fixed_base();
+    ir.cells.master_start.set(cell.raw(), 1);
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags[0].code().as_str(), "BIT0402");
+    assert!(
+        r.diags[0].message.contains("do not start where"),
+        "{}",
+        r.diags[0].message
+    );
+}
+
+#[test]
+fn fixed_cell_output_nodes_follow_n_out() {
+    // A fixed cell with a missing output node has the shape fault of every cell.
+    let (mut ir, _, _, outs) = fixed_base();
+    ir.nodes.alive.set(outs[1].node().raw(), false);
+    assert_only(&ir, "BIT0106");
+    // A cell that is not fixed must keep the output count of its kind.
+    let (mut ir, m, [a, b, c]) = base();
+    let (cell, _) = ir
+        .cell(m, CellKind::FullAdder, lc(0), &[a, b, c], None)
+        .unwrap();
+    ir.cells.n_out.set(cell.raw(), 3);
+    let r = verify(&ir, &regions(4));
+    assert!(
+        r.diags.iter().any(|d| d.code().as_str() == "BIT0106"
+            && d.message.contains("3 output pins, a FullAdder cell has 2")),
+        "{:?}",
+        r.diags
+    );
+}
+
+#[test]
+fn duplicate_seq_name_is_bit0403() {
+    let (mut ir, m, [a, b, c]) = base();
+    ir.dff(m, dff_spec(a, b), "r[0]", None).unwrap();
+    ir.latch(m, a, c, "r[0]", None).unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0403");
+    assert!(
+        r.diags[0].message.contains("`r[0]` is also the name of"),
+        "{}",
+        r.diags[0].message
+    );
+    // The same name in another module is fine; on a dead element it is fine too.
+    let (mut ir, m, [a, b, c]) = base();
+    ir.dff(m, dff_spec(a, b), "r", None).unwrap();
+    let n = ir.add_module("n");
+    let x = ir.add_input(n, "x", 0).unwrap();
+    ir.latch(n, x, x, "r", None).unwrap();
+    assert_ok(&ir);
+    let (_, q) = ir.clock_gate(m, a, b, c, "r", None).unwrap();
+    assert_only(&ir, "BIT0403");
+    ir.kill_node(q.node()).unwrap();
+    assert_ok(&ir);
+}
+
+#[test]
+fn missing_seq_name_is_bit0403() {
+    let (mut ir, m, [a, b, _]) = base();
+    ir.dff(m, dff_spec(a, b), "", None).unwrap();
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0403");
+    assert!(
+        r.diags[0].message.contains("has no name"),
+        "{}",
+        r.diags[0].message
+    );
 }

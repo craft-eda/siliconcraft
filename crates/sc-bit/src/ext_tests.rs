@@ -13,7 +13,7 @@ use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::checkpoint::{
     CHUNK_ROWS, CheckpointHash, ElemKind, RawSection, Written, read_owned, write,
 };
-use sc_db::{Db, Extension, SectionRegistry};
+use sc_db::{Column, Db, Extension, SectionRegistry};
 
 use crate::*;
 
@@ -46,9 +46,9 @@ fn sample() -> BitIr {
         async_ctrl: Some((rst.not(), SetReset::Set)),
         sync_ctrl: Some((rst, SetReset::Reset)),
     };
-    let (_, q) = ir.dff(top, spec, region(1)).unwrap();
-    let (_, l) = ir.latch(top, clk, q, None).unwrap();
-    let (_, g) = ir.clock_gate(top, clk, l, a, region(0)).unwrap();
+    let (_, q) = ir.dff(top, spec, "r", region(1)).unwrap();
+    let (_, l) = ir.latch(top, clk, q, "l", None).unwrap();
+    let (_, g) = ir.clock_gate(top, clk, l, a, "g", region(0)).unwrap();
     let (_, outs) = ir
         .cell(
             top,
@@ -63,6 +63,17 @@ fn sample() -> BitIr {
     ir.add_output(top, "p", 0, outs[1].not()).unwrap();
     ir.add_tri_output(top, "pad", 0, a, b, LibCellId::new(4))
         .unwrap();
+    let (_, fixed) = ir
+        .fixed_cell(
+            top,
+            LibCellId::new(6),
+            "u_cg",
+            &[(3, clk), (1, a), (0, b)],
+            &[2],
+            region(1),
+        )
+        .unwrap();
+    ir.add_output(top, "q", 0, fixed[0]).unwrap();
     // Dead rows: a node, a cell with its outputs and an instance with its outputs.
     let dead = ir.and(top, a, b, region(0)).unwrap();
     ir.kill_node(dead.node()).unwrap();
@@ -311,7 +322,7 @@ fn bit_load_rejects_dp_region_out_of_range() {
 fn bit_load_rejects_bad_references() {
     let ir = sample();
     let n = ir.node_count();
-    let cases: [(&str, usize, u32); 12] = [
+    let cases: [(&str, usize, u32); 14] = [
         ("bit.nodes.module", 1, 99),
         ("bit.nodes.fanin", 2 * 7, NONE),
         ("bit.ports.module", 0, 99),
@@ -324,6 +335,8 @@ fn bit_load_rejects_bad_references() {
         ("bit.insts.callee", 0, 99),
         ("bit.insts.name", 0, 9_999),
         ("bit.tri.module", 0, 99),
+        ("bit.seq.name", 0, 9_999),
+        ("bit.cells.name", 0, 9_999),
     ];
     for (name, at, v) in cases {
         let mut bytes = chunk_of(&ir, name);
@@ -496,7 +509,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 39);
+    assert_eq!(BIT.sections.len(), 43);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();
@@ -603,4 +616,187 @@ fn set_extension_refuses_tags_outside_the_region_table() {
         "extension \"bit\" tags datapath regions below 3, but the region table has 0 rows"
     );
     assert!(!t.design().extensions.contains_key("bit"));
+}
+
+/// Writes `ir` as it is, without the verifier, and reads it back.
+fn load_ir(ir: &BitIr) -> Result<Db, Diagnostic> {
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db_with(ir, 0), &dir.path().join("a"));
+    read_owned(&w.file, &reg())
+        .map(|(db, _)| db)
+        .map_err(Diagnostic::from)
+}
+
+/// A module with a clock gate cell given as a fixed cell, pins out of order, and named
+/// elements.
+fn fixed_sample() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let [clk, en, te] = ["clk", "en", "te"].map(|n| ir.add_input(m, n, 0).unwrap());
+    let (_, g) = ir
+        .fixed_cell(
+            m,
+            LibCellId::new(11),
+            "u_cg",
+            &[(3, clk), (1, en), (0, te)],
+            &[2],
+            None,
+        )
+        .unwrap();
+    let spec = DffSpec {
+        clk: g[0],
+        d: en,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "cnt[0]", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir
+}
+
+#[test]
+fn fixed_cell_round_trip() {
+    let ir = fixed_sample();
+    let db = db_with(&ir, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let got = load_bit(&loaded);
+    assert!(got.content_eq(&ir));
+    let report = verify(&got, &sc_db::DpRegionTable::default());
+    assert!(report.is_ok(), "{:?}", report.diags);
+    let cell = got.cells_of(got.modules()[0])[0];
+    assert_eq!(got.cell_kind(cell), CellKind::Fixed);
+    assert_eq!(got.cell_master_pins(cell), (vec![3, 1, 0], vec![2]));
+    assert_eq!(got.cell_output_count(cell), 1);
+    assert_eq!(got.str(got.cell_name(cell)), "u_cg");
+    // A loaded value keeps adding fixed cells after the rows of the old ones.
+    let mut got = got;
+    let m = got.modules()[0];
+    let a = got.add_input(m, "x", 0).unwrap();
+    let (c2, _) = got
+        .fixed_cell(m, LibCellId::new(11), "u2", &[(7, a)], &[8, 9], None)
+        .unwrap();
+    assert_eq!(got.cell_master_pins(c2), (vec![7], vec![8, 9]));
+    assert_eq!(got.cell_master_pins(cell), (vec![3, 1, 0], vec![2]));
+    let report = verify(&got, &sc_db::DpRegionTable::default());
+    assert!(report.is_ok(), "{:?}", report.diags);
+    // The second write is byte-identical.
+    let w2 = write_to(&loaded, &dir.path().join("b"));
+    assert_eq!(
+        std::fs::read(dir.path().join("a")).unwrap(),
+        std::fs::read(dir.path().join("b")).unwrap()
+    );
+    assert_eq!(w.manifest_hash, w2.manifest_hash);
+}
+
+#[test]
+fn fixed_cell_pin_rows_are_checked_by_the_loader() {
+    let ir = fixed_sample();
+    // A pool with a stray row after the 4 rows of the cell.
+    let mut stray = ir.clone();
+    stray.cells.master_pin.push(9);
+    let d = load_ir(&stray).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(
+        d.message.contains("bit.cell_pins.master_pin"),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    // A pool that is too short.
+    let mut short = ir.clone();
+    short.cells.master_pin = Column::new();
+    let d = load_ir(&short).unwrap_err();
+    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    // A master pin that does not fit in 16 bits.
+    let mut pins = chunk_of(&ir, "bit.cell_pins.master_pin");
+    put_u32(&mut pins, 0, 65_536);
+    let d = load_tampered(&ir, "bit.cell_pins.master_pin", pins, 0).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(
+        d.message.contains("bit.cell_pins.master_pin"),
+        "{}",
+        d.message
+    );
+    // The output count disagrees with the rows.
+    let mut n_out = chunk_of(&ir, "bit.cells.n_out");
+    put_u32(&mut n_out, 0, 2);
+    let d = load_tampered(&ir, "bit.cells.n_out", n_out, 0).unwrap_err();
+    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    // A huge output count is refused without allocating by it.
+    let mut n_out = chunk_of(&ir, "bit.cells.n_out");
+    put_u32(&mut n_out, 0, u32::MAX);
+    let d = load_tampered(&ir, "bit.cells.n_out", n_out, 0).unwrap_err();
+    assert!(d.message.contains("BIT0402"), "{}", d.message);
+    // A cell that is not fixed has the counts of its kind.
+    let ir = sample();
+    let mut n_out = chunk_of(&ir, "bit.cells.n_out");
+    put_u32(&mut n_out, 0, 3);
+    let d = load_tampered(&ir, "bit.cells.n_out", n_out, 2).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("bit.cells.n_out"), "{}", d.message);
+    // The untouched value loads.
+    let ir = fixed_sample();
+    let same = chunk_of(&ir, "bit.cell_pins.master_pin");
+    assert!(load_tampered(&ir, "bit.cell_pins.master_pin", same, 0).is_ok());
+}
+
+#[test]
+fn seq_names_round_trip() {
+    let ir = sample();
+    let db = db_with(&ir, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let got = load_bit(&loaded);
+    assert!(got.content_eq(&ir));
+    let names: Vec<&str> = (0..3)
+        .map(|s| got.str(got.seq_name(SeqId::new(s))))
+        .collect();
+    assert_eq!(names, ["r", "l", "g"]);
+    // The name is part of the content.
+    let mut other = fixed_sample();
+    let renamed = other.clone();
+    let m = other.modules()[0];
+    let a = other.add_input(m, "extra", 0).unwrap();
+    other
+        .dff(
+            m,
+            DffSpec {
+                clk: a,
+                d: a,
+                en: None,
+                async_ctrl: None,
+                sync_ctrl: None,
+            },
+            "other",
+            None,
+        )
+        .unwrap();
+    assert!(!other.content_eq(&renamed));
+    let mut one = fixed_sample();
+    let mut two = fixed_sample();
+    let (m1, m2) = (one.modules()[0], two.modules()[0]);
+    let (x1, x2) = (
+        one.add_input(m1, "x", 0).unwrap(),
+        two.add_input(m2, "x", 0).unwrap(),
+    );
+    let spec = |x| DffSpec {
+        clk: x,
+        d: x,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    one.dff(m1, spec(x1), "p", None).unwrap();
+    two.dff(m2, spec(x2), "q", None).unwrap();
+    assert!(!one.content_eq(&two));
+    // A name outside the string pool is refused.
+    let mut names = chunk_of(&ir, "bit.seq.name");
+    put_u32(&mut names, 1, 9_999);
+    let d = load_tampered(&ir, "bit.seq.name", names, 2).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("bit.seq.name"), "{}", d.message);
 }

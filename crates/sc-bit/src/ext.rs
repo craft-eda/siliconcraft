@@ -30,6 +30,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The input literals of all cells; each cell owns a range.",
         ),
         sd(
+            "bit.cell_pins.master_pin",
+            ElemKind::U32,
+            "The pin index in the master of each input, then of each output, of every fixed cell, in cell order; each value is below 65536.",
+        ),
+        sd(
             "bit.cells.alive",
             ElemKind::U8,
             "Tells live cells from removed ones.",
@@ -42,7 +47,7 @@ pub static BIT: ExtensionDef = ExtensionDef {
         sd(
             "bit.cells.kind",
             ElemKind::U8,
-            "The cell kind: 1 full adder, 2 half adder, 3 4:2 compressor.",
+            "The cell kind: 1 full adder, 2 half adder, 3 4:2 compressor, 4 fixed library cell.",
         ),
         sd(
             "bit.cells.libcell",
@@ -53,6 +58,16 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "bit.cells.module",
             ElemKind::U32,
             "The module of each cell.",
+        ),
+        sd(
+            "bit.cells.n_out",
+            ElemKind::U32,
+            "The number of output pins of each cell.",
+        ),
+        sd(
+            "bit.cells.name",
+            ElemKind::U32,
+            "The name of each cell as a string ID: the instance name of a fixed cell, empty for another kind.",
         ),
         sd(
             "bit.cells.pins",
@@ -175,6 +190,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The node kind of each element: 4 dff, 5 latch, 6 clock_gate.",
         ),
         sd(
+            "bit.seq.name",
+            ElemKind::U32,
+            "The name of each element, as a string ID.",
+        ),
+        sd(
             "bit.seq.node",
             ElemKind::U32,
             "The output node of each element.",
@@ -284,17 +304,22 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         kind: r.column("bit.seq.kind", |v: u8| {
             NodeKind::from_code(v).filter(|k| k.is_seq())
         })?,
+        name: words(r, "bit.seq.name")?,
         node: words(r, "bit.seq.node")?,
         sync: words(r, "bit.seq.sync")?,
     };
-    let cells = CellTable {
+    let mut cells = CellTable {
         alive: alive(r, "bit.cells.alive")?,
         kind: r.column("bit.cells.kind", CellKind::from_code)?,
         libcell: words(r, "bit.cells.libcell")?,
         module: words(r, "bit.cells.module")?,
+        n_out: words(r, "bit.cells.n_out")?,
+        name: words(r, "bit.cells.name")?,
         pins: pairs(r, "bit.cells.pins")?,
         dp_region: r.dp_region_tags("bit.cells.dp_region")?,
         pin_lit: words(r, "bit.cell_pins.lit")?,
+        master_pin: r.column("bit.cell_pins.master_pin", |v: u32| u16::try_from(v).ok())?,
+        master_start: Column::new(),
     };
     let insts = InstTable {
         alive: alive(r, "bit.insts.alive")?,
@@ -337,6 +362,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.seq.data", seqs.data.len()),
         ("bit.seq.flags", seqs.flags.len()),
         ("bit.seq.kind", seqs.kind.len()),
+        ("bit.seq.name", seqs.name.len()),
         ("bit.seq.node", seqs.node.len()),
         ("bit.seq.sync", seqs.sync.len()),
     ])?;
@@ -346,6 +372,8 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.cells.kind", cells.kind.len()),
         ("bit.cells.libcell", cells.libcell.len()),
         ("bit.cells.module", cells.module.len()),
+        ("bit.cells.n_out", cells.n_out.len()),
+        ("bit.cells.name", cells.name.len()),
         ("bit.cells.pins", cells.pins.len()),
     ])?;
     let n_insts = r.same_len(&[
@@ -388,6 +416,9 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
 
     // Sequential elements.
+    if !below(&seqs.name, n_str, false) {
+        return bad("bit.seq.name", "a name is not a string");
+    }
     if !below(&seqs.node, n_nodes, false) {
         return bad(
             "bit.seq.node",
@@ -420,6 +451,40 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     // Cells.
     if !below(&cells.module, n_mod, false) {
         return bad("bit.cells.module", "a cell is not in a module");
+    }
+    if !below(&cells.name, n_str, false) {
+        return bad("bit.cells.name", "a name is not a string");
+    }
+    // A cell that is not fixed has the pin counts of its kind. The master pins of the fixed
+    // cells fill the pool exactly: an input then an output row per fixed cell, in cell order.
+    let mut master_total = 0u64;
+    for ((kind, pins), n_out) in cells
+        .kind
+        .iter()
+        .zip(cells.pins.iter())
+        .zip(cells.n_out.iter())
+    {
+        let start = u32::try_from(master_total).unwrap_or(NONE);
+        if let (Some(i), Some(o)) = (kind.input_count(), kind.output_count()) {
+            if pins[1] != i || *n_out != o {
+                return bad(
+                    "bit.cells.n_out",
+                    "BIT0402: a cell that is not fixed does not have the pin counts of \
+                     its kind",
+                );
+            }
+            cells.master_start.push(NONE);
+        } else {
+            master_total += u64::from(pins[1]) + u64::from(*n_out);
+            cells.master_start.push(start);
+        }
+    }
+    if master_total != u64::from(cells.master_pin.len()) {
+        return bad(
+            "bit.cell_pins.master_pin",
+            "BIT0402: the master pin rows do not match the input counts and `bit.cells.n_out` \
+             of the fixed cells",
+        );
     }
     if !ranges_fit(&cells.pins, cells.pin_lit.len()) {
         return bad(
@@ -525,7 +590,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
                 x < n_ports && *ports.dir.get(x) == BitPortDir::In && ports.module.get(x) == module
             }
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => x < n_seqs,
-            NodeKind::CellOut => x < n_cells && cells.kind.get(x).output_count() > y,
+            NodeKind::CellOut => x < n_cells && *cells.n_out.get(x) > y,
             NodeKind::InstOut => x < n_insts && y < out_ports[*insts.callee.get(x) as usize],
         };
         if !ok {
@@ -576,11 +641,19 @@ impl Extension for BitIr {
         let (cells, insts, tris) = (&self.cells, &self.insts, &self.tris);
         let all = vec![
             u32s("bit.cell_pins.lit", &cells.pin_lit),
+            RawSection::mapped(
+                "bit.cell_pins.master_pin",
+                ElemKind::U32,
+                &cells.master_pin,
+                |p| u32::from(*p),
+            ),
             live("bit.cells.alive", &cells.alive),
             RawSection::dp_region_tags("bit.cells.dp_region", &cells.dp_region),
             RawSection::mapped("bit.cells.kind", ElemKind::U8, &cells.kind, |k| k.code()),
             u32s("bit.cells.libcell", &cells.libcell),
             u32s("bit.cells.module", &cells.module),
+            u32s("bit.cells.n_out", &cells.n_out),
+            u32s("bit.cells.name", &cells.name),
             u32x2("bit.cells.pins", &cells.pins),
             u32s("bit.inst_pins.lit", &insts.pin_lit),
             live("bit.insts.alive", &insts.alive),
@@ -605,6 +678,7 @@ impl Extension for BitIr {
             u32s("bit.seq.data", &seqs.data),
             RawSection::pod("bit.seq.flags", ElemKind::U8, &seqs.flags),
             RawSection::mapped("bit.seq.kind", ElemKind::U8, &seqs.kind, |k| k.code()),
+            u32s("bit.seq.name", &seqs.name),
             u32s("bit.seq.node", &seqs.node),
             u32s("bit.seq.sync", &seqs.sync),
             bytes,

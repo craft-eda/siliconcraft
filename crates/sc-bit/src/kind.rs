@@ -109,7 +109,8 @@ impl BitPortDir {
 /// A multi-output cell kind.
 ///
 /// The 4:2 compressor is two full adders: `(s1, cout) = FA(a, b, c)`, then
-/// `(sum, carry) = FA(s1, d, cin)`.
+/// `(sum, carry) = FA(s1, d, cin)`. A fixed cell is a library cell that the RTL
+/// instantiates; it has as many input and output pins as it was built with.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum CellKind {
     /// Inputs `a, b, cin`; outputs `sum, carry`.
@@ -118,47 +119,55 @@ pub enum CellKind {
     HalfAdder,
     /// Inputs `a, b, c, d, cin`; outputs `sum, carry, cout`.
     Compressor42,
+    /// A library cell instantiated by the RTL, kept as it is. Its pins are named by their
+    /// index in the master.
+    Fixed,
 }
 
 impl CellKind {
-    /// The stored code: 1 `full_adder`, 2 `half_adder`, 3 `compressor_4_2`.
+    /// Every kind, in code order.
+    pub const ALL: [CellKind; 4] = [
+        CellKind::FullAdder,
+        CellKind::HalfAdder,
+        CellKind::Compressor42,
+        CellKind::Fixed,
+    ];
+
+    /// The stored code: 1 `full_adder`, 2 `half_adder`, 3 `compressor_4_2`, 4 `fixed`.
     #[must_use]
     pub const fn code(self) -> u8 {
         match self {
             CellKind::FullAdder => 1,
             CellKind::HalfAdder => 2,
             CellKind::Compressor42 => 3,
+            CellKind::Fixed => 4,
         }
     }
 
     /// The kind with `code`, or `None`.
     #[must_use]
     pub fn from_code(code: u8) -> Option<CellKind> {
-        [
-            CellKind::FullAdder,
-            CellKind::HalfAdder,
-            CellKind::Compressor42,
-        ]
-        .into_iter()
-        .find(|k| k.code() == code)
+        CellKind::ALL.into_iter().find(|k| k.code() == code)
     }
 
-    /// The number of input pins.
+    /// The number of input pins, or `None` for a fixed cell, whose count is per cell.
     #[must_use]
-    pub const fn input_count(self) -> u32 {
+    pub const fn input_count(self) -> Option<u32> {
         match self {
-            CellKind::FullAdder => 3,
-            CellKind::HalfAdder => 2,
-            CellKind::Compressor42 => 5,
+            CellKind::FullAdder => Some(3),
+            CellKind::HalfAdder => Some(2),
+            CellKind::Compressor42 => Some(5),
+            CellKind::Fixed => None,
         }
     }
 
-    /// The number of output pins.
+    /// The number of output pins, or `None` for a fixed cell, whose count is per cell.
     #[must_use]
-    pub const fn output_count(self) -> u32 {
+    pub const fn output_count(self) -> Option<u32> {
         match self {
-            CellKind::FullAdder | CellKind::HalfAdder => 2,
-            CellKind::Compressor42 => 3,
+            CellKind::FullAdder | CellKind::HalfAdder => Some(2),
+            CellKind::Compressor42 => Some(3),
+            CellKind::Fixed => None,
         }
     }
 }

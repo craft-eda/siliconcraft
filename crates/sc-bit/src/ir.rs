@@ -99,6 +99,7 @@ pub(crate) struct SeqTable {
     pub data: Column<u32>,
     pub flags: Column<u8>,
     pub kind: Column<NodeKind>,
+    pub name: Column<u32>,
     pub node: Column<u32>,
     pub sync: Column<u32>,
 }
@@ -109,9 +110,17 @@ pub(crate) struct CellTable {
     pub kind: Column<CellKind>,
     pub libcell: Column<u32>,
     pub module: Column<u32>,
+    pub n_out: Column<u32>,
+    pub name: Column<u32>,
     pub pins: Column<[u32; 2]>,
     pub dp_region: Column<Option<DpRegionId>>,
     pub pin_lit: Column<u32>,
+    /// The master pin index of each input then each output of every fixed cell, in cell
+    /// order.
+    pub master_pin: Column<u16>,
+    /// Per cell: where its master pins start in `master_pin`, or `NONE` for a cell that is
+    /// not fixed. Not stored: the loader and the builder derive it.
+    pub master_start: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -564,8 +573,10 @@ impl BitIr {
         async_: u32,
         sync: u32,
         flags: u8,
+        name: &str,
         dp: Option<DpRegionId>,
     ) -> (SeqId, Lit) {
+        let name = self.intern(name);
         let seq = self.seqs.node.len();
         let node = self.push_node(m.raw(), kind, [seq, 0], dp);
         self.seqs.async_.push(async_);
@@ -573,13 +584,15 @@ impl BitIr {
         self.seqs.data.push(data);
         self.seqs.flags.push(flags);
         self.seqs.kind.push(kind);
+        self.seqs.name.push(name);
         self.seqs.node.push(node.raw());
         self.seqs.sync.push(sync);
         (SeqId::new(seq), Lit::new(node, false))
     }
 
-    /// Adds a `bit.dff` and returns it with its output literal. For feedback, give a
-    /// placeholder `d` and close the loop with [`BitIr::set_seq_data`].
+    /// Adds a `bit.dff` called `name` and returns it with its output literal. For feedback,
+    /// give a placeholder `d` and close the loop with [`BitIr::set_seq_data`]. The name of an
+    /// element is unique in its module; the verifier checks that (`BIT0403`).
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a literal that is not
@@ -588,6 +601,7 @@ impl BitIr {
         &mut self,
         m: BModuleId,
         spec: DffSpec,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -616,11 +630,12 @@ impl BitIr {
             raw(spec.async_ctrl),
             raw(spec.sync_ctrl),
             flags,
+            name,
             dp_region,
         ))
     }
 
-    /// Adds a `bit.latch`, transparent while `en` is active.
+    /// Adds a `bit.latch` called `name`, transparent while `en` is active.
     ///
     /// # Errors
     /// As [`BitIr::dff`].
@@ -629,6 +644,7 @@ impl BitIr {
         m: BModuleId,
         en: Lit,
         d: Lit,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -642,11 +658,12 @@ impl BitIr {
             NONE,
             NONE,
             0,
+            name,
             dp_region,
         ))
     }
 
-    /// Adds a `bit.clock_gate`: `clk` gated by `en` or the test enable `te`.
+    /// Adds a `bit.clock_gate` called `name`: `clk` gated by `en` or the test enable `te`.
     ///
     /// # Errors
     /// As [`BitIr::dff`].
@@ -656,6 +673,7 @@ impl BitIr {
         clk: Lit,
         en: Lit,
         te: Lit,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -669,6 +687,7 @@ impl BitIr {
             NONE,
             NONE,
             0,
+            name,
             dp_region,
         ))
     }
@@ -696,9 +715,9 @@ impl BitIr {
     /// order; the outputs are new `cell_out` nodes with consecutive IDs, in pin order.
     ///
     /// # Errors
-    /// `BIT0106` when the input count is not the one of `kind`, `DB0001` or `DB0002` for a
-    /// dead or missing module, `BIT0101` for an input that is not valid, `BIT0002` at the
-    /// node limit.
+    /// `BIT0106` when `kind` is `Fixed` (use [`BitIr::fixed_cell`]) or the input count is not
+    /// the one of `kind`, `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an
+    /// input that is not valid, `BIT0002` at the node limit.
     pub fn cell(
         &mut self,
         m: BModuleId,
@@ -708,18 +727,74 @@ impl BitIr {
         dp_region: Option<DpRegionId>,
     ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
         self.check_module(m)?;
-        if inputs.len() != kind.input_count() as usize {
+        let (Some(n_in), Some(n_out)) = (kind.input_count(), kind.output_count()) else {
+            return Err(Diagnostic::new(
+                BIT0106,
+                format!("a {kind:?} cell takes its pins from `fixed_cell`"),
+            ));
+        };
+        if inputs.len() != n_in as usize {
             return Err(Diagnostic::new(
                 BIT0106,
                 format!(
-                    "a {kind:?} cell has {} input pins, but {} were given",
-                    kind.input_count(),
+                    "a {kind:?} cell has {n_in} input pins, but {} were given",
                     inputs.len()
                 ),
             ));
         }
         self.check_lits(m, inputs)?;
-        self.room(kind.output_count())?;
+        self.room(n_out)?;
+        let name = self.intern("");
+        Ok(self.push_cell(m, kind, cell, name, inputs, n_out, dp_region))
+    }
+
+    /// Adds a library cell that the RTL instantiates, kept as it is. `inputs` pairs the pin
+    /// index in the master with the literal on that pin, in the order of the instance;
+    /// `outputs` lists the master pin of each output. The outputs are new `cell_out` nodes
+    /// with consecutive IDs, in that order. The name of a fixed cell is its instance name.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an input that is not
+    /// valid, `BIT0002` at the node limit.
+    pub fn fixed_cell(
+        &mut self,
+        m: BModuleId,
+        cell: LibCellId,
+        name: &str,
+        inputs: &[(u16, Lit)],
+        outputs: &[u16],
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
+        self.check_module(m)?;
+        let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
+        self.check_lits(m, &lits)?;
+        let n_out = u32::try_from(outputs.len())
+            .map_err(|_| Diagnostic::new(BIT0002, "a cell has too many output pins"))?;
+        self.room(n_out)?;
+        let name = self.intern(name);
+        let start = self.cells.master_pin.len();
+        for (pin, _) in inputs {
+            self.cells.master_pin.push(*pin);
+        }
+        for pin in outputs {
+            self.cells.master_pin.push(*pin);
+        }
+        let r = self.push_cell(m, CellKind::Fixed, cell, name, &lits, n_out, dp_region);
+        self.cells.master_start.set(r.0.raw(), start);
+        Ok(r)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
+    fn push_cell(
+        &mut self,
+        m: BModuleId,
+        kind: CellKind,
+        cell: LibCellId,
+        name: u32,
+        inputs: &[Lit],
+        n_out: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> (CellId, Vec<Lit>) {
         let start = self.cells.pin_lit.len();
         for l in inputs {
             self.cells.pin_lit.push(l.raw());
@@ -728,15 +803,20 @@ impl BitIr {
         self.cells.kind.push(kind);
         self.cells.libcell.push(cell.raw());
         self.cells.module.push(m.raw());
-        self.cells.pins.push([start, kind.input_count()]);
+        self.cells.n_out.push(n_out);
+        self.cells.name.push(name);
+        self.cells
+            .pins
+            .push([start, u32::try_from(inputs.len()).unwrap_or(NONE)]);
         self.cells.dp_region.push(dp_region);
-        let outs = (0..kind.output_count())
+        self.cells.master_start.push(NONE);
+        let outs = (0..n_out)
             .map(|pin| {
                 let n = self.push_node(m.raw(), NodeKind::CellOut, [id, pin], dp_region);
                 Lit::new(n, false)
             })
             .collect();
-        Ok((CellId::new(id), outs))
+        (CellId::new(id), outs)
     }
 
     /// Adds an instance of `callee` in `m`. The inputs are in the port order of the callee's
@@ -1013,6 +1093,61 @@ impl BitIr {
     #[must_use]
     pub fn cell_libcell(&self, c: CellId) -> LibCellId {
         LibCellId::new(*self.cells.libcell.get(c.raw()))
+    }
+
+    /// The name of a cell node: the instance name of a fixed cell, empty for another kind.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_name(&self, c: CellId) -> BStrId {
+        BStrId::new(*self.cells.name.get(c.raw()))
+    }
+
+    /// The number of output pins of a cell node.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_output_count(&self, c: CellId) -> u32 {
+        *self.cells.n_out.get(c.raw())
+    }
+
+    /// The master pin index of each input, then of each output, of a fixed cell, in the order
+    /// of [`BitIr::cell_inputs`] and of the output nodes. Both lists are empty for a cell
+    /// that is not fixed, and when the rows do not fit the pool (the verifier reports that).
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_master_pins(&self, c: CellId) -> (Vec<u16>, Vec<u16>) {
+        let i = c.raw();
+        let start = *self.cells.master_start.get(i);
+        if *self.cells.kind.get(i) != CellKind::Fixed || start == NONE {
+            return (Vec::new(), Vec::new());
+        }
+        let n_in = u64::from(self.cells.pins.get(i)[1]);
+        let n_out = u64::from(*self.cells.n_out.get(i));
+        let mid = u64::from(start) + n_in;
+        let end = mid + n_out;
+        if end > u64::from(self.cells.master_pin.len()) {
+            return (Vec::new(), Vec::new());
+        }
+        let pins = |from: u64, to: u64| {
+            (from..to)
+                .map(|k| *self.cells.master_pin.get(u32::try_from(k).unwrap_or(0)))
+                .collect()
+        };
+        (pins(u64::from(start), mid), pins(mid, end))
+    }
+
+    /// The name of a sequential element.
+    ///
+    /// # Panics
+    /// Panics when `s` is not an element of this value.
+    #[must_use]
+    pub fn seq_name(&self, s: SeqId) -> BStrId {
+        BStrId::new(*self.seqs.name.get(s.raw()))
     }
 
     /// The inputs of a cell node in pin order.
@@ -1477,12 +1612,16 @@ impl BitIr {
             && same(&a.seqs.data, &b.seqs.data)
             && same(&a.seqs.flags, &b.seqs.flags)
             && same(&a.seqs.kind, &b.seqs.kind)
+            && same(&a.seqs.name, &b.seqs.name)
             && same(&a.seqs.node, &b.seqs.node)
             && same(&a.seqs.sync, &b.seqs.sync)
             && same(&a.cells.alive, &b.cells.alive)
             && same(&a.cells.kind, &b.cells.kind)
             && same(&a.cells.libcell, &b.cells.libcell)
             && same(&a.cells.module, &b.cells.module)
+            && same(&a.cells.n_out, &b.cells.n_out)
+            && same(&a.cells.name, &b.cells.name)
+            && same(&a.cells.master_pin, &b.cells.master_pin)
             && same(&a.cells.pins, &b.cells.pins)
             && same(&a.cells.dp_region, &b.cells.dp_region)
             && same(&a.cells.pin_lit, &b.cells.pin_lit)

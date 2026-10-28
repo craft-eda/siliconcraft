@@ -7,6 +7,7 @@
 
 pub mod aiger;
 pub mod codes;
+pub mod cut;
 pub mod ext;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -15,6 +16,7 @@ pub mod ids;
 pub mod ir;
 pub mod kind;
 pub mod lit;
+pub mod names;
 pub mod verify;
 
 #[cfg(test)]
@@ -28,11 +30,13 @@ pub use codes::{
     BIT0001, BIT0002, BIT0003, BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107,
     BIT0108, BIT0109, BIT0110, BIT0111, BIT0112, BIT0113, BIT0201, BIT0202, BIT0203, BIT0204,
     BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210, BIT0211, BIT0212, BIT0213, BIT0214,
-    BIT0301, BIT0302, BIT0303, BIT0304, BIT0305, CODES,
+    BIT0301, BIT0302, BIT0303, BIT0304, BIT0305, BIT0402, BIT0403, CODES,
 };
+pub use cut::{CutPoint, SeqPin, TriPin};
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::{BitIr, DffSpec, SeqInfo, SetReset};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
+pub use names::{name_key, name_key_in};
 pub use verify::{Report, verify};

@@ -55,6 +55,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Extension section | A checkpoint section owned by a crate other than `sc-db`, such as `word.*` or `bit.*`. Its owner is an extension definition that lists the section names and loads the value. | `db::ext::Extension` |
 | Fitted delay model | A delay plane per arc and output edge, `d = a + b·h + c·s + e·ln(s)`, with `h` the electrical effort (load over input capacitance) and `s` the input slew, plus the output slew line `s_out = f + g·h`. Fitted at lib build to the table model and used for fast estimation. | `db::library::Fit` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
+| Fixed cell | A library cell that the RTL instantiates, kept as it is in the Bit IR. Its pins are named by their index in the master. | `sc_bit::CellKind::Fixed` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
