@@ -15,6 +15,8 @@ flowchart LR
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
   ref -->|"gate-level netlists"| pin["Pinned designs"]
+  pin --> eq["Equivalence sign-off"]
+  src --> eq
 ```
 
 ## Pages, in reading order
@@ -26,5 +28,6 @@ flowchart LR
 5. [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/): the open reference flow for the benchmarks.
 6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
 7. [Benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/): the PULP benchmark suite, its targets and the elaboration results.
+8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

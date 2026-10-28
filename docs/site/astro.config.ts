@@ -83,6 +83,7 @@ export default defineConfig({
                 "design/frontend-and-synthesis/reference-synthesis",
                 "design/frontend-and-synthesis/pinned-designs",
                 "design/frontend-and-synthesis/benchmark-corpus",
+                "design/frontend-and-synthesis/equivalence",
               ],
             },
             {

@@ -506,3 +506,50 @@ title = "FakeRAM2.0"
 publisher = "ABKGroup"
 url = "https://github.com/ABKGroup/FakeRAM2.0"
 note = "BSD-3-Clause"
+
+# Equivalence checking
+
+[ric3-cav25]
+authors = ["Yuheng Su", "Qiusong Yang", "Yiwei Ci", "Tianjun Bu", "Ziyu Huang"]
+title = "The rIC3 Hardware Model Checker"
+venue = "Computer Aided Verification (CAV 2025), Lecture Notes in Computer Science"
+publisher = "Springer Nature Switzerland"
+pages = "185-199"
+year = 2025
+doi = "10.1007/978-3-031-98668-0_9"
+
+[ic3-vmcai11]
+authors = ["Aaron R. Bradley"]
+title = "SAT-Based Model Checking without Unrolling"
+venue = "Verification, Model Checking, and Abstract Interpretation (VMCAI 2011), Lecture Notes in Computer Science"
+publisher = "Springer Berlin Heidelberg"
+pages = "70-87"
+year = 2011
+doi = "10.1007/978-3-642-18275-4_7"
+
+[abc-cav10]
+authors = ["Robert Brayton", "Alan Mishchenko"]
+title = "ABC: An Academic Industrial-Strength Verification Tool"
+venue = "Computer Aided Verification (CAV 2010), Lecture Notes in Computer Science"
+publisher = "Springer Berlin Heidelberg"
+pages = "24-40"
+year = 2010
+doi = "10.1007/978-3-642-14295-6_5"
+
+[sby-docs]
+authors = ["YosysHQ"]
+title = "SymbiYosys (sby) Documentation: Reference for .sby file format"
+url = "https://yosyshq.readthedocs.io/projects/sby/en/latest/reference.html"
+note = "Repository YosysHQ/sby, docs/source/reference.rst at commit 79fc9eddca5e33a28cc2f2cd19c9825efd9a7255; nixpkgs package sby 0.70."
+
+[eqy-docs]
+authors = ["YosysHQ"]
+title = "Equivalence Checking with Yosys (EQY) Documentation"
+url = "https://yosyshq.readthedocs.io/projects/eqy/en/latest/"
+note = "Repository YosysHQ/eqy, docs/source (config.rst, strategies.rst, xprop.rst) at commit 33015166c47398dff1ac72a699f4212891bb0618."
+
+[ric3-repo]
+authors = ["Yuheng Su"]
+title = "rIC3 Hardware Model Checker (README and command-line help)"
+url = "https://github.com/gipsyh/rIC3"
+note = "Version 1.5.2, commit 4d638992d8b58f5ac0295e41c690878bd9326571."
