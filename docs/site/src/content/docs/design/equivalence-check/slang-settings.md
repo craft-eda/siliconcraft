@@ -9,7 +9,7 @@ The equivalence check and the frontend must elaborate with the same slang settin
 
 The frontend does not run the slang driver. The worker `sc-slang-worker` builds the slang option bags itself (`workers/slang/src/main.cpp`) from a request (`workers/slang/src/request.cpp`) and sends the elaborated design as an exchange. Each row states what the worker sets; the last column is the driver flag that gives the same effect.
 
-A row whose driver column says **no flag** has no driver flag, and the equivalence check refuses it instead of ignoring it. At the pin no row is of that kind. Four limits have no flag and need none, because the driver leaves them at the value the worker uses; they are marked "driver default".
+Four limits have no driver flag and need none, because the driver leaves them at the value the worker uses; they are marked "driver default".
 
 ## Settings that are always applied
 
@@ -87,5 +87,12 @@ None of these changes the elaborated design. They are listed so that nobody look
 - The worker reads sources and headers from the request under logical paths and denies itself every file access (Landlock). The driver reads files from disk; the equivalence side passes the same files.
 - The worker lets `` `include `` resolve only inside the bundle. An include that leaves the bundle is a worker error, so the frontend refuses such a design before the check.
 - The driver registers the `slang` comment directives `lint_off`, `lint_on`, `lint_save` and `lint_restore`. They change which warnings are shown, not the design.
+- **Diagnostic severities in the default compat mode.** The driver always applies `CompatSettings::configureDiagnostics` (`Driver.cpp`), and in the default mode it makes 41 diagnostics errors that slang reports as warnings. The worker applies that function only with `compat = vcs` (`collectDiags` in `emit.cpp`), where both agree; in the default mode it keeps slang's table, except that `Redefinition` and `RedefinitionDifferentType` are errors in every mode. So for a design with `compat = default` the driver refuses designs that the worker accepts with a warning, whenever one of the diagnostics below is raised. The equivalence check restores the worker's behaviour with `-Wno-error=<option>` for each option below (the driver option names of slang 12.1, `scripts/diagnostics.txt`); with `compat = vcs` it passes none of them. `redefinition` and `redefinition-different-type` need no flag, because both sides give an error.
+
+  | Driver options |
+  | --- |
+  | `bad-procedural-force`, `nonstandard-bare-assoc-pattern`, `cannot-index-scalar`, `clockvar-target-assign`, `string-int-concat`, `cross-ident-in-binsof`, `literal-leading-underscore`, `dpi-pure-task`, `duplicate-definition`, `dynamic-non-procedural`, `foreach-call-expr`, `format-empty-arg`, `format-too-many-args`, `implicit-port-type-mismatch`, `index-oob`, `initializer-required`, `member-impl-not-found`, `misplaced-trailing-separator`, `mixed-var-assigns`, `multiple-always-assigns`, `multiple-cont-assigns`, `nonstandard-constraint-block`, `nonstandard-hierarchical-cross`, `nonstandard-inside`, `nonstandard-string-concat`, `package-import-in-class`, `undefined-param-override`, `qualifiers-on-out-of-block`, `range-oob`, `range-select-reversed`, `range-width-oob`, `ref-arg-automatic`, `ref-arg-in-fork-join`, `nested-solve-before`, `specify-condition-expr`, `split-distweight-op`, `string-in-constraint`, `unknown-sys-name`, `virtual-arg-name-mismatch` |
+
+  A design that raises one of these is accepted by the worker with a warning, so a driver error from one of them is not a refusal reason of the frontend.
 - The worker exits with 0 when slang reports errors and sends them as diagnostics. The driver exits with a failure code. The equivalence check treats any slang error as a refusal.
 - The worker writes a note for each option that is on (`CompatModeApplied`, `UseBeforeDeclareAllowed`, `DefaultTimeScaleApplied`, `TranslateOffApplied`, `SynthesisDefineApplied`). The driver has none.
