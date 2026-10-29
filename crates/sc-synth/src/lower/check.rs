@@ -13,8 +13,8 @@
 //!   gate, the pins of each instance and fixed cell, and the next state of each flop and
 //!   latch. The next state is read from the pins and the present value, with the priority of
 //!   the Bit IR (asynchronous control, synchronous control, enable), and compared with
-//!   [`sc_word::reg_next_lanes`] and [`sc_word::latch_next_lanes`]; so a wrong polarity of a reset, a wrong
-//!   enable or a wrong clock is found.
+//!   [`sc_word::reg_next_lanes`] and [`sc_word::latch_next_lanes`]; so a wrong polarity of a
+//!   reset, a wrong enable or a wrong clock is found.
 //!
 //! The pairing of a value with its literals is the [`ValueMap`](super::ValueMap), which is
 //! exact, so no pairing key is needed. A free value that selects a `onehot_mux` is drawn
@@ -514,7 +514,10 @@ impl Module<'_> {
                 let p = wd * 64 + lane;
                 let want = next.bits[k as usize] >> lane & 1 == 1;
                 let info = bits.iter().find(|(j, _)| *j == k).map(|(_, i)| i);
-                let got = info.and_then(|i| next_state(i, values, p));
+                // A pin that was not simulated gives no value, as the word form decided.
+                let got = info
+                    .filter(|i| next_state_word(i, values, wd).is_some())
+                    .and_then(|i| next_state(i, values, p));
                 Ok(Some((format!("{what} bit {k}"), p, want, got, k)))
             }
         }

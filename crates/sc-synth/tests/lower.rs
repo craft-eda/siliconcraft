@@ -1768,3 +1768,52 @@ fn self_check_compares_care_bits_only() {
     let found = self_check(&ir, &l, 4, 1).unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// Many differences that show at different patterns of several words: the reports come by
+/// pattern, a value before the port that it drives, and stop at 16.
+#[test]
+fn self_check_reports_in_pattern_order_and_stops_at_sixteen() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = input(&mut ir, m, "x", 1);
+    let mut firsts = Vec::new();
+    for i in 0..40 {
+        // `a & r0 & .. & r5 & !n`: all zeros and all ones give 0, and replacing `a` by `x`
+        // differs only when the rest is 1 and `a` differs from `x`: about one pattern in 256.
+        let a = input(&mut ir, m, &format!("a{i}"), 1);
+        let mut args = vec![a];
+        for k in 0..6 {
+            args.push(input(&mut ir, m, &format!("r{i}_{k}"), 1));
+        }
+        let n = input(&mut ir, m, &format!("n{i}"), 1);
+        args.push(nary(&mut ir, m, OpKind::Not, &[n]));
+        let y = nary(&mut ir, m, OpKind::And, &args);
+        output(&mut ir, m, &format!("o{i}"), y);
+        firsts.push(a);
+    }
+    let mut l = lowered(&ir);
+    for a in firsts {
+        let (a_lit, x_lit) = (l.map.get(a).unwrap()[0], l.map.get(x).unwrap()[0]);
+        l.bit.replace_uses(a_lit, x_lit).unwrap();
+    }
+    let found = self_check(&ir, &l, 16, 7).unwrap();
+    assert_eq!(found.len(), 16, "{found:#?}");
+    let key = |d: &Diagnostic| {
+        let p = d.payload["pattern"].as_u64().unwrap();
+        (p, u8::from(d.payload.get("value").is_none()))
+    };
+    let keys: Vec<(u64, u8)> = found.iter().map(key).collect();
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+    assert_eq!(keys, sorted, "reports are by pattern, values before ports");
+    assert!(
+        keys.iter().any(|(p, _)| *p >= 64),
+        "a difference in a later word: {keys:?}"
+    );
+    assert!(keys.iter().any(|(_, s)| *s == 0) && keys.iter().any(|(_, s)| *s == 1));
+    let whats: std::collections::BTreeSet<&str> = found
+        .iter()
+        .map(|d| d.payload["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(whats.len(), 16, "each difference once: {whats:?}");
+}

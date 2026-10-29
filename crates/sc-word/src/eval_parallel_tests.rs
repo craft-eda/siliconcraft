@@ -458,6 +458,50 @@ struct Seen {
     partial: u32,
     /// Values with no care bit.
     unknown: u32,
+    /// Signed divide or remainder of the minimum value by -1, both known.
+    min_by_minus_one: u32,
+    /// Divide or remainder by a known zero of a known value.
+    zero_divisor: u32,
+    /// Shifts whose amount has a care mask that is neither full nor empty.
+    partial_amount: u32,
+}
+
+/// Counts the corner cases that the operands of `op` hit in one pattern.
+fn count_corners(ir: &WordIr, op: OpId, want: &[(ValueId, Val)], seen: &mut Seen) {
+    let kind = ir.op_kind(op);
+    let args = ir.op_args(op);
+    if args.len() != 2 {
+        return;
+    }
+    let get = |i: usize| want.iter().find(|(v, _)| *v == args[i]).map(|(_, x)| x);
+    let (Some(a), Some(b)) = (get(0), get(1)) else {
+        return;
+    };
+    let ones = |x: &Val| (0..x.bits.width()).all(|k| x.bits.bit(k));
+    let zero = |x: &Val| (0..x.bits.width()).all(|k| !x.bits.bit(k));
+    let min = |x: &Val| {
+        let w = x.bits.width();
+        x.bits.bit(w - 1) && (0..w - 1).all(|k| !x.bits.bit(k))
+    };
+    match kind {
+        OpKind::DivS | OpKind::ModS if a.is_known() && b.is_known() => {
+            if min(a) && ones(b) {
+                seen.min_by_minus_one += 1;
+            }
+            if zero(b) {
+                seen.zero_divisor += 1;
+            }
+        }
+        OpKind::DivU | OpKind::ModU if a.is_known() && b.is_known() && zero(b) => {
+            seen.zero_divisor += 1;
+        }
+        OpKind::Shl | OpKind::ShrU | OpKind::ShrS
+            if !b.is_known() && b.care.words().iter().any(|w| *w != 0) =>
+        {
+            seen.partial_amount += 1;
+        }
+        _ => {}
+    }
 }
 
 /// Runs `g` on 64 patterns through both evaluators and compares every value, and the next
@@ -516,6 +560,7 @@ fn compare(
             }
         }
         for op in g.ir.ops_of(g.m) {
+            count_corners(&g.ir, op, &want, seen);
             let (par_next, ref_next) = match g.ir.op_kind(op) {
                 OpKind::Reg => (reg_next_lanes(&g.ir, op, &got), reg_next(&g.ir, op, &want)),
                 OpKind::Latch => (
@@ -576,6 +621,21 @@ fn parallel_evaluator_equals_the_reference_on_random_modules() {
     assert!(missing.is_empty(), "no random module has {missing:?}");
     assert!(seen.partial >= 2000, "partial care masks: {}", seen.partial);
     assert!(seen.unknown >= 2000, "unknown values: {}", seen.unknown);
+    assert!(
+        seen.min_by_minus_one >= 5,
+        "minimum signed value by -1: {}",
+        seen.min_by_minus_one
+    );
+    assert!(
+        seen.zero_divisor >= 50,
+        "zero divisors: {}",
+        seen.zero_divisor
+    );
+    assert!(
+        seen.partial_amount >= 50,
+        "shift amounts with partial care: {}",
+        seen.partial_amount
+    );
 }
 
 #[test]
