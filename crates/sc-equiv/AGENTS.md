@@ -16,5 +16,5 @@ Layer 3, see `xtask/layers.toml`. The run API of formal equivalence: inputs, ver
 
 - `nix develop -c cargo nextest run -p sc-equiv`
 - Tests that need both `sc-equiv-model` and `sc-equiv-search` live in `tests/` of this crate, never in `sc-equiv-model`.
-- Feature `testing` holds fakes and `fuzz_one` entry points for other tests.
+- Feature `testing` holds `FakeRunner` (answers from a table, panics on a call not in it), `CountingMeter` and the other fakes and `fuzz_one` entry points for other tests.
 - Design pages: `design/equivalence-check/index.md`.

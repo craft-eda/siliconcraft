@@ -1,0 +1,192 @@
+//! Fakes for tests of this and other crates (feature `testing`).
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sc_api::diag::Diagnostic;
+
+use crate::budget::Meter;
+use crate::codes::{EQV0004, EQV0008};
+use crate::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
+
+/// A runner that answers from a table of (tool, args) to a result.
+///
+/// A call that is not in the table panics: it is a miss of the test harness, not a tool
+/// failure.
+#[derive(Debug, Default)]
+pub struct FakeRunner {
+    runs: BTreeMap<(Tool, Vec<OsString>), ProcessResult>,
+    identities: BTreeMap<Tool, ToolIdentity>,
+}
+
+impl FakeRunner {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Answer `tool` called with exactly `args` with `result`.
+    #[must_use]
+    pub fn with_run<S: Into<OsString>>(
+        mut self,
+        tool: Tool,
+        args: impl IntoIterator<Item = S>,
+        result: ProcessResult,
+    ) -> Self {
+        let args = args.into_iter().map(Into::into).collect();
+        self.runs.insert((tool, args), result);
+        self
+    }
+
+    /// Answer `identify(tool)` with `identity`. A tool without one is unavailable.
+    #[must_use]
+    pub fn with_identity(mut self, tool: Tool, identity: ToolIdentity) -> Self {
+        self.identities.insert(tool, identity);
+        self
+    }
+}
+
+impl Runner for FakeRunner {
+    fn identify(&self, tool: Tool) -> Result<ToolIdentity, Diagnostic> {
+        self.identities.get(&tool).cloned().ok_or_else(|| {
+            Diagnostic::new(EQV0008, format!("the fake runner has no tool {tool:?}"))
+        })
+    }
+
+    fn run(&self, inv: &Invocation, _limits: &Limits) -> Result<ProcessResult, Diagnostic> {
+        match self.runs.get(&(inv.tool, inv.args.clone())) {
+            Some(r) => Ok(r.clone()),
+            None => panic!(
+                "FakeRunner: no answer for {:?} with args {:?}",
+                inv.tool, inv.args
+            ),
+        }
+    }
+}
+
+/// A meter that stops once more than `limit` units are charged.
+#[derive(Debug)]
+pub struct CountingMeter {
+    limit: u64,
+    used: AtomicU64,
+}
+
+impl CountingMeter {
+    /// A meter that allows `limit` units.
+    #[must_use]
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: AtomicU64::new(0),
+        }
+    }
+
+    /// The units charged so far.
+    #[must_use]
+    pub fn used(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    fn over(&self, used: u64) -> Result<(), Diagnostic> {
+        if used > self.limit {
+            Err(Diagnostic::new(
+                EQV0004,
+                format!("budget of {} units spent ({used} charged)", self.limit),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Meter for CountingMeter {
+    fn charge(&self, units: u64) -> Result<(), Diagnostic> {
+        let before = self.used.fetch_add(units, Ordering::Relaxed);
+        self.over(before.saturating_add(units))
+    }
+
+    fn check(&self) -> Result<(), Diagnostic> {
+        self.over(self.used())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::runner::Capture;
+
+    fn inv(args: &[&str]) -> Invocation {
+        Invocation {
+            tool: Tool::SlangDriver,
+            args: args.iter().map(OsString::from).collect(),
+            cwd: PathBuf::from("."),
+            stdout: Capture::Memory { cap_bytes: 16 },
+            stderr: Capture::Memory { cap_bytes: 16 },
+        }
+    }
+
+    fn result(exit: i32, out: &str) -> ProcessResult {
+        ProcessResult {
+            exit: Some(exit),
+            stdout: out.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            truncated: false,
+            wall: Duration::ZERO,
+            peak_rss_bytes: None,
+            stopped: None,
+        }
+    }
+
+    const LIMITS: Limits = Limits {
+        time: Duration::from_secs(1),
+        memory_bytes: 1 << 20,
+    };
+
+    #[test]
+    fn fake_runner_answers_by_args() {
+        let r = FakeRunner::new()
+            .with_run(Tool::SlangDriver, ["a"], result(0, "first"))
+            .with_run(Tool::SlangDriver, ["b"], result(3, "second"));
+        let a = r.run(&inv(&["a"]), &LIMITS).unwrap();
+        assert_eq!((a.exit, a.stdout.as_slice()), (Some(0), &b"first"[..]));
+        let b = r.run(&inv(&["b"]), &LIMITS).unwrap();
+        assert_eq!((b.exit, b.stdout.as_slice()), (Some(3), &b"second"[..]));
+        let e = r.identify(Tool::Certifaiger).unwrap_err();
+        assert_eq!(e.code().as_str(), "EQV0008");
+        assert!(e.message.contains("Certifaiger"), "{}", e.message);
+    }
+
+    #[test]
+    #[should_panic(expected = "no answer for SlangDriver")]
+    fn fake_runner_unknown_call_panics() {
+        let r = FakeRunner::new().with_run(Tool::SlangDriver, ["a"], result(0, ""));
+        let _ = r.run(&inv(&["other"]), &LIMITS);
+    }
+
+    #[test]
+    #[should_panic(expected = "no answer for Certifaiger")]
+    fn fake_runner_other_tool_panics() {
+        let r = FakeRunner::new().with_run(Tool::SlangDriver, ["a"], result(0, ""));
+        let mut i = inv(&["a"]);
+        i.tool = Tool::Certifaiger;
+        let _ = r.run(&i, &LIMITS);
+    }
+
+    #[test]
+    fn counting_meter_stops_at_budget() {
+        let m = CountingMeter::new(10);
+        m.charge(4).unwrap();
+        m.charge(6).unwrap();
+        m.check().unwrap();
+        assert_eq!(m.used(), 10);
+        let e = m.charge(1).unwrap_err();
+        assert_eq!(e.code().as_str(), "EQV0004");
+        assert!(e.message.contains("10 units"), "{}", e.message);
+        assert_eq!(m.check().unwrap_err().code().as_str(), "EQV0004");
+    }
+}

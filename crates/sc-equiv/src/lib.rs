@@ -9,6 +9,8 @@ pub mod codes;
 pub mod outputs;
 pub mod run;
 pub mod runner;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod verdict;
 
 pub use sc_equiv_aig as aig;
