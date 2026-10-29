@@ -14,7 +14,7 @@ const FILE: &str = "fuzz.wir";
 
 /// The codes of the text reader; each has a span.
 const READER_CODES: &[&str] = &[
-    "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207",
+    "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207", "WRD0115",
 ];
 
 /// Parses `data` as text of the Word IR.
