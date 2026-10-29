@@ -28,6 +28,7 @@ sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-view = { path = "../sc-view" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-place = { path = "../sc-place" }
 sc-frontend = { path = "../sc-frontend" }

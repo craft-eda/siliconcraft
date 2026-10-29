@@ -2,6 +2,10 @@
 
 use sc_core::id::Epoch;
 use sc_db::HistoryState;
+use sc_view::{
+    error::{ErrorKind, ViewError},
+    limits::Limits,
+};
 
 /// Metadata for one committed transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,8 +28,21 @@ pub struct HistoryPage<'a> {
 }
 
 /// Returns a bounded page without exposing historical snapshots.
-#[must_use]
-pub fn page(state: HistoryState<'_>, offset: usize, limit: usize) -> HistoryPage<'_> {
+///
+/// # Errors
+/// Returns `InvalidParams` when the limit is zero or exceeds policy or protocol bounds.
+pub fn page<'a>(
+    state: HistoryState<'a>,
+    offset: usize,
+    limit: usize,
+    limits: &Limits,
+) -> Result<HistoryPage<'a>, ViewError> {
+    if limit == 0 || u64::try_from(limit).unwrap_or(u64::MAX) > limits.page_server_max.min(1024) {
+        return Err(ViewError::new(
+            ErrorKind::InvalidParams,
+            "limit exceeds the configured or protocol limit",
+        ));
+    }
     let start = offset.min(state.groups.len());
     let end = start.saturating_add(limit).min(state.groups.len());
     let entries = state.groups[start..end]
@@ -37,16 +54,34 @@ pub fn page(state: HistoryState<'_>, offset: usize, limit: usize) -> HistoryPage
             applied: start + index < state.applied,
         })
         .collect();
-    HistoryPage {
+    Ok(HistoryPage {
         entries,
-        next: (end < state.groups.len() && limit != 0).then_some(end),
-    }
+        next: (end < state.groups.len()).then_some(end),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sc_db::Db;
+
+    #[test]
+    fn invalid_history_page_limits_are_rejected() {
+        let db = Db::new();
+        let limits = Limits {
+            page_server_max: 3,
+            ..Limits::default()
+        };
+        for limit in [0, 4, usize::MAX] {
+            let error = page(db.history_state(), 0, limit, &limits).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidParams);
+            assert_eq!(
+                error.message,
+                "limit exceeds the configured or protocol limit"
+            );
+        }
+        assert!(page(db.history_state(), 0, 3, &limits).is_ok());
+    }
 
     #[test]
     fn pages_include_redo_metadata_and_commit_epochs() {
@@ -58,7 +93,7 @@ mod tests {
         t.add_module("b");
         let second = t.commit("second").epoch;
         db.undo().unwrap();
-        let a = page(db.history_state(), 0, 1);
+        let a = page(db.history_state(), 0, 1, &Limits::default()).unwrap();
         assert_eq!(
             a.entries,
             vec![HistoryEntry {
@@ -68,7 +103,7 @@ mod tests {
             }]
         );
         assert_eq!(a.next, Some(1));
-        let b = page(db.history_state(), a.next.unwrap(), 1);
+        let b = page(db.history_state(), a.next.unwrap(), 1, &Limits::default()).unwrap();
         assert_eq!(
             b.entries,
             vec![HistoryEntry {

@@ -695,6 +695,56 @@ mod tests {
     }
 
     #[test]
+    fn mixed_commits_undo_redo_union_ids_flags_and_geometry() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let start = db.snapshot().epoch;
+        let mut t = db.begin();
+        let module = t.add_module("other");
+        let net = t.add_net("wire", module).unwrap();
+        let pin = t.add_pin(inst, "p").unwrap();
+        t.connect(pin, Some(net)).unwrap();
+        t.place(inst, pt(40, -10), Orient::W, PlaceStatus::Placed)
+            .unwrap();
+        let first = t.commit("move and connect");
+        let expected_first = Dirty {
+            topology: true,
+            names: true,
+            insts: vec![inst],
+            nets: vec![net],
+            regions: vec![sc_core::geom::Rect::new(pt(-30, -10), pt(60, 27))],
+            ..Dirty::default()
+        };
+        assert_eq!(first.dirty, expected_first);
+        let mut t = db.begin();
+        t.set_die(Some(sc_core::geom::Rect::new(pt(-100, -200), pt(100, 200))))
+            .unwrap();
+        let second = t.commit("die");
+        let expected_second = Dirty {
+            floorplan: true,
+            regions: vec![sc_core::geom::Rect::new(pt(-100, -200), pt(100, 200))],
+            ..Dirty::default()
+        };
+        assert_eq!(second.dirty, expected_second);
+        let expected_union = Dirty {
+            topology: true,
+            names: true,
+            floorplan: true,
+            insts: vec![inst],
+            nets: vec![net],
+            regions: vec![sc_core::geom::Rect::new(pt(-100, -200), pt(100, 200))],
+            ..Dirty::default()
+        };
+        assert_eq!(db.changes_since(start), Some(expected_union.clone()));
+        let before_undo = db.snapshot().epoch;
+        assert_eq!(db.undo().unwrap().dirty, expected_second);
+        assert_eq!(db.undo().unwrap().dirty, expected_first);
+        assert_eq!(db.redo().unwrap().dirty, expected_first);
+        assert_eq!(db.redo().unwrap().dirty, expected_second);
+        assert_eq!(db.changes_since(before_undo), Some(expected_union));
+    }
+
+    #[test]
     fn missing_master_requires_full_invalidation() {
         let mut db = Db::new();
         let (_, inst) = with_inst(&mut db);

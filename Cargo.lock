@@ -3718,6 +3718,7 @@ dependencies = [
  "sc-place",
  "sc-sat",
  "sc-timing",
+ "sc-view",
  "sc-word",
  "sc-worker",
  "schemars",

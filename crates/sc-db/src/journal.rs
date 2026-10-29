@@ -687,17 +687,17 @@ impl Group {
 }
 
 #[cfg(test)]
-mod invalidation_tests {
+pub(crate) mod invalidation_tests {
     use super::*;
     use crate::checkpoint::{CheckpointError, sections::RawSection};
     use crate::ext::{ExtReader, ExtensionDef};
 
     #[derive(Debug)]
-    struct TestExtension;
+    pub(crate) struct TestExtension;
     fn load(_: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         unreachable!()
     }
-    static DEF: ExtensionDef = ExtensionDef {
+    pub(crate) static DEF: ExtensionDef = ExtensionDef {
         name: "test",
         about: "Test.",
         sections: &[],

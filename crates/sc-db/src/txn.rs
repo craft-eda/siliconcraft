@@ -2700,13 +2700,23 @@ mod tests {
         }
 
         #[test]
+        #[allow(
+            clippy::too_many_lines,
+            reason = "Exercise all journal operations in one transaction"
+        )]
         fn undo_restores_every_table() {
             let mut db = Db::new();
             let ([n0, _], [u0, u1]) = with_nets(&mut db);
             let before = db.snapshot().design;
+            let start_epoch = db.snapshot().epoch;
             let mut t = db.begin();
             let sub = t.add_module("sub");
             let top = ModuleId::new(0);
+            let u2 = t.add_inst("u2", top, M(sub)).unwrap();
+            t.set_master(u0, M(sub)).unwrap();
+            t.place(u0, pt(12, 20), Orient::W, PlaceStatus::Placed)
+                .unwrap();
+            t.set_top(Some(top)).unwrap();
             let n2 = t.add_net_bit("bus", Some(0), top).unwrap();
             let pin = t.add_pin(u0, "a").unwrap();
             t.connect(pin, Some(n2)).unwrap();
@@ -2719,6 +2729,7 @@ mod tests {
             t.add_row("r", "core", pt(0, 0), Orient::N, 5, pt(10, 0));
             t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
             let io = t.add_io_pin(port).unwrap();
+            t.set_io_pin_shape(io, None, rect(0, 0, 1, 2)).unwrap();
             t.place_io_pin(io, pt(0, 50), Orient::W, PlaceStatus::Fixed)
                 .unwrap();
             t.add_blockage(BlockageKind::PlacementPartial, rect(0, 0, 9, 9), 60.0, None)
@@ -2738,6 +2749,25 @@ mod tests {
             );
             t.set_libs(crate::libset::LibSet::load("tt", &[lib]).unwrap())
                 .unwrap();
+            t.add_constraints("constraints", vec![]).unwrap();
+            let dp = t.add_dp_region("dp");
+            let dp2 = t.add_dp_region("dp2");
+            t.set_inst_dp_region(u0, Some(dp2)).unwrap();
+            let _ = t.merge_dp_regions(dp, dp2).unwrap();
+            let _ = t.dissolve_dp_region(dp).unwrap();
+            t.set_extension(std::sync::Arc::new(
+                crate::journal::invalidation_tests::TestExtension,
+            ))
+            .unwrap();
+            t.remove_extension(&crate::journal::invalidation_tests::DEF);
+            let design = t.design();
+            let (x, y, orient, status) = (
+                design.insts.x.clone(),
+                design.insts.y.clone(),
+                design.insts.orient.clone(),
+                design.insts.status.clone(),
+            );
+            t.replace_place_columns(x, y, orient, status).unwrap();
             // Delete ops.
             let extra_row = t.add_row("gone", "core", pt(0, 9), Orient::N, 1, pt(10, 0));
             t.delete_row(extra_row).unwrap();
@@ -2759,10 +2789,25 @@ mod tests {
             t.delete_bus(bus).unwrap();
             t.delete_port(port).unwrap();
             t.delete_inst(u1).unwrap();
-            let _ = t.commit("everything");
+            let expected = crate::Dirty {
+                regions: vec![rect(0, 0, 100, 100)],
+                topology: true,
+                library: true,
+                names: true,
+                insts: vec![u0, u1, u2],
+                nets: vec![n0, n2, NetId::new(3)],
+                dp_regions: vec![dp, dp2],
+                extensions: vec!["test"],
+                all_placement: true,
+                floorplan: true,
+                constraints: true,
+            };
+            let change = t.commit("everything");
+            assert_eq!(change.dirty, expected);
+            assert_eq!(db.changes_since(start_epoch), Some(expected.clone()));
             let after = db.snapshot().design;
             assert!(!before.content_eq(&after));
-            db.undo().unwrap();
+            assert_eq!(db.undo().unwrap().dirty, expected);
             let undone = db.snapshot().design;
             assert!(before.content_eq(&undone));
             assert!(undone.libs.is_none());
@@ -2770,7 +2815,8 @@ mod tests {
             assert!(undone.regions.is_empty() && undone.groups.is_empty());
             assert!(undone.region_rects.is_empty());
             assert_eq!(undone.insts.group_of(u0), None);
-            db.redo().unwrap();
+            assert_eq!(db.redo().unwrap().dirty, expected);
+            assert_eq!(db.changes_since(change.epoch), Some(expected));
             let redone = db.snapshot().design;
             assert!(after.content_eq(&redone));
             assert!(redone.libs.is_some());
