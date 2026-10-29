@@ -135,3 +135,27 @@ fn encoder_respects_resolved_frame_and_json_limits() {
     };
     assert!(encode_frame(&frame, &limits).is_ok());
 }
+
+#[test]
+fn frame_quota_allows_partial_next_frame_at_every_split() {
+    let limits = Limits::default();
+    let frame = Frame {
+        kind: FrameKind::Tile,
+        request_id: 0,
+        payload: vec![1, 2, 3],
+    };
+    let bytes = encode_frame(&frame, &limits).unwrap();
+    for split in 1..bytes.len() {
+        let mut batch = bytes.repeat(8);
+        batch.extend_from_slice(&bytes[..split]);
+        let mut decoder = FrameDecoder::new(&limits);
+        let frames = decoder.feed(&batch).unwrap();
+        assert_eq!(frames, vec![frame.clone(); 8], "split {split}");
+        assert_eq!(
+            decoder.feed(&bytes[split..]).unwrap(),
+            vec![frame.clone()],
+            "split {split}"
+        );
+        decoder.finish().unwrap();
+    }
+}

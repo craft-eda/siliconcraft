@@ -215,18 +215,18 @@ impl FrameDecoder {
         let mut out = Vec::new();
         let mut pos = 0;
         while pos < bytes.len() {
-            if out.len() as u64 >= self.batch_limit {
-                self.failed = true;
-                self.header_len = 0;
-                self.payload = Vec::new();
-                return Err(err(
-                    ErrorKind::ResourceExhausted,
-                    "frame batch exceeds completed-frame limit; use feed_partial",
-                ));
-            }
             let (n, frame) = self.feed_partial(&bytes[pos..])?;
             pos += n;
             if let Some(frame) = frame {
+                if out.len() as u64 >= self.batch_limit {
+                    self.failed = true;
+                    self.header_len = 0;
+                    self.payload = Vec::new();
+                    return Err(err(
+                        ErrorKind::ResourceExhausted,
+                        "frame batch exceeds completed-frame limit; use feed_partial",
+                    ));
+                }
                 out.push(frame);
             }
         }
