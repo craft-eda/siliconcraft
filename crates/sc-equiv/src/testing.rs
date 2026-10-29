@@ -103,8 +103,13 @@ impl CountingMeter {
 
 impl Meter for CountingMeter {
     fn charge(&self, units: u64) -> Result<(), Diagnostic> {
-        let before = self.used.fetch_add(units, Ordering::Relaxed);
-        self.over(before.saturating_add(units))
+        let after = self
+            .used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |u| {
+                Some(u.saturating_add(units))
+            })
+            .map_or_else(|u| u, |before| before.saturating_add(units));
+        self.over(after)
     }
 
     fn check(&self) -> Result<(), Diagnostic> {
@@ -187,6 +192,15 @@ mod tests {
         let e = m.charge(1).unwrap_err();
         assert_eq!(e.code().as_str(), "EQV0004");
         assert!(e.message.contains("10 units"), "{}", e.message);
+        assert_eq!(m.check().unwrap_err().code().as_str(), "EQV0004");
+    }
+
+    #[test]
+    fn counting_meter_saturates_instead_of_wrapping() {
+        let m = CountingMeter::new(10);
+        assert_eq!(m.charge(u64::MAX).unwrap_err().code().as_str(), "EQV0004");
+        assert_eq!(m.charge(2).unwrap_err().code().as_str(), "EQV0004");
+        assert_eq!(m.used(), u64::MAX);
         assert_eq!(m.check().unwrap_err().code().as_str(), "EQV0004");
     }
 }

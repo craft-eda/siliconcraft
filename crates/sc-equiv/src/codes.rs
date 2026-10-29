@@ -145,10 +145,25 @@ mod tests {
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
         assert_eq!(seen.len(), 12);
-        let sev = |c: &Code| c.severity().unwrap();
-        assert_eq!(sev(&EQV0001), Severity::Note);
-        assert_eq!(sev(&EQV0010), Severity::Warning);
-        assert_eq!(sev(&EQV0011), Severity::Warning);
-        assert_eq!(sev(&EQV0012), Severity::Error);
+        let expected = [
+            (EQV0001, Severity::Note),
+            (EQV0002, Severity::Error),
+            (EQV0003, Severity::Error),
+            (EQV0004, Severity::Error),
+            (EQV0005, Severity::Error),
+            (EQV0006, Severity::Error),
+            (EQV0007, Severity::Error),
+            (EQV0008, Severity::Error),
+            (EQV0009, Severity::Error),
+            (EQV0010, Severity::Warning),
+            (EQV0011, Severity::Warning),
+            (EQV0012, Severity::Error),
+        ];
+        assert_eq!(expected.len(), CODES.len());
+        for (code, sev) in expected {
+            assert_eq!(code.severity(), Some(sev), "{}", code.as_str());
+            let info = CODES.iter().find(|c| c.code == code).unwrap();
+            assert_eq!(info.severity(), sev, "{}", code.as_str());
+        }
     }
 }
