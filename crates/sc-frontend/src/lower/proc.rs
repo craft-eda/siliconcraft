@@ -782,7 +782,8 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
 }
 
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
-/// extension or slice of constants.
+/// extension or slice of constants, or a `mux` or `onehot_mux` whose data inputs are all the
+/// same constant (the select is not looked at).
 fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
     enum Step {
         Enter(ValueId),
@@ -812,7 +813,7 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                     }
                     // A select between two arms that are the same constant is that constant,
                     // whatever the select is; the select itself is not looked at.
-                    OpKind::Mux => {
+                    OpKind::Mux | OpKind::OnehotMux => {
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().skip(1).map(Step::Enter));
                     }
@@ -835,12 +836,14 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                         }
                         lsb_first
                     }
-                    OpKind::Mux => {
-                        let (t, f) = (bits_of(get(1)?), bits_of(get(2)?));
-                        if t != f {
-                            return None;
+                    OpKind::Mux | OpKind::OnehotMux => {
+                        let first = bits_of(get(1)?);
+                        for i in 2..args.len() {
+                            if bits_of(get(i)?) != first {
+                                return None;
+                            }
                         }
-                        t
+                        first
                     }
                     OpKind::Replicate => {
                         let one = bits_of(get(0)?);
@@ -1032,7 +1035,7 @@ fn ff(
                 }
             }
         };
-    // The reset branch: straight-line constant assignments, run on an empty state.
+    // The reset branch, run on an empty state.
     let limit = cx.opts.unroll_limit;
     let mut reset_state = None;
     if let Some(rs) = reset_stmt {

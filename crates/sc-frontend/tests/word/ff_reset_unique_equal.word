@@ -1,0 +1,16 @@
+sc.word 1
+module "ff_reset_unique_equal" {
+  %0 = input "clk" : i1 loc "ff_reset_unique_equal.sv" 336..339
+  %1 = input "rst_n" : i1 loc "ff_reset_unique_equal.sv" 364..369
+  %2 = input "sel" : i2 loc "ff_reset_unique_equal.sv" 394..397
+  %3 = input "a" : i1 loc "ff_reset_unique_equal.sv" 422..423
+  %4 = input "c" : i1 loc "ff_reset_unique_equal.sv" 448..449
+  %5 = input "d" : i4 loc "ff_reset_unique_equal.sv" 474..475
+  %6 = not %1 : i1 loc "ff_reset_unique_equal.sv" 533..811
+  %7 = const 0x5 : i4 loc "ff_reset_unique_equal.sv" 533..811
+  %8 = reg "q[3:0]" %0, %5 rst async %6, %7 : i4 loc "ff_reset_unique_equal.sv" 533..811
+  %9 = const 0x7 : i4 loc "ff_reset_unique_equal.sv" 533..811
+  %10 = reg "b[3:0]" %0, %5 rst async %6, %9 : i4 loc "ff_reset_unique_equal.sv" 533..811
+  output "q" %8 loc "ff_reset_unique_equal.sv" 500..501
+  output "b" %10 loc "ff_reset_unique_equal.sv" 526..527
+}
