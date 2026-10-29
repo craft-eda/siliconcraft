@@ -1,0 +1,59 @@
+sc.word 1
+module "iface_pass_leaf" {
+  %0 = input "p.q" : i4 loc "iface_pass.sv" 345..346
+  %1 = input "x" : i8 loc "iface_pass.sv" 623..624
+  %2 = slice %1, 0 : i4 loc "iface_pass.sv" 643..660
+  output "p.d" %2 loc "iface_pass.sv" 326..327
+}
+module "iface_pass_mid" {
+  %0 = input "p.q" : i4 loc "iface_pass.sv" 345..346
+  %1 = input "x" : i8 loc "iface_pass.sv" 776..777
+  %2 = inst "iface_pass_leaf" "l" (%0, %1) : i4 loc "iface_pass.sv" 799..831
+  output "p.d" %2 loc "iface_pass.sv" 326..327
+}
+module "iface_pass_leaf__1" {
+  %0 = input "p.q" : i6 loc "iface_pass.sv" 345..346
+  %1 = input "x" : i8 loc "iface_pass.sv" 623..624
+  %2 = slice %1, 0 : i6 loc "iface_pass.sv" 643..660
+  output "p.d" %2 loc "iface_pass.sv" 326..327
+}
+module "iface_pass_mid__1" {
+  %0 = input "p.q" : i6 loc "iface_pass.sv" 345..346
+  %1 = input "x" : i8 loc "iface_pass.sv" 776..777
+  %2 = inst "iface_pass_leaf__1" "l" (%0, %1) : i6 loc "iface_pass.sv" 799..831
+  output "p.d" %2 loc "iface_pass.sv" 326..327
+}
+module "iface_pass_mon" {
+  %0 = input "p.d" : i4 loc "iface_pass.sv" 326..327
+  %1 = input "p.r" : i4 loc "iface_pass.sv" 364..365
+  %2 = input "p.q" : i4 loc "iface_pass.sv" 345..346
+  %3 = zext %1 : i8 loc "iface_pass.sv" 1038..1045
+  %4 = const 0x4 : i8 loc "iface_pass.sv" 1048..1049
+  %5 = add %3, %4 : i8 loc "iface_pass.sv" 1038..1049
+  output "y" %5 loc "iface_pass.sv" 912..913
+}
+module "iface_pass_mon__1" {
+  %0 = input "p.d" : i6 loc "iface_pass.sv" 326..327
+  %1 = input "p.r" : i6 loc "iface_pass.sv" 364..365
+  %2 = input "p.q" : i6 loc "iface_pass.sv" 345..346
+  %3 = zext %1 : i8 loc "iface_pass.sv" 1038..1045
+  %4 = const 0x6 : i8 loc "iface_pass.sv" 1048..1049
+  %5 = add %3, %4 : i8 loc "iface_pass.sv" 1038..1049
+  output "y" %5 loc "iface_pass.sv" 912..913
+}
+module "iface_pass" {
+  %0 = input "clk" : i1 loc "iface_pass.sv" 1098..1101
+  %1 = input "x" : i8 loc "iface_pass.sv" 1125..1126
+  %2 = const 0x1 : i4 loc "iface_pass.sv" 467..471
+  %3 = add %6, %2 : i4 loc "iface_pass.sv" 463..471
+  %4 = const 0x1 : i6 loc "iface_pass.sv" 467..471
+  %5 = add %7, %4 : i6 loc "iface_pass.sv" 463..471
+  %6 = reg "a.r[3:0]" %0, %8 : i4 loc "iface_pass.sv" 417..449
+  %7 = reg "b.r[5:0]" %0, %9 : i6 loc "iface_pass.sv" 417..449
+  %8 = inst "iface_pass_mid" "ma" (%3, %1) : i4 loc "iface_pass.sv" 1281..1314
+  %9 = inst "iface_pass_mid__1" "mb" (%5, %1) : i6 loc "iface_pass.sv" 1333..1366
+  %10 = inst "iface_pass_mon" "na" (%8, %6, %3) : i8 loc "iface_pass.sv" 1385..1423
+  %11 = inst "iface_pass_mon__1" "nb" (%9, %7, %5) : i8 loc "iface_pass.sv" 1442..1480
+  output "y4" %10 loc "iface_pass.sv" 1151..1153
+  output "y6" %11 loc "iface_pass.sv" 1178..1180
+}

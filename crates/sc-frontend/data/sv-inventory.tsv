@@ -525,6 +525,7 @@ implicit named port connection	hierarchy	1800-2023	1800-2023 23.3.2.3
 wildcard port connection	hierarchy	1800-2023	1800-2023 23.3.2.4	
 instance array	hierarchy	1800-2023	1800-2023 23.3.3.5	
 interface port connection	hierarchy	1800-2023	1800-2023 23.3.3.4	
+interface port array	hierarchy	1800-2023	1800-2023 23.3.3.5	
 library cell instance	hierarchy	1800-2023	1800-2023 23.3	
 ordered parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.1	
 named parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.2	
@@ -567,8 +568,10 @@ library map	hierarchy	1800-2023	1800-2023 33.3.1
 interface	interface	1800-2023	1800-2023 25.3	
 endinterface	interface	1800-2023	1800-2023 25.3	
 interface instance	interface	1800-2023	1800-2023 25.3	
+interface array	interface	1800-2023	1800-2023 25.3	
 port of an interface	interface	1800-2023	1800-2023 25.4	
 modport	interface	1800-2023	1800-2023 25.5	
+modport selection in a connection	interface	1800-2023	1800-2023 25.5.2	
 modport expression	interface	1800-2023	1800-2023 25.5.4	
 generic interface port	interface	1800-2023	1800-2023 25.3.3	
 interface task or function	interface	1800-2023	1800-2023 25.7	

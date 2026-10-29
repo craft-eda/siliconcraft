@@ -1,0 +1,29 @@
+sc.word 1
+module "iface_basic_src" {
+  %0 = input "clk" : i1 loc "iface_basic.sv" 553..556
+  %1 = input "d" : i8 loc "iface_basic.sv" 580..581
+  %2 = input "v" : i1 loc "iface_basic.sv" 599..600
+  %3 = input "bus.ready" : i1 loc "iface_basic.sv" 369..374
+  %4 = reg "bus.valid" %0, %2 : i1 loc "iface_basic.sv" 638..714
+  %5 = reg "bus.data[7:0]" %0, %1 : i8 loc "iface_basic.sv" 638..714
+  output "bus.valid" %4 loc "iface_basic.sv" 346..351
+  output "bus.data" %5 loc "iface_basic.sv" 392..396
+}
+module "iface_basic_snk" {
+  %0 = input "bus.valid" : i1 loc "iface_basic.sv" 346..351
+  %1 = input "bus.data" : i8 loc "iface_basic.sv" 392..396
+  %2 = const 0x1 : i1 loc "iface_basic.sv" 852..856
+  %3 = and %0, %2 : i1 loc "iface_basic.sv" 896..917
+  output "bus.ready" %2 loc "iface_basic.sv" 369..374
+  output "q" %1 loc "iface_basic.sv" 804..805
+  output "got" %3 loc "iface_basic.sv" 824..827
+}
+module "iface_basic" {
+  %0 = input "clk" : i1 loc "iface_basic.sv" 967..970
+  %1 = input "d" : i8 loc "iface_basic.sv" 994..995
+  %2 = input "v" : i1 loc "iface_basic.sv" 1013..1014
+  %3, %4 = inst "iface_basic_src" "s" (%0, %1, %2, %5) : i1, i8 loc "iface_basic.sv" 1126..1190
+  %5, %6, %7 = inst "iface_basic_snk" "k" (%3, %4) : i1, i8, i1 loc "iface_basic.sv" 1210..1261
+  output "q" %6 loc "iface_basic.sv" 1039..1040
+  output "got" %7 loc "iface_basic.sv" 1059..1062
+}

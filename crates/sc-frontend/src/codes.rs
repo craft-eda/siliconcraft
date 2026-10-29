@@ -248,6 +248,14 @@ pub const TRANSLATE_OFF_APPLIED: Code = Code::note("RTL0414");
 pub const SYNTHESIS_DEFINE_APPLIED: Code = Code::note("RTL0415");
 /// A hierarchical reference in logic that is synthesised.
 pub const HIER_REF: Code = Code::error("RTL0416");
+/// An interface port has no modport, so its signals have no direction.
+pub const IFACE_NO_MODPORT: Code = Code::error("RTL0417");
+/// An interface port is generic.
+pub const IFACE_GENERIC: Code = Code::error("RTL0418");
+/// Two interface ports of one module reach the same signal of an interface instance.
+pub const IFACE_ALIAS: Code = Code::error("RTL0419");
+/// An interface has an interface port.
+pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -937,7 +945,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HIER_REF,
         summary: "hierarchical reference in synthesised logic is not supported",
-        explanation: "A synthesised expression reads or writes a signal by a hierarchical name that reaches into another instance: a signal inside an instance (`u.sig`, `u.v[3].sig`), a signal of an enclosing instance or a signal reached from the root (IEEE 1800-2023 23.6 to 23.8). Hierarchical references are not synthesisable hardware, and the lowering works on one module and its ports, so the reference is refused. The message names the path as slang resolved it. Connect the signal through a port of the instance. A path that stays inside the module (a label of a generate block, an element of a loop generate, the name of the module itself) is a local name and raises nothing. A reference inside an assertion, an `initial` or `final` procedure, a system task call or a region that is not read (`translate_off`) raises nothing. A name through an interface port or an interface instance is the construct `hierarchical name`, `RTL0302`. Severity: error.",
+        explanation: "A synthesised expression reads or writes a signal by a hierarchical name that reaches into another instance: a signal inside an instance (`u.sig`, `u.v[3].sig`), a signal of an enclosing instance or a signal reached from the root (IEEE 1800-2023 23.6 to 23.8). Hierarchical references are not synthesisable hardware, and the lowering works on one module and its ports, so the reference is refused. The message names the path as slang resolved it. Connect the signal through a port of the instance. A path that stays inside the module (a label of a generate block, an element of a loop generate, the name of the module itself) is a local name and raises nothing. A reference inside an assertion, an `initial` or `final` procedure, a system task call or a region that is not read (`translate_off`) raises nothing. A name through an interface port or an interface instance to a signal of the interface is that signal, not a hierarchical reference. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_NO_MODPORT,
+        summary: "interface port without a modport",
+        explanation: "An interface port has no modport, neither in its declaration (`bus_if p`) nor in the connection (`.p(i.m)`). The frontend flattens an interface port into one port per signal, and the modport lists the signals and gives each its direction (IEEE 1800-2023 25.5, page 786), so a port without one has signals with no direction. The message names the port. Name a modport in the port declaration or in the connection. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_GENERIC,
+        summary: "generic interface port",
+        explanation: "A port is declared with the keyword `interface` and not with the name of an interface (IEEE 1800-2023 25.3.3, page 784), so it takes any interface and its declaration does not say which signals it has. The frontend flattens an interface port into one port per signal of the modport, from the declaration of the port. The message names the port. Name the interface in the port declaration. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_ALIAS,
+        summary: "two interface ports reach one signal",
+        explanation: "Two interface ports of one module are connected to the same interface instance, so a signal of the instance would be two ports of the module. The frontend gives each signal of an interface instance one port. The message names the second port. Connect the instance to one port of the module, or give the second port a different instance. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_OF_IFACE,
+        summary: "interface with an interface port",
+        explanation: "An interface has an interface port, so it is connected to another interface (IEEE 1800-2023 25.4, page 785). An interface is part of the module that declares it, and its signals are variables of that module, so an interface port of an interface has no module to cross. The message names the interface and the port. Severity: error.",
     },
     CodeInfo {
         code: DUP_VAR_NAME,
@@ -1101,6 +1129,10 @@ mod tests {
             (TRANSLATE_OFF_APPLIED, "note"),
             (SYNTHESIS_DEFINE_APPLIED, "note"),
             (HIER_REF, "error"),
+            (IFACE_NO_MODPORT, "error"),
+            (IFACE_GENERIC, "error"),
+            (IFACE_ALIAS, "error"),
+            (IFACE_OF_IFACE, "error"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),

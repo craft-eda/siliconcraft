@@ -1,0 +1,36 @@
+sc.word 1
+module "iface_array_tx" {
+  %0 = input "sel" : i2 loc "iface_array.sv" 396..399
+  %1 = input "x" : i4 loc "iface_array.sv" 423..424
+  %2 = slice %0, 0 : i1 loc "iface_array.sv" 521..527
+  %3 = const 0x0 : i4 loc "iface_array.sv" 592..593
+  %4 = add %1, %3 : i4 loc "iface_array.sv" 588..593
+  %5 = slice %0, 1 : i1 loc "iface_array.sv" 521..527
+  %6 = const 0x1 : i4 loc "iface_array.sv" 592..593
+  %7 = add %1, %6 : i4 loc "iface_array.sv" 588..593
+  output "ch[0].v" %2 loc "iface_array.sv" 263..264
+  output "ch[0].d" %4 loc "iface_array.sv" 280..281
+  output "ch[1].v" %5 loc "iface_array.sv" 263..264
+  output "ch[1].d" %7 loc "iface_array.sv" 280..281
+}
+module "iface_array_rx" {
+  %0 = input "ch[0].v" : i1 loc "iface_array.sv" 263..264
+  %1 = input "ch[0].d" : i4 loc "iface_array.sv" 280..281
+  %2 = input "ch[1].v" : i1 loc "iface_array.sv" 263..264
+  %3 = input "ch[1].d" : i4 loc "iface_array.sv" 280..281
+  %4 = add %1, %3 : i4 loc "iface_array.sv" 710..727
+  %5 = const 0x0 : i3 loc "iface_array.sv" 731..735
+  %6 = concat %5, %0 : i4 loc "iface_array.sv" 730..745
+  %7 = add %4, %6 : i4 loc "iface_array.sv" 710..745
+  %8 = const 0x0 : i3 loc "iface_array.sv" 749..753
+  %9 = concat %8, %2 : i4 loc "iface_array.sv" 748..763
+  %10 = add %7, %9 : i4 loc "iface_array.sv" 710..763
+  output "sum" %10 loc "iface_array.sv" 688..691
+}
+module "iface_array" {
+  %0 = input "sel" : i2 loc "iface_array.sv" 820..823
+  %1 = input "x" : i4 loc "iface_array.sv" 848..849
+  %2, %3, %4, %5 = inst "iface_array_tx" "t" (%0, %1) : i1, i4, i1, i4 loc "iface_array.sv" 926..978
+  %6 = inst "iface_array_rx" "r" (%2, %3, %4, %5) : i4 loc "iface_array.sv" 997..1036
+  output "sum" %6 loc "iface_array.sv" 874..877
+}

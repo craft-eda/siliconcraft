@@ -62,6 +62,22 @@ a table.
 - The element and field types of a type are below its own index.
 - A statement or expression that the schema cannot hold is a node `unsupported` that points
   into `constructs`.
+- Interfaces have no table. An interface instance is part of the module that declares it: its
+  variables and nets are variables of that module, named `<instance>.<signal>`
+  (`<instance>[<i>].<signal>` for an element of an array), its continuous assignments and
+  procedures are the module's, and each port of the interface (`clk`) is a continuous
+  assignment between its connection and the variable of the port (IEEE 1800-2023 25.3, page
+  781, and 25.4, page 785). An interface port is replaced, in the ports of the module and in
+  the connections of every instance, by one port for each signal of its modport, in the order of
+  the modport, named `<port>.<signal>` (`<port>[<i>].<signal>` for an element of an array port,
+  the elements of the connection going to the elements of the port by position, 23.3.3.5, page
+  748) and with the direction of the modport (25.5, page 786). An instance connects each of them
+  to the variable of its own module that stands for the signal, so a name through an interface
+  port or instance is a `ref` to that variable and no hierarchical name is sent. The interface
+  that is connected, with its parameter values and its modport, is part of the shape of a
+  module, so two instances with interfaces of different parameters are two modules. A signal
+  that a modport lists but a variable cannot hold is a record of its own (`modport expression`,
+  `inout`, `ref port`, `interface task or function`) and is left out of the ports on both sides.
 
 # Rules checked after parsing
 
@@ -200,7 +216,9 @@ and `PositionalConnectionToUndefinedModule` (a connection to an undefined module
 pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module),
 `HierarchicalReference` (a read or write by a hierarchical name into another instance, up or down, in
 logic that is not ignored; a path inside the module is a local name; the message names the path, with `^.` for each step up; a name
-through an interface port or instance is the construct record `hierarchical name` instead)
+through an interface port or instance to a signal of the interface is that signal's variable, and one to anything else is the construct record `hierarchical name`),
+`InterfacePortNoModport` (an interface port that names no modport, in its declaration or in the connection, so its signals have no direction), `GenericInterfacePort` (a port declared with the keyword `interface`),
+`InterfacePortAlias` (two interface ports of one module that reach the same signal of an interface instance), `InterfaceOfInterface` (an interface that has an interface port)
 and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.

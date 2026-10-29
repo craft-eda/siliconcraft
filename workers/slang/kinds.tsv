@@ -152,14 +152,14 @@ SymbolKind	Genvar	hierarchy	genvar	yes
 SymbolKind	Instance	hierarchy	module instance	yes
 SymbolKind	InstanceArray	hierarchy	instance array	yes
 SymbolKind	InstanceBody	hierarchy	module	yes
-SymbolKind	InterfacePort	hierarchy	interface port connection	no
+SymbolKind	InterfacePort	hierarchy	interface port connection	yes
 SymbolKind	Iterator	statement	foreach	yes
 SymbolKind	LetDecl	expression	let call	no
 SymbolKind	LocalAssertionVar	verification	sequence local variable	no
 SymbolKind	MethodPrototype	subroutine	parameterized subroutine	no
-SymbolKind	Modport	interface	modport	no
+SymbolKind	Modport	interface	modport	yes
 SymbolKind	ModportClocking	interface	clocking block in modport	no
-SymbolKind	ModportPort	interface	modport	no
+SymbolKind	ModportPort	interface	modport	yes
 SymbolKind	MultiPort	hierarchy	port with several internal ports	no
 SymbolKind	Net	declaration	net declaration	yes
 SymbolKind	NetAlias	procedure	alias	no

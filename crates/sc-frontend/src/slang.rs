@@ -6,10 +6,10 @@ use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{
-    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, HIER_REF, INCLUDE_CHAIN, INCLUDE_OUTSIDE,
-    NO_SANDBOX, SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING,
-    SYNTHESIS_DEFINE_APPLIED, TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, USE_BEFORE_DECLARE,
-    WORKER_CANNOT,
+    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
+    IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX, SLANG_CUT,
+    SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, SYNTHESIS_DEFINE_APPLIED,
+    TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, USE_BEFORE_DECLARE, WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, SlangOptions, bundle};
@@ -139,6 +139,10 @@ fn error_code(name: &str) -> sc_api::diag::Code {
         "ParameterOnLibraryCell" => CELL_PARAMS,
         "UnsupportedByWorker" => WORKER_CANNOT,
         "HierarchicalReference" => HIER_REF,
+        "InterfacePortNoModport" => IFACE_NO_MODPORT,
+        "GenericInterfacePort" => IFACE_GENERIC,
+        "InterfacePortAlias" => IFACE_ALIAS,
+        "InterfaceOfInterface" => IFACE_OF_IFACE,
         _ => SLANG_ERROR,
     }
 }

@@ -253,6 +253,10 @@ fn each_worker_diagnostic_has_its_own_code() {
         ("ParameterOnLibraryCell", "RTL0407"),
         ("UnsupportedByWorker", "RTL0408"),
         ("HierarchicalReference", "RTL0416"),
+        ("InterfacePortNoModport", "RTL0417"),
+        ("GenericInterfacePort", "RTL0418"),
+        ("InterfacePortAlias", "RTL0419"),
+        ("InterfaceOfInterface", "RTL0420"),
     ] {
         let mut ex = good_exchange();
         ex.diags.push(SlangDiag {

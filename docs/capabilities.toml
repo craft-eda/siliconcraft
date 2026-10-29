@@ -279,7 +279,7 @@ need = "Elaborate RTL with parameters, generate, interfaces"
 reference = "Yosys read_verilog (yosys-slang optional)"
 status = "done"
 issues = [66]
-note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR"
+note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR; interface instances and ports are flattened into their signals at the port boundary"
 
 [[capability]]
 area = "RTL frontend and elaboration"

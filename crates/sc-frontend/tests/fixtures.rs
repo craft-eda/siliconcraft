@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 105] = [
+const CASES: [&str; 113] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -38,6 +38,14 @@ const CASES: [&str; 105] = [
     "hier_ref_up",
     "hier_ref_write",
     "hier_uniquify",
+    "iface_alias",
+    "iface_array",
+    "iface_basic",
+    "iface_generic",
+    "iface_mismatch",
+    "iface_nomodport",
+    "iface_of_iface",
+    "iface_pass",
     "ignored_blocks",
     "include_abs",
     "include_abs_here",
@@ -123,11 +131,16 @@ const CASES: [&str; 105] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 29] = [
+const ERROR_CASES: [&str; 34] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
     "hier_ref_write",
+    "iface_alias",
+    "iface_generic",
+    "iface_mismatch",
+    "iface_nomodport",
+    "iface_of_iface",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -1145,17 +1158,134 @@ fn a_hierarchical_reference_in_ignored_code_raises_nothing() {
     assert!(!names.iter().any(|n| n == "hierarchical name"), "{names:?}");
 }
 
-/// A member of an interface keeps the construct `hierarchical name`; it is not the error for a
-/// read into another instance.
+/// A member of an interface instance of the module is a variable of the module: no error for a
+/// read into another instance, no construct record, and the variable is named after the
+/// instance.
 #[test]
-fn an_interface_member_is_still_the_construct() {
+fn an_interface_member_is_a_variable_of_the_module() {
     assert!(diag("hier_ref_interface", "HierarchicalReference").is_none());
-    let n = fixture("hier_ref_interface")
-        .constructs
+    let ex = fixture("hier_ref_interface");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let top = ex.modules.last().expect("the top");
+    let names: Vec<&str> = top.vars.iter().map(|v| v.name.as_str()).collect();
+    assert!(names.contains(&"i.v"), "{names:?}");
+}
+
+/// The signals of a modport are the ports of the module, in the order of the modport, with the
+/// direction of the modport; an instance connects each of them, and the interface instance of
+/// the top is a set of variables named after it.
+#[test]
+fn interface_ports_are_flattened_to_the_signals_of_the_modport() {
+    let ex = fixture("iface_basic");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let ports = |def: &str| -> Vec<(String, String)> {
+        let m = ex.modules.iter().find(|m| m.def == def).expect(def);
+        m.ports
+            .iter()
+            .map(|p| (p.name.clone(), format!("{:?}", p.dir)))
+            .collect()
+    };
+    let pair = |n: &str, d: &str| (n.to_owned(), d.to_owned());
+    assert_eq!(
+        ports("iface_basic_src"),
+        [
+            pair("clk", "In"),
+            pair("d", "In"),
+            pair("v", "In"),
+            pair("bus.valid", "Out"),
+            pair("bus.data", "Out"),
+            pair("bus.ready", "In"),
+        ]
+    );
+    assert_eq!(
+        ports("iface_basic_snk"),
+        [
+            pair("bus.valid", "In"),
+            pair("bus.data", "In"),
+            pair("bus.ready", "Out"),
+            pair("q", "Out"),
+            pair("got", "Out"),
+        ]
+    );
+    let top = ex.modules.last().expect("the top");
+    let names: Vec<&str> = top.vars.iter().map(|v| v.name.as_str()).collect();
+    for want in ["b.clk", "b.valid", "b.ready", "b.data"] {
+        assert!(names.contains(&want), "{want} not in {names:?}");
+    }
+    // One connection for each port of the callee, an interface signal for each signal.
+    for (inst, callee) in top.insts.iter().zip(["iface_basic_src", "iface_basic_snk"]) {
+        let m = &ex.modules[inst.module.expect("module") as usize];
+        assert_eq!(m.def, callee);
+        assert_eq!(inst.conns.len(), m.ports.len(), "{callee}");
+        assert!(inst.conns.iter().all(Option::is_some), "{callee}");
+    }
+}
+
+/// The elements of an interface array port are `ch[0].v`, `ch[1].v` and so on, in the order of
+/// the elements, each with the signals of the modport.
+#[test]
+fn interface_array_ports_have_one_port_per_element_and_signal() {
+    let ex = fixture("iface_array");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let rx = ex
+        .modules
         .iter()
-        .filter(|c| c.name == "hierarchical name")
-        .count();
-    assert_eq!(n, 2);
+        .find(|m| m.def == "iface_array_rx")
+        .expect("rx");
+    let names: Vec<&str> = rx.ports.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["ch[0].v", "ch[0].d", "ch[1].v", "ch[1].d", "sum"]);
+    let top = ex.modules.last().expect("the top");
+    let vars: Vec<&str> = top.vars.iter().map(|v| v.name.as_str()).collect();
+    for want in ["bus[0].v", "bus[0].d", "bus[1].v", "bus[1].d"] {
+        assert!(vars.contains(&want), "{want} not in {vars:?}");
+    }
+}
+
+/// Two instances of an interface with different parameters give two modules of each module
+/// that has a port of it, and a parameter read through the port is a constant.
+#[test]
+fn interface_parameters_split_the_modules_and_fold() {
+    let ex = fixture("iface_pass");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    for def in ["iface_pass_leaf", "iface_pass_mid", "iface_pass_mon"] {
+        let n = ex.modules.iter().filter(|m| m.def == def).count();
+        assert_eq!(n, 2, "{def}");
+    }
+    // The interface has its own register and assignment: they run in the top.
+    let top = ex.modules.last().expect("the top");
+    let vars: Vec<&str> = top.vars.iter().map(|v| v.name.as_str()).collect();
+    for want in ["a.r", "b.r"] {
+        assert!(vars.contains(&want), "{want} not in {vars:?}");
+    }
+    assert_eq!(top.procs.len(), 2);
+}
+
+/// An interface port with no modport has signals with no direction, and a generic interface
+/// port has no signals in its declaration: each is an error of the worker with its own name and
+/// the port in the message.
+#[test]
+fn unsupported_interface_ports_are_errors_with_their_own_names() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let (sev, msg) = diag("iface_nomodport", "InterfacePortNoModport").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("interface port `p` has no modport"), "{msg}");
+    assert!(diag("iface_nomodport", "GenericInterfacePort").is_none());
+    let (sev, msg) = diag("iface_generic", "GenericInterfacePort").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("interface port `p` is generic"), "{msg}");
+    assert!(diag("iface_generic", "InterfacePortNoModport").is_none());
+    let (sev, msg) = diag("iface_alias", "InterfacePortAlias").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("interface port `m` reaches"), "{msg}");
+    let (sev, msg) = diag("iface_of_iface", "InterfaceOfInterface").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(
+        msg.contains("interface `iface_of_iface_out` has an interface port `x`"),
+        "{msg}"
+    );
+    // slang itself refuses an array port connected to an array of another size.
+    let (sev, _) = diag("iface_mismatch", "PortConnDimensionsMismatch").expect("slang's error");
+    assert_eq!(sev, DiagSeverity::Error);
 }
 
 /// The regions between translate-off comments are not read and are counted in a note; with the

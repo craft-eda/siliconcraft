@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -244,6 +245,9 @@ struct Mod {
     std::vector<const SubroutineSymbol*> subQueue;
     size_t subDone = 0;
     std::unordered_map<const Expression*, bool> constMemo;
+    // The interface instances declared in the module, with their full names, in order.
+    std::vector<std::pair<const InstanceSymbol*, std::string>> ifaceInsts;
+    std::unordered_map<const InstanceSymbol*, std::string> ifaceName;
 };
 
 // One instance shape: the representative body and its place in the table.
@@ -460,8 +464,29 @@ private:
                      const std::function<void(const Symbol&, const std::string&)>& f);
     std::unordered_map<const Symbol*, std::string> instName_;
     void emitLibraryCell(const UninstantiatedDefSymbol& u);
-    std::vector<const PortSymbol*> portSymbols(const InstanceBodySymbol& body, const Sp& sp,
-                                               bool record);
+    // A port of the module as the body lists it: an ordinary port, or an interface port that
+    // is flattened into the signals of its modport.
+    struct PortEntry {
+        const PortSymbol* port = nullptr;
+        const InterfacePortSymbol* iface = nullptr;
+    };
+    std::vector<PortEntry> portEntries(const InstanceBodySymbol& body, const Sp& sp, bool record);
+    // One signal of an interface port: its name, its direction at the port and the variable
+    // or net of the interface instance that it stands for.
+    struct IfaceMember {
+        std::string name;
+        ArgumentDirection dir;
+        const Symbol* sym;
+    };
+    // The signals of every interface port of a body, in port order. With `inst` the
+    // connections are the ones of that instance, else the ones of the body itself.
+    std::vector<std::pair<const InterfacePortSymbol*, std::vector<IfaceMember>>> ifacePorts(
+        const InstanceBodySymbol& body, const InstanceSymbol* inst, bool record);
+    void ifaceLeaves(const Symbol& conn, std::span<const ConstantRange> dims, const std::string& name,
+                     std::vector<std::pair<std::string, const InstanceSymbol*>>& out, bool& ok);
+    std::string connKey(const Symbol* conn);
+    uint32_t refNode(uint32_t var, const Sp& sp);
+    void emitInterfaceInstance(const InstanceSymbol& inst);
     struct D {
         int64_t file = -1;
         uint32_t start = 0, end = 0;
@@ -949,6 +974,10 @@ bool Emitter::constTree(const Expression& e) {
         r = k == SymbolKind::Parameter || k == SymbolKind::EnumValue;
         break;
     }
+    case ExpressionKind::HierarchicalValue:
+        // A parameter of an interface, read through a port or an instance of it.
+        r = e.as<HierarchicalValueExpression>().symbol.kind == SymbolKind::Parameter;
+        break;
     case ExpressionKind::UnaryOp: {
         auto& u = e.as<UnaryExpression>();
         r = unaryName(u.op) && constTree(u.operand());
@@ -1078,12 +1107,31 @@ uint32_t Emitter::exprInner(const Expression& e) {
         // itself give a path that stays in this module: the symbol is one of its own, and it
         // reads like a local name (IEEE 1800-2023 23.6).
         if (m_.varOf.count(&hv.symbol)) return emitNamed(hv, e);
+        // A signal of an interface, reached through a port or an instance of the interface
+        // that this module declares or is connected to, is a variable of this module
+        // (`ifacePorts`, `emitModule`). The modport port that a name through a modport finds
+        // stands for the signal behind it.
+        if (hv.symbol.kind == SymbolKind::ModportPort) {
+            if (auto* t = hv.symbol.as<ModportPortSymbol>().internalSymbol) {
+                auto v = m_.varOf.find(t);
+                if (v != m_.varOf.end()) {
+                    if (m_.unsupSym.count(t)) return pushUnsup(m_.unsupSym.at(t), tyOrPlaceholder(*e.type), sp);
+                    auto ty = typeOf(*e.type);
+                    if (!ty) return unsupExpr(e, "SymbolKind", toString(hv.symbol.kind));
+                    return refNode(v->second, sp);
+                }
+            }
+        }
+        // What is left is a name through an interface that is not a signal of this module, or a
+        // read into another instance. A path through a module instance, or up, is the second.
         bool viaInterface = hv.ref.isViaIfacePort();
-        for (auto& el : hv.ref.path)
-            if (el.symbol->kind == SymbolKind::Instance &&
-                el.symbol->as<InstanceSymbol>().isInterface())
-                viaInterface = true;
-        if (viaInterface) return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+        bool intoModule = hv.ref.upwardCount > 0;
+        for (auto& el : hv.ref.path) {
+            if (el.symbol->kind != SymbolKind::Instance) continue;
+            if (el.symbol->as<InstanceSymbol>().isInterface()) viaInterface = true;
+            else intoModule = true;
+        }
+        if (viaInterface && !intoModule) return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
         return bail(e, "HierarchicalReference",
                     "hierarchical reference `" + hierPath(hv.ref) +
                         "` in synthesised logic is not supported (it reaches into another instance); connect the signal through a port");
@@ -2499,7 +2547,16 @@ std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
         else if (p->symbol.kind == SymbolKind::TypeParameter)
             key += typeKey(p->symbol.as<TypeParameterSymbol>().targetType.getType());
     }
-    return key + ")";
+    key += ")";
+    // The signals of an interface port are ports of the module, so the interface that is
+    // connected and its modport are part of the shape.
+    for (auto* p : body.getPortList()) {
+        if (p->kind != SymbolKind::InterfacePort) continue;
+        auto conn = p->as<InterfacePortSymbol>().getConnection();
+        key += "|" + std::string(p->name) + ":" + connKey(conn.first) + "." +
+               std::string(conn.second ? conn.second->name : std::string_view());
+    }
+    return key;
 }
 
 void Emitter::collectShapes() {
@@ -2526,22 +2583,194 @@ void Emitter::collectShapes() {
 }
 
 // The ports that the exchange holds, for a module and for every instance of it. A port that
-// cannot be held is left out on both sides and, once per module (`record`), is a record.
-std::vector<const PortSymbol*> Emitter::portSymbols(const InstanceBodySymbol& body, const Sp& sp,
-                                                    bool record) {
-    std::vector<const PortSymbol*> out;
+// cannot be held is left out on both sides and, once per module (`record`), is a record. An
+// interface port stays in its place and is flattened by `ifacePorts`.
+std::vector<Emitter::PortEntry> Emitter::portEntries(const InstanceBodySymbol& body, const Sp& sp,
+                                                     bool record) {
+    std::vector<PortEntry> out;
     for (auto* p : body.getPortList()) {
         if (p->kind == SymbolKind::Port) {
             auto& q = p->as<PortSymbol>();
-            if (q.internalSymbol) out.push_back(&q);
+            if (q.internalSymbol) out.push_back({&q, nullptr});
             else if (record) useAttr("port:no symbol", spanOfSym(q));
         } else if (p->kind == SymbolKind::MultiPort) {
             if (record) useAttr("port:multi", spanOfSym(*p));
+        } else if (p->kind == SymbolKind::InterfacePort) {
+            out.push_back({nullptr, &p->as<InterfacePortSymbol>()});
         } else if (record) {
             useKind("SymbolKind", toString(p->kind), sp);
         }
     }
     return out;
+}
+
+// The leaf instances of an interface connection, each with the name of the port element:
+// `p` for a scalar port, `p[3]` for an element of an array port. The elements of the
+// connection go to the elements of the port by position, the left one first.
+void Emitter::ifaceLeaves(const Symbol& conn, std::span<const ConstantRange> dims,
+                          const std::string& name,
+                          std::vector<std::pair<std::string, const InstanceSymbol*>>& out,
+                          bool& ok) {
+    if (dims.empty()) {
+        if (conn.kind == SymbolKind::Instance && conn.as<InstanceSymbol>().isInterface())
+            out.emplace_back(name, &conn.as<InstanceSymbol>());
+        else
+            ok = false;
+        return;
+    }
+    if (conn.kind != SymbolKind::InstanceArray) {
+        ok = false;
+        return;
+    }
+    auto& a = conn.as<InstanceArraySymbol>();
+    if (a.elements.size() != dims[0].width()) {
+        ok = false;
+        return;
+    }
+    int32_t step = dims[0].left <= dims[0].right ? 1 : -1;
+    int32_t idx = dims[0].left;
+    for (auto* el : a.elements) {
+        ifaceLeaves(*el, dims.subspan(1), name + "[" + std::to_string(idx) + "]", out, ok);
+        idx += step;
+    }
+}
+
+// The signals of the interface ports of a body, in the order of the ports. The signals of a
+// port are the ports of its modport, in the order of the modport, with the direction of the
+// modport; an interface array gives them for each element. Nothing else of the interface
+// crosses the port, so the module has one port per signal and no hierarchical name.
+std::vector<std::pair<const InterfacePortSymbol*, std::vector<Emitter::IfaceMember>>>
+Emitter::ifacePorts(const InstanceBodySymbol& body, const InstanceSymbol* inst, bool record) {
+    std::vector<std::pair<const InterfacePortSymbol*, std::vector<IfaceMember>>> out;
+    std::unordered_set<const Symbol*> seen;
+    for (auto* p : body.getPortList()) {
+        if (p->kind != SymbolKind::InterfacePort) continue;
+        auto& port = p->as<InterfacePortSymbol>();
+        Sp ps = spanOfSym(port);
+        out.emplace_back(&port, std::vector<IfaceMember>());
+        auto& members = out.back().second;
+        InterfacePortSymbol::IfaceConn conn;
+        if (inst) {
+            const PortConnection* pc = inst->getPortConnection(port);
+            if (pc) conn = pc->getIfaceConn();
+        } else {
+            conn = port.getConnection();
+        }
+        // An unconnected port is slang's error; it has no signals.
+        if (!conn.first) continue;
+        if (port.isGeneric) {
+            if (record)
+                addError("GenericInterfacePort",
+                         "the interface port `" + std::string(port.name) +
+                             "` is generic (`interface`); name the interface in the port declaration",
+                         ps);
+            continue;
+        }
+        if (!conn.second) {
+            if (record)
+                addError("InterfacePortNoModport",
+                         "the interface port `" + std::string(port.name) +
+                             "` has no modport, so its signals have no direction; name a modport in the port declaration or in the connection",
+                         ps);
+            continue;
+        }
+        std::vector<ConstantRange> dims;
+        if (auto r = port.getDeclaredRange()) dims.assign(r->begin(), r->end());
+        std::vector<std::pair<std::string, const InstanceSymbol*>> leaves;
+        bool ok = true;
+        ifaceLeaves(*conn.first, dims, std::string(port.name), leaves, ok);
+        std::string modport(conn.second->name);
+        bool clash = false;
+        std::vector<IfaceMember> mine;
+        if (ok) {
+            for (auto& [leafName, leaf] : leaves) {
+                const Symbol* mps = leaf->body.find(modport);
+                if (!mps || mps->kind != SymbolKind::Modport) {
+                    ok = false;
+                    break;
+                }
+                for (auto& m : mps->as<ModportSymbol>().members()) {
+                    if (m.kind != SymbolKind::ModportPort) {
+                        if (m.kind == SymbolKind::Subroutine || m.kind == SymbolKind::MethodPrototype) {
+                            if (record) addConstruct("interface", "interface task or function", spanOfSym(m));
+                            continue;
+                        }
+                        const KindRow* row = findKind("SymbolKind", toString(m.kind));
+                        if (!row) missingKind("SymbolKind", toString(m.kind));
+                        if (!row->yes && record) addConstruct(row->context, row->name, spanOfSym(m));
+                        continue;
+                    }
+                    auto& mp = m.as<ModportPortSymbol>();
+                    Sp ms = spanOfSym(mp);
+                    if (!mp.internalSymbol) {
+                        if (record) addConstruct("interface", "modport expression", ms);
+                        continue;
+                    }
+                    if (mp.direction == ArgumentDirection::InOut) {
+                        if (record) addConstruct("hierarchy", "inout", ms);
+                        continue;
+                    }
+                    if (mp.direction == ArgumentDirection::Ref) {
+                        if (record) addConstruct("hierarchy", "ref port", ms);
+                        continue;
+                    }
+                    if (mp.internalSymbol->kind != SymbolKind::Variable &&
+                        mp.internalSymbol->kind != SymbolKind::Net) {
+                        if (record) addConstruct("interface", "interface task or function", ms);
+                        continue;
+                    }
+                    if (!seen.insert(mp.internalSymbol).second) {
+                        clash = true;
+                        continue;
+                    }
+                    mine.push_back({leafName + "." + std::string(mp.name), mp.direction,
+                                    mp.internalSymbol});
+                }
+            }
+        }
+        if (!ok) {
+            if (record)
+                addError("UnsupportedByWorker",
+                         "the instances connected to the interface port `" + std::string(port.name) +
+                             "` do not match its array dimensions or its modport `" + modport +
+                             "` (slang reports a mismatch itself)",
+                         ps);
+            continue;
+        }
+        if (clash) {
+            if (record)
+                addError("InterfacePortAlias",
+                         "the interface port `" + std::string(port.name) +
+                             "` reaches an interface instance that another port of the module reaches too; one instance can be connected to one port of a module",
+                         ps);
+            continue;
+        }
+        members = std::move(mine);
+    }
+    return out;
+}
+
+// The key of an interface connection: the shape of the interface instance, or the count and
+// the shape of the first element of an array.
+std::string Emitter::connKey(const Symbol* conn) {
+    if (!conn) return "-";
+    if (conn->kind == SymbolKind::Instance) return shapeKey(conn->as<InstanceSymbol>().body);
+    if (conn->kind == SymbolKind::InstanceArray) {
+        auto& a = conn->as<InstanceArraySymbol>();
+        if (a.elements.empty()) return "[0]";
+        return "[" + std::to_string(a.elements.size()) + "]" + connKey(a.elements[0]);
+    }
+    return "?";
+}
+
+uint32_t Emitter::refNode(uint32_t var, const Sp& sp) {
+    uint32_t ty = m_.vars[var].ty;
+    return push({Node::Plain,
+                 simpleExpr("ref", [&](JsonWriter& w) {
+                     w.key("var");
+                     w.u64(var);
+                 }, ty, sp),
+                 ty});
 }
 
 void Emitter::emitProc(const ProceduralBlockSymbol& p) {
@@ -2641,13 +2870,35 @@ void Emitter::emitInstance(const InstanceSymbol& inst) {
     Sp sp = spanOfSym(inst);
     auto it = shapeIdx_.find(shapeKey(inst.body));
     if (it == shapeIdx_.end()) return;
-    auto ports = portSymbols(inst.body, sp, false);
+    auto entries = portEntries(inst.body, sp, false);
+    auto ifaces = ifacePorts(inst.body, &inst, false);
     std::vector<std::optional<uint32_t>> conns;
-    for (auto* p : ports) {
-        const PortConnection* pc = inst.getPortConnection(*p);
-        const Expression* e = pc ? pc->getExpression() : nullptr;
-        if (e) conns.push_back(exprRoot(*e));
-        else conns.push_back(std::nullopt);
+    for (auto& e : entries) {
+        if (e.port) {
+            const PortConnection* pc = inst.getPortConnection(*e.port);
+            const Expression* x = pc ? pc->getExpression() : nullptr;
+            if (x) conns.push_back(exprRoot(*x));
+            else conns.push_back(std::nullopt);
+            continue;
+        }
+        // An interface port is one connection for each signal of its modport: the variable
+        // of this module that stands for the signal of the interface instance.
+        for (auto& [port, members] : ifaces) {
+            if (port != e.iface) continue;
+            for (auto& m : members) {
+                auto v = m_.varOf.find(m.sym);
+                if (v == m_.varOf.end() || m_.unsupSym.count(m.sym)) {
+                    addError("UnsupportedByWorker",
+                             "the signal `" + m.name + "` of the interface port of instance `" +
+                                 std::string(inst.name) +
+                                 "` is not a signal that this module can reach (slang reports a modport mismatch itself)",
+                             sp);
+                    conns.push_back(std::nullopt);
+                } else {
+                    conns.push_back(refNode(v->second, sp));
+                }
+            }
+        }
     }
     JsonWriter w;
     w.beginObject();
@@ -2673,6 +2924,68 @@ void Emitter::emitInstance(const InstanceSymbol& inst) {
     putSpan(w, sp);
     w.endObject();
     m_.insts.push_back(w.take());
+}
+
+// An interface instance is part of the module that declares it: its variables and nets are
+// variables of the module, named `<instance>.<signal>`, and its continuous assignments and
+// procedures run in the module. The ports of the interface (`clk`) are driven by their
+// connections like the ports of a module.
+void Emitter::emitInterfaceInstance(const InstanceSymbol& inst) {
+    Sp sp = spanOfSym(inst);
+    for (auto* p : inst.body.getPortList()) {
+        if (p->kind == SymbolKind::InterfacePort) {
+            addError("InterfaceOfInterface",
+                     "the interface `" + std::string(inst.body.getDefinition().name) +
+                         "` has an interface port `" + std::string(p->name) +
+                         "`; an interface that is connected to another interface is not supported",
+                     sp);
+            continue;
+        }
+        if (p->kind != SymbolKind::Port) {
+            useKind("SymbolKind", toString(p->kind), sp);
+            continue;
+        }
+        auto& q = p->as<PortSymbol>();
+        if (!q.internalSymbol) {
+            useAttr("port:no symbol", spanOfSym(q));
+            continue;
+        }
+        if (q.direction == ArgumentDirection::Ref) {
+            addConstruct("hierarchy", "ref port", spanOfSym(q));
+            continue;
+        }
+        if (q.direction == ArgumentDirection::InOut) {
+            addConstruct("hierarchy", "inout", spanOfSym(q));
+            continue;
+        }
+        const PortConnection* pc = inst.getPortConnection(q);
+        const Expression* x = pc ? pc->getExpression() : nullptr;
+        if (!x) continue;
+        auto var = varFor(*q.internalSymbol);
+        if (!var) continue;
+        poison_ = -1;
+        uint32_t ext = exprRoot(*x);
+        uint32_t in = refNode(*var, sp);
+        JsonWriter w;
+        w.beginObject();
+        w.key("lhs");
+        w.u64(q.direction == ArgumentDirection::In ? in : ext);
+        w.key("rhs");
+        w.u64(q.direction == ArgumentDirection::In ? ext : in);
+        putSpan(w, sp);
+        w.endObject();
+        m_.assigns.push_back(w.take());
+    }
+    walkMembers(inst.body, "", [&](const Symbol& s, const std::string& prefix) {
+        if (s.kind == SymbolKind::Net) return;
+        if (s.kind == SymbolKind::Subroutine &&
+            !s.as<SubroutineSymbol>().flags.has(MethodFlags::DPIImport)) {
+            addConstruct("interface", "interface task or function", spanOfSym(s));
+            return;
+        }
+        emitMember(s, prefix);
+        drainSubs();
+    });
 }
 
 void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
@@ -2797,12 +3110,14 @@ void Emitter::emitMember(const Symbol& s, const std::string&) {
         auto& i = s.as<InstanceSymbol>();
         if (i.isModule()) {
             emitInstance(i);
+        } else if (i.isInterface()) {
+            emitInterfaceInstance(i);
         } else {
-            if (i.isInterface()) addConstruct("interface", "interface instance", sp);
-            else addConstruct("hierarchy", "program", sp);
+            addConstruct("hierarchy", "program", sp);
         }
         return;
     }
+    case SymbolKind::Modport: return;  // the signals of a modport cross a port, see `ifacePorts`
     case SymbolKind::Subroutine: {
         // A subroutine is sent when a call reaches it, and a declaration that nothing calls is
         // nothing to lower. A DPI import is foreign code, so it has its record either way.
@@ -2825,15 +3140,37 @@ std::string Emitter::emitModule(uint32_t index) {
     Sp modSpan = body.getDefinition().getSyntax() ? spanOf(body.getDefinition().getSyntax()->sourceRange())
                                                   : spanOfSym(body.getDefinition());
 
+    // The signals of the interface ports are variables of the module, registered first: an
+    // initial value or a net declaration assignment may read them.
+    auto ifaces = ifacePorts(body, nullptr, true);
+    for (auto& [port, members] : ifaces) {
+        for (auto& m : members) {
+            registerVar(*m.sym, m.name, true);
+        }
+    }
+
     // Module-level nets and variables first, so no node is emitted while one is registered.
-    std::vector<std::pair<const Symbol*, std::string>> declared;
+    // The interface instances of the module hold variables and nets too: they are variables
+    // of the module, named after the instance.
+    std::vector<const Symbol*> declared;
+    auto declare = [&](const Symbol& s, const std::string& name) {
+        registerVar(s, name, true);
+        declared.push_back(&s);
+    };
     walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
         if (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) {
-            registerVar(s, prefix + escName(s.name), true);
-            declared.emplace_back(&s, prefix);
+            declare(s, prefix + escName(s.name));
+        } else if (s.kind == SymbolKind::Instance && s.as<InstanceSymbol>().isInterface()) {
+            auto& i = s.as<InstanceSymbol>();
+            auto n = instName_.find(&i);
+            std::string full = prefix + (n == instName_.end() ? escName(i.name) : n->second);
+            walkMembers(i.body, "", [&](const Symbol& t, const std::string& inner) {
+                if (t.kind == SymbolKind::Variable || t.kind == SymbolKind::Net)
+                    declare(t, full + "." + inner + escName(t.name));
+            });
         }
     });
-    for (auto& [s, prefix] : declared) {
+    for (auto* s : declared) {
         if (m_.unsupSym.count(s)) continue;
         // A net declaration assignment is the `init` of the net.
         const Expression* init = s->kind == SymbolKind::Variable ? s->as<VariableSymbol>().getInitializer()
@@ -2856,23 +3193,33 @@ std::string Emitter::emitModule(uint32_t index) {
 
     // Ports.
     {
-        auto ports = portSymbols(body, modSpan, true);
-        for (auto* p : ports) {
-            Sp ps = spanOfSym(*p);
-            if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
-            if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
-            varFor(*p->internalSymbol);
-            uint32_t v = m_.varOf.at(p->internalSymbol);
+        auto entries = portEntries(body, modSpan, true);
+        auto addPort = [&](const std::string& name, ArgumentDirection dir, uint32_t v) {
             JsonWriter w;
             w.beginObject();
             w.key("name");
-            w.str(p->name);
+            w.str(name);
             w.key("dir");
-            w.str(dirName(p->direction));
+            w.str(dirName(dir));
             w.key("var");
             w.u64(v);
             w.endObject();
             m_.ports.push_back(w.take());
+        };
+        for (auto& e : entries) {
+            if (e.port) {
+                auto* p = e.port;
+                Sp ps = spanOfSym(*p);
+                if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
+                if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
+                varFor(*p->internalSymbol);
+                addPort(std::string(p->name), p->direction, m_.varOf.at(p->internalSymbol));
+                continue;
+            }
+            for (auto& [port, members] : ifaces) {
+                if (port != e.iface) continue;
+                for (auto& m : members) addPort(m.name, m.dir, m_.varOf.at(m.sym));
+            }
         }
     }
 
