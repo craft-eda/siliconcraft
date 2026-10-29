@@ -106,7 +106,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0101,
         summary: "op has no lowering to the Bit IR",
-        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op. It lowers constants, `dontcare`, bitwise ops, reductions, `not`, slices, `concat`, `replicate`, extensions, `mux`, `onehot_mux`, registers, latches, clock gates, instances and tri-state drivers on ports. It does not lower `add`, `sub`, `neg`, `mul`, the divide and remainder ops, `icmp` and the shifts. The message names the module, the op and its kind. The command fails and the design is unchanged. Severity: error.",
+        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op. It lowers constants, `dontcare`, bitwise ops, reductions, `not`, slices, `concat`, `replicate`, extensions, `mux`, `onehot_mux`, registers, latches, clock gates, instances and tri-state drivers on ports. It also lowers `add` of two operands, `sub`, `neg`, `icmp` and the shifts. It does not lower `add` of more than two operands, `mul`, `divu`, `divs`, `modu` and `mods`. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0102,

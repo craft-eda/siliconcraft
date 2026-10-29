@@ -120,7 +120,8 @@ fn word_design(with_add: bool) -> WordIr {
     let qv = ValueId::new(ir.op_results(q).start);
     output(&mut ir, m, "q", qv);
     if with_add {
-        let s = nary(&mut ir, m, OpKind::Add, &[a, b]);
+        // An add of three operands has no lowering.
+        let s = nary(&mut ir, m, OpKind::Add, &[a, b, a]);
         output(&mut ir, m, "s", s);
     }
     ir
@@ -244,7 +245,9 @@ fn an_error_leaves_the_design_as_it_was() {
     let e = call(&reg, &mut c, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0101");
     assert!(
-        e.message.contains("module top") && e.message.contains("word.add"),
+        e.message.contains("module top")
+            && e.message.contains("word.add")
+            && e.message.contains("with 3 operands"),
         "{}",
         e.message
     );

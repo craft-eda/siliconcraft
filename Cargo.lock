@@ -3959,6 +3959,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-sat",
  "sc-word",
  "serde_json",
  "toml",

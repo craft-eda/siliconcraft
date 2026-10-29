@@ -1223,51 +1223,35 @@ fn unlowered_op_is_syn0101() {
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 4);
     let b = input(&mut ir, m, "b", 4);
+    let c = input(&mut ir, m, "c", 4);
     let kinds = [
-        OpKind::Add,
-        OpKind::Sub,
         OpKind::Mul,
         OpKind::DivU,
         OpKind::DivS,
         OpKind::ModU,
         OpKind::ModS,
-        OpKind::Shl,
-        OpKind::ShrU,
-        OpKind::ShrS,
     ];
     for (i, k) in kinds.iter().enumerate() {
         let v = nary(&mut ir, m, *k, &[a, b]);
         output(&mut ir, m, &format!("o{i}"), v);
     }
-    let n = nary(&mut ir, m, OpKind::Neg, &[a]);
-    output(&mut ir, m, "neg", n);
-    let c = ir
-        .add_op(
-            m,
-            OpSpec::Icmp {
-                pred: sc_word::Pred::Ult,
-                a,
-                b,
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    output_of(&mut ir, m, "cmp", c);
+    let v = nary(&mut ir, m, OpKind::Add, &[a, b, c]);
+    output(&mut ir, m, "sum3", v);
     let e = lower_err(&ir);
-    assert_eq!(e.len(), 12, "{e:#?}");
+    assert_eq!(e.len(), 6, "{e:#?}");
     assert!(e.iter().all(|d| d.code().as_str() == "SYN0101"));
     assert_eq!(e[0].severity(), Severity::Error);
-    for (d, name) in e.iter().zip(
-        kinds
-            .iter()
-            .map(|k| k.name())
-            .chain(["word.neg", "word.icmp"])
-            .collect::<Vec<_>>(),
-    ) {
-        // Neg and Icmp come after the ten others in op order.
+    let names: Vec<&str> = kinds.iter().map(|k| k.name()).chain(["word.add"]).collect();
+    for (d, name) in e.iter().zip(names) {
+        let operands = if name == "word.add" {
+            "with 3 operands"
+        } else {
+            "with 2 operands"
+        };
         assert!(
-            d.message.contains("module top") && d.message.contains(name),
+            d.message.contains("module top")
+                && d.message.contains(name)
+                && d.message.contains(operands),
             "{} / {name}",
             d.message
         );

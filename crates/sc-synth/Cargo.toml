@@ -22,4 +22,5 @@ serde_json = { workspace = true }
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-sat = { path = "../sc-sat" }
 toml = "1.1.7"

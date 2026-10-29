@@ -14,16 +14,20 @@
 //! 4. the output ports get their drivers.
 //!
 //! Every node of an op carries the datapath region tag of the op. The module `logic`,
-//! `bits`, `select`, `state`, `hier` and `tristate` hold the rules by op family; arithmetic,
-//! compare, shift, multiply and divide ops are `SYN0101`.
+//! `bits`, `select`, `state`, `hier`, `tristate`, `arith` (`add` of two operands, `sub`, `neg`),
+//! `cmp` and `shift` hold the rules by op family; multiply, divide, remainder and `add` of more
+//! than two operands are `SYN0101`.
 //!
 //! [`check::self_check`] compares the result with the reference evaluator on random patterns.
 
+mod arith;
 mod bits;
 pub mod check;
+mod cmp;
 mod hier;
 mod logic;
 mod select;
+mod shift;
 mod state;
 mod tristate;
 
@@ -473,6 +477,10 @@ impl<'a> Lowerer<'a> {
             | OpKind::AndR
             | OpKind::OrR
             | OpKind::XorR => one(self.lower_logic(md, op, kind)),
+            OpKind::Add if self.word.op_args(op).len() == 2 => one(self.lower_addsub(md, op, kind)),
+            OpKind::Sub | OpKind::Neg => one(self.lower_addsub(md, op, kind)),
+            OpKind::Icmp => one(self.lower_icmp(md, op)),
+            OpKind::Shl | OpKind::ShrU | OpKind::ShrS => one(self.lower_shift(md, op, kind)),
             OpKind::Mux => one(self.lower_mux(md, op)),
             OpKind::OnehotMux => one(self.lower_onehot(md, op)),
             OpKind::Tristate => one(self.lower_tristate(md, op)),
@@ -483,9 +491,10 @@ impl<'a> Lowerer<'a> {
             _ => Err(Diagnostic::new(
                 SYN0101,
                 format!(
-                    "module {}: {op} ({}) has no lowering to the Bit IR",
+                    "module {}: {op} ({}) with {} operands has no lowering to the Bit IR",
                     self.word.module_name(md.w),
-                    kind.name()
+                    kind.name(),
+                    self.word.op_args(op).len()
                 ),
             )),
         };

@@ -431,6 +431,23 @@ year = 2019
 authors = ["Parhami"]
 title = "Computer Arithmetic: Algorithms and Hardware Designs"
 
+[brentkung82]
+authors = ["Richard P. Brent", "H. T. Kung"]
+title = "A Regular Layout for Parallel Adders"
+venue = "IEEE Transactions on Computers"
+volume = "C-31(3)"
+pages = "260-264"
+year = 1982
+doi = "10.1109/TC.1982.1675982"
+url = "https://maths-people.anu.edu.au/~brent/pd/rpb060_IEEETC.pdf"
+
+[pillmeier02]
+authors = ["Matthew R. Pillmeier", "Michael J. Schulte", "E. George Walters III"]
+title = "Design alternatives for barrel shifters"
+venue = "Advanced Signal Processing Algorithms, Architectures, and Implementations XII, Proceedings of SPIE"
+volume = "4791"
+year = 2002
+
 [dragon06]
 authors = ["Aho", "Lam", "Sethi", "Ullman"]
 title = "Compilers"
