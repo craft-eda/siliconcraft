@@ -3,7 +3,7 @@ title: sc-word
 description: The Word IR, the word-level circuit of synthesis.
 ---
 
-Layer 1. It may use `sc-db`, its same-layer exception.
+Layer 1. It may use `sc-db` and `sc-irtext`, its same-layer exceptions.
 
 `sc-word` owns the Word IR, the word-level circuit of synthesis:
 

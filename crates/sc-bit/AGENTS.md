@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Bit IR, the bit-level circuit of synthesis (an XAG with complemented edges): the model (`ir.rs`, `kind.rs`, `lit.rs`, `ids.rs`), cut point types and the `is_cut_point` predicate (`cut.rs`) and pairing keys by name (`names.rs`), the checkpoint extension (`ext.rs`, value `BIT`), the verifier (`verify.rs`), the text form (`text/`, on the `sc-irtext` toolkit) and AIGER 1.9 reading, writing and conversion (`aiger/`), with optimisation job export and splice (`aiger/sidecar.rs`).
+Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-layer exceptions. Owns the Bit IR, the bit-level circuit of synthesis (an XAG with complemented edges): the model (`ir.rs`, `kind.rs`, `lit.rs`, `ids.rs`), cut point types and the `is_cut_point` predicate (`cut.rs`) and pairing keys by name (`names.rs`), the checkpoint extension (`ext.rs`, value `BIT`), the verifier (`verify.rs`), the text form (`text/`, on the `sc-irtext` toolkit) and AIGER 1.9 reading, writing and conversion (`aiger/`), with optimisation job export and splice (`aiger/sidecar.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-irtext` and `serde_json`; `sc-alloc-probe` is a dev-dependency. The `testing` feature exposes `fuzz` (`aiger`, `text`, `SEEDS_AIGER`, `SEEDS_TEXT`) to other crates' tests.
 - Codes use the prefix `BIT`, in `CODES` (`src/codes.rs`).

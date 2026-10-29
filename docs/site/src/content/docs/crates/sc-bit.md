@@ -3,7 +3,7 @@ title: sc-bit
 description: The Bit IR, the bit-level circuit of synthesis.
 ---
 
-Layer 1. It may use `sc-db`, its same-layer exception.
+Layer 1. It may use `sc-db` and `sc-irtext`, its same-layer exceptions.
 
 `sc-bit` owns the Bit IR, the bit-level circuit of synthesis (an XAG with complemented edges):
 
