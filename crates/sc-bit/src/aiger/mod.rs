@@ -12,6 +12,7 @@ mod constructs;
 mod convert;
 mod model;
 mod read;
+mod sidecar;
 mod write;
 
 #[cfg(test)]
@@ -21,4 +22,5 @@ pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, WRITES};
 pub use convert::{aig_to_module, module_to_aig};
 pub use model::{Aig, AigAnd, AigLatch, Format, Reset, SymKind, Symbol};
 pub use read::read;
+pub use sidecar::{JobSpec, SpliceStats, export_job, splice_job};
 pub use write::write;

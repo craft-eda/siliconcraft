@@ -4,9 +4,9 @@
 //! sequential element, a pin of a cell, a pin of an instance or a pin of a tri-state port
 //! node.
 
-use crate::ids::{BInstId, BPortId, BStrId, CellId, SeqId, TriId};
+use crate::ids::{BInstId, BPortId, BStrId, CellId, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
-use crate::kind::BitPortDir;
+use crate::kind::{BitPortDir, NodeKind};
 
 /// A port bit as stored.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -37,6 +37,17 @@ impl BitIr {
             driver: *self.ports.driver.get(i),
         }
     }
+}
+
+/// Whether node `n` is a source of the combinational logic of its module: node 0, a module
+/// input, the output of a sequential element, a cell output (a fixed cell included) or an
+/// instance output. The `and` and `xor` nodes are logic between cut points.
+///
+/// # Panics
+/// Panics when `n` is not a node of `ir`.
+#[must_use]
+pub fn is_cut_point(ir: &BitIr, n: NodeId) -> bool {
+    !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
 }
 
 /// A pin of a sequential element.

@@ -74,6 +74,8 @@ pub const BIT0304: Code = Code::error("BIT0304");
 /// The comment cannot be written.
 pub const BIT0305: Code = Code::error("BIT0305");
 
+/// The returned job does not match the exported one.
+pub const BIT0401: Code = Code::error("BIT0401");
 /// Fixed cell pin rows do not match the cell.
 pub const BIT0402: Code = Code::error("BIT0402");
 /// A sequential element name is missing or repeated.
@@ -82,6 +84,8 @@ pub const BIT0403: Code = Code::error("BIT0403");
 pub const BIT0404: Code = Code::error("BIT0404");
 /// A fixed cell uses a master pin twice.
 pub const BIT0405: Code = Code::error("BIT0405");
+/// A job cannot be exported.
+pub const BIT0406: Code = Code::error("BIT0406");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -273,6 +277,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A non-empty comment section must end with a line feed, as the reader requires, so the writer refuses a comment that does not and never writes a file the reader would reject. Severity: error.",
     },
     CodeInfo {
+        code: BIT0401,
+        summary: "returned job shape does not match",
+        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, and every literal it uses defined, because the splice connects its inputs and outputs to the job's by position. Severity: error.",
+    },
+    CodeInfo {
         code: BIT0402,
         summary: "fixed cell pin rows do not match",
         explanation: "A fixed cell owns one master pin row for each of its input literals and one for each of its output pins (`bit.cells.n_out`), in that order, and the rows of all fixed cells fill `bit.cell_pins.master_pin` in cell order, with no gap and no row left over. The verifier reports a row range that does not start where the one before it ends or that is past the pool, and a pool with rows left over. Severity: error.",
@@ -291,6 +300,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0405,
         summary: "master pin used twice",
         explanation: "The inputs and outputs of a fixed cell are pins of one master, so the master pin indexes of its inputs and outputs are all different. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0406,
+        summary: "job cannot be exported",
+        explanation: "A job is exported only when its module is live, each input literal is a live node of that module and no two input literals share a node, and the logic from the output literals down to the input literals holds only `and` and `xor` nodes of the module with no loop. A source of the logic that is not an input of the job (a module input, a sequential element, a cell or an instance output) cannot be exported. Severity: error.",
     },
 ];
 
