@@ -1,0 +1,17 @@
+# The clocking block of a design with more than one clock (`bench/designs.toml`), used by
+# sec-gold.ys and sec-gate.ys. `clk2fflogic` turns every flop and latch into logic on one global
+# step, so each clock is a free input and the clocks tick in any order (`help clk2fflogic`)
+# [@yosys-docs]. Its `peepopt -formalclk` step rewrites the latch and AND of a clock gate into a
+# flop on the rising edge (passes/opt/peepopt_formal_clockgateff.pmg); `bench sec --model-check`
+# proves that the rewrite keeps the output of the cell.
+#
+# clk2fflogic finds a clock edge with `$eqx` against a constant. `xprop` encodes `$eqx` as a test
+# that is always defined, so a clock edge that is x would count as no edge and the flop would hold
+# a defined value. The `$eqx` cells that clk2fflogic adds (those that are not in the selection
+# `sc_eqx_old`) are mapped to `&(A ~^ B)` instead, which `xprop` carries as x, so a flop with an x
+# clock takes the value x unless its data equals its state.
+select -set sc_eqx_old t:$eqx
+clk2fflogic
+select -set sc_eqx_new t:$eqx @sc_eqx_old %d
+techmap -map {edge_map} @sc_eqx_new
+select -clear

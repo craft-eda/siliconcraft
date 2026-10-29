@@ -41,6 +41,11 @@
         # SystemVerilog frontend built in and its own copy of ABC.
         yosys = pkgs.yosys;
         kepler-formal = pkgs.callPackage ./nix/kepler-formal.nix { };
+        # rIC3, the model checker that decides the sign-off equivalence (`cargo xtask bench sec`),
+        # and the PDK functional model of the clock gate cell that the hand-written model is
+        # checked against. Only the `ref` shell uses them.
+        ric3 = pkgs.callPackage ./nix/ric3.nix { };
+        sky130-models = pkgs.callPackage ./nix/sky130-models.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
@@ -106,6 +111,9 @@
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
+          SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
+          SC_SKY130_MODELS = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-models;
+          SC_IVERILOG = pkgs.iverilog;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;

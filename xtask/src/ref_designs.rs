@@ -76,6 +76,7 @@ struct Tools {
     root: PathBuf,
     yosys: PathBuf,
     kepler: PathBuf,
+    ric3: PathBuf,
     sta: PathBuf,
     hd: PathBuf,
     /// The release `sc` and the library it loads, rebuilt in this run.
@@ -460,6 +461,7 @@ fn tools(root: &Path) -> Result<Tools> {
         root: root.to_path_buf(),
         yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
         kepler: crate::reference::binary("kepler-formal", "SC_KEPLER", "bin/kepler-formal")?,
+        ric3: crate::reference::binary("rIC3", "SC_RIC3", "bin/ric3")?,
         sta: crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?,
         hd,
         sc,
@@ -637,7 +639,7 @@ fn equivalence(
     run_script(&t.root, &t.yosys, cfg, name, GOLDEN, &t.hd, dir, &golden)?;
     let kdir = dir.join("kepler");
     std::fs::create_dir(&kdir)?;
-    let what = "kepler-formal sec, golden RTL against netlist";
+    let what = "kepler-formal sec (column, decides nothing), golden RTL against netlist";
     let log = format!("log: out/designs/{name}/kepler/kepler.log");
     match sec(t, design, &kdir, &golden, &netlist, limit)? {
         Sec::Proved(l) => {
@@ -688,8 +690,12 @@ fn timing(t: &Tools, design: &Design, name: &str, sdc: (&str, &Path), dir: &Path
 fn pinned(t: &Tools, cfg: &Config, listed: &[Pinned], name: &str, limit: u64) -> Result<()> {
     let (design, sdc_rel, sdc, dir) = prepare(t, cfg, listed, name)?;
     let text = synthesise_twice(t, cfg, name, &dir)?;
+    // The sign-off decides; the other columns are printed in every case and the verdict of
+    // the sign-off is the exit status.
+    let verdict = signoff(t, cfg, listed, name, &text, &dir);
     equivalence(t, cfg, name, &text, &dir, limit)?;
-    timing(t, design, name, (&sdc_rel, &sdc), &dir)
+    timing(t, design, name, (&sdc_rel, &sdc), &dir)?;
+    verdict
 }
 
 /// The clocks that an SDC creates with `create_clock -name N -period P [get_ports X]`. `P` is a
@@ -802,6 +808,232 @@ pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The reset ports `port=level` of `name` (from `bench/reference/synth.toml`) and the clock
+/// ports (from `bench/designs.toml`; none for a design that is not listed there). No other file
+/// holds them.
+fn sec_ports(cfg: &Config, listed: &[Pinned], name: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let design = cfg
+        .design
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
+    let clocks = listed
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.clocks.iter().map(|c| c.port.clone()).collect())
+        .unwrap_or_default();
+    Ok((design.reset.clone(), clocks))
+}
+
+/// The paths of the tools of the sign-off.
+struct SecTools {
+    yosys: PathBuf,
+    ric3: PathBuf,
+    hd: PathBuf,
+}
+
+/// What the sign-off jobs of one command line share.
+struct SecCtx<'a> {
+    root: &'a Path,
+    cfg: &'a Config,
+    listed: &'a [Pinned],
+    sec: &'a crate::sec::Config,
+    tools: &'a SecTools,
+}
+
+/// The sign-off job of the design `name` against `netlist`, in the folder `work`.
+fn sec_job(c: &SecCtx, name: &str, netlist: &Path, work: &Path) -> Result<crate::sec::Job> {
+    let design = c
+        .cfg
+        .design
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
+    let lib = c
+        .cfg
+        .library
+        .get(&design.library)
+        .with_context(|| format!("{CONFIG}: no library `{}`", design.library))?;
+    let liberty = c.tools.hd.join(&lib.liberty);
+    if !liberty.is_file() {
+        bail!("{} does not exist", liberty.display());
+    }
+    let (resets, clocks) = sec_ports(c.cfg, c.listed, name)?;
+    let scratch = work.join("rtl");
+    std::fs::create_dir_all(&scratch)?;
+    let crate::ref_synth::Inputs { sources, options } =
+        crate::ref_synth::inputs(c.root, design, &crate::ref_synth::env_dir, &scratch)?;
+    let files: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
+    let gold_read = format!(
+        "read_slang {} --top {} {}",
+        files.join(" "),
+        design.top,
+        options.join(" ")
+    );
+    Ok(crate::sec::Job {
+        name: name.to_owned(),
+        top: design.top.clone(),
+        gold_read,
+        netlist: netlist.to_path_buf(),
+        liberty,
+        models: c.root.join("bench/reference/models"),
+        resets,
+        multiclock: clocks.len() > 1,
+        clocks,
+        work: work.join("run"),
+        yosys: c.tools.yosys.clone(),
+        ric3: c.tools.ric3.clone(),
+        config: c.sec.clone(),
+        control: false,
+    })
+}
+
+fn load_sec_config(root: &Path) -> Result<crate::sec::Config> {
+    let text = std::fs::read_to_string(root.join(CONFIG))
+        .with_context(|| format!("cannot read {CONFIG}"))?;
+    crate::sec::load_config(&text)
+}
+
+/// The sign-off of a synthesised design: rIC3 on the netlist, and on the netlist with its first
+/// `xor2_1` swapped (the negative control), which must show a difference. A design that is not
+/// fully proved is an error.
+fn signoff(
+    t: &Tools,
+    cfg: &Config,
+    listed: &[Pinned],
+    name: &str,
+    text: &str,
+    dir: &Path,
+) -> Result<()> {
+    let sec_cfg = load_sec_config(&t.root)?;
+    let st = SecTools {
+        yosys: t.yosys.clone(),
+        ric3: t.ric3.clone(),
+        hd: t.hd.clone(),
+    };
+    let netlist = dir.join("netlist.v");
+    println!("  sign-off, rIC3 sequential equivalence of the RTL and the netlist:");
+    let ctx = SecCtx {
+        root: &t.root,
+        cfg,
+        listed,
+        sec: &sec_cfg,
+        tools: &st,
+    };
+    let job = sec_job(&ctx, name, &netlist, &dir.join("sec"))?;
+    let report = crate::sec::run(&job)?;
+    report.print();
+    if !report.row.passes() {
+        return report.finish();
+    }
+    let bad = dir.join("perturbed.v");
+    std::fs::write(&bad, perturb(text)?)?;
+    let mut job = sec_job(&ctx, name, &bad, &dir.join("sec-control"))?;
+    job.control = true;
+    let control = crate::sec::run(&job)?;
+    println!("  negative control (one xor2_1 swapped for or2_1):");
+    control.print();
+    if control.row.differs + control.row.differs_unreset == 0 {
+        bail!(
+            "{name}: the negative control was not found: {}",
+            control.row.line()
+        );
+    }
+    Ok(())
+}
+
+/// `cargo xtask bench sec --design NAME`.
+pub fn sec_command(
+    root: &Path,
+    name: &str,
+    netlist: Option<&Path>,
+    timeout: Option<u64>,
+    negative_control: bool,
+) -> Result<()> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+    let st = SecTools {
+        yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
+        ric3: crate::reference::binary("rIC3", "SC_RIC3", "bin/ric3")?,
+        hd,
+    };
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(root.join(CONFIG))
+            .with_context(|| format!("cannot read {CONFIG}"))?,
+    )
+    .with_context(|| format!("bad {CONFIG}"))?;
+    let listed = pinned_designs(root)?;
+    let mut sec_cfg = load_sec_config(root)?;
+    if let Some(s) = timeout {
+        sec_cfg.timeout_s = s;
+    }
+    let dir = root.join("out/designs").join(name);
+    let given = netlist.map_or_else(|| dir.join("netlist.v"), Path::to_path_buf);
+    if !given.is_file() {
+        bail!(
+            "{} does not exist (run `cargo xtask bench ref-synth --design {name}` first)",
+            given.display()
+        );
+    }
+    let netlist = if negative_control {
+        let bad = dir.join("perturbed.v");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&bad, perturb(&std::fs::read_to_string(&given)?)?)?;
+        bad
+    } else {
+        given
+    };
+    println!("{}", yosys(&st.yosys, &["-V"])?.trim());
+    println!("rIC3 {}", ric3_version(&st.ric3));
+    let ctx = SecCtx {
+        root,
+        cfg: &cfg,
+        listed: &listed,
+        sec: &sec_cfg,
+        tools: &st,
+    };
+    let job = sec_job(&ctx, name, &netlist, &dir.join("sec"))?;
+    println!("{name}: netlist {}", netlist.display());
+    let report = crate::sec::run(&job)?;
+    report.print();
+    report.finish()
+}
+
+fn ric3_version(bin: &Path) -> String {
+    Command::new(bin).arg("--version").output().map_or_else(
+        |_| "(unknown version)".to_owned(),
+        |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+    )
+}
+
+/// `cargo xtask bench sec --model-check`.
+pub fn model_check(root: &Path) -> Result<()> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .map(PathBuf::from)
+            .with_context(|| format!("{v} is not set (run inside `nix develop .#ref`)"))
+    };
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(root.join(CONFIG))
+            .with_context(|| format!("cannot read {CONFIG}"))?,
+    )
+    .with_context(|| format!("bad {CONFIG}"))?;
+    let lib = cfg
+        .library
+        .get("sky130_hd")
+        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+    let env = crate::sec::ModelCheckEnv {
+        yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
+        ric3: crate::reference::binary("rIC3", "SC_RIC3", "bin/ric3")?,
+        iverilog: var("SC_IVERILOG")?,
+        pdk: var("SC_SKY130_MODELS")?,
+        models: root.join("bench/reference/models"),
+        liberty: var("SC_SKY130_HD")?.join(&lib.liberty),
+        work: root.join("out/sec-model-check"),
+        timeout: std::time::Duration::from_mins(30),
+    };
+    crate::sec::model_check(&env)
+}
+
 /// The designs of `bench/designs.toml`.
 ///
 /// # Errors
@@ -837,10 +1069,11 @@ pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
     };
     println!(
         "tools: sc {} (release build), OpenSTA {} (nix/opensta.nix), kepler-formal {} \
-         (nix/kepler-formal.nix)",
+         (nix/kepler-formal.nix), rIC3 {} (nix/ric3.nix)",
         repo_commit(root),
         rev("nix/opensta.nix"),
-        rev("nix/kepler-formal.nix")
+        rev("nix/kepler-formal.nix"),
+        rev("nix/ric3.nix")
     );
     let mut done: BTreeSet<&str> = BTreeSet::new();
     for name in names {
@@ -985,6 +1218,34 @@ mod tests {
 
     fn workspace() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    #[test]
+    fn resets_and_clocks_come_from_existing_files() {
+        let root = workspace();
+        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+        let cfg: Config = toml::from_str(&read(CONFIG)).unwrap();
+        let listed = pinned_designs(&root).unwrap();
+        let ports = |name: &str| sec_ports(&cfg, &listed, name).unwrap();
+        // The resets are the `reset` lists of synth.toml, the clocks the ports of designs.toml.
+        assert_eq!(
+            ports("ibex-small"),
+            (vec!["rst_ni=0".to_owned()], vec!["clk_i".to_owned()])
+        );
+        assert_eq!(
+            ports("cdc-fifo-gray"),
+            (
+                vec!["src_rst_ni=0".to_owned(), "dst_rst_ni=0".to_owned()],
+                vec!["src_clk_i".to_owned(), "dst_clk_i".to_owned()]
+            )
+        );
+        // A design that is not pinned has no clock list; nothing else supplies one.
+        assert_eq!(ports("mac4"), (vec!["rst_n=0".to_owned()], Vec::new()));
+        let err = sec_ports(&cfg, &listed, "nope").unwrap_err().to_string();
+        assert!(err.contains(CONFIG) && err.contains("nope"), "{err}");
+        // The checker options are the only addition to synth.toml, and they parse.
+        let opts = crate::sec::load_config(&read(CONFIG)).unwrap();
+        assert!(opts.timeout_s >= opts.per_output_s && opts.jobs >= 1);
     }
 
     #[test]

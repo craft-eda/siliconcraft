@@ -7,35 +7,53 @@ description: The external checker that decides sequential equivalence of a netli
 
 Sign-off is sequential equivalence from reset (SEC) of a gate netlist against its RTL, decided by an independent external tool. Our own checks inside the synthesis passes are self-checks and never the verdict.
 
-- **Checker: rIC3** [@ric3-cav25], version 1.5.2, commit `4d638992d8b58f5ac0295e41c690878bd9326571` [@ric3-repo]. It is a hardware model checker with a portfolio of IC3 [@ic3-vmcai11], k-induction and bounded model checking engines on its own SAT solver and on CaDiCaL and Kissat. It contains no ABC. Its `check <model> portfolio` command checks every property of the model when no `--prop` is given, and prints `UNSAT` when all hold and `SAT` with a trace when one fails [@ric3-repo].
-- **Model builder: Yosys 0.70 with SBY 0.70** [@sby-docs]. Yosys reads both sides and builds the miter; SBY (`mode prove`, `multiclock on`, `make_model aig`, engine `none`) writes it as AIGER with Yosys `aigmap`. ABC is not in this path. SBY 0.70 calls rIC3 with an older command line, so rIC3 runs as its own process on the AIGER file.
-- **rIC3 is the only deciding checker** (owner ruling). ABC `pdr` (through SBY `abc --keep-going pdr`, one result per output) is a cross-check column only: ABC runs in the golden script and in our flow [@abc-cav10]. kepler-formal stays a column that decides nothing.
-- **Unreset flops follow the refinement rule** (owner ruling): every gold flop and latch without reset starts at x, an x bit of gold is a don't-care, and the gate must match gold wherever gold is defined. This is the rule of `sc_word::refines` for the Word IR evaluator.
-- **Pass** means every output bit proved: rIC3 prints `UNSAT`. `SAT`, a timeout, an error or any output not covered is a fail.
+- **Checker: rIC3** [@ric3-cav25], version 1.5.2, commit `4d638992d8b58f5ac0295e41c690878bd9326571` [@ric3-repo], built by `nix/ric3.nix` (`.#ric3`, `SC_RIC3`, only in `nix develop .#ref`). It is a hardware model checker with a portfolio of IC3 [@ic3-vmcai11], k-induction and bounded model checking engines on its own SAT solver and on CaDiCaL and Kissat. It contains no ABC. Its `check <model> portfolio` command checks every property of the model when no `--prop` is given, and prints `UNSAT` when all hold and `SAT` with a witness (`--cex`) when one fails [@ric3-repo]. The crates it uses need unstable compiler features, so the build sets `RUSTC_BOOTSTRAP=1`.
+- **Model builder: Yosys 0.70**, driven by `cargo xtask bench sec` with the scripts `bench/reference/sec-gold.ys`, `sec-gate.ys` and `sec-top.ys`. The last one ends with the model preparation that SymbiYosys 0.70 runs for `mode prove`, `multiclock on` and `make_model aig` (Yosys `aigmap`, copied from its log) [@sby-docs], so the AIGER model is the one the survey checked. SymbiYosys itself is not needed. ABC is not in this path.
+- **rIC3 is the only deciding checker** (owner ruling). ABC `pdr` is a cross-check column at most, because ABC runs in the reference script and in our flow [@abc-cav10]. kepler-formal stays a column that decides nothing.
+- **Unreset flops follow the refinement rule** (owner ruling): every gold flop and latch without reset starts at x, an x bit of gold is a don't-care, and the gate must match gold wherever gold is defined. This is the rule of `sc_word::refines` for the Word IR evaluator. Gate flops and latches without reset start at a free value.
+- **Time limit.** `[sec] timeout_s` of `bench/reference/synth.toml` (10 minutes) bounds the whole check of a design: both Yosys scripts, the simulation and all checker runs. The limit is a bound on the cost of a run, not a way to pass.
+- **Pass** means every output bit is proved: rIC3 prints `UNSAT` for all of them. A counterexample, a time limit, a refusal of the model, an error and any output without a result are a fail, and a gap stays open until the owner waives it.
+- **The clock gate is the hand-written model** `bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v`, read on both sides, with the edge map `bench/reference/models/clk2fflogic_edge.v` for x clock edges (below).
 
-No `cargo xtask` command runs this checker yet, and rIC3 is not in nixpkgs.
+`cargo xtask bench sec --design <name>` runs the check; `--model-check` checks the clock gate model. The command prints one row per design: `outputs`, `proved`, `differs`, `differs_unreset`, `undecided` and the verdict (`proved`, `differs`, `differs_unreset`, `timeout`, `partial` or `refused`), and for each output that is not proved the reason. It exits non-zero unless the verdict is `proved`.
 
 ### The SEC model
 
 ```mermaid
 flowchart LR
-  rtl["RTL"] --> gold["gold: proc; flatten<br/>clk2fflogic, x init<br/>xprop (x mask per output)"]
+  rtl["RTL"] --> gold["gold: proc; flatten<br/>clk2fflogic + edge map<br/>xprop (x mask per output)"]
   net["Netlist"] --> gate["gate: Liberty cell functions<br/>clk2fflogic, free init"]
   lib["Liberty file"] --> gate
   icg["Clock gate model"] --> gold
   icg --> gate
-  gold --> top["one assert per output bit<br/>reset low in the initial state"]
+  gold --> top["one assert per output bit<br/>reset active in the initial state"]
   gate --> top
-  top --> aig["SBY: AIGER"] --> ric3["rIC3 portfolio"]
+  top --> aig["AIGER model"] --> ric3["rIC3 portfolio"]
 ```
 
 - **Gold** is the RTL as Yosys elaborates it, `read_slang; hierarchy -check; proc; flatten`. No structural golden is needed: the structural form of `bench/reference/golden.ys` exists only for kepler-formal's Verilog parser.
 - **Gate cells** come from the Liberty file: `read_liberty -ignore_miss_func` turns the `function`, `ff` and `latch` groups into logic. Our `.sclib` is not used.
-- **Clock gate.** `read_liberty` skips `sky130_fd_sc_hd__dlclkp_1` and the other five clock gates of the library ("Missing function on output GCLK"): it does not read the `statetable` and `state_function` that describe the cell. The cell's functional Verilog in the PDK uses a user-defined primitive (`sky130_fd_sc_hd__udp_dlatch$P`), which `read_verilog` rejects and `read_slang` drops. Sign-off therefore reads a hand-written Verilog model of the cell on both sides: a latch transparent while `CLK` is low that holds `GATE`, and `GCLK = CLK & latch`, which is the structure of the PDK functional model and of the Liberty `statetable` [@liberty-rm].
-- **Clocks.** `clk2fflogic` turns every flop and latch into logic on one global step; each clock is a free input, so two asynchronous clocks may tick in any order [@sby-docs]. The clock is not assumed to be always enabled. `clk2fflogic` first runs `peepopt -formalclk`, which replaces the latch and the AND of the clock gate by a flop on the falling clock edge (`replacing clock gate pattern ... with ff` in the log). That flop samples `GATE` at the falling edge, while the latch follows `GATE` until the rising edge, so a change of `GATE` while the clock is low is not modelled. Without the rewrite (`clk2fflogic -nopeepopt`) the model has combinational loops through the gated clock and `check -assert` fails.
-- **Reset.** Each reset port of `bench/reference/synth.toml` is held active in the initial state and free afterwards. The resets of the pinned designs are asynchronous, so one state suffices.
-- **Initial values.** Gold flops and latches without reset start at x, which the x-propagation carries to the outputs, as in [@eqy-docs]. Gate flops and latches without reset get a free initial value (`formalff -ff2anyinit`).
-- **Don't-cares.** Gold is x-propagated (`xprop -formal -split-outputs -assume-def-inputs`), so each output has a value and an x mask, and the assert of an output bit is `gold_x || gold_d == gate`. An x bit of gold (`setundef` input, a `default: 'x`) matches any gate value. Inputs are assumed defined. `xprop` over the whole miter fails on Ibex ("Unhandled cell ... ($assert)"), so only the gold module is x-propagated.
+- **Clocks.** A design with one clock in `bench/designs.toml` is checked as a synchronous machine: one step is one cycle of the clock. The latch and AND of a clock gate become a flop on the rising edge (`peepopt -formalclk`), `formalff -declockgate` moves the flops of the gated clock to the ungated clock with the gate signal as clock enable, `async2sync` turns asynchronous resets into logic and `formalff -clk2ff` makes every flop a flop of the global step [@yosys-docs]. The state of the model is then the flops of the design. A design with more than one clock is checked with `clk2fflogic`, which turns every flop and latch into logic on one global step; each clock is a free input, so asynchronous clocks tick in any order, and no clock is assumed to be always enabled [@yosys-docs]. The clocks in `bench/designs.toml` and the resets in `bench/reference/synth.toml` must be 1 bit inputs of both sides; no other file lists them.
+- **State pairs.** The netlist keeps the names of the RTL registers on the nets that drive the `Q` pin of its flops. Every such net whose name is also a public wire of the RTL side is paired with it: the wrapper adds the assertion `gold_x || gold_d == gate` for every bit of the pair, next to the assertions of the outputs. The pairs are candidate invariants, and rIC3 proves them together with the outputs in one run. The checker has no input for lemmas, but it checks all properties of the model [@ric3-repo], and IC3 proves a set of properties by an inductive strengthening that contains all of them [@ic3-vmcai11]; a pair that does not hold fails the run for all properties, so a wrong pairing never gives a proof, only a failure. The command therefore drops a false pair and runs again: first random simulation of the AIGER model (`src/sec/sim.rs`: 8 runs of 2000 steps on 64 lanes, fixed seed, resets inactive in every second run), then every pair that rIC3 shows false (with the other pairs of the same wire). A dropped pair costs no model build because the property is removed from the AIGER file. A pair that does not exist (the name is not in the RTL, or a bit nothing drives) is not an error: it is not asserted.
+- **Reset.** Each reset port of `bench/reference/synth.toml` is held at its active level in the initial state and free afterwards. The resets of the pinned designs are asynchronous, so one state suffices.
+- **Don't-cares.** Gold is x-propagated (`xprop -formal -split-outputs -assume-def-inputs`), so each output has a value and an x mask, and the assert of an output bit is `gold_x || gold_d == gate`. Inputs are assumed defined. `xprop` over the whole miter fails on Ibex ("Unhandled cell ... ($assert)"), so only the gold module is x-propagated.
+- **Constant outputs.** An output bit that is the same constant in gold and gate has an assertion that is constant true; Yosys removes it when it builds the model, and it counts as proved.
+- **Failures.** rIC3 reports only the first failing property. When the run for all outputs prints `SAT`, every other output gets a run of its own (`[sec] jobs`, `per_output_s` in `bench/reference/synth.toml`), so the row counts every failing output. Each failing output is then run again on a model in which the unreset flops and latches of the gate start at 0. If the output holds there, the difference needs an unknown initial value of the gate and is counted as `differs_unreset`; if not, it is `differs`. Both fail the run.
+- **Processes.** Yosys and rIC3 run as separate processes, each in its own process group with a time limit (`[sec] timeout_s` for the whole design). The command kills the group when the limit passes and after the process has ended.
+
+### The clock gate
+
+The Ibex clock gate is the library cell `sky130_fd_sc_hd__dlclkp_1` (pins `CLK`, `GATE`, `GCLK`, no test pin). `read_liberty` skips it and the other five clock gates of the library ("Missing function on output GCLK"): it does not read the `statetable` and the `state_function` that describe the cell. The functional Verilog of the PDK uses a user-defined primitive (`sky130_fd_sc_hd__udp_dlatch$P`), which `read_verilog` rejects and `read_slang` drops [@sky130-hd-models]. So the check reads a hand-written model of the cell on both sides: a latch that is transparent while `CLK` is low and holds `GATE`, and `GCLK = CLK & latch`. Its header quotes the Liberty text of the cell (`clock_gating_integrated_cell : "latch_posedge"`, `state_function : "(CLK*M0)"`, `statetable ("CLK GATE","M0")` with `L L : - : L`, `L H : - : H`, `H - : - : N`) and cites the Liberty reference manual [@liberty-rm, p. 103 to 105] and [@liberty-rm, p. 217]. The model is not derived from our `.sclib`.
+
+`cargo xtask bench sec --model-check` checks the model and how the flow treats it, each with controls that must fail:
+
+1. **Against the PDK functional model, in simulation** (Icarus Verilog, `bench/reference/models/dlclkp_check_tb.v`). Every sequence of 12 moves, each a toggle of `CLK` or of `GATE`, from each of the four start values, with the latch unknown at the start: 16384 sequences, 212992 comparisons of `GCLK` with `!==`. Mismatches: 0. A latch that is open while `CLK` is high gives 44600, and a `GCLK` without the AND gives 53248. Inputs are 0 or 1; an x on `CLK` or `GATE` is outside the model.
+2. **The flow form of the cell against the exact latch.** `clk2fflogic` runs `peepopt -formalclk` first. For a latch whose enable is the clock followed by an AND with the clock, that pass adds a flop on the rising clock edge that samples the enable, and feeds the AND from it (`peepopt_formal_clockgateff.pmg`: "Detects the most common clock gating pattern using a latch and replaces it with a functionally equivalent pattern based on a flip-flop") [@yosys-docs]. The latch form alone has a combinational path from `GATE` to `GCLK` after `clk2fflogic`, which is a false loop: with `clk2fflogic -nopeepopt` the Ibex model has 55 loops and `check -assert` stops. rIC3 proves, for the model with x-propagation and a gate input that may be x, that the value and the x mask of `GCLK` are equal at every step in the two forms, from the unknown start state of both: the rewrite keeps the output of the cell. A latch open while `CLK` is high on one side and a missing AND on one side are found at depth 0.
+3. **An x clock edge** (`bench/reference/models/x_clock_edge.sv`, below).
+
+### x clock edges
+
+This applies to a design with more than one clock. A design with one clock has no edge detector: a gated clock becomes a clock enable, and `xprop` carries an x enable through the multiplexer of the enable, which gives x unless the data equals the state. `clk2fflogic` finds a clock edge with `$eqx` against a constant. The `xprop` pass encodes `$eqx` as a test that is always defined, so an edge that is x counts as no edge, and a gold flop whose gated clock is x holds its defined value. In 3-valued simulation the result is x: the clock may or may not have ticked. With an unreset enable flop in front of a clock gate the first cycle of Ibex shows it: gold keeps a defined 0 while the gate, whose enable flop starts at 1, takes the data, and the check reports a difference that does not exist. The map `bench/reference/models/clk2fflogic_edge.v` rewrites the `$eqx` cells that `clk2fflogic` adds as `&(A ~^ B)`, which `xprop` carries as x. The gold script applies it to those cells only (the `$eqx` cells of the RTL stay as they are). The third part of the model check proves `x_clock_edge.sv`, a design with exactly this structure, against itself, and with an empty map the check finds the difference.
 
 ### The self-check
 
@@ -60,11 +78,23 @@ flowchart TD
 
 ## Evidence
 
-Trials on `mac4`, `ibex-small` (library clock gate variant of `prim_clock_gating`) and `cdc-fifo-gray`, each against the Yosys reference netlist of `cargo xtask bench ref-synth` and against the negative control of that command (the first `xor2_1` swapped for an `or2_1`). Tools from nixpkgs `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504`; rIC3 built from source. The host was shared (load 55 to 72 on 16 cores), so the times show only the order of magnitude. Unless noted, the runs gave gold flops without reset a free initial value instead of x; that is stricter than the refinement rule, so a proof there is also a proof under the rule.
+Measurements on the pinned designs, against the netlists of `cargo xtask bench ref-synth`. Tools from nixpkgs `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504`: Yosys 0.70, rIC3 `4d638992`. The host was shared (load 40 to 100 on 16 cores), so the times show only the order of magnitude.
+
+| Design | Outputs | Proved | Differs | Undecided | State pairs (kept of candidates) | Time | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` (two clocks) | 10 | 10 | 0 | 0 | 114 of 114 | 3.8 s | proved |
+| `ibex-small` (one clock) | 428 | 168 | 0 | 260 | 302 of 2436 | 600 s limit | timeout |
+
+- **`cdc-fifo-gray`** is fully proved. The negative control (first `xor2_1` swapped for an `or2_1`) is found in 45 s: `src_ready_o` differs, and the run stops there because a control needs one difference. Without the state pairs the same proof took 9 s on a quiet host and 75 s at a load of 50.
+- **`ibex-small`** is not proved. 168 of the 428 output bits are proved when the model is built (constants in gold and gate); the 260 others have no result after the limit of 600 s. This is a failure, and it stays open until the owner waives it. No output differs. Where the time goes: the Yosys scripts take 45 to 90 s at a load of 60 (both sides and the miter); the pairing starts 2436 candidate pairs (302 are kept: 19 fail in simulation, the pairs of a register array that rIC3 shows false with it are dropped with the whole wire, and the rest are constants that Yosys removes); rIC3 preprocessing (`scorr`) takes 30 to 80 s; the rest of the limit is the search of the portfolio, which proved no frame beyond depth 7 in the runs without pairs (84 minutes, no result) and does not finish with them. The exact latch of the clock gate is not the cause: the model with the rewritten gate is the cheaper form, and the single clock mode removed the stored past values of clocks and data inputs of `clk2fflogic`, which halves the state of the model (11955 to 5970 latches). Most registers of Ibex are not paired: the nets of its register file and of the control registers have names in the netlist that the RTL side does not carry, or the pair is dropped. A pairing that covers them is what is left to try.
+- The survey runs of rIC3 without pairs (free initial values of gold, `clk2fflogic`, all clocks free): `mac4` 12 of 12 in 0.3 s; `ibex-small` found only a false counterexample, 84 minutes of the portfolio gave no proof.
+
+
+The survey that chose the checker (`mac4`, `ibex-small`, `cdc-fifo-gray`, each against the Yosys netlist and against the negative control with the first `xor2_1` swapped for an `or2_1`):
 
 | Checker | `mac4` | `cdc-fifo-gray` | `ibex-small` | Negative controls |
 | --- | --- | --- | --- | --- |
-| rIC3 portfolio | 12 of 12 proved, 0.3 s | 10 of 10 proved, 9 s, 0.7 GB | under the rule: one counterexample, an artefact of the model (below), 17 min, 1.6 GB | all three found, under 7.3 min |
+| rIC3 portfolio | 12 of 12 proved, 0.3 s | 10 of 10 proved, 9 s, 0.7 GB | not proved (above) | found on all three, under 7.3 min |
 | SBY `abc --keep-going pdr` | 12 of 12, 2 s | no result in 30 min | 98 outputs differ in the reset state, 162 undecided, then SBY fails converting a trace | all found except Ibex (no status) |
 | nuXmv 2.1.0 `check_invar_ic3` | 12 of 12, 9 min | 10 of 10, 4 min | not run | found |
 | SBY `smtbmc yices` (k-induction) | | no result: induction fails at depth 20, then a solver error | | |
@@ -74,14 +104,6 @@ Trials on `mac4`, `ibex-small` (library clock gate variant of `prim_clock_gating
 | Yosys `equiv_simple`, `equiv_induct` | 12 of 12 | 124 of 124 `$equiv` cells, with both clocks merged | 4574 unproven after 30 min | found |
 | kepler-formal | 12 of 12 | refused (cones cross clock domains) | 169 of 428 (clock gate opaque) | found on `mac4` |
 | CIRCT `circt-lec` | rejects registers | | | |
-
-On `ibex-small` 167 of the 428 output bits are the same constant in gold and gate and are proved when the model is built.
-
-- With free gold initial values, outputs differ already in the reset state: rIC3 finds `crash_dump_o[100]` and `instr_req_o`, and ABC lists 98 (`crash_dump_o` 63 bits, `data_addr_o` 30, `data_be_o` 4, `data_we_o` 1). These outputs show flops without reset right after reset. Under the refinement rule gold is x there, and none of them fails in the reset state.
-- Under the rule, rIC3 finds one counterexample: `instr_req_o` after 10 steps (gold 0, gate 1). It is an artefact of the model, not a difference between gold and gate. In the trace, gold `core_busy_q` (the clock-gate enable) becomes x at step 8, because it depends on flops without reset, and the clock-gate latch goes to x while the clock is low in step 9. The gate keeps `GATE` at 1. At the rising edge of step 10 the true gold clock edge is therefore x, so the prefetch flop `valid_req_q` becomes x and so does `instr_req_o`. The model instead has the falling-edge flop that `peepopt -formalclk` put in place of the latch, which does not follow `GATE` while the clock is low, and reports gold 0. That rewrite is where the model departs from the circuit; the 3-valued x-propagation through it is the other suspect, and the trace does not separate the two.
-- The check of the artefact: the same inputs replayed in the event-driven 3-valued simulation of Yosys (`sim`, every register at x, no `clk2fflogic`, no x-propagation, the same clock-gate model) give gold `instr_req_o` = x at step 10 and gate 1, which the rule allows. All earlier steps agree with the model. The reset sequence and the clock-gate model are not the cause: both runs use them.
-
-So `ibex-small` is not yet proved: the model must keep the clock-gate latch exact before rIC3 can decide it.
 
 Crate survey for the self-check (`cargo search` and `cargo info`, 2026-10-29; the SAT solver survey is on the SAT solving page):
 
@@ -95,26 +117,23 @@ No maintained crate does simulation and SAT sweeping over a graph with complemen
 
 Why the others are not the checker:
 
-- **ABC** (`dsec`, `dprove`, `pdr`, `scorr`) is in the golden script and in our flow, so it cannot decide alone. `dsec` compares two networks; given one miter it reported the negative control equivalent.
+- **ABC** (`dsec`, `dprove`, `pdr`, `scorr`) is in the reference script and in our flow, so it cannot decide alone. `dsec` compares two networks; given one miter it reported the negative control equivalent.
 - **EQY** proves partitions with every flop on one global clock (`async2sync` in its strategy scripts), so neither the gated clock nor the two asynchronous clocks are modelled, and it has no reset option. Its x reading of gold flops without reset is the refinement rule [@eqy-docs], but that does not make up for the clocks. It matches internal nets by name, and the netlist keeps only port names. Its main branch needs a Yosys newer than 0.70.
-- **SBY** is the model builder, not a checker by itself. Its k-induction engine (`smtbmc`) did not prove the FIFO, `avy` crashed (it also contains ABC), and its ABC engine is the cross-check column.
+- **SBY** is a model builder here, not a checker. Its k-induction engine (`smtbmc`) did not prove the FIFO, `avy` crashed (it also contains ABC), and its ABC engine is the cross-check column.
 - **Yosys `equiv_*`** matches nets by name, merges all clocks into one, and proves by induction over all states, not from reset.
 - **nuXmv** proves `mac4` and the FIFO, but is 30 to 1600 times slower than rIC3 here and ships as a binary only.
 - **kepler-formal** has no model of the library clock gate and does not check cones that cross clock domains.
 - **CIRCT** `circt-lec` checks combinational equivalence of two modules and rejects the `seq` dialect.
 
-rIC3 1.5.2 limits that the sign-off command must handle:
+rIC3 1.5.2 limits that the command handles:
 
-- It reports only the first failing property. A list of every failing output needs one run per output (`--prop`); its multi-property engines print one result (`multi-prop`) or stop with an internal error on Ibex (`polynexus`).
-- Its trace leaves out the inputs the model does not use, so the trace needs those inputs added back before `yosys-witness` reads it.
-- The crates.io release does not build with a stable compiler (it uses unstable features).
+- It reports only the first failing property, so a list of every failing output needs one run per output (`--prop`); its multi-property engines print one result (`multi-prop`) or stop with an internal error on Ibex (`polynexus`).
+- The crates.io release does not build with a stable compiler (it uses unstable features); the nix build sets `RUSTC_BOOTSTRAP=1`.
 - Its `LICENSE` file is BSD-3-Clause and its `Cargo.toml` says GPL-3.0. Neither matters for a tool that only runs as a process.
 
 ## Revisit when
 
-- the reviewed clock-gate model exists or Yosys reads the Liberty `statetable` of a clock gate;
-- the model keeps the clock-gate latch exact (a clock-gate model or a clock transformation without the falling-edge rewrite and without loops), so that `ibex-small` can be decided;
-- rIC3 reports every property in one run, its trace keeps all inputs, or it builds with a stable compiler;
-- SBY calls the current rIC3 command line;
-- EQY models multiple clocks and reset sequences;
-- a design needs memories or other cells that `read_liberty` or the AIGER path do not support.
+- Yosys reads the Liberty `statetable` of a clock gate, or the PDK primitive, so that the hand-written model can go;
+- rIC3 reports every property in one run, or builds with a stable compiler;
+- a design needs memories or other cells that `read_liberty` or the AIGER path do not support;
+- a design needs the x rule for inputs, or a reset sequence of several cycles.

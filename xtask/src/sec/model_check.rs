@@ -1,0 +1,362 @@
+//! `cargo xtask bench sec --model-check`: the check of the hand-written clock gate model.
+//!
+//! Two checks, each with controls that must fail:
+//!
+//! 1. **Simulation.** The model is compared with the PDK functional model of the same cell
+//!    (`bench/reference/models/dlclkp_check_tb.v`, Icarus Verilog) on every sequence of 12
+//!    moves of CLK and GATE from each of the four start values, with the latch unknown at the
+//!    start. Two mutants of the model (the latch open while CLK is high, the AND removed) must
+//!    show mismatches.
+//! 2. **Flow.** The model is converted the way the equivalence check converts it (`clk2fflogic`,
+//!    which rewrites the latch and AND of a clock gate) and compared by rIC3 with the exact latch
+//!    (`clk2fflogic -nopeepopt`), with x-propagation and a gate input that may be x. A mutant
+//!    on one side must be found.
+//! 3. **x clock.** A design whose gated clock has an x enable in its first cycle
+//!    (`bench/reference/models/x_clock_edge.sv`, the RTL and the netlist at once) must be
+//!    proved equivalent to itself by the full check. With the edge map of `clk2fflogic` left
+//!    out, the check must find a difference, which shows that the map is what removes it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use super::model::fill;
+use super::proc::{Exit, run_limited};
+use super::verdict::{Ric3, parse_ric3};
+use super::{Config, Job};
+
+const ICG: &str = include_str!("../../../bench/reference/sec-icg.ys");
+
+/// The tools and folders of the check.
+pub struct Env {
+    pub yosys: PathBuf,
+    pub ric3: PathBuf,
+    /// Icarus Verilog: `iverilog` and `vvp` are in `bin/`.
+    pub iverilog: PathBuf,
+    /// The PDK functional models, in the folder layout of the PDK (`cells/dlclkp/`,
+    /// `models/udp_dlatch_p/`).
+    pub pdk: PathBuf,
+    /// `bench/reference/models`.
+    pub models: PathBuf,
+    /// The Liberty file of the cells of the design of part 3.
+    pub liberty: PathBuf,
+    /// The folder of this run; emptied first.
+    pub work: PathBuf,
+    pub timeout: Duration,
+}
+
+/// The summary line of the testbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sim {
+    pub pairs: u64,
+    pub moves: u64,
+    pub compared: u64,
+    pub unknown: u64,
+    pub high: u64,
+    pub mismatches: u64,
+}
+
+/// Reads the `dlclkp-check key=value ...` line of the testbench.
+#[must_use]
+pub fn parse_sim(text: &str) -> Option<Sim> {
+    let line = text.lines().find(|l| l.starts_with("dlclkp-check "))?;
+    let get = |key: &str| -> Option<u64> {
+        line.split_whitespace()
+            .find_map(|t| t.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+    };
+    Some(Sim {
+        pairs: get("pairs")?,
+        moves: get("moves")?,
+        compared: get("compared")?,
+        unknown: get("unknown")?,
+        high: get("high")?,
+        mismatches: get("mismatches")?,
+    })
+}
+
+/// The model text with module `name` and one change `(from, to)`; the change must apply.
+fn variant(model: &str, name: &str, change: Option<(&str, &str)>) -> Result<String> {
+    let mut t = model.replace("sky130_fd_sc_hd__dlclkp_1", name);
+    if let Some((from, to)) = change {
+        if !t.contains(from) {
+            bail!("the model has no `{from}` to change for the control");
+        }
+        t = t.replacen(from, to, 1);
+    }
+    Ok(t)
+}
+
+/// The mutants of the model: a name and the change.
+const MUTANTS: [(&str, &str, &str); 2] = [
+    ("the latch open while CLK is high", "if (!CLK)", "if (CLK)"),
+    (
+        "GCLK without the AND with CLK",
+        "assign GCLK = CLK & m0;",
+        "assign GCLK = m0;",
+    ),
+];
+
+fn simulate(env: &Env, tag: &str, model: &str) -> Result<Sim> {
+    let dir = env.work.join(format!("sim-{tag}"));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("model.v"), model)?;
+    let cell = env
+        .pdk
+        .join("cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v");
+    let bin = |n: &str| env.iverilog.join("bin").join(n);
+    let mut cmd = Command::new(bin("iverilog"));
+    cmd.current_dir(&dir)
+        .args(["-g2012", "-I"])
+        .arg(env.pdk.join("cells/dlclkp"))
+        .args(["-o", "tb.vvp", "-P", "dlclkp_check_tb.MOVES=12"])
+        .arg(env.models.join("dlclkp_check_tb.v"))
+        .arg("model.v")
+        .arg(&cell);
+    let o = run_limited(
+        cmd,
+        &dir.join("iverilog.out"),
+        &dir.join("iverilog.err"),
+        env.timeout,
+    )?;
+    if o.exit != Exit::Done(Some(0)) {
+        bail!("iverilog failed: {}{}", o.stdout, o.stderr);
+    }
+    let mut cmd = Command::new(bin("vvp"));
+    cmd.current_dir(&dir).arg("tb.vvp");
+    let o = run_limited(cmd, &dir.join("vvp.out"), &dir.join("vvp.err"), env.timeout)?;
+    if o.exit != Exit::Done(Some(0)) {
+        bail!("vvp ended with {:?}: {}", o.exit, o.stderr);
+    }
+    parse_sim(&o.stdout)
+        .with_context(|| format!("no summary line in the testbench output:\n{}", o.stdout))
+}
+
+fn flow(env: &Env, tag: &str, a: &str, b: &str) -> Result<Ric3> {
+    let dir = env.work.join(format!("flow-{tag}"));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("icg_a.v"), a)?;
+    std::fs::write(dir.join("icg_b.v"), b)?;
+    let p = |f: &str| dir.join(f).display().to_string();
+    let script = fill(
+        ICG,
+        &[
+            ("icg_a", p("icg_a.v")),
+            ("icg_b", p("icg_b.v")),
+            (
+                "edge_map",
+                env.models.join("clk2fflogic_edge.v").display().to_string(),
+            ),
+            (
+                "harness",
+                env.models.join("dlclkp_flow_check.v").display().to_string(),
+            ),
+            ("aig", p("flow.aig")),
+            ("aim", p("flow.aim")),
+            ("ywa", p("flow.ywa")),
+        ],
+    )?;
+    std::fs::write(dir.join("flow.ys"), script)?;
+    let mut cmd = Command::new(&env.yosys);
+    cmd.current_dir(&dir)
+        .args(["-q", "-l", "flow.log", "-s", "flow.ys"]);
+    let o = run_limited(
+        cmd,
+        &dir.join("yosys.out"),
+        &dir.join("yosys.err"),
+        env.timeout,
+    )?;
+    if o.exit != Exit::Done(Some(0)) {
+        bail!("Yosys failed on the flow check ({}): {}", tag, o.stderr);
+    }
+    let mut cmd = Command::new(&env.ric3);
+    cmd.current_dir(&dir)
+        .args(["check", "--ui", "false", "--cex"])
+        .arg(dir.join("flow.aig"))
+        .arg("portfolio");
+    let o = run_limited(
+        cmd,
+        &dir.join("ric3.out"),
+        &dir.join("ric3.err"),
+        env.timeout,
+    )?;
+    match o.exit {
+        Exit::TimedOut => bail!("rIC3 ran out of time on the flow check ({tag})"),
+        Exit::Done(_) => Ok(parse_ric3(&o.stdout, &o.stderr)),
+    }
+}
+
+/// Part 3: the full check of `x_clock_edge.sv` against itself, with the edge map and without it.
+fn x_clock(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("x-clock");
+    std::fs::create_dir_all(&dir)?;
+    let demo = env.models.join("x_clock_edge.sv");
+    // The same models, with an edge map that maps nothing, for the control.
+    let bare = dir.join("models-without-edge-map");
+    std::fs::create_dir_all(&bare)?;
+    std::fs::copy(
+        env.models.join("sky130_fd_sc_hd__dlclkp_1.v"),
+        bare.join("sky130_fd_sc_hd__dlclkp_1.v"),
+    )?;
+    std::fs::write(bare.join("clk2fflogic_edge.v"), "// no map\n")?;
+    let job = |name: &str, models: &Path| Job {
+        name: name.to_owned(),
+        top: "x_clock_edge".to_owned(),
+        gold_read: format!("read_verilog -sv {}", demo.display()),
+        netlist: demo.clone(),
+        liberty: env.liberty.clone(),
+        models: models.to_path_buf(),
+        resets: vec!["rst_n=0".to_owned()],
+        clocks: vec!["clk".to_owned()],
+        work: dir.join(name),
+        yosys: env.yosys.clone(),
+        ric3: env.ric3.clone(),
+        config: Config {
+            timeout_s: env.timeout.as_secs(),
+            per_output_s: env.timeout.as_secs(),
+            jobs: 1,
+        },
+        multiclock: true,
+        control: false,
+    };
+    let mut failed = Vec::new();
+    let with = super::run(&job("with-map", &env.models))?;
+    println!(
+        "model check, an x clock edge (x_clock_edge.sv against itself): {}",
+        with.row.line()
+    );
+    if !with.row.passes() {
+        failed.push(format!(
+            "the x clock design is not proved with the edge map: {}",
+            with.row.line()
+        ));
+    }
+    let without = super::run(&job("without-map", &bare))?;
+    println!("  control, without the edge map: {}", without.row.line());
+    if without.row.differs + without.row.differs_unreset == 0 {
+        failed.push("the control without the edge map was not seen".to_owned());
+    }
+    Ok(failed)
+}
+
+/// Runs the checks and their controls.
+///
+/// # Errors
+/// A tool that cannot run, the model differing from the PDK model or from its flow form, or a
+/// control that is not seen.
+pub fn model_check(env: &Env) -> Result<()> {
+    if env.work.exists() {
+        std::fs::remove_dir_all(&env.work)?;
+    }
+    std::fs::create_dir_all(&env.work)?;
+    let model = std::fs::read_to_string(env.models.join("sky130_fd_sc_hd__dlclkp_1.v"))
+        .context("cannot read the clock gate model")?;
+    let mut failed = Vec::new();
+
+    let renamed = variant(&model, "sc_model_dlclkp_1", None)?;
+    let s = simulate(env, "model", &renamed)?;
+    println!(
+        "model check, simulation against the PDK functional model of sky130_fd_sc_hd__dlclkp_1:\n  \
+         {} pairs of start value and move sequence, {} comparisons ({} with an unknown output, {} with GCLK high), {} mismatches",
+        s.pairs, s.compared, s.unknown, s.high, s.mismatches
+    );
+    if s.mismatches != 0 {
+        failed.push(format!(
+            "the model differs from the PDK model in {} comparisons",
+            s.mismatches
+        ));
+    }
+    if s.compared != s.pairs * (s.moves + 1) || s.unknown == 0 || s.high == 0 {
+        failed.push(
+            "the stimulus does not cover the cell (unknown or high outputs missing)".to_owned(),
+        );
+    }
+    for (i, (what, from, to)) in MUTANTS.into_iter().enumerate() {
+        let m = simulate(
+            env,
+            &format!("mutant{i}"),
+            &variant(&model, "sc_model_dlclkp_1", Some((from, to)))?,
+        )?;
+        println!("  control, {what}: {} mismatches", m.mismatches);
+        if m.mismatches == 0 {
+            failed.push(format!(
+                "the control `{what}` was not seen by the simulation"
+            ));
+        }
+    }
+
+    let a = variant(&model, "icg_a", None)?;
+    let b = variant(&model, "icg_b", None)?;
+    let r = flow(env, "model", &a, &b)?;
+    println!(
+        "model check, flow form (clk2fflogic with the clock gate rewrite) against the exact latch, 3-valued gate input: {r:?}"
+    );
+    if r != Ric3::Unsat {
+        failed.push(format!(
+            "the flow form of the model differs from the exact latch: {r:?}"
+        ));
+    }
+    for (i, (what, from, to)) in MUTANTS.into_iter().enumerate() {
+        let bad = variant(&model, "icg_b", Some((from, to)))?;
+        let r = flow(env, &format!("mutant{i}"), &a, &bad)?;
+        println!("  control, {what}: {r:?}");
+        if !matches!(r, Ric3::Sat(_)) {
+            failed.push(format!(
+                "the control `{what}` was not seen by the flow check: {r:?}"
+            ));
+        }
+    }
+    failed.extend(x_clock(env)?);
+    if failed.is_empty() {
+        println!("model check: passed");
+        Ok(())
+    } else {
+        bail!("model check failed:\n  {}", failed.join("\n  "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_testbench_summary_is_read() {
+        let t = "noise\ndlclkp-check pairs=16384 moves=12 compared=212992 unknown=16382 high=45057 mismatches=3\n";
+        assert_eq!(
+            parse_sim(t),
+            Some(Sim {
+                pairs: 16384,
+                moves: 12,
+                compared: 212_992,
+                unknown: 16382,
+                high: 45057,
+                mismatches: 3
+            })
+        );
+        assert_eq!(parse_sim("dlclkp-check pairs=1 moves=12"), None);
+        assert_eq!(parse_sim("nothing"), None);
+    }
+
+    #[test]
+    fn variants_rename_and_change_the_model_once() {
+        let m = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v"),
+        )
+        .unwrap();
+        let base = variant(&m, "icg_a", None).unwrap();
+        assert!(base.contains("module icg_a ("));
+        assert!(!base.contains("module sky130_fd_sc_hd__dlclkp_1"));
+        for (what, from, to) in MUTANTS {
+            let v = variant(&m, "icg_a", Some((from, to))).unwrap();
+            assert_ne!(v, base, "{what}");
+        }
+        assert!(variant("module x; endmodule", "y", Some(("if (!CLK)", "if (CLK)"))).is_err());
+        // Each change hits the code once, not a comment.
+        for (what, from, _) in MUTANTS {
+            assert_eq!(m.matches(from).count(), 1, "{what}");
+        }
+    }
+}

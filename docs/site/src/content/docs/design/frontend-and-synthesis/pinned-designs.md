@@ -20,7 +20,7 @@ Both designs use the script and the library entries of the reference synthesis. 
 - `read_slang` rejects `logic unused_scramble_inputs = <nets>;` in `ibex_top` ("reading net during design initialization"). The variable is unused (lint only), so a copy of `ibex_top.sv` in `out/` turns the initialiser into `logic x; assign x = ...;`. The original stays as fetched. Only the Yosys side needs this: our frontend reads the original `ibex_top.sv`.
 - The `abc` delay target is the shortest clock period of the SDC: 17500 ps for Ibex, 2400 ps for the FIFO.
 
-Regenerate with `nix develop .#ref -c cargo xtask bench ref-synth --design ibex-small --design cdc-fifo-gray`. The command writes `out/designs/<name>/netlist.v` (ignored by git), synthesises twice and requires byte-identical netlists, runs the sequential check, runs OpenSTA and runs `sc`. `--sec-timeout` limits the sequential check (900 s by default). `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
+Regenerate with `nix develop .#ref -c cargo xtask bench ref-synth --design ibex-small --design cdc-fifo-gray`. The command writes `out/designs/<name>/netlist.v` (ignored by git), synthesises twice and requires byte-identical netlists, runs the sign-off check (rIC3, 600 s), the sequential check of kepler-formal (`--sec-timeout` limits it, 900 s by default), OpenSTA and `sc`. A design that is not fully proved fails the command after the other columns are printed. `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
 
 ## Results
 
@@ -56,10 +56,16 @@ On the FIFO both timers read the full SDC, so no path between the two asynchrono
 
 ### Equivalence
 
-kepler-formal `-v sec` of the golden RTL form (`bench/reference/golden.ys`) against the netlist, one reset cycle with the reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO):
+The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [Equivalence](/design/frontend-and-synthesis/equivalence/)): sequential equivalence from reset, gold flops without reset at x, reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO). The time limit is 600 s per design.
 
-- `ibex-small`: partial, 169 of 428 outputs proved at k = 0, in 2 s. The others depend on the clock gate cell, for which the tool has no usable model (`opaque internal cell core_clock_gate_i.u_clock_gate ... no initialized combinational truth table`), so they are reported inconclusive. No difference was found.
-- `cdc-fifo-gray`: not run. The tool stops with `SEC cannot run on this design pair`: every output depends on a register whose next-state cone crosses clock domains (the synchronisers and the data multiplexer), and the tool does not check such cones.
+| Design | Outputs | Proved | Differs | Undecided | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | proved, 3.8 s |
+| `ibex-small` | 428 | 168 | 0 | 260 | timeout |
+
+`cdc-fifo-gray` passes. `ibex-small` fails: 168 output bits are constants in both forms, and the 260 others have no result within the limit (`instr_req_o`, `instr_addr_o`, `data_req_o`, `data_we_o`, `data_be_o`, `data_addr_o`, `data_wdata_o`, `crash_dump_o` except bit 96, `double_fault_seen_o`, `core_sleep_o`: no result before the time limit). No output differs. The failure stays until the owner waives it.
+
+kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
 
 ## Evidence
 

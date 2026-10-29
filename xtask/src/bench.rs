@@ -81,6 +81,34 @@ pub enum Suite {
         #[arg(long, value_name = "SECONDS", default_value_t = 900)]
         sec_timeout: u64,
     },
+    /// The sign-off equivalence check: sequential equivalence from reset of a gate netlist
+    /// against the RTL of a pinned design, decided by rIC3 (design page
+    /// `design/frontend-and-synthesis/equivalence`). Exits non-zero unless every output bit is
+    /// proved; a time limit, a refusal and an output without a result fail it. Prints the
+    /// counts and, for each output that is not proved, the reason. Needs `nix develop .#ref`.
+    Sec {
+        /// A pinned design of `bench/reference/synth.toml`.
+        #[arg(long, value_name = "NAME", required_unless_present = "model_check")]
+        design: Option<String>,
+        /// The netlist; `out/designs/<name>/netlist.v` (from `ref-synth --design`) by default.
+        #[arg(long, value_name = "FILE", requires = "design")]
+        netlist: Option<std::path::PathBuf>,
+        /// The time limit of the whole check in seconds; `[sec] timeout_s` of
+        /// `bench/reference/synth.toml` by default.
+        #[arg(long, value_name = "SECONDS", requires = "design")]
+        timeout: Option<u64>,
+        /// Check the netlist with its first `xor2_1` swapped for an `or2_1` (the negative
+        /// control). The command then exits non-zero because the netlist is not equivalent;
+        /// the output shows the outputs that differ.
+        #[arg(long, requires = "design")]
+        negative_control: bool,
+        /// Check the hand-written clock gate model instead: against the PDK functional model
+        /// in simulation, and the flow form of the cell against the exact latch with rIC3.
+        /// Controls (mutants of the model) must be found. Needs `SC_IVERILOG` and
+        /// `SC_SKY130_MODELS`.
+        #[arg(long, conflicts_with_all = ["design", "netlist", "timeout", "negative_control"])]
+        model_check: bool,
+    },
     /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -478,6 +506,29 @@ pub(crate) fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
     }
 }
 
+/// `bench sec`: the sign-off check of a design, or the check of the clock gate model.
+fn sec(root: &Path, suite: &Suite) -> Result<()> {
+    match suite {
+        Suite::Sec {
+            model_check: true, ..
+        } => crate::ref_designs::model_check(root),
+        Suite::Sec {
+            design: Some(design),
+            netlist,
+            timeout,
+            negative_control,
+            ..
+        } => crate::ref_designs::sec_command(
+            root,
+            design,
+            netlist.as_deref(),
+            *timeout,
+            *negative_control,
+        ),
+        _ => bail!("`bench sec` needs --design or --model-check"),
+    }
+}
+
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only, contest) = match suite {
         Suite::Ispd2005 {
@@ -502,6 +553,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             designs,
             sec_timeout,
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
+        Suite::Sec { .. } => return sec(root, suite),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::TimingCorrelate { designs, set } => {

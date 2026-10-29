@@ -1,0 +1,718 @@
+//! The miter of the sign-off check: the ports of the two sides, the Verilog wrapper with one
+//! assertion per output bit, the script templates, and the maps of the AIGER model.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use anyhow::{Context, Result, bail};
+
+/// The direction of a module port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    In,
+    Out,
+}
+
+/// A port of a module in an RTLIL file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    pub dir: Dir,
+    pub name: String,
+    pub width: usize,
+}
+
+/// The ports of `module` in an RTLIL text, in port order. An `inout` port is an error.
+///
+/// # Errors
+/// An `inout` port, or a port line that cannot be read.
+pub fn rtlil_ports(text: &str, module: &str) -> Result<Vec<Port>> {
+    let mut ports: Vec<(usize, Port)> = Vec::new();
+    let mut current = "";
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("module ") {
+            current = rest.trim().trim_start_matches('\\');
+            continue;
+        }
+        if current != module || !t.starts_with("wire ") {
+            continue;
+        }
+        let mut width = 1;
+        let mut dir = None;
+        let mut index = 0;
+        let mut name = None;
+        let mut tokens = t.split_whitespace().skip(1);
+        while let Some(tok) = tokens.next() {
+            match tok {
+                "width" | "offset" => {
+                    let v = tokens.next().context("a wire option without a value")?;
+                    if tok == "width" {
+                        width = v.parse().with_context(|| format!("bad width `{v}`"))?;
+                    }
+                }
+                "upto" | "signed" => {}
+                "input" | "output" | "inout" => {
+                    dir = Some(tok);
+                    let v = tokens.next().context("a port without an index")?;
+                    index = v.parse().with_context(|| format!("bad port index `{v}`"))?;
+                }
+                n => name = Some(n.trim_start_matches('\\')),
+            }
+        }
+        let (Some(d), Some(n)) = (dir, name) else {
+            continue;
+        };
+        let dir = match d {
+            "input" => Dir::In,
+            "output" => Dir::Out,
+            _ => bail!("module {module}: port {n} is an inout, which the check does not model"),
+        };
+        ports.push((
+            index,
+            Port {
+                dir,
+                name: n.to_owned(),
+                width,
+            },
+        ));
+    }
+    ports.sort_by_key(|(i, _)| *i);
+    Ok(ports.into_iter().map(|(_, p)| p).collect())
+}
+
+/// A reset of the design: the port and the level that is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reset {
+    pub port: String,
+    pub active_high: bool,
+}
+
+/// Reads the reset ports `port=level` of `bench/reference/synth.toml`.
+///
+/// # Errors
+/// An entry that is not `port=0` or `port=1`.
+pub fn parse_resets(resets: &[String]) -> Result<Vec<Reset>> {
+    resets
+        .iter()
+        .map(|r| match r.split_once('=') {
+            Some((p, "0")) if !p.is_empty() => Ok(Reset {
+                port: p.to_owned(),
+                active_high: false,
+            }),
+            Some((p, "1")) if !p.is_empty() => Ok(Reset {
+                port: p.to_owned(),
+                active_high: true,
+            }),
+            _ => bail!("reset `{r}` is not `port=0` or `port=1`"),
+        })
+        .collect()
+}
+
+/// A Verilog identifier for `name`: escaped when it is not a plain identifier.
+#[must_use]
+pub fn verilog_id(name: &str) -> String {
+    let plain = name.chars().enumerate().all(|(i, c)| {
+        c == '_' || c.is_ascii_alphabetic() || (i > 0 && (c.is_ascii_digit() || c == '$'))
+    });
+    if plain && !name.is_empty() {
+        name.to_owned()
+    } else {
+        format!("\\{name} ")
+    }
+}
+
+/// An output bit of the design: one assertion of the miter.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OutputBit {
+    pub port: String,
+    pub bit: usize,
+}
+
+/// The wrapper (top module `sec_top`) and its assertions in label order: assertion `o<N>`
+/// belongs to `bits[N]`. The first `n_outputs` bits are the output bits of the design; the rest
+/// are the state pairs (candidate invariants), one bit each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapper {
+    pub text: String,
+    pub bits: Vec<OutputBit>,
+    pub n_outputs: usize,
+}
+
+fn find<'a>(ports: &'a [Port], name: &str, dir: Dir) -> Option<&'a Port> {
+    ports.iter().find(|p| p.name == name && p.dir == dir)
+}
+
+/// Checks that the two sides have the same inputs and outputs and that every reset and clock
+/// is a 1 bit input.
+fn check_ports(
+    gold: &[Port],
+    gate: &[Port],
+    real: &[String],
+    resets: &[Reset],
+    clocks: &[String],
+) -> Result<()> {
+    let ins: Vec<&Port> = gate.iter().filter(|p| p.dir == Dir::In).collect();
+    let outs: Vec<&Port> = gate
+        .iter()
+        .filter(|p| p.dir == Dir::Out && real.contains(&p.name))
+        .collect();
+    for p in &ins {
+        match find(gold, &p.name, Dir::In) {
+            Some(g) if g.width == p.width => {}
+            Some(g) => bail!(
+                "input {} is {} bits in the RTL and {} bits in the netlist",
+                p.name,
+                g.width,
+                p.width
+            ),
+            None => bail!(
+                "the netlist has an input `{}` that the RTL does not have",
+                p.name
+            ),
+        }
+    }
+    for g in gold.iter().filter(|p| p.dir == Dir::In) {
+        if find(gate, &g.name, Dir::In).is_none() {
+            bail!(
+                "the RTL has an input `{}` that the netlist does not have",
+                g.name
+            );
+        }
+    }
+    for p in &outs {
+        for suffix in ["d", "x"] {
+            let n = format!("{}_{suffix}", p.name);
+            match find(gold, &n, Dir::Out) {
+                Some(g) if g.width == p.width => {}
+                Some(g) => bail!(
+                    "output {} is {} bits in the RTL and {} bits in the netlist",
+                    p.name,
+                    g.width,
+                    p.width
+                ),
+                None => bail!(
+                    "the netlist has an output `{}` that the RTL does not have",
+                    p.name
+                ),
+            }
+        }
+    }
+    // Every output of the RTL side, except the state probes, is an output of the netlist.
+    for g in gold.iter().filter(|p| p.dir == Dir::Out) {
+        let base = g
+            .name
+            .strip_suffix("_d")
+            .or_else(|| g.name.strip_suffix("_x"));
+        if base.is_none_or(|b| find(gate, b, Dir::Out).is_none()) {
+            bail!(
+                "the RTL has an output `{}` that the netlist does not have",
+                g.name
+            );
+        }
+    }
+    for r in resets {
+        if !ins.iter().any(|p| p.name == r.port && p.width == 1) {
+            bail!("reset port `{}` is not a 1 bit input of the design", r.port);
+        }
+    }
+    for c in clocks {
+        if !ins.iter().any(|p| &p.name == c && p.width == 1) {
+            bail!("clock port `{c}` is not a 1 bit input of the design");
+        }
+    }
+    Ok(())
+}
+
+/// The wrapper of the miter. `gold` is the module `gold` after x-propagation (outputs
+/// `<port>_d` and `<port>_x`), `gate` the module `gate`. Inputs and outputs must agree, and each
+/// reset and clock port must be an input of both. Every reset is held active in the initial
+/// state and free afterwards; every clock is a free input. The assertion of an output bit is
+/// `gold_x || gold_d == gate`: a bit of gold that is x matches anything.
+///
+/// # Errors
+/// A port that exists on one side only or with another width, a reset or clock that is not an
+/// input, a design without outputs.
+#[allow(clippy::too_many_lines, reason = "one straight text generator")]
+pub fn wrapper(
+    gold: &[Port],
+    gate: &[Port],
+    real: &[String],
+    resets: &[Reset],
+    clocks: &[String],
+    excluded: &BTreeSet<OutputBit>,
+) -> Result<Wrapper> {
+    check_ports(gold, gate, real, resets, clocks)?;
+    let ins: Vec<&Port> = gate.iter().filter(|p| p.dir == Dir::In).collect();
+    let outs: Vec<&Port> = gate
+        .iter()
+        .filter(|p| p.dir == Dir::Out && real.contains(&p.name))
+        .collect();
+    // The state pairs: outputs that only exist because the probe names asked for them, with a
+    // value and an x mask on the RTL side and the same width.
+    let probes: Vec<&Port> = gate
+        .iter()
+        .filter(|p| p.dir == Dir::Out && !real.contains(&p.name))
+        .filter(|p| {
+            ["d", "x"].iter().all(|s| {
+                find(gold, &format!("{}_{s}", p.name), Dir::Out).is_some_and(|g| g.width == p.width)
+            })
+        })
+        .collect();
+    let mut t = String::from("module sec_top(\n");
+    t.push_str(
+        &ins.iter()
+            .map(|p| format!("  input [{}:0] {}", p.width - 1, verilog_id(&p.name)))
+            .collect::<Vec<_>>()
+            .join(",\n"),
+    );
+    t.push_str("\n);\n");
+    let conn = |p: &Port| -> String {
+        if resets.iter().any(|r| r.port == p.name) {
+            format!("{}__r", p.name)
+        } else {
+            p.name.clone()
+        }
+    };
+    for r in resets {
+        let level = if r.active_high { "1'b1" } else { "1'b0" };
+        let id = verilog_id(&r.port);
+        let _ = writeln!(t, "  wire {id}__r = $initstate ? {level} : {id};");
+    }
+    let all: Vec<&Port> = outs.iter().chain(&probes).copied().collect();
+    for (k, p) in all.iter().enumerate() {
+        let _ = writeln!(
+            t,
+            "  wire [{w}:0] gold_d_{k}, gold_x_{k}, gate_{k};",
+            w = p.width - 1
+        );
+    }
+    let mut gold_conn: Vec<String> = ins
+        .iter()
+        .map(|p| format!(".{}({})", verilog_id(&p.name), verilog_id(&conn(p))))
+        .collect();
+    let mut gate_conn = gold_conn.clone();
+    for (k, p) in all.iter().enumerate() {
+        gold_conn.push(format!(
+            ".{}(gold_d_{k})",
+            verilog_id(&format!("{}_d", p.name))
+        ));
+        gold_conn.push(format!(
+            ".{}(gold_x_{k})",
+            verilog_id(&format!("{}_x", p.name))
+        ));
+        gate_conn.push(format!(".{}(gate_{k})", verilog_id(&p.name)));
+    }
+    let _ = writeln!(
+        t,
+        "  gold g ({});\n  gate t ({});",
+        gold_conn.join(", "),
+        gate_conn.join(", ")
+    );
+    let mut bits = Vec::new();
+    let mut n_outputs = 0;
+    for (k, p) in all.iter().enumerate() {
+        if k == outs.len() {
+            if bits.is_empty() {
+                bail!("the design has no output");
+            }
+            n_outputs = bits.len();
+        }
+        for bit in 0..p.width {
+            let b = OutputBit {
+                port: p.name.clone(),
+                bit,
+            };
+            if excluded.contains(&b) {
+                continue;
+            }
+            let n = bits.len();
+            let _ = writeln!(
+                t,
+                "  always @* o{n}: assert (gold_x_{k}[{bit}] || gold_d_{k}[{bit}] == gate_{k}[{bit}]);"
+            );
+            bits.push(b);
+        }
+    }
+    if probes.is_empty() {
+        if bits.is_empty() {
+            bail!("the design has no output");
+        }
+        n_outputs = bits.len();
+    }
+    t.push_str("endmodule\n");
+    Ok(Wrapper {
+        text: t,
+        bits,
+        n_outputs,
+    })
+}
+
+/// The names of the wires that drive the `Q` pin of a flop or latch cell in a netlist of
+/// sky130 cells, without the bit select, sorted. They are the candidates of the state pairing:
+/// the netlist keeps the names of the RTL registers on these nets. Names of the form `_12_`
+/// are made by the synthesis and have no counterpart.
+#[must_use]
+pub fn probe_names(netlist: &str) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    let mut sequential = false;
+    for line in netlist.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("sky130_fd_sc_hd__") {
+            let cell = rest.split_whitespace().next().unwrap_or("");
+            sequential = !cell.starts_with("dlclkp")
+                && ["df", "edf", "sdf", "dl", "sdl", "dfbb"]
+                    .iter()
+                    .any(|p| cell.starts_with(p));
+            continue;
+        }
+        if !sequential {
+            continue;
+        }
+        let Some(net) = t
+            .strip_prefix(".Q(")
+            .and_then(|r| r.strip_suffix("),").or_else(|| r.strip_suffix(')')))
+        else {
+            continue;
+        };
+        let net = net.trim();
+        let name = if let Some(esc) = net.strip_prefix('\\') {
+            esc.split_whitespace().next().unwrap_or("")
+        } else {
+            net.split('[').next().unwrap_or("").trim()
+        };
+        let anonymous = name.starts_with('_') && name.ends_with('_');
+        if !name.is_empty() && !anonymous && !name.contains('$') {
+            names.insert(name.to_owned());
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// The arguments of a Yosys `select` for the wires `<name><suffix>` of `names`. The selection
+/// reads `[` and `]` as a character class, so a name with brackets (the elements of a register
+/// array) is written with `?` in their place; that may select a wire too many, which only adds
+/// a candidate. A name with another character that the selection reads is left out. Never
+/// empty (a selection without an argument is an error): a wire that does not exist stands in.
+#[must_use]
+pub fn select_args(names: &[String], suffixes: &[&str]) -> String {
+    let plain = |n: &&String| {
+        n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
+    };
+    let mut v: Vec<String> = names
+        .iter()
+        .filter(plain)
+        .flat_map(|n| {
+            let pat = n.replace(['[', ']'], "?");
+            suffixes.iter().map(move |s| format!("w:{pat}{s}"))
+        })
+        .collect();
+    if v.is_empty() {
+        v.push("w:sc_no_such_wire".to_owned());
+    }
+    v.join(" ")
+}
+
+/// The text of `template` with every `{field}` replaced. A field that is left over is an
+/// error. Lines that start with `#` are comments and are dropped.
+///
+/// # Errors
+/// A field that has no value.
+pub fn fill(template: &str, fields: &[(&str, String)]) -> Result<String> {
+    let mut text = String::new();
+    for line in template.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut l = line.to_owned();
+        for (name, value) in fields {
+            l = l.replace(&format!("{{{name}}}"), value);
+        }
+        if let Some(i) = l.find('{') {
+            bail!("unfilled field in the script near `{}`", &l[i..]);
+        }
+        text.push_str(&l);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The number of bad-state properties in the header of an AIGER 1.9 file
+/// (`aig M I L O A B C J F`).
+#[must_use]
+pub fn aiger_bad_count(file: &[u8]) -> Option<usize> {
+    let end = file.iter().position(|&b| b == b'\n')?;
+    let header = std::str::from_utf8(&file[..end]).ok()?;
+    let mut f = header.split_whitespace();
+    let magic = f.next()?;
+    if magic != "aig" && magic != "aag" {
+        return None;
+    }
+    let nums: Vec<usize> = f.map(str::parse).collect::<Result<_, _>>().ok()?;
+    // M I L O A, then B.
+    nums.get(5).copied()
+}
+
+/// The assertion labels `o<N>` of the witness map written by `write_aiger -ywmap`, in the
+/// order of the bad-state properties; the numbers are the `N`.
+///
+/// # Errors
+/// A map that is not the expected JSON, or a label that is not `o<N>`.
+pub fn ywa_asserts(json: &str) -> Result<Vec<usize>> {
+    let v: serde_json::Value = serde_json::from_str(json).context("the witness map is not JSON")?;
+    let paths = v
+        .get("asserts")
+        .and_then(|a| a.as_array())
+        .context("the witness map has no `asserts`")?;
+    paths
+        .iter()
+        .map(|path| {
+            let last = path
+                .as_array()
+                .and_then(|p| p.last())
+                .and_then(|l| l.as_str())
+                .context("an assertion without a path")?;
+            last.trim_start_matches('\\')
+                .strip_prefix('o')
+                .and_then(|n| n.parse().ok())
+                .with_context(|| format!("assertion `{last}` is not a label of the miter"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GATE: &str = "\
+module \\gate
+  attribute \\src \"x.v:1.1-2.2\"
+  wire input 1 \\clk
+  wire input 2 \\rst_n
+  wire width 8 input 3 \\d
+  wire width 8 output 4 \\q
+  wire output 5 \\v
+  wire \\internal
+end
+module \\other
+  wire input 1 \\skip
+end
+";
+    const GOLD: &str = "\
+module \\gold
+  wire input 1 \\clk
+  wire input 2 \\rst_n
+  wire width 8 input 3 \\d
+  wire width 8 output 4 \\q_d
+  wire width 8 output 5 \\q_x
+  wire output 6 \\v_d
+  wire output 7 \\v_x
+end
+";
+
+    #[test]
+    fn ports_are_read_in_order_for_the_named_module() {
+        let p = rtlil_ports(GATE, "gate").unwrap();
+        let names: Vec<_> = p
+            .iter()
+            .map(|p| (p.name.as_str(), p.dir, p.width))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("clk", Dir::In, 1),
+                ("rst_n", Dir::In, 1),
+                ("d", Dir::In, 8),
+                ("q", Dir::Out, 8),
+                ("v", Dir::Out, 1)
+            ]
+        );
+        let e = rtlil_ports("module \\m\n  wire inout 1 \\z\nend\n", "m").unwrap_err();
+        assert!(e.to_string().contains("inout"), "{e}");
+    }
+
+    #[test]
+    fn resets_have_a_level() {
+        let r = parse_resets(&["rst_n=0".to_owned(), "go=1".to_owned()]).unwrap();
+        assert_eq!(
+            r[0],
+            Reset {
+                port: "rst_n".to_owned(),
+                active_high: false
+            }
+        );
+        assert!(r[1].active_high);
+        assert!(parse_resets(&["rst_n".to_owned()]).is_err());
+        assert!(parse_resets(&["rst_n=2".to_owned()]).is_err());
+    }
+
+    fn real() -> Vec<String> {
+        vec!["q".to_owned(), "v".to_owned()]
+    }
+
+    fn miter() -> Wrapper {
+        let gold = rtlil_ports(GOLD, "gold").unwrap();
+        let gate = rtlil_ports(GATE, "gate").unwrap();
+        let resets = parse_resets(&["rst_n=0".to_owned()]).unwrap();
+        wrapper(
+            &gold,
+            &gate,
+            &real(),
+            &resets,
+            &["clk".to_owned()],
+            &BTreeSet::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_wrapper_asserts_every_output_bit_and_resets_in_the_initial_state() {
+        let w = miter();
+        assert_eq!(w.bits.len(), 9);
+        assert_eq!(
+            w.bits[0],
+            OutputBit {
+                port: "q".to_owned(),
+                bit: 0
+            }
+        );
+        assert_eq!(
+            w.bits[8],
+            OutputBit {
+                port: "v".to_owned(),
+                bit: 0
+            }
+        );
+        assert!(
+            w.text
+                .contains("wire rst_n__r = $initstate ? 1'b0 : rst_n;"),
+            "{}",
+            w.text
+        );
+        assert!(
+            w.text
+                .contains("o8: assert (gold_x_1[0] || gold_d_1[0] == gate_1[0]);"),
+            "{}",
+            w.text
+        );
+        assert!(
+            w.text
+                .contains("gold g (.clk(clk), .rst_n(rst_n__r), .d(d), .q_d(gold_d_0)"),
+            "{}",
+            w.text
+        );
+        assert!(
+            w.text
+                .contains("gate t (.clk(clk), .rst_n(rst_n__r), .d(d), .q(gate_0)"),
+            "{}",
+            w.text
+        );
+        // The clock is a free input: it is not tied or reset.
+        assert!(!w.text.contains("clk__r"));
+    }
+
+    #[test]
+    fn an_active_high_reset_is_held_high_in_the_initial_state() {
+        let gold = rtlil_ports(GOLD, "gold").unwrap();
+        let gate = rtlil_ports(GATE, "gate").unwrap();
+        let resets = parse_resets(&["rst_n=1".to_owned()]).unwrap();
+        let w = wrapper(&gold, &gate, &real(), &resets, &[], &BTreeSet::new()).unwrap();
+        assert!(
+            w.text
+                .contains("wire rst_n__r = $initstate ? 1'b1 : rst_n;"),
+            "{}",
+            w.text
+        );
+    }
+
+    #[test]
+    fn a_port_mismatch_is_an_error_with_the_port_named() {
+        let gold = rtlil_ports(GOLD, "gold").unwrap();
+        let gate = rtlil_ports(GATE, "gate").unwrap();
+        let r = parse_resets(&["rst_n=0".to_owned()]).unwrap();
+        let err = |g: &[Port], t: &[Port], r: &[Reset], c: &[&str]| {
+            let c: Vec<String> = c.iter().map(|s| (*s).to_owned()).collect();
+            wrapper(g, t, &real(), r, &c, &BTreeSet::new())
+                .unwrap_err()
+                .to_string()
+        };
+        let mut narrow = gate.clone();
+        narrow[2].width = 4;
+        assert!(
+            err(&gold, &narrow, &r, &["clk"]).contains("input d is 8 bits in the RTL and 4 bits")
+        );
+        let mut extra = gate.clone();
+        extra.push(Port {
+            dir: Dir::In,
+            name: "z".to_owned(),
+            width: 1,
+        });
+        assert!(err(&gold, &extra, &r, &["clk"]).contains("input `z`"));
+        assert!(err(&gold, &gate, &r, &["nope"]).contains("clock port `nope`"));
+        let bad = parse_resets(&["d=0".to_owned()]).unwrap();
+        assert!(err(&gold, &gate, &bad, &["clk"]).contains("reset port `d`"));
+        let mut lost = gold.clone();
+        lost.retain(|p| p.name != "v_x");
+        assert!(err(&lost, &gate, &r, &["clk"]).contains("output `v`"));
+    }
+
+    #[test]
+    fn state_pair_names_are_the_q_nets_of_flops_and_latches() {
+        let netlist = "module m();\n\
+  sky130_fd_sc_hd__dfrtp_1 _1_ (\n    .CLK(clk),\n    .D(_2_),\n    .Q(\\u_core.csr_q [8]),\n    .RESET_B(rst)\n  );\n\
+  sky130_fd_sc_hd__dfxtp_1 _3_ (\n    .CLK(clk),\n    .D(_4_),\n    .Q(state_q[1]),\n    .RESET_B(rst)\n  );\n\
+  sky130_fd_sc_hd__dfxtp_1 _5_ (\n    .CLK(clk),\n    .D(_4_),\n    .Q(_6_)\n  );\n\
+  sky130_fd_sc_hd__dlclkp_1 u_icg (\n    .CLK(clk),\n    .GATE(en),\n    .GCLK(gclk)\n  );\n\
+  sky130_fd_sc_hd__nand2_1 _7_ (\n    .A(a),\n    .B(b),\n    .Y(q_not_a_flop)\n  );\n\
+  sky130_fd_sc_hd__dfxtp_1 _8_ (\n    .CLK(clk),\n    .D(_4_),\n    .Q(state_q[0])\n  );\n\
+endmodule\n";
+        assert_eq!(probe_names(netlist), ["state_q", "u_core.csr_q"]);
+    }
+
+    #[test]
+    fn select_arguments_skip_names_the_selection_would_read_and_are_never_empty() {
+        let names = vec![
+            "a.b_q".to_owned(),
+            "r[3]".to_owned(),
+            "x*y".to_owned(),
+            "c".to_owned(),
+        ];
+        assert_eq!(
+            select_args(&names, &["_d", "_x"]),
+            "w:a.b_q_d w:a.b_q_x w:r?3?_d w:r?3?_x w:c_d w:c_x"
+        );
+        assert_eq!(select_args(&names, &[""]), "w:a.b_q w:r?3? w:c");
+        assert_eq!(select_args(&[], &["_d"]), "w:sc_no_such_wire");
+    }
+
+    #[test]
+    fn identifiers_are_escaped_when_needed() {
+        assert_eq!(verilog_id("a_b$1"), "a_b$1");
+        assert_eq!(verilog_id("a.b"), "\\a.b ");
+        assert_eq!(verilog_id("1a"), "\\1a ");
+    }
+
+    #[test]
+    fn fields_are_filled_and_a_missing_one_is_named() {
+        let t = "# {ignored}\nread {a}\nwrite {b}\n";
+        let s = fill(t, &[("a", "x".to_owned()), ("b", "y".to_owned())]).unwrap();
+        assert_eq!(s, "read x\nwrite y\n");
+        let e = fill(t, &[("a", "x".to_owned())]).unwrap_err();
+        assert!(e.to_string().contains("{b}"), "{e}");
+    }
+
+    #[test]
+    fn the_aiger_header_gives_the_bad_count() {
+        assert_eq!(aiger_bad_count(b"aig 10 3 2 0 5 7\nrest"), Some(7));
+        assert_eq!(aiger_bad_count(b"aig 10 3 2 0 5\n"), None);
+        assert_eq!(aiger_bad_count(b"xyz 1 1 1 1 1 1\n"), None);
+    }
+
+    #[test]
+    fn assertion_labels_are_read_from_the_witness_map() {
+        let j = r#"{"asserts": [["\\o12"], ["\\o3"]], "assumes": []}"#;
+        assert_eq!(ywa_asserts(j).unwrap(), [12, 3]);
+        assert!(ywa_asserts(r#"{"asserts": [["\\other"]]}"#).is_err());
+        assert!(ywa_asserts("{}").is_err());
+    }
+}

@@ -1,0 +1,50 @@
+# The miter of the sign-off equivalence check (`cargo xtask bench sec`) as an AIGER model.
+# Design page: design/frontend-and-synthesis/equivalence. The command fills every {field}
+# and runs the script with the pinned Yosys.
+#
+# Gold and gate come from sec-gold.ys and sec-gate.ys. The wrapper holds one assertion per
+# output bit and holds each reset active in the initial state. `check -assert` stops the run
+# on a combinational loop. The commands after it are the model preparation that SymbiYosys
+# 0.70 runs for `mode prove` with `multiclock on` and `make_model aig` (Yosys `aigmap`, no ABC),
+# copied from its log [@sby-docs], so that the AIGER model is the one the survey checked with
+# rIC3. SymbiYosys itself is not needed. `setundef -zero` before `aigmap` is ours: the public wires
+# that `xprop -split-public` gave to the RTL side have undriven bits, which the state pairs read;
+# a pair on such a bit fails and is dropped.
+read_rtlil {gold_il}
+read_rtlil {gate_il}
+read_verilog -formal {wrapper}
+hierarchy -top sec_top
+proc
+flatten
+opt_clean
+check -assert
+scc -select
+simplemap
+select -clear
+memory_nordff
+clk2fflogic
+opt_clean
+formalff -setundef -clk2ff -ff2anyinit -hierarchy
+chformal -live -fair -cover -remove
+opt_clean
+check
+setundef -undriven -anyseq
+opt -fast
+rename -witness
+opt_clean
+flatten
+setundef -undriven -anyseq
+setattr -unset keep
+delete -output
+opt -full
+techmap
+opt -fast
+memory_map -formal
+formalff -clk2ff -ff2anyinit
+simplemap
+dffunmap
+setundef -zero
+aigmap
+opt_clean
+stat
+write_aiger -I -B -zinit -no-startoffset -map {aim} -ywmap {ywa} {aig}

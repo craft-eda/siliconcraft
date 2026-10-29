@@ -29,6 +29,7 @@ mod ref_synth;
 mod reference;
 mod runner;
 mod sat_budget;
+mod sec;
 mod spef_roundtrip;
 mod sram;
 mod stats;
