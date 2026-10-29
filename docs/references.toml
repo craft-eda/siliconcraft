@@ -458,3 +458,11 @@ authors = ["Allen", "Kennedy", "Porterfield", "Warren"]
 title = "Conversion of control dependence to data dependence"
 venue = "POPL"
 year = 1983
+
+[rfc8259]
+authors = ["Tim Bray"]
+title = "The JavaScript Object Notation (JSON) Data Interchange Format"
+venue = "RFC 8259"
+year = 2017
+doi = "10.17487/RFC8259"
+url = "https://www.rfc-editor.org/rfc/rfc8259"

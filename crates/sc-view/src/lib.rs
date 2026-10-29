@@ -48,3 +48,6 @@ impl Validate for ObjectId {
         Ok(())
     }
 }
+
+pub mod frame;
+pub mod tile;

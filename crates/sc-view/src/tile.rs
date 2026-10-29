@@ -1,0 +1,285 @@
+//! Canonical tile payloads. Values are little-endian and labels use a UTF-8 pool.
+use crate::{
+    error::{ErrorKind, ViewError},
+    identity::{ObjectId, ObjectKind, SessionId, ViewKey},
+    limits::Limits,
+    request::LayerKind,
+};
+
+fn invalid(message: &str) -> ViewError {
+    ViewError::new(ErrorKind::InvalidRequest, message)
+}
+fn exhausted(message: &str) -> ViewError {
+    ViewError::new(ErrorKind::ResourceExhausted, message)
+}
+fn u32_at(b: &[u8], p: usize) -> u32 {
+    u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]])
+}
+fn u64_at(b: &[u8], p: usize) -> u64 {
+    u64::from_le_bytes([
+        b[p],
+        b[p + 1],
+        b[p + 2],
+        b[p + 3],
+        b[p + 4],
+        b[p + 5],
+        b[p + 6],
+        b[p + 7],
+    ])
+}
+fn object(tag: u8) -> Option<ObjectKind> {
+    Some(match tag {
+        1 => ObjectKind::Module,
+        2 => ObjectKind::Instance,
+        3 => ObjectKind::Net,
+        4 => ObjectKind::Pin,
+        5 => ObjectKind::Row,
+        6 => ObjectKind::Track,
+        7 => ObjectKind::IoPin,
+        8 => ObjectKind::Port,
+        9 => ObjectKind::Region,
+        10 => ObjectKind::Group,
+        11 => ObjectKind::Blockage,
+        12 => ObjectKind::Segment,
+        13 => ObjectKind::Bus,
+        14 => ObjectKind::DpRegion,
+        _ => return None,
+    })
+}
+fn layer(tag: u16) -> Option<LayerKind> {
+    Some(match tag {
+        1 => LayerKind::Die,
+        2 => LayerKind::Core,
+        3 => LayerKind::Rows,
+        4 => LayerKind::Instances,
+        5 => LayerKind::Pins,
+        6 => LayerKind::Blockages,
+        7 => LayerKind::LogicalConnections,
+        8 => LayerKind::Labels,
+        9 => LayerKind::Density,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecordValue {
+    Rectangle,
+    LogicalSegment,
+    Label(u32),
+    Density(f32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileRecord {
+    pub layer: LayerKind,
+    pub object: Option<ObjectId>,
+    pub coordinates: [i32; 4],
+    pub value: RecordValue,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub key: ViewKey,
+    pub tile_id: u64,
+    pub lod: u8,
+    pub records: Vec<TileRecord>,
+    pub label_pool: Vec<u8>,
+}
+
+/// Decode and validate an entire bounded tile payload.
+///
+/// # Errors
+/// Rejects malformed, noncanonical, or oversized tiles.
+pub fn decode_tile(bytes: &[u8], limits: &Limits) -> Result<Tile, ViewError> {
+    if bytes.len() < 64 {
+        return Err(invalid("truncated tile header"));
+    }
+    if bytes.len() as u64 > limits.frame_bytes.min(8_388_608) {
+        return Err(exhausted("tile payload exceeds frame limit"));
+    }
+    let count = u32_at(bytes, 56) as usize;
+    let pool_len = u32_at(bytes, 60) as usize;
+    if count as u64 > limits.tile_records {
+        return Err(exhausted("tile record count exceeds limit"));
+    }
+    if pool_len as u64 > limits.tile_label_bytes {
+        return Err(exhausted("tile label pool exceeds limit"));
+    }
+    let records_end = count
+        .checked_mul(32)
+        .and_then(|n| n.checked_add(64))
+        .ok_or_else(|| invalid("tile length overflow"))?;
+    if records_end.checked_add(pool_len) != Some(bytes.len()) {
+        return Err(invalid("tile length does not match payload"));
+    }
+    if bytes[52] > 3 {
+        return Err(invalid("invalid tile lod"));
+    }
+    if bytes[53..56] != [0; 3] {
+        return Err(invalid("nonzero tile reserved bytes"));
+    }
+    let mut session = [0; 16];
+    session.copy_from_slice(&bytes[..16]);
+    let key = ViewKey {
+        session: SessionId(session),
+        design: u64_at(bytes, 16),
+        generation: u32_at(bytes, 24),
+        epoch: u64_at(bytes, 28),
+        revision: u64_at(bytes, 36),
+    };
+    let pool = &bytes[records_end..];
+    let labels = validate_pool(pool, limits)?;
+    let records = decode_records(&bytes[64..records_end], &labels)?;
+    Ok(Tile {
+        key,
+        tile_id: u64_at(bytes, 44),
+        lod: bytes[52],
+        records,
+        label_pool: pool.to_vec(),
+    })
+}
+
+fn validate_pool(pool: &[u8], limits: &Limits) -> Result<Vec<usize>, ViewError> {
+    let mut labels = Vec::new();
+    let mut pos = 0;
+    while pos < pool.len() {
+        if pool.len() - pos < 2 {
+            return Err(invalid("truncated label length"));
+        }
+        let len = usize::from(u16::from_le_bytes([pool[pos], pool[pos + 1]]));
+        let end = pos
+            .checked_add(2)
+            .and_then(|n| n.checked_add(len))
+            .ok_or_else(|| invalid("label length overflow"))?;
+        if end > pool.len() {
+            return Err(invalid("truncated label"));
+        }
+        if len as u64 > limits.string_bytes {
+            return Err(exhausted("label exceeds string limit"));
+        }
+        let text =
+            std::str::from_utf8(&pool[pos + 2..end]).map_err(|_| invalid("invalid UTF-8 label"))?;
+        let _ = text;
+        labels.push(pos);
+        pos = end;
+    }
+    Ok(labels)
+}
+
+fn decode_records(bytes: &[u8], labels: &[usize]) -> Result<Vec<TileRecord>, ViewError> {
+    let mut records = Vec::new();
+    for record in bytes.as_chunks::<32>().0 {
+        if record[5..8] != [0; 3] {
+            return Err(invalid("nonzero record reserved bytes"));
+        }
+        let layer = layer(u16::from_le_bytes([record[2], record[3]]))
+            .ok_or_else(|| invalid("unknown layer kind"))?;
+        let raw = u32_at(record, 8);
+        let object = if record[4] == 0 {
+            if raw != 0 {
+                return Err(invalid("aggregate object raw must be zero"));
+            }
+            None
+        } else {
+            Some(ObjectId {
+                kind: object(record[4]).ok_or_else(|| invalid("unknown object kind"))?,
+                raw,
+            })
+        };
+        let aux = u32_at(record, 28);
+        let value = match record[0] {
+            1 if record[1] == 0 && aux == 0 => RecordValue::Rectangle,
+            2 if record[1] == 1 && aux == 0 => RecordValue::LogicalSegment,
+            3 if record[1] == 0 => {
+                if labels.binary_search(&(aux as usize)).is_err() {
+                    return Err(invalid("label offset is not an entry"));
+                }
+                RecordValue::Label(aux)
+            }
+            4 if record[1] == 0 => {
+                let value = f32::from_bits(aux);
+                if !value.is_finite() || value.is_sign_negative() {
+                    return Err(invalid("invalid density"));
+                }
+                RecordValue::Density(value)
+            }
+            1..=4 => return Err(invalid("invalid record flags or auxiliary value")),
+            _ => return Err(invalid("unknown record kind")),
+        };
+        let mut coordinates = [0; 4];
+        for (i, c) in coordinates.iter_mut().enumerate() {
+            *c = i32::from_le_bytes([
+                record[12 + i * 4],
+                record[13 + i * 4],
+                record[14 + i * 4],
+                record[15 + i * 4],
+            ]);
+        }
+        records.push(TileRecord {
+            layer,
+            object,
+            coordinates,
+            value,
+        });
+    }
+    Ok(records)
+}
+
+/// Encode a tile and validate its canonical representation against the supplied limits.
+///
+/// # Errors
+/// Rejects malformed, noncanonical, or oversized tiles.
+pub fn encode_tile(tile: &Tile, limits: &Limits) -> Result<Vec<u8>, ViewError> {
+    if tile.records.len() as u64 > limits.tile_records {
+        return Err(exhausted("tile record count exceeds limit"));
+    }
+    if tile.label_pool.len() as u64 > limits.tile_label_bytes {
+        return Err(exhausted("tile label pool exceeds limit"));
+    }
+    let size = tile
+        .records
+        .len()
+        .checked_mul(32)
+        .and_then(|n| n.checked_add(64))
+        .and_then(|n| n.checked_add(tile.label_pool.len()))
+        .ok_or_else(|| exhausted("tile length overflow"))?;
+    if size as u64 > limits.frame_bytes.min(8_388_608) {
+        return Err(exhausted("tile payload exceeds frame limit"));
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&tile.key.session.0);
+    out.extend_from_slice(&tile.key.design.to_le_bytes());
+    out.extend_from_slice(&tile.key.generation.to_le_bytes());
+    out.extend_from_slice(&tile.key.epoch.to_le_bytes());
+    out.extend_from_slice(&tile.key.revision.to_le_bytes());
+    out.extend_from_slice(&tile.tile_id.to_le_bytes());
+    out.extend_from_slice(&[tile.lod, 0, 0, 0]);
+    out.extend_from_slice(
+        &u32::try_from(tile.records.len())
+            .map_err(|_| exhausted("tile record count exceeds limit"))?
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(
+        &u32::try_from(tile.label_pool.len())
+            .map_err(|_| exhausted("tile label pool exceeds limit"))?
+            .to_le_bytes(),
+    );
+    for record in &tile.records {
+        let (kind, flags, aux) = match record.value {
+            RecordValue::Rectangle => (1, 0, 0),
+            RecordValue::LogicalSegment => (2, 1, 0),
+            RecordValue::Label(offset) => (3, 0, offset),
+            RecordValue::Density(value) => (4, 0, value.to_bits()),
+        };
+        out.extend_from_slice(&[kind, flags]);
+        out.extend_from_slice(&record.layer.tag().to_le_bytes());
+        out.push(record.object.map_or(0, |id| id.kind.tag()));
+        out.extend_from_slice(&[0; 3]);
+        out.extend_from_slice(&record.object.map_or(0, |id| id.raw).to_le_bytes());
+        for coordinate in record.coordinates {
+            out.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        out.extend_from_slice(&aux.to_le_bytes());
+    }
+    out.extend_from_slice(&tile.label_pool);
+    decode_tile(&out, limits)?;
+    Ok(out)
+}
