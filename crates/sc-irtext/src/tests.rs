@@ -343,25 +343,41 @@ mod harness {
         )]
     }
 
+    fn panic_text(r: std::thread::Result<()>) -> String {
+        let payload = r.unwrap_err();
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap()
+    }
+
     #[test]
     fn check_spans_accepts_inside_and_refuses_outside() {
-        check_spans(&diag(1, 3), "f", 3);
+        check_spans(&diag(1, 3), "f", 3, &["TST0001"]);
         for (d, len, want) in [
             (diag(1, 4), 3, "span past the end"),
             (diag(3, 1), 9, "start after end"),
             (Vec::new(), 9, "without a diagnostic"),
         ] {
-            let r = std::panic::catch_unwind(|| check_spans(&d, "f", len));
-            let payload = r.unwrap_err();
-            let msg = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                .unwrap();
+            let msg = panic_text(std::panic::catch_unwind(|| {
+                check_spans(&d, "f", len, &["TST0001"]);
+            }));
             assert!(msg.contains(want), "{msg}");
         }
-        let r = std::panic::catch_unwind(|| check_spans(&diag(0, 1), "other", 3));
+        let r = std::panic::catch_unwind(|| check_spans(&diag(0, 1), "other", 3, &[]));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn check_spans_wants_a_location_from_reader_codes_only() {
+        let bare = vec![Diagnostic::new(SYN, "no place")];
+        let msg = panic_text(std::panic::catch_unwind(|| {
+            check_spans(&bare, "f", 3, &["TST0001"]);
+        }));
+        assert!(msg.contains("no location"), "{msg}");
+        // A code that is not the reader's may have none.
+        check_spans(&bare, "f", 3, &["TST0002"]);
     }
 
     #[test]

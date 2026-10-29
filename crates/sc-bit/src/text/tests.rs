@@ -667,7 +667,7 @@ fn header_is_checked() {
 }
 
 #[test]
-fn limits_are_bit0605() {
+fn limits_are_bit0605_and_bit0607() {
     let long = " ".repeat(MAX_TEXT_BYTES + 1);
     let d = fails(&long);
     assert_eq!(d.len(), 1, "{d:?}");
@@ -675,13 +675,13 @@ fn limits_are_bit0605() {
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
     check(
         &module("  fixed lib 0 \"f\" (65536 %0) -> ()\n"),
-        "BIT0605",
+        "BIT0607",
         "65536",
         "a master pin is at most 65535",
     );
     check(
         &module("  %1 = fixed lib 0 \"f\" () -> (65536)\n"),
-        "BIT0605",
+        "BIT0607",
         "65536",
         "a master pin is at most 65535",
     );
@@ -900,5 +900,5 @@ fn fuzz_seeds_pass_and_parse() {
 #[test]
 fn fuzz_entry_checks_spans() {
     let d = fails("sc.bit 1\n?\n");
-    check_spans(&d, "t.bit", 11);
+    check_spans(&d, "t.bit", 11, &["BIT0601"]);
 }

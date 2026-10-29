@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_core::id::DpRegionId;
 use sc_db::Db;
+use sc_irtext::harness::{check_spans, mutated, runner};
 
 use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, kind_text, parse, pred_text, print};
 use crate::verify::tests::{build, step};
@@ -288,27 +289,30 @@ fn library(ir: &mut WordIr, name: &str, top: crate::WModuleId, x: ValueId, seed:
     ir.add_op(top, spec, None, None).unwrap();
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
-
-    #[test]
-    fn generated_ir_round_trips(
-        modules in proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4),
-        name in "[a-z\"\\\u{a}\u{1}\u{e9} ]{0,6}",
-        (start, len, outs) in (0u32..1000, 0u32..1000, any::<u8>()),
-    ) {
-        let mut ir = build(&modules);
-        extras(&mut ir, &name, start, len, outs);
-        let mut db = Db::new();
-        let mut t = db.begin();
-        for i in 0..3 {
-            t.add_dp_region(&format!("r{i}"));
-        }
-        let _ = t.commit("regions");
-        let first = print(&ir, &db.snapshot().design);
-        let (again, db2) = read(&first).map_err(|d| TestCaseError::fail(format!("{d:?}\n{first}")))?;
-        prop_assert_eq!(print(&again, &db2.snapshot().design), first);
-    }
+#[test]
+fn generated_ir_round_trips() {
+    let strategy = (
+        proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4),
+        "[a-z\"\\\u{a}\u{1}\u{e9} ]{0,6}",
+        (0u32..1000, 0u32..1000, any::<u8>()),
+    );
+    runner(128, 0x0770_7e87)
+        .run(&strategy, |(modules, name, (start, len, outs))| {
+            let mut ir = build(&modules);
+            extras(&mut ir, &name, start, len, outs);
+            let mut db = Db::new();
+            let mut t = db.begin();
+            for i in 0..3 {
+                t.add_dp_region(&format!("r{i}"));
+            }
+            let _ = t.commit("regions");
+            let first = print(&ir, &db.snapshot().design);
+            let (again, db2) =
+                read(&first).map_err(|d| TestCaseError::fail(format!("{d:?}\n{first}")))?;
+            prop_assert_eq!(print(&again, &db2.snapshot().design), first);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -463,12 +467,9 @@ fn fails(text: &str) -> Vec<Diagnostic> {
 fn check(text: &str, code: &str, want: &str, msg: &str) {
     let diags = fails(text);
     for d in &diags {
-        let [Location::Span { file, start, end }] = &d.locations[..] else {
-            panic!("expected one span in {d:?}\n{text}");
-        };
-        assert_eq!(file, "t.wir");
-        assert!(start <= end && *end as usize <= text.len(), "{d:?}");
+        assert_eq!(d.locations.len(), 1, "expected one span in {d:?}\n{text}");
     }
+    check_spans(&diags, "t.wir", text.len(), &[]);
     let d = &diags[0];
     assert_eq!(d.code().as_str(), code, "{text}\n{diags:#?}");
     assert!(
@@ -967,28 +968,9 @@ const INSERTS: &[&str] = &[
     "{", "}", "(", ")", ":", ",", "\"", "%", "#", "..", "\n", "0x", "\\", "module", "loc", "i8",
 ];
 
-/// An example index and up to 8 edits.
-fn mutated() -> impl Strategy<Value = Vec<u8>> {
-    let edit = (0..5_u8, any::<usize>(), any::<usize>(), any::<u8>());
-    (0..EXAMPLES.len(), prop::collection::vec(edit, 0..=8)).prop_map(|(i, edits)| {
-        let mut b = EXAMPLES[i].as_bytes().to_vec();
-        for (kind, a, c, byte) in edits {
-            let pos = if b.is_empty() { 0 } else { a % b.len() };
-            match kind {
-                0 if !b.is_empty() => b[pos] ^= byte | 1,
-                1 if !b.is_empty() => {
-                    let end = (pos + c % 64).min(b.len());
-                    b.drain(pos..end);
-                }
-                2 => b.truncate(pos),
-                _ => {
-                    let s = INSERTS[c % INSERTS.len()].as_bytes();
-                    b.splice(pos..pos, s.iter().copied());
-                }
-            }
-        }
-        b
-    })
+/// An example with up to 8 byte edits.
+fn mutated_examples() -> impl Strategy<Value = Vec<u8>> {
+    mutated(EXAMPLES, INSERTS)
 }
 
 proptest! {
@@ -1007,7 +989,7 @@ proptest! {
     }
 
     #[test]
-    fn mutated_examples_never_panic(d in mutated()) {
+    fn mutated_examples_never_panic(d in mutated_examples()) {
         crate::fuzz::text(&d);
     }
 }

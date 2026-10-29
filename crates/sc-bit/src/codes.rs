@@ -95,10 +95,12 @@ pub const BIT0602: Code = Code::error("BIT0602");
 pub const BIT0603: Code = Code::error("BIT0603");
 /// The header of the text form is missing or not supported.
 pub const BIT0604: Code = Code::error("BIT0604");
-/// A limit of the text form is exceeded.
+/// The text is over the size limit.
 pub const BIT0605: Code = Code::error("BIT0605");
 /// A region is declared in the text form and no line uses it.
 pub const BIT0606: Code = Code::error("BIT0606");
+/// A master pin in the text form is above 65535.
+pub const BIT0607: Code = Code::error("BIT0607");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -341,13 +343,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: BIT0605,
-        summary: "limit of the text form exceeded",
-        explanation: "The text has more than 2^26 bytes, or a master pin of a fixed cell is above 65535. Severity: error.",
+        summary: "text over the size limit",
+        explanation: "The text has more than 2^26 bytes. Severity: error.",
     },
     CodeInfo {
         code: BIT0606,
         summary: "region declared and unused",
         explanation: "A `dp_region` line declares a region that no node or cell line tags. The printer lists only used regions, so only such a text parses back to itself. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0607,
+        summary: "master pin above the limit",
+        explanation: "A master pin of a fixed cell in the text form is above 65535, the largest index that the cell rows hold. The span marks the number. Severity: error.",
     },
 ];
 

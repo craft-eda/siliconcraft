@@ -54,11 +54,6 @@ pub fn hex_words(hex: &str) -> Vec<u32> {
     words
 }
 
-/// Writes the value `%n`.
-pub fn value(n: u32, out: &mut String) {
-    let _ = write!(out, "%{n}");
-}
-
 /// Writes the region tag `#k`, preceded by a space.
 pub fn region_tag(k: usize, out: &mut String) {
     let _ = write!(out, " #{k}");

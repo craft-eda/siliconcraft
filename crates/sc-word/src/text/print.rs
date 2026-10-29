@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use sc_core::id::DpRegionId;
 use sc_db::Design;
-use sc_irtext::print::{hex, quote, region_lines, region_numbers};
+use sc_irtext::print::{hex, loc, quote, region_lines, region_numbers, region_tag};
 
 use super::{kind_text, pred_text};
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
@@ -129,12 +129,10 @@ impl Printer<'_> {
         if let Some(r) = ir.op_dp_region(op)
             && let Some(k) = self.regions.get(&r.raw())
         {
-            let _ = write!(out, " #{k}");
+            region_tag(*k, out);
         }
         if let Some(s) = ir.op_span(op) {
-            out.push_str(" loc ");
-            quote(s.file, out);
-            let _ = write!(out, " {}..{}", s.start, s.end);
+            loc(s.file, s.start, s.end, out);
         }
         out.push('\n');
     }

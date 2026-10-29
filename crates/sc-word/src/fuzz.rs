@@ -5,12 +5,17 @@
 //! reader never panics otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
 //! runs of the text module both call it.
 
-use sc_api::diag::Location;
 use sc_db::Db;
+use sc_irtext::harness::check_spans;
 
 use crate::text::{parse, print};
 
 const FILE: &str = "fuzz.wir";
+
+/// The codes of the text reader; each has a span.
+const READER_CODES: &[&str] = &[
+    "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207",
+];
 
 /// Parses `data` as text of the Word IR.
 ///
@@ -22,17 +27,7 @@ pub fn text(data: &[u8]) {
     let mut db = Db::new();
     let mut t = db.begin();
     match parse(&src, FILE, &mut t) {
-        Err(diags) => {
-            for d in diags {
-                for l in &d.locations {
-                    if let Location::Span { file, start, end } = l {
-                        assert_eq!(file, FILE);
-                        assert!(start <= end, "start after end in {l:?}");
-                        assert!(*end as usize <= src.len(), "span past the end in {l:?}");
-                    }
-                }
-            }
-        }
+        Err(diags) => check_spans(&diags, FILE, src.len(), READER_CODES),
         Ok((ir, _)) => {
             let _ = t.commit("fuzz");
             let first = print(&ir, &db.snapshot().design);

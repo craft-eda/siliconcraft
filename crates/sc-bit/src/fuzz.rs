@@ -198,6 +198,11 @@ pub fn aiger(data: &[u8]) {
 
 const TEXT_FILE: &str = "fuzz.bit";
 
+/// The codes of the text reader; each has a span.
+const TEXT_CODES: &[&str] = &[
+    "BIT0601", "BIT0602", "BIT0603", "BIT0604", "BIT0605", "BIT0606", "BIT0607",
+];
+
 /// Reads `data` as text of the Bit IR.
 ///
 /// A diagnostic that has a span must have it inside the input. A text that reads must verify,
@@ -208,6 +213,7 @@ const TEXT_FILE: &str = "fuzz.bit";
 /// text does not read back to itself.
 pub fn text(data: &[u8]) {
     use sc_db::Db;
+    use sc_irtext::harness::check_spans;
 
     use crate::text::{parse, print};
 
@@ -215,18 +221,7 @@ pub fn text(data: &[u8]) {
     let mut db = Db::new();
     let mut t = db.begin();
     match parse(&src, TEXT_FILE, &mut t) {
-        Err(diags) => {
-            assert!(!diags.is_empty(), "a failure without a diagnostic");
-            for d in diags {
-                for l in &d.locations {
-                    if let Location::Span { file, start, end } = l {
-                        assert_eq!(file, TEXT_FILE);
-                        assert!(start <= end, "start after end in {l:?}");
-                        assert!(*end as usize <= src.len(), "span past the end in {l:?}");
-                    }
-                }
-            }
-        }
+        Err(diags) => check_spans(&diags, TEXT_FILE, src.len(), TEXT_CODES),
         Ok(ir) => {
             let _ = t.commit("fuzz");
             let design = db.snapshot().design.clone();

@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 use sc_db::Txn;
-use sc_irtext::cursor::{Cursor, Loc, Name, RegionDecl};
+use sc_irtext::cursor::{Cursor, Loc, Name, R, RegionDecl};
 use sc_irtext::print::hex_words;
 use sc_irtext::regions::{self, Regions};
 use sc_irtext::{Tok, check_layout, error_at as err, lex};
@@ -68,73 +68,53 @@ struct P<'a> {
     c: Cursor<'a>,
 }
 
-impl<'a> std::ops::Deref for P<'a> {
-    type Target = Cursor<'a>;
-
-    fn deref(&self) -> &Cursor<'a> {
-        &self.c
-    }
-}
-
-impl<'a> std::ops::DerefMut for P<'a> {
-    fn deref_mut(&mut self) -> &mut Cursor<'a> {
-        &mut self.c
-    }
-}
-
-type R<T> = Result<T, TextError>;
-
-fn fail<T>(span: Span, msg: impl Into<String>) -> R<T> {
-    Err(TextError {
-        code: WRD0201,
-        span,
-        msg: msg.into(),
-    })
-}
-
 impl<'a> P<'a> {
     fn ast(&mut self) -> R<Ast<'a>> {
-        self.header("sc.word", 1, &WRD0204)?;
+        self.c.header("sc.word", 1, &WRD0204)?;
         let mut ast = Ast {
             regions: Vec::new(),
             modules: Vec::new(),
         };
         loop {
-            let t = self.peek().clone();
+            let t = self.c.peek().clone();
             if t.tok == Tok::Eof {
                 return Ok(ast);
             }
             if t.tok == Tok::Newline {
-                return fail(t.span, "blank lines are not allowed");
+                return self.c.fail(t.span, "blank lines are not allowed");
             }
-            if self.is_ident("dp_region") {
+            if self.c.is_ident("dp_region") {
                 if !ast.modules.is_empty() {
-                    return fail(t.span, "`dp_region` lines come before the modules");
+                    return self
+                        .c
+                        .fail(t.span, "`dp_region` lines come before the modules");
                 }
-                self.pos += 1;
-                ast.regions.push(self.region_decl()?);
-            } else if self.is_ident("module") || self.is_ident("library") {
-                let library = self.is_ident("library");
-                self.pos += 1;
+                self.c.pos += 1;
+                ast.regions.push(self.c.region_decl()?);
+            } else if self.c.is_ident("module") || self.c.is_ident("library") {
+                let library = self.c.is_ident("library");
+                self.c.pos += 1;
                 ast.modules.push(self.module(library)?);
             } else {
-                return fail(t.span, "expected `dp_region`, `module` or `library`");
+                return self
+                    .c
+                    .fail(t.span, "expected `dp_region`, `module` or `library`");
             }
         }
     }
 
     fn module(&mut self, library: bool) -> R<ModuleAst<'a>> {
-        let (name, name_span) = self.string("the module name")?;
-        self.expect(&Tok::LBrace, "`{`")?;
-        self.end_of_line()?;
+        let (name, name_span) = self.c.string("the module name")?;
+        self.c.expect(&Tok::LBrace, "`{`")?;
+        self.c.end_of_line()?;
         let mut lines = Vec::new();
         loop {
-            let t = self.peek().clone();
+            let t = self.c.peek().clone();
             match t.tok {
-                Tok::Newline => return fail(t.span, "blank lines are not allowed"),
+                Tok::Newline => return self.c.fail(t.span, "blank lines are not allowed"),
                 Tok::RBrace => {
-                    self.pos += 1;
-                    self.end_of_line()?;
+                    self.c.pos += 1;
+                    self.c.end_of_line()?;
                     return Ok(ModuleAst {
                         library,
                         name,
@@ -142,31 +122,31 @@ impl<'a> P<'a> {
                         lines,
                     });
                 }
-                Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
+                Tok::Eof => return self.c.fail(t.span, "the module is not closed by `}`"),
                 _ => lines.push(self.line(library)?),
             }
         }
     }
 
     fn line(&mut self, library: bool) -> R<Line<'a>> {
-        let first = self.peek().span;
+        let first = self.c.peek().span;
         let mut results = Vec::new();
-        if self.peek().tok == Tok::Value {
-            results.push(self.value()?);
-            while self.peek().tok == Tok::Comma {
-                self.pos += 1;
-                results.push(self.value()?);
+        if self.c.peek().tok == Tok::Value {
+            results.push(self.c.value()?);
+            while self.c.peek().tok == Tok::Comma {
+                self.c.pos += 1;
+                results.push(self.c.value()?);
             }
-            self.expect(&Tok::Eq, "`=`")?;
+            self.c.expect(&Tok::Eq, "`=`")?;
         }
-        let t = self.bump();
+        let t = self.c.bump();
         let kind = if t.tok == Tok::Ident {
-            kind_from_text(self.text(t.span))
+            kind_from_text(self.c.text(t.span))
         } else {
             None
         };
         let Some(kind) = kind else {
-            return fail(t.span, "expected an op name");
+            return self.c.fail(t.span, "expected an op name");
         };
         let (args, extra) = self.operands(kind, library)?;
         let want = match kind {
@@ -177,8 +157,8 @@ impl<'a> P<'a> {
         if let Some(n) = want
             && results.len() != n
         {
-            let end = self.toks[self.pos - 1].span;
-            return fail(
+            let end = self.c.toks[self.c.pos - 1].span;
+            return self.c.fail(
                 Span {
                     start: first.start,
                     end: end.end,
@@ -192,17 +172,17 @@ impl<'a> P<'a> {
         }
         let mut types = Vec::new();
         if !results.is_empty() {
-            self.expect(&Tok::Colon, "`:` and the result types")?;
+            self.c.expect(&Tok::Colon, "`:` and the result types")?;
             loop {
                 types.push(self.ty()?);
-                if self.peek().tok != Tok::Comma {
+                if self.c.peek().tok != Tok::Comma {
                     break;
                 }
-                self.pos += 1;
+                self.c.pos += 1;
             }
             if types.len() != results.len() {
-                let end = self.toks[self.pos - 1].span;
-                return fail(
+                let end = self.c.toks[self.c.pos - 1].span;
+                return self.c.fail(
                     Span {
                         start: first.start,
                         end: end.end,
@@ -215,9 +195,9 @@ impl<'a> P<'a> {
                 );
             }
         }
-        let region = self.region_tag();
-        let loc = self.loc()?;
-        self.end_of_line()?;
+        let region = self.c.region_tag();
+        let loc = self.c.loc()?;
+        self.c.end_of_line()?;
         Ok(Line {
             results,
             kind,
@@ -230,14 +210,14 @@ impl<'a> P<'a> {
     }
 
     fn ty(&mut self) -> R<(u32, Span)> {
-        let t = self.bump();
+        let t = self.c.bump();
         if t.tok == Tok::Ident
-            && let Some(d) = self.text(t.span).strip_prefix('i')
+            && let Some(d) = self.c.text(t.span).strip_prefix('i')
             && !d.is_empty()
             && d.bytes().all(|b| b.is_ascii_digit())
         {
             if d.len() > 1 && d.starts_with('0') {
-                return fail(t.span, "a number has no leading zeros");
+                return self.c.fail(t.span, "a number has no leading zeros");
             }
             return match d.parse::<u32>() {
                 Ok(w) if (1..=MAX_WIDTH).contains(&w) => Ok((w, t.span)),
@@ -248,80 +228,80 @@ impl<'a> P<'a> {
                 }),
             };
         }
-        fail(t.span, "expected a type such as `i8`")
+        self.c.fail(t.span, "expected a type such as `i8`")
     }
 
     fn operands(&mut self, kind: OpKind, library: bool) -> R<(Vec<Name<'a>>, Extra)> {
         Ok(match kind {
             OpKind::Input => {
-                let (s, _) = self.string("the port name")?;
+                let (s, _) = self.c.string("the port name")?;
                 (vec![], Extra::Name(s))
             }
             OpKind::Output => {
-                let (s, _) = self.string("the port name")?;
+                let (s, _) = self.c.string("the port name")?;
                 // An output of a library module has no driver and lists the inputs that it
                 // depends on, if any.
                 let args = if !library {
-                    vec![self.value()?]
-                } else if self.peek().tok == Tok::Value {
-                    self.values()?
+                    vec![self.c.value()?]
+                } else if self.c.peek().tok == Tok::Value {
+                    self.c.values()?
                 } else {
                     vec![]
                 };
                 (args, Extra::Name(s))
             }
             OpKind::Const => {
-                let t = self.bump();
+                let t = self.c.bump();
                 if t.tok != Tok::Hex {
-                    return fail(t.span, "expected a constant such as `0x2a`");
+                    return self.c.fail(t.span, "expected a constant such as `0x2a`");
                 }
-                let digits = &self.text(t.span)[2..];
+                let digits = &self.c.text(t.span)[2..];
                 if digits.len() > 1 && digits.starts_with('0') {
-                    return fail(t.span, "a constant has no leading zeros");
+                    return self.c.fail(t.span, "a constant has no leading zeros");
                 }
                 (vec![], Extra::Hex(t.span))
             }
             OpKind::DontCare => (vec![], Extra::None),
             OpKind::Icmp => {
-                let t = self.bump();
+                let t = self.c.bump();
                 let pred = if t.tok == Tok::Ident {
-                    pred_from_text(self.text(t.span))
+                    pred_from_text(self.c.text(t.span))
                 } else {
                     None
                 };
                 let Some(pred) = pred else {
-                    return fail(t.span, "expected a predicate such as `ult`");
+                    return self.c.fail(t.span, "expected a predicate such as `ult`");
                 };
-                (self.values_n(2)?, Extra::Pred(pred))
+                (self.c.values_n(2)?, Extra::Pred(pred))
             }
             OpKind::Slice | OpKind::Replicate => {
-                let a = self.value()?;
-                self.expect(&Tok::Comma, "`,`")?;
-                let (n, _) = self.dec("a number")?;
+                let a = self.c.value()?;
+                self.c.expect(&Tok::Comma, "`,`")?;
+                let (n, _) = self.c.dec("a number")?;
                 (vec![a], Extra::Num(n))
             }
-            OpKind::Zext | OpKind::Sext => (self.values_n(1)?, Extra::None),
-            OpKind::Mux => (self.values_n(3)?, Extra::None),
+            OpKind::Zext | OpKind::Sext => (self.c.values_n(1)?, Extra::None),
+            OpKind::Mux => (self.c.values_n(3)?, Extra::None),
             OpKind::ClockGate => {
-                let (name, _) = self.string("the clock gate name")?;
-                (self.values_n(3)?, Extra::Seq(name, 0))
+                let (name, _) = self.c.string("the clock gate name")?;
+                (self.c.values_n(3)?, Extra::Seq(name, 0))
             }
-            OpKind::Tristate => (self.values_n(2)?, Extra::None),
+            OpKind::Tristate => (self.c.values_n(2)?, Extra::None),
             OpKind::Latch => {
-                let (name, _) = self.string("the latch name")?;
-                (self.values_n(2)?, Extra::Seq(name, 0))
+                let (name, _) = self.c.string("the latch name")?;
+                (self.c.values_n(2)?, Extra::Seq(name, 0))
             }
             OpKind::Reg => self.reg()?,
             OpKind::Inst => {
-                let (callee, callee_span) = self.string("the module name")?;
-                let (name, _) = self.string("the instance name")?;
-                self.expect(&Tok::LParen, "`(`")?;
-                let args = if self.peek().tok == Tok::RParen {
+                let (callee, callee_span) = self.c.string("the module name")?;
+                let (name, _) = self.c.string("the instance name")?;
+                self.c.expect(&Tok::LParen, "`(`")?;
+                let args = if self.c.peek().tok == Tok::RParen {
                     vec![]
                 } else {
-                    self.values()?
+                    self.c.values()?
                 };
-                self.expect(&Tok::RParen, "`)`")?;
+                self.c.expect(&Tok::RParen, "`)`")?;
                 (
                     args,
                     Extra::Inst {
@@ -331,33 +311,33 @@ impl<'a> P<'a> {
                     },
                 )
             }
-            _ => (self.values()?, Extra::None),
+            _ => (self.c.values()?, Extra::None),
         })
     }
 
     fn reg(&mut self) -> R<(Vec<Name<'a>>, Extra)> {
-        let (name, _) = self.string("the register name")?;
-        let mut args = self.values_n(2)?;
+        let (name, _) = self.c.string("the register name")?;
+        let mut args = self.c.values_n(2)?;
         let mut flags = 0;
-        if self.is_ident("en") {
-            self.pos += 1;
-            args.push(self.value()?);
+        if self.c.is_ident("en") {
+            self.c.pos += 1;
+            args.push(self.c.value()?);
             flags |= REG_ENABLE;
         }
-        if self.is_ident("rst") {
-            self.pos += 1;
-            let t = self.bump();
+        if self.c.is_ident("rst") {
+            self.c.pos += 1;
+            let t = self.c.bump();
             let kind = if t.tok == Tok::Ident {
-                self.text(t.span)
+                self.c.text(t.span)
             } else {
                 ""
             };
             match kind {
                 "sync" => {}
                 "async" => flags |= REG_ASYNC,
-                _ => return fail(t.span, "expected `sync` or `async`"),
+                _ => return self.c.fail(t.span, "expected `sync` or `async`"),
             }
-            args.extend(self.values_n(2)?);
+            args.extend(self.c.values_n(2)?);
             flags |= REG_RESET;
         }
         Ok((args, Extra::Seq(name, flags)))

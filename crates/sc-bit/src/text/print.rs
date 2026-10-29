@@ -272,7 +272,12 @@ impl Printer<'_> {
 /// Writes the canonical text of a Bit IR.
 ///
 /// `design` gives the names of the datapath regions that live nodes and cells use. The
-/// printer expects a value that passes the verifier. Live modules come in ID order. In a
+/// printer expects a value that passes the verifier, and live modules with different names
+/// (two live modules with one name are not printable). Dead rows are dropped and the rest is
+/// renumbered, so the text of a value with dead rows reads back to a value that is not
+/// `content_eq` to it. The interleaving of input and output port rows is not kept: inputs
+/// are listed in node order, which is their port order for a built value, and outputs in
+/// port order after the nodes. Live modules come in ID order. In a
 /// module the live nodes come in ID order and are numbered `%1`, `%2`, ...; then come the
 /// cells and instances without outputs, then the output and tri-state ports. Regions are
 /// numbered `#0`, `#1`, ... in region ID order.

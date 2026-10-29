@@ -6,12 +6,12 @@ use std::collections::btree_map::Entry;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::Txn;
-use sc_irtext::cursor::{Cursor, Name, RegionDecl};
+use sc_irtext::cursor::{Cursor, Name, R, RegionDecl};
 use sc_irtext::regions::{self, Regions};
 use sc_irtext::{Span, TextError, Tok, check_layout, error_at, lex};
 
 use super::{MAX_TEXT_BYTES, cell_kind_from_text, dialect};
-use crate::codes::{BIT0601, BIT0602, BIT0603, BIT0604, BIT0605, BIT0606};
+use crate::codes::{BIT0601, BIT0602, BIT0603, BIT0604, BIT0605, BIT0606, BIT0607};
 use crate::ids::{BModuleId, NONE};
 use crate::ir::BitIr;
 use crate::kind::{ASYNC_SETS, CellKind, NodeKind, SYNC_SETS};
@@ -118,30 +118,6 @@ struct P<'a> {
     next: u32,
 }
 
-impl<'a> std::ops::Deref for P<'a> {
-    type Target = Cursor<'a>;
-
-    fn deref(&self) -> &Cursor<'a> {
-        &self.c
-    }
-}
-
-impl<'a> std::ops::DerefMut for P<'a> {
-    fn deref_mut(&mut self) -> &mut Cursor<'a> {
-        &mut self.c
-    }
-}
-
-type R<T> = Result<T, TextError>;
-
-fn fail<T>(span: Span, msg: impl Into<String>) -> R<T> {
-    Err(TextError {
-        code: BIT0601,
-        span,
-        msg: msg.into(),
-    })
-}
-
 /// The number of a node name such as `12`; none for any other spelling.
 fn local(name: &str) -> Option<u32> {
     if name.is_empty()
@@ -159,47 +135,49 @@ fn plural(n: usize, what: &str) -> String {
 
 impl<'a> P<'a> {
     fn ast(&mut self) -> R<Ast<'a>> {
-        self.header("sc.bit", 1, &BIT0604)?;
+        self.c.header("sc.bit", 1, &BIT0604)?;
         let mut ast = Ast {
             regions: Vec::new(),
             modules: Vec::new(),
         };
         loop {
-            let t = self.peek().clone();
+            let t = self.c.peek().clone();
             if t.tok == Tok::Eof {
                 return Ok(ast);
             }
             if t.tok == Tok::Newline {
-                return fail(t.span, "blank lines are not allowed");
+                return self.c.fail(t.span, "blank lines are not allowed");
             }
-            if self.is_ident("dp_region") {
+            if self.c.is_ident("dp_region") {
                 if !ast.modules.is_empty() {
-                    return fail(t.span, "`dp_region` lines come before the modules");
+                    return self
+                        .c
+                        .fail(t.span, "`dp_region` lines come before the modules");
                 }
-                self.pos += 1;
-                ast.regions.push(self.region_decl()?);
-            } else if self.is_ident("module") {
-                self.pos += 1;
+                self.c.pos += 1;
+                ast.regions.push(self.c.region_decl()?);
+            } else if self.c.is_ident("module") {
+                self.c.pos += 1;
                 ast.modules.push(self.module()?);
             } else {
-                return fail(t.span, "expected `dp_region` or `module`");
+                return self.c.fail(t.span, "expected `dp_region` or `module`");
             }
         }
     }
 
     fn module(&mut self) -> R<ModuleAst<'a>> {
-        let (name, name_span) = self.string("the module name")?;
-        self.expect(&Tok::LBrace, "`{`")?;
-        self.end_of_line()?;
+        let (name, name_span) = self.c.string("the module name")?;
+        self.c.expect(&Tok::LBrace, "`{`")?;
+        self.c.end_of_line()?;
         self.next = 1;
         let mut lines = Vec::new();
         loop {
-            let t = self.peek().clone();
+            let t = self.c.peek().clone();
             match t.tok {
-                Tok::Newline => return fail(t.span, "blank lines are not allowed"),
+                Tok::Newline => return self.c.fail(t.span, "blank lines are not allowed"),
                 Tok::RBrace => {
-                    self.pos += 1;
-                    self.end_of_line()?;
+                    self.c.pos += 1;
+                    self.c.end_of_line()?;
                     return Ok(ModuleAst {
                         name,
                         name_span,
@@ -207,7 +185,7 @@ impl<'a> P<'a> {
                         lines,
                     });
                 }
-                Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
+                Tok::Eof => return self.c.fail(t.span, "the module is not closed by `}`"),
                 _ => lines.push(self.line()?),
             }
         }
@@ -215,9 +193,9 @@ impl<'a> P<'a> {
 
     /// A node a line makes: it must be the next number.
     fn result(&mut self) -> R<Name<'a>> {
-        let n = self.value()?;
+        let n = self.c.value()?;
         if local(n.name) != Some(self.next) {
-            return fail(
+            return self.c.fail(
                 n.span,
                 format!("nodes are numbered in order: expected `%{}`", self.next),
             );
@@ -227,11 +205,11 @@ impl<'a> P<'a> {
     }
 
     fn lit(&mut self) -> R<LitRef<'a>> {
-        let compl = self.peek().tok == Tok::Tilde;
+        let compl = self.c.peek().tok == Tok::Tilde;
         if compl {
-            self.pos += 1;
+            self.c.pos += 1;
         }
-        let n = self.value()?;
+        let n = self.c.value()?;
         Ok(LitRef {
             name: n.name,
             compl,
@@ -241,11 +219,11 @@ impl<'a> P<'a> {
 
     /// The word `word`.
     fn keyword(&mut self, word: &str) -> R<()> {
-        let t = self.bump();
-        if t.tok == Tok::Ident && self.text(t.span) == word {
+        let t = self.c.bump();
+        if t.tok == Tok::Ident && self.c.text(t.span) == word {
             Ok(())
         } else {
-            fail(t.span, format!("expected `{word}`"))
+            self.c.fail(t.span, format!("expected `{word}`"))
         }
     }
 
@@ -257,38 +235,38 @@ impl<'a> P<'a> {
 
     /// `set L` or `reset L` after the word `kw`, when the word is next.
     fn ctrl(&mut self, kw: &str) -> R<Option<Ctrl<'a>>> {
-        if !self.eat_ident(kw) {
+        if !self.c.eat_ident(kw) {
             return Ok(None);
         }
-        let t = self.bump();
-        let set = match (&t.tok, self.text(t.span)) {
+        let t = self.c.bump();
+        let set = match (&t.tok, self.c.text(t.span)) {
             (Tok::Ident, "set") => true,
             (Tok::Ident, "reset") => false,
-            _ => return fail(t.span, "expected `set` or `reset`"),
+            _ => return self.c.fail(t.span, "expected `set` or `reset`"),
         };
         Ok(Some((set, self.lit()?)))
     }
 
     /// `(` and `)` around zero or more items.
     fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
-        self.expect(&Tok::LParen, "`(`")?;
+        self.c.expect(&Tok::LParen, "`(`")?;
         let mut v = Vec::new();
-        if self.peek().tok != Tok::RParen {
+        if self.c.peek().tok != Tok::RParen {
             v.push(item(self)?);
-            while self.peek().tok == Tok::Comma {
-                self.pos += 1;
+            while self.c.peek().tok == Tok::Comma {
+                self.c.pos += 1;
                 v.push(item(self)?);
             }
         }
-        self.expect(&Tok::RParen, "`)`")?;
+        self.c.expect(&Tok::RParen, "`)`")?;
         Ok(v)
     }
 
     /// A master pin number.
     fn pin(&mut self) -> R<u16> {
-        let (n, span) = self.dec("a master pin number")?;
+        let (n, span) = self.c.dec("a master pin number")?;
         u16::try_from(n).map_err(|_| TextError {
-            code: BIT0605,
+            code: BIT0607,
             span,
             msg: "a master pin is at most 65535".to_owned(),
         })
@@ -296,31 +274,31 @@ impl<'a> P<'a> {
 
     #[allow(clippy::too_many_lines, reason = "one arm per kind of line")]
     fn line(&mut self) -> R<Line<'a>> {
-        let first = self.peek().span;
+        let first = self.c.peek().span;
         let mut results = Vec::new();
-        if self.peek().tok == Tok::Value {
+        if self.c.peek().tok == Tok::Value {
             results.push(self.result()?);
-            while self.peek().tok == Tok::Comma {
-                self.pos += 1;
+            while self.c.peek().tok == Tok::Comma {
+                self.c.pos += 1;
                 results.push(self.result()?);
             }
-            self.expect(&Tok::Eq, "`=`")?;
+            self.c.expect(&Tok::Eq, "`=`")?;
         }
-        let t = self.bump();
+        let t = self.c.bump();
         let word = if t.tok == Tok::Ident {
-            self.text(t.span)
+            self.c.text(t.span)
         } else {
             ""
         };
         let (body, want) = match word {
             "input" => {
-                let (name, _) = self.string("the port name")?;
-                let (bit, _) = self.dec("a bit number")?;
+                let (name, _) = self.c.string("the port name")?;
+                let (bit, _) = self.c.dec("a bit number")?;
                 (Body::Input { name, bit }, Some(1))
             }
             "and" | "xor" => {
                 let a = self.lit()?;
-                self.expect(&Tok::Comma, "`,`")?;
+                self.c.expect(&Tok::Comma, "`,`")?;
                 let b = self.lit()?;
                 let kind = if word == "and" {
                     NodeKind::And
@@ -330,10 +308,10 @@ impl<'a> P<'a> {
                 (Body::Gate { kind, ops: [a, b] }, Some(1))
             }
             "dff" => {
-                let (name, _) = self.string("the flop name")?;
+                let (name, _) = self.c.string("the flop name")?;
                 let clk = self.keyed("clk")?;
                 let d = self.keyed("d")?;
-                let en = if self.eat_ident("en") {
+                let en = if self.c.eat_ident("en") {
                     Some(self.lit()?)
                 } else {
                     None
@@ -353,13 +331,13 @@ impl<'a> P<'a> {
                 )
             }
             "latch" => {
-                let (name, _) = self.string("the latch name")?;
+                let (name, _) = self.c.string("the latch name")?;
                 let en = self.keyed("en")?;
                 let d = self.keyed("d")?;
                 (Body::Latch { name, en, d }, Some(1))
             }
             "clock_gate" => {
-                let (name, _) = self.string("the clock gate name")?;
+                let (name, _) = self.c.string("the clock gate name")?;
                 let clk = self.keyed("clk")?;
                 let en = self.keyed("en")?;
                 let te = self.keyed("te")?;
@@ -367,13 +345,13 @@ impl<'a> P<'a> {
             }
             "fixed" => {
                 self.keyword("lib")?;
-                let (lib, _) = self.dec("a library cell number")?;
-                let (name, _) = self.string("the cell name")?;
+                let (lib, _) = self.c.dec("a library cell number")?;
+                let (name, _) = self.c.string("the cell name")?;
                 let ins = self.list(|p| {
                     let pin = p.pin()?;
                     Ok((pin, p.lit()?))
                 })?;
-                self.expect(&Tok::Arrow, "`->`")?;
+                self.c.expect(&Tok::Arrow, "`->`")?;
                 let outs = self.list(Self::pin)?;
                 let n = outs.len();
                 (
@@ -388,8 +366,8 @@ impl<'a> P<'a> {
                 )
             }
             "inst" => {
-                let (callee, callee_span) = self.string("the module name")?;
-                let (name, _) = self.string("the instance name")?;
+                let (callee, callee_span) = self.c.string("the module name")?;
+                let (name, _) = self.c.string("the instance name")?;
                 let ins = self.list(Self::lit)?;
                 (
                     Body::Inst {
@@ -402,18 +380,18 @@ impl<'a> P<'a> {
                 )
             }
             "output" => {
-                let (name, _) = self.string("the port name")?;
-                let (bit, _) = self.dec("a bit number")?;
+                let (name, _) = self.c.string("the port name")?;
+                let (bit, _) = self.c.dec("a bit number")?;
                 let driver = self.lit()?;
                 (Body::Output { name, bit, driver }, Some(0))
             }
             "tri" => {
-                let (name, _) = self.string("the port name")?;
-                let (bit, _) = self.dec("a bit number")?;
+                let (name, _) = self.c.string("the port name")?;
+                let (bit, _) = self.c.dec("a bit number")?;
                 let en = self.keyed("en")?;
                 let data = self.keyed("data")?;
                 self.keyword("lib")?;
-                let (lib, _) = self.dec("a library cell number")?;
+                let (lib, _) = self.c.dec("a library cell number")?;
                 (
                     Body::Tri {
                         name,
@@ -428,12 +406,12 @@ impl<'a> P<'a> {
             _ => match cell_kind_from_text(word).filter(|k| *k != CellKind::Fixed) {
                 Some(kind) => {
                     self.keyword("lib")?;
-                    let (lib, _) = self.dec("a library cell number")?;
+                    let (lib, _) = self.c.dec("a library cell number")?;
                     let ins = self.list(Self::lit)?;
                     (Body::Cell { kind, lib, ins }, None)
                 }
                 None => {
-                    return fail(
+                    return self.c.fail(
                         t.span,
                         "expected a line kind such as `and`, `dff` or `output`",
                     );
@@ -443,13 +421,13 @@ impl<'a> P<'a> {
         if let Some(n) = want
             && results.len() != n
         {
-            let end = self.toks[self.pos - 1].span;
+            let end = self.c.toks[self.c.pos - 1].span;
             let span = Span {
                 start: first.start,
                 end: end.end,
             };
             return if matches!(body, Body::Fixed { .. }) {
-                fail(
+                self.c.fail(
                     span,
                     format!(
                         "the line names {} nodes and {} output pins",
@@ -458,7 +436,7 @@ impl<'a> P<'a> {
                     ),
                 )
             } else {
-                fail(
+                self.c.fail(
                     span,
                     format!(
                         "this line makes {}, the line names {}",
@@ -468,8 +446,8 @@ impl<'a> P<'a> {
                 )
             };
         }
-        let region = self.region_tag();
-        self.end_of_line()?;
+        let region = self.c.region_tag();
+        self.c.end_of_line()?;
         Ok(Line {
             results,
             body,
@@ -719,8 +697,8 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
 ///
 /// # Errors
 /// `BIT0601` syntax (including every deviation from the canonical form), `BIT0602` unknown
-/// name, `BIT0603` name defined twice, `BIT0604` missing or unsupported header, `BIT0605` a
-/// limit is exceeded, `BIT0606` an unused region: each with a span of the text. Then every
+/// name, `BIT0603` name defined twice, `BIT0604` missing or unsupported header, `BIT0605` the
+/// text is too long, `BIT0606` an unused region, `BIT0607` a master pin above 65535: each with a span of the text. Then every
 /// diagnostic of the verifier.
 pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Diagnostic>> {
     if text.len() > MAX_TEXT_BYTES {
