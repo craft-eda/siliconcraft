@@ -474,3 +474,9 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 [rust-btree-layout]
 title = "The Rust standard library: B-tree node implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/collections/btree/node.rs"
+
+[json-rpc-2]
+authors = ["JSON-RPC Working Group"]
+title = "JSON-RPC 2.0 Specification"
+year = 2013
+url = "https://www.jsonrpc.org/specification"
