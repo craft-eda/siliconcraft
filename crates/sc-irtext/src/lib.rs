@@ -1,9 +1,9 @@
 //! The shared toolkit of the IR text forms.
 //!
 //! The Word IR and the Bit IR have a line-based, canonical text form. This crate holds what
-//! they share: spans and reader errors ([`span`]), the lexer and the layout check ([`lex`]),
-//! the token cursor with the syntax of headers, regions and attributes ([`cursor`]), the
-//! printing helpers ([`print`]), the region plan of a parse ([`regions`]) and, with the
+//! they share: spans and reader errors ([`mod@span`]), the lexer and the layout check ([`mod@lex`]),
+//! the token cursor with the syntax of headers, regions and attributes ([`mod@cursor`]), the
+//! printing helpers ([`mod@print`]), the region plan of a parse ([`mod@regions`]) and, with the
 //! `testing` feature, a round-trip and mutation harness (`harness`).
 
 pub mod cursor;
