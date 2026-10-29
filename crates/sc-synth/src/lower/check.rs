@@ -3,8 +3,9 @@
 //! For each module, [`self_check`] draws random values for the free values of the Word IR
 //! module (its inputs and the results of its registers, latches, clock gates and instances),
 //! gives the same bits to the matching cut inputs of the Bit IR module, evaluates the Word IR
-//! with [`sc_word::Evaluator`] and the Bit IR with [`sc_check::simulate`], and compares on the
-//! care bits of the evaluator:
+//! with [`sc_word::ParallelEvaluator`] (64 patterns per word, with the value and care rules of
+//! [`sc_word::Evaluator`]) and the Bit IR with [`sc_check::simulate`], and compares on the
+//! care bits of the evaluator, one word of 64 patterns at a time:
 //!
 //! - every Word IR value with its literals;
 //! - every output of the cut of the Bit IR module: the driver of each output port bit, the
@@ -12,7 +13,7 @@
 //!   gate, the pins of each instance and fixed cell, and the next state of each flop and
 //!   latch. The next state is read from the pins and the present value, with the priority of
 //!   the Bit IR (asynchronous control, synchronous control, enable), and compared with
-//!   [`sc_word::reg_next`] and [`sc_word::latch_next`]; so a wrong polarity of a reset, a wrong
+//!   [`sc_word::reg_next_lanes`] and [`sc_word::latch_next_lanes`]; so a wrong polarity of a reset, a wrong
 //!   enable or a wrong clock is found.
 //!
 //! The pairing of a value with its literals is the [`ValueMap`](super::ValueMap), which is
@@ -30,7 +31,8 @@ use sc_bit::{
 };
 use sc_check::{CHK0001, Patterns, Values, comb_cut, patterns, simulate};
 use sc_word::{
-    Bits, Evaluator, OpId, OpKind, StrId, Val, ValueId, WModuleId, WordIr, latch_next, reg_next,
+    OpId, OpKind, ParallelEvaluator, PlaneVals, StrId, ValueId, WModuleId, WordIr,
+    latch_next_lanes, reg_next_lanes,
 };
 
 use super::Lowered;
@@ -38,18 +40,6 @@ use crate::codes::SYN0004;
 
 /// The most mismatches that are reported.
 const MAX_REPORTED: usize = 16;
-
-/// The bits `bits`, least significant first, as a value.
-fn to_bits(bits: &[bool]) -> Bits {
-    let width = u32::try_from(bits.len()).unwrap_or(u32::MAX);
-    let mut words = vec![0u32; bits.len().div_ceil(32)];
-    for (k, b) in bits.iter().enumerate() {
-        if *b {
-            words[k / 32] |= 1 << (k % 32);
-        }
-    }
-    Bits::from_words(width, &words).unwrap_or_else(|_| Bits::zero(width))
-}
 
 /// The `SplitMix64` output function, for the choice of a one-hot select.
 const fn mix(mut z: u64) -> u64 {
@@ -59,8 +49,9 @@ const fn mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// A probe that differs: the label, the expected bit, the bit of the Bit IR and the bit index.
-type Difference = (String, bool, Option<bool>, u32);
+/// A probe that differs: the label, the pattern, the expected bit, the bit of the Bit IR and
+/// the bit index.
+type Difference = (String, u32, bool, Option<bool>, u32);
 
 /// What is compared besides the values.
 enum Probe {
@@ -387,81 +378,99 @@ impl Module<'_> {
         let free_set: BTreeSet<ValueId> = free.iter().copied().collect();
         let pats = self.patterns(inputs, &row_of, &free_set, sim_words, seed);
         let values = simulate(bit, self.bm, &cut, &pats)?;
-        let evaluator = Evaluator::new(word, self.wm).map_err(|e| self.cannot_evaluate(&e))?;
+        let evaluator =
+            ParallelEvaluator::new(word, self.wm).map_err(|e| self.cannot_evaluate(&e))?;
         let probes = self.probes();
         let mut reported_values = BTreeSet::new();
         let mut reported_probes = BTreeSet::new();
-        for p in 0..sim_words.saturating_mul(64) {
-            let mut given = Vec::with_capacity(free.len());
-            for v in &free {
-                let Some(lits) = map.get(*v) else { continue };
-                let bits: Vec<bool> = lits
-                    .iter()
-                    .map(|l| {
-                        row_of
-                            .get(&l.node().raw())
-                            .is_some_and(|row| pats.bit(*row, p) ^ l.is_compl())
-                    })
-                    .collect();
-                given.push((*v, to_bits(&bits)));
-            }
-            let mut results = evaluator
-                .eval(&given)
+        for wd in 0..sim_words {
+            // The bit planes of the free values: the pattern word of the cut input of each
+            // literal, complemented where the literal is.
+            let given: Vec<(ValueId, Vec<u64>)> = free
+                .iter()
+                .filter_map(|v| {
+                    let lits = map.get(*v)?;
+                    let planes = lits
+                        .iter()
+                        .map(|l| {
+                            row_of.get(&l.node().raw()).map_or(0, |row| {
+                                pats.row(*row)[wd as usize] ^ if l.is_compl() { !0 } else { 0 }
+                            })
+                        })
+                        .collect();
+                    Some((*v, planes))
+                })
+                .collect();
+            let refs: Vec<(ValueId, &[u64])> =
+                given.iter().map(|(v, p)| (*v, p.as_slice())).collect();
+            let results = evaluator
+                .eval(&refs)
                 .map_err(|e| self.cannot_evaluate(&e))?;
-            for (v, b) in &given {
-                if lookup(&results, *v).is_none() {
-                    results.push((*v, Val::known(b.clone())));
-                }
-            }
-            results.sort_by_key(|(v, _)| *v);
-            for (v, val) in &results {
-                if reported_values.contains(v) {
+            // The first difference of each value and probe in this word, reported in the
+            // order of one pattern at a time: by pattern, then values, then probes.
+            let mut cands: Vec<Candidate> = Vec::new();
+            for (v, lanes) in results.iter() {
+                if reported_values.contains(&v) {
                     continue;
                 }
-                let Some(lits) = map.get(*v) else { continue };
-                for (k, lit) in (0u32..).zip(lits) {
-                    if !val.care.bit(k) {
-                        continue;
-                    }
-                    let want = val.bits.bit(k);
-                    let got = values.bit(*lit, p);
-                    if got != Some(want) {
-                        reported_values.insert(*v);
-                        let what =
-                            format!("{v} ({}) bit {k}", word.op_kind(word.value_op(*v)).name());
-                        found.push(mismatch(name, &what, p, want, got, Some(v.raw()), k));
-                        break;
-                    }
-                }
-                if found.len() >= MAX_REPORTED {
-                    return Ok(());
-                }
+                let Some(lits) = map.get(v) else { continue };
+                let words = (0u32..).zip(lits).filter_map(|(k, lit)| {
+                    let care = *lanes.care.get(k as usize)?;
+                    Some((k, care, lanes.bits[k as usize], values.word(*lit, wd)))
+                });
+                let Some((lane, k)) = first_difference(words) else {
+                    continue;
+                };
+                let p = wd * 64 + lane;
+                let want = lanes.bits[k as usize] >> lane & 1 == 1;
+                let got = values.bit(lits[k as usize], p);
+                let what = format!("{v} ({}) bit {k}", word.op_kind(word.value_op(v)).name());
+                cands.push(Candidate {
+                    p,
+                    stage: 0,
+                    index: cands.len(),
+                    mark: Mark::Value(v),
+                    diagnostic: mismatch(name, &what, p, want, got, Some(v.raw()), k),
+                });
             }
             for (i, probe) in probes.iter().enumerate() {
                 if reported_probes.contains(&i) {
                     continue;
                 }
-                let bad = self.probe_difference(probe, &results, &values, p)?;
-                if let Some((what, want, got, k)) = bad {
-                    reported_probes.insert(i);
-                    found.push(mismatch(name, &what, p, want, got, None, k));
-                    if found.len() >= MAX_REPORTED {
-                        return Ok(());
-                    }
+                let bad = self.probe_difference(probe, &results, &values, wd)?;
+                if let Some((what, p, want, got, k)) = bad {
+                    cands.push(Candidate {
+                        p,
+                        stage: 1,
+                        index: i,
+                        mark: Mark::Probe(i),
+                        diagnostic: mismatch(name, &what, p, want, got, None, k),
+                    });
+                }
+            }
+            cands.sort_by_key(|c| (c.p, c.stage, c.index));
+            for c in cands {
+                match c.mark {
+                    Mark::Value(v) => reported_values.insert(v),
+                    Mark::Probe(i) => reported_probes.insert(i),
+                };
+                found.push(c.diagnostic);
+                if found.len() >= MAX_REPORTED {
+                    return Ok(());
                 }
             }
         }
         Ok(())
     }
 
-    /// The first bit of a probe that differs on pattern `p`, as the label, the expected bit,
-    /// the bit of the Bit IR and the bit index.
+    /// The first pattern of word `wd` where a probe differs, as the label, the pattern, the
+    /// expected bit, the bit of the Bit IR and the bit index.
     fn probe_difference(
         &self,
         probe: &Probe,
-        results: &[(ValueId, Val)],
+        results: &PlaneVals<'_>,
         values: &Values,
-        p: u32,
+        wd: u32,
     ) -> Result<Option<Difference>, Diagnostic> {
         match probe {
             Probe::Eq {
@@ -470,43 +479,111 @@ impl Module<'_> {
                 bit,
                 lit,
             } => {
-                let Some(v) = lookup(results, *value) else {
+                let Some(v) = results.get(*value) else {
                     return Ok(None);
                 };
-                if !v.care.bit(*bit) {
+                let Some(care) = v.care.get(*bit as usize) else {
                     return Ok(None);
-                }
-                let (want, got) = (v.bits.bit(*bit), values.bit(*lit, p));
-                Ok((got != Some(want)).then(|| (what.clone(), want, got, *bit)))
+                };
+                let one = (*bit, *care, v.bits[*bit as usize], values.word(*lit, wd));
+                Ok(first_difference(std::iter::once(one)).map(|(lane, _)| {
+                    let p = wd * 64 + lane;
+                    let want = v.bits[*bit as usize] >> lane & 1 == 1;
+                    (what.clone(), p, want, values.bit(*lit, p), *bit)
+                }))
             }
             Probe::Reg { what, op, bits } | Probe::Latch { what, op, bits } => {
                 let next = if matches!(probe, Probe::Reg { .. }) {
-                    reg_next(self.word, *op, results)
+                    reg_next_lanes(self.word, *op, results)
                 } else {
-                    latch_next(self.word, *op, results)
+                    latch_next_lanes(self.word, *op, results)
                 }
                 .map_err(|e| self.cannot_evaluate(&e))?;
-                for (k, info) in bits {
-                    if !next.care.bit(*k) {
-                        continue;
-                    }
-                    let want = next.bits.bit(*k);
-                    let got = next_state(info, values, p);
-                    if got != Some(want) {
-                        return Ok(Some((format!("{what} bit {k}"), want, got, *k)));
-                    }
-                }
-                Ok(None)
+                let words = bits.iter().filter_map(|(k, info)| {
+                    let care = *next.care.get(*k as usize)?;
+                    Some((
+                        *k,
+                        care,
+                        next.bits[*k as usize],
+                        next_state_word(info, values, wd),
+                    ))
+                });
+                let Some((lane, k)) = first_difference(words) else {
+                    return Ok(None);
+                };
+                let p = wd * 64 + lane;
+                let want = next.bits[k as usize] >> lane & 1 == 1;
+                let info = bits.iter().find(|(j, _)| *j == k).map(|(_, i)| i);
+                let got = info.and_then(|i| next_state(i, values, p));
+                Ok(Some((format!("{what} bit {k}"), p, want, got, k)))
             }
         }
     }
 }
 
-fn lookup(results: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
-    results
-        .binary_search_by_key(&v, |(id, _)| *id)
-        .ok()
-        .map(|i| &results[i].1)
+/// A difference found in one word of patterns, with its place in the order of reports.
+struct Candidate {
+    p: u32,
+    /// 0 for a value, 1 for a probe.
+    stage: u8,
+    index: usize,
+    mark: Mark,
+    diagnostic: Diagnostic,
+}
+
+/// What a reported difference is, so that it is reported once.
+enum Mark {
+    Value(ValueId),
+    Probe(usize),
+}
+
+/// The lowest pattern of a word where the expected planes and the planes of the Bit IR
+/// differ on a care bit, and the lowest bit index that differs in it. Each item is a bit
+/// index, its care plane, its expected plane and the plane of the Bit IR, which is `None` for
+/// a node that was not simulated: it differs wherever the bit is cared about.
+fn first_difference(
+    items: impl Iterator<Item = (u32, u64, u64, Option<u64>)>,
+) -> Option<(u32, u32)> {
+    let mut best: Option<(u32, u32)> = None;
+    for (k, care, want, got) in items {
+        let diff = match got {
+            Some(g) => care & (want ^ g),
+            None => care,
+        };
+        if diff != 0 {
+            let lane = diff.trailing_zeros();
+            if best.is_none_or(|(l, _)| lane < l) {
+                best = Some((lane, k));
+            }
+        }
+    }
+    best
+}
+
+/// The next state of a flop or latch on the 64 patterns of word `wd`: [`next_state`] on each
+/// bit of the word. `None` when a pin was not simulated.
+fn next_state_word(info: &SeqInfo, values: &Values, wd: u32) -> Option<u64> {
+    let q = values.word(Lit::new(info.node, false), wd)?;
+    let data = values.word(info.data, wd);
+    if info.kind == NodeKind::Latch {
+        let en = values.word(info.en?, wd)?;
+        return Some((en & data?) | (!en & q));
+    }
+    let mut undecided = !0u64;
+    let mut out = 0u64;
+    for ctrl in [info.async_ctrl, info.sync_ctrl].into_iter().flatten() {
+        let c = values.word(ctrl.0, wd)?;
+        if ctrl.1 == SetReset::Set {
+            out |= undecided & c;
+        }
+        undecided &= !c;
+    }
+    if let Some(en) = info.en {
+        let e = values.word(en, wd)?;
+        out |= undecided & !e & q;
+        undecided &= e;
+    }
+    Some(out | (undecided & data?))
 }
 
 /// The next state of a flop or latch on pattern `p`, from its pins and its present value.

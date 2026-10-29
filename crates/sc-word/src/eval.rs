@@ -21,6 +21,12 @@
 
 use std::collections::BTreeSet;
 
+#[path = "eval_parallel.rs"]
+mod parallel;
+pub use parallel::{
+    LaneVal, Lanes, ParallelEvaluator, PlaneVals, latch_next_lanes, reg_next_lanes,
+};
+
 use num_bigint::{BigInt, BigUint, Sign};
 use sc_api::diag::Diagnostic;
 

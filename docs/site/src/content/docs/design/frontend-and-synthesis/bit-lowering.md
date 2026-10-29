@@ -36,10 +36,10 @@ flowchart TD
 
 ## The self-check
 
-With `synth.self_check` on (the default), `sc_synth::lower::check::self_check` draws random values for the free values of each Word IR module: its inputs and the results of its registers, latches, clock gates and instances. It gives the same bits to the matching inputs of the cut of the Bit IR module (`sc_check::comb_cut`), evaluates the Word IR with `sc_word::Evaluator` and the Bit IR with `sc_check::simulate`, and compares on the care bits of the evaluator:
+With `synth.self_check` on (the default), `sc_synth::lower::check::self_check` draws random values for the free values of each Word IR module: its inputs and the results of its registers, latches, clock gates and instances. It gives the same bits to the matching inputs of the cut of the Bit IR module (`sc_check::comb_cut`), evaluates the Word IR with `sc_word::ParallelEvaluator` (64 patterns per word, with the value and care rules of `sc_word::Evaluator`) and the Bit IR with `sc_check::simulate`, and compares on the care bits of the evaluator, one word of 64 patterns at a time:
 
 - every Word IR value with its literals;
-- every output of the cut: the driver of each output port bit, the enable and data of each tri-state port, the clock, enable and test enable of each clock gate, each pin of an instance or a fixed cell, the clock of each flop, and the next state of each flop and latch. The next state is read from the pins and the present value with the priority of the Bit IR (asynchronous control, synchronous control, enable) and compared with `sc_word::reg_next` and `latch_next`, so a swapped reset polarity, a wrong enable or a folded synchronous reset that is wrong is found.
+- every output of the cut: the driver of each output port bit, the enable and data of each tri-state port, the clock, enable and test enable of each clock gate, each pin of an instance or a fixed cell, the clock of each flop, and the next state of each flop and latch. The next state is read from the pins and the present value with the priority of the Bit IR (asynchronous control, synchronous control, enable) and compared with `sc_word::reg_next_lanes` and `latch_next_lanes`, so a swapped reset polarity, a wrong enable or a folded synchronous reset that is wrong is found.
 
 `check.sim_words` words of 64 patterns are drawn for each module, from a seed that depends on the run seed and the module. A free value that selects a `onehot_mux` (an input or a register output) is drawn one-hot on three patterns of four, because a select that is not one-hot is a don't-care and a random 16-bit select is one-hot once in 4096 patterns. A select computed by logic is not biased. A difference is `CHK0001`, which names `synth.lower`, the module, what differs, the bit and the pattern.
 
@@ -47,17 +47,17 @@ The pairing of a value with its literals is the `ValueMap` that `lower` returns,
 
 ## Evidence
 
-- **Time.** `crates/sc-synth/tests/lower_measure.rs` (ignored; `SC_LOWER_PAIRS`, release build, shared host) lowers one module of 2 x pairs one-bit registers, where each register is enabled by the complement of the other, so no register can be lowered first and every register needs placeholders. Seconds, one run each:
+- **Time.** `crates/sc-synth/tests/lower_measure.rs` (ignored; `SC_LOWER_PAIRS`, release build, shared host) lowers one module of 2 x pairs one-bit registers, where each register is enabled by the complement of the other, so no register can be lowered first and every register needs placeholders. Seconds, one run each, at a load average of 24 to 26:
 
   | Registers | `lower` (one pass per module) | Alternative: `replace_uses` and `kill_node` per placeholder | Self-check, 16 words |
   |---|---|---|---|
-  | 500 | 0.001 | 0.009 | 0.27 |
-  | 1000 | 0.003 | 0.044 | 0.85 |
-  | 2000 | 0.016 | 0.128 | 2.2 |
-  | 4000 | 0.017 | 0.467 | 7.1 |
-  | 16000 | 0.171 | 4.323 | 28.2 |
+  | 500 | 0.001 | 0.009 | 0.003 |
+  | 1000 | 0.002 | 0.044 | 0.006 |
+  | 2000 | 0.006 | 0.128 | 0.015 |
+  | 4000 | 0.011 | 0.467 | 0.030 |
+  | 16000 | 0.069 | 4.323 | 0.240 |
 
-  The alternative column is the measured cost of the design that was replaced: resolving each placeholder with `replace_uses` and `kill_node` scans every slot of the Bit IR, so its time grows with the square of the register count (4x per doubling). `resolve_placeholders` makes one pass. The self-check grows in step with the register count and the number of patterns: about 1.8 ms for each register at the default 16 words (1024 patterns), and it is the larger cost of the command on a design like this one. Lower `check.sim_words` to cut it in proportion.
+  The alternative column is the measured cost of the design that was replaced: resolving each placeholder with `replace_uses` and `kill_node` scans every slot of the Bit IR, so its time grows with the square of the register count (4x per doubling). `resolve_placeholders` makes one pass. The self-check grows in step with the register count and the number of patterns: about 15 µs for each register at the default 16 words (1024 patterns), 3 to 4 times the time of `lower`. Lower `check.sim_words` to cut it in proportion.
 
 - The rules above are checked against the evaluator. Tests in `crates/sc-synth/tests/lower.rs`: `logic_ops_match_eval` (2 to 5 operands), `reductions_are_balanced` (depth of 2, 5, 8, 9, 16 and 33 bits), `n_ary_trees_are_balanced`, `mux_chain_priority`, `onehot_mux_and_or` (a decoded select, and a select that is not one-hot), `reg_with_async_reset_and_enable`, `sync_reset_to_a_constant_and_to_a_value`, `seq_elements_are_named`, `latch_and_clock_gate_lowered`, `register_feedback_needs_no_placeholder`, `cross_coupled_instances_use_placeholders`, `library_cell_instance_is_fixed_cell` (`dlclkp_1` of `sky130_hd`), `tristate_port_binds_cell`, `internal_tristate_is_syn0105`, `region_tags_carried`, `unlowered_op_is_syn0101` (`mul`, the divide and remainder ops and an `add` of three operands), and `lower_is_deterministic` (one thread and eight threads give the same Bit IR, map and notes).
 - The arithmetic rules are checked in `crates/sc-synth/tests/lower_arith.rs`:
@@ -72,4 +72,4 @@ The pairing of a value with its literals is the `ValueMap` that `lower` returns,
 
 ## Revisit when
 
-A design needs tri-state nets inside a module. A measurement shows that the three AND nodes of a `mux` or the structure of the trees cost more after optimisation than another lowering of the same op. The self-check becomes the bottleneck of a large design: the evaluator runs one pattern at a time, so a bit-parallel Word IR evaluator would remove it.
+A design needs tri-state nets inside a module. A measurement shows that the three AND nodes of a `mux` or the structure of the trees cost more after optimisation than another lowering of the same op. The self-check becomes the bottleneck of a large design again.

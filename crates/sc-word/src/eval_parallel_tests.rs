@@ -1,0 +1,675 @@
+//! The word-parallel evaluator against the reference evaluator, bit for bit.
+//!
+//! Random modules (fixed seeds) cover every op kind: widths from 1 to 200 bits, don't-care
+//! sources, zero divisors, shifts in and out of range, signed ops, one-hot and other selects,
+//! registers, latches and clock gates. Each module runs on 64 patterns; every pattern is also
+//! run through [`Evaluator`], and value bits and care bits must be equal for every value.
+
+use std::collections::BTreeSet;
+
+use super::*;
+use crate::bits::Bits;
+use crate::eval::{Val, latch_next, reg_next};
+use crate::op::{OpSpec, Reset, ResetKind};
+
+/// `SplitMix64`.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: u32) -> u32 {
+        u32::try_from(self.next() % u64::from(n)).unwrap_or(0)
+    }
+
+    fn chance(&mut self, percent: u32) -> bool {
+        self.below(100) < percent
+    }
+}
+
+const WIDTHS: [u32; 16] = [1, 2, 3, 4, 5, 7, 8, 16, 31, 32, 33, 63, 64, 65, 100, 130];
+
+/// A random module under construction.
+struct Gen {
+    ir: WordIr,
+    m: WModuleId,
+    rng: Rng,
+    /// Every value and its width.
+    vals: Vec<(ValueId, u32)>,
+    kinds: BTreeSet<u8>,
+    names: u32,
+}
+
+fn bits_of(width: u32, words: &[u32]) -> Bits {
+    Bits::from_words(width, words).unwrap_or_else(|_| Bits::zero(width))
+}
+
+/// `width` bits from the words of `r`, the top bits cleared.
+fn random_bits(rng: &mut Rng, width: u32) -> Bits {
+    let words: Vec<u32> = (0..width.div_ceil(32))
+        .map(|_| u32::try_from(rng.next() & 0xffff_ffff).unwrap_or(0))
+        .collect();
+    let mut b = Bits::zero(width);
+    for k in 0..width {
+        if words[(k / 32) as usize] >> (k % 32) & 1 == 1 {
+            b = set_bit(&b, k);
+        }
+    }
+    b
+}
+
+fn set_bit(b: &Bits, k: u32) -> Bits {
+    let mut w = b.words().to_vec();
+    w[(k / 32) as usize] |= 1 << (k % 32);
+    bits_of(b.width(), &w)
+}
+
+impl Gen {
+    fn new(seed: u64) -> Gen {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let mut g = Gen {
+            ir,
+            m,
+            rng: Rng(seed),
+            vals: Vec::new(),
+            kinds: BTreeSet::new(),
+            names: 0,
+        };
+        for _ in 0..3 {
+            g.input(1);
+        }
+        for _ in 0..5 {
+            let w = WIDTHS[g.rng.below(16) as usize];
+            g.input(w);
+        }
+        g
+    }
+
+    fn name(&mut self, prefix: &str) -> String {
+        self.names += 1;
+        format!("{prefix}{}", self.names)
+    }
+
+    fn input(&mut self, width: u32) -> ValueId {
+        let name = self.name("i");
+        self.add(OpSpec::Input { name: &name, width }).unwrap()
+    }
+
+    /// Adds an op; `None` when the checked builder refuses it.
+    fn add(&mut self, spec: OpSpec<'_>) -> Option<ValueId> {
+        let op = self.ir.add_op(self.m, spec, None, None).ok()?;
+        self.kinds.insert(self.ir.op_kind(op).code());
+        let r = self.ir.op_results(op);
+        if r.is_empty() {
+            return None;
+        }
+        let v = ValueId::new(r.start);
+        let w = self.ir.value_width(v);
+        self.vals.push((v, w));
+        Some(v)
+    }
+
+    fn width(&self, v: ValueId) -> u32 {
+        self.ir.value_width(v)
+    }
+
+    fn pick(&mut self) -> ValueId {
+        let i = self.rng.below(u32::try_from(self.vals.len()).unwrap_or(1));
+        self.vals[i as usize].0
+    }
+
+    /// `v` resized to `w` bits: a slice, or a zero or sign extension.
+    fn fit(&mut self, v: ValueId, w: u32) -> Option<ValueId> {
+        let cw = self.width(v);
+        match cw.cmp(&w) {
+            std::cmp::Ordering::Equal => Some(v),
+            std::cmp::Ordering::Greater => {
+                let low = self.rng.below(cw - w + 1);
+                self.add(OpSpec::Slice {
+                    a: v,
+                    low,
+                    width: w,
+                })
+            }
+            std::cmp::Ordering::Less => {
+                let kind = if self.rng.chance(50) {
+                    OpKind::Zext
+                } else {
+                    OpKind::Sext
+                };
+                self.add(OpSpec::Ext {
+                    kind,
+                    a: v,
+                    width: w,
+                })
+            }
+        }
+    }
+
+    /// A value of width `w`: an existing one or a resized one.
+    fn pick_w(&mut self, w: u32) -> Option<ValueId> {
+        let same: Vec<ValueId> = self
+            .vals
+            .iter()
+            .filter(|(_, x)| *x == w)
+            .map(|(v, _)| *v)
+            .collect();
+        if !same.is_empty() && self.rng.chance(60) {
+            let i = self.rng.below(u32::try_from(same.len()).unwrap_or(1));
+            return Some(same[i as usize]);
+        }
+        let v = self.pick();
+        self.fit(v, w)
+    }
+
+    /// A shift amount of width `w`: often small, so the shift is in range.
+    fn amount(&mut self, w: u32) -> Option<ValueId> {
+        if self.rng.chance(60) {
+            let v = self.pick();
+            let low = self.fit(v, w.min(3))?;
+            return self.fit(low, w);
+        }
+        self.pick_w(w)
+    }
+
+    fn constant(&mut self, w: u32) -> Option<ValueId> {
+        let b = match self.rng.below(5) {
+            0 => Bits::zero(w),
+            1 => bits_of(w, &vec![u32::MAX; w.div_ceil(32) as usize]),
+            2 => set_bit(&Bits::zero(w), w - 1),
+            _ => random_bits(&mut self.rng, w),
+        };
+        self.add(OpSpec::Const(&b))
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per kind of random op")]
+    fn step(&mut self) {
+        let n = self.rng.below(100);
+        let v = self.pick();
+        let w = self.width(v);
+        match n {
+            0..=3 => {
+                let cw = WIDTHS[self.rng.below(16) as usize];
+                self.add(OpSpec::DontCare { width: cw });
+            }
+            4..=6 => {
+                let cw = WIDTHS[self.rng.below(16) as usize];
+                self.constant(cw);
+            }
+            7..=14 => {
+                let kind =
+                    [OpKind::Add, OpKind::And, OpKind::Or, OpKind::Xor][self.rng.below(4) as usize];
+                let count = 2 + self.rng.below(2) as usize;
+                let mut args = vec![v];
+                for _ in 1..count {
+                    if let Some(x) = self.pick_w(w) {
+                        args.push(x);
+                    }
+                }
+                self.add(OpSpec::Nary { kind, args: &args });
+            }
+            15..=24 => {
+                let kind = [
+                    OpKind::Sub,
+                    OpKind::Mul,
+                    OpKind::DivU,
+                    OpKind::DivS,
+                    OpKind::ModU,
+                    OpKind::ModS,
+                ][self.rng.below(6) as usize];
+                if let Some(x) = self.pick_w(w) {
+                    self.add(OpSpec::Nary {
+                        kind,
+                        args: &[v, x],
+                    });
+                }
+            }
+            25..=28 => {
+                let kind = [OpKind::Neg, OpKind::Not][self.rng.below(2) as usize];
+                self.add(OpSpec::Nary { kind, args: &[v] });
+            }
+            29..=32 => {
+                let kind = [OpKind::AndR, OpKind::OrR, OpKind::XorR][self.rng.below(3) as usize];
+                self.add(OpSpec::Nary { kind, args: &[v] });
+            }
+            33..=40 => {
+                let pred = Pred::from_code(self.rng.below(10)).unwrap();
+                if let Some(x) = self.pick_w(w) {
+                    self.add(OpSpec::Icmp { pred, a: v, b: x });
+                }
+            }
+            41..=50 => {
+                let kind = [OpKind::Shl, OpKind::ShrU, OpKind::ShrS][self.rng.below(3) as usize];
+                if let Some(by) = self.amount(w) {
+                    self.add(OpSpec::Nary {
+                        kind,
+                        args: &[v, by],
+                    });
+                }
+            }
+            51..=54 => {
+                let width = 1 + self.rng.below(w);
+                let low = self.rng.below(w - width + 1);
+                self.add(OpSpec::Slice { a: v, low, width });
+            }
+            55..=58 => {
+                let x = self.pick();
+                if w + self.width(x) <= 200 {
+                    self.add(OpSpec::Nary {
+                        kind: OpKind::Concat,
+                        args: &[v, x],
+                    });
+                }
+            }
+            59..=60 => {
+                let count = 1 + self.rng.below(3);
+                if w * count <= 200 {
+                    self.add(OpSpec::Replicate { a: v, count });
+                }
+            }
+            61..=64 => {
+                let kind = [OpKind::Zext, OpKind::Sext][self.rng.below(2) as usize];
+                let width = w + 1 + self.rng.below(70);
+                self.add(OpSpec::Ext { kind, a: v, width });
+            }
+            65..=72 => {
+                if let (Some(sel), Some(x)) = (self.pick_w(1), self.pick_w(w)) {
+                    self.add(OpSpec::Mux { sel, t: v, f: x });
+                }
+            }
+            73..=78 => {
+                let count = 2 + self.rng.below(4);
+                let Some(sel) = self.pick_w(count) else {
+                    return;
+                };
+                let mut data = vec![v];
+                for _ in 1..count {
+                    if let Some(x) = self.pick_w(w) {
+                        data.push(x);
+                    }
+                }
+                self.add(OpSpec::OnehotMux { sel, data: &data });
+            }
+            79..=82 => {
+                if let Some(en) = self.pick_w(1) {
+                    self.add(OpSpec::Tristate { en, data: v });
+                }
+            }
+            83..=90 => self.register(v),
+            91..=94 => {
+                if let Some(en) = self.pick_w(1) {
+                    let name = self.name("l");
+                    self.add(OpSpec::Latch {
+                        name: &name,
+                        en,
+                        d: v,
+                    });
+                }
+            }
+            _ => {
+                if let (Some(clk), Some(en), Some(te)) =
+                    (self.pick_w(1), self.pick_w(1), self.pick_w(1))
+                {
+                    let name = self.name("g");
+                    self.add(OpSpec::ClockGate {
+                        name: &name,
+                        clk,
+                        en,
+                        te,
+                    });
+                }
+            }
+        }
+    }
+
+    fn register(&mut self, d: ValueId) {
+        let w = self.width(d);
+        let Some(clk) = self.pick_w(1) else { return };
+        let en = if self.rng.chance(50) {
+            self.pick_w(1)
+        } else {
+            None
+        };
+        let reset = if self.rng.chance(50) {
+            let signal = self.pick_w(1);
+            let value = self.constant(w);
+            signal.zip(value).map(|(signal, value)| Reset {
+                kind: if self.rng.chance(50) {
+                    ResetKind::Sync
+                } else {
+                    ResetKind::Async
+                },
+                signal,
+                value,
+            })
+        } else {
+            None
+        };
+        let name = self.name("r");
+        self.add(OpSpec::Reg {
+            name: &name,
+            clk,
+            d,
+            en,
+            reset,
+        });
+    }
+
+    /// The values the caller gives: inputs and the results of state.
+    fn sources(&self) -> Vec<ValueId> {
+        self.vals
+            .iter()
+            .map(|(v, _)| *v)
+            .filter(|v| {
+                matches!(
+                    self.ir.op_kind(self.ir.value_op(*v)),
+                    OpKind::Input | OpKind::Reg | OpKind::Latch | OpKind::ClockGate
+                )
+            })
+            .collect()
+    }
+}
+
+/// 64 patterns of `width` bits, as the value of each pattern. Pattern 0 is all zeros and
+/// pattern 1 all ones; the others mix random values, small values, single bits, the minimum
+/// signed value and sparse values, so that zero divisors, shifts in range and one-hot selects
+/// occur.
+fn lane_values(rng: &mut Rng, width: u32) -> Vec<Bits> {
+    (0..64)
+        .map(|l| match (l, rng.below(7)) {
+            (0, _) => Bits::zero(width),
+            (1, _) => bits_of(width, &vec![u32::MAX; width.div_ceil(32) as usize]),
+            (_, 0) => random_bits(rng, width),
+            (_, 1) => {
+                let mut b = Bits::zero(width);
+                for k in 0..width.min(4) {
+                    if rng.chance(50) {
+                        b = set_bit(&b, k);
+                    }
+                }
+                b
+            }
+            (_, 2) => set_bit(&Bits::zero(width), rng.below(width)),
+            (_, 3) => set_bit(&Bits::zero(width), width - 1),
+            (_, 4) => {
+                let (x, y) = (random_bits(rng, width), random_bits(rng, width));
+                let z = random_bits(rng, width);
+                let w: Vec<u32> = x
+                    .words()
+                    .iter()
+                    .zip(y.words())
+                    .zip(z.words())
+                    .map(|((a, b), c)| a & b & c)
+                    .collect();
+                bits_of(width, &w)
+            }
+            (_, 5) => {
+                let mut b = bits_of(width, &vec![u32::MAX; width.div_ceil(32) as usize]);
+                for k in 0..width.min(4) {
+                    if rng.chance(50) {
+                        let mut w = b.words().to_vec();
+                        w[(k / 32) as usize] &= !(1 << (k % 32));
+                        b = bits_of(width, &w);
+                    }
+                }
+                b
+            }
+            _ => Bits::zero(width),
+        })
+        .collect()
+}
+
+/// The bit planes of 64 patterns.
+fn planes(width: u32, lanes: &[Bits]) -> Vec<u64> {
+    (0..width)
+        .map(|k| {
+            lanes
+                .iter()
+                .enumerate()
+                .fold(0u64, |p, (l, b)| p | u64::from(b.bit(k)) << l)
+        })
+        .collect()
+}
+
+/// Pattern `l` of planes, as a [`Bits`].
+fn lane(p: &[u64], l: usize) -> Bits {
+    let width = u32::try_from(p.len()).unwrap_or(0);
+    let mut words = vec![0u32; p.len().div_ceil(32)];
+    for (k, x) in p.iter().enumerate() {
+        if x >> l & 1 == 1 {
+            words[k / 32] |= 1 << (k % 32);
+        }
+    }
+    bits_of(width, &words)
+}
+
+/// What a comparison saw.
+#[derive(Default)]
+struct Seen {
+    /// Values with a care mask that is neither full nor empty.
+    partial: u32,
+    /// Values with no care bit.
+    unknown: u32,
+}
+
+/// Runs `g` on 64 patterns through both evaluators and compares every value, and the next
+/// state of every register and latch. `tamper` changes the word-parallel result first.
+fn compare(
+    g: &Gen,
+    rng: &mut Rng,
+    seen: &mut Seen,
+    tamper: impl Fn(&mut PlaneVals<'_>),
+) -> Result<(), String> {
+    let sources = g.sources();
+    let lanes: Vec<(ValueId, Vec<Bits>)> = sources
+        .iter()
+        .map(|v| (*v, lane_values(rng, g.width(*v))))
+        .collect();
+    let given: Vec<(ValueId, Vec<u64>)> = lanes
+        .iter()
+        .map(|(v, l)| (*v, planes(g.width(*v), l)))
+        .collect();
+    let free: Vec<(ValueId, &[u64])> = given.iter().map(|(v, p)| (*v, p.as_slice())).collect();
+    let par = ParallelEvaluator::new(&g.ir, g.m).map_err(|d| d.message)?;
+    let mut got = par.eval(&free).map_err(|d| d.message)?;
+    tamper(&mut got);
+    let reference = Evaluator::new(&g.ir, g.m).map_err(|d| d.message)?;
+    for l in 0..64 {
+        let one: Vec<(ValueId, Bits)> = lanes.iter().map(|(v, b)| (*v, b[l].clone())).collect();
+        let want = reference.eval(&one).map_err(|d| d.message)?;
+        let ids: Vec<ValueId> = got.iter().map(|(v, _)| v).collect();
+        let want_ids: Vec<ValueId> = want.iter().map(|(v, _)| *v).collect();
+        if ids != want_ids {
+            return Err(format!("pattern {l}: values {ids:?}, want {want_ids:?}"));
+        }
+        for (v, val) in &want {
+            let p = got.get(*v).unwrap();
+            let have = Val {
+                bits: lane(p.bits, l),
+                care: lane(p.care, l),
+            };
+            if have != *val {
+                return Err(format!(
+                    "pattern {l}: {v} ({}) bits {:?} care {:?}, want bits {:?} care {:?}",
+                    g.ir.op_kind(g.ir.value_op(*v)).name(),
+                    have.bits,
+                    have.care,
+                    val.bits,
+                    val.care
+                ));
+            }
+            if val.is_known() {
+                continue;
+            }
+            if val.care.words().iter().all(|w| *w == 0) {
+                seen.unknown += 1;
+            } else {
+                seen.partial += 1;
+            }
+        }
+        for op in g.ir.ops_of(g.m) {
+            let (par_next, ref_next) = match g.ir.op_kind(op) {
+                OpKind::Reg => (reg_next_lanes(&g.ir, op, &got), reg_next(&g.ir, op, &want)),
+                OpKind::Latch => (
+                    latch_next_lanes(&g.ir, op, &got),
+                    latch_next(&g.ir, op, &want),
+                ),
+                _ => continue,
+            };
+            let (p, r) = (
+                par_next.map_err(|d| d.message)?,
+                ref_next.map_err(|d| d.message)?,
+            );
+            let have = Val {
+                bits: lane(&p.bits, l),
+                care: lane(&p.care, l),
+            };
+            if have != r {
+                return Err(format!(
+                    "pattern {l}: next state of {op} ({}) bits {:?} care {:?}, want bits {:?} care {:?}",
+                    g.ir.op_kind(op).name(),
+                    have.bits,
+                    have.care,
+                    r.bits,
+                    r.care
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn module(seed: u64) -> Gen {
+    let mut g = Gen::new(seed);
+    for _ in 0..60 {
+        g.step();
+    }
+    g
+}
+
+#[test]
+fn parallel_evaluator_equals_the_reference_on_random_modules() {
+    let mut kinds = BTreeSet::new();
+    let mut seen = Seen::default();
+    for seed in 0..160u64 {
+        let g = module(seed);
+        let mut rng = Rng(seed ^ 0xA5A5);
+        if let Err(e) = compare(&g, &mut rng, &mut seen, |_| {}) {
+            panic!("module of seed {seed}: {e}");
+        }
+        kinds.extend(g.kinds);
+    }
+    let missing: Vec<&str> = OpKind::ALL
+        .iter()
+        .filter(|k| !matches!(k, OpKind::Output | OpKind::Inst))
+        .filter(|k| !kinds.contains(&k.code()))
+        .map(|k| k.name())
+        .collect();
+    assert!(missing.is_empty(), "no random module has {missing:?}");
+    assert!(seen.partial >= 2000, "partial care masks: {}", seen.partial);
+    assert!(seen.unknown >= 2000, "unknown values: {}", seen.unknown);
+}
+
+#[test]
+fn comparison_finds_a_wrong_care_bit_and_a_wrong_value_bit() {
+    let find = |g: &Gen| {
+        g.vals
+            .iter()
+            .find(|(v, w)| *w > 1 && g.ir.op_kind(g.ir.value_op(*v)) == OpKind::Add)
+            .map(|(v, _)| *v)
+    };
+    let (g, target) = (0..)
+        .map(module)
+        .find_map(|g| find(&g).map(|t| (g, t)))
+        .unwrap();
+    let mut seen = Seen::default();
+    let care = compare(&g, &mut Rng(1), &mut seen, |vals| {
+        let i = vals.values.binary_search(&target).unwrap();
+        let at = vals.offs[i];
+        vals.care[at] ^= 1 << 5;
+    });
+    let msg = care.unwrap_err();
+    assert!(
+        msg.contains(&format!("{target} (word.add)")),
+        "the message names the value: {msg}"
+    );
+    let bit = compare(&g, &mut Rng(1), &mut seen, |vals| {
+        let i = vals.values.binary_search(&target).unwrap();
+        let at = vals.offs[i];
+        vals.bits[at] ^= 1 << 9;
+    });
+    assert!(bit.is_err(), "a wrong value bit is found");
+}
+
+#[test]
+fn free_values_are_refused_like_the_reference() {
+    let mut g = Gen::new(9);
+    let out = g.vals[0].0;
+    let wide = g.vals[3].0;
+    let w = g.width(wide);
+    let par = ParallelEvaluator::new(&g.ir, g.m).unwrap();
+    let one = vec![0u64; 1];
+    // Wrong plane count.
+    let e = par.eval(&[(out, &[0u64; 3])]).unwrap_err();
+    assert_eq!(e.code(), WRD0302, "{}", e.message);
+    assert!(
+        e.message.contains("has 3 bits, and the value has 1"),
+        "{}",
+        e.message
+    );
+    // Given twice.
+    let e = par.eval(&[(out, &one), (out, &one)]).unwrap_err();
+    assert_eq!(e.code(), WRD0302, "{}", e.message);
+    assert!(e.message.contains("is given twice"), "{}", e.message);
+    // Not a value.
+    let e = par.eval(&[(ValueId::new(9999), &one)]).unwrap_err();
+    assert_eq!(e.code(), WRD0302, "{}", e.message);
+    assert!(e.message.contains("does not exist"), "{}", e.message);
+    // An op reads a source that is not given.
+    let x = g.pick_w(w).unwrap();
+    g.add(OpSpec::Nary {
+        kind: OpKind::Not,
+        args: &[x],
+    });
+    let par = ParallelEvaluator::new(&g.ir, g.m).unwrap();
+    let e = par.eval(&[]).unwrap_err();
+    assert_eq!(e.code(), WRD0301, "{}", e.message);
+    let reference = Evaluator::new(&g.ir, g.m).unwrap().eval(&[]).unwrap_err();
+    assert_eq!(e.message, reference.message);
+}
+
+#[test]
+fn next_state_helpers_check_their_op() {
+    let mut g = Gen::new(11);
+    let d = g.vals[3].0;
+    let en = g.vals[0].0;
+    g.add(OpSpec::Latch { name: "lq", en, d });
+    let latch_value = g.vals.last().unwrap().0;
+    let latch = g.ir.value_op(latch_value);
+    let par = ParallelEvaluator::new(&g.ir, g.m).unwrap();
+    let given: Vec<(ValueId, Vec<u64>)> = g
+        .sources()
+        .iter()
+        .map(|v| (*v, vec![0u64; g.width(*v) as usize]))
+        .collect();
+    let free: Vec<(ValueId, &[u64])> = given.iter().map(|(v, p)| (*v, p.as_slice())).collect();
+    let vals = par.eval(&free).unwrap();
+    let e = reg_next_lanes(&g.ir, latch, &vals).unwrap_err();
+    assert_eq!(e.code(), WRD0303, "{}", e.message);
+    assert!(
+        e.message.contains("reg_next needs a word.reg"),
+        "{}",
+        e.message
+    );
+    let input = g.ir.value_op(en);
+    let e = latch_next_lanes(&g.ir, input, &vals).unwrap_err();
+    assert_eq!(e.code(), WRD0303, "{}", e.message);
+}

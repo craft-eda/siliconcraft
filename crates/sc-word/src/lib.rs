@@ -23,7 +23,8 @@ pub mod verify;
 pub use bits::Bits;
 pub use codes::CODES;
 pub use eval::{
-    Evaluator, GateNext, Val, clock_gate_next, eval_comb, latch_next, refines, reg_next,
+    Evaluator, GateNext, LaneVal, Lanes, ParallelEvaluator, PlaneVals, Val, clock_gate_next,
+    eval_comb, latch_next, latch_next_lanes, refines, reg_next, reg_next_lanes,
 };
 pub use ext::{WORD, WORD_GOLDEN};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};

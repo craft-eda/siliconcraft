@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Word IR, the word-level circuit of synthesis: the model (`ir.rs`, `op.rs`, `ids.rs`, `bits.rs`), the checkpoint extension (`ext.rs`, values `WORD` and `WORD_GOLDEN`), the verifier (`verify/`), the text form (`text/`), the names of sequential ops (`seqname.rs`: `bit_count`, `bit_names`, `Overlaps`), the reference evaluator (`eval.rs`, the one Word IR interpreter) and the knobs (`knobs.rs`).
+Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Word IR, the word-level circuit of synthesis: the model (`ir.rs`, `op.rs`, `ids.rs`, `bits.rs`), the checkpoint extension (`ext.rs`, values `WORD` and `WORD_GOLDEN`), the verifier (`verify/`), the text form (`text/`), the names of sequential ops (`seqname.rs`: `bit_count`, `bit_names`, `Overlaps`), the reference evaluator (`eval.rs`, the one Word IR interpreter) and its word-parallel form (`eval_parallel.rs`) and the knobs (`knobs.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `num-bigint` (the evaluator). The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
@@ -24,4 +24,4 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 - A new op or section needs a row in the `design/frontend-and-synthesis/word-ir.mdx` tables and a case in the generated-IR round-trip test.
 - A parse that fails creates no regions in the database.
 - Do not write a checkpoint value that the verifier rejects.
-- Do not add another Word IR interpreter: passes and tests evaluate with `Evaluator` (or `eval_comb`) and compare with `refines`, never on the bits that both sides care about.
+- Do not add another Word IR interpreter: passes and tests evaluate with `Evaluator` (or `eval_comb`) and compare with `refines`, never on the bits that both sides care about. The one other form is `ParallelEvaluator` (`eval_parallel.rs`, 64 patterns per `u64`), which has the same value and care rules and is held equal to `Evaluator` by `eval_parallel_tests.rs`. A change to the rule of an op changes both and the test.
