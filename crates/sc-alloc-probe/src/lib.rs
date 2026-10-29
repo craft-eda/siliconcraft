@@ -11,6 +11,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod peak;
+pub use peak::{PeakMeasurement, measure_peak};
+
 /// A global allocator that records the largest single allocation.
 ///
 /// ```ignore
@@ -65,10 +68,13 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.note(layout.size());
         // SAFETY: the caller's layout, unchanged.
-        unsafe { System.alloc(layout) }
+        let pointer = unsafe { System.alloc(layout) };
+        peak::allocated(pointer, layout.size());
+        pointer
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        peak::deallocated(ptr, layout.size());
         // SAFETY: `ptr` and `layout` come from a matching call on `System`.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -76,12 +82,16 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         self.note(new_size);
         // SAFETY: `ptr` and `layout` come from a matching call on `System`.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let pointer = unsafe { System.realloc(ptr, layout, new_size) };
+        peak::reallocated(ptr, layout.size(), pointer, new_size);
+        pointer
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         self.note(layout.size());
         // SAFETY: the caller's layout, unchanged.
-        unsafe { System.alloc_zeroed(layout) }
+        let pointer = unsafe { System.alloc_zeroed(layout) };
+        peak::allocated(pointer, layout.size());
+        pointer
     }
 }

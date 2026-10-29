@@ -500,3 +500,39 @@ url = "https://github.com/rust-lang/rust/tree/b940084d7eb6a299eb4bfeb8e34901bc05
 [rust-libc]
 title = "libc 0.2.191"
 url = "https://docs.rs/crate/libc/0.2.191"
+
+[rstar-013]
+title = "rstar 0.13.0"
+url = "https://docs.rs/crate/rstar/0.13.0"
+
+[rstar-013-manifest]
+title = "rstar 0.13.0 Cargo.toml"
+url = "https://docs.rs/crate/rstar/0.13.0/source/Cargo.toml"
+
+[rstar-013-builds]
+title = "rstar 0.13.0 builds"
+url = "https://docs.rs/crate/rstar/0.13.0/builds"
+
+[rstar-013-node]
+title = "rstar node implementation"
+url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/node.rs"
+
+[rstar-013-insertion]
+title = "rstar R-star insertion implementation"
+url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/algorithm/rstar.rs"
+
+[rstar-013-aabb]
+title = "rstar axis-aligned bounding box implementation"
+url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/aabb.rs"
+
+[rust-vec-layout]
+title = "The Rust standard library: Vec implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/mod.rs"
+
+[rust-rawvec-layout]
+title = "The Rust standard library: RawVec implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs"
+
+[rust-smallsort]
+title = "The Rust standard library: small slice sorting"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/sort/shared/smallsort.rs"

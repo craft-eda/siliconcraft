@@ -20,6 +20,8 @@ A tile has a 64-byte header: the 44-byte view key, `u64` tile ID, one-byte level
 
 Labels refer to entry offsets in a shared pool of `u16`-length-prefixed UTF-8 strings. Density uses finite nonnegative IEEE 754 binary32, excluding negative zero. Decoders reject unknown tags, invalid flags or reserved bytes, inconsistent lengths and trailing data. Configured limits bound the frame, record count, label pool and individual strings; the protocol caps records at 65,536 and strings at 4,096 bytes.
 
+The app's [view geometry](/design/tools-and-ui/view-geometry/) projection supplies real geometry through catalog-authorized bounded queries. A strict `QueryResult<TileMetadata>` carries unavailable-layer reasons, truncation and the same key and tile ID as its canonical tile. Detail levels control individual records and nonselectable geometric aggregation.
+
 The fixed layout makes the fields, bounds and canonical checks explicit. It is not a general serialization format. No comparison benchmark establishes a performance advantage over schema-based serialization. A schema-based format would be reconsidered if interoperability or versioning needs outweigh this layout; it must also meet the size-bound and canonical-output requirements. The choice does not rule out an RPC framework or another binary format for a different scope.
 
 ## Database changes

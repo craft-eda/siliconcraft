@@ -2,6 +2,8 @@
 
 pub mod history;
 pub mod properties;
+mod scene;
+pub use scene::{SceneIndex, TileData, TileOutput};
 
 mod publication;
 pub use publication::{

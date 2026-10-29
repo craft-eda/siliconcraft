@@ -105,3 +105,20 @@ pub struct PropertyPage {
 pub struct CommandResponse {
     pub key: ViewKey,
 }
+
+/// Availability of a requested tile layer whose projection has omissions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerUnavailable {
+    pub layer: crate::request::LayerKind,
+    pub reason: String,
+    pub partial: bool,
+}
+
+/// Metadata correlated with a canonical binary tile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileMetadata {
+    pub tile_id: u64,
+    pub unavailable_layers: Vec<LayerUnavailable>,
+}
