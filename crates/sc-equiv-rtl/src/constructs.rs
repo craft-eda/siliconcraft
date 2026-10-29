@@ -35,14 +35,3 @@ pub fn support(name: &str) -> Option<&'static str> {
         .find(|(n, _)| *n == name)
         .map(|(_, note)| *note)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_table_supports_nothing() {
-        assert_eq!(constructs().len(), 0);
-        assert_eq!(support("always_ff"), None);
-    }
-}

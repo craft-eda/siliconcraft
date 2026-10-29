@@ -669,7 +669,9 @@ fn equiv_codes() -> Vec<CrateCodes> {
     ]
 }
 
-/// The codes of every crate that has any, in a fixed order.
+/// The codes of every crate that has any, in a fixed order: the platform crates from the lowest
+/// layer up, then the equivalence group (`EQV`, in the order of `sc_equiv::ALL_CODES`), then
+/// `sc-app` last. A group of crates with one prefix is registered together, as a block.
 #[must_use]
 pub fn registered() -> Vec<CrateCodes> {
     let mut all = vec![
@@ -748,12 +750,40 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "The floorplan (`FLP`).",
             codes: &[sc_floorplan::CODES],
         },
-        CrateCodes {
-            krate: "sc-app",
-            about: "The registry and the application (`APP`).",
-            codes: &[CODES],
-        },
     ];
-    all.splice(all.len() - 1..all.len() - 1, equiv_codes());
+    all.extend(equiv_codes());
+    all.push(CrateCodes {
+        krate: "sc-app",
+        about: "The registry and the application (`APP`).",
+        codes: &[CODES],
+    });
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registered;
+
+    #[test]
+    fn equivalence_group_is_one_block_before_the_app() {
+        let names: Vec<&str> = registered().iter().map(|c| c.krate).collect();
+        let first = names
+            .iter()
+            .position(|n| *n == "sc-equiv")
+            .expect("sc-equiv registered");
+        assert_eq!(
+            names[first..],
+            [
+                "sc-equiv",
+                "sc-equiv-rtl",
+                "sc-equiv-word",
+                "sc-equiv-model",
+                "sc-app"
+            ]
+        );
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len());
+    }
 }
