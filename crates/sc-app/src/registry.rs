@@ -642,7 +642,8 @@ mod tests {
     #[test]
     fn registry_has_timing_codes_and_sta_backend_knob() {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
-        for c in ["TIM0001", "TIM0002"] {
+        for c in ["TIM0001", "TIM0101"] {
+            assert!(reg.code("TIM0002").is_none(), "TIM0002 is retired");
             assert!(reg.codes().any(|i| i.code.as_str() == c), "{c}");
         }
         let backend = reg.knob("kernel.backend.sta").expect("sta backend knob");

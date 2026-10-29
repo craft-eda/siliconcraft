@@ -4,8 +4,8 @@ use sc_api::diag::{Code, CodeInfo};
 
 /// An internal invariant of the timer is broken.
 pub const INVARIANT: Code = Code::error("TIM0001");
-/// The timer state belongs to another design generation.
-pub const STALE: Code = Code::error("TIM0002");
+// `TIM0002` (the timer state belongs to another design generation) is retired and never reused:
+// the timer syncs with the change log and no read can see another generation.
 /// A pin of a net has no location under `timing.wire = steiner`.
 pub const PIN_UNPLACED: Code = Code::error("TIM0401");
 /// A FLUTE lookup table file is missing data or malformed.
@@ -218,13 +218,6 @@ pub const CODES: &[CodeInfo] = &[
                       it with the message. Severity: error.",
     },
     CodeInfo {
-        code: STALE,
-        summary: "timer state belongs to another design generation",
-        explanation: "The timer was built for one version of the design and was asked to answer \
-                      for another, for example after a compaction renumbered the IDs. Rebuild \
-                      the timer from the current design. Severity: error.",
-    },
-    CodeInfo {
         code: SHARED_MODULE,
         summary: "module with more than one instance",
         explanation: "The timer reads the netlist as one flat tree of instances and needs every \
@@ -255,7 +248,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "net with more than one driver",
         explanation: "Two pins that drive a net whatever else is on it, a cell output or an \
                       input port, are on the same net. The timer has no model for contention or \
-                      for a three-state bus yet (#198). A bidirectional pin or port drives its \
+                      for a three-state bus. A bidirectional pin or port drives its \
                       net only when no such pin does, so it does not raise this error. The \
                       message names the net and the first two drivers. Remove or merge the \
                       drivers. Severity: error.",
@@ -547,8 +540,8 @@ pub const CODES: &[CodeInfo] = &[
         code: ARC_KIND_NOT_TIMED,
         summary: "arc kind not timed in M1a",
         explanation: "The library has arcs of a kind that the timer does not time: recovery and \
-                      removal checks (#123), minimum pulse width and non-sequential checks \
-                      (#124). The message gives the kind and the count. Severity: note.",
+                      removal checks, minimum pulse width and non-sequential checks. The \
+                      message gives the kind and the count. Severity: note.",
     },
     CodeInfo {
         code: TRANSITION_MISSING,
@@ -857,8 +850,8 @@ pub const CODES: &[CodeInfo] = &[
         code: CHECK_NOT_DONE,
         summary: "pins with checks the timer does not do",
         explanation: "These pins have library checks of a kind the timer does not do: \
-                      recovery and removal (#123), or minimum pulse width and non-sequential \
-                      checks (#124). The checks are not done, so the pins are not checked \
+                      recovery and removal, or minimum pulse width and non-sequential \
+                      checks. The checks are not done, so the pins are not checked \
                       and never count as passing. One message per kind names the issue, \
                       gives the count and names the first ten pins. Severity: note.",
     },
@@ -1061,20 +1054,20 @@ mod tests {
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             [
-                "TIM0001", "TIM0002", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0204",
-                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
-                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
-                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252", "TIM0253",
-                "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272",
-                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
-                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304",
-                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
-                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
-                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
-                "TIM0705", "TIM0706", "TIM0707"
+                "TIM0001", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105", "TIM0106",
+                "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0204", "TIM0205",
+                "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213",
+                "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220",
+                "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252", "TIM0253", "TIM0254",
+                "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273",
+                "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280",
+                "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
+                "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406",
+                "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
+                "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706", "TIM0707"
             ]
         );
     }
