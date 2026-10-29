@@ -169,8 +169,9 @@ pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic>
 /// 7.4.5), and one that sticks out of its variable is a [`Target::Clipped`] (11.5.1).
 ///
 /// # Errors
-/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0257` for a constant select that sticks out of an
-/// element with a computed index, and the errors of lowering a computed start.
+/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0257` for a
+/// constant select that sticks out of an element with a computed index, and the errors of
+/// lowering a computed start.
 pub(crate) fn targets(
     cx: &mut Cx<'_>,
     rd: &mut dyn Reads,

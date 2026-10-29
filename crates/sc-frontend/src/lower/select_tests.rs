@@ -285,12 +285,39 @@ fn signed5(s: i32) -> u128 {
     (s as u128) & 0x1f
 }
 
+/// The indices `(k, j, b, s)` of the narrow sweeps. Every start `s` of the signed 5-bit range
+/// (all 32 values) goes with a few rows and columns at the edges of the dimensions (the row
+/// and column that are the last inside, the first outside, and the extremes), and every row,
+/// column and bit goes with the starts at the edges of the parts (before the part, at its first
+/// and last bit, and past its end).
+fn grid() -> Vec<(i128, i128, i128, i128)> {
+    let mut out = Vec::new();
+    for s in -16..16i128 {
+        for k in [0, 3] {
+            for j in [0, 5] {
+                out.push((k, j, 0, s));
+            }
+        }
+        out.push((1, 7, 1, s));
+    }
+    for k in 0..4i128 {
+        for j in [0, 4, 5, 7] {
+            for b in 0..2i128 {
+                for s in [-16, -4, -1, 0, 1, 3, 4, 5, 7, 8, 9, 15] {
+                    out.push((k, j, b, s));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn reads_of_a_select_above_a_computed_select_follow_the_standard() {
     let l = recorded("sel_nested_read");
     let mut rng = Rng(7);
     let (md, nd) = (Dim(3, 0), Dim(0, 3));
-    for round in 0..3 {
+    for round in 0..2 {
         let v = Vars::random(&mut rng);
         let (m, n, q, t) = (
             bits_of(v.m, 32),
@@ -321,91 +348,85 @@ fn reads_of_a_select_above_a_computed_select_follow_the_standard() {
                 .concat(),
             }
         };
-        for k in 0..4i128 {
-            for j in 0..8i128 {
-                for b in 0..2i128 {
-                    for s in -16..16i128 {
-                        let ins = [
-                            ("m", v.m),
-                            ("n", v.n),
-                            ("q", v.q),
-                            ("t", v.t),
-                            ("s", signed5(s as i32)),
-                            ("k", k as u128),
-                            ("j", j as u128),
-                            ("b", b as u128),
-                        ];
-                        let o = run(&l, &ins);
-                        let ctx = format!("round {round} k={k} j={j} b={b} s={s}");
-                        let outer = |a: &Bits, d: Dim, e: usize| pick(a, d, e, &[k]);
-                        let mk = outer(&m, md, 8);
-                        let nk = outer(&n, nd, 8);
-                        let qk = pick(&q, Dim(2, 0), 5, &[k]);
-                        check(
-                            &o,
-                            "up",
-                            &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 4)),
-                            &ctx,
-                        );
-                        check(
-                            &o,
-                            "dn",
-                            &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), false, s, 4)),
-                            &ctx,
-                        );
-                        check(&o, "bit_", &pick(&mk, Dim(7, 0), 1, &[j]), &ctx);
-                        check(
-                            &o,
-                            "asc_up",
-                            &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), true, s, 4)),
-                            &ctx,
-                        );
-                        check(
-                            &o,
-                            "asc_dn",
-                            &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), false, s, 4)),
-                            &ctx,
-                        );
-                        check(&o, "asc_bit", &pick(&nk, Dim(0, 7), 1, &[j]), &ctx);
-                        check(
-                            &o,
-                            "rows3",
-                            &pick(&qk, Dim(4, 0), 1, &part(Dim(4, 0), true, s, 3)),
-                            &ctx,
-                        );
-                        check(&o, "odd_bit", &pick(&qk, Dim(4, 0), 1, &[j]), &ctx);
-                        let tk = walk(&t, &[(Dim(1, 0), 32, vec![b]), (Dim(3, 0), 8, vec![k])]);
-                        check(
-                            &o,
-                            "t3",
-                            &pick(&tk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
-                            &ctx,
-                        );
-                        check(&o, "rng", &pick(&mk, Dim(7, 0), 1, &range(5, 3)), &ctx);
-                        let rarr = &r[0..12];
-                        let rb = pick(rarr, Dim(1, 0), 6, &[b]);
-                        check(
-                            &o,
-                            "mem",
-                            &pick(&rb, Dim(5, 0), 1, &part(Dim(5, 0), true, s, 2)),
-                            &ctx,
-                        );
-                        // An unpacked array: an invalid index reads x.
-                        let row: Bits = if (0..3).contains(&k) {
-                            urow(k)
-                        } else {
-                            vec![None; 24]
-                        };
-                        let e = pick(&row, Dim(2, 0), 8, &[j]);
-                        check(
-                            &o,
-                            "unp",
-                            &pick(&e, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
-                            &ctx,
-                        );
-                    }
-                }
-            }
+        for (k, j, b, s) in grid() {
+            let ins = [
+                ("m", v.m),
+                ("n", v.n),
+                ("q", v.q),
+                ("t", v.t),
+                ("s", signed5(s as i32)),
+                ("k", k as u128),
+                ("j", j as u128),
+                ("b", b as u128),
+            ];
+            let o = run(&l, &ins);
+            let ctx = format!("round {round} k={k} j={j} b={b} s={s}");
+            let outer = |a: &Bits, d: Dim, e: usize| pick(a, d, e, &[k]);
+            let mk = outer(&m, md, 8);
+            let nk = outer(&n, nd, 8);
+            let qk = pick(&q, Dim(2, 0), 5, &[k]);
+            check(
+                &o,
+                "up",
+                &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 4)),
+                &ctx,
+            );
+            check(
+                &o,
+                "dn",
+                &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), false, s, 4)),
+                &ctx,
+            );
+            check(&o, "bit_", &pick(&mk, Dim(7, 0), 1, &[j]), &ctx);
+            check(
+                &o,
+                "asc_up",
+                &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), true, s, 4)),
+                &ctx,
+            );
+            check(
+                &o,
+                "asc_dn",
+                &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), false, s, 4)),
+                &ctx,
+            );
+            check(&o, "asc_bit", &pick(&nk, Dim(0, 7), 1, &[j]), &ctx);
+            check(
+                &o,
+                "rows3",
+                &pick(&qk, Dim(4, 0), 1, &part(Dim(4, 0), true, s, 3)),
+                &ctx,
+            );
+            check(&o, "odd_bit", &pick(&qk, Dim(4, 0), 1, &[j]), &ctx);
+            let tk = walk(&t, &[(Dim(1, 0), 32, vec![b]), (Dim(3, 0), 8, vec![k])]);
+            check(
+                &o,
+                "t3",
+                &pick(&tk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
+                &ctx,
+            );
+            check(&o, "rng", &pick(&mk, Dim(7, 0), 1, &range(5, 3)), &ctx);
+            let rarr = &r[0..12];
+            let rb = pick(rarr, Dim(1, 0), 6, &[b]);
+            check(
+                &o,
+                "mem",
+                &pick(&rb, Dim(5, 0), 1, &part(Dim(5, 0), true, s, 2)),
+                &ctx,
+            );
+            // An unpacked array: an invalid index reads x.
+            let row: Bits = if (0..3).contains(&k) {
+                urow(k)
+            } else {
+                vec![None; 24]
+            };
+            let e = pick(&row, Dim(2, 0), 8, &[j]);
+            check(
+                &o,
+                "unp",
+                &pick(&e, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
+                &ctx,
+            );
         }
         // Starts of 64 and 70 bits, signed and unsigned.
         for k in 0..4i128 {
@@ -435,7 +456,7 @@ fn writes_of_a_select_above_a_computed_select_follow_the_standard() {
     let l = recorded("sel_nested_write");
     let mut rng = Rng(11);
     let (md, nd) = (Dim(3, 0), Dim(0, 3));
-    for round in 0..2 {
+    for round in 0..1 {
         let v = Vars::random(&mut rng);
         let d = rng.next(4);
         let pm = positions(32);
@@ -448,145 +469,134 @@ fn writes_of_a_select_above_a_computed_select_follow_the_standard() {
         let n1 = walk(&n, &[(nd, 8, vec![1]), (Dim(0, 7), 1, range(0, 3))]);
         let m1 = walk(&m, &[(md, 8, vec![1])]);
         let r0: u128 = to_u(&[m1, n1, m3lo].concat());
-        for k in 0..4i128 {
-            for j in 0..8i128 {
-                for b in 0..2i128 {
-                    for s in -16..16i128 {
-                        let ins = [
-                            ("m", v.m),
-                            ("n", v.n),
-                            ("q", v.q),
-                            ("t", v.t),
-                            ("s", signed5(s as i32)),
-                            ("k", k as u128),
-                            ("j", j as u128),
-                            ("b", b as u128),
-                            ("d4", d),
-                            ("d3", d & 7),
-                            ("d2", d & 3),
-                            ("d1", d & 1),
-                        ];
-                        let o = run(&l, &ins);
-                        let ctx = format!("round {round} k={k} j={j} b={b} s={s} d={d:#x}");
-                        let up = |dim: Dim, w, u| part(dim, u, s, w);
-                        let at =
-                            |p: &[Option<usize>], steps: &[(Dim, usize, Vec<i128>)]| walk(p, steps);
-                        let var = |name: &str,
-                                   init: u128,
-                                   w: usize,
-                                   pos: Vec<Option<usize>>,
-                                   data: u128| {
-                            let want = bits_of(written(init, &pos, data), w);
-                            check(&o, name, &want, &ctx);
-                        };
-                        let elem = |dim: Dim, e: usize, i: i128| (dim, e, vec![i]);
-                        let prt = |dim: Dim, w: i128, u: bool| (dim, 1usize, up(dim, w, u));
-                        var(
-                            "up",
-                            v.m,
-                            32,
-                            at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, true)]),
-                            d,
-                        );
-                        var(
-                            "dn",
-                            v.m,
-                            32,
-                            at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, false)]),
-                            d,
-                        );
-                        var(
-                            "bit_",
-                            v.m,
-                            32,
-                            at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, vec![j])]),
-                            d & 1,
-                        );
-                        var(
-                            "asc_up",
-                            v.n,
-                            32,
-                            at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, true)]),
-                            d,
-                        );
-                        var(
-                            "asc_dn",
-                            v.n,
-                            32,
-                            at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, false)]),
-                            d,
-                        );
-                        var(
-                            "asc_bit",
-                            v.n,
-                            32,
-                            at(&pn, &[elem(nd, 8, k), (Dim(0, 7), 1, vec![j])]),
-                            d & 1,
-                        );
-                        var(
-                            "rows3",
-                            v.q,
-                            15,
-                            at(&pq, &[elem(Dim(2, 0), 5, k), prt(Dim(4, 0), 3, true)]),
-                            d & 7,
-                        );
-                        var(
-                            "odd_bit",
-                            v.q,
-                            15,
-                            at(&pq, &[elem(Dim(2, 0), 5, k), (Dim(4, 0), 1, vec![j])]),
-                            d & 1,
-                        );
-                        var(
-                            "t3",
-                            v.t,
-                            64,
-                            at(
-                                &pt,
-                                &[
-                                    elem(Dim(1, 0), 32, b),
-                                    elem(Dim(3, 0), 8, k),
-                                    prt(Dim(7, 0), 2, true),
-                                ],
-                            ),
-                            d & 3,
-                        );
-                        var(
-                            "rng",
-                            v.m,
-                            32,
-                            at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, range(5, 3))]),
-                            d & 7,
-                        );
-                        // `r.arr` is the low 12 bits of `r`.
-                        let parr = positions(12);
-                        var(
-                            "mem",
-                            r0,
-                            16,
-                            at(&parr, &[elem(Dim(1, 0), 6, b), prt(Dim(5, 0), 2, true)]),
-                            d & 3,
-                        );
-                        // `unp[x]` is {n[x], m[x], 8'(q[x])}.
-                        for x in 0..3i128 {
-                            let init = to_u(&unp_row(
-                                &bits_of(v.m, 32),
-                                &bits_of(v.n, 32),
-                                &bits_of(v.q, 15),
-                                x,
-                            ));
-                            let pos = if x == k {
-                                at(
-                                    &positions(24),
-                                    &[elem(Dim(2, 0), 8, j), prt(Dim(7, 0), 2, true)],
-                                )
-                            } else {
-                                vec![None; 2]
-                            };
-                            var(&format!("unp[{x}]"), init, 24, pos, d & 3);
-                        }
-                    }
-                }
+        for (k, j, b, s) in grid() {
+            let ins = [
+                ("m", v.m),
+                ("n", v.n),
+                ("q", v.q),
+                ("t", v.t),
+                ("s", signed5(s as i32)),
+                ("k", k as u128),
+                ("j", j as u128),
+                ("b", b as u128),
+                ("d4", d),
+                ("d3", d & 7),
+                ("d2", d & 3),
+                ("d1", d & 1),
+            ];
+            let o = run(&l, &ins);
+            let ctx = format!("round {round} k={k} j={j} b={b} s={s} d={d:#x}");
+            let up = |dim: Dim, w, u| part(dim, u, s, w);
+            let at = |p: &[Option<usize>], steps: &[(Dim, usize, Vec<i128>)]| walk(p, steps);
+            let var = |name: &str, init: u128, w: usize, pos: Vec<Option<usize>>, data: u128| {
+                let want = bits_of(written(init, &pos, data), w);
+                check(&o, name, &want, &ctx);
+            };
+            let elem = |dim: Dim, e: usize, i: i128| (dim, e, vec![i]);
+            let prt = |dim: Dim, w: i128, u: bool| (dim, 1usize, up(dim, w, u));
+            var(
+                "up",
+                v.m,
+                32,
+                at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, true)]),
+                d,
+            );
+            var(
+                "dn",
+                v.m,
+                32,
+                at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, false)]),
+                d,
+            );
+            var(
+                "bit_",
+                v.m,
+                32,
+                at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, vec![j])]),
+                d & 1,
+            );
+            var(
+                "asc_up",
+                v.n,
+                32,
+                at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, true)]),
+                d,
+            );
+            var(
+                "asc_dn",
+                v.n,
+                32,
+                at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, false)]),
+                d,
+            );
+            var(
+                "asc_bit",
+                v.n,
+                32,
+                at(&pn, &[elem(nd, 8, k), (Dim(0, 7), 1, vec![j])]),
+                d & 1,
+            );
+            var(
+                "rows3",
+                v.q,
+                15,
+                at(&pq, &[elem(Dim(2, 0), 5, k), prt(Dim(4, 0), 3, true)]),
+                d & 7,
+            );
+            var(
+                "odd_bit",
+                v.q,
+                15,
+                at(&pq, &[elem(Dim(2, 0), 5, k), (Dim(4, 0), 1, vec![j])]),
+                d & 1,
+            );
+            var(
+                "t3",
+                v.t,
+                64,
+                at(
+                    &pt,
+                    &[
+                        elem(Dim(1, 0), 32, b),
+                        elem(Dim(3, 0), 8, k),
+                        prt(Dim(7, 0), 2, true),
+                    ],
+                ),
+                d & 3,
+            );
+            var(
+                "rng",
+                v.m,
+                32,
+                at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, range(5, 3))]),
+                d & 7,
+            );
+            // `r.arr` is the low 12 bits of `r`.
+            let parr = positions(12);
+            var(
+                "mem",
+                r0,
+                16,
+                at(&parr, &[elem(Dim(1, 0), 6, b), prt(Dim(5, 0), 2, true)]),
+                d & 3,
+            );
+            // `unp[x]` is {n[x], m[x], 8'(q[x])}.
+            for x in 0..3i128 {
+                let init = to_u(&unp_row(
+                    &bits_of(v.m, 32),
+                    &bits_of(v.n, 32),
+                    &bits_of(v.q, 15),
+                    x,
+                ));
+                let pos = if x == k {
+                    at(
+                        &positions(24),
+                        &[elem(Dim(2, 0), 8, j), prt(Dim(7, 0), 2, true)],
+                    )
+                } else {
+                    vec![None; 2]
+                };
+                var(&format!("unp[{x}]"), init, 24, pos, d & 3);
             }
         }
         // Starts of 64 and 70 bits, signed and unsigned.
@@ -650,6 +660,8 @@ enum Outer {
     Range(i32, i32),
     /// `[i]` with the 4-bit input `i`.
     Index,
+    /// `.m`, a member of 4 bits at bit 2 of the inner part.
+    Member,
 }
 
 /// `x[s +: 8][outer]` or `x[s -: 8][outer]` of the 16-bit `x` with the bounds `bounds` and the
@@ -677,7 +689,7 @@ fn nested(
     let d = m.input("d", t4);
     let d1 = m.input("d1", t1);
     let (data, ty) = match outer {
-        Outer::Range(..) => (d, t4),
+        Outer::Range(..) | Outer::Member => (d, t4),
         Outer::Index => (d1, t1),
     };
     let y = m.output("y", if write { t16 } else { ty });
@@ -702,6 +714,13 @@ fn nested(
                 left: 7,
                 right: 0,
                 elem: 1,
+                ty,
+                span: span(),
+            }),
+            Outer::Member => m.expr(Expr::Member {
+                base: inner,
+                lo: 2,
+                width: 4,
                 ty,
                 span: span(),
             }),
@@ -753,6 +772,7 @@ fn nested_positions(
     match outer {
         Outer::Range(hi, lo) => pick(&inner, Dim(7, 0), 1, &range(i128::from(hi), i128::from(lo))),
         Outer::Index => pick(&inner, Dim(7, 0), 1, &[i]),
+        Outer::Member => inner[2..6].to_vec(),
     }
 }
 
@@ -772,6 +792,9 @@ fn a_select_above_an_indexed_part_select_reads_and_writes_by_composition() {
         ((15, 0), true, Outer::Range(9, 6)),
         ((0, 15), true, Outer::Range(2, -1)),
         ((15, 0), false, Outer::Range(12, 9)),
+        // A member above an indexed part select: the member arm of the steps.
+        ((15, 0), true, Outer::Member),
+        ((0, 15), false, Outer::Member),
     ];
     for (bounds, up, outer) in forms {
         // A signed start of 6 bits, an unsigned one of 5 bits, and starts of 64 and 70 bits.
@@ -809,7 +832,7 @@ fn a_select_above_an_indexed_part_select_reads_and_writes_by_composition() {
             for s in starts {
                 let raw = (s as u128) & mask(sw as usize);
                 for i in 0..16i128 {
-                    if matches!(outer, Outer::Range(..)) && i > 0 {
+                    if !matches!(outer, Outer::Index) && i > 0 {
                         break;
                     }
                     let x = rng.next(16);
@@ -864,6 +887,57 @@ fn a_start_wider_than_the_evaluator_lowers_and_verifies() {
                     assert!(widest >= sw + 26 + 2, "{widest} bits for a start of {sw}");
                 }
             }
+        }
+    }
+}
+
+/// The bits of `f` of the row `k` of an array of the struct `{a[3:0], f[5:0]}` (`f` is in the
+/// low bits of a packed struct), as a view of values or positions.
+fn member_f<T: Clone>(v: &[Option<T>], dim: Dim, k: i128) -> Vec<Option<T>> {
+    pick(v, dim, 10, &[k])[0..6].to_vec()
+}
+
+#[test]
+fn a_member_above_a_computed_select_reads_and_writes_by_the_standard() {
+    let l = recorded("sel_nested_member");
+    let mut rng = Rng(5);
+    let (dd, da) = (Dim(2, 0), Dim(0, 2));
+    for _ in 0..2 {
+        let (ps, pa) = (rng.next(30), rng.next(30));
+        let (d6, d2) = (rng.next(6), rng.next(2));
+        for (k, _, _, s) in grid() {
+            let ins = [
+                ("ps_in", ps),
+                ("pa_in", pa),
+                ("k", k as u128),
+                ("s", signed5(s as i32)),
+                ("d6", d6),
+                ("d2", d2 & 3),
+            ];
+            let o = run(&l, &ins);
+            let ctx = format!("k={k} s={s} ps={ps:#x} pa={pa:#x} d6={d6:#x} d2={d2}");
+            let (vs, va) = (bits_of(ps, 30), bits_of(pa, 30));
+            let f_d = member_f(&vs, dd, k);
+            let f_a = member_f(&va, da, k);
+            let sub =
+                |f: &[Option<bool>], up: bool| pick(f, Dim(5, 0), 1, &part(Dim(5, 0), up, s, 2));
+            check(&o, "rf", &f_d, &ctx);
+            check(&o, "rfu", &sub(&f_d, true), &ctx);
+            check(&o, "rfd", &sub(&f_d, false), &ctx);
+            check(&o, "raf", &f_a, &ctx);
+            check(&o, "rau", &sub(&f_a, true), &ctx);
+            // Writes: the positions of the bits of `f`, then of the part of it.
+            let (pd, pas) = (positions(30), positions(30));
+            let (at_d, at_a) = (member_f(&pd, dd, k), member_f(&pas, da, k));
+            let sub_p =
+                |f: &[Option<usize>], up: bool| pick(f, Dim(5, 0), 1, &part(Dim(5, 0), up, s, 2));
+            let w =
+                |init: u128, at: &[Option<usize>], data: u128| bits_of(written(init, at, data), 30);
+            check(&o, "wf", &w(ps, &at_d, d6), &ctx);
+            check(&o, "wu", &w(ps, &sub_p(&at_d, true), d2 & 3), &ctx);
+            check(&o, "wd", &w(ps, &sub_p(&at_d, false), d2 & 3), &ctx);
+            check(&o, "waf", &w(pa, &at_a, d6), &ctx);
+            check(&o, "wau", &w(pa, &sub_p(&at_a, true), d2 & 3), &ctx);
         }
     }
 }

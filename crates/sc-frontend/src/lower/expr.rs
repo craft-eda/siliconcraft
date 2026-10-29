@@ -2641,6 +2641,38 @@ pub(crate) struct Level {
     pub stride: u32,
 }
 
+/// Whether the computed element select `c` (`e`, with the selects `above` it in the chain, the
+/// top first) is a row of a packed array that is written for each value of its index
+/// ([`Level`]) and not part of the window of [`compose`]: a select of one element that is not the
+/// top of the left side, so that something above it narrows the row, and with no constant select
+/// above it that sticks out of its value, because that is clipped bit by bit by the window. A row
+/// costs its elements times the bits written, not the bits of the whole variable times them.
+fn packed_row(cx: &Cx<'_>, above: &[u32], c: u32, e: &Expr) -> R<bool> {
+    let Expr::Index { .. } = e else {
+        return Ok(false);
+    };
+    let Some(s) = sel_of(cx, e)? else {
+        return Ok(false);
+    };
+    if s.arr.is_some() || s.n != 1 || above.is_empty() || above.last() == Some(&c) {
+        return Ok(false);
+    }
+    for a in above {
+        let a = node(cx, *a)?;
+        let Some(t) = sel_of(cx, a)? else {
+            continue;
+        };
+        if let Start::Const(Some(first)) = t.start {
+            let full = u64::from(t.n) * u64::from(t.elem);
+            if !matches!(const_seg(first, t.n, t.elem, t.left, t.right), Some((0, _, len)) if len == full)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// What an element write with a computed index resolves to.
 pub(super) enum ElemTarget {
     Elem(Elem),
@@ -2675,17 +2707,16 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
             _ => return Ok(None),
         }
     };
-    let mut has_dyn = false;
-    for c in &chain {
+    let mut row = vec![false; chain.len()];
+    for (k, c) in chain.iter().enumerate() {
         let e = node(cx, *c)?;
         if let Some(s) = sel_of(cx, e)?
-            && s.arr.is_some()
             && matches!(s.start, Start::Dyn(_))
         {
-            has_dyn = true;
+            row[k] = s.arr.is_some() || packed_row(cx, &chain[..k], *c, e)?;
         }
     }
-    if !has_dyn {
+    if !row.contains(&true) {
         return Ok(None);
     }
     let top = node(cx, i)?;
@@ -2698,7 +2729,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     // bits of the value that the first one selects from.
     let mut inner: Vec<u32> = Vec::new();
     let mut region = 0u32;
-    for c in chain.iter().rev() {
+    for (k, c) in chain.iter().enumerate().rev() {
         let e = node(cx, *c)?;
         let span = span_of(e);
         if !inner.is_empty() {
@@ -2712,7 +2743,20 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                 let Some(s) = sel_of(cx, e)? else {
                     return Err(range_err(cx, span));
                 };
-                match (s.start, s.arr) {
+                // The element select of a packed row is a level like that of an unpacked array,
+                // with the geometry of a first leaf at the lowest bits.
+                let packed = Geom {
+                    elem_ty: s.ty,
+                    ew: s.elem,
+                    left: s.right,
+                    right: s.left,
+                };
+                let level = match (s.arr, row[k]) {
+                    (Some(g), _) => Some(g),
+                    (None, true) => Some(packed),
+                    (None, false) => None,
+                };
+                match (s.start, level) {
                     (Start::Dyn(x), Some(g)) => {
                         let t = ty_of(cx, x)?;
                         let idx = expr(cx, rd, x)?;
@@ -2728,7 +2772,8 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                         inner.push(*c);
                     }
                     (Start::Const(None), _) => outside = true,
-                    (Start::Const(Some(first)), arr) => {
+                    (Start::Const(Some(first)), _) => {
+                        let arr = s.arr;
                         let full = u64::from(s.n) * u64::from(s.elem);
                         match const_seg(first, s.n, s.elem, s.left, s.right) {
                             None => outside = true,
