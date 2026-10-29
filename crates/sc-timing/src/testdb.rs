@@ -145,6 +145,7 @@ fn seq(kind: SeqKind, clock: u16, data: u16) -> Sequential {
         next_state: Some(var(data)),
         clear: None,
         preset: None,
+        clocked_on_also: None,
         clock_gate: None,
     }
 }

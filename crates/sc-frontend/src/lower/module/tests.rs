@@ -964,6 +964,7 @@ fn icg_set() -> LibSet {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: false,
             liberty_footprint: None,
             estimated: false,
@@ -1003,6 +1004,7 @@ fn icg_set() -> LibSet {
             next_state: Some(pins(1)),
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: None,
         });
         lat.arcs = vec![
@@ -1019,6 +1021,7 @@ fn icg_set() -> LibSet {
             next_state: None,
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: Some(ClockGate {
                 latch_based: false,
                 edge: GateEdge::Rising,

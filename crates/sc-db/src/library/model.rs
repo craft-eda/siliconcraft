@@ -256,6 +256,29 @@ pub struct Symmetry {
     pub r90: bool,
 }
 
+/// A special purpose of a cell, from its Liberty attributes (Liberty Reference Manual R-2020.09:
+/// `is_isolation_cell` p113, `is_clock_isolation_cell` p113, `is_level_shifter` and
+/// `level_shifter_type` p114-115, `always_on` p100, `retention_cell` p118, `switch_cell_type`
+/// p120, `pg_type` p210).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SpecialRole {
+    /// `is_isolation_cell : true`.
+    Isolation,
+    /// `is_clock_isolation_cell : true`.
+    ClockIsolation,
+    /// `is_level_shifter : true`, with the `level_shifter_type` as written, if given.
+    LevelShifter(Option<String>),
+    /// The cell has `always_on : true`.
+    AlwaysOn,
+    /// The cell has a `retention_cell` attribute.
+    Retention,
+    /// The cell has a `switch_cell_type`, as written.
+    Switch(String),
+    /// A `pg_pin` with `pg_type` `backup_power`, `backup_ground`, `internal_power` or
+    /// `internal_ground`: the cell has a supply other than the primary one.
+    BackupSupply,
+}
+
 /// A cell master: one library cell with its geometry, pins and timing.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Master {
@@ -273,6 +296,9 @@ pub struct Master {
     pub area_um2: Option<f64>,
     /// Whether the optimizer must not use this cell.
     pub dont_use: bool,
+    /// The special purposes the Liberty cell declares, in the order of [`SpecialRole`]. A cell
+    /// with any is not a general-purpose gate or flop and synthesis does not choose it.
+    pub special: Vec<SpecialRole>,
     /// Whether the cell has a Liberty cell. `false` for cells made from LEF alone.
     pub has_liberty: bool,
     /// The Liberty `cell_footprint` string, if given.
@@ -455,6 +481,9 @@ pub struct Sequential {
     pub clear: Option<Function>,
     /// Asynchronous preset condition, if any.
     pub preset: Option<Function>,
+    /// The `clocked_on_also` condition of an `ff`, if any: the slave clock of a two-stage
+    /// flip-flop. A cell that has it has two clock conditions.
+    pub clocked_on_also: Option<Function>,
     /// The clock-gating description. `Some` exactly when `kind` is [`SeqKind::ClockGate`].
     pub clock_gate: Option<ClockGate>,
 }

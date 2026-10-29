@@ -530,6 +530,12 @@ fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result
     )?;
     check_opt_function(s.clear.as_ref(), pins, true, format_args!("{field}.clear"))?;
     check_opt_function(
+        s.clocked_on_also.as_ref(),
+        pins,
+        true,
+        format_args!("{field}.clocked_on_also"),
+    )?;
+    check_opt_function(
         s.preset.as_ref(),
         pins,
         true,
@@ -1109,6 +1115,7 @@ mod tests {
             },
             area_um2: Some(3.75),
             dont_use: false,
+            special: Vec::new(),
             has_liberty: true,
             liberty_footprint: Some("inv".into()),
             estimated: false,
@@ -1708,6 +1715,7 @@ mod tests {
             next_state: Some(var(2)),
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: Some(ClockGate {
                 latch_based: true,
                 edge: GateEdge::Rising,
@@ -2063,11 +2071,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "2d4a2e3a442bf1b02af083b9aaae8c8f97f68ea1f04b8044b0ca9bced4010447"
+            "7afd356f9770bbbc6f64c9aa441667df930d2696da60f602bfeaf5849294ae15"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "5776b5e43f16ec3cf165ec3356f9080344d581aff2a46b05ddff796622d955f5"
+            "af4fd47b9185eef62c3851fab31a85d5d75ee8a93fd40c872d785d0d499b9033"
         );
     }
 

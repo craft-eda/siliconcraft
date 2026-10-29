@@ -14,5 +14,5 @@ pub use model::{
     Function, GateEdge, GateTest, InputDigest, InputRole, Layer, LayerKind, Library, Line, Master,
     MasterBus, MasterClass, MasterPin, Nldm, PinDirection, PinThresholds, PinUse, RefSlew,
     RefSlewSource, Sense, SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits,
-    Symmetry, Table, TableVar, Thresholds, TimingArc,
+    SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc,
 };

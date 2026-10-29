@@ -116,6 +116,7 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         symmetry: Symmetry::default(),
         area_um2: Some(area),
         dont_use: false,
+        special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
         estimated: false,

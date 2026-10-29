@@ -84,6 +84,10 @@ pub struct Template {
 
 /// A cell.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each Liberty cell attribute"
+)]
 pub struct Cell {
     /// The cell name.
     pub name: String,
@@ -97,6 +101,20 @@ pub struct Cell {
     pub clock_gating_integrated_cell: Option<Spanned<String>>,
     /// `is_clock_gating_cell`.
     pub is_clock_gating_cell: Option<bool>,
+    /// `is_isolation_cell`.
+    pub is_isolation_cell: bool,
+    /// `is_clock_isolation_cell`.
+    pub is_clock_isolation_cell: bool,
+    /// `is_level_shifter`.
+    pub is_level_shifter: bool,
+    /// `level_shifter_type`, as written.
+    pub level_shifter_type: Option<String>,
+    /// `always_on` of the cell.
+    pub always_on: bool,
+    /// `retention_cell`, the style name.
+    pub retention_cell: Option<String>,
+    /// `switch_cell_type`, as written.
+    pub switch_cell_type: Option<String>,
     /// The pins.
     pub pins: Vec<Pin>,
     /// `bus_naming_style` of the cell, which overrides the library's.
@@ -201,6 +219,8 @@ pub struct Seq {
     pub clear: Option<Spanned<String>>,
     /// `preset`.
     pub preset: Option<Spanned<String>>,
+    /// `clocked_on_also` of an `ff`: the slave clock of a two-stage flip-flop.
+    pub clocked_on_also: Option<Spanned<String>>,
     /// The group.
     pub span: Span,
 }

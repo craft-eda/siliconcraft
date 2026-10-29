@@ -202,6 +202,7 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         symmetry: Symmetry::default(),
         area_um2: Some(area),
         dont_use: false,
+        special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
         estimated: false,
@@ -563,6 +564,50 @@ fn invalid_patterns_are_syn0303() {
     assert!(diags[1].message.contains("entry 2"), "{}", diags[1].message);
     assert!(diags[1].message.contains("tail\\"), "{}", diags[1].message);
     assert!(DontUse::new(&[]).is_ok());
+}
+
+#[test]
+fn special_purpose_cells_are_not_usable() {
+    use sc_db::library::SpecialRole;
+    let roles = [
+        SpecialRole::Isolation,
+        SpecialRole::ClockIsolation,
+        SpecialRole::LevelShifter(None),
+        SpecialRole::AlwaysOn,
+        SpecialRole::Retention,
+        SpecialRole::Switch("fine_grain".to_owned()),
+        SpecialRole::BackupSupply,
+    ];
+    for role in roles {
+        let mut special = comb("nand2_0", 2.0, 2, NAND2);
+        special.special = vec![role.clone()];
+        let libs = built(vec![special]);
+        let id = libs.cell("nand2_0").unwrap();
+        let none = DontUse::none();
+        assert!(!usable(libs.master(id), &none), "{role:?}");
+        assert_eq!(
+            sc_synth::matchlib::unusable_reason(libs.master(id), &none),
+            Some(sc_synth::Reason::Special)
+        );
+        // Not matched, not indexed, and the pattern or the flag name the user's choice first.
+        let ml = lib(&libs, &none);
+        let got = names(&libs, &ml.matches(NAND2, 2));
+        assert!(!got.iter().any(|n| n == "nand2_0"), "{got:?}");
+        assert!(ml.excluded(NAND2, 2).iter().any(|e| e.name == "nand2_0"));
+        let d = DontUse::new(&["nand2_0".to_owned()]).unwrap();
+        assert_eq!(
+            sc_synth::matchlib::unusable_reason(libs.master(id), &d),
+            Some(sc_synth::Reason::Pattern)
+        );
+        // A cell of the RTL stays, with the note.
+        let n = none.fixed_cell_note(libs.master(id), "u7").unwrap();
+        assert_eq!(*n.code(), SYN0302);
+        assert!(
+            n.message.contains("u7") && n.message.contains("special-purpose"),
+            "{}",
+            n.message
+        );
+    }
 }
 
 #[test]

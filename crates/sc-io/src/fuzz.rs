@@ -91,6 +91,7 @@ library (seq) {
     area : 20;
     ff (IQ, IQN) {
       clocked_on : "CLK";
+      clocked_on_also : "CLK";
       next_state : "D";
       clear : "!R";
       preset : "!S";
@@ -125,6 +126,17 @@ library (seq) {
     pin (TE) { direction : input; capacitance : 1; clock_gate_test_pin : true; }
     pin (OBS) { direction : output; clock_gate_obs_pin : true; }
     pin (GCLK) { direction : output; clock_gate_out_pin : true; }
+  }
+  cell (ISO) {
+    area : 5;
+    is_isolation_cell : true;
+    is_clock_isolation_cell : false;
+    is_level_shifter : true;
+    level_shifter_type : HL_LH;
+    always_on : true;
+    retention_cell : "style";
+    switch_cell_type : coarse_grain;
+    pg_pin (VBK) { pg_type : backup_power; }
   }
 }
 "#,

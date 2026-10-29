@@ -17,8 +17,13 @@
 //!
 //! A control is active while its literal is 1, so the polarity is the complement bit.
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, CutPoint, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
+
+use sc_bit::{
+    BIT0002, BModuleId, BitIr, CutPoint, Lit, MAX_NODES, NodeId, NodeKind, SeqId, SeqInfo, SetReset,
+};
 use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
@@ -190,6 +195,10 @@ struct FlopShape {
 
 fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
     let s = &c.seq;
+    // A second clock condition (a two-stage flip-flop) is not read: no guess of one edge.
+    if s.clocked_on_also.is_some() {
+        return None;
+    }
     let opt = |f: &Option<Function>| -> Option<Option<Level>> {
         match f {
             None => Some(None),
@@ -283,28 +292,17 @@ fn better(a: Key, b: Key) -> bool {
         .is_lt()
 }
 
-fn plan_dff(info: &SeqInfo, shapes: &[FlopShape], inv_area: f64) -> Result<usize, String> {
-    let Some(clk) = info.clk else {
-        return Err("it has no clock".into());
-    };
+fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<usize, String> {
+    // A register without a clock is a shape the Bit IR builder never makes.
+    debug_assert!(info.clk.is_some(), "a dff has a clock");
+    let clk = info.clk.unwrap_or(Lit::FALSE);
     let mut best: Option<(usize, Key)> = None;
-    let mut lacks_clear = 0usize;
-    let mut lacks_preset = 0usize;
-    for (i, s) in shapes.iter().enumerate() {
+    for (i, s) in sh.flops.iter().enumerate() {
         match info.async_ctrl {
-            Some((_, SetReset::Reset)) if s.clear.is_none() => {
-                lacks_clear += 1;
-                continue;
-            }
-            Some((_, SetReset::Set)) if s.preset.is_none() => {
-                lacks_preset += 1;
-                continue;
-            }
+            Some((_, SetReset::Reset)) if s.clear.is_none() => continue,
+            Some((_, SetReset::Set)) if s.preset.is_none() => continue,
             _ => {}
         }
-        // A flop with an enable pin when the register has an enable; a plain flop otherwise.
-        let native = matches!(s.load, Load::Enable { .. });
-        let tier = u8::from(native != info.en.is_some());
         let mut inv = inv_count(drive(clk, s.clk.high));
         if let Some((a, kind)) = info.async_ctrl {
             let ctl = if kind == SetReset::Reset {
@@ -314,10 +312,18 @@ fn plan_dff(info: &SeqInfo, shapes: &[FlopShape], inv_area: f64) -> Result<usize
             };
             inv += ctl.map_or(0, |c| inv_count(drive(a, c.high)));
         }
-        if let (Load::Enable { en, .. }, Some(e)) = (s.load, info.en) {
-            inv += inv_count(drive(e, en.high));
+        // The price of what the cell lacks: a plain flop needs the multiplexer of the enable;
+        // a flop with an enable pin needs an OR for a synchronous control that opens it.
+        let mut logic = 0.0;
+        match (s.load, info.en) {
+            (Load::Plain { .. }, Some(_)) => logic += sh.mux_area,
+            (Load::Enable { en, .. }, Some(e)) => inv += inv_count(drive(e, en.high)),
+            _ => {}
         }
-        let key = (tier, s.area + f64::from(inv) * inv_area, s.cell);
+        if matches!(s.load, Load::Enable { .. }) && info.sync_ctrl.is_some() {
+            logic += sh.or_area;
+        }
+        let key = (0, s.area + logic + f64::from(inv) * sh.inv_area, s.cell);
         if best.as_ref().is_none_or(|(_, k)| better(key, *k)) {
             best = Some((i, key));
         }
@@ -325,7 +331,7 @@ fn plan_dff(info: &SeqInfo, shapes: &[FlopShape], inv_area: f64) -> Result<usize
     if let Some((i, _)) = best {
         return Ok(i);
     }
-    let n = shapes.len();
+    let n = sh.flops.len();
     Err(match info.async_ctrl {
         _ if n == 0 => "the libraries have no usable flop with a plain or enabled data input, a clock pin and an output for the stored value".into(),
         Some((_, SetReset::Reset)) => format!(
@@ -334,7 +340,7 @@ fn plan_dff(info: &SeqInfo, shapes: &[FlopShape], inv_area: f64) -> Result<usize
         Some((_, SetReset::Set)) => format!(
             "it sets asynchronously and none of the {n} usable flops has an asynchronous preset (the pin must be a single signal)"
         ),
-        None => format!("none of the {n} usable flops fits (clear {lacks_clear}, preset {lacks_preset})"),
+        None => format!("none of the {n} usable flops fits"),
     })
 }
 
@@ -376,10 +382,14 @@ fn plan_gate(
 
 // ---- the logic that a cell does not have -----------------------------------------------------
 
+/// Builds the logic the cells lack. An AND of the same two literals in the same region is
+/// made once for the whole call of `map_seq`, so `en | s` of a register with many bits is one
+/// node.
 struct Builder<'a> {
     ir: &'a mut BitIr,
     m: BModuleId,
     region: Option<DpRegionId>,
+    made: BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
 }
 
 impl Builder<'_> {
@@ -393,7 +403,13 @@ impl Builder<'_> {
         if b == Lit::TRUE {
             return Ok(a);
         }
-        self.ir.and(self.m, a, b, self.region)
+        let key = (self.region, a.min(b), a.max(b));
+        if let Some(l) = self.made.get(&key) {
+            return Ok(*l);
+        }
+        let l = self.ir.and(self.m, a, b, self.region)?;
+        self.made.insert(key, l);
+        Ok(l)
     }
 
     fn or(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
@@ -546,16 +562,25 @@ pub fn map_seq(ir: &mut BitIr, m: BModuleId, lib: &MatchLib) -> Result<SeqMap, V
         usable_gates: lib.clock_gates().len(),
         inv_area: lib.inverter().1,
         or_area: lib.estimate().and2_um2.unwrap_or(0.0),
+        mux_area: mux_price(lib),
     };
     let module = ir.module_name(m).to_owned();
     let plans = plan_all(ir, m, &shapes, &module)?;
+    reserve(ir.node_count(), &plans, MAX_NODES).map_err(|d| vec![d])?;
     let mut map = SeqMap::default();
+    let mut made = BTreeMap::new();
     for (seq, plan) in plans {
         let info = ir.seq_info(seq);
         let region = ir.node_dp_region(info.node);
         let name = ir.str(ir.seq_name(seq)).to_owned();
-        let mut b = Builder { ir, m, region };
+        let mut b = Builder {
+            ir,
+            m,
+            region,
+            made,
+        };
         let binding = bind_one(&mut b, seq, &info, &plan, &shapes).map_err(|d| vec![d])?;
+        made = b.made;
         if let Some(note) = latch_note(&info, &plan, &shapes, &module, &name) {
             map.notes.push(note);
         }
@@ -563,6 +588,33 @@ pub fn map_seq(ir: &mut BitIr, m: BModuleId, lib: &MatchLib) -> Result<SeqMap, V
     }
     map.bindings.sort_by_key(|b| b.seq.raw());
     Ok(map)
+}
+
+/// The most nodes `map_seq` adds for one register: the multiplexer (three) and the synchronous
+/// control (one).
+pub const DFF_NODES: u32 = 4;
+/// The most nodes `map_seq` adds for one clock gate: the OR of the test enable.
+pub const GATE_NODES: u32 = 1;
+
+/// Checks before the first edit that the worst case of all planned elements fits in `limit`
+/// nodes, so `BIT0002` never leaves the Bit IR half edited. `count` is the number of nodes now.
+fn reserve(count: u32, plans: &[(SeqId, Plan)], limit: u32) -> Result<(), Diagnostic> {
+    let need = plans.iter().fold(0u64, |n, (_, p)| {
+        n + u64::from(match p {
+            Plan::Dff { .. } => DFF_NODES,
+            Plan::Latch { .. } => 0,
+            Plan::Gate { .. } => GATE_NODES,
+        })
+    });
+    if u64::from(count) + need > u64::from(limit) {
+        return Err(Diagnostic::new(
+            BIT0002,
+            format!(
+                "mapping the sequential elements needs up to {need} more nodes, and a Bit IR holds at most {limit} nodes; it has {count}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The shapes of the usable cells and the prices that choose among them.
@@ -574,6 +626,24 @@ struct Shapes {
     usable_gates: usize,
     inv_area: f64,
     or_area: f64,
+    /// The area of the cheapest usable cell that implements a 2:1 multiplexer, or three
+    /// 2-input ANDs when there is none.
+    mux_area: f64,
+}
+
+/// The 2:1 multiplexer `s ? b : a` over the leaves `a, b, s`.
+const MUX_TABLE: u64 = 0xCA;
+
+/// The price of a 2:1 multiplexer: the cheapest usable cell of its NPN class with an inverter
+/// for each negated input and for a negated output, or three 2-input ANDs when the library has
+/// no such cell.
+fn mux_price(lib: &MatchLib) -> f64 {
+    let inv = lib.inverter().1;
+    lib.matches(MUX_TABLE, 3)
+        .iter()
+        .map(|m| m.area + inv * f64::from(m.in_neg.count_ones() + u32::from(m.out_neg)))
+        .min_by(f64::total_cmp)
+        .unwrap_or_else(|| 3.0 * lib.estimate().and2_um2.unwrap_or(0.0))
 }
 
 /// Chooses a cell for every element, or reports every element that has none.
@@ -590,7 +660,7 @@ fn plan_all(
         let info = ir.seq_info(seq);
         let name = ir.str(ir.seq_name(seq));
         match info.kind {
-            NodeKind::Dff => match plan_dff(&info, &sh.flops, sh.inv_area) {
+            NodeKind::Dff => match plan_dff(&info, sh) {
                 Ok(shape) => plans.push((seq, Plan::Dff { shape })),
                 Err(why) => errors.push(Diagnostic::new(
                     SYN0404,
@@ -695,4 +765,36 @@ fn latch_note(
             ),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserve_checks_the_node_limit_before_any_edit() {
+        // Two registers, a latch and a clock gate need up to 4 + 4 + 0 + 1 nodes.
+        let plans = [
+            (SeqId::new(0), Plan::Dff { shape: 0 }),
+            (SeqId::new(1), Plan::Dff { shape: 0 }),
+            (SeqId::new(2), Plan::Latch { shape: 0 }),
+            (
+                SeqId::new(3),
+                Plan::Gate {
+                    shape: 0,
+                    fold_test: true,
+                },
+            ),
+        ];
+        assert!(reserve(100, &plans, 109).is_ok());
+        let e = reserve(100, &plans, 108).unwrap_err();
+        assert_eq!(*e.code(), BIT0002);
+        assert!(
+            e.message.contains("up to 9 more nodes") && e.message.contains("it has 100"),
+            "{}",
+            e.message
+        );
+        // The sum does not wrap.
+        assert!(reserve(u32::MAX, &plans, u32::MAX).is_err());
+    }
 }

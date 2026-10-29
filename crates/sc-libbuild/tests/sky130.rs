@@ -88,7 +88,7 @@ fn sky130_diagnostics() {
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
         ("LEF0003", Note, 26),
-        ("LIB0005", Note, 65),
+        ("LIB0005", Note, 61),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -302,7 +302,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "b95c6986fc2c39cb3cb06e2eef7d27c3bb617a3c612db2062d0bea5798f9120f";
+const SKY130_BODY_DIGEST: &str = "f4bc6c1bb0f1ea4ac719437889cde41a49e7a6c3a7ba3211760118f44f2a7ee9";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

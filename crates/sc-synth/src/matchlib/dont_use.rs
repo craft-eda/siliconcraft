@@ -26,6 +26,9 @@ pub enum Reason {
     Pattern,
     /// The Liberty `dont_use` flag is set.
     Flag,
+    /// The cell has a special purpose (isolation, level shifting, always-on supply, retention,
+    /// power switching or a backup supply pin), so it is no general-purpose cell.
+    Special,
 }
 
 impl Reason {
@@ -35,6 +38,9 @@ impl Reason {
         match self {
             Reason::Pattern => "a pattern of `synth.dont_use` matches it",
             Reason::Flag => "its Liberty `dont_use` flag is set",
+            Reason::Special => {
+                "it is a special-purpose cell: isolation, level shifter, always-on, retention, power switch or backup supply"
+            }
         }
     }
 }
@@ -137,20 +143,23 @@ fn invalid(g: &str) -> Option<&'static str> {
 }
 
 /// Why synthesis may not choose the cell, or `None` when it may. A pattern of the knob comes
-/// before the Liberty flag as the reason, because it is the user's own choice.
+/// before the Liberty flag as the reason, because it is the user's own choice, and the flag
+/// before the special purposes of the cell.
 #[must_use]
 pub fn unusable_reason(m: &Master, d: &DontUse) -> Option<Reason> {
     if d.matches(&m.name) {
         Some(Reason::Pattern)
     } else if m.dont_use {
         Some(Reason::Flag)
+    } else if !m.special.is_empty() {
+        Some(Reason::Special)
     } else {
         None
     }
 }
 
-/// Whether synthesis may choose the cell: its Liberty `dont_use` flag is off and no pattern of
-/// the knob matches its name.
+/// Whether synthesis may choose the cell: its Liberty `dont_use` flag is off, no pattern of
+/// the knob matches its name and it has no special purpose (`Master::special`).
 #[must_use]
 pub fn usable(m: &Master, d: &DontUse) -> bool {
     unusable_reason(m, d).is_none()

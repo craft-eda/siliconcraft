@@ -260,6 +260,13 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
             c.clock_gating_integrated_cell = Some(spanned(simple(stmt)?)?);
         }
         "is_clock_gating_cell" => c.is_clock_gating_cell = Some(boolean(simple(stmt)?)?),
+        "is_isolation_cell" => c.is_isolation_cell = boolean(simple(stmt)?)?,
+        "is_clock_isolation_cell" => c.is_clock_isolation_cell = boolean(simple(stmt)?)?,
+        "is_level_shifter" => c.is_level_shifter = boolean(simple(stmt)?)?,
+        "level_shifter_type" => c.level_shifter_type = Some(text(simple(stmt)?)?),
+        "always_on" => c.always_on = boolean(simple(stmt)?)?,
+        "retention_cell" => c.retention_cell = Some(text(simple(stmt)?)?),
+        "switch_cell_type" => c.switch_cell_type = Some(text(simple(stmt)?)?),
         "bus_naming_style" => c.bus_naming_style = Some(spanned(simple(stmt)?)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
@@ -273,6 +280,7 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "next_state" | "data_in" => s.next_state = Some(v),
         "clear" => s.clear = Some(v),
         "preset" => s.preset = Some(v),
+        "clocked_on_also" => s.clocked_on_also = Some(v),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -460,6 +468,13 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             dont_use: false,
             clock_gating_integrated_cell: None,
             is_clock_gating_cell: None,
+            is_isolation_cell: false,
+            is_clock_isolation_cell: false,
+            is_level_shifter: false,
+            level_shifter_type: None,
+            always_on: false,
+            retention_cell: None,
+            switch_cell_type: None,
             pins: Vec::new(),
             bus_naming_style: None,
             types: Vec::new(),
@@ -490,6 +505,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 next_state: None,
                 clear: None,
                 preset: None,
+                clocked_on_also: None,
                 span,
             })
         }
@@ -1154,6 +1170,40 @@ library (tiny) {
         assert_eq!(l.kind, crate::liberty::SeqKind::Latch);
         assert_eq!(l.clocked_on.as_ref().unwrap().value, "G");
         assert_eq!(l.next_state.as_ref().unwrap().value, "D");
+    }
+
+    #[test]
+    fn special_cell_attributes_and_the_second_clock_are_read() {
+        let src = "library (l) { cell (c) { is_isolation_cell : true; is_clock_isolation_cell : true; is_level_shifter : true; level_shifter_type : HL_LH; always_on : true; retention_cell : \"s\"; switch_cell_type : coarse_grain; pg_pin (VPB) { pg_type : backup_power; } ff (IQ, IQN) { clocked_on : \"CLK\"; clocked_on_also : \"CLK_N\"; next_state : \"D\"; } } cell (d) { } }";
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(
+            diags.iter().all(|d| d.code().as_str() == "LIB0011"),
+            "{diags:?}"
+        );
+        let c = &lib.cells[0];
+        assert!(c.is_isolation_cell && c.is_clock_isolation_cell && c.is_level_shifter);
+        assert_eq!(c.level_shifter_type.as_deref(), Some("HL_LH"));
+        assert!(c.always_on);
+        assert_eq!(c.retention_cell.as_deref(), Some("s"));
+        assert_eq!(c.switch_cell_type.as_deref(), Some("coarse_grain"));
+        assert_eq!(c.pg_pins[0].pg_type, "backup_power");
+        assert_eq!(
+            c.seq
+                .as_ref()
+                .unwrap()
+                .clocked_on_also
+                .as_ref()
+                .unwrap()
+                .value,
+            "CLK_N"
+        );
+        // The other cell has none of them.
+        let d = &lib.cells[1];
+        assert!(!d.is_isolation_cell && !d.is_clock_isolation_cell && !d.is_level_shifter);
+        assert!(!d.always_on && d.retention_cell.is_none() && d.switch_cell_type.is_none());
+        // A value that is not a boolean is an error.
+        let bad = "library (l) { cell (c) { always_on : maybe; } }";
+        assert!(read(bad.as_bytes(), "t.lib").is_err());
     }
 
     #[test]

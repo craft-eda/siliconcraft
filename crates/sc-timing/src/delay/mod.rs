@@ -330,6 +330,7 @@ pub(crate) mod testlib {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: true,
             liberty_footprint: None,
             estimated: false,

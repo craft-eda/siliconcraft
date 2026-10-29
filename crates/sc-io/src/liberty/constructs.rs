@@ -22,12 +22,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
     Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch",
-        "clock_gating_integrated_cell", "is_clock_gating_cell", "bus", "bundle", "type", "bus_naming_style");
+        "clock_gating_integrated_cell", "is_clock_gating_cell", "is_isolation_cell",
+        "is_clock_isolation_cell", "is_level_shifter", "level_shifter_type", "always_on",
+        "retention_cell", "switch_cell_type", "bus", "bundle", "type", "bus_naming_style");
     Supported("bus", ""; "pin", "bus_type", "capacitance", "direction", "function", "clock",
         "timing");
     Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing");
     Supported("pg_pin", ""; "pg_type");
-    Supported("ff", ""; "clocked_on", "next_state", "clear", "preset");
+    Supported("ff", ""; "clocked_on", "next_state", "clear", "preset", "clocked_on_also");
     Supported("latch", ""; "enable", "data_in", "clear", "preset");
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
         "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
@@ -70,14 +72,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_temp_rise_wire_resistance", "k_temp_wire_cap", "k_volt_wire_cap");
     Ignored("library", "variation data lost"; "ocv_table_template",
         "ocv_derate", "ocv_arc_depth", "va_parameters");
-    Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter", "level_shifter_type",
-        "is_isolation_cell", "always_on", "switch_cell_type", "dont_touch",
+    Ignored("cell", "cell attribute lost"; "statetable", "dont_touch",
         "driver_waveform_rise", "driver_waveform_fall",
         "antenna_diode_type", "auxiliary_pad_cell", "base_name",
         "contention_condition", "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type",
         "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell",
-        "is_clock_isolation_cell", "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
-        "retention_cell", "sensitization_master", "single_bit_degenerate", "timing_model_type",
+        "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
+        "sensitization_master", "single_bit_degenerate", "timing_model_type",
         "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
         "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
         "fpga_condition", "generated_clock",
@@ -247,7 +248,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_output", "index_1", "index_2", "index_3", "index_4", "values");
     Ignored("vector", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "index_4", "index_output", "reference_time", "values");
-    Ignored("ff", "flip-flop attribute lost"; "clocked_on_also");
     Ignored("ff_bank", "data of a dropped group lost"; "clocked_on", "next_state", "clear",
         "preset", "clear_preset_var1", "clear_preset_var2", "clocked_on_also");
     Ignored("fpga_condition", "data of a dropped group lost"; "fpga_condition_value");

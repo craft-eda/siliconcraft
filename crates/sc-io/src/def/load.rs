@@ -1144,6 +1144,7 @@ pub(in crate::def) mod tests {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: false,
             liberty_footprint: None,
             estimated: false,

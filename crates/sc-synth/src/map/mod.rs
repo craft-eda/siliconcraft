@@ -7,4 +7,4 @@ pub mod seq;
 
 pub use cover::{Cover, Gate, cover, cover_demands, cover_passes};
 pub use cuts::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
-pub use seq::{PinBind, SeqBinding, SeqMap, map_seq};
+pub use seq::{DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, map_seq};

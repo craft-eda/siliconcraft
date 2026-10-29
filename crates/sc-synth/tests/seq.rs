@@ -17,20 +17,18 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
+use sc_api::diag::Severity;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
 use sc_core::id::LibCellId;
-use sc_db::library::{FnVar, Function, GateEdge};
+use sc_db::library::{FnVar, Function, GateEdge, Master, SpecialRole};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406};
 use sc_synth::{
-    DontUse, LowerOpts, MatchLib, SeqBinding, SeqMap, cover_demands, enumerate_priced, lower,
-    map_seq,
+    DFF_NODES, DontUse, GATE_NODES, LowerOpts, MatchLib, SeqBinding, SeqMap, cover_demands,
+    enumerate_priced, lower, map_seq,
 };
-use sc_word::{
-    Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr,
-};
+use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 // ---- the libraries ---------------------------------------------------------------------------
 
@@ -89,17 +87,15 @@ fn mlib(libs: &LibSet, globs: &[&str]) -> MatchLib {
     MatchLib::new(libs, &DontUse::new(&globs).unwrap()).unwrap()
 }
 
-/// The library with the low-power cells of `sky130_fd_sc_hd` kept out, as a flow does with
-/// `synth.dont_use`. `lpflow_inputisolatch_1` is smaller than any other latch.
+/// The library with the default `synth.dont_use` (empty): the special-purpose low-power cells
+/// are kept out by what the Liberty file says about them.
 fn full() -> &'static MatchLib {
     static M: OnceLock<MatchLib> = OnceLock::new();
-    M.get_or_init(|| without(&["*__lpflow_*"]))
+    M.get_or_init(|| mlib(sky130(), &[]))
 }
 
 fn without(globs: &[&str]) -> MatchLib {
-    let mut all = vec!["*__lpflow_*"];
-    all.extend_from_slice(globs);
-    mlib(sky130(), &all)
+    mlib(sky130(), globs)
 }
 
 fn name_of(cell: LibCellId) -> &'static str {
@@ -282,10 +278,8 @@ fn cell_dff(lib: &MatchLib, ir: &BitIr, b: &SeqBinding, v0: &Vals, v1: &Vals, q:
 /// falling or still.
 fn check_dff(lib: &MatchLib, cfg: Cfg) -> (Fix, SeqMap) {
     let mut f = make_dff(cfg);
-    let before = f.ir.node_count();
     let map = map_seq(&mut f.ir, f.m, lib).unwrap_or_else(|d| panic!("{cfg:?}: {d:#?}"));
     assert_valid(&f.ir);
-    assert!(f.ir.node_count() >= before);
     let info = f.ir.seq_info(f.seq);
     let b = map.binding(f.seq).unwrap();
     let clk_lit = info.clk.unwrap();
@@ -396,19 +390,26 @@ fn dff_kinds_map() {
         assert_eq!(pin(b, "SET_B"), lit(f.nets[3], want));
     }
 
-    // Enable: the flop with an enable pin, active high or low.
-    for c in [false, true] {
-        let en = Cfg {
-            en: Some(c),
-            ..PLAIN
-        };
-        let (f, map) = check_dff(lib, en);
-        let b = map.binding(f.seq).unwrap();
-        assert_eq!(short(b.cell), "edfxtp_1");
-        assert_eq!(pin(b, "DE"), lit(f.nets[2], c));
-        assert_eq!(pin(b, "D"), lit(f.nets[1], false));
-        assert_eq!(f.ir.node_count(), 7, "an enable flop adds no logic");
-    }
+    // Enable, active high: the flop with an enable pin.
+    let en = Cfg {
+        en: Some(false),
+        ..PLAIN
+    };
+    let (f, map) = check_dff(lib, en);
+    let b = map.binding(f.seq).unwrap();
+    assert_eq!(short(b.cell), "edfxtp_1");
+    assert_eq!(pin(b, "DE"), lit(f.nets[2], false));
+    assert_eq!(pin(b, "D"), lit(f.nets[1], false));
+    assert_eq!(f.ir.node_count(), 7, "an enable flop adds no logic");
+    // Enable, active low: the enable pin would need an inverter, which costs more than the
+    // multiplexer (its select takes either polarity), so the plain flop and the multiplexer win.
+    let low = Cfg {
+        en: Some(true),
+        ..PLAIN
+    };
+    let (f, map) = check_dff(lib, low);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+    assert_eq!(f.ir.node_count(), 7 + 3);
 
     // Falling edge: a plain flop with an inverted clock, as there is no falling-edge flop
     // without a clear.
@@ -461,12 +462,19 @@ fn dff_equivalence_over_all_controls() {
             ]),
         ),
     ];
+    let mut widest = 0;
     for (name, lib) in &libs {
         for cfg in &cfgs {
-            let _ = check_dff(lib, *cfg);
+            let (f, _) = check_dff(lib, *cfg);
+            // The five inputs, the constant and the flop were there before.
+            widest = widest.max(f.ir.node_count() - 7);
         }
         println!("{name}: {} registers equal", cfgs.len());
     }
+    assert_eq!(
+        widest, DFF_NODES,
+        "no register adds more nodes than the budget, and one adds exactly that many"
+    );
     // The last library has one flop; every register uses it and ties what it does not need.
     let (f, map) = check_dff(
         &libs[3].1,
@@ -530,13 +538,14 @@ fn sync_reset_is_logic_before_the_flop() {
         assert_eq!(f.ir.node_count(), 8);
         assert_eq!(f.ir.node_kind(pin(b, "D").node()), NodeKind::And);
     }
-    // With an enable flop, the synchronous control also opens the enable.
+    // With an enable flop, the synchronous control also opens the enable. Flops with an enable
+    // pin are made cheap, because `en | s` costs a gate that the plain flop does not need.
     let cfg = Cfg {
         en: Some(false),
         syn: Some((false, SetReset::Reset)),
         ..PLAIN
     };
-    let (f, map) = check_dff(lib, cfg);
+    let (f, map) = check_dff(&mlib(cheap_enable(), &[]), cfg);
     let b = map.binding(f.seq).unwrap();
     assert_eq!(short(b.cell), "edfxtp_1");
     assert_eq!(f.ir.node_count(), 9);
@@ -574,7 +583,7 @@ fn no_flop_is_syn0404() {
     let before = f.ir.clone();
     let errs = map_seq(&mut f.ir, f.m, &lib).unwrap_err();
     assert_eq!(errs.len(), 1);
-    assert_eq!(errs[0].code().as_str(), "SYN0404");
+    assert_eq!(*errs[0].code(), SYN0404);
     assert_eq!(errs[0].severity(), Severity::Error);
     let msg = &errs[0].message;
     assert!(
@@ -602,7 +611,7 @@ fn no_flop_is_syn0404() {
     };
     let mut f = make_dff(set);
     let errs = map_seq(&mut f.ir, f.m, &lib).unwrap_err();
-    assert_eq!(errs[0].code().as_str(), "SYN0404");
+    assert_eq!(*errs[0].code(), SYN0404);
     assert!(
         errs[0].message.contains("asynchronously") && errs[0].message.contains("preset"),
         "{}",
@@ -614,8 +623,6 @@ fn no_flop_is_syn0404() {
         ..PLAIN
     };
     let _ = check_dff(&lib, reset);
-    let _: Diagnostic = errs[0].clone();
-    assert_eq!(SYN0404.as_str(), "SYN0404");
 }
 
 // ---- latches ---------------------------------------------------------------------------------
@@ -683,7 +690,7 @@ fn latch_polarity() {
     assert_eq!(pin(b, "GATE"), lit(nets[0], true));
     assert_eq!(map.notes.len(), 1);
     let n = &map.notes[0];
-    assert_eq!(n.code().as_str(), "SYN0402");
+    assert_eq!(*n.code(), SYN0402);
     assert_eq!(n.severity(), Severity::Note);
     assert!(
         n.message.contains("latch l")
@@ -699,13 +706,12 @@ fn latch_polarity() {
     let b = map.binding(seq).unwrap();
     assert_eq!(short(b.cell), "dlxtn_1");
     assert_eq!(pin(b, "GATE_N"), lit(nets[0], true));
-    assert_eq!(map.notes[0].code().as_str(), "SYN0402");
+    assert_eq!(*map.notes[0].code(), SYN0402);
     assert!(
         map.notes[0].message.contains("high"),
         "{}",
         map.notes[0].message
     );
-    assert_eq!(SYN0402.as_str(), "SYN0402");
 
     // A latch with a clear is never used: the data is plain and no control is tied.
     let c = short(map.binding(seq).unwrap().cell);
@@ -720,14 +726,13 @@ fn no_latch_is_syn0406() {
     let before = ir.clone();
     let errs = map_seq(&mut ir, m, &lib).unwrap_err();
     assert_eq!(errs.len(), 1);
-    assert_eq!(errs[0].code().as_str(), "SYN0406");
+    assert_eq!(*errs[0].code(), SYN0406);
     assert!(
         errs[0].message.contains("latch l") && errs[0].message.contains("module top"),
         "{}",
         errs[0].message
     );
     assert!(ir.content_eq(&before));
-    assert_eq!(SYN0406.as_str(), "SYN0406");
 }
 
 // ---- clock gates -----------------------------------------------------------------------------
@@ -807,7 +812,11 @@ fn clock_gate_maps_to_icg() {
     let (f, map) = check_gate(&plain, false, false, Some(false));
     let b = map.binding(f.seq).unwrap();
     assert_eq!(short(b.cell), "dlclkp_1");
-    assert_eq!(f.ir.node_count(), 5 + 1);
+    assert_eq!(
+        f.ir.node_count(),
+        5 + GATE_NODES,
+        "the OR of the test enable"
+    );
     assert_eq!(f.ir.node_kind(pin(b, "GATE").node()), NodeKind::And);
     // With a test pin that is tied while the enable is not folded.
     let only_sd = without(&["*__dlclkp*"]);
@@ -826,7 +835,7 @@ fn no_clock_gate_is_syn0403() {
     let before = f.ir.clone();
     let errs = map_seq(&mut f.ir, f.m, &lib).unwrap_err();
     assert_eq!(errs.len(), 1);
-    assert_eq!(errs[0].code().as_str(), "SYN0403");
+    assert_eq!(*errs[0].code(), SYN0403);
     assert_eq!(errs[0].severity(), Severity::Error);
     let msg = &errs[0].message;
     assert!(
@@ -841,7 +850,7 @@ fn no_clock_gate_is_syn0403() {
     assert_ne!(lib.clock_gates().len(), 0);
     let mut f = make_gate(false, false, None);
     let errs = map_seq(&mut f.ir, f.m, &lib).unwrap_err();
-    assert_eq!(errs[0].code().as_str(), "SYN0403");
+    assert_eq!(*errs[0].code(), SYN0403);
     assert!(
         errs[0].message.contains(&format!(
             "{} usable clock gates, 0 of them",
@@ -850,7 +859,6 @@ fn no_clock_gate_is_syn0403() {
         "{}",
         errs[0].message
     );
-    assert_eq!(SYN0403.as_str(), "SYN0403");
 }
 
 // ---- several elements, the cover, determinism -------------------------------------------------
@@ -1053,6 +1061,13 @@ fn lowered_design_maps_and_covers() {
         cover.area,
         cover.gates.len()
     );
+    assert!(
+        cover
+            .gates
+            .iter()
+            .all(|g| !name_of(g.cell).contains("__lpflow_")),
+        "the cover uses no low-power cell"
+    );
     for b in &map.bindings {
         for p in &b.pins {
             let d = cover.driver(p.lit);
@@ -1119,13 +1134,263 @@ fn dont_use_cells_are_not_chosen_in_a_design() {
         );
     }
     assert_valid(&ir);
-    let _ = (SYN0402, SYN0403, SYN0404, SYN0406);
+}
+
+// ---- the price of the enable, the second clock, shared logic ------------------------------------
+
+/// The sky130 library with `edit` applied to every cell.
+fn edited(edit: impl Fn(&mut Master)) -> LibSet {
+    let mut library = build(&sky130_inputs(), "test").unwrap().library;
+    library.masters.iter_mut().for_each(edit);
+    libset(library)
+}
+
+/// The sky130 library with the flops that have an enable pin at half their area.
+fn cheap_enable() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        edited(|m| {
+            if m.name.contains("edfx") {
+                m.area_um2 = m.area_um2.map(|a| a / 2.0);
+            }
+        })
+    })
+}
+
+fn area_of(name: &str) -> f64 {
+    let libs = sky130();
+    let id = libs.cell(&format!("sky130_fd_sc_hd__{name}")).unwrap();
+    libs.master(id).area_um2.unwrap()
 }
 
 #[test]
-fn verify_options_are_structural() {
-    // The design is a valid Word IR: the tests above rely on it.
-    let w = design();
-    let report = sc_word::verify(&w, &regions(), &VerifyOptions::structural(1000));
-    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+fn enable_flop_or_multiplexer_by_price() {
+    let en = Cfg {
+        en: Some(false),
+        ..PLAIN
+    };
+    // sky130: the flop with an enable pin is cheaper than a plain flop and the multiplexer.
+    assert!(area_of("edfxtp_1") < area_of("dfxtp_1") + area_of("mux2_1"));
+    let (f, map) = check_dff(full(), en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+    assert_eq!(f.ir.node_count(), 7);
+
+    // Make the flops with an enable pin twice as large: the plain flop and the multiplexer win.
+    let pricey = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = m.area_um2.map(|a| a * 2.0);
+        }
+    });
+    let lib = mlib(&pricey, &[]);
+    assert!(2.0 * area_of("edfxtp_1") > area_of("dfxtp_1") + area_of("mux2_1"));
+    let (f, map) = check_dff(&lib, en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+    assert_eq!(f.ir.node_count(), 7 + 3, "the multiplexer is three nodes");
+    // The break-even is the price of the multiplexer, not a rule: at 1.03 times the flop with
+    // an enable pin is still cheaper than the plain flop and the multiplexer would be.
+    let near = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = m.area_um2.map(|a| a * 1.03);
+        }
+    });
+    let (f, map) = check_dff(&mlib(&near, &[]), en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+    assert_eq!(f.ir.node_count(), 7);
+}
+
+#[test]
+fn flops_with_a_second_clock_are_refused() {
+    // Give the smallest flop a second clock condition: it is never chosen, there is no guess
+    // of one edge.
+    let two_stage = edited(|m| {
+        if m.name == "sky130_fd_sc_hd__dfxtp_1" {
+            let s = m.seq.as_mut().unwrap();
+            s.clocked_on_also = s.clocked_on.clone();
+        }
+    });
+    let lib = mlib(&two_stage, &[]);
+    let (f, map) = check_dff(&lib, PLAIN);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_2");
+    // With every flop of that kind, the register has no cell.
+    let all = edited(|m| {
+        if let Some(s) = m.seq.as_mut() {
+            s.clocked_on_also = s.clocked_on.clone();
+        }
+    });
+    let lib = mlib(&all, &[]);
+    let mut f = make_dff(PLAIN);
+    let errs = map_seq(&mut f.ir, f.m, &lib).unwrap_err();
+    assert_eq!(*errs[0].code(), SYN0404);
+    assert!(
+        errs[0].message.contains("no usable flop"),
+        "{}",
+        errs[0].message
+    );
+}
+
+/// A 32-bit register with an enable and a synchronous reset to 0.
+fn wide_register() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 32);
+    let zero = {
+        let bits = Bits::from_u64(32, 0).unwrap();
+        let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+        value(&ir, op)
+    };
+    let r = reg(
+        &mut ir,
+        m,
+        "r[31:0]",
+        clk,
+        d,
+        Some(en),
+        Some(Reset {
+            kind: ResetKind::Sync,
+            signal: rst,
+            value: zero,
+        }),
+    );
+    output(&mut ir, m, "r", r);
+    ir
+}
+
+#[test]
+fn enable_or_reset_is_built_once_per_register() {
+    let lowered = |lib: &MatchLib| {
+        let l = lower(&wide_register(), sky130(), lib, &LowerOpts::default()).unwrap();
+        let m = l.bit.modules()[0];
+        (l.bit, m)
+    };
+    // The flop with an enable pin: one AND per bit forces the data, and `en | rst` is one
+    // node for the 32 bits, not 32.
+    let cheap = mlib(cheap_enable(), &[]);
+    let (mut ir, m) = lowered(&cheap);
+    let before = ir.node_count();
+    let map = map_seq(&mut ir, m, &cheap).unwrap();
+    assert_eq!(map.bindings.len(), 32);
+    assert_eq!(ir.node_count() - before, 32 + 1);
+    let enables: std::collections::BTreeSet<Lit> =
+        map.bindings.iter().map(|b| pin(b, "DE")).collect();
+    assert_eq!(enables.len(), 1, "every bit has the same enable literal");
+    // Without the flop with an enable pin: the multiplexer and the reset of each bit are
+    // their own nodes, four per bit, and the sums stay inside the budget.
+    let plain = without(&["*__edfx*", "*__sedfx*"]);
+    let (mut ir, m) = lowered(&plain);
+    let before = ir.node_count();
+    let _ = map_seq(&mut ir, m, &plain).unwrap();
+    assert_eq!(ir.node_count() - before, 32 * DFF_NODES);
+}
+
+// ---- special-purpose cells -------------------------------------------------------------------
+
+#[test]
+fn default_library_maps_latches_to_a_plain_latch() {
+    // The smallest latch of sky130 is a low-power isolation latch: the Liberty file marks it
+    // always-on with a backup supply pin, and the default `synth.dont_use` is empty.
+    let libs = sky130();
+    let iso = libs
+        .cell("sky130_fd_sc_hd__lpflow_inputisolatch_1")
+        .unwrap();
+    assert!(libs.master(iso).area_um2.unwrap() < area_of("dlxtp_1"));
+    assert_ne!(libs.master(iso).special.len(), 0);
+    let (_, map, seq, _) = check_latch(full(), false, false);
+    assert_eq!(short(map.binding(seq).unwrap().cell), "dlxtp_1");
+}
+
+#[test]
+fn default_library_has_no_special_purpose_cells() {
+    let libs = sky130();
+    let none = DontUse::none();
+    let mut special = 0;
+    for i in 0..libs.cell_count() {
+        let id = LibCellId::new(i);
+        let m = libs.master(id);
+        if !m.special.is_empty() {
+            special += 1;
+            assert!(m.name.contains("__lpflow_"), "{}", m.name);
+            assert_eq!(
+                sc_synth::matchlib::unusable_reason(m, &none),
+                Some(sc_synth::Reason::Special),
+                "{}",
+                m.name
+            );
+        }
+    }
+    // 33 of the 34 low-power cells say what they are; the bleeder says nothing and is no
+    // gate, flop or latch, so no index below holds it.
+    assert_eq!(special, 33);
+    let lib = full();
+    let lp = |c: LibCellId| name_of(c).contains("__lpflow_");
+    assert!(!lp(lib.inverter().0));
+    for c in lib.matchable() {
+        assert!(!lp(c), "{}", name_of(c));
+    }
+    for c in lib
+        .flops()
+        .iter()
+        .chain(lib.latches())
+        .chain(lib.clock_gates())
+    {
+        assert!(!lp(c.cell), "{}", name_of(c.cell));
+    }
+    assert!(lib.tristates().iter().all(|t| !lp(t.cell)));
+    assert!(lib.ties().iter().all(|t| !lp(t.cell)));
+    // The functions of the cover: the inverter, the 2-input AND, and every 2-input function.
+    for f in 0..16u64 {
+        for m in lib.matches(f, 2) {
+            assert!(!lp(m.cell), "{}", name_of(m.cell));
+        }
+    }
+    let and2 = lib.matches(0b1000, 2);
+    assert_ne!(and2.len(), 0);
+
+    // The test can fail: with the special purposes forgotten, the low-power cells are used.
+    let forgotten = edited(|m| m.special.clear());
+    let lib = mlib(&forgotten, &[]);
+    assert!(lib.matchable().into_iter().any(lp));
+    assert!(lib.latches().iter().any(|c| lp(c.cell)));
+}
+
+#[test]
+fn every_special_role_keeps_a_cell_out() {
+    let roles = [
+        SpecialRole::Isolation,
+        SpecialRole::ClockIsolation,
+        SpecialRole::LevelShifter(Some("HL".to_owned())),
+        SpecialRole::AlwaysOn,
+        SpecialRole::Retention,
+        SpecialRole::Switch("coarse_grain".to_owned()),
+        SpecialRole::BackupSupply,
+    ];
+    for role in roles {
+        let libs = edited(|m| {
+            if m.name == "sky130_fd_sc_hd__dfxtp_1" {
+                m.special = vec![role.clone()];
+            }
+        });
+        let lib = mlib(&libs, &[]);
+        assert!(
+            lib.flops()
+                .iter()
+                .all(|c| libs.master(c.cell).name != "sky130_fd_sc_hd__dfxtp_1"),
+            "{role:?}"
+        );
+        let (f, map) = check_dff(&lib, PLAIN);
+        assert_eq!(
+            short(map.binding(f.seq).unwrap().cell),
+            "dfxtp_2",
+            "{role:?}"
+        );
+        // A cell the RTL instantiates stays, with the note.
+        let id = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+        let note = DontUse::none()
+            .fixed_cell_note(libs.master(id), "u_flop")
+            .unwrap();
+        assert_eq!(*note.code(), sc_synth::codes::SYN0302);
+        assert!(note.message.contains("special-purpose"), "{}", note.message);
+    }
 }

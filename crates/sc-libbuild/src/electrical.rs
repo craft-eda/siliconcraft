@@ -10,7 +10,8 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
     ArcKind, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm, PinDirection,
-    PinThresholds, PinUse, Sense, SeqKind, Sequential, Table, TableVar, Thresholds, TimingArc,
+    PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar, Thresholds,
+    TimingArc,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -121,6 +122,7 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
         );
     }
     m.dont_use = cell.dont_use;
+    m.special = special_roles(cell);
     m.has_liberty = true;
     m.liberty_footprint.clone_from(&cell.footprint);
 
@@ -394,6 +396,40 @@ fn functions(
     clock_gate(env, cell, pins, index, m, ctx);
 }
 
+/// The special purposes a cell declares: its Liberty attributes for isolation, level shifting,
+/// always-on supply, retention and power switching (Liberty RM R-2020.09 p100, p113 to p115,
+/// p118, p120), and a `pg_pin` of a supply other than the primary one (`pg_type`, p210).
+fn special_roles(cell: &Cell) -> Vec<SpecialRole> {
+    let mut v = Vec::new();
+    if cell.is_isolation_cell {
+        v.push(SpecialRole::Isolation);
+    }
+    if cell.is_clock_isolation_cell {
+        v.push(SpecialRole::ClockIsolation);
+    }
+    if cell.is_level_shifter {
+        v.push(SpecialRole::LevelShifter(cell.level_shifter_type.clone()));
+    }
+    if cell.always_on {
+        v.push(SpecialRole::AlwaysOn);
+    }
+    if cell.retention_cell.is_some() {
+        v.push(SpecialRole::Retention);
+    }
+    if let Some(t) = &cell.switch_cell_type {
+        v.push(SpecialRole::Switch(t.clone()));
+    }
+    if cell.pg_pins.iter().any(|p| {
+        matches!(
+            p.pg_type.as_str(),
+            "backup_power" | "backup_ground" | "internal_power" | "internal_ground"
+        )
+    }) {
+        v.push(SpecialRole::BackupSupply);
+    }
+    v
+}
+
 /// The parts of a `clock_gating_integrated_cell` value (Liberty RM R-2020.09 p103): latch-based,
 /// the edge, the place of the test control logic and observability logic.
 fn parse_gate(v: &str) -> Result<(bool, GateEdge, GateTest, bool), String> {
@@ -512,6 +548,10 @@ fn gate_pins(
 /// p235). A cell with an `ff` or `latch` group keeps that group's functions; one without has
 /// none. A cell whose declaration is not stored as a clock gate (`LB0044`, `LB0045`, `LB0046`,
 /// `LB0049`) gets no `Sequential`, not the flop or latch of its group.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the roles of the cell, then the Sequential"
+)]
 fn clock_gate(
     env: &Env<'_>,
     cell: &Cell,
@@ -595,16 +635,23 @@ fn clock_gate(
             );
         }
     }
-    let (clocked_on, next_state, clear, preset) = match group {
-        Some(g) => (g.clocked_on, g.next_state, g.clear, g.preset),
-        None => (None, None, None, None),
-    };
+    let (clocked_on, next_state, clear, preset, clocked_on_also) =
+        group.map_or((None, None, None, None, None), |g| {
+            (
+                g.clocked_on,
+                g.next_state,
+                g.clear,
+                g.preset,
+                g.clocked_on_also,
+            )
+        });
     m.seq = Some(Sequential {
         kind: SeqKind::ClockGate,
         clocked_on,
         next_state,
         clear,
         preset,
+        clocked_on_also,
         clock_gate: Some(ClockGate {
             latch_based,
             edge,
@@ -649,6 +696,10 @@ fn sequential(
         .preset
         .as_ref()
         .and_then(|t| lower_text(env, t, resolve, ctx));
+    let clocked_on_also = s
+        .clocked_on_also
+        .as_ref()
+        .and_then(|t| lower_text(env, t, resolve, ctx));
     Some(Sequential {
         kind: match s.kind {
             LibSeqKind::Ff => SeqKind::Flop,
@@ -658,6 +709,7 @@ fn sequential(
         next_state: Some(next_state?),
         clear,
         preset,
+        clocked_on_also,
         clock_gate: None,
     })
 }
@@ -1926,6 +1978,94 @@ pub(crate) mod tests {
         assert_eq!(codes(&d), ["LB0008"]);
         assert!(m[0].pins[1].function.is_none());
         assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn special_purposes_come_from_liberty() {
+        let lef = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
+        let pins = "pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; function : \"!A\"; }";
+        let build = |attrs: &str, pg: &str| {
+            let cell = format!("cell (inv) {{ {attrs} {pg} {pins} }}");
+            let (m, d) = run(NS_PF, &cell, lef);
+            assert!(d.is_empty(), "{d:?}");
+            m[0].special.clone()
+        };
+        assert_eq!(build("", "").len(), 0);
+        assert_eq!(
+            build("is_isolation_cell : false; always_on : false;", "").len(),
+            0
+        );
+        assert_eq!(
+            build("is_isolation_cell : true;", ""),
+            [SpecialRole::Isolation]
+        );
+        assert_eq!(
+            build("is_clock_isolation_cell : true;", ""),
+            [SpecialRole::ClockIsolation]
+        );
+        assert_eq!(
+            build("is_level_shifter : true; level_shifter_type : HL_LH;", ""),
+            [SpecialRole::LevelShifter(Some("HL_LH".to_owned()))]
+        );
+        assert_eq!(
+            build("is_level_shifter : true;", ""),
+            [SpecialRole::LevelShifter(None)]
+        );
+        assert_eq!(build("always_on : true;", ""), [SpecialRole::AlwaysOn]);
+        assert_eq!(
+            build("retention_cell : \"style\";", ""),
+            [SpecialRole::Retention]
+        );
+        assert_eq!(
+            build("switch_cell_type : coarse_grain;", ""),
+            [SpecialRole::Switch("coarse_grain".to_owned())]
+        );
+        // A supply other than the primary one.
+        for t in [
+            "backup_power",
+            "backup_ground",
+            "internal_power",
+            "internal_ground",
+        ] {
+            let pg = format!("pg_pin (P) {{ pg_type : {t}; }}");
+            assert_eq!(build("", &pg), [SpecialRole::BackupSupply], "{t}");
+        }
+        for t in ["primary_power", "primary_ground", "pwell", "nwell"] {
+            let pg = format!("pg_pin (P) {{ pg_type : {t}; }}");
+            assert!(build("", &pg).is_empty(), "{t}");
+        }
+        // Several purposes keep the order of the enum.
+        assert_eq!(
+            build(
+                "always_on : true; is_isolation_cell : true;",
+                "pg_pin (P) { pg_type : backup_power; }"
+            ),
+            [
+                SpecialRole::Isolation,
+                SpecialRole::AlwaysOn,
+                SpecialRole::BackupSupply
+            ]
+        );
+    }
+
+    #[test]
+    fn second_clock_of_a_flop_is_kept() {
+        let lef_ff = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
+        let cell = "cell (inv) { ff (IQ, IQN) { clocked_on : \"CLK\"; clocked_on_also : \"!CLK\"; next_state : \"A\"; } pin (A) { direction : input; capacitance : 1; } pin (CLK) { direction : input; capacitance : 1; clock : true; } pin (Y) { direction : output; function : \"IQ\"; } }";
+        let (m, d) = run(NS_PF, cell, lef_ff);
+        assert!(d.is_empty(), "{d:?}");
+        let s = m[0].seq.as_ref().unwrap();
+        assert_eq!(
+            s.clocked_on_also,
+            Some(Function::TruthTable {
+                vars: vec![FnVar::Pin(1)],
+                bits: 0b01
+            })
+        );
+        // A flop without it has none.
+        let cell = cell.replace("clocked_on_also : \"!CLK\";", "");
+        let (m, _) = run(NS_PF, &cell, lef_ff);
+        assert_eq!(m[0].seq.as_ref().unwrap().clocked_on_also, None);
     }
 
     #[test]
