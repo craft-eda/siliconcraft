@@ -2652,23 +2652,26 @@ pub(crate) struct Level {
     pub stride: u32,
 }
 
-/// Whether the computed element select `c` (`e`, with the selects `above` it in the chain, the
-/// top first) is a row of a packed array that is written for each value of its index
-/// ([`Level`]) and not part of the window of [`compose`]: a select of one element that is not the
-/// top of the left side, so that something above it narrows the row, and with no constant select
-/// above it that sticks out of its value, because that is clipped bit by bit by the window. A row
-/// costs its elements times the bits written, not the bits of the whole variable times them.
-fn packed_row(cx: &Cx<'_>, above: &[u32], c: u32, e: &Expr) -> R<bool> {
+/// Whether the computed element select `chain[k]` (`e`) is a row of a packed array that is
+/// written for each value of its index ([`Level`]) and not part of the window of [`compose`]: a
+/// select of one element that is not the top of the left side, so that something above it
+/// narrows the row, and with no constant select anywhere else in the chain that sticks out of
+/// its value, because the window clips that bit by bit (IEEE 1800-2023 11.5.1). A row costs its
+/// elements times the bits written, not the bits of the whole variable times them.
+fn packed_row(cx: &Cx<'_>, chain: &[u32], k: usize, e: &Expr) -> R<bool> {
     let Expr::Index { .. } = e else {
         return Ok(false);
     };
     let Some(s) = sel_of(cx, e)? else {
         return Ok(false);
     };
-    if s.arr.is_some() || s.n != 1 || above.is_empty() || above.last() == Some(&c) {
+    if s.arr.is_some() || s.n != 1 || k == 0 {
         return Ok(false);
     }
-    for a in above {
+    for (j, a) in chain.iter().enumerate() {
+        if j == k {
+            continue;
+        }
         let a = node(cx, *a)?;
         let Some(t) = sel_of(cx, a)? else {
             continue;
@@ -2724,7 +2727,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
         if let Some(s) = sel_of(cx, e)?
             && matches!(s.start, Start::Dyn(_))
         {
-            row[k] = s.arr.is_some() || packed_row(cx, &chain[..k], *c, e)?;
+            row[k] = s.arr.is_some() || packed_row(cx, &chain, k, e)?;
         }
     }
     if !row.contains(&true) {

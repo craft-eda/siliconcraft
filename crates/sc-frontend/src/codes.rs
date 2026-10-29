@@ -825,7 +825,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0263,
         summary: "slice of an unpacked array that sticks out of its dimension is selected again",
-        explanation: "A left side selects from a slice of an unpacked array whose bounds are partly outside the dimension, as in `u[3:0][k]` on `logic [7:0] u [0:2]`. IEEE 1800-2023 7.4.5 defines only an invalid index, and the lowering reads a slice that sticks out by analogy with 11.5.1 only when nothing selects from it. The message names the slice. Select the elements that are inside the dimension. Severity: error.",
+        explanation: "A left side selects from a slice of an unpacked array whose bounds are partly outside the dimension, as in `u[0:3][k]` on `logic [7:0] u [0:2]`. IEEE 1800-2023 7.4.5 defines only an invalid index, and the lowering reads a slice that sticks out by analogy with 11.5.1 only when nothing selects from it. The message names the slice. Select the elements that are inside the dimension. Severity: error.",
     },
     CodeInfo {
         code: RTL0241,

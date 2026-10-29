@@ -1127,3 +1127,308 @@ fn a_selected_slice_of_an_unpacked_array_that_sticks_out_is_rtl0263() {
         "a slice of an unpacked array that sticks out of its dimension is selected again, which the standard does not define"
     );
 }
+
+// ----- the rows of a packed array under other selects -----
+
+/// The index input of an element select.
+#[derive(Clone, Copy)]
+enum Ix {
+    /// `k`, 2 bits unsigned.
+    K,
+    /// `ks`, 3 bits signed.
+    Ks,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// `[a:b]` with constant bounds.
+    Slice(i64, i64),
+    /// `[ix]`.
+    Idx(Ix),
+    /// `[s +: w]` with the 5-bit signed `s`.
+    Part(u32),
+    /// `.f`: `w` bits at bit `lo` of the value.
+    Member(u32),
+}
+
+/// One select of a chain: of a value with the dimension `dim`, elements of `elem` bits, giving
+/// `out` bits.
+#[derive(Clone, Copy)]
+struct Layer {
+    kind: Kind,
+    dim: (i32, i32),
+    elem: u32,
+    out: u32,
+}
+
+const fn layer(kind: Kind, dim: (i32, i32), elem: u32, out: u32) -> Layer {
+    Layer {
+        kind,
+        dim,
+        elem,
+        out,
+    }
+}
+
+/// The chain `layers` (the first is applied to the variable) on a variable of `base_w` bits. A
+/// read assigns it to `y`; a write is `v = x; v<chain> = d;` with `y = v`.
+fn layered(base_w: u32, layers: &[Layer], write: bool) -> Exchange {
+    let mut b = ExBuilder::new();
+    let out_w = layers.last().unwrap().out;
+    let tb = b.bits(base_w, false, true);
+    let tout = b.bits(out_w, false, true);
+    let (tk, tks, ts) = (
+        b.bits(2, false, false),
+        b.bits(3, true, false),
+        b.bits(5, true, false),
+    );
+    let tys: Vec<u32> = layers.iter().map(|l| b.bits(l.out, false, true)).collect();
+    let mut m = b.module("t");
+    let x = m.input("x", tb);
+    let k = m.input("k", tk);
+    let ks = m.input("ks", tks);
+    let s = m.input("s", ts);
+    let d = m.input("d", tout);
+    let y = m.output("y", if write { tb } else { tout });
+    let make = |m: &mut ModBuilder<'_>, base: u32| {
+        let mut cur = base;
+        for (l, ty) in layers.iter().zip(&tys) {
+            let (left, right) = l.dim;
+            let ty = *ty;
+            cur = match l.kind {
+                Kind::Slice(a, c) => m.expr(Expr::Range {
+                    base: cur,
+                    msb: a,
+                    lsb: c,
+                    left,
+                    right,
+                    elem: l.elem,
+                    ty,
+                    span: span(),
+                }),
+                Kind::Idx(ix) => {
+                    let index = m.refv(if matches!(ix, Ix::K) { k } else { ks });
+                    m.expr(Expr::Index {
+                        base: cur,
+                        index,
+                        left,
+                        right,
+                        elem: l.elem,
+                        ty,
+                        span: span(),
+                    })
+                }
+                Kind::Part(w) => {
+                    let start = m.refv(s);
+                    m.expr(Expr::Part {
+                        base: cur,
+                        start,
+                        width: w,
+                        dir: PartDir::Up,
+                        left,
+                        right,
+                        elem: l.elem,
+                        ty,
+                        span: span(),
+                    })
+                }
+                Kind::Member(lo) => m.expr(Expr::Member {
+                    base: cur,
+                    lo,
+                    width: l.out,
+                    ty,
+                    span: span(),
+                }),
+            };
+        }
+        cur
+    };
+    if write {
+        let v = m.var("v", VarKind::Variable, tb);
+        let (rx, lv) = (m.refv(x), m.refv(v));
+        let init = m.stmt_assign(lv, rx, false);
+        let base = m.refv(v);
+        let target = make(&mut m, base);
+        let rd = m.refv(d);
+        let store = m.stmt_assign(target, rd, false);
+        let body = m.stmt_block(&[init, store]);
+        m.proc_comb(body);
+        let (rv, ly) = (m.refv(v), m.refv(y));
+        m.assign(ly, rv);
+    } else {
+        let base = m.refv(x);
+        let sel = make(&mut m, base);
+        let ly = m.refv(y);
+        m.assign(ly, sel);
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+/// The positions of the variable bits that the chain names, lowest first, from the words of the
+/// standard: an index outside its dimension names no bits.
+fn layered_positions(
+    base_w: usize,
+    layers: &[Layer],
+    (k, ks, s): (i128, i128, i128),
+) -> Vec<Option<usize>> {
+    let mut cur = positions(base_w);
+    for l in layers {
+        let dim = Dim(l.dim.0, l.dim.1);
+        let el = l.elem as usize;
+        cur = match l.kind {
+            Kind::Slice(a, c) => pick(&cur, dim, el, &range(i128::from(a), i128::from(c))),
+            Kind::Idx(Ix::K) => pick(&cur, dim, el, &[k]),
+            Kind::Idx(Ix::Ks) => pick(&cur, dim, el, &[ks]),
+            Kind::Part(w) => pick(&cur, dim, el, &part(dim, true, s, i128::from(w))),
+            Kind::Member(lo) => cur[lo as usize..(lo + l.out) as usize].to_vec(),
+        };
+    }
+    cur
+}
+
+#[test]
+fn rows_of_a_packed_array_under_other_selects_follow_the_standard() {
+    // 11.5.1, page 296: a select that is partly out of range reads x for those bits and,
+    // written, affects only the bits in range; an index out of range, also a negative one, names
+    // nothing. `q: logic [3:0][7:0]`, `m: logic [3:0][7:0]`, `w: struct packed {a[3:0];
+    // b[5:0]} [2:0]`, `n: logic [0:3][0:7]`.
+    use Ix::{K, Ks};
+    use Kind::{Idx, Member, Part, Slice};
+    let d4 = (3, 0);
+    let cases: Vec<(&str, u32, Vec<Layer>)> = vec![
+        // A constant slice that sticks out below the row: `q[4:2][k][1:0]`, `.f`, `[s +: 2]`.
+        (
+            "q[4:2][k][1:0]",
+            32,
+            vec![
+                layer(Slice(4, 2), d4, 8, 24),
+                layer(Idx(K), (2, 0), 8, 8),
+                layer(Slice(1, 0), (7, 0), 1, 2),
+            ],
+        ),
+        (
+            "q[4:2][k].f",
+            32,
+            vec![
+                layer(Slice(4, 2), d4, 8, 24),
+                layer(Idx(K), (2, 0), 8, 8),
+                layer(Member(2), (0, 0), 1, 4),
+            ],
+        ),
+        (
+            "q[4:2][k][s+:2]",
+            32,
+            vec![
+                layer(Slice(4, 2), d4, 8, 24),
+                layer(Idx(K), (2, 0), 8, 8),
+                layer(Part(2), (7, 0), 1, 2),
+            ],
+        ),
+        (
+            "q[1:-1][ks][3:0]",
+            32,
+            vec![
+                layer(Slice(1, -1), d4, 8, 24),
+                layer(Idx(Ks), (2, 0), 8, 8),
+                layer(Slice(3, 0), (7, 0), 1, 4),
+            ],
+        ),
+        // A range above the row that sticks out of the row.
+        (
+            "m[k][9:6]",
+            32,
+            vec![layer(Idx(K), d4, 8, 8), layer(Slice(9, 6), (7, 0), 1, 4)],
+        ),
+        (
+            "m[k][-1:-2]",
+            32,
+            vec![layer(Idx(K), d4, 8, 8), layer(Slice(-1, -2), (7, 0), 1, 2)],
+        ),
+        (
+            "n[k][6:9]",
+            32,
+            vec![
+                layer(Idx(K), (0, 3), 8, 8),
+                layer(Slice(6, 9), (0, 7), 1, 4),
+            ],
+        ),
+        // A signed index, negative and too big.
+        (
+            "m[ks][3:0]",
+            32,
+            vec![layer(Idx(Ks), d4, 8, 8), layer(Slice(3, 0), (7, 0), 1, 4)],
+        ),
+        (
+            "m[ks][s+:4]",
+            32,
+            vec![layer(Idx(Ks), d4, 8, 8), layer(Part(4), (7, 0), 1, 4)],
+        ),
+        // Negative indices are inside: `r: logic [1:-2][7:0]`, so the sign of `ks` matters.
+        (
+            "r[ks][3:0]",
+            32,
+            vec![
+                layer(Idx(Ks), (1, -2), 8, 8),
+                layer(Slice(3, 0), (7, 0), 1, 4),
+            ],
+        ),
+        (
+            "m[ks][k]",
+            32,
+            vec![layer(Idx(Ks), d4, 8, 8), layer(Idx(K), (7, 0), 1, 1)],
+        ),
+        // A member of a row at a non-zero offset, the members of different widths.
+        (
+            "w[k].a",
+            30,
+            vec![
+                layer(Idx(K), (2, 0), 10, 10),
+                layer(Member(6), (0, 0), 1, 4),
+            ],
+        ),
+        (
+            "w[k].b",
+            30,
+            vec![
+                layer(Idx(K), (2, 0), 10, 10),
+                layer(Member(0), (0, 0), 1, 6),
+            ],
+        ),
+        (
+            "w[ks].a[s+:2]",
+            30,
+            vec![
+                layer(Idx(Ks), (2, 0), 10, 10),
+                layer(Member(6), (0, 0), 1, 4),
+                layer(Part(2), (3, 0), 1, 2),
+            ],
+        ),
+    ];
+    let mut rng = Rng(21);
+    for (name, base_w, layers) in &cases {
+        let read = lowered(&layered(*base_w, layers, false));
+        let wr = lowered(&layered(*base_w, layers, true));
+        let out_w = layers.last().unwrap().out as usize;
+        for k in 0..4i128 {
+            for ks in -4..4i128 {
+                for s in [-12, -3, -2, -1, 0, 1, 2, 5, 6, 7, 8, 9, 12i128] {
+                    let (x, d) = (rng.next(*base_w as usize), rng.next(out_w));
+                    let ins = [
+                        ("x", x),
+                        ("k", k as u128),
+                        ("ks", (ks as u128) & 7),
+                        ("s", (s as u128) & 31),
+                        ("d", d),
+                    ];
+                    let at = layered_positions(*base_w as usize, layers, (k, ks, s));
+                    let ctx = format!("{name} k={k} ks={ks} s={s} x={x:#x} d={d:#x}");
+                    let want: Bits = at.iter().map(|p| p.map(|p| x >> p & 1 == 1)).collect();
+                    check(&run(&read, &ins), "y", &want, &ctx);
+                    let want = bits_of(written(x, &at, d), *base_w as usize);
+                    check(&run(&wr, &ins), "y", &want, &format!("write {ctx}"));
+                }
+            }
+        }
+    }
+}
