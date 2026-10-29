@@ -2,19 +2,19 @@ use crate::{Fixture, Object, ObjectId, ObjectKind, Rect, Viewport};
 use egui::{Color32, Mesh, Painter, Pos2, Sense, Shape, Stroke, StrokeKind, Ui};
 
 // Canvas roles follow the Classic palette in the approved canvas-style.toml.
-const CELL: Color32 = Color32::from_rgb(210, 140, 240);
-const MACRO: Color32 = Color32::CYAN;
-const DIE: Color32 = Color32::from_gray(128);
-const CORE: Color32 = Color32::from_gray(128);
-const ROW: Color32 = Color32::from_rgb(136, 68, 68);
+pub(crate) const CELL: Color32 = Color32::from_rgb(210, 140, 240);
+pub(crate) const MACRO: Color32 = Color32::CYAN;
+pub(crate) const DIE: Color32 = Color32::from_gray(128);
+pub(crate) const CORE: Color32 = Color32::from_gray(128);
+pub(crate) const ROW: Color32 = Color32::from_rgb(136, 68, 68);
 const VOLTAGE: Color32 = Color32::from_rgb(128, 0, 128);
-const BOUND: Color32 = Color32::YELLOW;
+pub(crate) const BOUND: Color32 = Color32::YELLOW;
 const REGION: Color32 = Color32::from_rgb(219, 144, 115);
 const HARD: Color32 = Color32::YELLOW;
 const SOFT: Color32 = Color32::from_rgb(0, 128, 0);
 const PARTIAL: Color32 = Color32::WHITE;
 const ROUTE: Color32 = Color32::from_rgb(255, 165, 0);
-const SELECTED: Color32 = Color32::from_rgb(240, 106, 82);
+pub(crate) const SELECTED: Color32 = Color32::from_rgb(240, 106, 82);
 
 /// Visibility of illustrative geometry classes.
 #[allow(clippy::struct_excessive_bools)] // Each field controls one independent canvas layer.

@@ -1,0 +1,648 @@
+#![allow(clippy::unwrap_used, reason = "bounded protocol test fixtures")]
+use crate::{Rect, Scene, SceneError, SceneVisibility, Viewport};
+use sc_view::{
+    LeaseId, ObjectId, ObjectKind, ObjectRef, RequestId, SessionId, ViewKey,
+    cache::ReplyHandle,
+    client::{ResponseDecoder, TileReply, ViewReply},
+    frame::{Frame, FrameKind, encode_frame},
+    limits::Limits,
+    request::{LayerKind, Request, TileQuery},
+    response::{QueryResult, TileMetadata},
+    tile::{RecordValue, Tile, TileRecord, encode_tile},
+};
+
+fn key() -> ViewKey {
+    ViewKey {
+        session: SessionId([7; 16]),
+        design: 1,
+        generation: 2,
+        epoch: 3,
+        revision: 0,
+    }
+}
+fn object(raw: u32) -> ObjectId {
+    ObjectId {
+        kind: ObjectKind::Instance,
+        raw,
+    }
+}
+fn record(raw: Option<u32>, bounds: [i32; 4]) -> TileRecord {
+    TileRecord {
+        layer: LayerKind::Instances,
+        object: raw.map(object),
+        coordinates: bounds,
+        value: RecordValue::Rectangle,
+    }
+}
+fn tile(records: Vec<TileRecord>) -> Tile {
+    Tile {
+        key: key(),
+        tile_id: 42,
+        lod: 3,
+        records,
+        label_pool: vec![],
+    }
+}
+fn framed(kind: FrameKind, payload: Vec<u8>) -> Vec<u8> {
+    encode_frame(
+        &Frame {
+            kind,
+            request_id: 1,
+            payload,
+        },
+        &Limits::default(),
+    )
+    .unwrap()
+}
+fn decoder(tile: &Tile) -> ResponseDecoder {
+    let mut decoder = ResponseDecoder::new(Limits::default()).unwrap();
+    decoder
+        .expect(
+            RequestId(1),
+            &Request::TileQuery(TileQuery {
+                key: tile.key,
+                lease: LeaseId(1),
+                rect: sc_core::geom::Rect::new(
+                    sc_core::geom::Point {
+                        x: i32::MIN,
+                        y: i32::MIN,
+                    },
+                    sc_core::geom::Point {
+                        x: i32::MAX,
+                        y: i32::MAX,
+                    },
+                ),
+                lod: 3,
+                max_records: 100,
+                layers: vec![
+                    LayerKind::Die,
+                    LayerKind::Core,
+                    LayerKind::Rows,
+                    LayerKind::Instances,
+                    LayerKind::Pins,
+                    LayerKind::Blockages,
+                    LayerKind::LogicalConnections,
+                    LayerKind::Labels,
+                    LayerKind::Density,
+                ],
+            }),
+        )
+        .unwrap();
+    decoder
+}
+fn metadata(key: ViewKey, tile_id: u64) -> Vec<u8> {
+    framed(
+        FrameKind::Json,
+        serde_json::to_vec(&serde_json::json!({
+        "jsonrpc": "2.0", "id": "1", "result": QueryResult {
+            key, data: TileMetadata { tile_id, unavailable_layers: vec![] },
+            truncated: false, next: None } }))
+        .unwrap(),
+    )
+}
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper destroys the source tile after canonical decoding"
+)]
+fn reply(tile: Tile) -> ReplyHandle<TileReply> {
+    let mut decoder = decoder(&tile);
+    assert!(
+        decoder
+            .feed(&metadata(tile.key, tile.tile_id))
+            .unwrap()
+            .is_empty()
+    );
+    let result = decoder
+        .feed(&framed(
+            FrameKind::Tile,
+            encode_tile(&tile, &Limits::default()).unwrap(),
+        ))
+        .unwrap();
+    let (_, result) = result.into_iter().next().unwrap();
+    let ViewReply::Tile(value) = result.unwrap() else {
+        panic!("tile response")
+    };
+    value
+}
+
+#[test]
+fn real_scene_keeps_scoped_source_ids_including_zero_and_aggregate_none() {
+    let source = reply(tile(vec![
+        record(Some(0), [-80, 20, -30, 45]),
+        record(None, [50, 60, 70, 80]),
+    ]));
+    let geometry_address = source.tile.records.as_ptr();
+    let scene = Scene::from_tile(key(), source.clone()).unwrap();
+    assert_eq!(scene.records().as_ptr(), geometry_address);
+    drop(source);
+    assert_eq!(
+        scene.bounds(),
+        Some(Rect {
+            x: -80.0,
+            y: 20.0,
+            width: 150.0,
+            height: 60.0
+        })
+    );
+    assert_eq!(
+        scene.pick([-70.0, 30.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: object(0)
+        })
+    );
+    assert_eq!(
+        scene.pick([60.0, 70.0], 0.0, &SceneVisibility::default()),
+        None
+    );
+    let mut other = key();
+    other.session = SessionId([8; 16]);
+    other.revision = 9;
+    let mut source = tile(vec![record(Some(0), [-80, 20, -30, 45])]);
+    source.key = other;
+    let second = Scene::from_tile(other, reply(source)).unwrap();
+    assert_ne!(
+        scene.pick([-70.0, 30.0], 0.0, &SceneVisibility::default()),
+        second.pick([-70.0, 30.0], 0.0, &SceneVisibility::default())
+    );
+    assert_eq!(scene.records()[0].coordinates, [-80, 20, -30, 45]);
+}
+
+#[test]
+fn physical_fit_preserves_asymmetric_projected_bounds_and_positive_y_up() {
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![record(Some(5), [-700, -30, -610, 180])])),
+    )
+    .unwrap();
+    let bounds = scene.bounds().unwrap();
+    assert_eq!(
+        bounds,
+        Rect {
+            x: -700.0,
+            y: -30.0,
+            width: 90.0,
+            height: 210.0
+        }
+    );
+    let canvas = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 600.0));
+    let mut viewport = Viewport::physical();
+    viewport.fit(bounds, canvas);
+    let low = viewport.world_to_screen([-700.0, -30.0]);
+    let high = viewport.world_to_screen([-610.0, 180.0]);
+    assert!(low.x < high.x && low.y > high.y);
+    assert!(canvas.contains(low) && canvas.contains(high));
+    let visible = viewport.visible_bounds(canvas);
+    assert!(visible.contains([-700.0, -30.0]) && visible.contains([-610.0, 180.0]));
+}
+
+#[test]
+fn physical_large_dbu_roundtrip_pan_and_zoom_preserve_pointer() {
+    let canvas = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 600.0));
+    let mut viewport = Viewport::physical();
+    viewport.fit(
+        Rect {
+            x: f64::from(i32::MIN),
+            y: f64::from(i32::MIN),
+            width: f64::from(i32::MAX) - f64::from(i32::MIN),
+            height: f64::from(i32::MAX) - f64::from(i32::MIN),
+        },
+        canvas,
+    );
+    for p in [[f64::from(i32::MIN); 2], [f64::from(i32::MAX); 2]] {
+        assert!(canvas.contains(viewport.world_to_screen(p)));
+    }
+    let pointer = egui::pos2(201.0, 432.0);
+    let before = viewport.screen_to_world(pointer);
+    viewport.zoom_at(13.0, pointer);
+    assert!(viewport.world_to_screen(before).distance(pointer) < 0.001);
+    viewport.pan(egui::vec2(-40.0, 30.0));
+    assert!(
+        viewport
+            .world_to_screen(before)
+            .distance(pointer + egui::vec2(-40.0, 30.0))
+            < 0.001
+    );
+    viewport.fit(
+        Rect {
+            x: 2_000_000_000.0,
+            y: -2_000_000_000.0,
+            width: 100.0,
+            height: 200.0,
+        },
+        canvas,
+    );
+    let point = [2_000_000_012.0, -1_999_999_900.0];
+    let roundtrip = viewport.screen_to_world(viewport.world_to_screen(point));
+    assert!((point[0] - roundtrip[0]).abs() < 0.0001 && (point[1] - roundtrip[1]).abs() < 0.0001);
+}
+
+#[test]
+fn canonical_paint_order_hidden_layers_and_marquee_agree() {
+    let mut pin = record(Some(8), [-5, -5, 10, 10]);
+    pin.layer = LayerKind::Pins;
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![
+            pin,
+            record(Some(9), [-5, -5, 10, 10]),
+            record(Some(1), [-5, -5, 10, 10]),
+        ])),
+    )
+    .unwrap();
+    let mut visible = SceneVisibility::default();
+    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 8);
+    visible.set(LayerKind::Pins, false);
+    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 1);
+    let area = Rect {
+        x: -1.0,
+        y: -1.0,
+        width: 2.0,
+        height: 2.0,
+    };
+    assert_eq!(
+        scene
+            .pick_many(area, &visible)
+            .iter()
+            .map(|id| id.object.raw)
+            .collect::<Vec<_>>(),
+        vec![9, 1]
+    );
+    visible.set(LayerKind::Instances, false);
+    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible), None);
+    assert_eq!(scene.pick_many(area, &visible), []);
+}
+
+#[test]
+fn scene_borrows_actual_label_offsets_and_retains_pool_lifetime() {
+    let mut text = record(Some(2), [100, 200, 300, 400]);
+    text.layer = LayerKind::Labels;
+    text.value = RecordValue::Label(5);
+    let mut source = tile(vec![text]);
+    source.label_pool = b"\x03\0old\x05\0hello".to_vec();
+    let scene = Scene::from_tile(key(), reply(source)).unwrap();
+    assert_eq!(scene.label(5), Some("hello"));
+    assert_eq!(scene.label(0), Some("old"));
+    assert_eq!(scene.label(1), None);
+    assert_eq!(scene.label(u32::MAX), None);
+}
+
+#[test]
+fn invalid_geometry_and_wrong_display_key_are_rejected() {
+    let error =
+        Scene::from_tile(key(), reply(tile(vec![record(Some(3), [20, 0, 10, 5])]))).unwrap_err();
+    assert_eq!(
+        error,
+        SceneError::InvalidRecord {
+            index: 0,
+            reason: crate::RecordError::ReversedOrEmptyBounds
+        }
+    );
+    let mut wrong = key();
+    wrong.epoch += 1;
+    assert_eq!(
+        Scene::from_tile(wrong, reply(tile(vec![]))).unwrap_err(),
+        SceneError::WrongKey {
+            expected: wrong,
+            actual: key()
+        }
+    );
+    let mut bad = record(Some(3), [0, 0, 1, 1]);
+    bad.value = RecordValue::LogicalSegment;
+    assert_eq!(
+        Scene::from_tile(key(), reply(tile(vec![bad]))).unwrap_err(),
+        SceneError::InvalidRecord {
+            index: 0,
+            reason: crate::RecordError::LayerValueMismatch
+        }
+    );
+}
+
+#[test]
+fn mismatched_metadata_never_produces_scene_input() {
+    let tile = tile(vec![record(Some(3), [0, 0, 1, 1])]);
+    let mut decoder = decoder(&tile);
+    assert!(decoder.feed(&metadata(tile.key, 99)).unwrap().is_empty());
+    let error = decoder
+        .feed(&framed(
+            FrameKind::Tile,
+            encode_tile(&tile, &Limits::default()).unwrap(),
+        ))
+        .unwrap_err();
+    assert_eq!(error.message, "tile id does not match metadata");
+    let mut decoder = self::decoder(&tile);
+    let mut wrong = key();
+    wrong.epoch += 1;
+    let error = decoder.feed(&metadata(wrong, 42)).unwrap_err();
+    assert_eq!(error.message, "response key does not match request");
+}
+
+#[test]
+fn logical_segment_is_explicit_and_density_is_reported_unsupported() {
+    let mut segment = record(Some(4), [0, 0, 100, 50]);
+    segment.layer = LayerKind::LogicalConnections;
+    segment.value = RecordValue::LogicalSegment;
+    let mut density = record(None, [0, 0, 10, 10]);
+    density.layer = LayerKind::Density;
+    density.value = RecordValue::Density(0.5);
+    let scene = Scene::from_tile(key(), reply(tile(vec![segment, density]))).unwrap();
+    assert_eq!(
+        scene.unsupported_layers().collect::<Vec<_>>(),
+        vec![LayerKind::Density]
+    );
+    let mut visible = SceneVisibility::default();
+    visible.set(LayerKind::LogicalConnections, true);
+    assert_eq!(
+        scene.pick([50.0, 25.0], 1.0, &visible).unwrap().object,
+        object(4)
+    );
+    assert_eq!(scene.pick([50.0, 40.0], 1.0, &visible), None);
+    assert_eq!(
+        scene
+            .pick_many(
+                Rect {
+                    x: 45.0,
+                    y: 20.0,
+                    width: 10.0,
+                    height: 10.0
+                },
+                &visible
+            )
+            .len(),
+        1
+    );
+    assert_eq!(
+        scene.pick_many(
+            Rect {
+                x: 45.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0
+            },
+            &visible
+        ),
+        []
+    );
+}
+
+fn assert_axis_aligned_scene_fits(coordinates: [i32; 4]) {
+    let mut segment = record(Some(4), coordinates);
+    segment.layer = LayerKind::LogicalConnections;
+    segment.value = RecordValue::LogicalSegment;
+    let scene = Scene::from_tile(key(), reply(tile(vec![segment]))).unwrap();
+    let original_bounds = scene.bounds();
+    let canvas = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 600.0));
+    let mut viewport = Viewport::physical();
+    viewport.fit_scene(&scene, canvas);
+    let [x0, y0, x1, y1] = coordinates.map(f64::from);
+    for endpoint in [[x0, y0], [x1, y1]] {
+        let screen = viewport.world_to_screen(endpoint);
+        assert!(
+            canvas.contains(screen),
+            "endpoint {endpoint:?} is offscreen at {screen:?}"
+        );
+        let inverse = viewport.screen_to_world(screen);
+        assert!(inverse.iter().all(|value| value.is_finite()));
+        assert!((inverse[0] - endpoint[0]).abs() < 0.0001);
+        assert!((inverse[1] - endpoint[1]).abs() < 0.0001);
+    }
+    assert!(viewport.scale().is_finite() && viewport.scale() > 0.0);
+    assert_eq!(scene.bounds(), original_bounds);
+    assert_eq!(scene.records()[0].coordinates, coordinates);
+}
+
+#[test]
+fn horizontal_only_logical_scene_fits_both_endpoints_with_finite_inverse() {
+    assert_axis_aligned_scene_fits([1_000_000, 2_000_000, 1_000_100, 2_000_000]);
+}
+
+#[test]
+fn vertical_only_logical_scene_fits_both_endpoints_with_finite_inverse() {
+    assert_axis_aligned_scene_fits([-2_000_000, 1_000_000, -2_000_000, 1_000_100]);
+}
+
+#[test]
+fn scene_fit_keeps_empty_scene_and_rectangular_area_validation() {
+    let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    assert_eq!(scene.bounds(), None);
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let mut viewport = Viewport::physical();
+    let before = viewport.world_to_screen([123.0, 456.0]);
+    viewport.fit_scene(&scene, canvas);
+    assert_eq!(viewport.world_to_screen([123.0, 456.0]), before);
+    for mut viewport in [Viewport::default(), Viewport::physical()] {
+        let before = viewport.world_to_screen([123.0, 456.0]);
+        for (width, height) in [(0.0, 100.0), (100.0, 0.0), (0.0, 0.0)] {
+            viewport.fit(
+                Rect {
+                    x: 1_000_000.0,
+                    y: 2_000_000.0,
+                    width,
+                    height,
+                },
+                canvas,
+            );
+            assert_eq!(viewport.world_to_screen([123.0, 456.0]), before);
+        }
+    }
+}
+
+#[test]
+fn partial_and_truncated_metadata_stays_owned_with_the_scene() {
+    let tile = tile(vec![record(Some(7), [-100, 25, -50, 40])]);
+    let expected = QueryResult {
+        key: key(),
+        data: TileMetadata {
+            tile_id: 42,
+            unavailable_layers: vec![sc_view::response::LayerUnavailable {
+                layer: LayerKind::Instances,
+                reason: "unplaced objects have no geometry".into(),
+                partial: true,
+            }],
+        },
+        truncated: true,
+        next: None,
+    };
+    let mut decoder = decoder(&tile);
+    let bytes = framed(
+        FrameKind::Json,
+        serde_json::to_vec(&serde_json::json!({
+        "jsonrpc": "2.0", "id": "1", "result": expected }))
+        .unwrap(),
+    );
+    assert!(decoder.feed(&bytes).unwrap().is_empty());
+    let replies = decoder
+        .feed(&framed(
+            FrameKind::Tile,
+            encode_tile(&tile, &Limits::default()).unwrap(),
+        ))
+        .unwrap();
+    let ViewReply::Tile(owned) = replies.into_iter().next().unwrap().1.unwrap() else {
+        panic!("tile")
+    };
+    let scene = Scene::from_tile(key(), owned).unwrap();
+    drop(decoder);
+    assert_eq!(scene.metadata(), &expected);
+    assert_eq!(
+        scene.pick([-75.0, 30.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: object(7)
+        })
+    );
+}
+
+#[test]
+fn invalid_marquee_never_selects_logical_geometry() {
+    let mut segment = record(Some(4), [0, 0, 100, 50]);
+    segment.layer = LayerKind::LogicalConnections;
+    segment.value = RecordValue::LogicalSegment;
+    let scene = Scene::from_tile(key(), reply(tile(vec![segment]))).unwrap();
+    let mut visible = SceneVisibility::default();
+    visible.set(LayerKind::LogicalConnections, true);
+    assert_eq!(
+        scene.pick_many(
+            Rect {
+                x: f64::NAN,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0
+            },
+            &visible
+        ),
+        []
+    );
+    assert_eq!(
+        scene.pick_many(
+            Rect {
+                x: 10.0,
+                y: 10.0,
+                width: -10.0,
+                height: 10.0
+            },
+            &visible
+        ),
+        []
+    );
+}
+
+#[test]
+fn real_canvas_paints_only_supplied_geometry_labels_and_clipped_selection() {
+    let mut label = record(Some(0), [-50, -30, 150, 90]);
+    label.layer = LayerKind::Labels;
+    label.value = RecordValue::Label(0);
+    let mut source = tile(vec![record(Some(0), [-50, -30, 150, 90]), label]);
+    source.label_pool = b"\x07\0actual0".to_vec();
+    let scene = Scene::from_tile(key(), reply(source)).unwrap();
+    let ctx = egui::Context::default();
+    let mut viewport = Viewport::physical();
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0));
+    viewport.fit(scene.bounds().unwrap(), bounds);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(bounds),
+            ..Default::default()
+        },
+        |ui| {
+            crate::draw_scene(
+                ui,
+                &scene,
+                &mut viewport,
+                &[ObjectRef {
+                    key: key(),
+                    object: object(0),
+                }],
+                &SceneVisibility::default(),
+                crate::CanvasTool::Select,
+            );
+        },
+    );
+    let mut labels = vec![];
+    let mut instance_shapes = vec![];
+    let mut selected = vec![];
+    for shape in &output.shapes {
+        match &shape.shape {
+            egui::Shape::Text(text) => labels.push(text.galley.job.text.as_str()),
+            egui::Shape::Rect(rect)
+                if rect.stroke.color == egui::Color32::from_rgb(210, 140, 240) =>
+            {
+                instance_shapes.push(rect.rect);
+            }
+            egui::Shape::Rect(rect)
+                if rect.stroke.color == egui::Color32::from_rgb(240, 106, 82) =>
+            {
+                selected.push(rect.rect);
+            }
+            _ => {}
+        }
+        assert!(shape.clip_rect.min.x >= 0.0 && shape.clip_rect.max.x <= 500.0);
+    }
+    assert_eq!(labels, vec!["actual0"]);
+    assert_eq!(instance_shapes.len(), 1);
+    assert_eq!(selected.len(), 1);
+    assert!(instance_shapes[0].min.y < instance_shapes[0].max.y);
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn real_canvas_marquee_and_empty_click_return_scoped_selection() {
+    use egui::{Event, Modifiers, PointerButton};
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![record(Some(0), [100, 100, 200, 200])])),
+    )
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut viewport = Viewport::physical();
+    // Pan so world [100,100] maps to screen [100,200].
+    viewport.pan(egui::vec2(0.0, 300.0));
+    let mut frame = |events| {
+        let mut response = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                response = Some(crate::draw_scene(
+                    ui,
+                    &scene,
+                    &mut viewport,
+                    &[],
+                    &SceneVisibility::default(),
+                    crate::CanvasTool::Select,
+                ));
+            },
+        );
+        output.drop_without_applying_deltas();
+        response.unwrap()
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![]);
+    let start = egui::pos2(90.0, 90.0);
+    let end = egui::pos2(210.0, 210.0);
+    frame(vec![Event::PointerMoved(start), button(start, true)]);
+    frame(vec![Event::PointerMoved(end)]);
+    let result = frame(vec![button(end, false)]);
+    assert_eq!(
+        result.picked_many,
+        Some(vec![ObjectRef {
+            key: key(),
+            object: object(0)
+        }])
+    );
+    let empty = egui::pos2(350.0, 320.0);
+    frame(vec![Event::PointerMoved(empty), button(empty, true)]);
+    let result = frame(vec![button(empty, false)]);
+    assert!(result.clear_selection);
+    assert_eq!(result.picked, None);
+}

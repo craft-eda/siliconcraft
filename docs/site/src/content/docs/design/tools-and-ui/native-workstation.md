@@ -39,6 +39,71 @@ delay bars remain separate from the overview.
 
 ## Evidence
 
+### Snapshot scene renderer
+
+On Unix, `sc-render::Scene::from_tile` accepts an expected complete `ViewKey`
+and one `ReplyHandle<TileReply>`. The scene retains that handle and borrows its
+records, labels and correlated metadata. Clones share the same response credit.
+It stores only a geometry envelope and an unsupported-density flag beside the
+handle. It adds no geometry cache or spatial index. The session caller checks
+request generation and lease validity before constructing a displayed scene.
+
+Rectangles use the die, core, row, instance, pin and blockage layers. Instances
+have one instance style because the protocol does not distinguish cell and macro
+classes. Logical segments require both the explicit segment value and the
+logical-connections layer. Label records use their actual UTF-8 pool entry,
+clipped to their returned rectangle; they do not supply inferred names or masters.
+Density values are retained as unsupported content and are not painted.
+The scene exposes unavailable layers, partial status and truncation unchanged.
+No missing die, core, row or pin geometry is filled with sample data.
+
+The painter uses protocol layer order, then the unchanged source order within
+each layer. Point picking reverses that order. Marquee selection follows paint
+order and returns each source object once. Selection includes the full key and
+raw database ID, including valid ID zero. Aggregate records have no selectable
+identity. Hidden layers cannot be picked. Rows and logical connections start
+hidden, matching the sample's corresponding visibility roles; density is hidden
+because it has no supported visual encoding. Other real layers start visible.
+All shapes and selection outlines share the canvas clip rectangle.
+
+Real coordinates are exact source DBU, already projected to world orientation
+by the server. The renderer applies positive Y up without applying orientation
+again. The sample retains positive Y down. The shared transform subtracts a
+world anchor in f64 before scaling and converts only the final screen position
+to f32. Fit, pan, pointer-anchored zoom, visible bounds, point picking and marquee
+all use that transform. Finite positive zoom spans `1e-12` through `4096` screen
+points per world unit. A full i32 span is `4,294,967,295` DBU; fitting it in a
+one-point area needs about `2.33e-10` points per DBU, above the minimum.
+`fit_scene` also centers horizontal or vertical line envelopes, deriving scale
+from their nonzero axis without padding or altering source geometry. Empty
+scenes, point-only envelopes and nonfinite fit bounds leave the transform
+unchanged. The rectangular `fit` path retains its strictly positive area check.
+Returned scene
+bounds enclose the clipped viewport records and do not claim full-design bounds.
+
+The renderer reuses the pinned egui painter and the existing canvas palette.
+For f64 segment proximity it reuses `kurbo` 0.13.1, already present through
+egui's drawing dependencies. That release is dated 13 May 2026 and follows
+0.13.0 from November 2025; the Linebender project publishes its source and
+licenses it as MIT or Apache-2.0 [@kurbo-0131]. Its published line primitive
+provides the needed nearest-point projection without another geometry model
+or custom proximity algorithm [@kurbo-line-0131]. Marquee line intersection
+uses the published parametric clipping inequalities, intersecting each axis's
+allowed interval with the segment parameter range [@liang-barsky-slater-clipping, section 2].
+Reconsider this choice if curved geometry or a different protocol
+requires a broader geometry library.
+
+Tests use canonical encoded tiles and the bounded response decoder to construct
+charged handles. They check raw ID zero versus aggregate records, full-key
+identity, unchanged geometry backing, negative asymmetric bounds, full-range i32
+fit, close-up inverse transforms near two billion DBU, layer order, hidden-layer
+picking, marquee clearing, actual label offsets and lifetimes, and retained
+partial/truncated metadata. The asymmetric case has bounds `[-700, -30, -610,
+180]`; its higher world Y maps to smaller screen Y. Existing sample canvas
+tests check its geometry and interaction independently.
+
+### Sample and native review
+
 The shared library is pinned at `b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd`.
 Its docking model, native windows and menu contracts replace local implementations
 of those facilities. [@craft-libs-ui]

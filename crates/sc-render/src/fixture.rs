@@ -4,7 +4,7 @@ use crate::LayerVisibility;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ObjectId(pub u32);
 
-/// World rectangle in illustrative fixture units.
+/// World rectangle. Samples use illustrative units; real scenes use source DBU.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f64,

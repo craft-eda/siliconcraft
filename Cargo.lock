@@ -3954,6 +3954,10 @@ name = "sc-render"
 version = "0.0.0"
 dependencies = [
  "egui",
+ "kurbo 0.13.1",
+ "sc-core",
+ "sc-view",
+ "serde_json",
 ]
 
 [[package]]

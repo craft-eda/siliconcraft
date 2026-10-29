@@ -15,6 +15,19 @@
 
 # Standards and format references
 
+[kurbo-0131]
+title = "kurbo 0.13.1"
+url = "https://docs.rs/crate/kurbo/0.13.1"
+
+[kurbo-line-0131]
+title = "kurbo 0.13.1 line.rs"
+url = "https://docs.rs/kurbo/0.13.1/src/kurbo/line.rs.html"
+
+[liang-barsky-slater-clipping]
+authors = ["You-Dong Liang", "Brian A. Barsky", "Mel Slater"]
+title = "Some Improvements to a Parametric Line Clipping Algorithm"
+url = "https://www2.eecs.berkeley.edu/Pubs/TechRpts/1992/Archive/CSD-92-688.pdf"
+
 [craft-libs-ui]
 title = "craft-libs"
 url = "https://github.com/storytold/craft-libs/tree/b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd"

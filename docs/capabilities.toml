@@ -1330,7 +1330,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "Native Craft workstation with fixture layout, path inspector and histogram panels; no live design connection"
+note = "Native Craft workstation with fixture layout, path inspector and histogram panels; shared renderer accepts charged real geometry tiles with scoped picking; no live GUI connection"
 
 [[capability]]
 area = "GUI and visualisation"

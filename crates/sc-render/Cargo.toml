@@ -10,3 +10,11 @@ workspace = true
 
 [dependencies]
 egui = { workspace = true }
+kurbo = "=0.13.1"
+
+[target.'cfg(unix)'.dependencies]
+sc-view = { path = "../sc-view" }
+
+[dev-dependencies]
+sc-core = { path = "../sc-core" }
+serde_json = { workspace = true }

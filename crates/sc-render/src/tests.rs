@@ -1,6 +1,39 @@
 use crate::{Fixture, LayerVisibility, ObjectId, ObjectKind, Rect, Viewport};
 
 #[test]
+fn full_i32_dbu_bounds_fit_inside_canvas() {
+    let mut viewport = Viewport::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 600.0));
+    viewport.fit(
+        Rect {
+            x: f64::from(i32::MIN),
+            y: -100.0,
+            width: f64::from(i32::MAX) - f64::from(i32::MIN),
+            height: 1000.0,
+        },
+        screen,
+    );
+    assert!(screen.contains(viewport.world_to_screen([f64::from(i32::MIN), -100.0])));
+    assert!(screen.contains(viewport.world_to_screen([f64::from(i32::MAX), 900.0])));
+}
+
+#[test]
+fn invalid_fit_does_not_poison_inverse_transform() {
+    let mut viewport = Viewport::default();
+    let before = viewport.world_to_screen([12.0, -9.0]);
+    viewport.fit(
+        Rect {
+            x: f64::NAN,
+            y: 0.0,
+            width: 1.0,
+            height: 2.0,
+        },
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 100.0)),
+    );
+    assert_eq!(viewport.world_to_screen([12.0, -9.0]), before);
+}
+
+#[test]
 fn fixture_ids_are_stable_and_unknown_id_is_safe() {
     let fixture = Fixture::sample();
     assert_eq!(

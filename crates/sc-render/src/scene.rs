@@ -1,0 +1,313 @@
+//! Renderer-local view of one complete charged viewport tile. Geometry stays borrowed.
+use crate::Rect;
+use kurbo::{Line, ParamCurveNearest, Point};
+use sc_view::{
+    ObjectRef, ViewKey,
+    cache::ReplyHandle,
+    client::TileReply,
+    request::LayerKind,
+    response::{QueryResult, TileMetadata},
+    tile::{RecordValue, TileRecord},
+};
+use std::collections::BTreeSet;
+
+pub(crate) const LAYERS: [LayerKind; 9] = [
+    LayerKind::Die,
+    LayerKind::Core,
+    LayerKind::Rows,
+    LayerKind::Instances,
+    LayerKind::Pins,
+    LayerKind::Blockages,
+    LayerKind::LogicalConnections,
+    LayerKind::Labels,
+    LayerKind::Density,
+];
+
+/// Visibility follows real protocol layers, independent of sample object classes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneVisibility {
+    visible: [bool; 9],
+}
+impl Default for SceneVisibility {
+    fn default() -> Self {
+        Self {
+            visible: [true, true, false, true, true, true, false, true, false],
+        }
+    }
+}
+impl SceneVisibility {
+    #[must_use]
+    pub const fn show(&self, layer: LayerKind) -> bool {
+        self.visible[layer.tag() as usize - 1]
+    }
+    pub fn set(&mut self, layer: LayerKind, visible: bool) {
+        self.visible[layer.tag() as usize - 1] = visible;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordError {
+    ReversedOrEmptyBounds,
+    LayerValueMismatch,
+    InvalidLabel,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SceneError {
+    WrongKey { expected: ViewKey, actual: ViewKey },
+    WrongTile { metadata: u64, geometry: u64 },
+    InvalidRecord { index: usize, reason: RecordError },
+}
+impl std::fmt::Display for SceneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongKey { .. } => f.write_str("tile does not belong to the displayed view"),
+            Self::WrongTile { .. } => f.write_str("tile identity does not match metadata"),
+            Self::InvalidRecord { index, reason } => {
+                write!(f, "tile record {index} is invalid: {reason:?}")
+            }
+        }
+    }
+}
+impl std::error::Error for SceneError {}
+
+/// Owns existing response credit. There is no second geometry or label cache.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    reply: ReplyHandle<TileReply>,
+    bounds: Option<Rect>,
+    density_unsupported: bool,
+}
+impl Scene {
+    /// Accept one complete correlated tile for the expected displayed key.
+    /// Rectangles are already oriented world DBU and are not transformed again.
+    ///
+    /// # Errors
+    /// Rejects mismatched identities, invalid bounds and inconsistent layer/value pairs.
+    pub fn from_tile(expected: ViewKey, reply: ReplyHandle<TileReply>) -> Result<Self, SceneError> {
+        for actual in [reply.tile.key, reply.metadata.key] {
+            if actual != expected {
+                return Err(SceneError::WrongKey { expected, actual });
+            }
+        }
+        if reply.tile.tile_id != reply.metadata.data.tile_id {
+            return Err(SceneError::WrongTile {
+                metadata: reply.metadata.data.tile_id,
+                geometry: reply.tile.tile_id,
+            });
+        }
+        let mut bounds: Option<Rect> = None;
+        let mut density_unsupported = false;
+        for (index, record) in reply.tile.records.iter().enumerate() {
+            let invalid = |reason| SceneError::InvalidRecord { index, reason };
+            let matched = match record.value {
+                RecordValue::Rectangle => matches!(
+                    record.layer,
+                    LayerKind::Die
+                        | LayerKind::Core
+                        | LayerKind::Rows
+                        | LayerKind::Instances
+                        | LayerKind::Pins
+                        | LayerKind::Blockages
+                ),
+                RecordValue::LogicalSegment => record.layer == LayerKind::LogicalConnections,
+                RecordValue::Label(offset) => {
+                    if label_at(&reply.tile.label_pool, offset).is_none() {
+                        return Err(invalid(RecordError::InvalidLabel));
+                    }
+                    record.layer == LayerKind::Labels
+                }
+                RecordValue::Density(_) => record.layer == LayerKind::Density,
+            };
+            if !matched {
+                return Err(invalid(RecordError::LayerValueMismatch));
+            }
+            if matches!(record.value, RecordValue::Density(_)) {
+                density_unsupported = true;
+                continue;
+            }
+            let [x0, y0, x1, y1] = record.coordinates;
+            if !matches!(record.value, RecordValue::LogicalSegment) && (x0 >= x1 || y0 >= y1) {
+                return Err(invalid(RecordError::ReversedOrEmptyBounds));
+            }
+            let rect = record_bounds(record);
+            bounds = Some(bounds.map_or(rect, |previous| union(previous, rect)));
+        }
+        Ok(Self {
+            reply,
+            bounds,
+            density_unsupported,
+        })
+    }
+    #[must_use]
+    pub fn key(&self) -> ViewKey {
+        self.reply.tile.key
+    }
+    /// Returned viewport geometry bounds, not an inferred full design or core.
+    #[must_use]
+    pub const fn bounds(&self) -> Option<Rect> {
+        self.bounds
+    }
+    #[must_use]
+    pub fn metadata(&self) -> &QueryResult<TileMetadata> {
+        &self.reply.metadata
+    }
+    #[must_use]
+    pub fn records(&self) -> &[TileRecord] {
+        &self.reply.tile.records
+    }
+    pub fn unsupported_layers(&self) -> impl Iterator<Item = LayerKind> {
+        self.density_unsupported
+            .then_some(LayerKind::Density)
+            .into_iter()
+    }
+    /// A pool entry at its canonical byte offset. No string is copied.
+    #[must_use]
+    pub fn label(&self, offset: u32) -> Option<&str> {
+        let mut pos = 0_usize;
+        let target = usize::try_from(offset).ok()?;
+        let pool = &self.reply.tile.label_pool;
+        while pos < target {
+            let len = pool.get(pos..pos.checked_add(2)?)?;
+            pos = pos.checked_add(2 + usize::from(u16::from_le_bytes([len[0], len[1]])))?;
+        }
+        if pos != target {
+            return None;
+        }
+        label_at(pool, offset)
+    }
+    pub(crate) fn record_label(&self, record: &TileRecord) -> Option<&str> {
+        let RecordValue::Label(offset) = record.value else {
+            return None;
+        };
+        label_at(&self.reply.tile.label_pool, offset)
+    }
+    /// Fixed layer order, then unchanged canonical source record order within each layer.
+    pub fn paint_records(&self) -> impl DoubleEndedIterator<Item = &TileRecord> {
+        LAYERS.into_iter().flat_map(|layer| {
+            self.records()
+                .iter()
+                .filter(move |record| record.layer == layer)
+        })
+    }
+    #[must_use]
+    pub fn pick(
+        &self,
+        point: [f64; 2],
+        tolerance: f64,
+        visible: &SceneVisibility,
+    ) -> Option<ObjectRef> {
+        if !point.iter().all(|v| v.is_finite()) || !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        self.paint_records().rev().find_map(|record| {
+            let object = record.object?;
+            if !visible.show(record.layer) || matches!(record.value, RecordValue::Density(_)) {
+                return None;
+            }
+            let contains = if matches!(record.value, RecordValue::LogicalSegment) {
+                segment_distance(record.coordinates, point) <= tolerance
+            } else {
+                record_bounds(record).contains(point)
+            };
+            contains.then_some(ObjectRef {
+                key: self.key(),
+                object,
+            })
+        })
+    }
+    /// Intersect visible records in paint order, returning each source identity once.
+    #[must_use]
+    pub fn pick_many(&self, area: Rect, visible: &SceneVisibility) -> Vec<ObjectRef> {
+        if ![
+            area.x,
+            area.y,
+            area.width,
+            area.height,
+            area.x + area.width,
+            area.y + area.height,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            || area.width <= 0.0
+            || area.height <= 0.0
+        {
+            return Vec::new();
+        }
+        let mut seen = BTreeSet::new();
+        self.paint_records()
+            .filter_map(|record| {
+                let object = record.object?;
+                if !visible.show(record.layer) || matches!(record.value, RecordValue::Density(_)) {
+                    return None;
+                }
+                let intersects = if matches!(record.value, RecordValue::LogicalSegment) {
+                    segment_intersects(record.coordinates, area)
+                } else {
+                    record_bounds(record).intersects(area)
+                };
+                (intersects && seen.insert(object)).then_some(ObjectRef {
+                    key: self.key(),
+                    object,
+                })
+            })
+            .collect()
+    }
+}
+fn label_at(pool: &[u8], offset: u32) -> Option<&str> {
+    let start = usize::try_from(offset).ok()?;
+    let bytes = pool.get(start..start.checked_add(2)?)?;
+    let len = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+    std::str::from_utf8(pool.get(start.checked_add(2)?..start.checked_add(2)?.checked_add(len)?)?)
+        .ok()
+}
+pub(crate) fn record_bounds(record: &TileRecord) -> Rect {
+    let [x0, y0, x1, y1] = record.coordinates.map(f64::from);
+    Rect {
+        x: x0.min(x1),
+        y: y0.min(y1),
+        width: (x1 - x0).abs(),
+        height: (y1 - y0).abs(),
+    }
+}
+fn union(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    Rect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
+    }
+}
+fn segment_distance(coordinates: [i32; 4], p: [f64; 2]) -> f64 {
+    let [x0, y0, x1, y1] = coordinates.map(f64::from);
+    Line::new((x0, y0), (x1, y1))
+        .nearest(Point::new(p[0], p[1]), 0.0)
+        .distance_sq
+        .sqrt()
+}
+fn segment_intersects(coordinates: [i32; 4], area: Rect) -> bool {
+    let [x0, y0, x1, y1] = coordinates.map(f64::from);
+    let mut lo: f64 = 0.0;
+    let mut hi: f64 = 1.0;
+    for (origin, delta, min, max) in [
+        (x0, x1 - x0, area.x, area.x + area.width),
+        (y0, y1 - y0, area.y, area.y + area.height),
+    ] {
+        if delta == 0.0 {
+            if origin < min || origin > max {
+                return false;
+            }
+        } else {
+            let a = (min - origin) / delta;
+            let b = (max - origin) / delta;
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+            if lo > hi {
+                return false;
+            }
+        }
+    }
+    true
+}
