@@ -103,7 +103,7 @@ A parsed text goes through the verifier of the Word IR. Its error rules are part
 | `WRD0104` | There is no combinational cycle. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
 | `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
-| `WRD0107` | A region tag names a declared region, and the ops of one region are in one module. |
+| `WRD0107` | A region tag names a declared region, the ops of one region are in one module, and in a working IR (not a golden copy) the region is not dissolved. |
 | `WRD0109` | An attribute fits its op: a `slice` inside its operand, a `replicate` count of at least 1, the reset value of an asynchronous reset is the result of a `const`. |
 | `WRD0112`, `WRD0114` | Module names are unique, and the hierarchy has no recursion. |
 | `WRD0115` | A constant fits its type. |
@@ -235,7 +235,7 @@ State ops are the sources of a module: their results are the present state, and 
 
 The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync and in the async form; in the async form the output is `r ? rv : state`. A free enable or reset keeps the bits on which both choices agree (the evaluator rule of `mux`).
 
-**`latch`.** Transparent while `en` is 1: the output is `d`. The examples follow the convention of the evaluator helper `latch_next`: within a step the output is already `en ? d : state`. While `en` is 0 the output holds the last value. Within a step, the output is `en ? d : state`, and the state becomes that output.
+**`latch`.** Transparent while `en` is 1: the output is `d`. While `en` is 0 the output holds the last value. Within a step, the output is `en ? d : state`, and the state becomes that output.
 
 **`clock_gate`.** `clk & latch(en | te)`, where the latch is transparent while `clk` is 0. `te` is required; tie it to `const 0` when there is none. The result is a clock, not data. A register clocked by the result of a gate takes its edge in a step exactly when `en | te` is 1 in that step, and holds its state otherwise; so a gate is a clock enable of the registers it drives. The latch holds `en | te` as sampled while the clock is low, so within a step the value that counts is the value of `en | te` before the rising edge.
 
@@ -270,7 +270,7 @@ int      = [ "-" ] , digit , { digit } ;
 - **Escapes.** A backslash quotes the next character of the name, so an identifier that holds a comma, a dot, a bracket or a backslash is not taken for syntax. The writer quotes exactly these five characters in an identifier. A trailing backslash that quotes nothing belongs to the identifier. `a\,b[3:0]` is one item with the identifier `a\,b` and one selector. `foo\[3\]` is a one-bit item whose identifier is `foo[3]`.
 - **Escaped identifiers of the RTL.** An escaped identifier of the RTL language (`\blk.c ` in IEEE 1800-2023, 5.6.1 [@ieee1800-2023]) has the identifier text that follows the backslash, up to the white space. Its characters are written with the quoting above: `\blk.c ` becomes `blk\.c`, and `\a[0] ` becomes `a\[0\]`, a scalar.
 - **Two escape levels.** The name is itself written inside a string of the text form, in which the backslash is quoted again. The name `blk\.c[3:0]` is written `"blk\\.c[3:0]"`, and the name `a\,b[1:0]` is written `"a\\,b[1:0]"`.
-- **Generate blocks.** A variable in a generate block has the block as a piece. A named block `g` of a loop is `g[k]` where `k` is the value of the loop variable of the iteration (it may be negative); a named block of an if or case generate is `g`. An unnamed generate construct is called `genblk<n>` where `n` is the 1-based number of the construct among all generate constructs of its scope, named or not, with leading zeros added to `n` while `genblk<n>` is already the name of a declaration of the scope (IEEE 1800-2023, 27.6 [@ieee1800-2023]); an unnamed loop gives `genblk<n>[k]`. In the module of the frontend test `gen_names` the constructs are a named loop `g`, an unnamed loop and an unnamed `if`: the variable `c` is `g[0].c` and `g[1].c`, `genblk2[0].c` and `genblk2[1].c` (the unnamed loop is the second construct), and `genblk3.c` (the third). A plain named block `blk` is the piece `blk` and does not count. Nested blocks add pieces: `g[1].h[0].c`.
+- **Generate blocks.** A variable in a generate block has the block as a piece. A named block `g` of a loop is `g[k]` where `k` is the value of the loop variable of the iteration (it may be negative); a named block of an if or case generate is `g`. An unnamed generate construct is called `genblk<n>` where `n` is the 1-based number of the construct among all generate constructs of its scope, named or not (a standalone named block counts too), with leading zeros added to `n` while `genblk<n>` is already the name of a declaration of the scope (IEEE 1800-2023, 27.6 [@ieee1800-2023]); an unnamed loop gives `genblk<n>[k]`. In the module of the frontend test `gen_names` the constructs are, in order, a plain named block `first`, a named loop `g`, an unnamed loop and an unnamed `if`. The variables are `first.d`, `g[0].c` and `g[1].c`, `genblk3[0].c` and `genblk3[1].c` (the unnamed loop is the third construct, because a plain named block counts like any other construct), and `genblk4.c`. Nested blocks add pieces: `g[1].h[0].c`.
 - **Static variables of procedures.** A variable declared in a block of a procedure that is static by default is a variable of the module, named by the path of the blocks: a named block `named` gives `named.d[3:0]`. A block without a name is named after its place in the source, `$b<file>_<offset>`: `<file>` is the number of the source file in the frontend exchange and `<offset>` the byte where the block starts in it, so the piece cannot be derived from the source text alone (`$b0_274.c[3:0]` is the variable `c` of the unnamed block that starts at byte 274 of file 0). The identifiers are quoted as above; `$` is an ordinary character.
 - **Redefined names.** The frontend gives every variable of a module a name of its own. A second declaration with a name that the module already has (an error of the RTL that the worker reports) gets the suffix `$redefined<k>` on its whole path, with `k` counting from 1: `c$redefined1[3:0]`.
 - **Struct members and interface instances.** A member of a struct variable is a piece after the variable (`s.f[3:0]`); an interface instance is a piece before the signal (`bus.data[7:0]`). An element of an array of interface instances carries its declared index on the instance piece (`bus[2].x[3:0]`). The identifiers are quoted as above.
@@ -292,7 +292,7 @@ The bit with the value index `b` (bit 0 is the least significant) of a register 
 | a struct member `s.f` of `logic [3:0]` and a bit `s.g` | `s.g` and `s.f[3:2]` | `s.g,s.f[3:2]` | `s.f[2]`, `s.f[3]`, `s.g` |
 | a variable `valid`, a vector `tag` of `ents[0]` | both | `ents[0].valid,ents[0].tag[3:0]` | `ents[0].tag[0]`, ..., `ents[0].tag[3]`, `ents[0].valid` |
 | `logic q` | one bit | `q` | `q` |
-| a loop variable of an unnamed generate | 4 bits | `genblk2[1].c[3:0]` | `genblk2[1].c[0]`, ..., `genblk2[1].c[3]` |
+| a loop variable of an unnamed generate | 4 bits | `genblk3[1].c[3:0]` | `genblk3[1].c[0]`, ..., `genblk3[1].c[3]` |
 | an escaped identifier `\a,b ` with a vector | 2 bits | `a\,b[1:0]` | `a\,b[0]`, `a\,b[1]` |
 | an escaped identifier `\foo[3] ` | one bit | `foo\[3\]` | `foo\[3\]` |
 
@@ -300,7 +300,7 @@ A type with no declared range counts as `[W-1:0]`, and a one-bit scalar has no s
 
 ## Examples
 
-Every example is an `sc.word` block and then an `expect` block with the result. The top module of an example is the last module of its block. A line `step n: ...` gives the values of the inputs of step `n` (steps count from 0, the clock input `clk` is not listed) and, after `->`, the value of every output in that step. The outputs of a step are read after the combinational logic has settled and before the clock edge that ends the step. Values are written in lower-case hex with `ceil(W/4)` digits, without `0x`. A digit is `x` only when all its bits (the bits within the width) have care 0 in the evaluator, and a reader may give any value there. Any other digit stands for defined bits of that value. An example never has a digit whose bits are partly defined; there is no form for it.
+Every example is an `sc.word` block and then an `expect` block with the result. The top module of an example is the last module of its block. A line `step n: ...` gives the values of the inputs of step `n` (steps count from 0, the clock input `clk` is not listed) and, after `->`, the value of every output in that step. The outputs of a step are read after the combinational logic has settled and before the clock edge that ends the step. Values are written in lower-case hex with `ceil(W/4)` digits, without `0x`. A bit is defined when the evaluator reports care 1 for it and its value is the same for every choice of the free values that the evaluator does not take (the initial state of registers and latches and the results of library instances). A digit is `x` only when none of its bits (the bits within the width) is defined; a reader may give any value there. Any other digit stands for defined bits of that value. An example never has a digit whose bits are partly defined; there is no form for it.
 
 Constants and widths:
 
@@ -844,7 +844,7 @@ module "top" {
   %2 = input "e" : i1
   %3 = reg "g[0].c[3:0]" %0, %1 : i4
   %4 = reg "g[1].c[3:0]" %0, %3 : i4
-  %5 = reg "genblk3.f" %0, %2 : i1
+  %5 = reg "genblk4.f" %0, %2 : i1
   output "a" %3
   output "b" %4
   output "f" %5

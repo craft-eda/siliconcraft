@@ -1009,17 +1009,19 @@ fn struct_member_initial_values_are_carried() {
 }
 
 /// Variable names in generate blocks are unique and say which iteration they belong to; an
-/// escaped identifier with a dot does not collide with a block.
+/// escaped identifier with a dot does not collide with a block. A plain named block before the
+/// unnamed constructs counts in their `genblk` numbers (`genblk3`, `genblk4`).
 #[test]
 fn generate_names_are_unique() {
     let ex = fixture("gen_names");
     let names: Vec<&str> = ex.modules[0].vars.iter().map(|v| v.name.as_str()).collect();
     for want in [
+        "first.d",
         "g[0].c",
         "g[1].c",
-        "genblk2[0].c",
-        "genblk2[1].c",
-        "genblk3.c",
+        "genblk3[0].c",
+        "genblk3[1].c",
+        "genblk4.c",
         "blk.c",
         "blk\\.c",
     ] {
