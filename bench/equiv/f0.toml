@@ -34,29 +34,17 @@
 #   as well.
 # - `parked` is a case in the mode of a later slice (several clocks, a latch that is not a
 #   clock gate, a falling clock edge, or a register clocked by a signal). Its other fields are
-#   filled as far as they apply; the rung does not run it and asserts no verdict.
+#   filled as far as they apply; its verdict lists stay empty, since the rung does not run it.
 #
-# Constructs that no listed mapping task names (each is stated in the commit message):
-# - `do ... while` (`loops`): Task 26c lists `for`, `while`, `repeat` and `foreach`.
-# - the system functions `$countones`, `$onehot`, `$onehot0` (`ops_logic`) and `$signed`,
-#   `$unsigned` (`ops_arith`): Task 22a names no system function.
-# - a `case` without `default` whose items cover every value of a two-state selector
-#   (`case_inside_value_range.full`, `static_case_decoder.y`): not an inferred latch, the
-#   fall-through is unreachable (Tasks 26a and 26d).
-# - a `?:` or `if` whose condition is a constant, with a dead arm that reads the variable being
-#   assigned (`cond_const_arms`, `cond_dead_arm`): the arm must not be mapped (Tasks 22a, 26a).
-# - an asynchronous reset branch under `unique case` or `unique if` without `default` or `else`,
-#   whose arms agree (`ff_reset_unique_equal`): Task 26b does not say what the violation path
-#   is.
-# - an `output logic` variable that is a plain copy of a tri-state net (`tristate.rd`): by the z
-#   rules of Task 35 its gold drive is 1 and the Word IR enable is `en`, so `rd.en` differs.
-# - unpacked array ports of the top module (`loops.v`, `seq_names.mem`, `stream_select.m`): one
-#   port per element, named by its declared index, as the Word IR has them.
-# - procedural blocks, ports and static block variables inside an interface (`iface_pass`,
-#   `iface_ports`, `iface_static`): Task 31 does not list them.
-# - a hierarchical reference into another instance inside an ignored construct
-#   (`hier_ref_ignored`): Task 34's ignoring must run before Task 22b's `EQV0113`.
-# - a zero replication count in a concatenation (`zero_repl`, Task 22a).
+# Constructs the mapping tasks cover on purpose, with the cases that need them: `do ... while`
+# (`loops`, Task 26c); `$countones`, `$onehot`, `$onehot0`, `$signed`, `$unsigned` and zero
+# replication (`ops_logic`, `ops_arith`, `zero_repl`, Task 22a); a complete `case` without
+# `default` (`case_inside_value_range`, `static_case_decoder`, Task 26a); a constant `?:` or `if`
+# with a dead arm (`cond_const_arms`, `cond_dead_arm`, Tasks 22a and 26a); `unique` forms in a
+# reset branch (`ff_reset_unique_equal`, Task 26b); unpacked array ports of the top module
+# (`loops`, `seq_names`, `stream_select`, Task 33); processes, ports and statics in interfaces
+# (`iface_pass`, `iface_ports`, `iface_static`, Task 31); references inside ignored constructs
+# (`hier_ref_ignored`, Task 22b).
 
 [corpus]
 dir = "crates/sc-frontend/tests/rtl"
@@ -1129,10 +1117,9 @@ mapping = ["expr:22a", "hier:22b"]
 equivalent = ["y:1"]
 vacuous = []
 
-# `bus` is a net that is z when `en` is 0. `rd` is an `output logic` copy of `bus`: by the z
-# rules a variable is never z, so gold `rd` is x (not z) when `en` is 0, and the second bad
-# `rd.en` compares a gold drive of 1 with the Word IR enable `en`. Listed `equivalent` as
-# intended; read literally the rule gives `different` for `rd.en`.
+# `bus` is a net that is z when `en` is 0. `rd` is an `output logic` copy of `bus`; a variable
+# assigned continuously from a net keeps the net's drive and enable (Task 35), so `rd.en` is
+# `equivalent`.
 [[case]]
 name = "tristate"
 top = "tristate"
