@@ -10,6 +10,7 @@ mod cmd;
 mod codelinks;
 #[cfg(test)]
 mod codes;
+mod conflict;
 mod corpus;
 mod coverage;
 mod docs;
