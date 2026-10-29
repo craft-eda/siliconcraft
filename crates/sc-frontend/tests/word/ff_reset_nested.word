@@ -1,0 +1,19 @@
+sc.word 1
+module "ff_reset_nested" {
+  %0 = input "clk" : i1 loc "ff_reset_nested.sv" 389..392
+  %1 = input "rst_n" : i1 loc "ff_reset_nested.sv" 417..422
+  %2 = input "d" : i4 loc "ff_reset_nested.sv" 447..448
+  %3 = const 0x7 : i4 loc "ff_reset_nested.sv" 726..730
+  %4 = const 0x2 : i4 loc "ff_reset_nested.sv" 777..781
+  %5 = const 0xc : i4 loc "ff_reset_nested.sv" 894..898
+  %6 = const 0x3 : i4 loc "ff_reset_nested.sv" 1016..1020
+  %7 = not %1 : i1 loc "ff_reset_nested.sv" 566..1142
+  %8 = reg "x_q[3:0]" %0, %2 rst async %7, %3 : i4 loc "ff_reset_nested.sv" 566..1142
+  %9 = reg "y_q[3:0]" %0, %2 rst async %7, %4 : i4 loc "ff_reset_nested.sv" 566..1142
+  %10 = reg "z_q[3:0]" %0, %2 rst async %7, %5 : i4 loc "ff_reset_nested.sv" 566..1142
+  %11 = reg "v_q[3:0]" %0, %2 rst async %7, %6 : i4 loc "ff_reset_nested.sv" 566..1142
+  output "x_q" %8 loc "ff_reset_nested.sv" 473..476
+  output "y_q" %9 loc "ff_reset_nested.sv" 501..504
+  output "z_q" %10 loc "ff_reset_nested.sv" 529..532
+  output "v_q" %11 loc "ff_reset_nested.sv" 557..560
+}

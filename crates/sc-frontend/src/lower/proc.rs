@@ -13,10 +13,11 @@
 //! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
 //!   the event whose signal the outer `if` of the body does not test. A second event is an
 //!   asynchronous reset: the outer `if` tests it with the polarity of its edge, its first
-//!   branch is straight-line constant assignments, and the variables that it assigns are
-//!   registers with that reset; the variables that only the other branch assigns hold their
-//!   value while the reset is active. Synchronous resets and enables stay as muxes in front
-//!   of the register input.
+//!   branch runs like any other (`if`, `case`, loops and calls fold or unroll) and must give
+//!   every variable that it assigns one constant on every path, and those variables are
+//!   registers with that reset; the variables that only the other branch assigns, or that
+//!   the folded reset branch does not reach, hold their value while the reset is active.
+//!   Synchronous resets and enables stay as muxes in front of the register input.
 
 #![allow(
     clippy::many_single_char_names,
@@ -35,10 +36,10 @@ use super::expr::support::{expr_kids, expr_node, kval, value_width};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
-use super::stmt::{Exec, Undef, effects};
+use super::stmt::{Exec, Undef};
 use crate::codes::{
-    RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0221,
-    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, WIDTH_RULE,
+    RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0235,
+    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
@@ -780,54 +781,6 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
     }
 }
 
-/// Checks that the reset branch `s` is straight-line plain assignments.
-fn check_reset_branch(cx: &Cx<'_>, s: u32) -> R<()> {
-    let mut stack = vec![s];
-    while let Some(i) = stack.pop() {
-        let node = stmt_at(cx, i)?;
-        let (span, what): (Span, &str) = match node {
-            // An ignored construct is skipped, with its note, as everywhere else.
-            Stmt::Empty { .. } | Stmt::Unsupported { .. } => continue,
-            Stmt::Block { items, .. } => {
-                stack.extend(items.iter().rev());
-                continue;
-            }
-            Stmt::Expr { e, span } => match expr_node(cx, *e)? {
-                Expr::Assign { lhs, op: None, .. } if effects(cx, *e)?.len() == 1 => {
-                    if written(cx, *lhs)?.iter().any(|w| !w.exact) {
-                        (*span, "an assignment with a computed index")
-                    } else {
-                        continue;
-                    }
-                }
-                Expr::Assign { op: Some(_), .. } => (*span, "a compound assignment"),
-                Expr::Call { .. } => (*span, "a subroutine call"),
-                _ => (*span, "an expression that is not a plain assignment"),
-            },
-            Stmt::Local { span, .. } => (*span, "a declaration"),
-            Stmt::If { span, .. } => (*span, "an `if`"),
-            Stmt::Case { span, .. } => (*span, "a `case`"),
-            Stmt::For { span, .. }
-            | Stmt::Repeat { span, .. }
-            | Stmt::While { span, .. }
-            | Stmt::DoWhile { span, .. }
-            | Stmt::Foreach { span, .. } => (*span, "a loop"),
-            Stmt::Break { span } | Stmt::Continue { span } | Stmt::Return { span, .. } => {
-                (*span, "a `break`, `continue` or `return`")
-            }
-        };
-        return Err(err(
-            cx,
-            RTL0221,
-            &span,
-            format!(
-                "the reset branch holds {what}; it must be plain assignments of constants to variables"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
 /// extension or slice of constants.
 fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
@@ -857,6 +810,12 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
+                    // A select between two arms that are the same constant is that constant,
+                    // whatever the select is; the select itself is not looked at.
+                    OpKind::Mux => {
+                        steps.push(Step::Exit(x));
+                        steps.extend(ir.op_args(o).into_iter().skip(1).map(Step::Enter));
+                    }
                     _ => return None,
                 }
             }
@@ -875,6 +834,13 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                             lsb_first.extend(bits_of(vals.get(a)?));
                         }
                         lsb_first
+                    }
+                    OpKind::Mux => {
+                        let (t, f) = (bits_of(get(1)?), bits_of(get(2)?));
+                        if t != f {
+                            return None;
+                        }
+                        t
                     }
                     OpKind::Replicate => {
                         let one = bits_of(get(0)?);
@@ -1070,16 +1036,33 @@ fn ff(
     let limit = cx.opts.unroll_limit;
     let mut reset_state = None;
     if let Some(rs) = reset_stmt {
-        check_reset_branch(cx, rs)?;
         let mut ex = Exec::new(&mut *d, layouts, limit, false);
         ex.run(cx, rs)?;
         let done = ex.finish();
         cx.fold.peak_run(done.iters, done.calls);
         undefined_reads(cx, &done.undef, &done.xz_cases);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
-        // Every variable of the branch gets a constant.
+        // Every variable that the procedure drives gets one constant on every path. The locals
+        // of the branch (loop variables, temporaries) are no registers and are not checked.
+        let driven: BTreeSet<u32> = ivs.iter().map(|r| r.0).collect();
         for (var, s) in done.st.cur.iter() {
-            if s.asg != Cond::Always || fold_bits(cx, s.value).is_none() {
+            if !driven.contains(&var) {
+                continue;
+            }
+            if s.asg != Cond::Always {
+                return Err(err(
+                    cx,
+                    RTL0262,
+                    &span,
+                    format!(
+                        "the reset branch assigns bits [{}:{}] of `{}` on some paths only; a register with an asynchronous reset needs one constant on every path",
+                        s.hi - 1,
+                        s.lo,
+                        var_name(cx, var)
+                    ),
+                ));
+            }
+            if fold_bits(cx, s.value).is_none() {
                 return Err(err(
                     cx,
                     RTL0206,
@@ -1139,7 +1122,6 @@ fn ff(
     };
     let empty = VarMap::new();
     let reset_map = reset_state.as_ref().unwrap_or(&empty);
-    let mut used: BTreeSet<ValueId> = BTreeSet::new();
     for &(var, lo, hi) in ivs {
         // The ends of every range of the reset and of the next state cut the variable.
         let mut bs: Vec<u32> = vec![lo, hi];
@@ -1229,7 +1211,6 @@ fn ff(
                         _ => None,
                     };
                     let value = if let Some(v) = reuse {
-                        used.insert(v);
                         v
                     } else {
                         let mut bits: Vec<bool> = Vec::new();
@@ -1299,17 +1280,6 @@ fn ff(
         {
             regs.insert(var);
         }
-    }
-    // The constants of the reset branch that no register took as its reset value are dead.
-    let dead: Vec<sc_word::OpId> = reset_map
-        .iter()
-        .map(|(_, s)| s)
-        .filter(|s| !used.contains(&s.value))
-        .map(|s| cx.ir.value_op(s.value))
-        .filter(|o| cx.ir.op_kind(*o) == OpKind::Const)
-        .collect();
-    if !dead.is_empty() {
-        cx.ir.kill_ops(&dead)?;
     }
     Ok(())
 }

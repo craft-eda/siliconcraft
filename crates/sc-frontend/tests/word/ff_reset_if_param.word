@@ -1,0 +1,44 @@
+sc.word 1
+module "ff_reset_if_param_leaf" {
+  %0 = input "clk" : i1 loc "ff_reset_if_param.sv" 407..410
+  %1 = input "rst_n" : i1 loc "ff_reset_if_param.sv" 435..440
+  %2 = input "d" : i8 loc "ff_reset_if_param.sv" 465..466
+  %3 = const 0x5a : i8 loc "ff_reset_if_param.sv" 652..657
+  %4 = const 0xff : i8 loc "ff_reset_if_param.sv" 712..717
+  %5 = not %1 : i1 loc "ff_reset_if_param.sv" 556..824
+  %6 = reg "a_q[7:0]" %0, %2 rst async %5, %3 : i8 loc "ff_reset_if_param.sv" 556..824
+  %7 = mux %5, %8, %2 : i8 loc "ff_reset_if_param.sv" 556..824
+  %8 = reg "b_q[7:0]" %0, %7 : i8 loc "ff_reset_if_param.sv" 556..824
+  %9 = reg "c_q[7:0]" %0, %2 rst async %5, %4 : i8 loc "ff_reset_if_param.sv" 556..824
+  output "a_q" %6 loc "ff_reset_if_param.sv" 491..494
+  output "b_q" %8 loc "ff_reset_if_param.sv" 519..522
+  output "c_q" %9 loc "ff_reset_if_param.sv" 547..550
+}
+module "ff_reset_if_param_leaf__1" {
+  %0 = input "clk" : i1 loc "ff_reset_if_param.sv" 407..410
+  %1 = input "rst_n" : i1 loc "ff_reset_if_param.sv" 435..440
+  %2 = input "d" : i8 loc "ff_reset_if_param.sv" 465..466
+  %3 = const 0x3c : i8 loc "ff_reset_if_param.sv" 677..682
+  %4 = const 0x0 : i8 loc "ff_reset_if_param.sv" 737..742
+  %5 = not %1 : i1 loc "ff_reset_if_param.sv" 556..824
+  %6 = mux %5, %7, %2 : i8 loc "ff_reset_if_param.sv" 556..824
+  %7 = reg "a_q[7:0]" %0, %6 : i8 loc "ff_reset_if_param.sv" 556..824
+  %8 = reg "b_q[7:0]" %0, %2 rst async %5, %3 : i8 loc "ff_reset_if_param.sv" 556..824
+  %9 = reg "c_q[7:0]" %0, %2 rst async %5, %4 : i8 loc "ff_reset_if_param.sv" 556..824
+  output "a_q" %7 loc "ff_reset_if_param.sv" 491..494
+  output "b_q" %8 loc "ff_reset_if_param.sv" 519..522
+  output "c_q" %9 loc "ff_reset_if_param.sv" 547..550
+}
+module "ff_reset_if_param" {
+  %0 = input "clk" : i1 loc "ff_reset_if_param.sv" 971..974
+  %1 = input "rst_n" : i1 loc "ff_reset_if_param.sv" 999..1004
+  %2 = input "d" : i8 loc "ff_reset_if_param.sv" 1029..1030
+  %3, %4, %5 = inst "ff_reset_if_param_leaf" "u0" (%0, %1, %2) : i8, i8, i8 loc "ff_reset_if_param.sv" 1221..1327
+  %6, %7, %8 = inst "ff_reset_if_param_leaf__1" "u1" (%0, %1, %2) : i8, i8, i8 loc "ff_reset_if_param.sv" 1398..1504
+  output "a0" %3 loc "ff_reset_if_param.sv" 1055..1057
+  output "b0" %4 loc "ff_reset_if_param.sv" 1082..1084
+  output "c0" %5 loc "ff_reset_if_param.sv" 1109..1111
+  output "a1" %6 loc "ff_reset_if_param.sv" 1136..1138
+  output "b1" %7 loc "ff_reset_if_param.sv" 1163..1165
+  output "c1" %8 loc "ff_reset_if_param.sv" 1190..1192
+}

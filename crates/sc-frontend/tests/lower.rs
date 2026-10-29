@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 138] = [
+const RECORDED: [&str; 146] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -35,6 +35,14 @@ const RECORDED: [&str; 138] = [
     "dpi",
     "enum_default_pattern",
     "ff_async_reset",
+    "ff_reset_for_array",
+    "ff_reset_if_param",
+    "ff_reset_if_same",
+    "ff_reset_if_signal",
+    "ff_reset_nested",
+    "ff_reset_partial_hold",
+    "ff_reset_partial_signal",
+    "ff_reset_sync_forms",
     "ff_sync_reset",
     "functions",
     "gen_names",
@@ -166,11 +174,13 @@ const RECORDED: [&str; 138] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 60] = [
+const NO_GOLDEN: [(&str, &str); 62] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
     ("enum_default_pattern", "exchange:NoImplicitConversion"),
+    ("ff_reset_if_signal", "RTL0206"),
+    ("ff_reset_partial_signal", "RTL0262"),
     ("hier_ref_down", "exchange:HierarchicalReference"),
     ("hier_ref_up", "exchange:HierarchicalReference"),
     ("hier_ref_write", "exchange:HierarchicalReference"),

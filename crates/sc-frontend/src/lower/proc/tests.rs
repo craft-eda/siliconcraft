@@ -21,8 +21,8 @@ use super::super::eval::{Built, Dc, OPTS, Storage, eval_state, signed};
 use super::super::{LowerOptions, Lowered, lower};
 use crate::codes::{
     JUMP_OUTSIDE, RTL0202, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0209, RTL0210, RTL0211,
-    RTL0215, RTL0218, RTL0219, RTL0220, RTL0221, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238,
-    RTL0239, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0301,
+    RTL0215, RTL0218, RTL0219, RTL0220, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238, RTL0239,
+    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0262, RTL0301,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{
@@ -30,6 +30,7 @@ use crate::exchange::model::{
     Timing, UnaryOp, VarKind,
 };
 
+mod reset;
 mod shared;
 
 fn lowered(ex: &Exchange) -> Lowered {
@@ -1187,27 +1188,8 @@ fn reset_polarity_mismatch_is_rtl0220() {
 }
 
 #[test]
-fn nested_if_in_reset_is_rtl0221() {
-    // if (!rst_n) begin if (en) q <= 0; end else q <= d;
-    let ex = async_ff(
-        Edge::Neg,
-        true,
-        not_of,
-        |m, v| {
-            let z = kw(m, 4, "0");
-            let s = nba(m, v.q, z);
-            let en = rd(m, v.en);
-            m.stmt_if(en, s, None)
-        },
-        q_next_d,
-    );
-    let d = one_error(&ex);
-    assert_eq!(d.code(), RTL0221);
-    assert_eq!(
-        d.message,
-        "the reset branch holds an `if`; it must be plain assignments of constants to variables"
-    );
-    // A compound assignment and a loop are no plain assignments either.
+fn compound_assignment_in_reset_reads_the_register_and_is_rtl0206() {
+    // if (!rst_n) q += 1; the value reads q, which is no constant.
     let ex = async_ff(
         Edge::Neg,
         true,
@@ -1229,8 +1211,11 @@ fn nested_if_in_reset_is_rtl0221() {
         q_next_d,
     );
     let d = one_error(&ex);
-    assert_eq!(d.code(), RTL0221);
-    assert!(d.message.contains("a compound assignment"), "{}", d.message);
+    assert_eq!(d.code(), RTL0206);
+    assert_eq!(
+        d.message,
+        "the reset branch assigns bits [3:0] of `q` a value that is not a constant"
+    );
 }
 
 #[test]

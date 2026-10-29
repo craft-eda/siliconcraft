@@ -131,8 +131,6 @@ pub const RTL0218: Code = Code::error("RTL0218");
 pub const RTL0219: Code = Code::error("RTL0219");
 /// The reset test does not match the edge of the asynchronous control.
 pub const RTL0220: Code = Code::error("RTL0220");
-/// A reset branch is not straight-line constant assignments.
-pub const RTL0221: Code = Code::error("RTL0221");
 /// A variable has more storage than one Word IR value holds.
 pub const RTL0222: Code = Code::error("RTL0222");
 /// A form is not a value or a target that the expression lowering accepts.
@@ -212,6 +210,8 @@ pub const RTL0260: Code = Code::note("RTL0260");
 /// The data of a tri-state output of an instance, merged with other drivers, reads an input
 /// port whose connection reads a net that can be z.
 pub const RTL0261: Code = Code::error("RTL0261");
+/// The reset branch of a register assigns a variable on some paths only.
+pub const RTL0262: Code = Code::error("RTL0262");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -580,7 +580,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0206,
         summary: "asynchronous reset value not constant",
-        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
+        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant, once the branch has run: it reads a signal or a register, or an `if` or `case` on a signal gives the variable different constants on different paths. The branch may hold `if`, `case`, loops and calls; they run, and a condition or bound that is a constant or a parameter is folded. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
     },
     CodeInfo {
         code: RTL0207,
@@ -646,11 +646,6 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0220,
         summary: "reset test does not match the asynchronous control",
         explanation: "A register has an asynchronous control in its event list, and the outer `if` of the body does not test that signal as a plain test with the level of its edge. `negedge rst_n` needs `if (!rst_n)` or `if (rst_n == 0)`, and `posedge rst` needs `if (rst)`. The message says what the test does. Write the reset test first, with the level of the edge. Severity: error.",
-    },
-    CodeInfo {
-        code: RTL0221,
-        summary: "reset branch is not straight-line constant assignments",
-        explanation: "The reset branch of a register (the first branch of its outer `if`) holds something other than assignments of values to variables or constant selects of them: an `if`, a `case`, a loop, a call, a compound assignment or a computed index. The asynchronous reset of a Word IR register has a fixed value per bit, so the branch must be a list of plain assignments. The message names the construct. Write the reset branch as plain assignments, and move the logic to the other branch. Severity: error.",
     },
     CodeInfo {
         code: RTL0222,
@@ -826,6 +821,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0261,
         summary: "data of a tri-state output of an instance reads a net that can be z",
         explanation: "One of several tri-state drivers of a net is an output of an instance whose module exports its enable (see `RTL0246`), and the data of that output, through the continuous assignments of the module, reads an input port whose connection reads a net that can be z: a net with undriven bits, a tri-state driver, or an assignment that reads such a net. Where that driver is enabled it drives z, which Table 6-2 of IEEE 1800-2023 treats as no driver, and the two-state data of the merge cannot say so. The enable of the output and the inputs that reach the data only through a procedure or a variable are not checked. The message names the instance, the net it drives, the input port and the net that its connection reads. Connect the port to a net that is never z, or read it through a variable in the module. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0262,
+        summary: "reset branch assigns a variable on some paths only",
+        explanation: "The reset branch of a register with an asynchronous control assigns a variable on some paths of an `if`, `case` or loop that depend on a signal, and not on the others: `if (!rst_n) begin if (en) q <= 0; end`. IEEE 1800-2023 says that the process runs when an event of its list occurs (9.4.2, page 232) and that a nonblocking assignment that does not run leaves the variable as it was (10.4.2, page 252, 12.4, page 315), so `q` resets to 0 at an event where `en` is 1 and holds where it is 0. A Word IR register resets to a constant whenever its asynchronous control is active, with no condition, and a hold under a condition in front of the register would act at clock edges only. The tool does not lower a register whose reset depends on a signal in that way. Conditions that are constants or parameters fold, and a variable that the folded branch does not assign is a register that holds while the reset is active. The message names the variable and its bits. Assign the variable on every path of the reset branch, or move the condition out of the reset branch. Severity: error.",
     },
     CodeInfo {
         code: RTL0241,
@@ -1087,7 +1087,6 @@ mod tests {
             (RTL0218, "error"),
             (RTL0219, "error"),
             (RTL0220, "error"),
-            (RTL0221, "error"),
             (RTL0222, "error"),
             (RTL0223, "error"),
             (RTL0224, "error"),
@@ -1127,6 +1126,7 @@ mod tests {
             (RTL0259, "note"),
             (RTL0260, "note"),
             (RTL0261, "error"),
+            (RTL0262, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
