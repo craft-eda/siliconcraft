@@ -47,6 +47,58 @@ pub struct ObjectSummary {
     pub name: String,
 }
 
+/// A master reference in the namespace of its owning design or library set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PropertyMaster {
+    Module { raw: u32, name: String },
+    LibraryCell { raw: u32, name: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyStatus {
+    Unplaced,
+    Placed,
+    Fixed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyOrientation {
+    N,
+    S,
+    E,
+    W,
+    Fn,
+    Fs,
+    Fe,
+    Fw,
+}
+
+/// A single instance property, in deterministic page order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "property",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Property {
+    Name(String),
+    Master(PropertyMaster),
+    Location { x: i32, y: i32 },
+    Orientation(PropertyOrientation),
+    Status(PropertyStatus),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropertyPage {
+    pub object: ObjectId,
+    pub properties: Vec<Property>,
+}
+
 /// Successful writes expose only their accepted complete view identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

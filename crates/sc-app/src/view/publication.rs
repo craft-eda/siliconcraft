@@ -2,7 +2,7 @@
 
 use std::alloc::Layout;
 use std::sync::{
-    Arc, Condvar, Mutex, MutexGuard, TryLockError,
+    Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -81,6 +81,7 @@ pub struct PublishedView {
     key: ViewKey,
     kind: PublicationKind,
     snapshot: Arc<Snapshot>,
+    budget: Weak<Shared>,
 }
 impl PublishedView {
     #[must_use]
@@ -99,6 +100,10 @@ impl PublishedView {
     #[must_use]
     pub(crate) fn snapshot(&self) -> &Snapshot {
         &self.snapshot
+    }
+
+    pub(crate) fn matches_budget(&self, budget: &ViewBudget) -> bool {
+        self.budget.ptr_eq(&Arc::downgrade(&budget.shared))
     }
 }
 struct Candidate {
@@ -308,7 +313,60 @@ impl Drop for ViewPublisher {
 pub struct ViewCatalog {
     shared: Arc<Shared>,
 }
+
+/// Credit shared with snapshot publication for query allocations.
+#[derive(Clone)]
+pub struct ViewBudget {
+    shared: Arc<Shared>,
+}
+
+/// Credit held until the allocation it covers is destroyed.
+pub struct ViewReservation {
+    shared: Arc<Shared>,
+    bytes: usize,
+}
+
+impl ViewBudget {
+    /// Current unused credit. Concurrent reservations may change this value.
+    #[must_use]
+    pub fn available_bytes(&self) -> usize {
+        self.shared
+            .budget
+            .saturating_sub(self.shared.bytes.load(Ordering::Acquire))
+    }
+
+    /// Reserve a conservative requested-allocation bound before allocating.
+    ///
+    /// # Errors
+    /// Returns resource exhaustion when the shared budget has insufficient credit.
+    pub fn reserve(&self, bytes: usize) -> Result<ViewReservation, ViewError> {
+        if !claim(&self.shared.bytes, bytes, self.shared.budget) {
+            return Err(error(
+                ErrorKind::ResourceExhausted,
+                "view byte budget exhausted",
+            ));
+        }
+        Ok(ViewReservation {
+            shared: Arc::clone(&self.shared),
+            bytes,
+        })
+    }
+}
+
+impl Drop for ViewReservation {
+    fn drop(&mut self) {
+        self.shared.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
 impl ViewCatalog {
+    /// Returns the same byte budget used by publication.
+    #[must_use]
+    pub fn budget(&self) -> ViewBudget {
+        ViewBudget {
+            shared: Arc::clone(&self.shared),
+        }
+    }
     /// Construct a catalog and its single producer.
     ///
     /// # Errors
@@ -563,7 +621,7 @@ fn expire(s: &Shared, state: &mut State) {
         .leases
         .retain(|e| !closed && e.reset == reset && now < e.deadline);
 }
-fn worker_loop(s: &Shared, anchors: &mut Vec<Anchor>) {
+fn worker_loop(s: &Arc<Shared>, anchors: &mut Vec<Anchor>) {
     loop {
         for slot in &s.slots {
             let candidate = lock(slot).take();
@@ -572,6 +630,7 @@ fn worker_loop(s: &Shared, anchors: &mut Vec<Anchor>) {
                     key: candidate.key,
                     kind: candidate.kind,
                     snapshot: candidate.snapshot,
+                    budget: Arc::downgrade(s),
                 });
                 let mut state = lock(&s.state);
                 expire(s, &mut state);
