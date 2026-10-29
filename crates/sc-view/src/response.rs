@@ -47,6 +47,48 @@ pub struct ObjectSummary {
     pub name: String,
 }
 
+/// Why a table object cannot be assigned one path from the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathUnavailable {
+    NoTop,
+    Unreachable,
+    SharedOrCyclic,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ObjectPath {
+    Available { path: String },
+    Unavailable { reason: PathUnavailable },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryUnavailable {
+    Unplaced,
+    MissingMaster,
+    AggregateUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ObjectGeometry {
+    Available { bounds: [i32; 4] },
+    Unavailable { reason: GeometryUnavailable },
+}
+
+/// A real selectable table row. Display paths never replace raw identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionObject {
+    pub object: ObjectId,
+    pub name: String,
+    pub bit: Option<i32>,
+    pub path: ObjectPath,
+    pub geometry: ObjectGeometry,
+}
+
 /// A master reference in the namespace of its owning design or library set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

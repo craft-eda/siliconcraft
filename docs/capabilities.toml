@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Wire codec, bounded in-process snapshot leases, real geometry tiles and instance properties; no transport or GUI connection"
+note = "Wire codec, bounded in-process snapshot leases, real geometry tiles, instance properties, hierarchy and name search; no transport or GUI connection"
 
 [[capability]]
 area = "GUI and visualisation"

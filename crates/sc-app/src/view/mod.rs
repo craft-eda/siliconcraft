@@ -1,8 +1,11 @@
 //! Session view projections.
 
+pub mod hierarchy;
 pub mod history;
 pub mod properties;
 mod scene;
+pub mod search;
+mod selection;
 pub use scene::{SceneIndex, TileData, TileOutput};
 
 mod publication;

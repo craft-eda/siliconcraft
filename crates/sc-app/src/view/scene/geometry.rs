@@ -259,6 +259,24 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
     }
 }
 
+/// Reuses the scene's checked size/orientation transform for a validated row.
+pub(in crate::view) fn instance_box(
+    d: &Design,
+    inst: u32,
+    job: &Job,
+) -> Result<Option<Rect>, ViewError> {
+    if *d.insts.status.get(inst) == PlaceStatus::Unplaced {
+        return Ok(None);
+    }
+    Projection {
+        design: d,
+        job,
+        emit: |_| Ok(()),
+        availability: Availability::default(),
+    }
+    .instance_box(inst)
+}
+
 pub(super) fn enumerate(
     d: &Design,
     job: &Job,

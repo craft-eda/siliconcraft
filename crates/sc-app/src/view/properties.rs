@@ -17,8 +17,8 @@ use std::{fmt, ops::Deref};
 
 /// A result that holds its allocation credit for its lifetime.
 pub struct ViewOutput<T> {
-    data: T,
-    _credit: ViewReservation,
+    pub(super) data: T,
+    pub(super) _credit: ViewReservation,
 }
 impl<T> Deref for ViewOutput<T> {
     type Target = T;

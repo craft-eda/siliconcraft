@@ -536,3 +536,18 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 [rust-smallsort]
 title = "The Rust standard library: small slice sorting"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/sort/shared/smallsort.rs"
+
+[mit-bfs]
+authors = ["Erik Demaine"]
+title = "Lecture 13: Breadth-First Search (BFS)"
+venue = "MIT OpenCourseWare, Introduction to Algorithms"
+year = 2011
+url = "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/resources/lecture-13-breadth-first-search-bfs/"
+
+[petgraph-083]
+title = "petgraph 0.8.3"
+url = "https://docs.rs/crate/petgraph/0.8.3"
+
+[petgraph-project]
+title = "petgraph: Graph data structure library for Rust"
+url = "https://github.com/petgraph/petgraph"
