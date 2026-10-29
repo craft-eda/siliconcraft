@@ -79,7 +79,7 @@ impl Limits {
     fn validate_relationships(&self) -> Result<(), ViewError> {
         for (field, valid) in [
             ("json_bytes", self.json_bytes <= self.frame_bytes),
-            ("frame_bytes", u32::try_from(self.frame_bytes).is_ok()),
+            ("frame_bytes", self.frame_bytes <= 8_388_608),
             (
                 "prefetch_requests",
                 self.prefetch_requests <= self.tile_requests,

@@ -99,7 +99,7 @@ pub struct ObjectRef {
     pub object: ObjectId,
 }
 
-/// Request identity within one connection.
+/// Request identity within one connection. Zero is reserved for notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
 

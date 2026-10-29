@@ -1,10 +1,103 @@
+use sc_view::Validate;
 use sc_view::error::{ErrorKind, ViewError};
 use sc_view::identity::{ObjectId, ObjectKind};
 use sc_view::limits::{LimitConfig, Limits};
 use sc_view::request::{Hello, Request, SearchQuery, TileQuery};
 use sc_view::{SessionId, ViewKey};
-use sc_view::{Validate, decode_params};
 use serde_json::json;
+
+fn decode_params<T: serde::de::DeserializeOwned + Validate>(json: &str) -> Result<T, ViewError> {
+    sc_view::decode_params(json, &Limits::default())
+}
+
+#[test]
+fn cancel_requires_nonzero_request_id() -> Result<(), Box<dyn std::error::Error>> {
+    use sc_view::request::CancelQuery;
+    invalid::<CancelQuery>(&json!({"request":0}), "nonzero");
+    for id in [1, u64::MAX] {
+        assert_eq!(
+            decode_params::<CancelQuery>(&json!({"request":id}).to_string())?
+                .request
+                .0,
+            id
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn resolved_policy_controls_request_bounds() -> Result<(), Box<dyn std::error::Error>> {
+    use sc_view::decode_params as decode_params_with_limits;
+    let limits = LimitConfig {
+        json_bytes: Some(256),
+        string_bytes: Some(4),
+        page_client_request: Some(2),
+        page_server_max: Some(2),
+        tile_records: Some(2),
+        ..Default::default()
+    }
+    .resolve()?
+    .limits;
+    for (wire, field) in [
+        (
+            json!({"lease":1,"key":key_json(),"text":"abcde","limit":1}),
+            "text",
+        ),
+        (
+            json!({"lease":1,"key":key_json(),"text":"ok","limit":3}),
+            "limit",
+        ),
+    ] {
+        let err = decode_params_with_limits::<SearchQuery>(&wire.to_string(), &limits).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidParams);
+        assert!(err.message.contains(field));
+    }
+    let nested = json!({"method":"search_query","params":{"lease":1,"key":key_json(),"text":"abcde","limit":1}});
+    assert!(
+        decode_params_with_limits::<Request>(&nested.to_string(), &limits)
+            .unwrap_err()
+            .message
+            .contains("text")
+    );
+    let cursor = json!({"lease":1,"key":key_json(),"text":"ok","limit":1,"cursor":"abcde"});
+    assert!(
+        decode_params_with_limits::<SearchQuery>(&cursor.to_string(), &limits)
+            .unwrap_err()
+            .message
+            .contains("cursor")
+    );
+    let mut tile = tile_json();
+    tile["max_records"] = json!(3);
+    assert!(
+        decode_params_with_limits::<TileQuery>(&tile.to_string(), &limits)
+            .unwrap_err()
+            .message
+            .contains("max_records")
+    );
+    let oversized = format!("{}{}", " ".repeat(257), "{}");
+    assert!(
+        decode_params_with_limits::<sc_view::request::AcquireLatest>(&oversized, &limits)
+            .unwrap_err()
+            .message
+            .contains("json_bytes")
+    );
+    let large = format!("{}{{}}", " ".repeat(1_048_576));
+    let larger = LimitConfig {
+        json_bytes: Some(2_097_152),
+        ..Default::default()
+    }
+    .resolve()?
+    .limits;
+    decode_params_with_limits::<sc_view::request::AcquireLatest>(&large, &larger)?;
+    let too_large = LimitConfig {
+        frame_bytes: Some(8_388_609),
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap_err();
+    assert!(too_large.message.contains("frame_bytes"));
+    Ok(())
+}
 
 // Array serialization or a narrowed generation/epoch/revision loses wire identity.
 #[test]

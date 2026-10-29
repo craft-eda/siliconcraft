@@ -17,18 +17,28 @@ pub trait Validate {
     /// # Errors
     /// Returns a typed error naming an invalid field.
     fn validate(&self) -> Result<(), ViewError>;
+    /// Checks this value against the resolved application policy.
+    ///
+    /// # Errors
+    /// Returns a typed error naming an invalid field.
+    fn validate_with_limits(&self, _limits: &limits::Limits) -> Result<(), ViewError> {
+        self.validate()
+    }
 }
 
-/// Decodes strict typed parameters, then checks semantic bounds.
+/// Decodes parameters against the resolved application policy.
 ///
 /// # Errors
 /// Returns `InvalidParams` for malformed or invalid fields, or a version error.
-pub fn decode_params<T: DeserializeOwned + Validate>(json: &str) -> Result<T, ViewError> {
-    if u64::try_from(json.len()).unwrap_or(u64::MAX) > limits::Limits::default().json_bytes {
+pub fn decode_params<T: DeserializeOwned + Validate>(
+    json: &str,
+    limits: &limits::Limits,
+) -> Result<T, ViewError> {
+    if u64::try_from(json.len()).unwrap_or(u64::MAX) > limits.json_bytes {
         return Err(invalid("JSON parameters exceed json_bytes"));
     }
     let value: T = serde_json::from_str(json).map_err(|error| invalid(error.to_string()))?;
-    value.validate()?;
+    value.validate_with_limits(limits)?;
     Ok(value)
 }
 

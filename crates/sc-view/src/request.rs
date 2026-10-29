@@ -4,6 +4,7 @@ use crate::{
     LeaseId, ObjectId, RequestId, Validate, ViewKey,
     error::{ErrorKind, ViewError},
     invalid,
+    limits::Limits,
 };
 use sc_core::geom::{Point as CorePoint, Rect as CoreRect};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -40,7 +41,10 @@ impl Validate for Version {
 pub struct Cursor(pub String);
 impl Validate for Cursor {
     fn validate(&self) -> Result<(), ViewError> {
-        bounded_string("cursor", &self.0)
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+        bounded_string("cursor", &self.0, limits)
     }
 }
 
@@ -144,14 +148,19 @@ pub struct TileQuery {
 }
 impl Validate for TileQuery {
     fn validate(&self) -> Result<(), ViewError> {
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
         if self.rect.lo.x > self.rect.hi.x || self.rect.lo.y > self.rect.hi.y {
             return Err(invalid("rect has inverted bounds"));
         }
         if self.lod > 3 {
             return Err(invalid("lod must be in 0..=3"));
         }
-        if !(1..=65536).contains(&self.max_records) {
-            return Err(invalid("max_records must be in 1..=65536"));
+        if self.max_records == 0 || u64::from(self.max_records) > limits.tile_records.min(65536) {
+            return Err(invalid(
+                "max_records exceeds the configured or protocol limit",
+            ));
         }
         for (index, layer) in self.layers.iter().enumerate() {
             if self.layers[..index].contains(layer) {
@@ -179,30 +188,37 @@ page_request!(NetQuery { net: ObjectId });
 page_request!(TimingQuery { object: Option<ObjectId> });
 page_request!(HistoryQuery {});
 
-fn page(limit: u32, cursor: Option<&Cursor>) -> Result<(), ViewError> {
-    if !(1..=1024).contains(&limit) {
-        return Err(invalid("limit must be in 1..=1024"));
+fn page(limit: u32, cursor: Option<&Cursor>, limits: &Limits) -> Result<(), ViewError> {
+    if limit == 0 || u64::from(limit) > limits.page_server_max.min(1024) {
+        return Err(invalid("limit exceeds the configured or protocol limit"));
     }
     if let Some(cursor) = cursor {
-        cursor.validate()?;
+        cursor.validate_with_limits(limits)?;
     }
     Ok(())
 }
 macro_rules! validate_page {
     ($($name:ident),+) => { $(impl Validate for $name {
-        fn validate(&self) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref()) }
+        fn validate(&self) -> Result<(), ViewError> { self.validate_with_limits(&Limits::default()) }
+        fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref(), limits) }
     })+ }
 }
 validate_page!(PropertiesQuery, HierarchyQuery, TimingQuery, HistoryQuery);
 impl Validate for SearchQuery {
     fn validate(&self) -> Result<(), ViewError> {
-        page(self.limit, self.cursor.as_ref())?;
-        bounded_string("text", &self.text)
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+        page(self.limit, self.cursor.as_ref(), limits)?;
+        bounded_string("text", &self.text, limits)
     }
 }
 impl Validate for NetQuery {
     fn validate(&self) -> Result<(), ViewError> {
-        page(self.limit, self.cursor.as_ref())?;
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+        page(self.limit, self.cursor.as_ref(), limits)?;
         if self.net.kind != crate::ObjectKind::Net {
             return Err(invalid("net.kind must be net"));
         }
@@ -220,14 +236,17 @@ pub struct CommandRequest {
 }
 impl Validate for CommandRequest {
     fn validate(&self) -> Result<(), ViewError> {
-        bounded_string("registry_id", &self.registry_id)?;
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+        bounded_string("registry_id", &self.registry_id, limits)?;
         if self.registry_id.is_empty() {
             return Err(invalid("registry_id must not be empty"));
         }
-        validate_value(&self.params)?;
+        validate_value(&self.params, limits)?;
         for (key, value) in &self.knob_overrides {
-            bounded_string("knob_overrides key", key)?;
-            validate_value(value)?;
+            bounded_string("knob_overrides key", key, limits)?;
+            validate_value(value, limits)?;
         }
         Ok(())
     }
@@ -243,6 +262,7 @@ macro_rules! expected_request {
 }
 expected_request!(Undo, Redo);
 
+/// Cancels a request with a nonzero ID. Zero is reserved for notifications.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CancelQuery {
@@ -283,45 +303,50 @@ pub enum Request {
 }
 impl Validate for Request {
     fn validate(&self) -> Result<(), ViewError> {
+        self.validate_with_limits(&Limits::default())
+    }
+    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
         match self {
-            Self::Hello(v) => v.validate(),
-            Self::AcquireLatest(v) => v.validate(),
-            Self::RenewLease(v) => v.validate(),
-            Self::ReleaseLease(v) => v.validate(),
-            Self::TileQuery(v) => v.validate(),
-            Self::PropertiesQuery(v) => v.validate(),
-            Self::HierarchyQuery(v) => v.validate(),
-            Self::SearchQuery(v) => v.validate(),
-            Self::NetQuery(v) => v.validate(),
-            Self::TimingQuery(v) => v.validate(),
-            Self::HistoryQuery(v) => v.validate(),
-            Self::CommandRequest(v) => v.validate(),
-            Self::Undo(v) => v.validate(),
-            Self::Redo(v) => v.validate(),
-            Self::CancelQuery(v) => v.validate(),
+            Self::Hello(v) => v.validate_with_limits(limits),
+            Self::AcquireLatest(v) => v.validate_with_limits(limits),
+            Self::RenewLease(v) => v.validate_with_limits(limits),
+            Self::ReleaseLease(v) => v.validate_with_limits(limits),
+            Self::TileQuery(v) => v.validate_with_limits(limits),
+            Self::PropertiesQuery(v) => v.validate_with_limits(limits),
+            Self::HierarchyQuery(v) => v.validate_with_limits(limits),
+            Self::SearchQuery(v) => v.validate_with_limits(limits),
+            Self::NetQuery(v) => v.validate_with_limits(limits),
+            Self::TimingQuery(v) => v.validate_with_limits(limits),
+            Self::HistoryQuery(v) => v.validate_with_limits(limits),
+            Self::CommandRequest(v) => v.validate_with_limits(limits),
+            Self::Undo(v) => v.validate_with_limits(limits),
+            Self::Redo(v) => v.validate_with_limits(limits),
+            Self::CancelQuery(v) => v.validate_with_limits(limits),
         }
     }
 }
 
-fn bounded_string(field: &str, value: &str) -> Result<(), ViewError> {
-    if value.len() > 4096 {
-        return Err(invalid(format!("{field} exceeds 4096 UTF-8 bytes")));
+fn bounded_string(field: &str, value: &str, limits: &Limits) -> Result<(), ViewError> {
+    if u64::try_from(value.len()).unwrap_or(u64::MAX) > limits.string_bytes.min(4096) {
+        return Err(invalid(format!(
+            "{field} exceeds the configured or protocol string limit"
+        )));
     }
     Ok(())
 }
-fn validate_value(value: &Value) -> Result<(), ViewError> {
+fn validate_value(value: &Value, limits: &Limits) -> Result<(), ViewError> {
     match value {
-        Value::String(text) => bounded_string("params string", text),
+        Value::String(text) => bounded_string("params string", text, limits),
         Value::Array(items) => {
             for value in items {
-                validate_value(value)?;
+                validate_value(value, limits)?;
             }
             Ok(())
         }
         Value::Object(fields) => {
             for (key, value) in fields {
-                bounded_string("params key", key)?;
-                validate_value(value)?;
+                bounded_string("params key", key, limits)?;
+                validate_value(value, limits)?;
             }
             Ok(())
         }
