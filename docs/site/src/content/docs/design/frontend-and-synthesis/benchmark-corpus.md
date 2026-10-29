@@ -4,76 +4,58 @@ title: Benchmark corpus
 
 ## Decision
 
-The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchmarks`): its release package `pulp-benchmarks-v0.1.0.tar.gz`, the RTL-only package of 23 variants of 16 designs, from about 10k to about 100M cells. Each variant brings its file list (`filelist.f`), its Slang options (`yosys-slang.args`), and per technology an SDC (`default.sdc`) and a Yosys script (`yosys.tcl`); the package has ASAP7 only. The package keeps each design's own licence files.
+The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchmarks`), release package `pulp-benchmarks-v0.1.0.tar.gz`: 23 variants of 16 designs, from about 10k to about 100M cells. Each variant brings its file list (`filelist.f`), its Slang options (`yosys-slang.args`), and per technology an SDC (`default.sdc`) and a Yosys script (`yosys.tcl`); the package has ASAP7 only.
 
-- **Pin.** `nix/pulp-bench.nix` fetches the package by URL and hash (`.#pulp-bench`). `SC_PULP_BENCH` points at the unpacked package in `nix develop .#synth` and `.#ref`; `cargo xtask cache --gcroots --synth` or `--ref` keeps it. The package names its own release (`VERSION`, `v0.1.0`) and source commit (`SOURCE_COMMIT`, `03d3d0ee9331ac1c54a535b5f8b86738bcb9eca2`). Nothing in the repository repeats the version or the hash. A newer release changes the version and hash in the nix file. The git repository is not pinned, because its `setup.sh` fetches with Bender, runs generators and applies patches.
-- **Manifest.** `bench/corpus/pulp.toml` is generated from the package by `cargo xtask bench corpus manifest`, and `--check` (also run before every sweep) fails if it differs. Per variant: the id (`design.variant` of `targets.mk`), the design name, description, cell count estimate and clock period of the package README, the top (`targets.mk`), the technologies (a `default.sdc`), the ASAP7 period in ps (`set clk_period`), the Slang options, the black-box memory cells of the Yosys script and the targets that apply. It holds no file list: the files are read from the package.
-- **Targets** are separate: `elaborate` (every variant with a file list), `synth` (a Yosys script exists), `full-flow` and `pnr` (an SDC and no memory macro, because the package has no macro views). The manifest marks `full-flow` and `pnr` for 9 variants. Only the elaboration targets run today: `sc-elaborate` (ours) and `yosys-elaborate` (the package's flow as the reference).
-- **Results** are tracking only: no expected status, no gate. One JSON file per sweep in `bench/results/corpus/pulp/<target>/<UTC time>-<target>.json`, never rewritten. The fields follow the corpus result schema: identity (sweep, target, variant), versions (our commit and dirty flag, the SHA-256 of `flake.lock`, the package version, commit and store path, the tool version), the outcome (status, error and warning codes with counts, unsupported constructs, slang diagnostic names, the first error), the size (Word IR modules, ops, registers, latches and bytes; for Yosys the cell count of `stat`), the cost (wall time, peak memory) and the machine (hashed host id, CPU, cores, memory, kernel), with the load average before and after every variant.
+- **Pin.** `nix/pulp-bench.nix` fetches the package by URL and hash (`.#pulp-bench`). `SC_PULP_BENCH` points at it in `nix develop .#synth` and `.#ref`; `cargo xtask cache --gcroots --synth` or `--ref` keeps it. The package names its release (`VERSION`) and source commit (`SOURCE_COMMIT`).
+- **Manifest.** `bench/corpus/pulp.toml` is generated from the package by `cargo xtask bench corpus manifest`; `--check`, also run before every sweep, fails if it differs. Per variant: id, design, description, cell estimate, clock period, top, technologies, Slang options, black-box memory cells and targets.
+- **Targets.** `elaborate` (every variant), `synth` (a Yosys script exists), `full-flow` and `pnr` (an SDC and no memory macro; 9 variants). Only `sc-elaborate` and `yosys-elaborate` run.
+- **Results** are tracking only: no expected status, no gate. One JSON file per sweep in `bench/results/corpus/pulp/<target>/<UTC time>-<target>.json`, never rewritten, with identity, versions, outcome, size, cost and machine fields.
 
 ### Measuring
 
-`cargo xtask bench corpus elaborate [--tool sc|yosys] [--variant ID] [--max-size 5M] [--timeout 1800] [--mem-cap 24] [--no-slang-options]` runs each variant in its own process. `sc` runs `rtl.read` and `synth.elaborate` with the pinned slang worker on the variant's file list: the sources and include directories of `filelist.f`, its defines, the headers that the sources reach by `` `include ``, one compilation unit and the top of the manifest, under the root `PULP`. It also passes the variant's own Slang options, which are `--compat-mode --compat=vcs --allow-use-before-declare --best-effort-hierarchy` for every variant (`common/yosys.tcl`, checked on every run to still pass them) and, per variant, some of `--ignore-assertions`, `--ignore-initial`, `--ignore-timing` and `--unroll-limit=N` (`yosys-slang.args`). Each becomes a knob of `synth.elaborate`, or is logged with the reason it needs none (`rtl-frontend`, "Slang options"); an option the harness does not know stops the sweep. The harness also sets `frontend.default_timescale = 1ns/1ns`, `frontend.translate_off` and `frontend.synthesis_define`, because `read_slang` gives that time scale when none is given, skips the `translate_off` comment regions and defines `SYNTHESIS` [@sv-elab]; the last two are the defaults of the knobs, so the baseline has them too. `--no-slang-options` reads the variants without any of this, as the baseline (`slang_args_applied` is false in its rows). `yosys` runs the package's `make elaborate` (`read_slang`, `hierarchy -check`, `stat`) with Yosys 0.70 in a writable copy of the package under `out/corpus/`.
+`cargo xtask bench corpus elaborate [--tool sc|yosys] [--variant ID] [--max-size 5M] [--timeout 1800] [--mem-cap 24]` runs each variant in its own process. `sc` runs `rtl.read` and `synth.elaborate` with the pinned slang worker on the variant's file list and top, with the variant's Slang options as knobs of `synth.elaborate`; an option the harness does not know stops the sweep. `yosys` runs the package's `make elaborate` with Yosys 0.70.
 
-Each run goes through the hidden `bench corpus measure`, a fresh process that is a child subreaper: every orphan of the tree is re-parented to it. It starts the command in its own process group and reaps every process of the tree as it ends. Every 100 ms it scans `/proc` for its descendants (the slang worker starts its own process group and is still found by its parent) and sums their resident sets. At the time limit (`timeout`) or when the sum is above the memory cap (`memory_cap`) it kills the command's group and every descendant, and scans and kills again until none is left; what is still running when the command ends is killed the same way and counted (`leftover_processes`). A command ended by a signal that the harness did not send, or a Yosys run whose `make` reports `Error 137` (SIGKILL), is a `crash`; a worker failure (`WRK` codes) is `worker_error`. Variants above `--max-size` (by default the 10M, 50M and 100M cell ones) are skipped with a printed reason and listed in the result file.
-
-The memory of a row is `max_rss_mib`: `ru_maxrss` of `getrusage(RUSAGE_CHILDREN)` in the measuring process, the largest resident set of any single process of the tree (for `sc` the elaboration process or the slang worker, whichever is larger). It does not depend on the sampling. `sampled_peak_mib` is the largest sum of the resident sets of the tree in one 100 ms sample, which is what the memory cap compares with; a run shorter than one sample has 0. Each row also records the Slang options of the variant and whether the tool applied them with those of the package (`slang_args_applied`), and the SHA-256 of the encoded Word IR (`sha256`), which is equal for two runs of one variant.
+`bench corpus measure` runs the command as a child subreaper, kills the whole process tree at the time limit or the memory cap, and records a signal it did not send as `crash` and a worker failure as `worker_error`. `max_rss_mib` is the largest resident set of one process of the tree (`getrusage(RUSAGE_CHILDREN)`); `sampled_peak_mib` is the largest sum over the tree in one 100 ms sample, which the cap compares with. `sha256` is the hash of the encoded Word IR.
 
 ## Results
 
-The sweep `20261029T123410Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`) reads every variant with its Slang options. Its baseline, `20261029T123603Z-sc-elaborate`, is the same command with `--no-slang-options` (`slang_args_applied` is false in every row). Both ran at the commit `79d50315` (the first with a clean tree; the baseline with the first result file as the only untracked file, so its `siliconcraft_dirty` is true), with time limit 1800 s and memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 2.9 to 4.8 for the first and 2.7 to 3.0 for the baseline, with other jobs running, so the times are approximate. 20 variants ran in each; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`, and s and MiB are of the sweep with options. The `sc` columns are `ok` or the first error code. Both sweeps read the text between `translate_off` and `translate_on` comments as `read_slang` does (skipped) and define `SYNTHESIS`.
+Sweep `20261029T123410Z-sc-elaborate`, commit `79d50315`, time limit 1800 s, memory cap 24 GiB, shared 16-core host with 61 GiB, load average 2.9 to 4.8. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Status is `ok` or the first error code; MiB is `max_rss_mib`, Ops are Word IR ops.
 
-| Variant | Estimate | Baseline | With options | s | MiB | Ops |
-| --- | ---: | --- | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | `RTL0401` | `RTL0256` | 7.5 | 490 |  |
-| `cheshire.default` | 500k | `RTL0401` | `RTL0256` | 63.4 | 414 |  |
-| `cv32e40p.default` | 20k | `WRD0104` | `WRD0104` | 0.2 | 63 |  |
-| `cva6.default` | 200k | `RTL0256` | `RTL0256` | 12.2 | 239 |  |
-| `cvfpu.fp32_fma` | 10k | ok | ok | 0.1 | 35 | 1072 |
-| `cvfpu.full` | 200k | ok | ok | 1.1 | 225 | 74072 |
-| `ibex.minimal` | 20k | ok | ok | 0.2 | 59 | 9943 |
-| `ibex.full` | 500k | `RTL0202` | `RTL0202` | 0.3 | 87 |  |
-| `ita.default` | 500k | ok | ok | 3.2 | 261 | 1312256 |
-| `mempool.minpool` | 1M | `RTL0206` | `RTL0206` | 4.4 | 169 |  |
-| `nvdla.top` | 1M | `RTL0401` | `RTL0210` | 2.9 | 411 |  |
-| `opope.default` | 500k | `WRD0104` | `WRD0104` | 0.3 | 85 |  |
-| `pulp_c910.default` | 1M | `RTL0256` | `RTL0256` | 6.4 | 720 |  |
-| `redmule.default` | 5M | `RTL0401` | `RTL0210` | 3.7 | 419 |  |
-| `serial_link.default` | 10k | ok | ok | 0.3 | 37 | 61920 |
-| `snitch_cluster.minimal` | 1M | `RTL0302` | `RTL0302` | 1.0 | 331 |  |
-| `snitch_cluster.default` | 2M | `RTL0302` | `RTL0302` | 1.3 | 366 |  |
-| `snitch_cluster.default_latch` | 2M | `RTL0302` | `RTL0302` | 1.3 | 367 |  |
-| `spatz.default` | 2M | `RTL0302` | `RTL0302` | 0.9 | 261 |  |
-| `spi_host.default` | 20k | ok | ok | 0.7 | 73 | 215808 |
+| Variant | Estimate | Status | s | MiB | Ops |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `ara.default` | 1M | `RTL0256` | 7.5 | 490 |  |
+| `cheshire.default` | 500k | `RTL0256` | 63.4 | 414 |  |
+| `cv32e40p.default` | 20k | `WRD0104` | 0.2 | 63 |  |
+| `cva6.default` | 200k | `RTL0256` | 12.2 | 239 |  |
+| `cvfpu.fp32_fma` | 10k | ok | 0.1 | 35 | 1072 |
+| `cvfpu.full` | 200k | ok | 1.1 | 225 | 74072 |
+| `ibex.minimal` | 20k | ok | 0.2 | 59 | 9943 |
+| `ibex.full` | 500k | `RTL0202` | 0.3 | 87 |  |
+| `ita.default` | 500k | ok | 3.2 | 261 | 1312256 |
+| `mempool.minpool` | 1M | `RTL0206` | 4.4 | 169 |  |
+| `nvdla.top` | 1M | `RTL0210` | 2.9 | 411 |  |
+| `opope.default` | 500k | `WRD0104` | 0.3 | 85 |  |
+| `pulp_c910.default` | 1M | `RTL0256` | 6.4 | 720 |  |
+| `redmule.default` | 5M | `RTL0210` | 3.7 | 419 |  |
+| `serial_link.default` | 10k | ok | 0.3 | 37 | 61920 |
+| `snitch_cluster.minimal` | 1M | `RTL0302` | 1.0 | 331 |  |
+| `snitch_cluster.default` | 2M | `RTL0302` | 1.3 | 366 |  |
+| `snitch_cluster.default_latch` | 2M | `RTL0302` | 1.3 | 367 |  |
+| `spatz.default` | 2M | `RTL0302` | 0.9 | 261 |  |
+| `spi_host.default` | 20k | ok | 0.7 | 73 | 215808 |
 
-Both sweeps elaborate 6 of the 20 (status counts: `ok` 6, `error` 14; no `worker_error`, `timeout`, `memory_cap` or `crash`; no process was left over after any run). The six Word IRs are byte-identical with and without the options (same SHA-256 in both sweeps).
+6 of 20 elaborate. No `worker_error`, `timeout`, `memory_cap` or `crash`.
 
-The options change the first error of four variants:
+First errors:
 
-- `ara.default`: `NoImplicitConversion` (`'bit[0:0]'` to `vew_e`, 3 times) is gone with `compat = vcs`. The first error is now `RTL0256`, a select above a select with a computed start, which the lowering does not handle.
-- `cheshire.default`: `UsedBeforeDeclared` (`dtmcs_q`) and `NoImplicitConversion` are gone with `allow_use_before_declare` and `compat = vcs`. The first error is now `RTL0256`, a select above a select with a computed start, after the streaming concatenation and the reset branches (see below); it is also the variant that takes longest, 63.4 s, because lowering reaches its large modules.
-- `nvdla.top`: `MissingTimeScale` (444 times, then the error limit) is gone with the default time scale. The first error is now `RTL0210`, a `for` loop whose condition is not a constant after constant propagation.
-- `redmule.default`: `NoImplicitConversion` (`'int unsigned'` to `fp_format_e`, 2 times) is gone with `compat = vcs`. The first error is now `RTL0210`, a `for` loop whose condition is not a constant after constant propagation, after the streaming concatenation (see below).
-
-`translate_off` regions and the `SYNTHESIS` define are on in both sweeps. Against a read without them they change the first error of the five variants below, and of `cva6.default`, `cheshire.default` and `nvdla.top`. `mempool.minpool`, `snitch_cluster.minimal`, `snitch_cluster.default`, `snitch_cluster.default_latch` and `spatz.default` had `hierarchical name` (12, 70, 70, 70 and 64 uses), `$fopen`, `$sformat` and `string` errors from trace code in `always_ff` blocks inside `// pragma translate_off` regions of `mempool_cc.sv`, `mempool_dma.sv`, `snitch_cc.sv`, `snitch_fp_ss.sv` and `spatz_cc.sv`; the regions are skipped now, and the first errors are `RTL0206` (reset branch with a non-constant value, `ctrl_hw2reg`) for `mempool.minpool` and `RTL0302` on `string literal` for the others: the string constants `dma_op_name = "DMSRC"` and the like (7 or 8 places) in `axi_dma_tc_snitch_fe.sv` and `idma_inst64_top.sv`, a debug name that nothing in the logic reads. `cva6.default` and `cheshire.default` had the slang error `ParameterOnLibraryCell` on the undefined module `instr_tracer`, which `cva6.sv` instantiates between `//pragma translate_off` and `//pragma translate_on`, and `nvdla.top` on `nv_assert_no_x`, which the generated modules instantiate under `` `ifndef SYNTHESIS ``; the two settings leave them out, so the slang error is gone (`cva6.default` now fails on `RTL0256`, `nvdla.top` on `RTL0210`). `pulp_c910.default` with `--ignore-timing` reads `assign # 0.1` as an ignored delay, with or without the option. `ibex.full` is not helped by compat mode: the two equal constant `assign`s to one `logic` (`icache_data_alert`) are `RTL0202` of the lowering, and slang's `vcs` mode does not relax its check of continuous assignments to a variable (only `--compat=all` does, in the analysis that the worker does not run) [@slang-docs].
-
-Streaming concatenation, before and after. Four variants stopped on `expression/streaming concatenation` (`ita.default` 2 uses, `opope.default` 3, `cheshire.default` 1, `redmule.default` 2); all four lower it now (packed operands; see `rtl-lowering`). `ita.default` elaborates (1312256 ops, 191 registers, the Word IR is the same with and without the options); the first errors of the others are in the table. No use in the corpus has a `with` clause or an unpacked operand.
-
-Reset branches. A reset branch with an `if`, a `case` or a loop is lowered like any other statement (see `rtl-lowering`), and the code that refused it is gone. It was the first error of five variants (`cheshire.default`, `cv32e40p.default`, `cva6.default`, `opope.default`, `pulp_c910.default`) and was raised by `redmule.default` behind its `for` loop error. The first errors of the five are now `WRD0104` for `cv32e40p.default` (in `cv32e40p_if_stage`) and `opope.default` (in `opope_top`, a loop between the instances `i_streamer` and `i_control`, not analysed further) and `RTL0256` for `cheshire.default`, `cva6.default` and `pulp_c910.default`. The `WRD0104` of `cv32e40p.default` is a structural loop that no value follows: `fetch_ready_i` of `prefetch_buffer_i` reaches `fifo_push_o` of its controller, the push reaches `empty_o` of `cv32e40p_fifo` only through `FALL_THROUGH & push_i` with the parameter `FALL_THROUGH` equal to 0, and the Word IR keeps that `and` with a constant 0, so `empty_o` reaches `fetch_valid_o`, which `cv32e40p_if_stage` turns into `fetch_ready_i` again. No variant raises `RTL0262`, and no new `RTL0206` appears: the one of `mempool.minpool` is a reset to `ro_cache_regions[i].start_addr`, a variable that a continuous assignment drives with constants, which is no constant expression. The six Word IRs that elaborate are byte-identical to those of the sweep before (same SHA-256).
-
-Hierarchical names, before and after. Before the two settings, 7 variants failed on `hierarchy/hierarchical name`, and `cheshire.default` had the same construct behind its slang errors. Each use was classified with the path that slang resolved: references into a module instance inside `translate_off` regions (12 in `mempool.minpool`, 70 in each `snitch_cluster` variant and 64 in `spatz.default`: `i_snitch.stall`, `i_snitch_lsu.lsu_qaddr_i` and the like in the trace `always_ff` of `mempool_cc.sv`, `snitch_cc.sv`, `snitch_fp_ss.sv` and `spatz_cc.sv`), and members of interfaces through an interface port or a local interface instance (all 939 uses of `opope.default`, 851 of `redmule.default` and 540 of `cheshire.default`: `tcdm_target.req`, `slv.aw_addr`, `in[ii].req`). No use was a read into a module instance in logic that is read, and none was inside an assertion, an `initial` or `final` procedure or the arguments of a system task, which the lowering does not read. The first kind is gone with the skipped regions. The second is flattened (`rtl-frontend`): the interface instances, the interface ports with their modports and the names through them no longer raise `hierarchical name`, `interface instance` or `interface port connection`, and no interface error code (`RTL0417` to `RTL0420`) is raised by any variant. `opope.default`, `redmule.default` and `cheshire.default`, the three variants that raised them, now stop at `RTL0302` on a streaming concatenation (3, 2 and 1 times). The streaming operators of `opope.default` (`{ >> { a, b } }` in `opope_wrap.sv` and `hci_core_fifo.sv`) are lowered now, and the lowering of the whole design raises no interface code. A read into another instance in read logic is `RTL0416`; no variant of the corpus raises it. `ita.default` has no hierarchical name; its `RTL0302` is a streaming concatenation. The package's own flow agrees: a run of Yosys 0.70 (`--tool yosys`, not recorded) elaborates `mempool.minpool`, `spatz.default`, `snitch_cluster.minimal` and `opope.default` without an error and prints nothing about hierarchical names, because `read_slang` skips the `translate_off` regions of the first three [@sv-elab] and elaborates the interfaces of the fourth.
-
-Our failures with the options, by kind (a variant counts once per kind; the counts are variants):
-
-- Unsupported constructs (`RTL0302`), 4 variants: `expression/string literal` 4.
-- Slang errors: none. Without the options there are 4 variants with `RTL0401` (`NoImplicitConversion` 3, `UsedBeforeDeclared` 1, `MissingTimeScale` 1 with `ErrorLimitReached`).
-- Lowering errors, 10 variants (a variant counts once per code): `RTL0256` (`ara.default`, `cheshire.default`, `cva6.default`, `mempool.minpool`, `pulp_c910.default`), `RTL0210` (`cheshire.default`, `cva6.default`, `nvdla.top`, `redmule.default`), `WRD0104` (combinational cycle found by the verifier, `cv32e40p.default`, `opope.default`), `RTL0206` (`mempool.minpool`), `RTL0202` (`ibex.full`: two equal constant `assign`s to one `logic` from a generate loop, which IEEE 1800 forbids for a variable [@ieee1800-2023, clause 6.5]).
-- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 64 s and 720 MiB, because each stops at its first failing stage.
-
-`spi_host.default` has 215808 ops and 4909 registers for a package estimate of 20k cells; the reason is not yet known.
+- `RTL0256`, a select above a select with a computed start: `ara.default`, `cheshire.default`, `cva6.default`, `pulp_c910.default`.
+- `RTL0210`, a `for` loop whose condition is not constant: `nvdla.top`, `redmule.default`.
+- `RTL0302` on a string literal (`dma_op_name = "DMSRC"` in `axi_dma_tc_snitch_fe.sv` and `idma_inst64_top.sv`): `snitch_cluster.minimal`, `snitch_cluster.default`, `snitch_cluster.default_latch`, `spatz.default`.
+- `WRD0104`, a combinational cycle: `cv32e40p.default` (`cv32e40p_if_stage`, through an `and` with the constant parameter `FALL_THROUGH = 0` that the Word IR keeps), `opope.default` (`opope_top`, between `i_streamer` and `i_control`).
+- `RTL0206`, a reset to a variable (`ro_cache_regions[i].start_addr`): `mempool.minpool`.
+- `RTL0202`, two continuous assigns to one variable (`icache_data_alert`, from a generate loop) [@ieee1800-2023, clause 6.5]: `ibex.full`.
 
 ## What would change it
 
-- A newer package release, a technology directory for sky130 or a synthesis target changes the manifest and adds result files; old result files stay.
-- Switching `frontend.translate_off` or `frontend.synthesis_define` off reads the trace code and the simulation branches again, and brings back the `hierarchical name`, `$fopen`, `$sformat` and `string` errors of the variants above.
-- A corpus that needs more than the release package (generated RTL, our own variants) would need a nix derivation that builds the package from a pinned clone.
+- A newer package release, a sky130 technology directory or a synthesis target changes the manifest and adds result files.
+- A corpus that needs more than the release package (generated RTL, our own variants) needs a nix derivation that builds the package from a pinned clone.
