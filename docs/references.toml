@@ -723,7 +723,13 @@ url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
 uncited = true
 
 [lrat17]
-authors = ["Luis Cruz-Filipe", "Marijn J. H. Heule", "Warren A. Hunt Jr.", "Matt Kaufmann", "Peter Schneider-Kamp"]
+authors = [
+  "Luis Cruz-Filipe",
+  "Marijn J. H. Heule",
+  "Warren A. Hunt Jr.",
+  "Matt Kaufmann",
+  "Peter Schneider-Kamp",
+]
 title = "Efficient Certified RAT Verification"
 venue = "Automated Deduction (CADE 26), LNCS 10395"
 year = 2017
@@ -750,7 +756,14 @@ url = "https://github.com/arminbiere/lrat-trim/tree/b30f400f4ee5c32b77ee566a7c00
 uncited = true
 
 [cadical-cav24]
-authors = ["Armin Biere", "Tobias Faller", "Katalin Fazekas", "Mathias Fleury", "Nils Froleyks", "Florian Pollitt"]
+authors = [
+  "Armin Biere",
+  "Tobias Faller",
+  "Katalin Fazekas",
+  "Mathias Fleury",
+  "Nils Froleyks",
+  "Florian Pollitt",
+]
 title = "CaDiCaL 2.0"
 venue = "Computer Aided Verification (CAV 2024)"
 year = 2024
