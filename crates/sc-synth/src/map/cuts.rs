@@ -186,7 +186,7 @@ impl Price for Priced<'_> {
 /// The priority cuts of the logic of module `m`, each cut priced at one unit.
 ///
 /// Per AND or XOR node, at most `keep` cuts of at most `k` leaves and the trivial cut. `k` is
-/// clamped to 1 to 6 and `keep` to at least 1.
+/// clamped to 2 to 6 and `keep` to at least 1.
 #[must_use]
 pub fn enumerate(ir: &BitIr, m: BModuleId, k: u8, keep: u16) -> Cuts {
     run(ir, m, k, keep, &mut Unit)
@@ -258,7 +258,7 @@ impl CutMatcher {
 }
 
 fn run(ir: &BitIr, m: BModuleId, k: u8, keep: u16, price: &mut dyn Price) -> Cuts {
-    let k = usize::from(k.clamp(1, MAX_LEAVES as u8));
+    let k = usize::from(k.clamp(2, MAX_LEAVES as u8));
     let keep = usize::from(keep.max(1));
     let n_nodes = ir.node_count() as usize;
     let nodes = ir.nodes_of(m);

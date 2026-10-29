@@ -349,11 +349,11 @@ fn cut_functions_are_the_node_not_the_edge() {
 }
 
 #[test]
-fn enumeration_is_deterministic_across_threads() {
+fn enumeration_is_reproducible() {
     let (ir, m) = random_circuit(3, 300);
     let libs = sky130();
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
-    // 1, 2 and 8 threads give the same cuts, with unit and with priced flow.
+    // The same input gives the same cuts, with unit and with priced flow, at any pool size.
     let dump = sc_kernel::pool::determinism_check(|| {
         format!(
             "{:?}{:?}",
@@ -497,4 +497,26 @@ fn measure_enumeration() {
             t.elapsed().as_secs_f64()
         );
     }
+}
+
+#[test]
+fn priced_flow_is_cell_area_plus_leaf_flow() {
+    let libs = sky130();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let and2 = lib.estimate().and2_um2.unwrap();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "a", 1).unwrap();
+    let c = ir.add_input(m, "a", 2).unwrap();
+    let n1 = ir.and(m, a, b, None).unwrap();
+    let n2 = ir.and(m, n1, c, None).unwrap();
+    ir.add_output(m, "o", 0, n2).unwrap();
+    let cuts = enumerate_priced(&ir, m, 2, 4, &lib);
+    // Leaves are inputs: flow zero, so the flow is the area of the smallest AND-class cell.
+    let c1 = &cuts.mappable(n1.node())[0];
+    assert!((c1.flow() - and2).abs() < 1e-9, "{} vs {and2}", c1.flow());
+    // {n1, c}: and2 plus the flow of n1 over its single use.
+    let c2 = &cuts.mappable(n2.node())[0];
+    assert!((c2.flow() - 2.0 * and2).abs() < 1e-9, "{}", c2.flow());
 }
