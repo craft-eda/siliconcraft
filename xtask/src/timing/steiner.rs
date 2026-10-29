@@ -153,7 +153,11 @@ pub fn reference(p: &Placed, lut: &Lut) -> Reference {
 
 /// The quality of the setting `(degree, alpha)`.
 #[must_use]
-#[allow(clippy::cast_precision_loss, reason = "counts become f64")]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    reason = "counts become f64; p, r, k, n, t, d, e are the net set, reference, knobs, pins, tree, delays, error"
+)]
 pub fn quality(p: &Placed, r: &Reference, lut: &Lut, degree: usize, alpha: f64) -> Quality {
     let k = setting(degree, alpha);
     let (mut wl, mut wl_ref) = (0_i64, 0_i64);
@@ -252,11 +256,18 @@ fn range_label(lo: usize, hi: usize) -> String {
 
 const HEAD: &str = "  setting                 nets_pd   WL/ref  |dly err| mean      p99   signed  worst/ref   work Mu  build ms  x FLUTE";
 
+/// A row of a sweep: label, `pd_degree`, `pd_alpha`.
+type Row = (String, usize, f64);
+
 /// The report of one design.
 ///
 /// # Errors
 /// FLUTE tables that cannot be read.
-#[allow(clippy::cast_precision_loss, reason = "counts become f64")]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "counts become f64; one table after the other"
+)]
 pub fn report(name: &str, p: &Placed, repeat: usize) -> Result<String> {
     let lut = Lut::load().map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let r = reference(p, lut);
@@ -292,7 +303,7 @@ pub fn report(name: &str, p: &Placed, repeat: usize) -> Result<String> {
         writeln!(o, "  {}: {c}", range_label(lo, hi))?;
     }
     let flute_ms = build_ms(p, lut, &setting(usize::MAX, 0.45), repeat);
-    let sections: [(&str, Vec<(String, usize, f64)>); 3] = [
+    let sections: [(&str, Vec<Row>); 3] = [
         (
             "sweep of pd_degree at pd_alpha 0.45",
             DEGREES
