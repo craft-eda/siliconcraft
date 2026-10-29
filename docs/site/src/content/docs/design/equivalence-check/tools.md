@@ -1,0 +1,40 @@
+---
+title: Equivalence tools
+description: The pinned external tools of the equivalence check, how they are built and run, and the tool manifest.
+---
+
+The equivalence check runs two external tools, both as separate processes and never linked: the slang driver (reads the golden RTL) and certifaiger (checks a certificate). Every tool is pinned to an exact revision with a source hash in `nix/`.
+
+## Pinned tools
+
+| Tool | Version | Revision | Licence | Nix file |
+|---|---|---|---|---|
+| slang driver | 12.1 | `42710c788ce76cd08ce2080773e0b8286c428a05` | MIT | `nix/slang.nix` |
+| certifaiger | 10.4.0 | `ba86b456c32464929c9457450922cd88b4216afc` | MIT | `nix/certifaiger.nix` |
+| CaDiCaL | 3.0.1 | the nixpkgs package | MIT | nixpkgs |
+| lrat-trim | 0.2.1-rc2 | `b30f400f4ee5c32b77ee566a7c006081b521534f` | MIT | `nix/lrat-trim.nix` |
+| aiger tools | development branch | `039ec1a2cc37d3093ac35c4b6df65336b346f409` | MIT | `nix/certifaiger.nix` |
+| runlim | master | `188f1e07fa233b787589900e0184092b49167706` | MIT | `nix/certifaiger.nix` |
+
+certifaiger and lrat-trim are not in nixpkgs. The aiger tools come from the development branch because the `check` script of certifaiger calls `aigsplit -n`, which the nixpkgs package (1.9.20) lacks, and the aiger library that certifaiger links is only in that branch.
+
+## How certifaiger is built
+
+The build is `-DSAT=cadical -DPROOF=lrat-trim -DSTATIC=OFF -DCHECK=ON`. The CMake files of certifaiger download aiger, CaDiCaL, lrat-trim and runlim at build time. The nix build has no network, so it replaces each download by a pinned input: the four `deps/*/*_bin.cmake` files are emptied, the aiger library is given with `FETCHCONTENT_SOURCE_DIR_AIGER`, and `bin/` of the output holds symbolic links to the tools in their store paths (CaDiCaL, lrat-trim, runlim and the aiger tools). The `check` script of certifaiger is installed unmodified; it finds its tools next to itself.
+
+CaDiCaL writes an LRAT proof for each obligation and lrat-trim checks it, so an answer of the SAT solver is never taken on trust.
+
+The install check of the package runs `check` on three pairs of files in `nix/certifaiger-test/`: a model with its witness (accepted), the same model with a forged witness that claims an invariant that does not hold (rejected), and a model with no latch, as the combinational cases of the check produce, with its witness (accepted). Building the package takes about 20 seconds once the sources are fetched; the slang build takes about three minutes.
+
+## Manifest
+
+`nix/equiv-tools.nix` writes `equiv-tools.json`, and `SC_EQUIV_TOOLS` points at it. It holds the path, version and blake3 digest of each tool:
+
+```json
+{"format":1,"tools":{
+  "slang":{"path":"…/bin/slang","version":"12.1","blake3":"…"},
+  "certifaiger":{"path":"…/bin/check","version":"10.4.0","blake3":"…",
+                 "cadical":"3.0.1","lrat_trim":"0.2.1-rc2"}}}
+```
+
+The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equivalence tools are in both shells because the frontend check needs the slang worker of `.#synth` and the nightly job runs that shell. The reference tools (Yosys, rIC3, OpenSTA, OpenROAD) stay in `.#ref` only. `cargo xtask cache --gcroots --synth` and `--ref` root the manifest and with it the closure of the tools, so nix garbage collection keeps them.

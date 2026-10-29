@@ -1,0 +1,27 @@
+# The tool manifest `equiv-tools.json` (format 1) of the equivalence check: the path, version
+# and blake3 digest of the pinned tools it runs as processes. `SC_EQUIV_TOOLS` points at it.
+#
+# - `slang`: `bin/slang`, the slang driver of the `slang` package (its `--ast-json` output is
+#   the input of the own RTL mapping).
+# - `certifaiger`: `bin/check` of the `certifaiger` package, with the versions of the SAT
+#   solver and the proof checker it runs.
+{
+  runCommand,
+  b3sum,
+  slang,
+  certifaiger,
+  cadical,
+  lrat-trim,
+}:
+let
+  slangBin = "${slang}/bin/slang";
+  checkBin = "${certifaiger}/bin/check";
+in
+runCommand "equiv-tools" { nativeBuildInputs = [ b3sum ]; } ''
+  mkdir -p $out
+  slang_digest=$(b3sum --no-names ${slangBin})
+  check_digest=$(b3sum --no-names ${checkBin})
+  printf '{"format":1,"tools":{"certifaiger":{"path":"%s","version":"%s","blake3":"%s","cadical":"%s","lrat_trim":"%s"},"slang":{"path":"%s","version":"%s","blake3":"%s"}}}\n' \
+    ${checkBin} "${certifaiger.version}" "$check_digest" "${cadical.version}" "${lrat-trim.version}" \
+    ${slangBin} "${slang.version}" "$slang_digest" > $out/equiv-tools.json
+''

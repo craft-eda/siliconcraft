@@ -52,6 +52,17 @@
         sc-slang-worker = pkgs.callPackage ./workers/slang {
           slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
         };
+        # The equivalence check tools, run as processes: certifaiger with CaDiCaL and lrat-trim
+        # (checked certificates) and the manifest `SC_EQUIV_TOOLS` of them and the slang driver.
+        lrat-trim = pkgs.callPackage ./nix/lrat-trim.nix { };
+        certifaiger = pkgs.callPackage ./nix/certifaiger.nix {
+          lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
+        };
+        equiv-tools = pkgs.callPackage ./nix/equiv-tools.nix {
+          slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
+          certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
+          lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
+        };
         # The manifest of the pinned workers: the slang worker and `yosys-abc` of the Yosys pin.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
@@ -119,6 +130,7 @@
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
+          SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
         # The default shell plus the pinned workers (slang and abc): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the PULP suite
@@ -130,6 +142,9 @@
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
+          # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
+          # reference tools of the check stay in the `ref` shell.
+          SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
       });
     };
