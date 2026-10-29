@@ -23,6 +23,10 @@
   stdenv,
   fetchFromGitHub,
   cmake,
+  makeWrapper,
+  coreutils,
+  bash,
+  gnused,
   cadical,
   lrat-trim,
 }:
@@ -80,7 +84,10 @@ stdenv.mkDerivation {
     hash = "sha256-KkpLGdcZmxSgva2aFtiGCGugey5NPLNLJZtf7YexQcw=";
   };
 
-  nativeBuildInputs = [ cmake ];
+  nativeBuildInputs = [
+    cmake
+    makeWrapper
+  ];
 
   # The download rules of the four tools; the tools come from nix.
   postPatch = ''
@@ -109,6 +116,13 @@ stdenv.mkDerivation {
     done
     ln -s ${cadical}/bin/cadical $out/bin/cadical
     ln -s ${lrat-trim}/bin/lrat-trim $out/bin/lrat-trim
+    # The scripts call coreutils, sed and bash through PATH: put the pinned ones first, so
+    # a caller with an empty environment can run them. The wrapper keeps `$0` and the
+    # script stays next to its tools.
+    for s in check check_sat check_unsat limit; do
+      wrapProgram $out/bin/$s --inherit-argv0 \
+        --prefix PATH : ${lib.makeBinPath [ coreutils bash gnused ]}
+    done
   '';
 
   doInstallCheck = true;
@@ -117,10 +131,14 @@ stdenv.mkDerivation {
     t=${./certifaiger-test}
     export TMPDIR=$(mktemp -d)
     $out/bin/check $t/model.aag $t/witness.aag
-    if $out/bin/check $t/model.aag $t/forged.aag; then
+    # The forged witness fails the safety check itself, not any other step.
+    if $out/bin/check $t/model.aag $t/forged.aag > forged.log 2>&1; then
       echo "the forged witness was accepted" >&2
       exit 1
     fi
+    grep -q "Safety check failed" forged.log || { cat forged.log >&2; exit 1; }
+    # An empty environment (PATH unset) is enough.
+    env -i TMPDIR=$TMPDIR $out/bin/check $t/model.aag $t/witness.aag
     $out/bin/check $t/comb-model.aag $t/comb-witness.aag
     runHook postInstallCheck
   '';

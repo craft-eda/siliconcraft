@@ -19,6 +19,9 @@ let
 in
 runCommand "equiv-tools" { nativeBuildInputs = [ b3sum ]; } ''
   mkdir -p $out
+  # The labels of the manifest are the versions the binaries print.
+  test "$(${lrat-trim}/bin/lrat-trim --version)" = "${lrat-trim.version}"
+  test "$(${cadical}/bin/cadical --version)" = "${cadical.version}"
   slang_digest=$(b3sum --no-names ${slangBin})
   check_digest=$(b3sum --no-names ${checkBin})
   printf '{"format":1,"tools":{"certifaiger":{"path":"%s","version":"%s","blake3":"%s","cadical":"%s","lrat_trim":"%s"},"slang":{"path":"%s","version":"%s","blake3":"%s"}}}\n' \

@@ -12,7 +12,7 @@ The equivalence check runs two external tools, both as separate processes and ne
 | slang driver | 12.1 | `42710c788ce76cd08ce2080773e0b8286c428a05` | MIT | `nix/slang.nix` |
 | certifaiger | 10.4.0 | `ba86b456c32464929c9457450922cd88b4216afc` | MIT | `nix/certifaiger.nix` |
 | CaDiCaL | 3.0.1 | the nixpkgs package | MIT | nixpkgs |
-| lrat-trim | 0.2.1-rc2 | `b30f400f4ee5c32b77ee566a7c006081b521534f` | MIT | `nix/lrat-trim.nix` |
+| lrat-trim | 0.2.1-rc2 (`git describe`: `rel-0.2.1-rc2-9-gadba6e6`) | `adba6e61368e91957c79bf952b29800f05dbee51` | MIT | `nix/lrat-trim.nix` |
 | aiger tools | development branch | `039ec1a2cc37d3093ac35c4b6df65336b346f409` | MIT | `nix/certifaiger.nix` |
 | runlim | master | `188f1e07fa233b787589900e0184092b49167706` | MIT | `nix/certifaiger.nix` |
 
@@ -22,9 +22,13 @@ certifaiger and lrat-trim are not in nixpkgs. The aiger tools come from the deve
 
 The build is `-DSAT=cadical -DPROOF=lrat-trim -DSTATIC=OFF -DCHECK=ON`. The CMake files of certifaiger download aiger, CaDiCaL, lrat-trim and runlim at build time. The nix build has no network, so it replaces each download by a pinned input: the four `deps/*/*_bin.cmake` files are emptied, the aiger library is given with `FETCHCONTENT_SOURCE_DIR_AIGER`, and `bin/` of the output holds symbolic links to the tools in their store paths (CaDiCaL, lrat-trim, runlim and the aiger tools). The `check` script of certifaiger is installed unmodified; it finds its tools next to itself.
 
+The scripts of certifaiger call coreutils, sed and bash through `PATH`. The package wraps `check`, `check_sat`, `check_unsat` and `limit` so the pinned ones come first, and the install check runs `check` with an empty environment (`env -i`). The forged witness must fail with the message `Safety check failed`, not with any other error.
+
+lrat-trim prints `0.2.1-rc2` for `--version`, whatever the revision after the release; that is the version the manifest holds. The install checks of `lrat-trim` and `equiv-tools` fail if the label and the binary (lrat-trim, CaDiCaL) differ.
+
 CaDiCaL writes an LRAT proof for each obligation and lrat-trim checks it, so an answer of the SAT solver is never taken on trust.
 
-The install check of the package runs `check` on three pairs of files in `nix/certifaiger-test/`: a model with its witness (accepted), the same model with a forged witness that claims an invariant that does not hold (rejected), and a model with no latch, as the combinational cases of the check produce, with its witness (accepted). Building the package takes about 20 seconds once the sources are fetched; the slang build takes about three minutes.
+The install check of the package runs `check` on three pairs of files in `nix/certifaiger-test/`: a model with its witness (accepted), the same model with a forged witness that claims an invariant that does not hold (rejected), and a model with no latch, as the combinational cases of the check produce, with its witness (accepted). Rebuilding the `certifaiger` derivation (`nix build .#certifaiger --rebuild`, the aiger and runlim tools cached) takes 7 seconds on an AMD Ryzen 7 7700 (16 threads), including the install check.
 
 ## Manifest
 
