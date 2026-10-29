@@ -38,6 +38,11 @@ module iface_desc (
   iface_desc_if a[0:1] ();
   iface_desc_if c[4] ();
   iface_desc_if d[1:0] ();
+  iface_desc_if e[1:0] ();
+  iface_desc_leaf m (
+      .p(e),
+      .x(x)
+  );
   iface_desc_leaf l (
       .p(a),
       .x(x)

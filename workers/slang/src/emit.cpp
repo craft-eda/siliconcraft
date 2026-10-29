@@ -248,6 +248,9 @@ struct Mod {
     // The interface ports that are an error, so a name through one is a placeholder and not a
     // second record.
     std::unordered_set<const Symbol*> badIfacePorts;
+    // The interface instances inside an interface, which are an error, with the arrays they
+    // are elements of.
+    std::unordered_set<const Symbol*> badNested;
     // The full name of each interface instance of the module, for the variables whose name is
     // found by their place (static variables of a procedure).
     std::unordered_map<const InstanceBodySymbol*, std::string> ifaceBodyName;
@@ -501,8 +504,10 @@ private:
     };
     std::vector<D> diags_;
     void collectDiags();
-    // True when slang has reported an error.
-    bool slangError() const;
+    // True when slang has reported an error, any error: a mismatch that the worker meets is
+    // then slang's to report, and the worker adds nothing.
+    bool anyError() const;
+    std::set<std::string> nestedReported_;
     void addError(const char* name, std::string msg, const Sp& sp);
     std::string diagsJson();
 
@@ -1121,7 +1126,9 @@ uint32_t Emitter::exprInner(const Expression& e) {
         // stands for the signal behind it.
         // A name through an interface port that is an error is a placeholder: the error of the
         // port is the record.
-        if (!hv.ref.path.empty() && m_.badIfacePorts.count(hv.ref.path[0].symbol)) {
+        bool bad = !hv.ref.path.empty() && m_.badIfacePorts.count(hv.ref.path[0].symbol);
+        for (auto& el : hv.ref.path) bad = bad || m_.badNested.count(el.symbol);
+        if (bad) {
             auto ty = typeOf(*e.type);
             if (!ty) return errorPlaceholder(e);
             return pushConst(SVInt(static_cast<uint32_t>(e.type->getBitWidth()), 0, false), *ty, sp);
@@ -2791,7 +2798,7 @@ Emitter::ifacePorts(const InstanceBodySymbol& body, const InstanceSymbol* inst, 
         if (!ok) {
             // slang refuses a connection to an array of another size or to another modport.
             if (record) m_.badIfacePorts.insert(&port);
-            if (!slangError()) throw std::logic_error("an interface connection that slang accepts does not match its port");
+            if (!anyError()) throw std::logic_error("an interface connection that slang accepts does not match its port");
             continue;
         }
         if (clash) {
@@ -2947,8 +2954,9 @@ void Emitter::emitInstance(const InstanceSymbol& inst) {
                 auto v = m_.varOf.find(m.sym);
                 if (v == m_.varOf.end()) {
                     // The modport of the port of this module is another one than the modport of
-                    // the instance, which slang refuses (`ModportConnMismatch`).
-                    if (!slangError())
+                    // the instance, which slang refuses (`ModportConnMismatch`); the worker
+                    // only checks that slang has reported an error.
+                    if (!anyError())
                         throw std::logic_error("an interface signal of an instance is not a variable of the module");
                     conns.push_back(std::nullopt);
                 } else if (auto u = m_.unsupSym.find(m.sym); u != m_.unsupSym.end()) {
@@ -3039,11 +3047,16 @@ void Emitter::emitInterfaceInstance(const InstanceSymbol& inst) {
     walkMembers(inst.body, "", [&](const Symbol& s, const std::string& prefix) {
         if (s.kind == SymbolKind::Net) return;
         if (s.kind == SymbolKind::Instance && s.as<InstanceSymbol>().isInterface()) {
-            addError("InterfaceInInterface",
-                     "the interface `" + std::string(inst.body.getDefinition().name) +
-                         "` has the interface instance `" + std::string(s.name) +
-                         "`; an interface inside an interface is not supported",
-                     spanOfSym(s));
+            // Once for each definition and instance name, an array once for all its elements.
+            auto n = instName_.find(&s);
+            std::string name = n == instName_.end() ? std::string(s.name) : n->second;
+            name = name.substr(0, name.find('['));
+            std::string def(inst.body.getDefinition().name);
+            if (nestedReported_.insert(def + "|" + name).second)
+                addError("InterfaceInInterface",
+                         "the interface `" + def + "` has the interface instance `" + name +
+                             "`; an interface inside an interface is not supported",
+                         spanOfSym(s));
             return;
         }
         emitMember(s, prefix);
@@ -3229,8 +3242,13 @@ std::string Emitter::emitModule(uint32_t index) {
             std::string full = prefix + (n == instEsc_.end() ? escName(i.name) : n->second);
             m_.ifaceBodyName[&i.body] = full;
             walkMembers(i.body, "", [&](const Symbol& t, const std::string& inner) {
-                if (t.kind == SymbolKind::Variable || t.kind == SymbolKind::Net)
+                if (t.kind == SymbolKind::Variable || t.kind == SymbolKind::Net) {
                     declare(t, full + "." + inner + escName(t.name));
+                } else if (t.kind == SymbolKind::Instance && t.as<InstanceSymbol>().isInterface()) {
+                    m_.badNested.insert(&t);
+                    if (auto* sc = t.getParentScope(); sc && sc->asSymbol().kind == SymbolKind::InstanceArray)
+                        m_.badNested.insert(&sc->asSymbol());
+                }
             });
         }
     });
@@ -3429,7 +3447,7 @@ void Emitter::collectDiags() {
     }
 }
 
-bool Emitter::slangError() const {
+bool Emitter::anyError() const {
     for (auto& d : diags_)
         if (d.sev == "error") return true;
     return false;

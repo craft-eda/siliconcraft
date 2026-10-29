@@ -1332,6 +1332,16 @@ fn array_elements_are_named_by_their_declared_index() {
             pair("x", "x")
         ]
     );
+    // The descending array `e[1:0]` goes to the descending port `p[1:0]` element by element;
+    // reading the stored elements the other way round would swap them.
+    assert_eq!(
+        conns("m"),
+        [
+            pair("p[1].v", "e[1].v"),
+            pair("p[0].v", "e[0].v"),
+            pair("x", "x")
+        ]
+    );
     // The slice `c[1:2]` goes to `p[3:2]`.
     assert_eq!(
         conns("k"),
@@ -1354,7 +1364,7 @@ fn array_elements_are_named_by_their_declared_index() {
     assert!(matches!(driver("d[0].v"), Expr::Const { .. }));
     // A module instance array: `u[1:0]` stores `u[0]` first.
     let names: Vec<&str> = top.insts.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names, ["l", "k", "u[0]", "u[1]"]);
+    assert_eq!(names, ["m", "l", "k", "u[0]", "u[1]"]);
 }
 
 /// The flattened ports are escaped like variables, so a port named `p.v` and the signal `v` of
@@ -1444,8 +1454,18 @@ fn interface_functions_are_errors_only_when_called() {
     assert_eq!(names, ["interface task or function"]);
     let ex = fixture("iface_func_unused");
     assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
-    let (_, msg) = diag("iface_in_iface", "InterfaceInInterface").expect("the error");
-    assert!(msg.contains("interface instance `inner`"), "{msg}");
+    // One error for each nested instance and definition, the array once, with its name; the
+    // two instances of the interface and the names through the nested instances add nothing.
+    let msgs: Vec<String> = fixture("iface_in_iface")
+        .diags
+        .into_iter()
+        .filter(|d| d.name == "InterfaceInInterface")
+        .map(|d| d.msg)
+        .collect();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(msgs[0].contains("interface instance `inner`"), "{msgs:?}");
+    assert!(msgs[1].contains("interface instance `pair`"), "{msgs:?}");
+    assert!(fixture("iface_in_iface").constructs.is_empty());
     for case in ["iface_nomodport", "iface_generic"] {
         assert!(fixture(case).constructs.is_empty(), "{case}");
     }

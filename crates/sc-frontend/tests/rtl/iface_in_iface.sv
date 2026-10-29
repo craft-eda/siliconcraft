@@ -13,6 +13,7 @@ interface iface_in_iface_if (
 );
   logic v;
   iface_in_iface_sub inner (.clk(clk));
+  iface_in_iface_sub pair[2] (.clk(clk));
   assign inner.s = v;
 endinterface
 
@@ -22,6 +23,8 @@ module iface_in_iface (
     output logic y
 );
   iface_in_iface_if b (.clk(clk));
+  iface_in_iface_if c (.clk(clk));
+  assign c.v = x;
   assign b.v = x;
-  assign y = b.inner.r;
+  assign y = b.inner.r ^ c.inner.r;
 endmodule
