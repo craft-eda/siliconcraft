@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 96] = [
+const RECORDED: [&str; 102] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -41,6 +41,7 @@ const RECORDED: [&str; 96] = [
     "hier_ref_down",
     "hier_ref_ignored",
     "hier_ref_interface",
+    "hier_ref_local",
     "hier_ref_up",
     "hier_uniquify",
     "ignored_blocks",
@@ -76,6 +77,7 @@ const RECORDED: [&str; 96] = [
     "opt_synthesis_define_off",
     "opt_timescale",
     "opt_timescale_default",
+    "opt_translate_off_ifdef_nosyn",
     "opt_translate_off_off",
     "opt_use_before_decl",
     "opt_use_before_decl_allowed",
@@ -106,7 +108,11 @@ const RECORDED: [&str; 96] = [
     "struct_member_init",
     "synthesis_define",
     "too_many_errors",
+    "translate_off_ifdef",
+    "translate_off_modules",
+    "translate_off_nested",
     "translate_off_regions",
+    "translate_off_unclosed",
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
@@ -124,7 +130,7 @@ const RECORDED: [&str; 96] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 45] = [
+const NO_GOLDEN: [(&str, &str); 47] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -171,6 +177,8 @@ const NO_GOLDEN: [(&str, &str); 45] = [
         "exchange:ConstEvalNonConstVariable",
     ),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
+    ("translate_off_modules", "exchange:UndeclaredIdentifier"),
+    ("translate_off_unclosed", "exchange:ExpectedToken"),
     ("tristate_var_output", "RTL0261"),
     ("unsupported_mix", "RTL0302"),
     ("unsupported_ports", "RTL0302"),

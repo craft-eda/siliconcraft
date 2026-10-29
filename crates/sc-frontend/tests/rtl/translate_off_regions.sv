@@ -1,5 +1,7 @@
-// Text between the comment directives of `read_slang` is skipped: three spellings, a block
-// comment and a region with a system call and a type that the frontend refuses. Four regions.
+// Text between the comment directives of `read_slang` is skipped: the six forms (`pragma`
+// with `translate_off` and `synthesis_off`, `synopsys` with both, `synthesis translate_off` as a block
+// comment, `xilinx translate_off`) and regions with a system call and a type that the frontend
+// refuses. Six regions.
 module translate_off_regions (
     input  logic a,
     output logic y
@@ -17,5 +19,11 @@ module translate_off_regions (
   // pragma synthesis_off
   logic dead;
   // pragma synthesis_on
+  // synopsys synthesis_off
+  logic dead2;
+  // synopsys synthesis_on
+  // xilinx translate_off
+  logic dead3;
+  // xilinx translate_on
   assign y = a;
 endmodule

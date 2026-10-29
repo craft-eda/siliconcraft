@@ -279,9 +279,9 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("hierarchy", "Parameter values assigned by name."; "named parameter assignment");
     Error("hierarchy", "Defparam overrides a parameter from outside the instance."; "defparam");
     Error("hierarchy", "A name through an interface port or an interface instance reads a member of an interface; interfaces are not in the exchange schema of version 1. A hierarchical name into another instance is the error `RTL0416` of the worker, not a construct record."; "hierarchical name");
-    Error("hierarchy", "An upwards name reads across module boundaries; the lowering works on one module and its ports."; "upwards name reference");
+    Error("hierarchy", "An upwards name reaches into an enclosing instance; the worker reports it as the error `RTL0416` (a read or a write), not as a construct record."; "upwards name reference");
     Supported("hierarchy", "The compilation unit scope."; "$unit");
-    Error("hierarchy", "The root scope reaches into other modules."; "$root");
+    Error("hierarchy", "The root scope reaches into other modules; a name through it is the error `RTL0416` of the worker (a read or a write), not a construct record."; "$root");
     Error("hierarchy", "Bind adds code to instances from outside."; "bind");
     Ignored("hierarchy", "Time units have no effect on the synthesised logic."; "timeunit", "timeprecision");
     Supported("hierarchy", "Generate region."; "generate", "endgenerate");

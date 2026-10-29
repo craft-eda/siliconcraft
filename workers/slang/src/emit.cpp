@@ -1074,6 +1074,10 @@ uint32_t Emitter::exprInner(const Expression& e) {
         // row of the construct table. Any other hierarchical name is a read into another
         // instance, up or down, and an error of its own.
         auto& hv = e.as<HierarchicalValueExpression>();
+        // A label of a generate block, an element of a loop generate and the name of the module
+        // itself give a path that stays in this module: the symbol is one of its own, and it
+        // reads like a local name (IEEE 1800-2023 23.6).
+        if (m_.varOf.count(&hv.symbol)) return emitNamed(hv, e);
         bool viaInterface = hv.ref.isViaIfacePort();
         for (auto& el : hv.ref.path)
             if (el.symbol->kind == SymbolKind::Instance &&
@@ -1082,7 +1086,7 @@ uint32_t Emitter::exprInner(const Expression& e) {
         if (viaInterface) return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
         return bail(e, "HierarchicalReference",
                     "hierarchical reference `" + hierPath(hv.ref) +
-                        "` in synthesised logic is not supported; connect the signal through a port");
+                        "` in synthesised logic is not supported (it reaches into another instance); connect the signal through a port");
     }
     case ExpressionKind::UnaryOp: return emitUnary(e.as<UnaryExpression>(), e);
     case ExpressionKind::BinaryOp: {

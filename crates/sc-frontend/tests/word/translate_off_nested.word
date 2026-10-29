@@ -1,0 +1,5 @@
+sc.word 1
+module "translate_off_nested" {
+  %0 = input "a" : i1 loc "translate_off_nested.sv" 191..192
+  output "y" %0 loc "translate_off_nested.sv" 211..212
+}

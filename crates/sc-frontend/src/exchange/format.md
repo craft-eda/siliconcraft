@@ -198,8 +198,8 @@ errors of its own, each with a name that is not a slang name: `IncludeOutsideBun
 `include` beyond the 8 re-parses), `WildcardToUndefinedModule`
 and `PositionalConnectionToUndefinedModule` (a connection to an undefined module that has no
 pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module),
-`HierarchicalReference` (a read by a hierarchical name into another instance, up or down, in
-logic that is not ignored; the message names the path, with `^.` for each step up; a name
+`HierarchicalReference` (a read or write by a hierarchical name into another instance, up or down, in
+logic that is not ignored; a path inside the module is a local name; the message names the path, with `^.` for each step up; a name
 through an interface port or instance is the construct record `hierarchical name` instead)
 and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or

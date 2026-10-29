@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 96] = [
+const CASES: [&str; 102] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -33,6 +33,7 @@ const CASES: [&str; 96] = [
     "hier_ref_down",
     "hier_ref_ignored",
     "hier_ref_interface",
+    "hier_ref_local",
     "hier_ref_up",
     "hier_uniquify",
     "ignored_blocks",
@@ -68,6 +69,7 @@ const CASES: [&str; 96] = [
     "opt_synthesis_define_off",
     "opt_timescale",
     "opt_timescale_default",
+    "opt_translate_off_ifdef_nosyn",
     "opt_translate_off_off",
     "opt_use_before_decl",
     "opt_use_before_decl_allowed",
@@ -98,7 +100,11 @@ const CASES: [&str; 96] = [
     "struct_member_init",
     "synthesis_define",
     "too_many_errors",
+    "translate_off_ifdef",
+    "translate_off_modules",
+    "translate_off_nested",
     "translate_off_regions",
+    "translate_off_unclosed",
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
@@ -114,7 +120,7 @@ const CASES: [&str; 96] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 26] = [
+const ERROR_CASES: [&str; 28] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
@@ -141,6 +147,8 @@ const ERROR_CASES: [&str; 26] = [
     "rom_param_big",
     "struct_init_unsupported",
     "too_many_errors",
+    "translate_off_modules",
+    "translate_off_unclosed",
 ];
 
 fn crate_dir() -> PathBuf {
@@ -1153,7 +1161,7 @@ fn translate_off_regions_are_skipped_and_counted() {
     let on = fixture("translate_off_regions");
     assert!(on.constructs.is_empty(), "{:?}", on.constructs);
     let (_, msg) = diag("translate_off_regions", "TranslateOffApplied").expect("the note");
-    assert!(msg.contains("4 regions skipped"), "{msg}");
+    assert!(msg.contains("6 regions skipped"), "{msg}");
     let off = fixture("opt_translate_off_off");
     let names: Vec<_> = off.constructs.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["string", "real", "$fopen"]);
@@ -1181,4 +1189,57 @@ fn the_synthesis_define_selects_the_ifdef_branch() {
     let (_, msg) = diag("synthesis_define", "SynthesisDefineApplied").expect("the note");
     assert!(msg.ends_with("defines in effect: SYNTHESIS=1"), "{msg}");
     assert!(diag("opt_synthesis_define_off", "SynthesisDefineApplied").is_none());
+}
+
+/// The count of regions skipped counts the regions that were read and skipped, not the text of
+/// an inactive `ifdef` branch: a region inside the inactive branch is not counted, the one in
+/// the active branch is, whichever branch that is.
+#[test]
+fn an_inactive_branch_adds_no_skipped_region() {
+    for case in ["translate_off_ifdef", "opt_translate_off_ifdef_nosyn"] {
+        let (_, msg) = diag(case, "TranslateOffApplied").expect("the note");
+        assert!(msg.contains(": 1 region skipped"), "{case}: {msg}");
+        assert!(diag(case, "UnclosedTranslateOff").is_none(), "{case}");
+    }
+}
+
+/// A start comment with no end comment is slang's error `UnclosedTranslateOff`; a start comment
+/// inside a region is skipped text, so the region ends at the first end comment; a region that
+/// spans a module boundary leaves text that is not two modules.
+#[test]
+fn unclosed_nested_and_crossing_regions() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let (sev, msg) = diag("translate_off_unclosed", "UnclosedTranslateOff").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("'translate_on'"), "{msg}");
+    let nested = fixture("translate_off_nested");
+    assert!(
+        own_diags(&nested)
+            .iter()
+            .all(|d| d.severity != DiagSeverity::Error)
+    );
+    let (_, msg) = diag("translate_off_nested", "TranslateOffApplied").expect("the note");
+    assert!(msg.contains(": 1 region skipped"), "{msg}");
+    let vars: Vec<_> = nested.modules[0]
+        .vars
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(vars, ["a", "y", "alive"]);
+    let (sev, msg) = diag("translate_off_modules", "UndeclaredIdentifier").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("'b'"), "{msg}");
+}
+
+/// A path that stays inside the module (a generate block label, a loop generate element, the
+/// name of the module itself) is a local name: no error, and the module lowers.
+#[test]
+fn paths_inside_the_module_are_local_names() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    assert!(diag("hier_ref_local", "HierarchicalReference").is_none());
+    assert!(
+        own_diags(&fixture("hier_ref_local"))
+            .iter()
+            .all(|d| d.severity != DiagSeverity::Error)
+    );
 }

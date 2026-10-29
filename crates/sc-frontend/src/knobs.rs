@@ -21,9 +21,9 @@ sc_api::knobs! {
         allow_use_before_declare: bool = false, any, literature("slang command-line reference, --allow-use-before-declare"), experimental, semantic;
         /// The time scale of a design element that has none (`--timescale` of slang): `none` leaves slang's `MissingTimeScale` error for an element without one when another has one, `1ns/1ns` gives such elements that time scale (note `RTL0413`).
         default_timescale: String = "none", one_of("none", "1ns/1ns"), literature("slang command-line reference, --timescale"), experimental, semantic;
-        /// Skip the text between the comment directives `translate_off` and `translate_on` (the six spellings that `read_slang` of Yosys reads by default: `pragma`, `synopsys`, `synthesis` or `xilinx`, then `translate_off` or `synthesis_off`). On, as in a synthesis read; the note `RTL0414` counts the regions skipped.
+        /// Skip the text between the comment directives `translate_off` and `translate_on` (the six spellings that `read_slang` of Yosys reads by default: `pragma`, `synopsys`, `synthesis` or `xilinx`, then `translate_off` or `synthesis_off`). On, as in a synthesis read (an exception to the off default of the slang options, approved by the owner on 2026-10-28); the note `RTL0414` counts the regions skipped.
         translate_off: bool = true, any, literature("sv-elab, fixup_options and slang command-line reference, --translate-off-format"), experimental, semantic;
-        /// Define the macro `SYNTHESIS` as `1` (`read_slang` of Yosys does, unless `--no-synthesis-define`), so `ifdef SYNTHESIS` code is selected the way a synthesis flow selects it. On; the note `RTL0415` lists the defines in effect.
+        /// Define the macro `SYNTHESIS` as `1` (`read_slang` of Yosys does, unless `--no-synthesis-define`), so `ifdef SYNTHESIS` code is selected the way a synthesis flow selects it. On, by the same owner-approved exception; the note `RTL0415` lists the defines in effect.
         synthesis_define: bool = true, any, literature("sv-elab, fixup_options"), experimental, semantic;
     }
 }

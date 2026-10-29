@@ -1,5 +1,5 @@
 // The sources of `translate_off_regions` read with `translate_off = false`: the regions are
-// read, so the constructs in them are records. The directives are comments. Four regions.
+// read, so the constructs in them are records. The directives are comments. Six regions.
 module opt_translate_off_off (
     input  logic a,
     output logic y
@@ -17,5 +17,11 @@ module opt_translate_off_off (
   // pragma synthesis_off
   logic dead;
   // pragma synthesis_on
+  // synopsys synthesis_off
+  logic dead2;
+  // synopsys synthesis_on
+  // xilinx translate_off
+  logic dead3;
+  // xilinx translate_on
   assign y = a;
 endmodule
