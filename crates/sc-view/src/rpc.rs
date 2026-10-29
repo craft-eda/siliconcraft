@@ -142,13 +142,6 @@ pub fn decode<'a>(
         .method
         .and_then(|raw| serde_json::from_str(raw.get()).ok())
         .ok_or_else(|| fail(id, ErrorKind::InvalidRequest, "method must be a string"))?;
-    if method.len() as u64 > limits.string_bytes {
-        return Err(fail(
-            id,
-            ErrorKind::InvalidRequest,
-            "method exceeds string limit",
-        ));
-    }
     let Some(id) = id else {
         if header_id != 0 {
             return Err(fail(
@@ -159,6 +152,13 @@ pub fn decode<'a>(
         }
         return Ok(Incoming::Notification);
     };
+    if method.len() as u64 > limits.string_bytes {
+        return Err(fail(
+            Some(id),
+            ErrorKind::InvalidRequest,
+            "method exceeds string limit",
+        ));
+    }
     let params = fields.params;
     if params.is_some_and(|p| !p.get().starts_with('{')) {
         return Err(fail(

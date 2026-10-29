@@ -134,6 +134,7 @@ struct State {
     scans: u64,
     worker_done: bool,
     next_id: u64,
+    next_client: Option<u64>,
 }
 struct Shared {
     slots: Vec<Mutex<Option<Candidate>>>,
@@ -471,6 +472,7 @@ impl ViewCatalog {
                 scans: 0,
                 worker_done: false,
                 next_id: 1,
+                next_client: Some(1),
             }),
             changed: Condvar::new(),
             version: AtomicU64::new(0),
@@ -516,13 +518,31 @@ impl ViewCatalog {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
+    /// Allocate a connection identity in this catalog's ownership domain.
+    ///
+    /// # Errors
+    /// Returns resource exhaustion when the checked identity space is exhausted.
+    pub fn allocate_client(&self) -> Result<ClientId, ViewError> {
+        let mut state = lock(&self.shared.state);
+        let id = state
+            .next_client
+            .ok_or_else(|| error(ErrorKind::ResourceExhausted, "client identities exhausted"))?;
+        state.next_client = id.checked_add(1);
+        Ok(ClientId(id))
+    }
     /// Acquire the current canonical view.
+    /// Trusted callers must use distinct catalog-allocated client identities.
+    /// Explicit identities remain supported for trusted in-process callers and
+    /// advance the allocator high-water mark; they confer no remote authority.
     ///
     /// # Errors
     /// Returns unavailable or a lease limit error.
     pub fn acquire_latest(&self, client: ClientId) -> Result<Lease, ViewError> {
         let s = &self.shared;
         let mut state = lock(&s.state);
+        if state.next_client.is_some_and(|next| client.0 >= next) {
+            state.next_client = client.0.checked_add(1);
+        }
         expire(s, &mut state);
         if s.closed.load(Ordering::Acquire) || state.processed != s.version.load(Ordering::Acquire)
         {
@@ -841,6 +861,7 @@ mod tests {
                 scans: 0,
                 worker_done: false,
                 next_id: 1,
+                next_client: Some(1),
             }),
             changed: Condvar::new(),
             version: AtomicU64::new(0),

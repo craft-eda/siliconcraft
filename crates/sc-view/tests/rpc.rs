@@ -60,3 +60,16 @@ fn valid_notification_with_positional_params_is_classified_for_silent_close() {
         Ok(Incoming::Notification)
     ));
 }
+#[test]
+fn over_limit_method_notification_is_classified_before_application_policy() {
+    let input = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","method":"x".repeat(4097)}))
+        .unwrap();
+    assert!(matches!(
+        rpc::decode(&input, 0, &Limits::default()),
+        Ok(Incoming::Notification)
+    ));
+    let error = rpc::decode(&input, 1, &Limits::default()).unwrap_err();
+    assert_eq!(error.id, None);
+    assert_eq!(error.error.kind, ErrorKind::InvalidRequest);
+    assert!(error.error.message.contains("id"));
+}

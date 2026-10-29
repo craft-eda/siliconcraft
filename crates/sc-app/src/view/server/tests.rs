@@ -47,7 +47,6 @@ fn fixture(limits: Limits, nets: u32) -> Fixture {
         state: Mutex::new(State {
             clients: vec![],
             queue: VecDeque::new(),
-            next_client: 3,
         }),
         changed: Condvar::new(),
         closed: AtomicBool::new(false),
@@ -56,6 +55,7 @@ fn fixture(limits: Limits, nets: u32) -> Fixture {
         limits,
         config: ServerConfig {
             poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
         },
         _credit: credit,
     });
@@ -82,11 +82,17 @@ fn client(s: &Shared, id: u64) -> (Arc<Client>, UnixStream) {
                 hello: true,
                 last_id: 0,
                 lease: Some(lease),
-                active: Vec::with_capacity(usize::try_from(s.limits.requests_per_client).unwrap()),
+                active: Vec::with_capacity(
+                    usize::try_from(s.limits.requests_per_client).unwrap()
+                        + s.config.cancel_requests,
+                ),
                 output: VecDeque::with_capacity(
-                    usize::try_from(s.limits.requests_per_client).unwrap() + 1,
+                    usize::try_from(s.limits.requests_per_client).unwrap()
+                        + s.config.cancel_requests
+                        + 1,
                 ),
                 output_bytes: 0,
+                output_budget: output::Budget::new(s).unwrap(),
                 closed: false,
             }),
             _credit: credit,
@@ -109,8 +115,16 @@ fn dispatch_json(
     let rpc::Incoming::Request(req) = rpc::decode(&bytes, id, &s.limits).unwrap() else {
         panic!("request")
     };
-    let credit = s.catalog.budget().reserve(bytes.len() * 8 + 4096).unwrap();
-    dispatch(s, client, &mut lock(&client.state), queue, &req, credit).unwrap();
+    let mut credit = Some(s.catalog.budget().reserve(bytes.len() * 8 + 4096).unwrap());
+    dispatch(
+        s,
+        client,
+        &mut lock(&client.state),
+        queue,
+        &req,
+        &mut credit,
+    )
+    .unwrap();
 }
 fn search(s: &Shared, client: &Arc<Client>, id: u64, text: &str, queue: &mut VecDeque<Task>) {
     let lease = lock(&client.state).lease.unwrap();
@@ -236,11 +250,12 @@ fn cancellation_during_real_running_query_is_independent_of_producer() {
     let rpc::Incoming::Request(cancel) = rpc::decode(&bytes, 2, &f.s.limits).unwrap() else {
         panic!("request")
     };
-    let credit =
+    let mut credit = Some(
         f.s.catalog
             .budget()
             .reserve(bytes.len() * 8 + 4096)
-            .unwrap();
+            .unwrap(),
+    );
     thread::scope(|scope| {
         let worker = scope.spawn(move || {
             let job = prepare_query(&s, &task).unwrap();
@@ -265,7 +280,7 @@ fn cancellation_during_real_running_query_is_independent_of_producer() {
             !c.active[0].ready,
             "query must still be running at cancellation admission"
         );
-        dispatch(&f.s, &f.client, &mut c, &mut queue, &cancel, credit).unwrap();
+        dispatch(&f.s, &f.client, &mut c, &mut queue, &cancel, &mut credit).unwrap();
         let acknowledgement: Value = serde_json::from_slice(
             &c.output.iter().find(|out| out.id == 2).unwrap().bytes[HEADER_BYTES..],
         )
@@ -312,9 +327,15 @@ fn completion_rechecks_cancel_and_deadline_after_encoding() {
     assert_error(&last(&f.client), "cancelled", "query cancelled");
     search(&f.s, &f.client, 2, "n0", &mut queue);
     let task = queue.pop_front().unwrap();
+    let deadline = lock(&f.client.state)
+        .active
+        .iter()
+        .find(|a| a.id == 2)
+        .unwrap()
+        .deadline;
     complete(&f.s, &task, |c| {
         let out = wire::success(&f.s, c, 2, &"already encoded", None)?;
-        while now() < c.active.iter().find(|a| a.id == 2).unwrap().deadline {
+        while now() < deadline {
             thread::yield_now();
         }
         Ok(out)
@@ -326,7 +347,7 @@ fn completion_rechecks_cancel_and_deadline_after_encoding() {
 fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress() {
     let mut f = fixture(
         Limits {
-            output_bytes_per_client: 4096,
+            output_bytes_per_client: 262_144,
             ..Limits::default()
         },
         1,
@@ -344,7 +365,7 @@ fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress
     }
     assert!(filled > 0);
     let baseline = f.s.catalog.budget().available_bytes();
-    let out = wire::success(&f.s, &c, 1, &"x".repeat(3000), None).unwrap();
+    let out = wire::success(&f.s, &*c, 1, &"x".repeat(150_000), None).unwrap();
     let charged = out.bytes.len();
     publish(&mut c, out).unwrap();
     assert_eq!(baseline - f.s.catalog.budget().available_bytes(), charged);
@@ -352,7 +373,7 @@ fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress
     progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
     assert_eq!(c.output_bytes, charged);
     assert_eq!(c.output[0].written, 0);
-    let Err(e) = wire::success(&f.s, &c, 2, &"x".repeat(3000), None) else {
+    let Err(e) = wire::success(&f.s, &*c, 2, &"x".repeat(150_000), None) else {
         panic!("output budget must refuse second response")
     };
     assert_eq!(e.kind, ErrorKind::ResourceExhausted);
@@ -453,7 +474,7 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
     let body = filled.checked_add(8192).unwrap();
     assert!(body + 256 < usize::try_from(f.s.limits.json_bytes).unwrap());
     let baseline = f.s.catalog.budget().available_bytes();
-    let out = wire::success(&f.s, &c, 1, &"x".repeat(body), None).unwrap();
+    let out = wire::success(&f.s, &*c, 1, &"x".repeat(body), None).unwrap();
     let expected = out.bytes.clone();
     let charged = out.bytes.len();
     publish(&mut c, out).unwrap();
@@ -558,4 +579,311 @@ fn tile_encoder_peak_fits_reserved_scratch_at_growth_boundaries() {
         std::mem::size_of::<TileRecord>(),
         measurement.peak_bytes
     );
+}
+
+struct Scheduler {
+    shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+        self.shared.changed.notify_all();
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+fn serving(f: &Fixture) -> Scheduler {
+    lock(&f.s.state).clients.push(Arc::clone(&f.client));
+    f.peer
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let s = Arc::clone(&f.s);
+    let thread = std::thread::Builder::new()
+        .name("test-view-stream".into())
+        .spawn(move || scheduler(&s))
+        .unwrap();
+    Scheduler {
+        shared: Arc::clone(&f.s),
+        thread: Some(thread),
+    }
+}
+fn stream_send(stream: &mut UnixStream, id: u64, method: &str, params: &Value) {
+    let payload = serde_json::to_vec(
+        &json!({"jsonrpc":"2.0","id":id.to_string(),"method":method,"params":params}),
+    )
+    .unwrap();
+    let header = FrameHeader {
+        kind: FrameKind::Json,
+        request_id: id,
+        payload_bytes: payload.len(),
+    }
+    .encode(&Limits::default())
+    .unwrap();
+    stream.write_all(&header).unwrap();
+    stream.write_all(&payload).unwrap();
+}
+fn stream_reply(stream: &mut UnixStream) -> io::Result<Value> {
+    let mut header = [0; HEADER_BYTES];
+    stream.read_exact(&mut header)?;
+    let decoded = FrameHeader::decode(&header, &Limits::default()).map_err(io::Error::other)?;
+    let mut payload = vec![0; decoded.payload_bytes];
+    stream.read_exact(&mut payload)?;
+    serde_json::from_slice(&payload).map_err(io::Error::other)
+}
+fn stream_query(f: &mut Fixture, id: u64) {
+    let lease = lock(&f.client.state).lease.unwrap();
+    stream_send(
+        &mut f.peer,
+        id,
+        "search_query",
+        &json!({"lease":lease.id,"key":lease.key,"text":"n0","limit":1,"cursor":null}),
+    );
+}
+fn take_stream_task(s: &Shared) -> Task {
+    let end = now() + Duration::from_secs(2);
+    let mut state = lock(&s.state);
+    loop {
+        if let Some(task) = state.queue.pop_front() {
+            return task;
+        }
+        let remaining = end.saturating_duration_since(now());
+        assert!(!remaining.is_zero(), "stream query must be admitted");
+        state = s.changed.wait_timeout(state, remaining).unwrap().0;
+    }
+}
+#[test]
+fn socket_cancel_is_admitted_when_all_ordinary_request_slots_are_occupied() {
+    let mut f = fixture(
+        Limits {
+            requests_per_client: 1,
+            ..Limits::default()
+        },
+        1,
+    );
+    let _scheduler = serving(&f);
+    stream_query(&mut f, 1);
+    let task = take_stream_task(&f.s);
+    let job = lock(&f.client.state).active[0].job.clone();
+    stream_send(&mut f.peer, 2, "cancel_query", &json!({"request":1}));
+    let reply = stream_reply(&mut f.peer).unwrap();
+    assert_eq!(reply["id"], "2");
+    assert_eq!(
+        reply["result"], true,
+        "cancel must use bounded control admission at saturation"
+    );
+    assert!(job.is_cancelled());
+    execute(&f.s, &task);
+    let reply = stream_reply(&mut f.peer).unwrap();
+    assert_eq!(reply["id"], "1");
+    assert_error(&reply, "cancelled", "query cancelled");
+}
+
+struct Gated<'a, T> {
+    data: &'a T,
+    entered: &'a std::sync::mpsc::SyncSender<()>,
+    release: &'a std::sync::mpsc::Receiver<()>,
+    calls: &'a std::sync::atomic::AtomicUsize,
+    gate_on: usize,
+}
+impl<T: serde::Serialize> serde::Serialize for Gated<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.calls.fetch_add(1, Ordering::AcqRel) == self.gate_on {
+            self.entered.send(()).map_err(serde::ser::Error::custom)?;
+            self.release
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(serde::ser::Error::custom)?;
+        }
+        self.data.serialize(serializer)
+    }
+}
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "joined foreign encoding thread is synchronized with real socket cancellation"
+)]
+fn socket_cancellation_enters_while_real_query_result_encoding_is_gated() {
+    let mut f = fixture(Limits::default(), 1);
+    let _scheduler = serving(&f);
+    stream_query(&mut f, 1);
+    let task = take_stream_task(&f.s);
+    let job = prepare_query(&f.s, &task).unwrap();
+    let Query::Search(query) = &task.query else {
+        panic!("search")
+    };
+    let data = super::super::search::query(&f.s.catalog, query, &f.s.limits, &job).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let s = &f.s;
+        let task = &task;
+        let worker_job = &job;
+        let calls = &calls;
+        let data = &*data;
+        let encoder = scope.spawn(move || {
+            complete(s, task, |c| {
+                wire::success(
+                    s,
+                    c,
+                    1,
+                    &Gated {
+                        data,
+                        entered: &entered_tx,
+                        release: &release_rx,
+                        calls,
+                        gate_on: 1,
+                    },
+                    Some(worker_job),
+                )
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        {
+            let c = lock(&f.client.state);
+            let retained = c.output_budget.retained();
+            assert!(
+                retained > 0,
+                "gated second pass must own its admitted output"
+            );
+            let normal = usize::try_from(f.s.limits.output_bytes_per_client).unwrap()
+                - output::control_bytes(&f.s.limits, f.s.config.cancel_requests).unwrap();
+            let Err(capacity_error) = c.output_budget.claim(&f.s, normal - retained + 1, false)
+            else {
+                panic!("encoding ownership must count against concurrent output")
+            };
+            assert_eq!(capacity_error.kind, ErrorKind::ResourceExhausted);
+        }
+        stream_send(&mut f.peer, 2, "cancel_query", &json!({"request":1}));
+        let acknowledgement = stream_reply(&mut f.peer);
+        release_tx.send(()).unwrap();
+        encoder.join().unwrap().unwrap();
+        let acknowledgement = acknowledgement
+            .expect("cancel acknowledgement must arrive while encoding remains gated");
+        assert_eq!(acknowledgement["id"], "2");
+        assert_eq!(acknowledgement["result"], true);
+        assert!(job.is_cancelled());
+    });
+    let reply = stream_reply(&mut f.peer).unwrap();
+    assert_eq!(reply["id"], "1");
+    assert_error(&reply, "cancelled", "query cancelled");
+}
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "joined foreign encoder is gated across its explicit monotonic deadline"
+)]
+fn json_encoding_checks_clock_cooperatively_before_a_second_serialization_pass() {
+    let mut f = fixture(Limits::default(), 1);
+    let _scheduler = serving(&f);
+    stream_query(&mut f, 1);
+    let task = take_stream_task(&f.s);
+    let job = prepare_query(&f.s, &task).unwrap();
+    let deadline = lock(&f.client.state).active[0].deadline;
+    let Query::Search(q) = &task.query else {
+        panic!("search")
+    };
+    let data = super::super::search::query(&f.s.catalog, q, &f.s.limits, &job).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let s = &f.s;
+        let task = &task;
+        let worker_job = &job;
+        let calls = &calls;
+        let data = &*data;
+        let encoder = scope.spawn(move || {
+            complete(s, task, |c| {
+                wire::success(
+                    s,
+                    c,
+                    1,
+                    &Gated {
+                        data,
+                        entered: &entered_tx,
+                        release: &release_rx,
+                        calls,
+                        gate_on: 0,
+                    },
+                    Some(worker_job),
+                )
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Keep the timer scheduler out of this connection. Only the encoder's
+        // direct clock check may cancel the job before this guard is released.
+        let connection = lock(&f.client.state);
+        assert!(!job.is_cancelled());
+        while now() < deadline {
+            std::thread::yield_now();
+        }
+        release_tx.send(()).unwrap();
+        let bound = now() + Duration::from_secs(2);
+        while !job.is_cancelled() && now() < bound {
+            std::thread::yield_now();
+        }
+        let encoder_observed_deadline = job.is_cancelled();
+        drop(connection);
+        encoder.join().unwrap().unwrap();
+        assert!(
+            encoder_observed_deadline,
+            "JSON encoder must observe its clock without the timer scheduler"
+        );
+    });
+    let reply = stream_reply(&mut f.peer).unwrap();
+    assert_eq!(reply["id"], "1");
+    assert_error(&reply, "cancelled", "deadline");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        1,
+        "clock check must stop counting before a second encoding pass"
+    );
+}
+
+#[test]
+fn control_allowance_and_unpublished_output_ownership_share_one_client_cap() {
+    let f = fixture(Limits::default(), 1);
+    let c = lock(&f.client.state);
+    let budget = Arc::clone(&c.output_budget);
+    let baseline = f.s.catalog.budget().available_bytes();
+    let normal = wire::success(&f.s, &*c, 7, &"normal output", None).unwrap();
+    let ordinary_bytes = normal.bytes.len();
+    assert_eq!(budget.retained(), ordinary_bytes);
+    assert_eq!(
+        baseline - f.s.catalog.budget().available_bytes(),
+        ordinary_bytes
+    );
+    drop(c);
+    let mut queue = VecDeque::new();
+    dispatch_json(
+        &f.s,
+        &f.client,
+        1,
+        "cancel_query",
+        &json!({"request":999}),
+        &mut queue,
+    );
+    let c = lock(&f.client.state);
+    let control_bytes = c.output[0].bytes.len();
+    assert_eq!(budget.retained(), ordinary_bytes + control_bytes);
+    assert!(budget.retained() as u64 <= f.s.limits.output_bytes_per_client);
+    // Control encoding uses credit prepaid before either output existed. Ordinary
+    // unpublished output continues to own its independent global reservation.
+    assert_eq!(
+        baseline - f.s.catalog.budget().available_bytes(),
+        ordinary_bytes
+    );
+    drop(normal);
+    assert_eq!(budget.retained(), control_bytes);
+    assert_eq!(f.s.catalog.budget().available_bytes(), baseline);
+    drop(c);
+    let mut c = lock(&f.client.state);
+    disconnect(&f.s, &f.client, &mut c);
+    assert_eq!(budget.retained(), 0);
+    let Err(e) = budget.claim(&f.s, 1, false) else {
+        panic!("disconnected output must refuse admission")
+    };
+    assert_eq!(e.kind, ErrorKind::Unavailable);
 }

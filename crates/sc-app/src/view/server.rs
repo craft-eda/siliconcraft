@@ -2,6 +2,7 @@
 //!
 //! One nonblocking I/O scheduler owns socket progress and deadline scans. Separate
 //! workers own query execution. No server path calls or cancels an engine job.
+mod output;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -60,6 +61,8 @@ fn capacity(value: u64) -> Result<usize, ViewError> {
 #[derive(Clone, Copy, Debug)]
 pub struct ServerConfig {
     pub poll_interval: Duration,
+    /// Explicit cancellation slots and prepaid output allowance within the client cap.
+    pub cancel_requests: usize,
 }
 /// Generate a new independent server identity using the operating system source.
 ///
@@ -78,6 +81,7 @@ struct Active {
     deadline: Instant,
     ready: bool,
     deadline_expired: bool,
+    control: bool,
 }
 struct Input {
     header: [u8; HEADER_BYTES],
@@ -104,7 +108,7 @@ struct Output {
     written: usize,
     id: u64,
     completion: bool,
-    _credit: ViewReservation,
+    _claim: output::Claim,
 }
 struct Connection {
     socket: UnixStream,
@@ -115,6 +119,7 @@ struct Connection {
     active: Vec<Active>,
     output: VecDeque<Output>,
     output_bytes: usize,
+    output_budget: Arc<output::Budget>,
     closed: bool,
 }
 struct Client {
@@ -150,7 +155,6 @@ impl Query {
 struct State {
     clients: Vec<Arc<Client>>,
     queue: VecDeque<Task>,
-    next_client: u64,
 }
 struct Shared {
     state: Mutex<State>,
@@ -181,6 +185,7 @@ impl ReadOnlyServer {
         config: ServerConfig,
     ) -> Result<Self, ViewError> {
         limits.validate_config()?;
+        output::control_bytes(&limits, config.cancel_requests)?;
         if !catalog.matches_policy(&limits) {
             return Err(error(
                 ErrorKind::InvalidParams,
@@ -218,11 +223,7 @@ impl ReadOnlyServer {
             .try_reserve_exact(queue_capacity)
             .map_err(|_| exhausted("cannot allocate query queue"))?;
         let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                clients,
-                queue,
-                next_client: 1,
-            }),
+            state: Mutex::new(State { clients, queue }),
             changed: Condvar::new(),
             closed: AtomicBool::new(false),
             catalog,
@@ -279,7 +280,9 @@ impl ReadOnlyServer {
         if state.clients.len() as u64 >= s.limits.connections {
             return Err(exhausted("connection limit reached"));
         }
-        let slots = capacity(s.limits.requests_per_client)?;
+        let slots = capacity(s.limits.requests_per_client)?
+            .checked_add(s.config.cancel_requests)
+            .ok_or_else(|| exhausted("request entry count overflow"))?;
         let output_slots = slots
             .checked_add(1)
             .ok_or_else(|| exhausted("output entry count overflow"))?;
@@ -288,8 +291,12 @@ impl ReadOnlyServer {
         let charge = slots
             .checked_mul(std::mem::size_of::<Active>() + 256)
             .and_then(|n| n.checked_add(output_slots.checked_mul(std::mem::size_of::<Output>())?))
-            .and_then(|n| n.checked_add(std::mem::size_of::<Client>() + 64))
-            .and_then(|n| n.checked_add(super::publication::synchronization_bytes(0)?))
+            .and_then(|n| {
+                n.checked_add(
+                    std::mem::size_of::<Client>() + std::mem::size_of::<output::Budget>() + 80,
+                )
+            })
+            .and_then(|n| n.checked_add(super::publication::synchronization_bytes(1)?))
             .ok_or_else(|| exhausted("connection bookkeeping overflow"))?;
         let credit = s.catalog.budget().reserve(charge)?;
         socket
@@ -300,12 +307,10 @@ impl ReadOnlyServer {
         output
             .try_reserve_exact(output_slots)
             .map_err(|_| exhausted("cannot allocate output queue"))?;
-        let id = state.next_client;
-        state.next_client = id
-            .checked_add(1)
-            .ok_or_else(|| exhausted("client identities exhausted"))?;
+        let output_budget = output::Budget::new(s)?;
+        let id = s.catalog.allocate_client()?;
         state.clients.push(Arc::new(Client {
-            id: ClientId(id),
+            id,
             state: Mutex::new(Connection {
                 socket,
                 input: Input::new(),
@@ -315,6 +320,7 @@ impl ReadOnlyServer {
                 active,
                 output,
                 output_bytes: 0,
+                output_budget,
                 closed: false,
             }),
             _credit: credit,
@@ -365,6 +371,7 @@ fn owned(c: &Connection, lease: LeaseId, key: ViewKey) -> Result<(), ViewError> 
 }
 fn disconnect(s: &Shared, client: &Client, c: &mut Connection) {
     c.closed = true;
+    c.output_budget.closed.store(true, Ordering::Release);
     for active in &c.active {
         active.job.cancel();
     }
@@ -498,17 +505,9 @@ fn progress(
             ));
         }
         Err(failure) => unadmitted_error(s, c, failure.id.map_or(0, |id| id.0), failure.error)?,
-        Ok(rpc::Incoming::Request(request)) => dispatch(
-            s,
-            client,
-            c,
-            queue,
-            &request,
-            input
-                .credit
-                .take()
-                .ok_or_else(|| error(ErrorKind::Internal, "request credit invariant"))?,
-        )?,
+        Ok(rpc::Incoming::Request(request)) => {
+            dispatch(s, client, c, queue, &request, &mut input.credit)?;
+        }
     }
     Ok(())
 }
@@ -590,7 +589,7 @@ fn dispatch(
     c: &mut Connection,
     queue: &mut VecDeque<Task>,
     request: &rpc::Request<'_>,
-    credit: ViewReservation,
+    credit: &mut Option<ViewReservation>,
 ) -> Result<(), ViewError> {
     let id = request.id.0;
     if id <= c.last_id {
@@ -605,7 +604,11 @@ fn dispatch(
         );
     }
     c.last_id = id;
-    if c.active.len() as u64 >= s.limits.requests_per_client {
+    let control = request.method == "cancel_query";
+    let used = c.active.iter().filter(|a| a.control == control).count();
+    if (control && used >= s.config.cancel_requests)
+        || (!control && used as u64 >= s.limits.requests_per_client)
+    {
         return unadmitted_error(s, c, id, exhausted("per-client request limit reached"));
     }
     let deadline = now()
@@ -617,6 +620,7 @@ fn dispatch(
         deadline,
         ready: false,
         deadline_expired: false,
+        control,
     });
     if !c.hello && request.method != "hello" {
         return respond_error(
@@ -737,7 +741,9 @@ fn dispatch(
         client: Arc::clone(client),
         id,
         query,
-        _credit: credit,
+        _credit: credit
+            .take()
+            .ok_or_else(|| error(ErrorKind::Internal, "request credit invariant"))?,
     });
     s.changed.notify_all();
     Ok(())
@@ -840,27 +846,45 @@ fn run_query(s: &Shared, task: &Task, job: &Job) {
 fn complete(
     s: &Shared,
     task: &Task,
-    encode: impl FnOnce(&Connection) -> Result<Output, ViewError>,
+    encode: impl FnOnce(&wire::Context) -> Result<Output, ViewError>,
 ) -> Result<(), ViewError> {
+    let (context, before) = {
+        let mut c = lock(&task.client.state);
+        if c.closed {
+            return Ok(());
+        }
+        let Some(index) = c.active.iter().position(|a| a.id == task.id && !a.ready) else {
+            return Ok(());
+        };
+        let before = cancelled(&mut c.active[index]);
+        (wire::Context::new(&c, task.id), before)
+    };
+    // Counting, output admission, serialization and scratch run without the
+    // connection lock. Independent RAII claims include currently encoding bytes.
+    let output = if let Some(e) = before {
+        wire::failure(s, &context, task.id, e, None)
+    } else {
+        encode(&context)
+    };
     let mut c = lock(&task.client.state);
     if c.closed {
         return Ok(());
     }
-    let Some(index) = c.active.iter().position(|a| a.id == task.id) else {
+    let Some(index) = c.active.iter().position(|a| a.id == task.id && !a.ready) else {
         return Ok(());
     };
-    let before = cancelled(&mut c.active[index]);
-    let output = if let Some(e) = before {
-        wire::failure(s, &c, task.id, e, None)
-    } else {
-        encode(&c)
-    };
-    // The connection lock serializes cancellation and output byte admission.
-    // Deadline includes encoding and is rechecked before publishing completion.
     let after = cancelled(&mut c.active[index]);
     let output = if let Some(e) = after {
+        drop(c);
         drop(output);
-        wire::failure(s, &c, task.id, e, None)?
+        let cancelled = wire::failure(s, &context, task.id, e, None)?;
+        c = lock(&task.client.state);
+        if c.closed {
+            return Ok(());
+        }
+        // Cancellation is terminal. No success can race this final locked
+        // publication, including a cancel admitted while encoding the error.
+        cancelled
     } else {
         output?
     };

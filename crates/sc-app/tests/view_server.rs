@@ -92,6 +92,11 @@ fn setup(
     tx.add_inst("u0", top, MasterRef::Module(unit)).unwrap();
     tx.add_net("n0", top).unwrap();
     tx.set_top(Some(top)).unwrap();
+    tx.set_die(Some(sc_core::geom::Rect::new(
+        sc_core::geom::Point { x: 10, y: 20 },
+        sc_core::geom::Point { x: 70, y: 90 },
+    )))
+    .unwrap();
     let _ = tx.commit("fixture");
     let (cat, mut publisher) = ViewCatalog::new(
         &limits,
@@ -115,6 +120,7 @@ fn setup(
         limits,
         ServerConfig {
             poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
         },
     )
     .unwrap();
@@ -306,7 +312,7 @@ fn readonly_stream_tile_uses_canonical_codec_and_correlated_metadata() {
         &mut s,
         3,
         "tile_query",
-        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"layers":["instances"],"max_records":8}),
+        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"layers":["die"],"max_records":8}),
     );
     let meta = reply(&mut s, 3);
     let binary = frame(&mut s);
@@ -316,7 +322,15 @@ fn readonly_stream_tile_uses_canonical_codec_and_correlated_metadata() {
     assert_eq!(serde_json::to_value(tile.key).unwrap(), lease["key"]);
     assert_eq!(meta["result"]["key"], lease["key"]);
     assert_eq!(meta["result"]["data"]["tile_id"], tile.tile_id);
-    assert_eq!(tile.records, []);
+    assert_eq!(
+        tile.records,
+        [sc_view::tile::TileRecord {
+            layer: sc_view::request::LayerKind::Die,
+            object: None,
+            coordinates: [10, 20, 70, 90],
+            value: sc_view::tile::RecordValue::Rectangle
+        }]
+    );
     server.shutdown();
     server.join().unwrap();
 }
@@ -354,6 +368,7 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         limits,
         ServerConfig {
             poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
         },
     )
     .unwrap();
@@ -431,6 +446,7 @@ fn readonly_stream_revalidates_expired_leases_and_drops_without_joining() {
         limits,
         ServerConfig {
             poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
         },
     )
     .unwrap();
@@ -484,6 +500,7 @@ fn readonly_server_rejects_policy_that_disagrees_with_catalog_accounting() {
             policy,
             ServerConfig {
                 poll_interval: Duration::from_millis(1),
+                cancel_requests: 1,
             },
         ) else {
             panic!("server must share the catalog's accounting and lease policy")
@@ -491,4 +508,104 @@ fn readonly_server_rejects_policy_that_disagrees_with_catalog_accounting() {
         assert_eq!(e.kind, sc_view::error::ErrorKind::InvalidParams);
         assert!(e.message.contains("catalog"));
     }
+}
+
+#[test]
+fn oversized_method_notification_closes_silently_and_executes_nothing() {
+    let (server, catalog, _publisher) = setup(Limits::default());
+    let mut stream = connect(&server);
+    stream
+        .write_all(&bytes(
+            0,
+            &serde_json::to_vec(&json!({"jsonrpc":"2.0","method":"x".repeat(4097),"params":{}}))
+                .unwrap(),
+        ))
+        .unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        stream.read(&mut byte).unwrap(),
+        0,
+        "valid notifications must receive no error bytes"
+    );
+    let mut healthy = connect(&server);
+    hello(&mut healthy);
+    send(&mut healthy, 2, "acquire_latest", &json!({}));
+    let lease = reply(&mut healthy, 2)["result"].clone();
+    let id = serde_json::from_value(lease["lease"].clone()).unwrap();
+    let key = serde_json::from_value(lease["key"].clone()).unwrap();
+    assert!(catalog.get(id, key).is_ok());
+    server.join().unwrap();
+}
+#[test]
+fn two_servers_share_catalog_without_aliasing_lease_owners() {
+    let (first, catalog, _publisher) = setup(Limits::default());
+    let second = ReadOnlyServer::new(
+        Arc::clone(&catalog),
+        SessionId([3; 16]),
+        Limits::default(),
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        },
+    )
+    .unwrap();
+    let mut a = connect(&first);
+    let mut b = connect(&second);
+    hello(&mut a);
+    hello(&mut b);
+    send(&mut a, 2, "acquire_latest", &json!({}));
+    let a_lease = reply(&mut a, 2)["result"].clone();
+    send(&mut b, 2, "acquire_latest", &json!({}));
+    let b_lease = reply(&mut b, 2)["result"].clone();
+    assert!(
+        b_lease.is_object(),
+        "second server must acquire a distinct owner lease"
+    );
+    assert_ne!(a_lease["lease"], b_lease["lease"]);
+    second.join().unwrap();
+    send(
+        &mut a,
+        3,
+        "renew_lease",
+        &json!({"lease":a_lease["lease"],"key":a_lease["key"]}),
+    );
+    assert!(
+        reply(&mut a, 3)["error"].is_null(),
+        "other server disconnect must not revoke this lease"
+    );
+    first.join().unwrap();
+}
+#[test]
+fn cancellation_policy_rejects_zero_slots_and_allowance_outside_output_cap() {
+    let (server, catalog, _publisher) = setup(Limits::default());
+    server.join().unwrap();
+    let Err(zero) = ReadOnlyServer::new(
+        Arc::clone(&catalog),
+        SessionId([3; 16]),
+        Limits::default(),
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 0,
+        },
+    ) else {
+        panic!("zero cancel capacity must fail")
+    };
+    assert_eq!(zero.kind, sc_view::error::ErrorKind::InvalidParams);
+    assert!(zero.message.contains("cancel_requests"));
+    let Err(short) = ReadOnlyServer::new(
+        catalog,
+        SessionId([3; 16]),
+        Limits {
+            output_bytes_per_client: 1000,
+            ..Limits::default()
+        },
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        },
+    ) else {
+        panic!("control allowance must fit inside negotiated output cap")
+    };
+    assert_eq!(short.kind, sc_view::error::ErrorKind::InvalidParams);
+    assert!(short.message.contains("output_bytes_per_client"));
 }

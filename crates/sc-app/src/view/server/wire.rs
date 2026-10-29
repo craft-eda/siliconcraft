@@ -1,5 +1,5 @@
 //! Count, admit, then encode directly into the final charged output buffer.
-use super::{Connection, Output, Shared, error, exhausted};
+use super::{Connection, Output, Shared, error, exhausted, output};
 use crate::view::TileOutput;
 use sc_kernel::Job;
 use sc_view::{
@@ -8,7 +8,81 @@ use sc_view::{
     tile::{TileRecord, encode_tile_checked},
 };
 use serde::Serialize;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+    time::Instant,
+};
+
+pub(super) trait Target {
+    fn budget(&self) -> &Arc<output::Budget>;
+    fn control(&self, id: u64) -> bool;
+    fn deadline(&self, id: u64) -> Option<Instant>;
+}
+impl Target for Connection {
+    fn budget(&self) -> &Arc<output::Budget> {
+        &self.output_budget
+    }
+    fn control(&self, id: u64) -> bool {
+        self.active.iter().any(|a| a.id == id && a.control)
+    }
+    fn deadline(&self, id: u64) -> Option<Instant> {
+        self.active.iter().find(|a| a.id == id).map(|a| a.deadline)
+    }
+}
+pub(super) struct Context {
+    budget: Arc<output::Budget>,
+    control: bool,
+    deadline: Option<Instant>,
+}
+impl Context {
+    pub(super) fn new(c: &Connection, id: u64) -> Self {
+        Self {
+            budget: Arc::clone(&c.output_budget),
+            control: c.control(id),
+            deadline: c.deadline(id),
+        }
+    }
+}
+impl Target for Context {
+    fn budget(&self) -> &Arc<output::Budget> {
+        &self.budget
+    }
+    fn control(&self, _id: u64) -> bool {
+        self.control
+    }
+    fn deadline(&self, _id: u64) -> Option<Instant> {
+        self.deadline
+    }
+}
+#[derive(Clone, Copy)]
+struct Work<'a> {
+    job: Option<&'a Job>,
+    deadline: Option<Instant>,
+}
+impl Work<'_> {
+    fn check(self) -> Result<(), ViewError> {
+        if self
+            .deadline
+            .is_some_and(|deadline| super::now() >= deadline)
+        {
+            if let Some(job) = self.job {
+                job.cancel();
+            }
+            return Err(error(
+                ErrorKind::Cancelled,
+                "query deadline expired during encoding",
+            ));
+        }
+        if self.job.is_some_and(Job::is_cancelled) {
+            return Err(error(
+                ErrorKind::Cancelled,
+                "view query cancelled during encoding",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Serialize)]
 struct Success<'a, T> {
@@ -31,11 +105,11 @@ struct Failure<'a> {
 struct Counter<'a> {
     len: usize,
     max: usize,
-    job: Option<&'a Job>,
+    work: Work<'a>,
 }
 impl Write for Counter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        check(self.job)?;
+        self.work.check().map_err(io::Error::other)?;
         self.len = self
             .len
             .checked_add(bytes.len())
@@ -49,56 +123,33 @@ impl Write for Counter<'_> {
 }
 struct CheckedWriter<'a, 'b> {
     buffer: &'a mut [u8],
-    job: Option<&'b Job>,
+    work: Work<'b>,
 }
 impl Write for CheckedWriter<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        check(self.job)?;
+        self.work.check().map_err(io::Error::other)?;
         self.buffer.write(bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
-fn check(job: Option<&Job>) -> io::Result<()> {
-    if job.is_some_and(Job::is_cancelled) {
-        Err(io::Error::other("query cancelled during encoding"))
-    } else {
-        Ok(())
-    }
+fn encoding_error(work: Work<'_>) -> ViewError {
+    work.check()
+        .err()
+        .unwrap_or_else(|| exhausted("encoded response exceeds byte limit"))
 }
-fn encoding_error(job: Option<&Job>) -> ViewError {
-    if job.is_some_and(Job::is_cancelled) {
-        error(ErrorKind::Cancelled, "view query cancelled during encoding")
-    } else {
-        exhausted("encoded response exceeds byte limit")
-    }
-}
-fn size<T: Serialize>(s: &Shared, value: &T, job: Option<&Job>) -> Result<usize, ViewError> {
+fn size<T: Serialize>(s: &Shared, value: &T, work: Work<'_>) -> Result<usize, ViewError> {
     let mut counter = Counter {
         len: 0,
         max: usize::try_from(s.limits.json_bytes).unwrap_or(usize::MAX),
-        job,
+        work,
     };
-    serde_json::to_writer(&mut counter, value).map_err(|_| encoding_error(job))?;
+    serde_json::to_writer(&mut counter, value).map_err(|_| encoding_error(work))?;
     Ok(counter.len)
 }
-fn admitted(s: &Shared, c: &Connection, id: u64, len: usize) -> Result<Output, ViewError> {
-    if c.output.len()
-        >= usize::try_from(s.limits.requests_per_client)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1)
-    {
-        return Err(exhausted("output entry limit reached"));
-    }
-    let next = c
-        .output_bytes
-        .checked_add(len)
-        .ok_or_else(|| exhausted("output byte count overflow"))?;
-    if next as u64 > s.limits.output_bytes_per_client {
-        return Err(exhausted("per-client output byte limit reached"));
-    }
-    let credit = s.catalog.budget().reserve(len)?;
+fn admitted(s: &Shared, c: &impl Target, id: u64, len: usize) -> Result<Output, ViewError> {
+    let claim = c.budget().claim(s, len, c.control(id))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
@@ -109,17 +160,21 @@ fn admitted(s: &Shared, c: &Connection, id: u64, len: usize) -> Result<Output, V
         written: 0,
         id,
         completion: true,
-        _credit: credit,
+        _claim: claim,
     })
 }
 fn encode<T: Serialize>(
     s: &Shared,
-    c: &Connection,
+    c: &impl Target,
     id: u64,
     value: &T,
     job: Option<&Job>,
 ) -> Result<Output, ViewError> {
-    let len = size(s, value, job)?;
+    let work = Work {
+        job,
+        deadline: job.and(c.deadline(id)),
+    };
+    let len = size(s, value, work)?;
     let header = FrameHeader {
         kind: FrameKind::Json,
         request_id: id,
@@ -134,16 +189,16 @@ fn encode<T: Serialize>(
     serde_json::to_writer(
         CheckedWriter {
             buffer: &mut out.bytes[HEADER_BYTES..],
-            job,
+            work,
         },
         value,
     )
-    .map_err(|_| encoding_error(job))?;
+    .map_err(|_| encoding_error(work))?;
     Ok(out)
 }
 pub(super) fn success<T: Serialize>(
     s: &Shared,
-    c: &Connection,
+    c: &impl Target,
     id: u64,
     data: &T,
     job: Option<&Job>,
@@ -162,7 +217,7 @@ pub(super) fn success<T: Serialize>(
 }
 pub(super) fn failure(
     s: &Shared,
-    c: &Connection,
+    c: &impl Target,
     id: u64,
     mut failure: ViewError,
     job: Option<&Job>,
@@ -194,7 +249,7 @@ pub(super) fn failure(
 }
 pub(super) fn tile(
     s: &Shared,
-    c: &Connection,
+    c: &impl Target,
     id: u64,
     data: &TileOutput,
     job: &Job,
@@ -204,7 +259,11 @@ pub(super) fn tile(
         id: id.to_string(),
         result: &data.metadata,
     };
-    let json_len = size(s, &envelope, Some(job))?;
+    let work = Work {
+        job: Some(job),
+        deadline: c.deadline(id),
+    };
+    let json_len = size(s, &envelope, work)?;
     let tile_len = data
         .tile
         .records
@@ -236,35 +295,21 @@ pub(super) fn tile(
         tile_len,
     )?;
     let _scratch = s.catalog.budget().reserve(scratch)?;
-    let deadline = c
-        .active
-        .iter()
-        .find(|active| active.id == id)
-        .map(|active| active.deadline);
-    let binary = encode_tile_checked(&data.tile, &s.limits, || {
-        if deadline.is_some_and(|deadline| super::now() >= deadline) {
-            job.cancel();
-            return Err(error(
-                ErrorKind::Cancelled,
-                "query deadline expired during tile encoding",
-            ));
-        }
-        check(Some(job)).map_err(|_| encoding_error(Some(job)))
-    })?;
-    check(Some(job)).map_err(|_| encoding_error(Some(job)))?;
+    let binary = encode_tile_checked(&data.tile, &s.limits, || work.check())?;
+    work.check()?;
     out.bytes[..HEADER_BYTES].copy_from_slice(&json_header);
     let end = HEADER_BYTES + json_len;
     serde_json::to_writer(
         CheckedWriter {
             buffer: &mut out.bytes[HEADER_BYTES..end],
-            job: Some(job),
+            work,
         },
         &envelope,
     )
-    .map_err(|_| encoding_error(Some(job)))?;
+    .map_err(|_| encoding_error(work))?;
     out.bytes[end..end + HEADER_BYTES].copy_from_slice(&tile_header);
     out.bytes[end + HEADER_BYTES..].copy_from_slice(&binary);
-    check(Some(job)).map_err(|_| encoding_error(Some(job)))?;
+    work.check()?;
     Ok(out)
 }
 
