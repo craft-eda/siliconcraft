@@ -673,6 +673,13 @@ fn limits_are_bit0605_and_bit0607() {
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "BIT0605");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
+    // A number that does not fit 32 bits is a lexical error, not a limit of the form.
+    check(
+        &module("  fixed lib 0 \"f\" (4294967296 %0) -> ()\n"),
+        "BIT0601",
+        "4294967296",
+        "a number is too big",
+    );
     check(
         &module("  fixed lib 0 \"f\" (65536 %0) -> ()\n"),
         "BIT0607",

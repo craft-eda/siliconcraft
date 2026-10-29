@@ -163,7 +163,10 @@ impl Printer<'_> {
 /// Writes the canonical text of a Word IR.
 ///
 /// `design` gives the names of the datapath regions that live ops use. The printer expects
-/// a value that passes the verifier. Live modules come in ID order and live ops in ID order.
+/// a value that passes the verifier, and live modules with different names (two live modules
+/// with one name are not printable). Dead ops are dropped and the rest is renumbered, so the
+/// text of a value with dead ops reads back to a value that is not `content_eq` to it. Live
+/// modules come in ID order and live ops in ID order.
 /// Values are numbered `%0`, `%1`, ... per module in print order, and regions `#0`, `#1`, ...
 /// in region ID order.
 #[must_use]

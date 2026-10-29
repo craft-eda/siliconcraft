@@ -469,7 +469,14 @@ fn check(text: &str, code: &str, want: &str, msg: &str) {
     for d in &diags {
         assert_eq!(d.locations.len(), 1, "expected one span in {d:?}\n{text}");
     }
-    check_spans(&diags, "t.wir", text.len(), &[]);
+    check_spans(
+        &diags,
+        "t.wir",
+        text.len(),
+        &[
+            "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207", "WRD0115",
+        ],
+    );
     let d = &diags[0];
     assert_eq!(d.code().as_str(), code, "{text}\n{diags:#?}");
     assert!(

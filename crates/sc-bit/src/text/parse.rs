@@ -698,8 +698,8 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
 /// # Errors
 /// `BIT0601` syntax (including every deviation from the canonical form), `BIT0602` unknown
 /// name, `BIT0603` name defined twice, `BIT0604` missing or unsupported header, `BIT0605` the
-/// text is too long, `BIT0606` an unused region, `BIT0607` a master pin above 65535: each with a span of the text. Then every
-/// diagnostic of the verifier.
+/// text is too long, `BIT0606` an unused region, `BIT0607` a master pin above 65535: each
+/// with a span of the text. Then every diagnostic of the verifier.
 pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Diagnostic>> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(vec![error_at(
