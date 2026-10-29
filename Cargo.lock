@@ -3953,6 +3953,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-view"
+version = "0.0.0"
+dependencies = [
+ "sc-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-word"
 version = "0.0.0"
 dependencies = [

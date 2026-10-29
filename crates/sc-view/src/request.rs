@@ -1,0 +1,330 @@
+//! Typed workstation requests. Registry payload validation belongs downstream.
+
+use crate::{
+    LeaseId, ObjectId, RequestId, Validate, ViewKey,
+    error::{ErrorKind, ViewError},
+    invalid,
+};
+use sc_core::geom::{Point as CorePoint, Rect as CoreRect};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Supported protocol version. Both fields are required on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    pub major: u16,
+    pub minor: u16,
+}
+impl Version {
+    pub const CURRENT: Self = Self { major: 1, minor: 0 };
+}
+impl Validate for Version {
+    fn validate(&self) -> Result<(), ViewError> {
+        if *self != Self::CURRENT {
+            return Err(ViewError::new(
+                ErrorKind::IncompatibleProtocol,
+                format!(
+                    "version {}.{} is unsupported; expected 1.0",
+                    self.major, self.minor
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Opaque query-and-key-bound continuation token. Servers verify its binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor(pub String);
+impl Validate for Cursor {
+    fn validate(&self) -> Result<(), ViewError> {
+        bounded_string("cursor", &self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    pub version: Version,
+}
+impl Validate for Hello {
+    fn validate(&self) -> Result<(), ViewError> {
+        self.version.validate()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcquireLatest {}
+impl Validate for AcquireLatest {
+    fn validate(&self) -> Result<(), ViewError> {
+        Ok(())
+    }
+}
+
+macro_rules! lease_request {
+    ($name:ident) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            pub lease: LeaseId,
+            pub key: ViewKey,
+        }
+        impl Validate for $name {
+            fn validate(&self) -> Result<(), ViewError> {
+                Ok(())
+            }
+        }
+    };
+}
+lease_request!(RenewLease);
+lease_request!(ReleaseLease);
+
+/// Explicit wire values shared with the binary tile codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u16)]
+pub enum LayerKind {
+    Die = 1,
+    Core = 2,
+    Rows = 3,
+    Instances = 4,
+    Pins = 5,
+    Blockages = 6,
+    LogicalConnections = 7,
+    Labels = 8,
+    Density = 9,
+}
+impl LayerKind {
+    #[must_use]
+    pub const fn tag(self) -> u16 {
+        self as u16
+    }
+}
+
+// sc-core geometry does not reject extra fields. Keep that wire policy local.
+fn strict_rect<'de, D: Deserializer<'de>>(d: D) -> Result<CoreRect, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rect {
+        lo: Point,
+        hi: Point,
+    }
+    let rect = Rect::deserialize(d)?;
+    Ok(CoreRect {
+        lo: CorePoint {
+            x: rect.lo.x,
+            y: rect.lo.y,
+        },
+        hi: CorePoint {
+            x: rect.hi.x,
+            y: rect.hi.y,
+        },
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileQuery {
+    pub lease: LeaseId,
+    pub key: ViewKey,
+    #[serde(deserialize_with = "strict_rect")]
+    pub rect: CoreRect,
+    pub lod: u8,
+    pub layers: Vec<LayerKind>,
+    pub max_records: u32,
+}
+impl Validate for TileQuery {
+    fn validate(&self) -> Result<(), ViewError> {
+        if self.rect.lo.x > self.rect.hi.x || self.rect.lo.y > self.rect.hi.y {
+            return Err(invalid("rect has inverted bounds"));
+        }
+        if self.lod > 3 {
+            return Err(invalid("lod must be in 0..=3"));
+        }
+        if !(1..=65536).contains(&self.max_records) {
+            return Err(invalid("max_records must be in 1..=65536"));
+        }
+        for (index, layer) in self.layers.iter().enumerate() {
+            if self.layers[..index].contains(layer) {
+                return Err(invalid("layers must be unique"));
+            }
+        }
+        Ok(())
+    }
+}
+
+macro_rules! page_request {
+    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            pub lease: LeaseId, pub key: ViewKey, pub limit: u32, pub cursor: Option<Cursor>,
+            $(pub $field: $ty),*
+        }
+    }
+}
+page_request!(PropertiesQuery { object: ObjectId });
+page_request!(HierarchyQuery { parent: Option<ObjectId> });
+page_request!(SearchQuery { text: String });
+page_request!(NetQuery { net: ObjectId });
+page_request!(TimingQuery { object: Option<ObjectId> });
+page_request!(HistoryQuery {});
+
+fn page(limit: u32, cursor: Option<&Cursor>) -> Result<(), ViewError> {
+    if !(1..=1024).contains(&limit) {
+        return Err(invalid("limit must be in 1..=1024"));
+    }
+    if let Some(cursor) = cursor {
+        cursor.validate()?;
+    }
+    Ok(())
+}
+macro_rules! validate_page {
+    ($($name:ident),+) => { $(impl Validate for $name {
+        fn validate(&self) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref()) }
+    })+ }
+}
+validate_page!(PropertiesQuery, HierarchyQuery, TimingQuery, HistoryQuery);
+impl Validate for SearchQuery {
+    fn validate(&self) -> Result<(), ViewError> {
+        page(self.limit, self.cursor.as_ref())?;
+        bounded_string("text", &self.text)
+    }
+}
+impl Validate for NetQuery {
+    fn validate(&self) -> Result<(), ViewError> {
+        page(self.limit, self.cursor.as_ref())?;
+        if self.net.kind != crate::ObjectKind::Net {
+            return Err(invalid("net.kind must be net"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandRequest {
+    pub expected: ViewKey,
+    pub registry_id: String,
+    pub params: Value,
+    pub knob_overrides: BTreeMap<String, Value>,
+}
+impl Validate for CommandRequest {
+    fn validate(&self) -> Result<(), ViewError> {
+        bounded_string("registry_id", &self.registry_id)?;
+        if self.registry_id.is_empty() {
+            return Err(invalid("registry_id must not be empty"));
+        }
+        validate_value(&self.params)?;
+        for (key, value) in &self.knob_overrides {
+            bounded_string("knob_overrides key", key)?;
+            validate_value(value)?;
+        }
+        Ok(())
+    }
+}
+
+macro_rules! expected_request {
+    ($($name:ident),+) => { $(
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { pub expected: ViewKey }
+        impl Validate for $name { fn validate(&self) -> Result<(), ViewError> { Ok(()) } }
+    )+ }
+}
+expected_request!(Undo, Redo);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelQuery {
+    pub request: RequestId,
+}
+impl Validate for CancelQuery {
+    fn validate(&self) -> Result<(), ViewError> {
+        if self.request.0 == 0 {
+            return Err(invalid("request must be nonzero"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "method",
+    content = "params",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Request {
+    Hello(Hello),
+    AcquireLatest(AcquireLatest),
+    RenewLease(RenewLease),
+    ReleaseLease(ReleaseLease),
+    TileQuery(TileQuery),
+    PropertiesQuery(PropertiesQuery),
+    HierarchyQuery(HierarchyQuery),
+    SearchQuery(SearchQuery),
+    NetQuery(NetQuery),
+    TimingQuery(TimingQuery),
+    HistoryQuery(HistoryQuery),
+    CommandRequest(CommandRequest),
+    Undo(Undo),
+    Redo(Redo),
+    CancelQuery(CancelQuery),
+}
+impl Validate for Request {
+    fn validate(&self) -> Result<(), ViewError> {
+        match self {
+            Self::Hello(v) => v.validate(),
+            Self::AcquireLatest(v) => v.validate(),
+            Self::RenewLease(v) => v.validate(),
+            Self::ReleaseLease(v) => v.validate(),
+            Self::TileQuery(v) => v.validate(),
+            Self::PropertiesQuery(v) => v.validate(),
+            Self::HierarchyQuery(v) => v.validate(),
+            Self::SearchQuery(v) => v.validate(),
+            Self::NetQuery(v) => v.validate(),
+            Self::TimingQuery(v) => v.validate(),
+            Self::HistoryQuery(v) => v.validate(),
+            Self::CommandRequest(v) => v.validate(),
+            Self::Undo(v) => v.validate(),
+            Self::Redo(v) => v.validate(),
+            Self::CancelQuery(v) => v.validate(),
+        }
+    }
+}
+
+fn bounded_string(field: &str, value: &str) -> Result<(), ViewError> {
+    if value.len() > 4096 {
+        return Err(invalid(format!("{field} exceeds 4096 UTF-8 bytes")));
+    }
+    Ok(())
+}
+fn validate_value(value: &Value) -> Result<(), ViewError> {
+    match value {
+        Value::String(text) => bounded_string("params string", text),
+        Value::Array(items) => {
+            for value in items {
+                validate_value(value)?;
+            }
+            Ok(())
+        }
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                bounded_string("params key", key)?;
+                validate_value(value)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
