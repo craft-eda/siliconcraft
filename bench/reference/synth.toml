@@ -70,6 +70,7 @@ sources = ["bench/reference/smoke/mac4.sv"]
 top = "mac4"
 target_ps = 2000
 reset = ["rst_n=0"]
+clocks = ["clk"]
 
 # The pinned gate-level designs of the M1a gates (`cargo xtask bench ref-synth --design NAME`,
 # listed in `bench/designs.toml`).

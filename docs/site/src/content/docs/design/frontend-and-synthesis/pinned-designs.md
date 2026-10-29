@@ -58,12 +58,12 @@ On the FIFO both timers read the full SDC, so no path between the two asynchrono
 
 The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [Equivalence](/design/frontend-and-synthesis/equivalence/)): sequential equivalence from reset, gold flops without reset at x, reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO). The time limit is 600 s per design.
 
-| Design | Outputs | Proved | Differs | Undecided | Verdict |
-| --- | --- | --- | --- | --- | --- |
-| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | proved, 3.8 s |
-| `ibex-small` | 428 | 168 | 0 | 260 | timeout |
+| Design | Outputs | Proved | Differs | Vacuous | Undecided | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | proved, 2.3 s |
+| `ibex-small` | 428 | 168 | 0 | 0 | 260 | timeout |
 
-`cdc-fifo-gray` passes. `ibex-small` fails: 168 output bits are constants in both forms, and the 260 others have no result within the limit (`instr_req_o`, `instr_addr_o`, `data_req_o`, `data_we_o`, `data_be_o`, `data_addr_o`, `data_wdata_o`, `crash_dump_o` except bit 96, `double_fault_seen_o`, `core_sleep_o`: no result before the time limit). No output differs. The failure stays until the owner waives it.
+`cdc-fifo-gray` passes. `ibex-small` fails: 168 output bits are constants in both forms, and the 260 others have no result within the limit (`instr_req_o`, `instr_addr_o`, `data_req_o`, `data_we_o`, `data_be_o`, `data_addr_o`, `data_wdata_o`, `crash_dump_o` except bit 96, `double_fault_seen_o`, `core_sleep_o`: no result before the time limit). No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for both designs.
 
 kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
 

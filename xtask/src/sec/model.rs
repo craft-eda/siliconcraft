@@ -129,13 +129,21 @@ pub struct OutputBit {
 }
 
 /// The wrapper (top module `sec_top`) and its assertions in label order: assertion `o<N>`
-/// belongs to `bits[N]`. The first `n_outputs` bits are the output bits of the design; the rest
-/// are the state pairs (candidate invariants), one bit each.
+/// belongs to `bits[N]`. Three groups follow each other:
+///
+/// - the first `n_outputs` bits are the output bits of the design: the assertion is that the
+///   netlist equals the RTL wherever the RTL is defined;
+/// - up to `n_proof` the state pairs (candidate invariants), one bit each;
+/// - then one bit per output bit, in the order of the first group: the assertion is that the
+///   RTL output is defined (`gold_x` is 0) at a step after the first. rIC3 *violating* it shows
+///   that the output is defined in some reachable state; it is checked on a model of its own
+///   and is never part of a proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wrapper {
     pub text: String,
     pub bits: Vec<OutputBit>,
     pub n_outputs: usize,
+    pub n_proof: usize,
 }
 
 fn find<'a>(ports: &'a [Port], name: &str, dir: Dir) -> Option<&'a Port> {
@@ -148,6 +156,7 @@ fn check_ports(
     gold: &[Port],
     gate: &[Port],
     real: &[String],
+    gold_real: &[String],
     resets: &[Reset],
     clocks: &[String],
 ) -> Result<()> {
@@ -177,6 +186,14 @@ fn check_ports(
                 "the RTL has an input `{}` that the netlist does not have",
                 g.name
             );
+        }
+    }
+    // Every output of the RTL (the list before the state probes are made outputs) is an output
+    // of the netlist: a register of the netlist that has the name of an RTL output would
+    // otherwise be taken for a state probe and the output would not be compared.
+    for g in gold_real {
+        if !real.contains(g) {
+            bail!("the RTL has an output `{g}` that the netlist does not have");
         }
     }
     for p in &outs {
@@ -224,9 +241,13 @@ fn check_ports(
 }
 
 /// The wrapper of the miter. `gold` is the module `gold` after x-propagation (outputs
-/// `<port>_d` and `<port>_x`), `gate` the module `gate`. Inputs and outputs must agree, and each
-/// reset and clock port must be an input of both. Every reset is held active in the initial
-/// state and free afterwards; every clock is a free input. The assertion of an output bit is
+/// `<port>_d` and `<port>_x`), `gate` the module `gate`; `real` and `gold_real` are the outputs
+/// of the netlist and of the RTL before the state probes were added. Inputs and outputs must
+/// agree, and each reset and clock port must be an input of both. Every clock is a free input.
+///
+/// The reset is active in the initial state and free afterwards (one clock: the first step; more
+/// than one clock: until every clock has had a rising and a falling edge, so that a synchronous
+/// reset of each clock takes effect, see `bench/reference/sec-clock-multi.ys`). The assertion of an output bit is
 /// `gold_x || gold_d == gate`: a bit of gold that is x matches anything.
 ///
 /// # Errors
@@ -237,11 +258,11 @@ pub fn wrapper(
     gold: &[Port],
     gate: &[Port],
     real: &[String],
+    gold_real: &[String],
     resets: &[Reset],
     clocks: &[String],
-    excluded: &BTreeSet<OutputBit>,
 ) -> Result<Wrapper> {
-    check_ports(gold, gate, real, resets, clocks)?;
+    check_ports(gold, gate, real, gold_real, resets, clocks)?;
     let ins: Vec<&Port> = gate.iter().filter(|p| p.dir == Dir::In).collect();
     let outs: Vec<&Port> = gate
         .iter()
@@ -258,6 +279,10 @@ pub fn wrapper(
             })
         })
         .collect();
+    let n_outputs: usize = outs.iter().map(|p| p.width).sum();
+    if n_outputs == 0 {
+        bail!("the design has no output");
+    }
     let mut t = String::from("module sec_top(\n");
     t.push_str(
         &ins.iter()
@@ -273,10 +298,17 @@ pub fn wrapper(
             p.name.clone()
         }
     };
+    if clocks.len() > 1 {
+        t.push_str(&hold_logic(clocks));
+    }
     for r in resets {
         let level = if r.active_high { "1'b1" } else { "1'b0" };
         let id = verilog_id(&r.port);
-        let _ = writeln!(t, "  wire {id}__r = $initstate ? {level} : {id};");
+        if clocks.len() > 1 {
+            let _ = writeln!(t, "  wire {id}__r = sc_done ? {id} : {level};");
+        } else {
+            let _ = writeln!(t, "  wire {id}__r = $initstate ? {level} : {id};");
+        }
     }
     let all: Vec<&Port> = outs.iter().chain(&probes).copied().collect();
     for (k, p) in all.iter().enumerate() {
@@ -309,42 +341,65 @@ pub fn wrapper(
         gate_conn.join(", ")
     );
     let mut bits = Vec::new();
-    let mut n_outputs = 0;
     for (k, p) in all.iter().enumerate() {
-        if k == outs.len() {
-            if bits.is_empty() {
-                bail!("the design has no output");
-            }
-            n_outputs = bits.len();
-        }
         for bit in 0..p.width {
-            let b = OutputBit {
-                port: p.name.clone(),
-                bit,
-            };
-            if excluded.contains(&b) {
-                continue;
-            }
             let n = bits.len();
             let _ = writeln!(
                 t,
                 "  always @* o{n}: assert (gold_x_{k}[{bit}] || gold_d_{k}[{bit}] == gate_{k}[{bit}]);"
             );
-            bits.push(b);
+            bits.push(OutputBit {
+                port: p.name.clone(),
+                bit,
+            });
         }
     }
-    if probes.is_empty() {
-        if bits.is_empty() {
-            bail!("the design has no output");
+    let n_proof = bits.len();
+    // The definedness of each output bit, after the first step.
+    for (k, p) in outs.iter().enumerate() {
+        for bit in 0..p.width {
+            let n = bits.len();
+            let _ = writeln!(
+                t,
+                "  always @* o{n}: assert (gold_x_{k}[{bit}] || $initstate);"
+            );
+            bits.push(OutputBit {
+                port: p.name.clone(),
+                bit,
+            });
         }
-        n_outputs = bits.len();
     }
     t.push_str("endmodule\n");
     Ok(Wrapper {
         text: t,
         bits,
         n_outputs,
+        n_proof,
     })
+}
+
+/// The logic that holds the resets of a design with more than one clock active until every
+/// clock has had a rising and a falling edge (`sc_done`). `clk2fflogic` gives a flop its next
+/// value only at a clock edge, so a synchronous reset takes effect only if the clock ticks while
+/// the reset is active; a reset that is active in the first step only would miss the flops of a
+/// clock that ticks later and leave them at x. The state is clocked by the global clock (`$global_clock`).
+fn hold_logic(clocks: &[String]) -> String {
+    let n = clocks.len();
+    let list = clocks
+        .iter()
+        .rev()
+        .map(|c| verilog_id(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "  reg sc_first = 1'b1;\n  reg sc_done = 1'b0;\n  reg [{m}:0] sc_prev = {n}'b0, sc_rise = {n}'b0, sc_fall = {n}'b0;\n  \
+         wire [{m}:0] sc_clks = {{{list}}};\n  \
+         wire [{m}:0] sc_rise_n = sc_rise | (sc_clks & ~sc_prev & {{{n}{{~sc_first}}}});\n  \
+         wire [{m}:0] sc_fall_n = sc_fall | (~sc_clks & sc_prev & {{{n}{{~sc_first}}}});\n  \
+         always @($global_clock) begin\n    sc_first <= 1'b0;\n    sc_prev <= sc_clks;\n    sc_rise <= sc_rise_n;\n    sc_fall <= sc_fall_n;\n    \
+         sc_done <= (&sc_rise_n) & (&sc_fall_n);\n  end\n",
+        m = n - 1
+    )
 }
 
 /// The names of the wires that drive the `Q` pin of a flop or latch cell in a netlist of
@@ -437,10 +492,10 @@ pub fn fill(template: &str, fields: &[(&str, String)]) -> Result<String> {
     Ok(text)
 }
 
-/// The number of bad-state properties in the header of an AIGER 1.9 file
+/// The number of bad-state properties and of constraints in the header of an AIGER 1.9 file
 /// (`aig M I L O A B C J F`).
 #[must_use]
-pub fn aiger_bad_count(file: &[u8]) -> Option<usize> {
+pub fn aiger_counts(file: &[u8]) -> Option<(usize, usize)> {
     let end = file.iter().position(|&b| b == b'\n')?;
     let header = std::str::from_utf8(&file[..end]).ok()?;
     let mut f = header.split_whitespace();
@@ -449,8 +504,8 @@ pub fn aiger_bad_count(file: &[u8]) -> Option<usize> {
         return None;
     }
     let nums: Vec<usize> = f.map(str::parse).collect::<Result<_, _>>().ok()?;
-    // M I L O A, then B.
-    nums.get(5).copied()
+    // M I L O A, then B and C (C is 0 when the header ends after B).
+    Some((nums.get(5).copied()?, nums.get(6).copied().unwrap_or(0)))
 }
 
 /// The assertion labels `o<N>` of the witness map written by `write_aiger -ywmap`, in the
@@ -554,21 +609,25 @@ end
         let gold = rtlil_ports(GOLD, "gold").unwrap();
         let gate = rtlil_ports(GATE, "gate").unwrap();
         let resets = parse_resets(&["rst_n=0".to_owned()]).unwrap();
-        wrapper(
-            &gold,
-            &gate,
-            &real(),
-            &resets,
-            &["clk".to_owned()],
-            &BTreeSet::new(),
-        )
-        .unwrap()
+        wrapper(&gold, &gate, &real(), &real(), &resets, &["clk".to_owned()]).unwrap()
     }
 
     #[test]
     fn the_wrapper_asserts_every_output_bit_and_resets_in_the_initial_state() {
         let w = miter();
-        assert_eq!(w.bits.len(), 9);
+        // 9 output bits, no state pairs, and the definedness assertion of each output bit.
+        assert_eq!((w.bits.len(), w.n_outputs, w.n_proof), (18, 9, 9));
+        assert_eq!(w.bits[9], w.bits[0]);
+        assert!(
+            w.text.contains("o9: assert (gold_x_0[0] || $initstate);"),
+            "{}",
+            w.text
+        );
+        assert!(
+            w.text.contains("o17: assert (gold_x_1[0] || $initstate);"),
+            "{}",
+            w.text
+        );
         assert_eq!(
             w.bits[0],
             OutputBit {
@@ -616,7 +675,7 @@ end
         let gold = rtlil_ports(GOLD, "gold").unwrap();
         let gate = rtlil_ports(GATE, "gate").unwrap();
         let resets = parse_resets(&["rst_n=1".to_owned()]).unwrap();
-        let w = wrapper(&gold, &gate, &real(), &resets, &[], &BTreeSet::new()).unwrap();
+        let w = wrapper(&gold, &gate, &real(), &real(), &resets, &[]).unwrap();
         assert!(
             w.text
                 .contains("wire rst_n__r = $initstate ? 1'b1 : rst_n;"),
@@ -632,7 +691,7 @@ end
         let r = parse_resets(&["rst_n=0".to_owned()]).unwrap();
         let err = |g: &[Port], t: &[Port], r: &[Reset], c: &[&str]| {
             let c: Vec<String> = c.iter().map(|s| (*s).to_owned()).collect();
-            wrapper(g, t, &real(), r, &c, &BTreeSet::new())
+            wrapper(g, t, &real(), &real(), r, &c)
                 .unwrap_err()
                 .to_string()
         };
@@ -654,6 +713,54 @@ end
         let mut lost = gold.clone();
         lost.retain(|p| p.name != "v_x");
         assert!(err(&lost, &gate, &r, &["clk"]).contains("output `v`"));
+    }
+
+    #[test]
+    fn an_output_of_the_rtl_that_the_netlist_only_has_as_a_register_is_an_error() {
+        // The RTL has the output `q`; the netlist has no output `q` but a register named `q`
+        // that the state probes expose. The probe must not stand in for the output.
+        let gold = rtlil_ports(GOLD, "gold").unwrap();
+        let mut gate = rtlil_ports(GATE, "gate").unwrap();
+        gate.retain(|p| p.name != "v");
+        let r = parse_resets(&["rst_n=0".to_owned()]).unwrap();
+        let real = vec!["q".to_owned()];
+        let gold_real = vec!["q".to_owned(), "v".to_owned()];
+        let e = wrapper(&gold, &gate, &real, &gold_real, &r, &["clk".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("output `v`"), "{e}");
+    }
+
+    #[test]
+    fn several_clocks_hold_the_reset_until_every_clock_has_ticked() {
+        let gold = rtlil_ports(GOLD, "gold").unwrap();
+        let mut gate = rtlil_ports(GATE, "gate").unwrap();
+        let mut gold = gold;
+        for ports in [&mut gold, &mut gate] {
+            ports.push(Port {
+                dir: Dir::In,
+                name: "clk2".to_owned(),
+                width: 1,
+            });
+        }
+        let r = parse_resets(&["rst_n=0".to_owned()]).unwrap();
+        let clocks = ["clk".to_owned(), "clk2".to_owned()];
+        let w = wrapper(&gold, &gate, &real(), &real(), &r, &clocks).unwrap();
+        assert!(
+            w.text.contains("wire rst_n__r = sc_done ? rst_n : 1'b0;"),
+            "{}",
+            w.text
+        );
+        assert!(
+            w.text.contains("wire [1:0] sc_clks = {clk2, clk};"),
+            "{}",
+            w.text
+        );
+        assert!(w.text.contains("always @($global_clock)"), "{}", w.text);
+        assert!(!w.text.contains("$initstate ? "), "{}", w.text);
+        // One clock: the reset is active in the first step only.
+        let one = wrapper(&gold, &gate, &real(), &real(), &r, &clocks[..1]).unwrap();
+        assert!(!one.text.contains("sc_done"));
     }
 
     #[test]
@@ -702,10 +809,11 @@ endmodule\n";
     }
 
     #[test]
-    fn the_aiger_header_gives_the_bad_count() {
-        assert_eq!(aiger_bad_count(b"aig 10 3 2 0 5 7\nrest"), Some(7));
-        assert_eq!(aiger_bad_count(b"aig 10 3 2 0 5\n"), None);
-        assert_eq!(aiger_bad_count(b"xyz 1 1 1 1 1 1\n"), None);
+    fn the_aiger_header_gives_the_bad_and_constraint_counts() {
+        assert_eq!(aiger_counts(b"aig 10 3 2 0 5 7\nrest"), Some((7, 0)));
+        assert_eq!(aiger_counts(b"aig 10 3 2 0 5 7 2\nrest"), Some((7, 2)));
+        assert_eq!(aiger_counts(b"aig 10 3 2 0 5\n"), None);
+        assert_eq!(aiger_counts(b"xyz 1 1 1 1 1 1\n"), None);
     }
 
     #[test]

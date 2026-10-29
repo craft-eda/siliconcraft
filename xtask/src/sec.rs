@@ -8,12 +8,17 @@
 //! 2. This module writes the miter wrapper (one assertion per output bit), Yosys writes it as an
 //!    AIGER model with one bad-state property per assertion.
 //! 3. rIC3 checks all properties in one run. It reports only the first failing property, so when
-//!    that run fails, every other property gets a run of its own. A failing output is then run
-//!    again on a model in which the unreset flops of the gate start at 0; if it holds there, the
-//!    difference needs an unknown initial value and is reported as `differs_unreset`.
+//!    that run fails, every other property gets a run of its own. rIC3 1.5.2 ignores `--prop`
+//!    in its portfolio, so a run for one property is a run on a model from which every other
+//!    bad-state property was removed. A failing output is then run again on such a model in
+//!    which the unreset flops of the gate start at 0; if it holds there, the difference needs
+//!    an unknown initial value and is reported as `differs_unreset`.
+//! 4. When every output is proved, a model with only the definedness assertions shows that each
+//!    output of the RTL is defined (not x) in some reachable state after the first step. An
+//!    output that never is would be proved against nothing; it is `vacuous` and fails the run.
 //!
 //! The run passes only when every output is proved. A time limit, a refusal, an output without
-//! a result and every difference fail it.
+//! a result, a vacuous output and every difference fail it.
 //!
 //! The module and its submodules are the verdict modules. They never use `sc_check`, `sc_synth`
 //! or `sc_db::library`, directly or through another module of this crate (a test computes the
@@ -30,6 +35,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+mod clockcheck;
 mod model;
 mod model_check;
 mod proc;
@@ -39,9 +45,9 @@ mod verdict;
 pub use model_check::{Env as ModelCheckEnv, model_check};
 pub use verdict::{Outcome, SecRow};
 
-use model::{OutputBit, Wrapper};
+use model::{OutputBit, Wrapper, aiger_counts};
 use proc::{Exit, run_limited};
-use verdict::{Ric3, parse_ric3};
+use verdict::Ric3;
 
 const CLOCK_MULTI: &str = include_str!("../../bench/reference/sec-clock-multi.ys");
 const CLOCK_SYNC: &str = include_str!("../../bench/reference/sec-clock-sync.ys");
@@ -96,7 +102,7 @@ pub struct Job {
     pub models: PathBuf,
     /// Reset ports of `bench/reference/synth.toml`, `port=level`.
     pub resets: Vec<String>,
-    /// Clock ports of `bench/designs.toml`.
+    /// Clock ports of `bench/designs.toml`. Never empty: a design without a clock is refused.
     pub clocks: Vec<String>,
     /// The folder of this run; emptied first.
     pub work: PathBuf,
@@ -104,7 +110,8 @@ pub struct Job {
     pub ric3: PathBuf,
     pub config: Config,
     /// More than one clock (`bench/designs.toml`): the clocks are free inputs and tick in any
-    /// order. Otherwise one step is one cycle of the one clock.
+    /// order. Otherwise one step is one cycle of the one clock, and the design must have that one
+    /// clock at its rising edge only (`clockcheck.rs`).
     pub multiclock: bool,
     /// A negative control: one difference is the answer, so after the run for all outputs has
     /// failed, the other outputs get no run of their own and are reported as not run.
@@ -155,6 +162,9 @@ fn describe(o: &Outcome) -> String {
         Outcome::Differs => "differs".to_owned(),
         Outcome::DiffersUnreset => {
             "differs only when the unreset flops of the gate start unknown".to_owned()
+        }
+        Outcome::Vacuous => {
+            "vacuous: the RTL output is undefined in every reachable state after reset".to_owned()
         }
         Outcome::TimedOut => "no result before the time limit".to_owned(),
         Outcome::Undecided(why) => format!("no result: {why}"),
@@ -218,8 +228,10 @@ impl Init {
 struct Model {
     aig: PathBuf,
     bits: Vec<OutputBit>,
-    /// The first `n_outputs` bits are output bits of the design, the rest state pairs.
+    /// The first `n_outputs` bits are output bits of the design, up to `n_proof` state pairs, the
+    /// rest definedness assertions.
     n_outputs: usize,
+    n_proof: usize,
     /// The output bit of each bad-state property, in property order.
     prop_output: Vec<usize>,
 }
@@ -291,18 +303,38 @@ fn yosys_run(
     }
 }
 
+/// The names in a `select -list o:*` file (`module/name` per line), without the module.
+fn listed_names(path: &Path) -> Result<Vec<String>> {
+    Ok(std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read {}", path.display()))?
+        .lines()
+        .filter_map(|l| l.trim().split_once('/'))
+        .map(|(_, n)| n.trim_start_matches('\\').to_owned())
+        .collect())
+}
+
+/// A refusal text when the design in `pre_il` is not a design of the one clock of the job.
+fn single_clock_refusal(job: &Job, side: &str, pre_il: &Path) -> Result<Option<String>> {
+    let text = std::fs::read_to_string(pre_il)
+        .with_context(|| format!("cannot read {}", pre_il.display()))?;
+    let clock = &job.clocks[0];
+    let found = clockcheck::violations(&text, &job.top, clock);
+    Ok((!found.is_empty()).then(|| clockcheck::refusal(side, clock, &found)))
+}
+
 /// Builds the AIGER model for `init`. The gold side is built once per run.
 ///
-/// The inner `Err` is a refusal: a tool did not take the input. The outer `Err` is a mistake of
-/// the caller (a file that cannot be written, a port that does not match).
+/// The model has the assertions of the outputs, the state pairs and the definedness of each
+/// output (`model::Wrapper`); the caller splits it.
+///
+/// The inner `Err` is a refusal: a tool did not take the input, or the design is not one that
+/// the model can describe. The outer `Err` is a mistake of the caller (a file that cannot be
+/// written, a port that does not match).
 #[allow(clippy::too_many_lines, reason = "one sequence of tool runs")]
-fn build(
-    job: &Job,
-    init: Init,
-    clock: Clock,
-    excluded: &BTreeSet<OutputBit>,
-) -> Result<Result<Model, String>> {
+fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
     let gold_il = job.work.join("gold.il");
+    let gold_pre = job.work.join("gold-clock.il");
+    let gold_outputs = job.work.join("gold_outputs.txt");
     let dir = job.work.join(init.dir());
     std::fs::create_dir_all(&dir)?;
     let icg = job.models.join("sky130_fd_sc_hd__dlclkp_1.v");
@@ -311,14 +343,16 @@ fn build(
     let netlist_text = std::fs::read_to_string(&job.netlist)
         .with_context(|| format!("cannot read {}", job.netlist.display()))?;
     let names = model::probe_names(&netlist_text);
-    let clocking = model::fill(
-        if job.multiclock {
-            CLOCK_MULTI
-        } else {
-            CLOCK_SYNC
-        },
-        &[("edge_map", path(&edge))],
-    )?;
+    let clocking = |pre_il: &Path| {
+        model::fill(
+            if job.multiclock {
+                CLOCK_MULTI
+            } else {
+                CLOCK_SYNC
+            },
+            &[("edge_map", path(&edge)), ("pre_il", path(pre_il))],
+        )
+    };
     if !gold_il.exists() {
         let script = model::fill(
             GOLD,
@@ -326,8 +360,9 @@ fn build(
                 ("icg_model", path(&icg)),
                 ("gold_read", job.gold_read.clone()),
                 ("top", job.top.clone()),
-                ("clocking", clocking.clone()),
+                ("clocking", clocking(&gold_pre)?),
                 ("gold_il", path(&gold_il)),
+                ("gold_outputs", path(&gold_outputs)),
                 ("probe_select", model::select_args(&names, &["_d", "_x"])),
             ],
         )?;
@@ -335,7 +370,13 @@ fn build(
             return Ok(Err(e));
         }
     }
+    if !job.multiclock
+        && let Some(why) = single_clock_refusal(job, "RTL", &gold_pre)?
+    {
+        return Ok(Err(why));
+    }
     let gate_il = dir.join("gate.il");
+    let gate_pre = dir.join("gate-clock.il");
     let gate_outputs = dir.join("gate_outputs.txt");
     let script = model::fill(
         GATE,
@@ -344,7 +385,7 @@ fn build(
             ("icg_model", path(&icg)),
             ("netlist", path(&job.netlist)),
             ("top", job.top.clone()),
-            ("clocking", clocking.clone()),
+            ("clocking", clocking(&gate_pre)?),
             ("gate_init", init.command().to_owned()),
             ("gate_il", path(&gate_il)),
             ("gate_outputs", path(&gate_outputs)),
@@ -356,12 +397,24 @@ fn build(
     {
         return Ok(Err(e));
     }
-    let real: Vec<String> = std::fs::read_to_string(&gate_outputs)
-        .with_context(|| format!("cannot read {}", gate_outputs.display()))?
-        .lines()
-        .filter_map(|l| l.trim().split_once('/'))
-        .map(|(_, n)| n.trim_start_matches('\\').to_owned())
+    if !job.multiclock
+        && let Some(why) = single_clock_refusal(job, "netlist", &gate_pre)?
+    {
+        return Ok(Err(why));
+    }
+    let real = listed_names(&gate_outputs)?;
+    // The outputs of the RTL side are `<name>_d` and `<name>_x`.
+    let mut gold_real: Vec<String> = listed_names(&gold_outputs)?
+        .iter()
+        .map(|n| {
+            n.strip_suffix("_d")
+                .or_else(|| n.strip_suffix("_x"))
+                .unwrap_or(n)
+                .to_owned()
+        })
         .collect();
+    gold_real.sort();
+    gold_real.dedup();
     let gold = model::rtlil_ports(&std::fs::read_to_string(&gold_il)?, "gold")?;
     let gate = model::rtlil_ports(&std::fs::read_to_string(&gate_il)?, "gate")?;
     let resets = model::parse_resets(&job.resets)?;
@@ -369,7 +422,8 @@ fn build(
         text,
         bits,
         n_outputs,
-    } = model::wrapper(&gold, &gate, &real, &resets, &job.clocks, excluded)?;
+        n_proof,
+    } = model::wrapper(&gold, &gate, &real, &gold_real, &resets, &job.clocks)?;
     let wrapper = dir.join("sec_top.v");
     std::fs::write(&wrapper, text)?;
     let (aig, aim, ywa) = (
@@ -392,11 +446,19 @@ fn build(
         return Ok(Err(e));
     }
     let labels = model::ywa_asserts(&std::fs::read_to_string(&ywa)?)?;
-    if model::aiger_bad_count(&std::fs::read(&aig)?) != Some(labels.len()) {
-        return Ok(Err(format!(
-            "the model has a different number of bad-state properties than assertions in its map ({})",
-            labels.len()
-        )));
+    match aiger_counts(&std::fs::read(&aig)?) {
+        Some((bad, 0)) if bad == labels.len() => {}
+        Some((_, c)) if c != 0 => {
+            return Ok(Err(format!(
+                "the model has {c} constraints; the check has none (an assumption would restrict the proof)"
+            )));
+        }
+        _ => {
+            return Ok(Err(format!(
+                "the model has a different number of bad-state properties than assertions in its map ({})",
+                labels.len()
+            )));
+        }
     }
     if let Some(l) = labels.iter().find(|&&l| l >= bits.len()) {
         bail!(
@@ -408,6 +470,7 @@ fn build(
         aig,
         bits,
         n_outputs,
+        n_proof,
         prop_output: labels,
     }))
 }
@@ -429,31 +492,21 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// One rIC3 run on `aig`, for all properties or for the property `prop`, within `limit`
-    /// and within the time that is left. `tag` names the log files.
-    fn run(&self, aig: &Path, prop: Option<usize>, limit: Duration, tag: &str) -> Result<Run> {
+    /// One rIC3 run on `aig` for all its bad-state properties, within `limit` and within the
+    /// time that is left. `tag` names the log files. rIC3 1.5.2 does not take a property for
+    /// its portfolio (`--prop` is read by the other engines only), so a run for one property
+    /// is a run on a model that has no other property (`only`).
+    fn run(&self, aig: &Path, limit: Duration, tag: &str) -> Result<Run> {
         let limit = limit.min(self.clock.remaining());
         if limit.is_zero() {
             return Ok(Run::TimedOut);
         }
-        let mut cmd = Command::new(self.ric3);
-        cmd.current_dir(&self.dir)
-            .args(["check", "--ui", "false", "--cex"])
-            .arg(aig)
-            .arg("portfolio");
-        if let Some(p) = prop {
-            cmd.arg("--prop").arg(p.to_string());
-        }
-        let out = run_limited(
-            cmd,
-            &self.dir.join(format!("ric3-{tag}.out")),
-            &self.dir.join(format!("ric3-{tag}.err")),
-            limit,
-        )?;
-        Ok(match out.exit {
-            Exit::TimedOut => Run::TimedOut,
-            Exit::Done(_) => Run::Done(parse_ric3(&out.stdout, &out.stderr)),
-        })
+        Ok(
+            match proc::ric3_portfolio(self.ric3, &self.dir, aig, tag, limit)? {
+                None => Run::TimedOut,
+                Some(r) => Run::Done(r),
+            },
+        )
     }
 }
 
@@ -541,7 +594,7 @@ fn pair_props(model: &Model, bad: impl IntoIterator<Item = usize>) -> Vec<usize>
             model
                 .prop_output
                 .get(b)
-                .is_some_and(|&o| o >= model.n_outputs)
+                .is_some_and(|&o| o >= model.n_outputs && o < model.n_proof)
         })
         .collect();
     v.sort_unstable();
@@ -567,8 +620,28 @@ fn without_props(model: &Model, props: &[usize], tag: &str) -> Result<Model> {
         aig,
         bits: model.bits.clone(),
         n_outputs: model.n_outputs,
+        n_proof: model.n_proof,
         prop_output,
     })
+}
+
+/// The model with the property `prop` only, as a new file `tag` (the model for a run of one
+/// output). The state pairs are not part of it: a failure of the run is a failure of `prop`.
+fn only(model: &Model, prop: usize, tag: &str) -> Result<PathBuf> {
+    let others: Vec<usize> = (0..model.prop_output.len())
+        .filter(|&p| p != prop)
+        .collect();
+    let bytes = sim::drop_bad(&std::fs::read(&model.aig)?, &others)?;
+    let aig = model.aig.with_file_name(format!("model-{tag}.aig"));
+    std::fs::write(&aig, bytes)?;
+    Ok(aig)
+}
+
+/// The properties of `model` that belong to bits from `from` on (the definedness assertions).
+fn props_from(model: &Model, from: usize) -> Vec<usize> {
+    (0..model.prop_output.len())
+        .filter(|&p| model.prop_output[p] >= from)
+        .collect()
 }
 
 /// The names of at most eight state pairs, for the messages.
@@ -601,11 +674,11 @@ fn check(
     c: &Checker,
     control: bool,
 ) -> Result<Checked> {
-    let pairs0 = free.bits.len() - free.n_outputs;
+    let pairs0 = free.n_proof - free.n_outputs;
     let mut free = free;
     let mut round = 0;
     let first = loop {
-        if round < PRUNE_ROUNDS && free.n_outputs < free.bits.len() {
+        if round < PRUNE_ROUNDS && free.n_outputs < free.n_proof {
             let sim = std::fs::read(&free.aig)
                 .map_err(anyhow::Error::from)
                 .and_then(|b| sim::parse(&b));
@@ -628,7 +701,7 @@ fn check(
         if free.prop_output.is_empty() {
             break Run::Done(Ric3::Unsat);
         }
-        let r = c.run(&free.aig, None, c.clock.remaining(), &format!("all{round}"))?;
+        let r = c.run(&free.aig, c.clock.remaining(), &format!("all{round}"))?;
         if let Run::Done(Ric3::Sat(bad)) = &r {
             let real = bad
                 .iter()
@@ -723,7 +796,10 @@ fn check_model(
                 rest
             };
             let results = par_map(&rest, c.jobs, |&p| {
-                single(c.run(&free.aig, Some(p), c.per_output, &format!("p{p}")))
+                single(
+                    only(free, p, &format!("p{p}"))
+                        .and_then(|aig| c.run(&aig, c.per_output, &format!("p{p}"))),
+                )
             });
             for (&p, r) in rest.iter().zip(results) {
                 match r {
@@ -768,7 +844,10 @@ fn classify(
     let results = par_map(failing, c.jobs, |&o| match zero.prop_of(o) {
         // The assertion is constant true when the unreset flops start at 0.
         None => Single::Proved,
-        Some(p) => single(c.run(&zero.aig, Some(p), c.per_output, &format!("z{p}"))),
+        Some(p) => single(
+            only(&zero, p, &format!("z{p}"))
+                .and_then(|aig| c.run(&aig, c.per_output, &format!("z{p}"))),
+        ),
     });
     for (&o, r) in failing.iter().zip(results) {
         if r == Single::Proved {
@@ -776,6 +855,101 @@ fn classify(
         }
     }
     Ok(())
+}
+
+/// The outputs of the RTL that no reachable state defines.
+///
+/// `vac` is the model with the definedness assertions only: its bad-state property of an output
+/// bit holds in a state where the RTL output is defined (not x) after the first step. Random
+/// simulation shows most of them; the checker is asked for the rest, and a property it proves
+/// unreachable is an output that is x in every reachable state. A proof against such an output
+/// proves nothing (an x bit of the RTL matches any bit of the netlist), so the output is
+/// `Vacuous`. An output for which no answer comes is `Undecided`.
+fn vacuity(vac: &Model, resets: &[model::Reset], c: &Checker) -> Result<Vec<(usize, Outcome)>> {
+    let n = vac.prop_output.len();
+    let output_of = |p: usize| vac.prop_output[p] - vac.n_proof;
+    let mut todo: Vec<usize> = (0..n).collect();
+    let sim = std::fs::read(&vac.aig)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| sim::parse(&b));
+    if let Ok(aig) = sim {
+        let held = held_inputs(&vac.aig, resets);
+        let hit = aig.refuted(SIM_CYCLES, SIM_ROUNDS, SIM_SEED, &held);
+        todo.retain(|&p| !hit.get(p).copied().unwrap_or(false));
+    }
+    let by_simulation = n - todo.len();
+    let mut result = Vec::new();
+    let mut round = 0;
+    while !todo.is_empty() {
+        let drop: Vec<usize> = (0..n).filter(|p| !todo.contains(p)).collect();
+        let aig = vac.aig.with_file_name(format!("model-v{round}.aig"));
+        std::fs::write(&aig, sim::drop_bad(&std::fs::read(&vac.aig)?, &drop)?)?;
+        let undecided = |why: &str, todo: &[usize], result: &mut Vec<(usize, Outcome)>| {
+            result.extend(todo.iter().map(|&p| {
+                (
+                    output_of(p),
+                    Outcome::Undecided(format!(
+                        "could not show that the RTL output is defined: {why}"
+                    )),
+                )
+            }));
+        };
+        match c.run(&aig, c.clock.remaining(), &format!("v{round}"))? {
+            Run::Done(Ric3::Unsat) => {
+                result.extend(todo.iter().map(|&p| (output_of(p), Outcome::Vacuous)));
+                break;
+            }
+            Run::Done(Ric3::Sat(bad)) => {
+                let before = todo.len();
+                let found: BTreeSet<usize> = bad.into_iter().filter(|&b| b < todo.len()).collect();
+                todo = todo
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| !found.contains(k))
+                    .map(|(_, &p)| p)
+                    .collect();
+                if todo.len() == before {
+                    undecided("the checker named no property", &todo, &mut result);
+                    break;
+                }
+            }
+            Run::TimedOut => {
+                undecided("no result before the time limit", &todo, &mut result);
+                break;
+            }
+            Run::Done(Ric3::Unknown) => {
+                undecided("the checker stopped without a result", &todo, &mut result);
+                break;
+            }
+            Run::Done(Ric3::Error(e)) => {
+                undecided(&e, &todo, &mut result);
+                break;
+            }
+        }
+        round += 1;
+    }
+    println!(
+        "  definedness of the RTL outputs: {n} bits, {by_simulation} by simulation, {} not defined in any reachable state, {} undecided",
+        result
+            .iter()
+            .filter(|(_, o)| *o == Outcome::Vacuous)
+            .count(),
+        result
+            .iter()
+            .filter(|(_, o)| matches!(o, Outcome::Undecided(_)))
+            .count(),
+    );
+    Ok(result)
+}
+
+/// The report of a run that could not start.
+fn refused(job: &Job, why: String, start: Instant) -> Report {
+    Report {
+        row: SecRow::refused(&job.name, 0),
+        failing: Vec::new(),
+        reason: Some(why),
+        seconds: start.elapsed().as_secs_f64(),
+    }
 }
 
 /// Runs the whole check of `job`.
@@ -789,12 +963,32 @@ fn classify(
 )]
 pub fn run(job: &Job) -> Result<Report> {
     let start = Instant::now();
+    if job.clocks.is_empty() {
+        return Ok(refused(
+            job,
+            format!(
+                "design `{}` has no clock entry in bench/designs.toml; the check does not assume one",
+                job.name
+            ),
+            start,
+        ));
+    }
+    if !job.multiclock && job.clocks.len() != 1 {
+        return Ok(refused(
+            job,
+            format!(
+                "design `{}` has {} clocks but is modelled with one",
+                job.name,
+                job.clocks.len()
+            ),
+            start,
+        ));
+    }
     if job.work.exists() {
         std::fs::remove_dir_all(&job.work)?;
     }
     std::fs::create_dir_all(&job.work)?;
     let clock = Clock::new(Duration::from_secs(job.config.timeout_s));
-    let none = BTreeSet::new();
     let checker = Checker {
         ric3: &job.ric3,
         dir: job.work.clone(),
@@ -803,26 +997,58 @@ pub fn run(job: &Job) -> Result<Report> {
         jobs: job.config.jobs,
     };
     let resets = model::parse_resets(&job.resets)?;
-    let free = match build(job, Init::Free, clock, &none)? {
+    let all = match build(job, Init::Free, clock)? {
         Ok(m) => m,
-        Err(why) => {
-            return Ok(Report {
-                row: SecRow::refused(&job.name, 0),
-                failing: Vec::new(),
-                reason: Some(why),
-                seconds: start.elapsed().as_secs_f64(),
-            });
-        }
+        Err(why) => return Ok(refused(job, why, start)),
     };
+    // The proof model has no definedness assertion, the definedness model nothing else.
+    let split = |m: &Model, tag: &str| -> Result<(Model, Model)> {
+        let vac_props = props_from(m, m.n_proof);
+        let proof_props: Vec<usize> = (0..m.prop_output.len())
+            .filter(|p| !vac_props.contains(p))
+            .collect();
+        Ok((
+            without_props(m, &vac_props, &format!("{tag}proof"))?,
+            without_props(m, &proof_props, &format!("{tag}vac"))?,
+        ))
+    };
+    let (free, vac) = split(&all, "")?;
     println!(
         "  model: {} outputs, {} state pairs, {} bad-state properties ({:.1} s)",
         free.n_outputs,
-        free.bits.len() - free.n_outputs,
+        free.n_proof - free.n_outputs,
         free.prop_output.len(),
         start.elapsed().as_secs_f64()
     );
-    let zero = || build(job, Init::Zero, clock, &none);
-    let (row, failing, reason) = check(&job.name, &resets, free, &zero, &checker, job.control)?;
+    let zero = || {
+        build(job, Init::Zero, clock)?.map_or_else(
+            |why| Ok(Err(why)),
+            |m| split(&m, "z").map(|(proof, _)| Ok(proof)),
+        )
+    };
+    let (mut row, mut failing, reason) =
+        check(&job.name, &resets, free, &zero, &checker, job.control)?;
+    if row.passes() {
+        let vac_checker = Checker {
+            clock: Clock::new(Duration::from_secs(job.config.timeout_s)),
+            dir: job.work.clone(),
+            ..checker
+        };
+        let found = vacuity(&vac, &resets, &vac_checker)?;
+        if !found.is_empty() {
+            let mut out = vec![Outcome::Proved; vac.n_outputs];
+            for (o, outcome) in found {
+                out[o] = outcome;
+            }
+            row = SecRow::tally(&job.name, &out, false);
+            failing = out
+                .into_iter()
+                .enumerate()
+                .filter(|(_, o)| *o != Outcome::Proved)
+                .map(|(i, o)| (vac.bits[i].clone(), o))
+                .collect();
+        }
+    }
     Ok(Report {
         row,
         failing,
@@ -842,31 +1068,74 @@ mod tests {
     /// A stub checker: a shell script that prints recorded rIC3 text.
     fn stub(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("ric3");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // The model is the argument before the last (`portfolio`), with or without `--cex`.
+        let find = "for a in \"$@\"; do p=\"$l\"; l=\"$a\"; done; aig=\"$p\"\n";
+        std::fs::write(&p, format!("#!/bin/sh\n{find}{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 
-    fn bits(n: usize) -> Vec<OutputBit> {
-        (0..n)
+    /// The body of a stub that checks the model it is given the way rIC3 1.5.2 does: it reads
+    /// all bad-state properties of the file (the argument before the last), takes no notice of `--prop`,
+    /// and says `SAT` with the properties that hold in the model, or `UNSAT`. In these models
+    /// the literal 2 is a property that the checker finds (the latch is never 1 in a
+    /// simulation, so only the checker can find it) and the literal 0 never holds. With
+    /// `first` the witness names only the first property that holds.
+    fn mini(first: bool) -> String {
+        format!(
+            "bad=''; i=0\n\
+             for l in $(tail -n +3 \"$aig\"); do\n  if [ \"$l\" = 2 ]; then bad=\"$bad b$i\"; fi\n  i=$((i+1))\ndone\n\
+             if [ -z \"$bad\" ]; then printf 'UNSAT\\n0\\n'; exit 0; fi\n\
+             {pick}\
+             printf 'SAT\\n1\\n%s\\n000\\n.\\n' \"${{bad# }}\"",
+            pick = if first {
+                "set -- $bad; bad=\" $1\"\n"
+            } else {
+                ""
+            }
+        )
+    }
+
+    /// A binary AIGER model with one latch (never 1) and the bad-state literals `lits`.
+    fn aiger(lits: &[u32]) -> Vec<u8> {
+        let mut b = format!("aig 1 0 1 0 0 {}\n0\n", lits.len()).into_bytes();
+        for l in lits {
+            b.extend_from_slice(format!("{l}\n").as_bytes());
+        }
+        b
+    }
+
+    /// A model of `no` output bits (port `q`) and `np` state pairs (ports `r0`, `r1`, ...).
+    /// `props` lists, in property order, the bit of each bad-state property and its literal.
+    fn model_with(dir: &Path, name: &str, no: usize, np: usize, props: &[(usize, u32)]) -> Model {
+        let aig = dir.join(name);
+        std::fs::create_dir_all(dir).unwrap();
+        let lits: Vec<u32> = props.iter().map(|p| p.1).collect();
+        std::fs::write(&aig, aiger(&lits)).unwrap();
+        std::fs::write(aig.with_extension("aim"), "").unwrap();
+        let mut bits: Vec<OutputBit> = (0..no)
             .map(|bit| OutputBit {
                 port: "q".to_owned(),
                 bit,
             })
-            .collect()
-    }
-
-    /// A model of three outputs: output 0 has no property (constant true), outputs 1 and 2 have
-    /// the properties 0 and 1.
-    fn model(dir: &Path, name: &str) -> Model {
-        let aig = dir.join(name);
-        std::fs::write(&aig, "aig 0 0 0 0 0 2\n").unwrap();
+            .collect();
+        bits.extend((0..np).map(|k| OutputBit {
+            port: format!("r{k}"),
+            bit: 0,
+        }));
         Model {
             aig,
-            bits: bits(3),
-            n_outputs: 3,
-            prop_output: vec![1, 2],
+            bits,
+            n_outputs: no,
+            n_proof: no + np,
+            prop_output: props.iter().map(|p| p.0).collect(),
         }
+    }
+
+    /// Three output bits; output 0 has no property (constant true), outputs 1 and 2 have the
+    /// properties 0 and 1 with the literals `a` and `b`.
+    fn model(dir: &Path, name: &str, a: u32, b: u32) -> Model {
+        model_with(dir, name, 3, 0, &[(1, a), (2, b)])
     }
 
     fn checker<'a>(ric3: &'a Path, dir: &Path, secs: u64) -> Checker<'a> {
@@ -879,8 +1148,6 @@ mod tests {
         }
     }
 
-    const DIFFERENCE: &str = "printf 'SAT\\n1\\nb0\\n000\\n1\\n.\\n'";
-
     #[allow(
         clippy::unnecessary_wraps,
         reason = "the type of the `zero` argument of `check`"
@@ -892,12 +1159,12 @@ mod tests {
     #[test]
     fn a_proof_of_all_properties_passes() {
         let d = tempfile::tempdir().unwrap();
-        let ric3 = stub(d.path(), "printf 'UNSAT\\n0\\n'");
-        let m = model(d.path(), "m.aig");
+        let ric3 = stub(d.path(), &mini(false));
+        let m = model(d.path(), "m.aig", 0, 0);
         let (row, failing, _) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 60),
             false,
@@ -912,13 +1179,13 @@ mod tests {
     fn timeout_is_fail() {
         let d = tempfile::tempdir().unwrap();
         let ric3 = stub(d.path(), "sleep 120");
-        let m = model(d.path(), "m.aig");
+        let m = model(d.path(), "m.aig", 0, 0);
         #[allow(clippy::disallowed_methods, reason = "measures the test only")]
         let t = Instant::now();
         let (row, failing, _) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 1),
             false,
@@ -946,17 +1213,16 @@ mod tests {
     }
 
     #[test]
-    fn stub_differs_fails() {
+    fn a_difference_of_one_output_is_not_a_difference_of_the_other() {
+        // Property 0 fails, property 1 holds. The checker ignores `--prop` as rIC3 1.5.2 does,
+        // so a single output run on the whole model would say that property 1 fails too.
         let d = tempfile::tempdir().unwrap();
-        // The recorded difference text for the all-property run, a proof for the others.
-        let body =
-            format!("case \"$*\" in *--prop*) printf 'UNSAT\\n0\\n';; *) {DIFFERENCE};; esac");
-        let ric3 = stub(d.path(), &body);
-        let m = model(d.path(), "m.aig");
+        let ric3 = stub(d.path(), &mini(false));
+        let m = model(d.path(), "m.aig", 2, 0);
         let (row, failing, _) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 60),
             false,
@@ -989,16 +1255,14 @@ mod tests {
     #[test]
     fn single_output_runs_list_every_failing_output() {
         let d = tempfile::tempdir().unwrap();
-        // The all-property run fails on property 0; of the others, property 1 fails too.
-        let body = format!(
-            "case \"$*\" in *'--prop 1'*) {DIFFERENCE};; *--prop*) printf 'UNSAT\\n0\\n';; *) {DIFFERENCE};; esac"
-        );
-        let ric3 = stub(d.path(), &body);
-        let m = model(d.path(), "m.aig");
+        // The run for all properties names the first failing property only (property 0). The
+        // properties 1 and 3 hold, 2 fails: only the output of property 2 is added.
+        let ric3 = stub(d.path(), &mini(true));
+        let m = model_with(d.path(), "m.aig", 5, 0, &[(1, 2), (2, 0), (3, 2), (4, 0)]);
         let (row, failing, _) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 60),
             false,
@@ -1006,49 +1270,35 @@ mod tests {
         .unwrap();
         assert_eq!(
             (row.proved, row.differs, row.verdict),
-            (1, 2, Verdict::Differs)
+            (3, 2, Verdict::Differs)
         );
-        let names: Vec<usize> = failing.iter().map(|(b, _)| b.bit).collect();
-        assert_eq!(names, [1, 2]);
+        let bits: Vec<usize> = failing.iter().map(|(b, _)| b.bit).collect();
+        assert_eq!(bits, [1, 3]);
     }
 
     #[test]
     fn unreset_difference_is_its_own_class() {
         let d = tempfile::tempdir().unwrap();
-        // The model with free initial values fails on property 0. On the model with initial
-        // value 0 (file name `zero`) every property holds.
-        let body = format!(
-            "case \"$*\" in *zero*) printf 'UNSAT\\n0\\n';; *--prop*) printf 'UNSAT\\n0\\n';; *) {DIFFERENCE};; esac"
-        );
-        let ric3 = stub(d.path(), &body);
-        let free = model(d.path(), "free.aig");
-        let zero_model = model(d.path(), "zero.aig");
+        // The model with free initial values fails on property 0. In the model with initial
+        // value 0 property 0 holds and property 1 fails: the difference of output 1 needs the
+        // unknown start, and the failure of the other property must not be taken for it.
+        let ric3 = stub(d.path(), &mini(false));
+        let free = model(d.path(), "free.aig", 2, 0);
+        let zero_model = model(&d.path().join("zdir"), "zero.aig", 0, 2);
         let zero = || Ok(Ok(zero_model.clone()));
-        let (row, failing, _) = check(
-            "d",
-            &[],
-            free.clone(),
-            &zero,
-            &checker(&ric3, d.path(), 60),
-            false,
-        )
-        .unwrap();
+        let (row, failing, _) =
+            check("d", &[], free, &zero, &checker(&ric3, d.path(), 60), false).unwrap();
         assert_eq!(row.verdict, Verdict::DiffersUnreset);
         assert_eq!((row.differs, row.differs_unreset, row.proved), (0, 1, 2));
         assert_eq!(failing[0].1, Outcome::DiffersUnreset);
         assert!(!row.passes());
-        // When the difference stays with initial value 0 it is a plain difference.
-        let ric3 = stub(d.path(), DIFFERENCE);
-        let (row, _, _) = check(
-            "d",
-            &[],
-            free.clone(),
-            &zero,
-            &checker(&ric3, d.path(), 60),
-            false,
-        )
-        .unwrap();
-        assert_eq!((row.differs, row.differs_unreset), (2, 0));
+        // When the property fails with initial value 0 too, it is a plain difference.
+        let free = model(d.path(), "free2.aig", 2, 0);
+        let zero_model = model(&d.path().join("zdir"), "zero2.aig", 2, 0);
+        let zero = || Ok(Ok(zero_model.clone()));
+        let (row, _, _) =
+            check("d", &[], free, &zero, &checker(&ric3, d.path(), 60), false).unwrap();
+        assert_eq!((row.differs, row.differs_unreset), (1, 0));
     }
 
     #[test]
@@ -1056,12 +1306,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // The run on the model with initial value 0 stops without a result, or runs out of
         // time: the class of the difference is not known, so it is not `differs_unreset`.
-        let free = model(d.path(), "free.aig");
-        let zero_model = model(d.path(), "zero.aig");
+        let free = model(d.path(), "free.aig", 2, 0);
+        let zero_model = model(&d.path().join("zdir"), "zero.aig", 0, 0);
         let zero = || Ok(Ok(zero_model.clone()));
         for zero_run in ["printf 'UNKNOWN\\n2\\n'", "sleep 120"] {
             let body = format!(
-                "case \"$*\" in *zero.aig*) {zero_run};; *--prop*) printf 'UNSAT\\n0\\n';; *) {DIFFERENCE};; esac"
+                "case \"$aig\" in *zdir*) {zero_run};; esac\n{}",
+                mini(false)
             );
             let ric3 = stub(d.path(), &body);
             let c = Checker {
@@ -1077,16 +1328,17 @@ mod tests {
     #[test]
     fn a_negative_control_stops_after_the_first_difference() {
         let d = tempfile::tempdir().unwrap();
-        // A run for a single output would be a failure of the stub: the control must not start one.
+        // A run for a single output would fail the stub: the control must not start one.
         let body = format!(
-            "case \"$*\" in *--prop*) echo 'single output run' >&2; exit 1;; *) {DIFFERENCE};; esac"
+            "case \"$aig\" in *model-p*) echo 'single output run' >&2; exit 1;; esac\n{}",
+            mini(true)
         );
         let ric3 = stub(d.path(), &body);
-        let m = model(d.path(), "m.aig");
+        let m = model(d.path(), "m.aig", 2, 2);
         let (row, failing, _) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 60),
             true,
@@ -1097,6 +1349,167 @@ mod tests {
         assert!(failing.iter().any(
             |(b, o)| b.bit == 2 && matches!(o, Outcome::Undecided(w) if w.contains("not run"))
         ));
+    }
+
+    #[test]
+    fn a_failing_pair_alone_is_dropped_and_never_an_output() {
+        let d = tempfile::tempdir().unwrap();
+        // Three outputs that hold and two state pairs (wires r0 and r1); the pair r0 fails and
+        // only the checker finds it. The run is repeated without it.
+        let ric3 = stub(d.path(), &mini(false));
+        let m = model_with(d.path(), "m.aig", 3, 2, &[(1, 0), (2, 0), (3, 2), (4, 0)]);
+        let (row, failing, _) = check(
+            "d",
+            &[],
+            m,
+            &no_second_model,
+            &checker(&ric3, d.path(), 60),
+            false,
+        )
+        .unwrap();
+        assert!(row.passes(), "{}", row.line());
+        assert_eq!(failing.len(), 0);
+        // The model of the second run has the two outputs and the pair r1, in this order.
+        let rest = std::fs::read(d.path().join("model-c0.aig")).unwrap();
+        assert_eq!(rest, aiger(&[0, 0, 0]));
+        assert!(!d.path().join("model-c1.aig").exists());
+    }
+
+    #[test]
+    fn a_pair_that_simulation_refutes_is_dropped_without_the_checker() {
+        let d = tempfile::tempdir().unwrap();
+        // The literal 1 always holds. As a pair it is dropped by the simulation; as an output it
+        // is not touched.
+        let ric3 = stub(d.path(), &mini(false));
+        let m = model_with(d.path(), "m.aig", 2, 1, &[(0, 0), (1, 0), (2, 1)]);
+        let (row, _, _) = check(
+            "d",
+            &[],
+            m,
+            &no_second_model,
+            &checker(&ric3, d.path(), 60),
+            false,
+        )
+        .unwrap();
+        assert!(row.passes());
+        assert_eq!(
+            std::fs::read(d.path().join("model-s0.aig")).unwrap(),
+            aiger(&[0, 0])
+        );
+    }
+
+    #[test]
+    fn after_the_most_rounds_the_outputs_are_still_decided() {
+        let d = tempfile::tempdir().unwrap();
+        // More failing pairs than rounds, and the witness names one at a time. When the rounds
+        // are used up the pairs that are left stay, the run for all properties still fails, and
+        // every output is decided by a run on its own.
+        let n_pairs = PRUNE_ROUNDS + 3;
+        let ric3 = stub(d.path(), &mini(true));
+        let mut props = vec![(0, 0), (1, 0)];
+        props.extend((0..n_pairs).map(|k| (2 + k, 2)));
+        let m = model_with(d.path(), "m.aig", 2, n_pairs, &props);
+        let (row, failing, _) = check(
+            "d",
+            &[],
+            m,
+            &no_second_model,
+            &checker(&ric3, d.path(), 60),
+            false,
+        )
+        .unwrap();
+        assert!(row.passes(), "{}", row.line());
+        assert_eq!((row.outputs, row.proved), (2, 2));
+        assert_eq!(failing.len(), 0);
+        assert!(
+            d.path()
+                .join(format!("model-c{}.aig", PRUNE_ROUNDS - 1))
+                .exists()
+        );
+        assert!(!d.path().join(format!("model-c{PRUNE_ROUNDS}.aig")).exists());
+    }
+
+    #[test]
+    fn dropping_pairs_keeps_every_output_property() {
+        let d = tempfile::tempdir().unwrap();
+        let m = model_with(
+            d.path(),
+            "m.aig",
+            3,
+            2,
+            &[(0, 0), (1, 0), (2, 0), (3, 2), (4, 2)],
+        );
+        // A witness that names outputs and pairs: only the pairs are candidates.
+        assert_eq!(pair_props(&m, [0, 1, 2, 3, 4]), [3, 4]);
+        assert_eq!(pair_props(&m, [0, 2]), Vec::<usize>::new());
+        let rest = without_props(&m, &[3, 4], "t").unwrap();
+        assert_eq!(rest.prop_output, [0, 1, 2]);
+        assert_eq!(std::fs::read(&rest.aig).unwrap(), aiger(&[0, 0, 0]));
+        let some = without_props(&m, &[4], "u").unwrap();
+        assert_eq!(some.prop_output, [0, 1, 2, 3]);
+        // The model of one output has that property only.
+        let one = only(&m, 1, "o").unwrap();
+        assert_eq!(std::fs::read(one).unwrap(), aiger(&[0]));
+    }
+
+    #[test]
+    fn an_output_that_is_never_defined_is_vacuous() {
+        let d = tempfile::tempdir().unwrap();
+        // The definedness model: bits 0..3 are the outputs (no state pairs), bits 3..6 the
+        // assertions, with the literals 1 (a simulation finds a defined state), 2 (only the
+        // checker does) and 0 (no state is defined).
+        let vac = model_with(d.path(), "vac.aig", 3, 0, &[(3, 1), (4, 2), (5, 0)]);
+        let vac = Model {
+            bits: (0..6)
+                .map(|bit| OutputBit {
+                    port: "q".to_owned(),
+                    bit: bit % 3,
+                })
+                .collect(),
+            ..vac
+        };
+        let ric3 = stub(d.path(), &mini(false));
+        let found = vacuity(&vac, &[], &checker(&ric3, d.path(), 60)).unwrap();
+        assert_eq!(found, [(2, Outcome::Vacuous)]);
+        // No answer: not vacuous, not proved either.
+        let ric3 = stub(d.path(), "sleep 120");
+        let found = vacuity(&vac, &[], &checker(&ric3, d.path(), 1)).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|(_, o)| matches!(o, Outcome::Undecided(_)))
+        );
+    }
+
+    #[test]
+    fn a_design_without_a_clock_is_refused() {
+        let job = |clocks: &[&str], multiclock: bool| Job {
+            name: "d".to_owned(),
+            top: "d".to_owned(),
+            gold_read: String::new(),
+            netlist: PathBuf::from("/nonexistent/n.v"),
+            liberty: PathBuf::from("/nonexistent/l.lib"),
+            models: PathBuf::from("/nonexistent"),
+            resets: Vec::new(),
+            clocks: clocks.iter().map(|c| (*c).to_owned()).collect(),
+            work: PathBuf::from("/nonexistent/work"),
+            yosys: PathBuf::from("/nonexistent/yosys"),
+            ric3: PathBuf::from("/nonexistent/ric3"),
+            config: Config {
+                timeout_s: 1,
+                per_output_s: 1,
+                jobs: 1,
+            },
+            multiclock,
+            control: false,
+        };
+        let r = run(&job(&[], false)).unwrap();
+        assert_eq!(r.row.verdict, Verdict::Refused);
+        assert!(r.reason.as_deref().unwrap().contains("no clock entry"));
+        assert!(!r.row.passes());
+        let r = run(&job(&["a", "b"], false)).unwrap();
+        assert!(r.reason.as_deref().unwrap().contains("2 clocks"));
     }
 
     #[test]
@@ -1128,11 +1541,11 @@ mod tests {
     fn a_refusal_of_the_checker_is_a_refused_row() {
         let d = tempfile::tempdir().unwrap();
         let ric3 = stub(d.path(), "echo 'Error: unsupported model' >&2; exit 1");
-        let m = model(d.path(), "m.aig");
+        let m = model(d.path(), "m.aig", 0, 0);
         let (row, _, reason) = check(
             "d",
             &[],
-            m.clone(),
+            m,
             &no_second_model,
             &checker(&ric3, d.path(), 60),
             false,

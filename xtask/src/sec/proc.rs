@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+
+use super::verdict::{Ric3, parse_ric3};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
@@ -75,9 +77,91 @@ pub fn run_limited(mut cmd: Command, out: &Path, err: &Path, limit: Duration) ->
     })
 }
 
+/// One rIC3 portfolio run on `aig` within `limit`; `None` when the limit passed.
+///
+/// `ric3 check --cex` makes the portfolio write a certificate for every result. The worker of
+/// rIC3 1.5.2 that wins with k-induction and the simple path constraint panics when it has to
+/// write the certificate of a proof (`src/kind.rs`, "not support certifaiger"): the forked worker
+/// dies and the run never ends. So the run is made without `--cex`, which prints `UNSAT`, `SAT`
+/// or `UNKNOWN`. Only a `SAT` is run once more with `--cex`, to read which properties fail (a
+/// counterexample needs no proof, so that worker does not panic); when that run gives no
+/// witness, the result stays a `SAT` with no property named.
+///
+/// # Errors
+/// A tool that cannot start.
+pub fn ric3_portfolio(
+    ric3: &Path,
+    dir: &Path,
+    aig: &Path,
+    tag: &str,
+    limit: Duration,
+) -> Result<Option<Ric3>> {
+    let run = |cex: bool, name: &str, limit: Duration| -> Result<Option<Ric3>> {
+        let mut cmd = Command::new(ric3);
+        cmd.current_dir(dir).args(["check", "--ui", "false"]);
+        if cex {
+            cmd.arg("--cex");
+        }
+        cmd.arg(aig).arg("portfolio");
+        let out = run_limited(
+            cmd,
+            &dir.join(format!("ric3-{name}.out")),
+            &dir.join(format!("ric3-{name}.err")),
+            limit,
+        )?;
+        Ok(match out.exit {
+            Exit::TimedOut => None,
+            Exit::Done(_) => Some(parse_ric3(&out.stdout, &out.stderr)),
+        })
+    };
+    #[allow(clippy::disallowed_methods, reason = "a time limit, not a result")]
+    let start = std::time::Instant::now();
+    let first = run(false, tag, limit)?;
+    if let Some(Ric3::Sat(_)) = first {
+        let left = limit.saturating_sub(start.elapsed());
+        if let Some(Ric3::Sat(bad)) = run(true, &format!("{tag}-cex"), left)? {
+            return Ok(Some(Ric3::Sat(bad)));
+        }
+        return Ok(Some(Ric3::Sat(Vec::new())));
+    }
+    Ok(first)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
+
+    /// A stub that behaves like rIC3 1.5.2 with `--cex`: it never ends on a proof, and prints
+    /// a witness for a failing property. Without `--cex` it prints the result only.
+    fn stub(dir: &Path, unsat: bool) -> std::path::PathBuf {
+        let body = if unsat {
+            "case \"$*\" in *--cex*) sleep 300;; *) printf 'UNSAT\\n';; esac"
+        } else {
+            "case \"$*\" in *--cex*) printf 'SAT\\n1\\nb3\\n00\\n.\\n';; *) printf 'SAT\\n';; esac"
+        };
+        let p = dir.join("ric3");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_proof_is_run_without_cex_and_a_difference_is_run_again_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let aig = d.path().join("m.aig");
+        std::fs::write(&aig, "aig 0 0 0 0 0 0\n").unwrap();
+        let limit = Duration::from_secs(30);
+        let proof = ric3_portfolio(&stub(d.path(), true), d.path(), &aig, "t", limit).unwrap();
+        assert_eq!(proof, Some(Ric3::Unsat));
+        let diff = ric3_portfolio(&stub(d.path(), false), d.path(), &aig, "u", limit).unwrap();
+        assert_eq!(diff, Some(Ric3::Sat(vec![3])));
+        // A witness that does not come in time leaves the difference without a property.
+        let diff =
+            ric3_portfolio(&stub(d.path(), false), d.path(), &aig, "v", Duration::ZERO).unwrap();
+        assert_eq!(diff, None);
+    }
 
     #[test]
     fn a_process_that_ends_is_reported_with_its_output() {

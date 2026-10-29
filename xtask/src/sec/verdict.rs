@@ -65,6 +65,9 @@ pub enum Outcome {
     /// They differ with free initial values of the unreset gate flops and agree when those
     /// start at 0: the difference needs an unknown initial value.
     DiffersUnreset,
+    /// Proved, but vacuously: the output of the RTL is undefined (x) in every reachable state
+    /// after reset, so the proof says nothing about the netlist.
+    Vacuous,
     /// No result before the time limit.
     TimedOut,
     /// The checker stopped without a result, or refused the model.
@@ -80,6 +83,8 @@ pub enum Verdict {
     Differs,
     /// No output differs plainly, at least one differs only for an unknown initial value.
     DiffersUnreset,
+    /// No output differs, at least one is proved only because the RTL leaves it undefined.
+    Vacuous,
     /// Some outputs have no result because the time ran out.
     Timeout,
     /// Some outputs have no result for another reason, the rest are proved.
@@ -94,6 +99,7 @@ impl fmt::Display for Verdict {
             Verdict::Proved => "proved",
             Verdict::Differs => "differs",
             Verdict::DiffersUnreset => "differs_unreset",
+            Verdict::Vacuous => "vacuous",
             Verdict::Timeout => "timeout",
             Verdict::Partial => "partial",
             Verdict::Refused => "refused",
@@ -110,6 +116,9 @@ pub struct SecRow {
     pub proved: usize,
     pub differs: usize,
     pub differs_unreset: usize,
+    /// Outputs that the RTL leaves undefined in every reachable state after reset: never counted
+    /// as proved.
+    pub vacuous: usize,
     /// Outputs without a result (time limit or checker stop).
     pub undecided: usize,
     pub verdict: Verdict,
@@ -125,6 +134,7 @@ impl SecRow {
             proved: 0,
             differs: 0,
             differs_unreset: 0,
+            vacuous: 0,
             undecided: outputs,
             verdict: Verdict::Refused,
         }
@@ -137,14 +147,17 @@ impl SecRow {
         let proved = count(|o| matches!(o, Outcome::Proved));
         let differs = count(|o| matches!(o, Outcome::Differs));
         let differs_unreset = count(|o| matches!(o, Outcome::DiffersUnreset));
+        let vacuous = count(|o| matches!(o, Outcome::Vacuous));
         let timed_out = count(|o| matches!(o, Outcome::TimedOut));
-        let undecided = results.len() - proved - differs - differs_unreset;
+        let undecided = results.len() - proved - differs - differs_unreset - vacuous;
         let verdict = if refused || results.is_empty() {
             Verdict::Refused
         } else if differs > 0 {
             Verdict::Differs
         } else if differs_unreset > 0 {
             Verdict::DiffersUnreset
+        } else if vacuous > 0 {
+            Verdict::Vacuous
         } else if timed_out > 0 {
             Verdict::Timeout
         } else if undecided > 0 {
@@ -158,6 +171,7 @@ impl SecRow {
             proved,
             differs,
             differs_unreset,
+            vacuous,
             undecided,
             verdict,
         }
@@ -173,12 +187,13 @@ impl SecRow {
     #[must_use]
     pub fn line(&self) -> String {
         format!(
-            "{}: {} of {} outputs proved, differs {}, differs_unreset {}, undecided {}: {}",
+            "{}: {} of {} outputs proved, differs {}, differs_unreset {}, vacuous {}, undecided {}: {}",
             self.design,
             self.proved,
             self.outputs,
             self.differs,
             self.differs_unreset,
+            self.vacuous,
             self.undecided,
             self.verdict
         )
@@ -233,6 +248,21 @@ mod tests {
         let unreset = row(&[Proved, DiffersUnreset]);
         assert_eq!(unreset.verdict, Verdict::DiffersUnreset);
         assert!(!unreset.passes());
+        let vac = row(&[Proved, Vacuous]);
+        assert_eq!(
+            (vac.proved, vac.vacuous, vac.undecided, vac.verdict),
+            (1, 1, 0, Verdict::Vacuous)
+        );
+        assert!(!vac.passes());
+        let vac_and_late = row(&[Vacuous, TimedOut]);
+        assert_eq!(
+            (
+                vac_and_late.vacuous,
+                vac_and_late.undecided,
+                vac_and_late.verdict
+            ),
+            (1, 1, Verdict::Vacuous)
+        );
         let late = row(&[Proved, TimedOut]);
         assert_eq!((late.verdict, late.undecided), (Verdict::Timeout, 1));
         let stopped = row(&[Proved, Undecided("stopped".to_owned())]);
@@ -246,7 +276,7 @@ mod tests {
         assert_eq!(none.verdict, Verdict::Refused);
         assert_eq!(
             all.line(),
-            "d: 2 of 2 outputs proved, differs 0, differs_unreset 0, undecided 0: proved"
+            "d: 2 of 2 outputs proved, differs 0, differs_unreset 0, vacuous 0, undecided 0: proved"
         );
     }
 }

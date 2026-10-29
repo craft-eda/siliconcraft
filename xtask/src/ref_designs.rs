@@ -808,19 +808,25 @@ pub fn check_listed(root: &Path, d: &Pinned, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// The reset ports `port=level` of `name` (from `bench/reference/synth.toml`) and the clock
-/// ports (from `bench/designs.toml`; none for a design that is not listed there). No other file
-/// holds them.
+/// The reset ports `port=level` of `name` (from `bench/reference/synth.toml`) and its clock
+/// ports: from `bench/designs.toml` for a pinned design, from the `clocks` of its `synth.toml`
+/// entry for another one. A design with neither has no clock list, and the check refuses it.
 fn sec_ports(cfg: &Config, listed: &[Pinned], name: &str) -> Result<(Vec<String>, Vec<String>)> {
     let design = cfg
         .design
         .get(name)
         .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
-    let clocks = listed
+    let pinned: Option<Vec<String>> = listed
         .iter()
         .find(|p| p.name == name)
-        .map(|p| p.clocks.iter().map(|c| c.port.clone()).collect())
-        .unwrap_or_default();
+        .map(|p| p.clocks.iter().map(|c| c.port.clone()).collect());
+    let clocks = match pinned {
+        Some(_) if !design.clocks.is_empty() => {
+            bail!("{name}: clocks are listed in {PINNED} and in {CONFIG}")
+        }
+        Some(c) => c,
+        None => design.clocks.clone(),
+    };
     Ok((design.reset.clone(), clocks))
 }
 
@@ -931,13 +937,7 @@ fn signoff(
     let control = crate::sec::run(&job)?;
     println!("  negative control (one xor2_1 swapped for or2_1):");
     control.print();
-    if control.row.differs + control.row.differs_unreset == 0 {
-        bail!(
-            "{name}: the negative control was not found: {}",
-            control.row.line()
-        );
-    }
-    Ok(())
+    negative_control_result(name, &control.row)
 }
 
 /// `cargo xtask bench sec --design NAME`.
@@ -991,11 +991,26 @@ pub fn sec_command(
         sec: &sec_cfg,
         tools: &st,
     };
-    let job = sec_job(&ctx, name, &netlist, &dir.join("sec"))?;
+    let mut job = sec_job(&ctx, name, &netlist, &dir.join("sec"))?;
+    job.control = negative_control;
     println!("{name}: netlist {}", netlist.display());
     let report = crate::sec::run(&job)?;
     report.print();
-    report.finish()
+    if negative_control {
+        // The perturbed netlist must not be proved: a difference is the answer.
+        negative_control_result(name, &report.row)
+    } else {
+        report.finish()
+    }
+}
+
+/// The exit status of a negative control: zero only when the check found a difference.
+fn negative_control_result(name: &str, row: &crate::sec::SecRow) -> Result<()> {
+    if row.differs + row.differs_unreset >= 1 {
+        Ok(())
+    } else {
+        bail!("{name}: the negative control was not found: {}", row.line())
+    }
 }
 
 fn ric3_version(bin: &Path) -> String {
@@ -1239,13 +1254,41 @@ mod tests {
                 vec!["src_clk_i".to_owned(), "dst_clk_i".to_owned()]
             )
         );
-        // A design that is not pinned has no clock list; nothing else supplies one.
-        assert_eq!(ports("mac4"), (vec!["rst_n=0".to_owned()], Vec::new()));
+        // A design that is not pinned takes its clocks from its entry of synth.toml; one with
+        // none has no clock list (the check refuses it).
+        assert_eq!(
+            ports("mac4"),
+            (vec!["rst_n=0".to_owned()], vec!["clk".to_owned()])
+        );
+        let mut both = toml::from_str::<Config>(&read(CONFIG)).unwrap();
+        both.design.get_mut("ibex-small").unwrap().clocks = vec!["x".to_owned()];
+        let err = sec_ports(&both, &listed, "ibex-small")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("listed in"), "{err}");
         let err = sec_ports(&cfg, &listed, "nope").unwrap_err().to_string();
         assert!(err.contains(CONFIG) && err.contains("nope"), "{err}");
         // The checker options are the only addition to synth.toml, and they parse.
         let opts = crate::sec::load_config(&read(CONFIG)).unwrap();
         assert!(opts.timeout_s >= opts.per_output_s && opts.jobs >= 1);
+    }
+
+    #[test]
+    fn a_negative_control_passes_only_when_a_difference_is_found() {
+        use crate::sec::Outcome::{Differs, DiffersUnreset, Proved, TimedOut, Undecided, Vacuous};
+        use crate::sec::SecRow;
+        let row = |results: &[crate::sec::Outcome]| SecRow::tally("d", results, false);
+        assert!(negative_control_result("d", &row(&[Proved, Differs])).is_ok());
+        assert!(negative_control_result("d", &row(&[Proved, DiffersUnreset])).is_ok());
+        for none in [
+            row(&[Proved, Proved]),
+            row(&[Proved, TimedOut]),
+            row(&[Proved, Vacuous]),
+            row(&[Proved, Undecided("x".to_owned())]),
+        ] {
+            let e = negative_control_result("d", &none).unwrap_err().to_string();
+            assert!(e.contains("negative control was not found"), "{e}");
+        }
     }
 
     #[test]

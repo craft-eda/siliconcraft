@@ -21,6 +21,7 @@ flatten
 opt_clean
 {clocking}
 {gate_init}
+chformal -assume -remove
 opt_clean
 tee -q -o {gate_outputs} select -list o:*
 select -set sc_probe {probe_select}

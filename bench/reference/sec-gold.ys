@@ -7,6 +7,11 @@
 #  - {clocking} is the clocking block of the design: sec-clock-multi.ys for a design with more
 #    than one clock (`clk2fflogic`, each clock a free input) and sec-clock-sync.ys for one clock
 #    (one step is one cycle). Both sides use the same block.
+#  - `chformal -assume -remove`: no assumption stays in the model (`xprop -assume-def-inputs` adds
+#    one; the inputs are modelled as defined, so it says nothing more). The command also refuses
+#    an AIGER model that has a constraint.
+#  - `gold_outputs` lists the outputs of the RTL side before the state probes are made outputs:
+#    the command requires the same outputs on both sides.
 #  - Flops and latches without reset and without initial value keep no initial value, which
 #    `xprop` encodes as x. An x bit of gold matches any gate bit.
 #  - `xprop -split-outputs -split-public -assume-def-inputs`: every output o becomes o_d (value)
@@ -28,7 +33,9 @@ memory_nordff
 {clocking}
 opt_clean
 xprop -formal -split-outputs -split-public -assume-def-inputs
+chformal -assume -remove
 opt_clean
+tee -q -o {gold_outputs} select -list o:*
 select -set sc_probe {probe_select}
 select -set sc_probe @sc_probe o:* %d
 expose @sc_probe

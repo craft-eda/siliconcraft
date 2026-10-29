@@ -15,6 +15,13 @@
 //!    (`bench/reference/models/x_clock_edge.sv`, the RTL and the netlist at once) must be
 //!    proved equivalent to itself by the full check. With the edge map of `clk2fflogic` left
 //!    out, the check must find a difference, which shows that the map is what removes it.
+//! 4. **One clock.** A flop on the rising edge in the RTL and on the falling edge in the netlist
+//!    must be refused by the check of the one-clock model (`clockcheck.rs`), never proved;
+//!    the same design with the rising edge on both sides is proved.
+//! 5. **Reset of several clocks.** A design with two clocks and a synchronous reset in each
+//!    domain must be proved (the reset is held until both clocks have ticked); the same design
+//!    with no reset in the second domain leaves that output undefined and must be reported as
+//!    vacuous.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +31,7 @@ use anyhow::{Context, Result, bail};
 
 use super::model::fill;
 use super::proc::{Exit, run_limited};
-use super::verdict::{Ric3, parse_ric3};
+use super::verdict::Ric3;
 use super::{Config, Job};
 
 const ICG: &str = include_str!("../../../bench/reference/sec-icg.ys");
@@ -138,12 +145,12 @@ fn flow(env: &Env, tag: &str, a: &str, b: &str) -> Result<Ric3> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("icg_a.v"), a)?;
     std::fs::write(dir.join("icg_b.v"), b)?;
-    let p = |f: &str| dir.join(f).display().to_string();
+    let file = |f: &str| dir.join(f).display().to_string();
     let script = fill(
         ICG,
         &[
-            ("icg_a", p("icg_a.v")),
-            ("icg_b", p("icg_b.v")),
+            ("icg_a", file("icg_a.v")),
+            ("icg_b", file("icg_b.v")),
             (
                 "edge_map",
                 env.models.join("clk2fflogic_edge.v").display().to_string(),
@@ -152,38 +159,28 @@ fn flow(env: &Env, tag: &str, a: &str, b: &str) -> Result<Ric3> {
                 "harness",
                 env.models.join("dlclkp_flow_check.v").display().to_string(),
             ),
-            ("aig", p("flow.aig")),
-            ("aim", p("flow.aim")),
-            ("ywa", p("flow.ywa")),
+            ("aig", file("flow.aig")),
+            ("aim", file("flow.aim")),
+            ("ywa", file("flow.ywa")),
         ],
     )?;
     std::fs::write(dir.join("flow.ys"), script)?;
     let mut cmd = Command::new(&env.yosys);
     cmd.current_dir(&dir)
         .args(["-q", "-l", "flow.log", "-s", "flow.ys"]);
-    let o = run_limited(
+    let done = run_limited(
         cmd,
         &dir.join("yosys.out"),
         &dir.join("yosys.err"),
         env.timeout,
     )?;
-    if o.exit != Exit::Done(Some(0)) {
-        bail!("Yosys failed on the flow check ({}): {}", tag, o.stderr);
+    if done.exit != Exit::Done(Some(0)) {
+        bail!("Yosys failed on the flow check ({}): {}", tag, done.stderr);
     }
-    let mut cmd = Command::new(&env.ric3);
-    cmd.current_dir(&dir)
-        .args(["check", "--ui", "false", "--cex"])
-        .arg(dir.join("flow.aig"))
-        .arg("portfolio");
-    let o = run_limited(
-        cmd,
-        &dir.join("ric3.out"),
-        &dir.join("ric3.err"),
-        env.timeout,
-    )?;
-    match o.exit {
-        Exit::TimedOut => bail!("rIC3 ran out of time on the flow check ({tag})"),
-        Exit::Done(_) => Ok(parse_ric3(&o.stdout, &o.stderr)),
+    match super::proc::ric3_portfolio(&env.ric3, &dir, &dir.join("flow.aig"), "flow", env.timeout)?
+    {
+        None => bail!("rIC3 ran out of time on the flow check ({tag})"),
+        Some(r) => Ok(r),
     }
 }
 
@@ -236,6 +233,147 @@ fn x_clock(env: &Env) -> Result<Vec<String>> {
     println!("  control, without the edge map: {}", without.row.line());
     if without.row.differs + without.row.differs_unreset == 0 {
         failed.push("the control without the edge map was not seen".to_owned());
+    }
+    Ok(failed)
+}
+
+/// A job for a small design written to `dir`: the RTL is `gold`, the netlist `gate`.
+fn demo_job(
+    env: &Env,
+    dir: &Path,
+    name: &str,
+    top: &str,
+    (gold, gate): (&str, &str),
+    clocks: &[&str],
+) -> Result<Job> {
+    std::fs::create_dir_all(dir)?;
+    let (g, n) = (dir.join("gold.sv"), dir.join("gate.sv"));
+    std::fs::write(&g, gold)?;
+    std::fs::write(&n, gate)?;
+    Ok(Job {
+        name: name.to_owned(),
+        top: top.to_owned(),
+        gold_read: format!("read_verilog -sv {}", g.display()),
+        netlist: n,
+        liberty: env.liberty.clone(),
+        models: env.models.clone(),
+        resets: vec!["rst_n=0".to_owned()],
+        clocks: clocks.iter().map(|c| (*c).to_owned()).collect(),
+        work: dir.join("run"),
+        yosys: env.yosys.clone(),
+        ric3: env.ric3.clone(),
+        config: Config {
+            timeout_s: env.timeout.as_secs(),
+            per_output_s: env.timeout.as_secs(),
+            jobs: 1,
+        },
+        multiclock: clocks.len() > 1,
+        control: false,
+    })
+}
+
+const EDGE_RTL: &str = "module edge_demo(input clk, input rst_n, input d, output reg q);\n  \
+    always @(posedge clk or negedge rst_n) if (!rst_n) q <= 1'b0; else q <= d;\nendmodule\n";
+
+/// Part 4: a falling edge flop in the netlist where the RTL has a rising edge is refused.
+fn one_clock(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("one-clock");
+    let falling = EDGE_RTL.replace("posedge clk", "negedge clk");
+    let mut failed = Vec::new();
+    let same = demo_job(
+        env,
+        &dir.join("same"),
+        "edge-same",
+        "edge_demo",
+        (EDGE_RTL, EDGE_RTL),
+        &["clk"],
+    )?;
+    let r = super::run(&same)?;
+    println!(
+        "model check, one clock, rising edge on both sides: {}",
+        r.row.line()
+    );
+    if !r.row.passes() {
+        failed.push(format!(
+            "the one clock design is not proved: {}",
+            r.row.line()
+        ));
+    }
+    let bad = demo_job(
+        env,
+        &dir.join("falling"),
+        "edge-falling",
+        "edge_demo",
+        (EDGE_RTL, &falling),
+        &["clk"],
+    )?;
+    let r = super::run(&bad)?;
+    println!(
+        "  control, falling edge in the netlist: {} ({:?})",
+        r.row.line(),
+        r.reason
+    );
+    let refused = r.row.verdict == super::verdict::Verdict::Refused
+        && r.reason
+            .as_deref()
+            .is_some_and(|w| w.contains("rising edge"));
+    if r.row.passes() || !refused {
+        failed.push(format!(
+            "a falling edge flop in the netlist was not refused: {} ({:?})",
+            r.row.line(),
+            r.reason
+        ));
+    }
+    Ok(failed)
+}
+
+const TWO_RTL: &str = "module two_clock(input clk_a, input clk_b, input rst_n, input da, input db, output reg qa, output reg qb);\n  \
+    always @(posedge clk_a) if (!rst_n) qa <= 1'b0; else qa <= qa ^ da;\n  \
+    always @(posedge clk_b) if (!rst_n) qb <= 1'b0; else qb <= qb ^ db;\nendmodule\n";
+
+/// Part 5: the synchronous reset of two clock domains.
+fn two_clocks(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("two-clocks");
+    let mut failed = Vec::new();
+    let clocks = ["clk_a", "clk_b"];
+    let job = demo_job(
+        env,
+        &dir.join("reset"),
+        "two-reset",
+        "two_clock",
+        (TWO_RTL, TWO_RTL),
+        &clocks,
+    )?;
+    let r = super::run(&job)?;
+    println!(
+        "model check, two clocks with a synchronous reset in each: {}",
+        r.row.line()
+    );
+    if !r.row.passes() {
+        failed.push(format!(
+            "the two clock design is not proved: {}",
+            r.row.line()
+        ));
+    }
+    let none = TWO_RTL.replace(
+        "if (!rst_n) qb <= 1'b0; else qb <= qb ^ db;",
+        "qb <= qb ^ db;",
+    );
+    let job = demo_job(
+        env,
+        &dir.join("no-reset"),
+        "two-noreset",
+        "two_clock",
+        (&none, &none),
+        &clocks,
+    )?;
+    let r = super::run(&job)?;
+    println!("  control, no reset in the second domain: {}", r.row.line());
+    if r.row.passes() || r.row.vacuous != 1 {
+        failed.push(format!(
+            "an output that no reset reaches was not reported as vacuous: {}",
+            r.row.line()
+        ));
     }
     Ok(failed)
 }
@@ -308,6 +446,8 @@ pub fn model_check(env: &Env) -> Result<()> {
         }
     }
     failed.extend(x_clock(env)?);
+    failed.extend(one_clock(env)?);
+    failed.extend(two_clocks(env)?);
     if failed.is_empty() {
         println!("model check: passed");
         Ok(())
