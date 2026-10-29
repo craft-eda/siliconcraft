@@ -25,7 +25,7 @@ use super::array::{self, Geom, Index};
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
     CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0257,
-    SYS_NAME, WIDTH_RULE,
+    RTL0263, SYS_NAME, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -2485,7 +2485,18 @@ pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<O
                 // An element select of an unpacked array is `elem_target`.
                 return Ok(None);
             }
-            computed |= matches!(s.start, Start::Dyn(_));
+            computed |= match s.start {
+                Start::Dyn(_) => true,
+                // A constant range that sticks out of its value is clipped like a computed one.
+                Start::Const(Some(first)) => {
+                    let full = u64::from(s.n) * u64::from(s.elem);
+                    !matches!(
+                        const_seg(first, s.n, s.elem, s.left, s.right),
+                        Some((0, _, len)) if len == full
+                    )
+                }
+                Start::Const(None) => false,
+            };
         }
     }
     if !computed {
@@ -2869,9 +2880,13 @@ fn sel_base(e: &Expr) -> Option<u32> {
 }
 
 /// Whether a constant select of the select chain `i` is an invalid index: outside its
-/// dimension, with x bits, or a range that sticks out of an unpacked dimension or, below the
-/// top select, out of a packed one. A write through it does nothing (IEEE 1800-2023 7.4.5); a
-/// top select that sticks out of a packed variable is clipped instead (`clipped_target`).
+/// dimension or with x bits. A write through it does nothing (IEEE 1800-2023 7.4.5, 11.5.1). A
+/// range that sticks out of a packed dimension is not invalid: it is clipped bit by bit, as the
+/// top select by `clipped_target` and below it by `dynamic_target` (11.5.1, page 296).
+///
+/// # Errors
+/// `RTL0263` for a slice of an unpacked dimension that sticks out and is selected again, which
+/// 7.4.5 gives no meaning.
 pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
     let mut next = Some(i);
     while let Some(cur) = next {
@@ -2885,8 +2900,16 @@ pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
                         None => return Ok(true),
                         Some((0, _, len)) if len == full => {}
                         // A slice that sticks out of the dimension as the top select is
-                        // clipped, by `clipped_target` or `elem_target`.
-                        Some(_) if cur != i => return Ok(true),
+                        // clipped, by `clipped_target` or `elem_target`; a packed one below
+                        // it is clipped by `dynamic_target`.
+                        Some(_) if cur != i && s.arr.is_some() => {
+                            return Err(err(
+                                cx,
+                                RTL0263,
+                                s.span,
+                                "a slice of an unpacked array that sticks out of its dimension is selected again, which the standard does not define",
+                            ));
+                        }
                         Some(_) => {}
                     }
                 }

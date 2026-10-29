@@ -210,6 +210,8 @@ pub const RTL0260: Code = Code::note("RTL0260");
 pub const RTL0261: Code = Code::error("RTL0261");
 /// The reset branch of a register assigns a variable on some paths only.
 pub const RTL0262: Code = Code::error("RTL0262");
+/// A slice of an unpacked array that sticks out of its dimension is selected again.
+pub const RTL0263: Code = Code::error("RTL0263");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -821,6 +823,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The reset branch of a register with an asynchronous control assigns a variable on some paths of an `if`, `case` or loop that depend on a signal, and not on the others: `if (!rst_n) begin if (en) q <= 0; end`. IEEE 1800-2023 says that the process runs when an event of its list occurs (9.4.2, page 232) and that a nonblocking assignment that does not run leaves the variable as it was (10.4.2, page 252, 12.4, page 315), so `q` resets to 0 at an event where `en` is 1 and holds where it is 0. A Word IR register resets to a constant whenever its asynchronous control is active, with no condition, and a hold under a condition in front of the register would act at clock edges only. The tool does not lower a register whose reset depends on a signal in that way. Conditions that are constants or parameters fold, and a variable that the folded branch does not assign is a register that holds while the reset is active. The message names the variable and its bits. Assign the variable on every path of the reset branch, or move the condition out of the reset branch. Severity: error.",
     },
     CodeInfo {
+        code: RTL0263,
+        summary: "slice of an unpacked array that sticks out of its dimension is selected again",
+        explanation: "A left side selects from a slice of an unpacked array whose bounds are partly outside the dimension, as in `u[3:0][k]` on `logic [7:0] u [0:2]`. IEEE 1800-2023 7.4.5 defines only an invalid index, and the lowering reads a slice that sticks out by analogy with 11.5.1 only when nothing selects from it. The message names the slice. Select the elements that are inside the dimension. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0241,
         summary: "clock cannot be told from a reset",
         explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
@@ -1119,6 +1126,7 @@ mod tests {
             (RTL0260, "note"),
             (RTL0261, "error"),
             (RTL0262, "error"),
+            (RTL0263, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

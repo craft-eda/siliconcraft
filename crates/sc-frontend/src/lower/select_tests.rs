@@ -941,3 +941,194 @@ fn a_member_above_a_computed_select_reads_and_writes_by_the_standard() {
         }
     }
 }
+
+/// `x[a:b][outer]` of the 16-bit `x` with the bounds `bounds`, the inner range constant (inside
+/// `x`, partly outside it or wholly outside it). A read assigns it to the output `y`; a write
+/// is `v = x; v[a:b][outer] = d;` with `y = v`.
+fn const_inner(bounds: (i32, i32), (a, b): (i32, i32), outer: Outer, write: bool) -> Exchange {
+    let mut bd = ExBuilder::new();
+    let w = (a - b).unsigned_abs() + 1;
+    let (t1, t4, t16, tw) = (
+        bd.bits(1, false, true),
+        bd.bits(4, false, true),
+        bd.bits(16, false, true),
+        bd.bits(w, false, true),
+    );
+    let ti = bd.bits(4, false, false);
+    let mut m = bd.module("t");
+    let x = m.input("x", t16);
+    let i = m.input("i", ti);
+    let d = m.input("d", t4);
+    let d1 = m.input("d1", t1);
+    let (data, ty) = match outer {
+        Outer::Range(..) | Outer::Member => (d, t4),
+        Outer::Index => (d1, t1),
+    };
+    let y = m.output("y", if write { t16 } else { ty });
+    let make = |m: &mut ModBuilder<'_>, base: u32| {
+        let inner = m.expr(Expr::Range {
+            base,
+            msb: i64::from(a),
+            lsb: i64::from(b),
+            left: bounds.0,
+            right: bounds.1,
+            elem: 1,
+            ty: tw,
+            span: span(),
+        });
+        let (left, right) = (i32::try_from(w).unwrap() - 1, 0);
+        match outer {
+            Outer::Range(hi, lo) => m.expr(Expr::Range {
+                base: inner,
+                msb: i64::from(hi),
+                lsb: i64::from(lo),
+                left,
+                right,
+                elem: 1,
+                ty,
+                span: span(),
+            }),
+            Outer::Index => {
+                let ri = m.refv(i);
+                m.expr(Expr::Index {
+                    base: inner,
+                    index: ri,
+                    left,
+                    right,
+                    elem: 1,
+                    ty,
+                    span: span(),
+                })
+            }
+            Outer::Member => unreachable!("no member of a range in these forms"),
+        }
+    };
+    if write {
+        let v = m.var("v", VarKind::Variable, t16);
+        let (rx, lv) = (m.refv(x), m.refv(v));
+        let init = m.stmt_assign(lv, rx, false);
+        let base = m.refv(v);
+        let target = make(&mut m, base);
+        let rd = m.refv(data);
+        let store = m.stmt_assign(target, rd, false);
+        let body = m.stmt_block(&[init, store]);
+        m.proc_comb(body);
+        let (rv, ly) = (m.refv(v), m.refv(y));
+        m.assign(ly, rv);
+    } else {
+        let base = m.refv(x);
+        let sel = make(&mut m, base);
+        let ly = m.refv(y);
+        m.assign(ly, sel);
+    }
+    m.done();
+    bd.finish(&[0])
+}
+
+#[test]
+fn a_constant_range_below_a_select_is_clipped_bit_by_bit_like_a_computed_one() {
+    // IEEE 1800-2023 11.5.1, page 296: a part select that is partly out of range reads x for
+    // the bits out of range and, written, affects only the bits in range; one wholly out of
+    // range reads x and has no effect. A select of that range selects bits of it, so the bits of
+    // the range that are out of range are not written, whether the select above is computed
+    // or constant, and a bit selected past the range is not written either.
+    let mut rng = Rng(9);
+    let desc: [(i32, i32); 7] = [
+        (11, 4),  // inside
+        (18, 13), // partly out at the top
+        (2, -3),  // partly out at the bottom
+        (22, 19), // wholly out above
+        (-1, -4), // wholly out below
+        (15, 12), // inside, at the top edge
+        (16, 15), // one bit out at the top
+    ];
+    for bounds in [(15, 0), (0, 15)] {
+        for (a, b) in desc {
+            // An ascending dimension writes the range from the low index to the high one.
+            let (a, b) = if bounds.0 < bounds.1 { (b, a) } else { (a, b) };
+            let w = (a - b).unsigned_abs() + 1;
+            let outers = [Outer::Index, Outer::Range(3, 0), Outer::Range(5, 2)];
+            for outer in outers {
+                let read = lowered(&const_inner(bounds, (a, b), outer, false));
+                let wr = lowered(&const_inner(bounds, (a, b), outer, true));
+                let dim = Dim(bounds.0, bounds.1);
+                let inner = pick(&positions(16), dim, 1, &range(i128::from(a), i128::from(b)));
+                let top = Dim(i32::try_from(w).unwrap() - 1, 0);
+                for i in 0..16i128 {
+                    let at = match outer {
+                        Outer::Index => pick(&inner, top, 1, &[i]),
+                        Outer::Range(hi, lo) => {
+                            if i > 0 {
+                                break;
+                            }
+                            pick(&inner, top, 1, &range(i128::from(hi), i128::from(lo)))
+                        }
+                        Outer::Member => unreachable!(),
+                    };
+                    let (x, d) = (rng.next(16), rng.next(4));
+                    let ins = [("x", x), ("i", i as u128), ("d", d), ("d1", d & 1)];
+                    let ctx = format!("{bounds:?} [{a}:{b}] i={i} x={x:#x}");
+                    let want: Bits = at.iter().map(|p| p.map(|p| x >> p & 1 == 1)).collect();
+                    check(&run(&read, &ins), "y", &want, &ctx);
+                    let data = if matches!(outer, Outer::Index) {
+                        d & 1
+                    } else {
+                        d
+                    };
+                    let want = bits_of(written(x, &at, data), 16);
+                    check(&run(&wr, &ins), "y", &want, &format!("write {ctx}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_selected_slice_of_an_unpacked_array_that_sticks_out_is_rtl0263() {
+    // u[0:3][k] = d;  over `logic [7:0] u [0:2]`: the slice has the element 3, which is
+    // outside the dimension; 7.4.5 gives no meaning to selecting from it, so it is an error and
+    // not a write that does nothing.
+    let mut b = ExBuilder::new();
+    let (t2, t8) = (b.bits(2, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 2);
+    let slice_ty = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let (k, d) = (m.input("k", t2), m.input("d", t8));
+    let u = m.var("u", VarKind::Variable, at);
+    let base = m.refv(u);
+    let sl = m.expr(Expr::Range {
+        base,
+        msb: 0,
+        lsb: 3,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: slice_ty,
+        span: span(),
+    });
+    let rk = m.refv(k);
+    let target = m.expr(Expr::Index {
+        base: sl,
+        index: rk,
+        left: 0,
+        right: 3,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let rd = m.refv(d);
+    let store = m.stmt_assign(target, rd, false);
+    m.proc_comb(store);
+    m.done();
+    let ex = b.finish(&[0]);
+    let errs = lower(&ex, &OPTS, None).unwrap_err();
+    let first = errs
+        .iter()
+        .find(|e| e.severity() == sc_api::diag::Severity::Error)
+        .expect("an error");
+    assert_eq!(first.code(), crate::codes::RTL0263, "{first:?}");
+    assert_eq!(
+        first.message,
+        "a slice of an unpacked array that sticks out of its dimension is selected again, which the standard does not define"
+    );
+}
