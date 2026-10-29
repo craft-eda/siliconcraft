@@ -672,3 +672,96 @@ title = "Logic Synthesis for VLSI Design"
 venue = "Memorandum No. UCB/ERL M89/49, Electronics Research Laboratory, University of California, Berkeley"
 year = 1989
 url = "http://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/ERL-89-49.pdf"
+
+# Equivalence checking: certificates, induction, LRAT and the slang AST serializer
+
+[yu-cav21]
+authors = ["Emily Yu", "Armin Biere", "Keijo Heljanko"]
+title = "Progress in Certifying Hardware Model Checking Results"
+venue = "Computer Aided Verification (CAV 2021), LNCS 12760"
+year = 2021
+pages = "363-386"
+doi = "10.1007/978-3-030-81688-9_17"
+url = "https://cca.informatik.uni-freiburg.de/papers/YuBiereHeljanko-CAV21.pdf"
+uncited = true
+
+[froleyks-cav25]
+authors = ["Nils Froleyks", "Emily Yu", "Mathias Preiner", "Armin Biere", "Keijo Heljanko"]
+title = "Introducing Certificates to the Hardware Model Checking Competition"
+venue = "Computer Aided Verification (CAV 2025), LNCS 15931"
+year = 2025
+pages = "281-295"
+doi = "10.1007/978-3-031-98668-0_14"
+url = "https://cca.informatik.uni-freiburg.de/papers/FroleyksYuPreinerBiereHeljanko-CAV25.pdf"
+uncited = true
+
+[certifaiger-repo]
+authors = ["Nils Froleyks", "Emily Yu"]
+title = "Certifaiger: certify model checking witnesses in AIGER"
+edition = "commit ba86b456c32464929c9457450922cd88b4216afc, MIT"
+url = "https://github.com/Froleyks/certifaiger/tree/ba86b456c32464929c9457450922cd88b4216afc"
+uncited = true
+
+[vaneijk00]
+authors = ["C. A. J. van Eijk"]
+title = "Sequential equivalence checking based on structural similarities"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+year = 2000
+volume = "19(7)"
+pages = "814-819"
+doi = "10.1109/43.851997"
+uncited = true
+
+[houdini01]
+authors = ["Cormac Flanagan", "K. Rustan M. Leino"]
+title = "Houdini, an Annotation Assistant for ESC/Java"
+venue = "Formal Methods for Increasing Software Productivity (FME 2001), LNCS 2021"
+year = 2001
+pages = "500-517"
+doi = "10.1007/3-540-45251-6_29"
+url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
+uncited = true
+
+[lrat17]
+authors = ["Luis Cruz-Filipe", "Marijn J. H. Heule", "Warren A. Hunt Jr.", "Matt Kaufmann", "Peter Schneider-Kamp"]
+title = "Efficient Certified RAT Verification"
+venue = "Automated Deduction (CADE 26), LNCS 10395"
+year = 2017
+pages = "220-236"
+doi = "10.1007/978-3-319-63046-5_14"
+url = "https://www.cs.cmu.edu/~mheule/publications/lrat.pdf"
+uncited = true
+
+[lrat-trim23]
+authors = ["Florian Pollitt", "Mathias Fleury", "Armin Biere"]
+title = "Faster LRAT Checking Than Solving with CaDiCaL"
+venue = "Theory and Applications of Satisfiability Testing (SAT 2023), LIPIcs"
+year = 2023
+pages = "21:1-21:12"
+doi = "10.4230/LIPIcs.SAT.2023.21"
+url = "https://cca.informatik.uni-freiburg.de/papers/PollittFleuryBiere-SAT23.pdf"
+uncited = true
+
+[lrat-trim-repo]
+authors = ["Armin Biere"]
+title = "LRAT Trimmer (lrat-trim)"
+edition = "commit b30f400f4ee5c32b77ee566a7c006081b521534f, MIT"
+url = "https://github.com/arminbiere/lrat-trim/tree/b30f400f4ee5c32b77ee566a7c006081b521534f"
+uncited = true
+
+[cadical-cav24]
+authors = ["Armin Biere", "Tobias Faller", "Katalin Fazekas", "Mathias Fleury", "Nils Froleyks", "Florian Pollitt"]
+title = "CaDiCaL 2.0"
+venue = "Computer Aided Verification (CAV 2024)"
+year = 2024
+pages = "133-152"
+doi = "10.1007/978-3-031-65627-9_7"
+url = "https://cca.informatik.uni-freiburg.de/papers/BiereFallerFazekasFleuryFroleyksPollitt-CAV24.pdf"
+uncited = true
+
+[slang-ast-json]
+authors = ["Michael Popoloski"]
+title = "slang: AST serializer and --ast-json driver options"
+edition = "v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05, MIT"
+url = "https://github.com/MikePopoloski/slang/tree/42710c788ce76cd08ce2080773e0b8286c428a05"
+uncited = true
