@@ -58,6 +58,15 @@ impl SnapshotSource {
     }
 }
 
+/// Journal groups and the boundary between applied and redo groups.
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryState<'a> {
+    /// Groups in commit order, including the redo tail.
+    pub groups: &'a [Group],
+    /// Number of applied groups.
+    pub applied: usize,
+}
+
 /// What a commit, undo or redo changed.
 #[derive(Clone, Debug)]
 pub struct Change {
@@ -269,6 +278,15 @@ impl Db {
         &self.history[..self.applied]
     }
 
+    /// The journal including its redo tail.
+    #[must_use]
+    pub fn history_state(&self) -> HistoryState<'_> {
+        HistoryState {
+            groups: &self.history,
+            applied: self.applied,
+        }
+    }
+
     /// Keeps at most `groups` undoable groups. The oldest are dropped first. Snapshots held
     /// elsewhere are unaffected. The change log of [`Db::changes_since`] keeps at most as many
     /// epochs.
@@ -348,6 +366,12 @@ impl Db {
         // The log is in epoch order.
         let first = self.log.partition_point(|(e, _)| e.0 <= since.0);
         for (_, x) in self.log.range(first..) {
+            for &rect in &x.regions {
+                d.add_region(rect);
+            }
+            d.topology |= x.topology;
+            d.library |= x.library;
+            d.names |= x.names;
             d.insts.extend_from_slice(&x.insts);
             d.nets.extend_from_slice(&x.nets);
             d.dp_regions.extend_from_slice(&x.dp_regions);
@@ -514,6 +538,220 @@ mod tests {
         )
     }
 
+    fn placed_cell(db: &mut Db) -> InstId {
+        use crate::libset::{LibSet, LoadedLib, testlib::tiny};
+        use sc_core::id::LibCellId;
+        use std::sync::Arc;
+        let mut lib = tiny("t", &["AND"], &["met1"]);
+        lib.masters[0].size = pt(10, 20);
+        let set = LibSet::from_libraries(
+            "tt",
+            vec![LoadedLib {
+                path: "t".into(),
+                digest: [1; 32],
+                library: Arc::new(lib),
+            }],
+        )
+        .unwrap();
+        let mut t = db.begin();
+        t.set_libs(set).unwrap();
+        let top = t.add_module("top");
+        let inst = t
+            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+            .unwrap();
+        t.place(inst, pt(-30, 7), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = t.commit("setup");
+        inst
+    }
+
+    #[test]
+    fn move_region_covers_old_and_new() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let mut t = db.begin();
+        t.place(inst, pt(40, -10), Orient::W, PlaceStatus::Placed)
+            .unwrap();
+        let change = t.commit("move");
+        assert_eq!(
+            change.dirty.regions,
+            vec![sc_core::geom::Rect::new(pt(-30, -10), pt(60, 27))]
+        );
+        assert!(!change.dirty.all_placement);
+    }
+
+    #[test]
+    fn delete_region_covers_old() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let mut t = db.begin();
+        t.delete_inst(inst).unwrap();
+        let change = t.commit("delete");
+        assert_eq!(
+            change.dirty.regions,
+            vec![sc_core::geom::Rect::new(pt(-30, 7), pt(-20, 27))]
+        );
+    }
+
+    #[test]
+    fn undo_redo_region_is_symmetric() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let mut t = db.begin();
+        t.place(inst, pt(40, -10), Orient::W, PlaceStatus::Placed)
+            .unwrap();
+        let dirty = t.commit("move").dirty;
+        assert_eq!(db.undo().unwrap().dirty, dirty);
+        assert_eq!(db.redo().unwrap().dirty, dirty);
+    }
+
+    #[test]
+    fn extreme_position_requires_full_invalidation() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let mut t = db.begin();
+        t.place(inst, pt(i32::MAX, i32::MIN), Orient::W, PlaceStatus::Placed)
+            .unwrap();
+        assert!(t.commit("extreme").dirty.all_placement);
+    }
+
+    #[test]
+    fn bulk_placement_covers_both_orientations() {
+        let mut db = Db::new();
+        let inst = placed_cell(&mut db);
+        let design = db.snapshot().design;
+        let mut x = design.insts.x.clone();
+        let mut y = design.insts.y.clone();
+        let mut orient = design.insts.orient.clone();
+        x.set(inst.raw(), 40);
+        y.set(inst.raw(), -10);
+        orient.set(inst.raw(), Orient::W);
+        let mut t = db.begin();
+        t.replace_place_columns(x, y, orient, design.insts.status.clone())
+            .unwrap();
+        let dirty = t.commit("bulk").dirty;
+        assert!(dirty.all_placement);
+        assert_eq!(
+            dirty.regions,
+            vec![sc_core::geom::Rect::new(pt(-30, -10), pt(60, 27))]
+        );
+        assert_eq!(db.undo().unwrap().dirty, dirty);
+        assert_eq!(db.redo().unwrap().dirty, dirty);
+    }
+
+    #[test]
+    fn history_state_tracks_limit_and_resets() {
+        let mut db = Db::new();
+        db.set_undo_limit(2);
+        for label in ["one", "two", "three"] {
+            let mut t = db.begin();
+            t.add_module(label);
+            let _ = t.commit(label);
+        }
+        assert_eq!(
+            db.history_state()
+                .groups
+                .iter()
+                .map(|g| g.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["two", "three"]
+        );
+        assert_eq!(db.history_state().applied, 2);
+        db.undo().unwrap();
+        assert_eq!(db.history_state().applied, 1);
+        db.start_step();
+        assert!(db.history_state().groups.is_empty());
+        assert_eq!(db.history_state().applied, 0);
+        let mut t = db.begin();
+        t.add_module("four");
+        let _ = t.commit("four");
+        db.compact().unwrap();
+        assert!(db.history_state().groups.is_empty());
+        assert_eq!(db.history_state().applied, 0);
+    }
+
+    #[test]
+    fn topology_and_names_are_invalidated_on_commit_undo_redo() {
+        let mut db = Db::new();
+        let base = db.snapshot().epoch;
+        let mut t = db.begin();
+        let module = t.add_module("top");
+        t.add_port(module, "p", None, crate::tables::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(module)).unwrap();
+        t.add_group("g", None).unwrap();
+        let dirty = t.commit("structure").dirty;
+        assert_eq!(
+            dirty,
+            Dirty {
+                topology: true,
+                names: true,
+                ..Dirty::default()
+            }
+        );
+        assert_eq!(db.undo().unwrap().dirty, dirty);
+        assert_eq!(db.redo().unwrap().dirty, dirty);
+        assert_eq!(db.changes_since(base), Some(dirty));
+    }
+
+    #[test]
+    fn missing_master_requires_full_invalidation() {
+        let mut db = Db::new();
+        let (_, inst) = with_inst(&mut db);
+        let change = move_to(&mut db, inst, i32::MAX);
+        assert!(change.dirty.all_placement);
+        assert_eq!(change.dirty.regions, Vec::<sc_core::geom::Rect>::new());
+    }
+
+    #[test]
+    fn die_region_covers_old_and_new() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_die(Some(sc_core::geom::Rect::new(pt(-5, 2), pt(11, 20))))
+            .unwrap();
+        let _ = t.commit("first");
+        let mut t = db.begin();
+        t.set_die(Some(sc_core::geom::Rect::new(pt(8, -9), pt(40, 7))))
+            .unwrap();
+        let change = t.commit("second");
+        assert_eq!(
+            change.dirty.regions,
+            vec![sc_core::geom::Rect::new(pt(-5, -9), pt(40, 20))]
+        );
+        assert_eq!(db.undo().unwrap().dirty.regions, change.dirty.regions);
+        assert_eq!(db.redo().unwrap().dirty.regions, change.dirty.regions);
+    }
+
+    #[test]
+    fn history_state_exposes_redo_tail_and_truncation() {
+        let mut db = Db::new();
+        let (_, inst) = with_inst(&mut db);
+        move_to(&mut db, inst, 5);
+        db.undo().unwrap();
+        let state = db.history_state();
+        assert_eq!(state.applied, 1);
+        assert_eq!(
+            state
+                .groups
+                .iter()
+                .map(|g| g.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["setup", "move"]
+        );
+        move_to(&mut db, inst, 9);
+        let state = db.history_state();
+        assert_eq!(state.applied, 2);
+        assert_eq!(
+            state
+                .groups
+                .iter()
+                .map(|g| g.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["setup", "move"]
+        );
+        assert_eq!(db.redo().unwrap_err(), DbError::NothingToRedo);
+    }
+
     #[test]
     fn high_water_counts_dropped_txns() {
         let mut db = Db::new();
@@ -606,7 +844,7 @@ mod tests {
         let got = db.changes_since(start).unwrap();
         assert_eq!(got.insts, vec![a, b]);
         assert_eq!(got.nets, vec![na]);
-        assert!(!got.constraints && !got.floorplan && !got.all_placement);
+        assert!(!got.constraints && !got.floorplan && got.all_placement);
         assert_eq!(db.changes_since(mid).unwrap().insts, vec![a]);
         // Undo and redo publish epochs of their own, with the records of the group.
         let now = db.snapshot().epoch;

@@ -20,8 +20,8 @@ name = "Single design database with transactions and undo"
 need = "One database shared by every engine, with transactions and rollback"
 reference = "odb (OpenDB)"
 status = "done"
-issues = []
-note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo"
+issues = [21]
+note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata; sc-app pages labels, epochs and applied state"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -30,7 +30,7 @@ need = "Change notification so derived views update incrementally"
 reference = "odb callbacks"
 status = "done"
 issues = [11]
-note = "sc-db `Dirty`: changed instances, nets and datapath regions, flags for floorplan and constraint changes, kept for recent epochs"
+note = "sc-db `Dirty`: changed records, conservative geometry coverage and topology, library, name, floorplan and constraint flags, kept for recent epochs"
 
 [[capability]]
 area = "Data model and checkpoints"

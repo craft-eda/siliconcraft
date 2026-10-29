@@ -405,8 +405,20 @@ pub enum Op {
 }
 
 /// The records changed by a group, sorted and deduplicated.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent invalidation categories"
+)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dirty {
+    /// Conservative coverage of changed geometry, at most one rectangle per group.
+    pub regions: Vec<Rect>,
+    /// Hierarchy or connectivity changed.
+    pub topology: bool,
+    /// The loaded library set changed.
+    pub library: bool,
+    /// Named objects changed.
+    pub names: bool,
     /// Changed instances.
     pub insts: Vec<InstId>,
     /// Changed nets.
@@ -442,9 +454,59 @@ pub struct Group {
 impl Group {
     /// The records this group changed.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Each journal operation is classified here"
+    )]
     pub fn dirty(&self) -> Dirty {
         let mut d = Dirty::default();
         for op in &self.ops {
+            d.topology |= matches!(
+                op,
+                Op::AddModule { .. }
+                    | Op::AddInst { .. }
+                    | Op::AddNet { .. }
+                    | Op::AddPin { .. }
+                    | Op::Connect { .. }
+                    | Op::DeleteInst { .. }
+                    | Op::SetMaster { .. }
+                    | Op::SetNetConstant { .. }
+                    | Op::AddPort { .. }
+                    | Op::ConnectPort { .. }
+                    | Op::DeletePort { .. }
+                    | Op::AddBus { .. }
+                    | Op::DeleteBus { .. }
+                    | Op::SetTop { .. }
+                    | Op::AddGroup { .. }
+                    | Op::SetInstGroup { .. }
+                    | Op::DeleteGroup { .. }
+                    | Op::AddDpRegion { .. }
+                    | Op::SetInstDpRegion { .. }
+                    | Op::DissolveDpRegion { .. }
+                    | Op::MergeDpRegions { .. }
+            );
+            d.names |= matches!(
+                op,
+                Op::AddModule { .. }
+                    | Op::AddInst { .. }
+                    | Op::DeleteInst { .. }
+                    | Op::AddNet { .. }
+                    | Op::AddPin { .. }
+                    | Op::AddPort { .. }
+                    | Op::DeletePort { .. }
+                    | Op::AddBus { .. }
+                    | Op::DeleteBus { .. }
+                    | Op::AddRow { .. }
+                    | Op::DeleteRow { .. }
+                    | Op::AddRegion { .. }
+                    | Op::DeleteRegion { .. }
+                    | Op::AddGroup { .. }
+                    | Op::DeleteGroup { .. }
+                    | Op::AddDpRegion { .. }
+                    | Op::DissolveDpRegion { .. }
+                    | Op::MergeDpRegions { .. }
+            );
+            d.library |= matches!(op, Op::SetLibs { .. });
             match op {
                 Op::AddModule { .. }
                 | Op::AddPort { .. }
@@ -509,6 +571,55 @@ impl Group {
                 Op::ReplacePlaceColumns { .. } => d.all_placement = true,
             }
         }
+        // Only operations that alter an instance's footprint need spatial coverage.
+        for op in &self.ops {
+            match op {
+                Op::AddInst { id, .. } => self.add_instance_bounds(*id, &mut d),
+                Op::DeleteInst { inst, .. }
+                | Op::Place { inst, .. }
+                | Op::SetMaster { inst, .. } => self.add_instance_bounds(*inst, &mut d),
+                Op::ReplacePlaceColumns { .. } => {
+                    d.all_placement = true;
+                    for i in 0..self.before.insts.len().max(self.after.insts.len()) {
+                        self.add_instance_bounds(InstId::new(i), &mut d);
+                    }
+                }
+                Op::SetDie { die, prev } => {
+                    for r in die.iter().chain(prev.iter()) {
+                        d.add_region(*r);
+                    }
+                }
+                Op::AddBlockage { rect, .. } | Op::AddRegionRect { rect, .. } => {
+                    d.add_region(*rect);
+                }
+                Op::DeleteBlockage { blockage } => {
+                    let i = blockage.raw();
+                    if i < self.before.blockages.len() && *self.before.blockages.alive.get(i) {
+                        d.add_region(*self.before.blockages.rect.get(i));
+                    }
+                }
+                Op::DeleteRegion { rects, .. } => {
+                    for &i in rects {
+                        if i < self.before.region_rects.len()
+                            && *self.before.region_rects.alive.get(i)
+                        {
+                            d.add_region(*self.before.region_rects.rect.get(i));
+                        }
+                    }
+                }
+                Op::SetLibs { .. }
+                | Op::AddRow { .. }
+                | Op::DeleteRow { .. }
+                | Op::AddTrack { .. }
+                | Op::DeleteTrack { .. }
+                | Op::AddIoPin { .. }
+                | Op::SetIoPinShape { .. }
+                | Op::PlaceIoPin { .. }
+                | Op::DeleteIoPin { .. } => d.all_placement = true,
+                Op::DeletePort { io_pins, .. } if !io_pins.is_empty() => d.all_placement = true,
+                _ => {}
+            }
+        }
         d.insts.sort_unstable();
         d.insts.dedup();
         d.nets.sort_unstable();
@@ -518,5 +629,451 @@ impl Group {
         d.extensions.sort_unstable();
         d.extensions.dedup();
         d
+    }
+}
+
+impl Dirty {
+    pub(crate) fn add_region(&mut self, rect: Rect) {
+        if let Some(first) = self.regions.first_mut() {
+            *first = first.union(&rect);
+        } else {
+            self.regions.push(rect);
+        }
+    }
+}
+
+impl Group {
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "Coordinates and dimensions use conventional names"
+    )]
+    fn add_instance_bounds(&self, id: InstId, dirty: &mut Dirty) {
+        for design in [&self.before, &self.after] {
+            let i = id.raw();
+            if i >= design.insts.len()
+                || !*design.insts.alive.get(i)
+                || *design.insts.status.get(i) == PlaceStatus::Unplaced
+            {
+                continue;
+            }
+            let MasterRef::LibCell(cell) = *design.insts.master.get(i) else {
+                dirty.all_placement = true;
+                continue;
+            };
+            let Some(libs) = &design.libs else {
+                dirty.all_placement = true;
+                continue;
+            };
+            if cell.raw() >= libs.cell_count() {
+                dirty.all_placement = true;
+                continue;
+            }
+            let size = libs.master(cell).size;
+            let (w, h) = if sc_core::geom::sideways(*design.insts.orient.get(i)) {
+                (size.y, size.x)
+            } else {
+                (size.x, size.y)
+            };
+            let x = *design.insts.x.get(i);
+            let y = *design.insts.y.get(i);
+            match (x.checked_add(w), y.checked_add(h)) {
+                (Some(x2), Some(y2)) if w >= 0 && h >= 0 => {
+                    dirty.add_region(Rect::new(Point { x, y }, Point { x: x2, y: y2 }));
+                }
+                _ => dirty.all_placement = true,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod invalidation_tests {
+    use super::*;
+    use crate::checkpoint::{CheckpointError, sections::RawSection};
+    use crate::ext::{ExtReader, ExtensionDef};
+
+    #[derive(Debug)]
+    struct TestExtension;
+    fn load(_: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+        unreachable!()
+    }
+    static DEF: ExtensionDef = ExtensionDef {
+        name: "test",
+        about: "Test.",
+        sections: &[],
+        load,
+    };
+    impl Extension for TestExtension {
+        fn def(&self) -> &'static ExtensionDef {
+            &DEF
+        }
+        fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+            Ok(vec![])
+        }
+        fn content_eq(&self, _: &dyn Extension) -> bool {
+            true
+        }
+        fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+            None
+        }
+        fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+            vec![]
+        }
+        fn dp_region_tag_end(&self) -> u32 {
+            0
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One explicit case for each journal operation"
+    )]
+    fn every_operation_has_explicit_invalidation() {
+        let m = ModuleId::new(1);
+        let i = InstId::new(2);
+        let n = NetId::new(3);
+        let p = PinId::new(4);
+        let port = PortId::new(5);
+        let bus = BusId::new(6);
+        let row = RowId::new(7);
+        let track = TrackId::new(8);
+        let io = IoPinId::new(9);
+        let block = BlockageId::new(10);
+        let region = RegionId::new(11);
+        let group = GroupId::new(12);
+        let dp = DpRegionId::new(13);
+        let dp2 = DpRegionId::new(14);
+        let seg = SegId::new(15);
+        let layer = LayerId::new(0);
+        let point = Point { x: 1, y: 2 };
+        let rect = Rect::new(point, Point { x: 3, y: 4 });
+        let master = MasterRef::Module(m);
+        let name = String::from("x");
+        let ext: Arc<dyn Extension> = Arc::new(TestExtension);
+        let libs = Arc::new(LibSet {
+            corner: name.clone(),
+            libs: vec![],
+        });
+        let base = Design::default();
+        macro_rules! d { ($($field:ident: $value:expr),* $(,)?) => { Dirty { $($field: $value,)* ..Dirty::default() } }; }
+        let cases = vec![
+            (
+                Op::AddModule {
+                    name: name.clone(),
+                    id: m,
+                },
+                d!(topology: true, names: true),
+            ),
+            (
+                Op::AddInst {
+                    name: name.clone(),
+                    parent: m,
+                    master,
+                    id: i,
+                },
+                d!(topology: true, names: true, insts: vec![i]),
+            ),
+            (
+                Op::AddNet {
+                    name: name.clone(),
+                    bit: None,
+                    parent: m,
+                    id: n,
+                },
+                d!(topology: true, names: true, nets: vec![n]),
+            ),
+            (
+                Op::AddPin {
+                    inst: i,
+                    port: name.clone(),
+                    bit: None,
+                    id: p,
+                },
+                d!(topology: true, names: true, insts: vec![i]),
+            ),
+            (
+                Op::Connect {
+                    pin: p,
+                    inst: i,
+                    net: Some(n),
+                    prev: None,
+                },
+                d!(topology: true, insts: vec![i], nets: vec![n]),
+            ),
+            (
+                Op::Place {
+                    inst: i,
+                    at: point,
+                    orient: Orient::N,
+                    status: PlaceStatus::Placed,
+                },
+                d!(insts: vec![i]),
+            ),
+            (
+                Op::SetMaster {
+                    inst: i,
+                    master,
+                    prev: master,
+                },
+                d!(topology: true, insts: vec![i]),
+            ),
+            (
+                Op::DeleteInst {
+                    inst: i,
+                    nets: vec![n],
+                },
+                d!(topology: true, names: true, insts: vec![i], nets: vec![n]),
+            ),
+            (
+                Op::SetNetConstant {
+                    net: n,
+                    value: Some(true),
+                    prev: None,
+                },
+                d!(topology: true, nets: vec![n]),
+            ),
+            (
+                Op::AddPort {
+                    module: m,
+                    name: name.clone(),
+                    bit: None,
+                    dir: PortDir::Input,
+                    id: port,
+                },
+                d!(topology: true, names: true),
+            ),
+            (
+                Op::ConnectPort {
+                    port,
+                    net: Some(n),
+                    prev: None,
+                },
+                d!(topology: true, nets: vec![n]),
+            ),
+            (
+                Op::DeletePort {
+                    port,
+                    net: Some(n),
+                    io_pins: vec![io],
+                },
+                d!(topology: true, names: true, nets: vec![n], floorplan: true, all_placement: true),
+            ),
+            (
+                Op::AddBus {
+                    module: m,
+                    name: name.clone(),
+                    msb: 1,
+                    lsb: 0,
+                    kind: BusKind::Port,
+                    id: bus,
+                },
+                d!(topology: true, names: true),
+            ),
+            (Op::DeleteBus { bus }, d!(topology: true, names: true)),
+            (
+                Op::SetTop {
+                    top: Some(m),
+                    prev: None,
+                },
+                d!(topology: true),
+            ),
+            (
+                Op::SetDie {
+                    die: Some(rect),
+                    prev: None,
+                },
+                d!(floorplan: true, regions: vec![rect]),
+            ),
+            (
+                Op::AddRow {
+                    name: name.clone(),
+                    site: name.clone(),
+                    origin: point,
+                    orient: Orient::N,
+                    count: 1,
+                    step: point,
+                    id: row,
+                },
+                d!(floorplan: true, names: true, all_placement: true),
+            ),
+            (
+                Op::DeleteRow { row },
+                d!(floorplan: true, names: true, all_placement: true),
+            ),
+            (
+                Op::AddTrack {
+                    layer,
+                    dir: TrackDir::X,
+                    start: 0,
+                    count: 1,
+                    step: 1,
+                    id: track,
+                },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::DeleteTrack { track },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::AddIoPin { port, id: io },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::SetIoPinShape {
+                    pin: io,
+                    layer: None,
+                    shape: rect,
+                },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::PlaceIoPin {
+                    pin: io,
+                    at: point,
+                    orient: Orient::N,
+                    status: PlaceStatus::Placed,
+                },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::DeleteIoPin { pin: io },
+                d!(floorplan: true, all_placement: true),
+            ),
+            (
+                Op::AddBlockage {
+                    kind: BlockageKind::Placement,
+                    rect,
+                    max_density: 0.0,
+                    layer: None,
+                    id: block,
+                },
+                d!(floorplan: true, regions: vec![rect]),
+            ),
+            (Op::DeleteBlockage { blockage: block }, d!(floorplan: true)),
+            (
+                Op::AddRegion {
+                    name: name.clone(),
+                    kind: RegionKind::Fence,
+                    id: region,
+                },
+                d!(floorplan: true, names: true),
+            ),
+            (
+                Op::AddRegionRect { region, rect },
+                d!(floorplan: true, regions: vec![rect]),
+            ),
+            (
+                Op::DeleteRegion {
+                    region,
+                    rects: vec![],
+                },
+                d!(floorplan: true, names: true),
+            ),
+            (
+                Op::AddGroup {
+                    name: name.clone(),
+                    region: None,
+                    id: group,
+                },
+                d!(topology: true, names: true),
+            ),
+            (
+                Op::SetInstGroup {
+                    inst: i,
+                    group: Some(group),
+                    prev: None,
+                },
+                d!(topology: true, insts: vec![i]),
+            ),
+            (
+                Op::DeleteGroup {
+                    group,
+                    members: vec![i],
+                },
+                d!(topology: true, names: true, insts: vec![i]),
+            ),
+            (
+                Op::AddDpRegion {
+                    name: name.clone(),
+                    id: dp,
+                },
+                d!(topology: true, names: true, dp_regions: vec![dp]),
+            ),
+            (
+                Op::SetInstDpRegion {
+                    inst: i,
+                    dp_region: Some(dp),
+                },
+                d!(topology: true, insts: vec![i]),
+            ),
+            (
+                Op::DissolveDpRegion {
+                    dp_region: dp,
+                    insts: vec![i],
+                },
+                d!(topology: true, names: true, insts: vec![i], dp_regions: vec![dp]),
+            ),
+            (
+                Op::MergeDpRegions {
+                    into: dp,
+                    from: dp2,
+                    insts: vec![i],
+                },
+                d!(topology: true, names: true, insts: vec![i], dp_regions: vec![dp, dp2]),
+            ),
+            (
+                Op::AddSeg {
+                    net: n,
+                    layer,
+                    a: point,
+                    b: point,
+                    width: 1,
+                    id: seg,
+                },
+                d!(nets: vec![n]),
+            ),
+            (Op::DeleteSeg { seg, net: n }, d!(nets: vec![n])),
+            (
+                Op::AddConstraints { file: 0, count: 1 },
+                d!(constraints: true),
+            ),
+            (Op::SetLibs { libs }, d!(library: true, all_placement: true)),
+            (
+                Op::SetExtension {
+                    name: "test",
+                    value: ext.clone(),
+                    prev: None,
+                },
+                d!(extensions: vec!["test"]),
+            ),
+            (
+                Op::RemoveExtension {
+                    name: "test",
+                    prev: ext,
+                },
+                d!(extensions: vec!["test"]),
+            ),
+            (
+                Op::ReplacePlaceColumns {
+                    x: Column::new(),
+                    y: Column::new(),
+                    orient: Column::new(),
+                    status: Column::new(),
+                },
+                d!(all_placement: true),
+            ),
+        ];
+        for (op, expected) in cases {
+            let group = Group {
+                label: name.clone(),
+                ops: vec![op],
+                before: base.clone(),
+                after: base.clone(),
+                epoch: Epoch(1),
+            };
+            assert_eq!(group.dirty(), expected, "{:?}", group.ops[0]);
+        }
     }
 }

@@ -34,3 +34,5 @@ pub mod trace;
 
 pub use buildid::BuildId;
 pub use registry::Registry;
+
+pub mod view;

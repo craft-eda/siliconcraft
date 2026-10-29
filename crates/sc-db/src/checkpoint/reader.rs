@@ -653,6 +653,14 @@ mod tests {
         write(&Db::new(), hash(), "t", FactSet::new(), &other).unwrap();
         std::fs::write(&path, bytes(&other)).unwrap();
         let loaded = Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap();
+        assert_ne!(loaded.id(), first.id());
+        assert!(loaded.history_state().groups.is_empty());
+        assert_eq!(loaded.history_state().applied, 0);
+        assert_eq!(loaded.snapshot().epoch, sc_core::id::Epoch(0));
+        assert_eq!(
+            loaded.changes_since(sc_core::id::Epoch(0)),
+            Some(crate::Dirty::default())
+        );
         assert!(
             loaded
                 .snapshot()
