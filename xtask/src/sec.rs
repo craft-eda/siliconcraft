@@ -116,6 +116,9 @@ pub struct Job {
     /// A negative control: one difference is the answer, so after the run for all outputs has
     /// failed, the other outputs get no run of their own and are reported as not run.
     pub control: bool,
+    /// Keep every assertion of the miter (`sec-top.ys`). Only the model check turns it off, to see
+    /// that a model with merged assertions is refused.
+    pub keep_assertions: bool,
 }
 
 /// What a check found, with the reason per output that has no proof.
@@ -437,8 +440,17 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
         dir.join("model.aim"),
         dir.join("model.ywa"),
     );
+    let top = if job.keep_assertions {
+        TOP.to_owned()
+    } else {
+        let loose = TOP.replace("setattr -set keep 1 t:$assert t:$check\n", "");
+        if loose == TOP {
+            bail!("sec-top.ys has no line that keeps the assertions");
+        }
+        loose
+    };
     let script = model::fill(
-        TOP,
+        &top,
         &[
             ("gold_il", path(&gold_il)),
             ("gate_il", path(&gate_il)),
@@ -1555,6 +1567,7 @@ mod tests {
             },
             multiclock,
             control: false,
+            keep_assertions: true,
         };
         let r = run(&job(&[], false)).unwrap();
         assert_eq!(r.row.verdict, Verdict::Refused);

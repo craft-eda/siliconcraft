@@ -218,6 +218,7 @@ fn x_clock(env: &Env) -> Result<Vec<String>> {
         },
         multiclock: true,
         control: false,
+        keep_assertions: true,
     };
     let mut failed = Vec::new();
     let with = super::run(&job("with-map", &env.models))?;
@@ -271,6 +272,7 @@ fn demo_job(
         },
         multiclock: clocks.len() > 1,
         control: false,
+        keep_assertions: true,
     })
 }
 
@@ -413,9 +415,11 @@ fn undefined_outputs(env: &Env) -> Result<Vec<String>> {
     Ok(failed)
 }
 
-/// Part 6, continued: assertions with the same inputs must not hide each other. `opt_merge`
-/// merges identical assertions unless they are kept (`sec-top.ys`), and a merged assertion has
-/// no result of its own.
+/// Part 6, continued: assertions with the same inputs must not hide each other. Every
+/// `opt_merge` after `setattr -unset keep` (the one in `opt -fast` too) merges identical
+/// assertions unless they are kept (`sec-top.ys`), and a merged assertion has no result of its
+/// own.
+#[allow(clippy::too_many_lines, reason = "one case after the other")]
 fn merged_assertions(env: &Env, dir: &Path) -> Result<Vec<String>> {
     use super::verdict::Outcome;
     let mut failed = Vec::new();
@@ -458,6 +462,33 @@ fn merged_assertions(env: &Env, dir: &Path) -> Result<Vec<String>> {
         "  two outputs with one x mask, one changed: {}",
         r.row.line()
     );
+    // Control: the same miter without the line that keeps the assertions is refused.
+    let mut loose = demo_job(
+        env,
+        &dir.join("shared-loose"),
+        "shared-loose",
+        "shared",
+        (shared, &changed),
+        &["clk"],
+    )?;
+    loose.keep_assertions = false;
+    let l = super::run(&loose)?;
+    println!(
+        "  control, without keeping the assertions: {} ({:?})",
+        l.row.line(),
+        l.reason
+    );
+    if l.row.verdict != super::verdict::Verdict::Refused
+        || !l
+            .reason
+            .as_deref()
+            .is_some_and(|w| w.contains("witness map"))
+    {
+        failed.push(format!(
+            "a miter with merged assertions was not refused: {}",
+            l.row.line()
+        ));
+    }
     let only_b =
         r.failing.len() == 1 && r.failing[0].0.port == "b" && r.failing[0].1 == Outcome::Differs;
     if r.row.proved != 1 || r.row.differs != 1 || !only_b {

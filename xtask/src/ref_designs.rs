@@ -889,6 +889,7 @@ fn sec_job(c: &SecCtx, name: &str, netlist: &Path, work: &Path) -> Result<crate:
         ric3: c.tools.ric3.clone(),
         config: c.sec.clone(),
         control: false,
+        keep_assertions: true,
     })
 }
 
