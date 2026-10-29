@@ -31,6 +31,24 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
     /// The definition this value belongs to.
     fn def(&self) -> &'static ExtensionDef;
 
+    /// Account all allocations owned by this value using the supplied bounded accumulator.
+    /// The outer `Arc` and inline value are already charged by the caller. Shared backing must
+    /// be charged in full for every reference. Each traversal step must consume a visit.
+    ///
+    /// The default refuses accounting.
+    ///
+    /// # Errors
+    /// Returns an error when the value cannot be bounded, the work limit is exhausted,
+    /// or the byte total overflows.
+    fn account_retained(
+        &self,
+        _accounting: &mut crate::accounting::Accounting,
+    ) -> Result<(), crate::accounting::AccountingError> {
+        Err(crate::accounting::AccountingError::UnavailableExtension(
+            self.def().name,
+        ))
+    }
+
     /// The sections of the value, in `def().sections` order, with names taken from that list.
     ///
     /// # Errors
@@ -594,6 +612,57 @@ mod tests {
         );
         assert_eq!(r.owner("test.tag").map(|d| d.name), Some("test"));
         assert!(r.owner("test.zzz").is_none());
+    }
+
+    #[test]
+    fn accountable_extension_charges_owned_capacity() {
+        #[derive(Debug)]
+        struct Accounted(Vec<u8>);
+        impl Extension for Accounted {
+            fn def(&self) -> &'static ExtensionDef {
+                &TEST
+            }
+            fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+                unreachable!()
+            }
+            fn content_eq(&self, _: &dyn Extension) -> bool {
+                false
+            }
+            fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+                None
+            }
+            fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+                Vec::new()
+            }
+            fn dp_region_tag_end(&self) -> u32 {
+                0
+            }
+            fn account_retained(
+                &self,
+                a: &mut crate::accounting::Accounting,
+            ) -> Result<(), crate::accounting::AccountingError> {
+                a.vec(&self.0)
+            }
+        }
+        let mut design = crate::Design::new();
+        let before = design.retained_size(10_000).unwrap().core;
+        let bytes = Vec::with_capacity(1000);
+        design
+            .extensions
+            .insert(TEST.name, Arc::new(Accounted(bytes)));
+        let after = design.retained_size(10_000).unwrap().core;
+        assert!(after >= before + 1000 + std::mem::size_of::<Accounted>());
+        assert_eq!(after, design.clone().retained_size(10_000).unwrap().core);
+    }
+
+    #[test]
+    fn unsupported_extension_names_itself_in_accounting_error() {
+        let db = db_with(&[value(&TEST, 1)]);
+        let error = db.snapshot().design.retained_size(10_000).unwrap_err();
+        assert_eq!(
+            error,
+            crate::accounting::AccountingError::UnavailableExtension("test")
+        );
     }
 
     #[test]

@@ -1,0 +1,539 @@
+//! Bounded accounting of allocations retained by a snapshot.
+
+use std::alloc::Layout;
+use std::mem::size_of;
+
+use crate::constraints::{ClockSel, Cmd, ObjSpec, PathSpec, Unit};
+use crate::library::{Function, Library, Nldm, RefSlewSource, Table};
+use crate::{Design, Snapshot};
+
+/// Why a retained-size walk could not produce a bound.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AccountingError {
+    /// The compiler or target has no verified container layout.
+    #[error("retained size unavailable for this compiler or target layout")]
+    UnsupportedLayout,
+    /// The byte total or an allocation layout overflowed.
+    #[error("retained size overflow")]
+    Overflow,
+    /// The caller's traversal allowance was exhausted.
+    #[error("retained size work limit exhausted")]
+    WorkLimit,
+    /// The extension or its map has no supported allocation bound.
+    #[error("retained size unavailable for extension {0}")]
+    UnavailableExtension(&'static str),
+}
+
+/// Separate retained byte totals for the design and its library set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetainedSize {
+    /// Snapshot data other than the library set.
+    pub core: usize,
+    /// The library set and its owned data.
+    pub library: usize,
+}
+
+/// Checked byte accumulator with a caller-supplied traversal allowance.
+#[derive(Debug)]
+pub struct Accounting {
+    bytes: usize,
+    remaining: usize,
+}
+impl Accounting {
+    /// Start a walk with at most `work` visits.
+    #[must_use]
+    pub fn new(work: usize) -> Self {
+        Self {
+            bytes: 0,
+            remaining: work,
+        }
+    }
+    /// Count one visit.
+    ///
+    /// # Errors
+    /// Returns an error when the allowance is exhausted.
+    pub fn visit(&mut self) -> Result<(), AccountingError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or(AccountingError::WorkLimit)?;
+        Ok(())
+    }
+    /// Add bytes, rejecting overflow.
+    ///
+    /// # Errors
+    /// Returns an error when the sum overflows.
+    pub fn add(&mut self, bytes: usize) -> Result<(), AccountingError> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .ok_or(AccountingError::Overflow)?;
+        Ok(())
+    }
+    /// Accumulated bytes.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+    /// Charge a vector backing allocation at its capacity.
+    ///
+    /// # Errors
+    /// Returns an error on overflow or work exhaustion.
+    pub fn vec<T>(&mut self, v: &Vec<T>) -> Result<(), AccountingError> {
+        self.visit()?;
+        self.add(
+            v.capacity()
+                .checked_mul(size_of::<T>())
+                .ok_or(AccountingError::Overflow)?,
+        )
+    }
+    /// Charge a string backing allocation at its capacity.
+    ///
+    /// # Errors
+    /// Returns an error on overflow or work exhaustion.
+    pub fn string(&mut self, s: &String) -> Result<(), AccountingError> {
+        self.visit()?;
+        self.add(s.capacity())
+    }
+    /// Charge an Arc header and its inline value, once per retained reference.
+    ///
+    /// # Errors
+    /// Returns an error on overflow or work exhaustion.
+    pub fn arc<T>(&mut self) -> Result<(), AccountingError> {
+        self.visit()?;
+        let header = Layout::new::<[usize; 2]>();
+        let (layout, _) = header
+            .extend(Layout::new::<T>())
+            .map_err(|_| AccountingError::Overflow)?;
+        self.add(layout.pad_to_align().size())
+    }
+    /// Charge an Arc string header and its text.
+    ///
+    /// # Errors
+    /// Returns an error on overflow or work exhaustion.
+    pub fn arc_str(&mut self, s: &str) -> Result<(), AccountingError> {
+        self.visit()?;
+        let layout = Layout::array::<u8>(s.len()).map_err(|_| AccountingError::Overflow)?;
+        let (layout, _) = Layout::new::<[usize; 2]>()
+            .extend(layout)
+            .map_err(|_| AccountingError::Overflow)?;
+        self.add(layout.pad_to_align().size())
+    }
+}
+
+fn strings(a: &mut Accounting, values: &Vec<String>) -> Result<(), AccountingError> {
+    a.vec(values)?;
+    for s in values {
+        a.string(s)?;
+    }
+    Ok(())
+}
+fn obj(a: &mut Accounting, o: &ObjSpec) -> Result<(), AccountingError> {
+    a.visit()?;
+    match o {
+        ObjSpec::Name { text, .. } => a.string(text),
+        ObjSpec::Query(q) => {
+            strings(a, &q.patterns)?;
+            strings(a, &q.reg_clocks)?;
+            strings(a, &q.reg_rise_clocks)?;
+            strings(a, &q.reg_fall_clocks)
+        }
+    }
+}
+fn objs(a: &mut Accounting, v: &Vec<ObjSpec>) -> Result<(), AccountingError> {
+    a.vec(v)?;
+    for o in v {
+        obj(a, o)?;
+    }
+    Ok(())
+}
+fn opt_obj(a: &mut Accounting, o: Option<&ObjSpec>) -> Result<(), AccountingError> {
+    if let Some(o) = o {
+        obj(a, o)?;
+    }
+    Ok(())
+}
+fn opt_string(a: &mut Accounting, s: Option<&String>) -> Result<(), AccountingError> {
+    if let Some(s) = s {
+        a.string(s)?;
+    }
+    Ok(())
+}
+fn path(a: &mut Accounting, p: &PathSpec) -> Result<(), AccountingError> {
+    objs(a, &p.from)?;
+    objs(a, &p.to)?;
+    a.vec(&p.through)?;
+    for v in &p.through {
+        objs(a, v)?;
+    }
+    Ok(())
+}
+fn clock(a: &mut Accounting, c: Option<&ClockSel>) -> Result<(), AccountingError> {
+    if let Some(c) = c {
+        objs(a, &c.clocks)?;
+    }
+    Ok(())
+}
+fn unit(a: &mut Accounting, u: Option<&Unit>) -> Result<(), AccountingError> {
+    if let Some(u) = u {
+        a.string(&u.unit)?;
+    }
+    Ok(())
+}
+fn constraints(a: &mut Accounting, c: &crate::Constraints) -> Result<(), AccountingError> {
+    a.arc::<crate::Constraints>()?;
+    strings(a, &c.files)?;
+    a.vec(&c.cmds)?;
+    for c in &c.cmds {
+        a.visit()?;
+        match &c.cmd {
+            Cmd::CurrentDesign { name } => a.string(name)?,
+            Cmd::SetUnits {
+                time,
+                capacitance,
+                resistance,
+                voltage,
+                current,
+                power,
+            } => {
+                for u in [time, capacitance, resistance, voltage, current, power] {
+                    unit(a, u.as_ref())?;
+                }
+            }
+            Cmd::CreateClock {
+                name,
+                waveform,
+                sources,
+                ..
+            } => {
+                opt_string(a, name.as_ref())?;
+                if let Some(v) = waveform {
+                    a.vec(v)?;
+                }
+                objs(a, sources)?;
+            }
+            Cmd::CreateGeneratedClock {
+                name,
+                source,
+                master,
+                edges,
+                targets,
+                ..
+            } => {
+                opt_string(a, name.as_ref())?;
+                objs(a, source)?;
+                opt_obj(a, master.as_ref())?;
+                if let Some(v) = edges {
+                    a.vec(v)?;
+                }
+                objs(a, targets)?;
+            }
+            Cmd::SetClockLatency {
+                clocks, objects, ..
+            } => {
+                objs(a, clocks)?;
+                objs(a, objects)?;
+            }
+            Cmd::SetClockUncertainty {
+                from, to, objects, ..
+            } => {
+                clock(a, from.as_ref())?;
+                clock(a, to.as_ref())?;
+                objs(a, objects)?;
+            }
+            Cmd::SetClockGroups { name, groups, .. } => {
+                opt_string(a, name.as_ref())?;
+                a.vec(groups)?;
+                for g in groups {
+                    objs(a, g)?;
+                }
+            }
+            Cmd::SetIoDelay { clock, ports, .. } => {
+                opt_obj(a, clock.as_ref())?;
+                objs(a, ports)?;
+            }
+            Cmd::SetLoad { objects, .. } => objs(a, objects)?,
+            Cmd::SetDrivingCell {
+                lib_cell,
+                library,
+                pin,
+                from_pin,
+                ports,
+                ..
+            } => {
+                a.string(lib_cell)?;
+                opt_string(a, library.as_ref())?;
+                opt_string(a, pin.as_ref())?;
+                opt_string(a, from_pin.as_ref())?;
+                objs(a, ports)?;
+            }
+            Cmd::SetInputTransition { ports, .. } => objs(a, ports)?,
+            Cmd::SetFalsePath { path: p, .. }
+            | Cmd::SetMulticyclePath { path: p, .. }
+            | Cmd::SetMaxDelay { path: p, .. } => path(a, p)?,
+        }
+    }
+    Ok(())
+}
+fn function(a: &mut Accounting, f: Option<&Function>) -> Result<(), AccountingError> {
+    if let Some(f) = f {
+        a.visit()?;
+        match f {
+            Function::TruthTable { vars, .. } => a.vec(vars)?,
+            Function::Aig(g) => {
+                a.vec(&g.vars)?;
+                a.vec(&g.ands)?;
+            }
+        }
+    }
+    Ok(())
+}
+fn table(a: &mut Accounting, t: Option<&Table>) -> Result<(), AccountingError> {
+    if let Some(t) = t {
+        a.vec(&t.index_1)?;
+        a.vec(&t.index_2)?;
+        a.vec(&t.values)?;
+    }
+    Ok(())
+}
+fn nldm(a: &mut Accounting, n: &Nldm) -> Result<(), AccountingError> {
+    a.arc::<Nldm>()?;
+    for t in [
+        &n.cell_rise,
+        &n.cell_fall,
+        &n.rise_transition,
+        &n.fall_transition,
+        &n.rise_constraint,
+        &n.fall_constraint,
+    ] {
+        table(a, t.as_ref())?;
+    }
+    Ok(())
+}
+fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
+    a.arc::<Library>()?;
+    a.string(&l.name)?;
+    if let Some(r) = &l.ref_slew {
+        match &r.source {
+            RefSlewSource::Fo4Inverter { master } => a.string(master)?,
+            RefSlewSource::MedianSlewRow => {}
+        }
+    }
+    a.vec(&l.inputs)?;
+    a.vec(&l.layers)?;
+    for x in &l.layers {
+        a.string(&x.name)?;
+    }
+    a.vec(&l.sites)?;
+    for x in &l.sites {
+        a.string(&x.name)?;
+    }
+    a.vec(&l.masters)?;
+    for m in &l.masters {
+        a.visit()?;
+        a.string(&m.name)?;
+        opt_string(a, m.liberty_footprint.as_ref())?;
+        a.vec(&m.pins)?;
+        for p in &m.pins {
+            a.visit()?;
+            a.string(&p.name)?;
+            function(a, p.function.as_ref())?;
+            function(a, p.three_state.as_ref())?;
+            a.vec(&p.shapes)?;
+        }
+        a.vec(&m.obstructions)?;
+        if let Some(s) = &m.seq {
+            function(a, s.clocked_on.as_ref())?;
+            function(a, s.next_state.as_ref())?;
+            function(a, s.clear.as_ref())?;
+            function(a, s.preset.as_ref())?;
+        }
+        a.vec(&m.arcs)?;
+        for arc in &m.arcs {
+            a.visit()?;
+            opt_string(a, arc.when.as_ref())?;
+            nldm(a, &arc.tables)?;
+            if arc.fit.is_some() {
+                a.arc::<crate::library::FittedDelay>()?;
+            }
+        }
+    }
+    a.vec(&l.families)?;
+    for f in &l.families {
+        a.vec(&f.members)?;
+    }
+    a.vec(&l.footprints)?;
+    for f in &l.footprints {
+        a.vec(&f.members)?;
+    }
+    Ok(())
+}
+
+#[repr(C)]
+struct EmptyExtensionLeaf {
+    parent: usize,
+    parent_index: u16,
+    len: u16,
+    keys: [std::mem::MaybeUninit<&'static str>; 11],
+    values: [std::mem::MaybeUninit<std::sync::Arc<dyn crate::Extension>>; 11],
+    edges: [usize; 12],
+}
+
+impl Design {
+    /// Walk retained allocations. Call on a worker, not a publication thread.
+    ///
+    /// # Errors
+    /// Returns an error on overflow, work exhaustion, or unsupported extension storage.
+    pub fn retained_size(&self, work: usize) -> Result<RetainedSize, AccountingError> {
+        self.retained_size_with_layout(work, cfg!(sc_db_supported_layout))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn retained_size_with_layout(
+        &self,
+        work: usize,
+        supported: bool,
+    ) -> Result<RetainedSize, AccountingError> {
+        if !supported {
+            return Err(AccountingError::UnsupportedLayout);
+        }
+        let mut a = Accounting::new(work);
+        a.visit()?;
+        a.add(size_of::<Design>())?;
+        // The current standard library can retain an empty leaf after the last removal.
+        // Charge one maximum-size node per entry plus one for the root, even for a new map.
+        // See the design page for the source layout and node-count bound.
+        let nodes = self
+            .extensions
+            .len()
+            .checked_add(1)
+            .ok_or(AccountingError::Overflow)?;
+        a.add(
+            nodes
+                .checked_mul(size_of::<EmptyExtensionLeaf>())
+                .ok_or(AccountingError::Overflow)?,
+        )?;
+        for extension in self.extensions.values() {
+            a.visit()?;
+            let (layout, _) = Layout::new::<[usize; 2]>()
+                .extend(Layout::for_value(extension.as_ref()))
+                .map_err(|_| AccountingError::Overflow)?;
+            a.add(layout.pad_to_align().size())?;
+            extension.account_retained(&mut a)?;
+        }
+        self.names.account_retained(&mut a)?;
+        for name in self.names.iter() {
+            a.arc_str(name)?;
+        }
+        self.modules.name.account_retained(&mut a)?;
+        self.modules.alive.account_retained(&mut a)?;
+        self.insts.name.account_retained(&mut a)?;
+        self.insts.parent.account_retained(&mut a)?;
+        self.insts.master.account_retained(&mut a)?;
+        self.insts.alive.account_retained(&mut a)?;
+        self.insts.x.account_retained(&mut a)?;
+        self.insts.y.account_retained(&mut a)?;
+        self.insts.orient.account_retained(&mut a)?;
+        self.insts.status.account_retained(&mut a)?;
+        self.insts.last_pin.account_retained(&mut a)?;
+        self.insts.group.account_retained(&mut a)?;
+        self.insts.dp_region.account_retained(&mut a)?;
+        self.nets.name.account_retained(&mut a)?;
+        self.nets.parent.account_retained(&mut a)?;
+        self.nets.alive.account_retained(&mut a)?;
+        self.nets.bit.account_retained(&mut a)?;
+        self.nets.constant.account_retained(&mut a)?;
+        self.pins.inst.account_retained(&mut a)?;
+        self.pins.port.account_retained(&mut a)?;
+        self.pins.net.account_retained(&mut a)?;
+        self.pins.alive.account_retained(&mut a)?;
+        self.pins.prev_in_inst.account_retained(&mut a)?;
+        self.pins.bit.account_retained(&mut a)?;
+        self.rows.name.account_retained(&mut a)?;
+        self.rows.site.account_retained(&mut a)?;
+        self.rows.origin.account_retained(&mut a)?;
+        self.rows.orient.account_retained(&mut a)?;
+        self.rows.count.account_retained(&mut a)?;
+        self.rows.step.account_retained(&mut a)?;
+        self.rows.alive.account_retained(&mut a)?;
+        self.ports.module.account_retained(&mut a)?;
+        self.ports.name.account_retained(&mut a)?;
+        self.ports.bit.account_retained(&mut a)?;
+        self.ports.dir.account_retained(&mut a)?;
+        self.ports.net.account_retained(&mut a)?;
+        self.ports.alive.account_retained(&mut a)?;
+        self.buses.module.account_retained(&mut a)?;
+        self.buses.name.account_retained(&mut a)?;
+        self.buses.msb.account_retained(&mut a)?;
+        self.buses.lsb.account_retained(&mut a)?;
+        self.buses.kind.account_retained(&mut a)?;
+        self.buses.alive.account_retained(&mut a)?;
+        self.tracks.layer.account_retained(&mut a)?;
+        self.tracks.dir.account_retained(&mut a)?;
+        self.tracks.start.account_retained(&mut a)?;
+        self.tracks.count.account_retained(&mut a)?;
+        self.tracks.step.account_retained(&mut a)?;
+        self.tracks.alive.account_retained(&mut a)?;
+        self.io_pins.port.account_retained(&mut a)?;
+        self.io_pins.layer.account_retained(&mut a)?;
+        self.io_pins.shape.account_retained(&mut a)?;
+        self.io_pins.at.account_retained(&mut a)?;
+        self.io_pins.orient.account_retained(&mut a)?;
+        self.io_pins.status.account_retained(&mut a)?;
+        self.io_pins.alive.account_retained(&mut a)?;
+        self.blockages.kind.account_retained(&mut a)?;
+        self.blockages.rect.account_retained(&mut a)?;
+        self.blockages.max_density.account_retained(&mut a)?;
+        self.blockages.layer.account_retained(&mut a)?;
+        self.blockages.alive.account_retained(&mut a)?;
+        self.regions.name.account_retained(&mut a)?;
+        self.regions.kind.account_retained(&mut a)?;
+        self.regions.alive.account_retained(&mut a)?;
+        self.region_rects.region.account_retained(&mut a)?;
+        self.region_rects.rect.account_retained(&mut a)?;
+        self.region_rects.alive.account_retained(&mut a)?;
+        self.groups.name.account_retained(&mut a)?;
+        self.groups.region.account_retained(&mut a)?;
+        self.groups.alive.account_retained(&mut a)?;
+        self.dp_regions.name.account_retained(&mut a)?;
+        self.dp_regions.alive.account_retained(&mut a)?;
+        self.segs.net.account_retained(&mut a)?;
+        self.segs.layer.account_retained(&mut a)?;
+        self.segs.a.account_retained(&mut a)?;
+        self.segs.b.account_retained(&mut a)?;
+        self.segs.width.account_retained(&mut a)?;
+        self.segs.alive.account_retained(&mut a)?;
+        constraints(&mut a, &self.constraints)?;
+        let core = a.bytes();
+        if let Some(set) = &self.libs {
+            a.arc::<crate::LibSet>()?;
+            a.string(&set.corner)?;
+            a.vec(&set.libs)?;
+            for lib in &set.libs {
+                a.string(&lib.path)?;
+                library(&mut a, &lib.library)?;
+            }
+        }
+        Ok(RetainedSize {
+            core,
+            library: a
+                .bytes()
+                .checked_sub(core)
+                .ok_or(AccountingError::Overflow)?,
+        })
+    }
+}
+impl Snapshot {
+    /// Count this snapshot's retained data with at most `work` visits.
+    ///
+    /// # Errors
+    /// Returns an error on overflow, work exhaustion, or unsupported extension storage.
+    pub fn retained_size(&self, work: usize) -> Result<RetainedSize, AccountingError> {
+        let mut size = self.design.retained_size(work)?;
+        size.core = size
+            .core
+            .checked_add(size_of::<Snapshot>() - size_of::<Design>())
+            .ok_or(AccountingError::Overflow)?;
+        Ok(size)
+    }
+}

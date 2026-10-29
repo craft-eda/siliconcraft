@@ -1,6 +1,7 @@
 //! Design database: chunked copy-on-write columns, tables, transactions, snapshots and
 //! the undo journal.
 
+pub mod accounting;
 pub mod checkpoint;
 pub mod column;
 pub mod compact;
@@ -16,6 +17,8 @@ pub mod ext;
 pub mod fuzz;
 pub mod hier;
 pub mod journal;
+#[cfg(test)]
+mod layout_identity;
 pub mod library;
 pub mod libset;
 pub mod tables;
@@ -44,3 +47,6 @@ pub use tables::{
 };
 pub use txn::Txn;
 pub use uniquify::uniquify;
+
+#[cfg(test)]
+mod accounting_tests;

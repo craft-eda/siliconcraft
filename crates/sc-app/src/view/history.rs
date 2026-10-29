@@ -38,7 +38,10 @@ pub fn page<'a>(
     limits: &Limits,
 ) -> Result<HistoryPage<'a>, ViewError> {
     if limit == 0 {
-        return Err(ViewError::new(ErrorKind::InvalidParams, "limit must be positive"));
+        return Err(ViewError::new(
+            ErrorKind::InvalidParams,
+            "limit must be positive",
+        ));
     }
     if u64::try_from(limit).unwrap_or(u64::MAX) > limits.page_server_max.min(1024) {
         return Err(ViewError::new(

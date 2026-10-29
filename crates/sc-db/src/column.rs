@@ -68,6 +68,31 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         }
     }
 
+    /// Count directory and chunk allocations, including unused vector capacity.
+    /// Elements with owned allocations must be counted separately.
+    ///
+    /// # Errors
+    /// Returns an error on overflow or work exhaustion.
+    pub fn account_retained(
+        &self,
+        a: &mut crate::accounting::Accounting,
+    ) -> Result<(), crate::accounting::AccountingError> {
+        if !cfg!(sc_db_supported_layout) {
+            return Err(crate::accounting::AccountingError::UnsupportedLayout);
+        }
+        a.arc::<Vec<Node<T>>>()?;
+        a.vec(&self.top)?;
+        for node in self.top.iter() {
+            a.arc::<Vec<Chunk<T>>>()?;
+            a.vec(node)?;
+            for chunk in node.iter() {
+                a.arc::<Vec<T>>()?;
+                a.vec(chunk)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Number of rows.
     #[must_use]
     pub fn len(&self) -> u32 {

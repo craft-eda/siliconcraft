@@ -28,4 +28,5 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 3. [Route segments](/design/platform/route-segments/): the table of wire segments.
 4. [Extension sections](/design/platform/extension-sections/): how the word and bit levels store data in a design and in checkpoints.
 5. [Worker processes](/design/platform/worker-processes/): solvers and front ends as separate processes.
-6. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
+6. [Snapshot retained-size accounting](/design/platform/snapshot-accounting/): bounded accounting of snapshot allocations.
+7. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
