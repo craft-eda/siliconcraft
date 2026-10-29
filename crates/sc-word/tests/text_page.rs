@@ -3,7 +3,14 @@
 //! followed by an ` ```expect ` block that states its result, and the stated results hold in the
 //! reference evaluator.
 
-#![allow(clippy::unwrap_used, reason = "a test panics on failure")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::similar_names,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "a test panics on failure, and the step runner is one loop"
+)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
