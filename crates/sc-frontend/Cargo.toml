@@ -32,4 +32,5 @@ proptest = "1.12.0"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-frontend = { path = ".", features = ["testing"] }
 sc-kernel = { path = "../sc-kernel" }
+sc-word = { path = "../sc-word", features = ["testing"] }
 tempfile = "3.27.0"

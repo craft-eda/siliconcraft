@@ -1829,3 +1829,50 @@ fn word_load_rejects_a_sequential_name_outside_the_pool() {
         d.message
     );
 }
+
+/// Adds a module of `n` chained `not` ops on one input and returns it with those ops.
+fn chain_module(ir: &mut WordIr, name: &str, n: u32) -> (WModuleId, Vec<OpId>) {
+    let m = ir.add_module(name).unwrap();
+    let mut v = input(ir, m, "a", 8);
+    let mut ops = Vec::new();
+    for _ in 0..n {
+        let o = nary(ir, m, OpKind::Not, &[v]).unwrap();
+        v = val(ir, o);
+        ops.push(o);
+    }
+    (m, ops)
+}
+
+fn scanned() -> u64 {
+    crate::ir::rows_visited()
+}
+
+#[test]
+fn module_edits_visit_only_the_module() {
+    // 200 modules of 11 ops each (the input and 10 `not`). A pass over one module visits its
+    // rows, not the 2200 rows of the design.
+    let mut ir = WordIr::new();
+    let mut last = chain_module(&mut ir, "m", 10);
+    for k in 0..200 {
+        last = chain_module(&mut ir, &format!("m{k}"), 10);
+    }
+    let (m, ops) = last;
+    let before = scanned();
+    assert_eq!(ir.ops_of(m).len(), 11);
+    assert_eq!(scanned() - before, 11, "ops_of");
+    let input_value = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
+    let first = val(&ir, ops[0]);
+    let before = scanned();
+    let map = BTreeMap::from([(first, input_value)]);
+    assert_eq!(ir.replace_uses_map(&map).unwrap(), 1);
+    assert_eq!(scanned() - before, 11, "replace_uses_map");
+    let before = scanned();
+    ir.replace_uses(val(&ir, ops[1]), input_value).unwrap();
+    assert_eq!(scanned() - before, 11, "replace_uses");
+    let before = scanned();
+    ir.kill_ops(&ops[9..]).unwrap();
+    assert_eq!(scanned() - before, 11, "kill_ops");
+    let before = scanned();
+    ir.kill_op(ops[8]).unwrap();
+    assert_eq!(scanned() - before, 11, "kill_op");
+}

@@ -1,6 +1,6 @@
 //! The Word IR model: modules of ops over values, stored in columns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -64,6 +64,9 @@ pub struct WordIr {
     pub(crate) intern: Arc<BTreeMap<Arc<str>, u32>>,
     /// Derived: the port ops (inputs and outputs) of each module in creation order.
     pub(crate) ports: Arc<Vec<Vec<u32>>>,
+    /// Derived: every op (live or killed) of each module in creation order, so a pass over
+    /// one module costs its size and not the size of the design.
+    pub(crate) mod_ops: Arc<Vec<Vec<u32>>>,
 }
 
 impl Default for WordIr {
@@ -99,6 +102,27 @@ impl Shape<'_> {
             results: vec![result],
         }
     }
+}
+
+thread_local! {
+    /// The op rows that the edits and queries of one module visited, for the tests that bound
+    /// the cost of a pass by the size of its module.
+    #[cfg(any(test, feature = "testing"))]
+    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one visited op row in a test build.
+#[inline]
+fn count_scan() {
+    #[cfg(any(test, feature = "testing"))]
+    SCANNED.with(|c| c.set(c.get() + 1));
+}
+
+/// The op rows visited so far by the edits and queries of one module, on this thread.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn rows_visited() -> u64 {
+    SCANNED.with(std::cell::Cell::get)
 }
 
 fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
@@ -161,6 +185,7 @@ impl WordIr {
             values_width: Column::new(),
             intern: Arc::new(BTreeMap::new()),
             ports: Arc::new(Vec::new()),
+            mod_ops: Arc::new(Vec::new()),
         }
     }
 
@@ -201,6 +226,7 @@ impl WordIr {
         self.modules_alive.push(true);
         self.modules_library.push(false);
         Arc::make_mut(&mut self.ports).push(Vec::new());
+        Arc::make_mut(&mut self.mod_ops).push(Vec::new());
         Ok(WModuleId::new(id))
     }
 
@@ -376,8 +402,13 @@ impl WordIr {
     /// The live ops of a module in ID order.
     #[must_use]
     pub fn ops_of(&self, m: WModuleId) -> Vec<OpId> {
-        (0..self.ops_alive.len())
-            .filter(|i| *self.ops_alive.get(*i) && *self.ops_module.get(*i) == m.raw())
+        self.mod_ops
+            .get(m.index())
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .copied()
+            .inspect(|_| count_scan())
+            .filter(|i| *self.ops_alive.get(*i))
             .map(OpId::new)
             .collect()
     }
@@ -520,6 +551,7 @@ impl WordIr {
             self.ops_span_file.push(NONE);
         }
         self.ops_alive.push(true);
+        Arc::make_mut(&mut self.mod_ops)[m.index()].push(id);
         if matches!(kind, OpKind::Input | OpKind::Output) {
             Arc::make_mut(&mut self.ports)[m.index()].push(id);
         }
@@ -1022,7 +1054,9 @@ impl WordIr {
         }
         let new_is_const = self.is_const_value(new);
         let mut slots = Vec::new();
-        for o in 0..self.ops_alive.len() {
+        let owner = self.op_module(self.value_op(old));
+        for o in self.mod_ops[owner.index()].iter().copied() {
+            count_scan();
             if !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1064,21 +1098,24 @@ impl WordIr {
         map: &BTreeMap<ValueId, ValueId>,
     ) -> Result<u32, Diagnostic> {
         self.check_editable()?;
-        let mut to = vec![NONE; self.values_op.len() as usize];
+        let mut to: HashMap<u32, u32> = HashMap::with_capacity(map.len());
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
         for (old, new) in map {
             let wo = self.live_value(*old)?;
-            let wn = self.live_in(self.op_module(self.value_op(*old)), *new)?;
+            let om = self.op_module(self.value_op(*old));
+            owners.insert(om.raw());
+            let wn = self.live_in(om, *new)?;
             if wo != wn {
                 return Err(err(
                     WRD0101,
                     format!("{old} has width {wo}, {new} has width {wn}"),
                 ));
             }
-            to[old.index()] = new.raw();
+            to.insert(old.raw(), new.raw());
         }
         if let Some((old, new)) = map
             .iter()
-            .find(|(_, new)| to[new.index()] != NONE)
+            .find(|(_, new)| to.contains_key(&new.raw()))
             .map(|(o, n)| (*o, *n))
         {
             return Err(err(
@@ -1087,17 +1124,20 @@ impl WordIr {
             ));
         }
         let mut slots = Vec::new();
-        for o in 0..self.ops_alive.len() {
+        for o in owners
+            .iter()
+            .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
+        {
+            count_scan();
             if !*self.ops_alive.get(o) {
                 continue;
             }
             let op = OpId::new(o);
             let [start, count] = *self.ops_args.get(o);
             for j in 0..count {
-                let new = to[*self.args_value.get(start + j) as usize];
-                if new == NONE {
+                let Some(&new) = to.get(self.args_value.get(start + j)) else {
                     continue;
-                }
+                };
                 if self.is_async_reset_value(op, j) && !self.is_const_value(ValueId::new(new)) {
                     return Err(err(
                         WRD0109,
@@ -1123,26 +1163,32 @@ impl WordIr {
     /// `WRD0001` when a live op outside the list still reads a result of an op of the list.
     pub fn kill_ops(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
         self.check_editable()?;
-        let mut dying = vec![false; self.ops_alive.len() as usize];
-        let mut dead_value = vec![false; self.values_op.len() as usize];
+        let mut dying: HashSet<u32> = HashSet::with_capacity(ops.len());
+        let mut dead_value: HashSet<u32> = HashSet::new();
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
         for op in ops {
             if op.raw() >= self.ops_alive.len() || !self.is_alive(*op) {
                 return Err(err(WRD0103, format!("{op} does not exist or was killed")));
             }
             self.check_not_port(*op)?;
-            dying[op.index()] = true;
+            dying.insert(op.raw());
+            owners.insert(self.op_module(*op).raw());
             for r in self.op_results(*op) {
-                dead_value[r as usize] = true;
+                dead_value.insert(r);
             }
         }
-        for o in 0..self.ops_alive.len() {
-            if dying[o as usize] || !*self.ops_alive.get(o) {
+        for o in owners
+            .iter()
+            .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
+        {
+            count_scan();
+            if dying.contains(&o) || !*self.ops_alive.get(o) {
                 continue;
             }
             let [start, count] = *self.ops_args.get(o);
             for j in 0..count {
                 let a = *self.args_value.get(start + j);
-                if dead_value[a as usize] {
+                if dead_value.contains(&a) {
                     let owner = self.value_op(ValueId::new(a));
                     return Err(err(
                         WRD0001,
@@ -1179,7 +1225,9 @@ impl WordIr {
         }
         self.check_not_port(op)?;
         let results = self.op_results(op);
-        for o in 0..self.ops_alive.len() {
+        let owner = self.op_module(op);
+        for o in self.mod_ops[owner.index()].iter().copied() {
+            count_scan();
             if o == op.raw() || !*self.ops_alive.get(o) {
                 continue;
             }

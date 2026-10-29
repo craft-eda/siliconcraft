@@ -359,15 +359,17 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .into_iter()
         .filter(|o| bitwise(cx.ir, *o))
         .collect();
-    let mut index = vec![u32::MAX; cx.ir.op_count() as usize];
-    for (i, o) in ops.iter().enumerate() {
-        index[o.index()] = u32::try_from(i).unwrap_or(u32::MAX);
-    }
+    // The ops are in ID order, so an op finds its index by search.
+    let raws: Vec<u32> = ops.iter().map(|o| o.raw()).collect();
+    let index = |o: OpId| {
+        raws.binary_search(&o.raw())
+            .map_or(u32::MAX, |i| u32::try_from(i).unwrap_or(u32::MAX))
+    };
     // The edges run from the op that makes a value to the op that reads it.
     let mut edges: Vec<(u32, u32)> = Vec::new();
     for (i, o) in ops.iter().enumerate() {
         for a in cx.ir.op_args(*o) {
-            let from = index[cx.ir.value_op(a).index()];
+            let from = index(cx.ir.value_op(a));
             if from != u32::MAX {
                 edges.push((from, u32::try_from(i).unwrap_or(u32::MAX)));
             }

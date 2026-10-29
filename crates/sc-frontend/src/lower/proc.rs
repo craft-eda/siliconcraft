@@ -1322,6 +1322,66 @@ fn pure_op(kind: OpKind) -> bool {
     )
 }
 
+/// The number of readers of each value of a module, in a table the size of the module's value
+/// range, so the cost of a pass does not depend on the rest of the design.
+pub(super) struct Users {
+    base: u32,
+    counts: Vec<u32>,
+}
+
+impl Users {
+    /// Counts the operands of `ops`, the ops of one module.
+    pub(super) fn new(cx: &Cx<'_>, ops: &[sc_word::OpId]) -> Users {
+        let mut lo = u32::MAX;
+        let mut hi = 0;
+        for o in ops {
+            let r = cx.ir.op_results(*o);
+            if r.start < r.end {
+                lo = lo.min(r.start);
+                hi = hi.max(r.end);
+            }
+        }
+        let lo = if lo > hi { 0 } else { lo };
+        let mut u = Users {
+            base: lo,
+            counts: vec![0; (hi - lo) as usize],
+        };
+        for o in ops {
+            for a in cx.ir.op_args(*o) {
+                u.inc(a.raw());
+            }
+        }
+        u
+    }
+
+    fn inc(&mut self, v: u32) {
+        if let Some(c) = v
+            .checked_sub(self.base)
+            .and_then(|i| self.counts.get_mut(i as usize))
+        {
+            *c += 1;
+        }
+    }
+
+    /// One reader less, saturating at zero.
+    pub(super) fn dec(&mut self, v: u32) {
+        if let Some(c) = v
+            .checked_sub(self.base)
+            .and_then(|i| self.counts.get_mut(i as usize))
+        {
+            *c = c.saturating_sub(1);
+        }
+    }
+
+    /// The readers of `v`; a value outside the module has none.
+    pub(super) fn count(&self, v: u32) -> u32 {
+        v.checked_sub(self.base)
+            .and_then(|i| self.counts.get(i as usize))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 /// Kills the ops of the module that nothing reads: the constants of unrolled loop variables, the
 /// values that a later write replaced. Ports, instances, registers and latches stay. One pass
 /// over the ops, and a worklist for the ops whose last reader went.
@@ -1330,14 +1390,9 @@ fn pure_op(kind: OpKind) -> bool {
 /// The errors of the kill, which do not occur for ops that nothing reads.
 pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
     let ops = cx.ir.ops_of(cx.m);
-    let mut users = vec![0u32; cx.ir.value_count() as usize];
-    for o in &ops {
-        for a in cx.ir.op_args(*o) {
-            users[a.raw() as usize] += 1;
-        }
-    }
-    let unused = |cx: &Cx<'_>, users: &[u32], o: sc_word::OpId| {
-        pure_op(cx.ir.op_kind(o)) && cx.ir.op_results(o).all(|v| users[v as usize] == 0)
+    let mut users = Users::new(cx, &ops);
+    let unused = |cx: &Cx<'_>, users: &Users, o: sc_word::OpId| {
+        pure_op(cx.ir.op_kind(o)) && cx.ir.op_results(o).all(|v| users.count(v) == 0)
     };
     let mut work: Vec<sc_word::OpId> = ops
         .iter()
@@ -1345,17 +1400,16 @@ pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
         .filter(|o| unused(cx, &users, *o))
         .collect();
     let mut dead: Vec<sc_word::OpId> = Vec::new();
-    let mut gone: BTreeSet<u32> = BTreeSet::new();
+    let mut gone: std::collections::HashSet<u32> = std::collections::HashSet::new();
     while let Some(o) = work.pop() {
         if !gone.insert(o.raw()) {
             continue;
         }
         dead.push(o);
         for a in cx.ir.op_args(o) {
-            let slot = &mut users[a.raw() as usize];
-            *slot = slot.saturating_sub(1);
+            users.dec(a.raw());
             let p = cx.ir.value_op(a);
-            if *slot == 0 && unused(cx, &users, p) {
+            if users.count(a.raw()) == 0 && unused(cx, &users, p) {
                 work.push(p);
             }
         }

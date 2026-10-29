@@ -327,6 +327,10 @@ fn load(
             ports[*ops_module.get(i) as usize].push(i);
         }
     }
+    let mut mod_ops = vec![Vec::new(); n_mod as usize];
+    for i in 0..n_ops {
+        mod_ops[*ops_module.get(i) as usize].push(i);
+    }
     let mut intern = BTreeMap::new();
     for (i, s) in strings.iter().enumerate() {
         intern
@@ -354,6 +358,7 @@ fn load(
         values_width,
         intern: Arc::new(intern),
         ports: Arc::new(ports),
+        mod_ops: Arc::new(mod_ops),
     }))
 }
 
