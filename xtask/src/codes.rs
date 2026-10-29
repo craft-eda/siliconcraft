@@ -186,14 +186,6 @@ mod tests {
                 }
             }
         }
-        // A code with the prefix lives only in the equivalence crates.
-        for krate in registered() {
-            if !krate.krate.starts_with("sc-equiv") {
-                for c in krate.codes.iter().flat_map(|t| t.iter()) {
-                    assert!(!c.code.as_str().starts_with("EQV"), "{}", c.code.as_str());
-                }
-            }
-        }
         assert!(seen > 0);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
 

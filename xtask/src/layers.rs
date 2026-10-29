@@ -23,7 +23,7 @@ struct Table {
 /// A group of crates that may depend only on each other and on a short list of other crates.
 #[derive(Deserialize)]
 struct Isolated {
-    /// The crate names of the group: an exact name, or a prefix ending in `*`.
+    /// The crate names of the group: an exact name, or a stem ending in `*` (see `in_group`).
     #[serde(rename = "match")]
     pattern: String,
     /// Workspace crates outside the group that the group may use.
@@ -40,7 +40,15 @@ struct Isolated {
 impl Isolated {
     fn in_group(&self, name: &str) -> bool {
         match self.pattern.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
+            // `sc-equiv*` is the crate `sc-equiv` and every crate whose name continues with a
+            // `-` segment, so `sc-equivx` is not in the group.
+            Some(stem) => {
+                let stem = stem.trim_end_matches('-');
+                name == stem
+                    || name
+                        .strip_prefix(stem)
+                        .is_some_and(|rest| rest.starts_with('-'))
+            }
             None => name == self.pattern,
         }
     }
@@ -247,7 +255,7 @@ fn scan_workspace(root: &Path, table: &Table) -> Vec<String> {
             if !iso.in_group(name) {
                 continue;
             }
-            let mut files = vec![dir.join("Cargo.toml")];
+            let mut files = vec![dir.join("Cargo.toml"), dir.join("build.rs")];
             for sub in ["src", "tests", "benches", "examples"] {
                 rust_files(&dir.join(sub), &mut files);
             }
@@ -735,6 +743,76 @@ mod tests {
         assert_eq!(
             scan("sc-equiv-model", "src/a.rs", text),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn in_group_matches_whole_name_segments() {
+        let t = table(ISOLATED);
+        let iso = &t.isolated["equiv"];
+        for yes in ["sc-equiv", "sc-equiv-aig", "sc-equiv-model"] {
+            assert!(iso.in_group(yes), "{yes}");
+        }
+        for no in [
+            "sc-equivx",
+            "sc-equivalent",
+            "sc-equi",
+            "xsc-equiv",
+            "sc-api",
+        ] {
+            assert!(!iso.in_group(no), "{no}");
+        }
+        let exact = table("[isolated.g]\nmatch = \"sc-equiv\"\n");
+        let iso = &exact.isolated["g"];
+        assert!(iso.in_group("sc-equiv"));
+        assert!(!iso.in_group("sc-equiv-aig"));
+    }
+
+    #[test]
+    fn renamed_dependency_is_still_forbidden() {
+        // `cargo metadata` gives the package name in `name` and the local name in `rename`.
+        let json = r#"{
+            "workspace_members": ["a", "b"],
+            "packages": [
+                {"id": "a", "name": "sc-equiv-model", "dependencies": [
+                    {"name": "sc-word", "rename": "foo", "kind": null}]},
+                {"id": "b", "name": "sc-word", "dependencies": []}
+            ]}"#;
+        let m: Metadata = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
+        // The allow list names crates this small world lacks; only the "reaches" line counts.
+        let v: Vec<String> = isolated(&m)
+            .into_iter()
+            .filter(|s| s.contains("reaches"))
+            .collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("sc-equiv-model -> sc-word"), "{v:?}");
+        // The manifest line of the same dependency is caught by the source scan.
+        let v = scan(
+            "sc-equiv-model",
+            "Cargo.toml",
+            "foo = { package = \"sc-word\", path = \"../sc-word\" }\n",
+        );
+        assert!(v.iter().any(|s| s.contains("`sc-word`")), "{v:?}");
+    }
+
+    #[test]
+    fn workspace_scan_covers_build_scripts_and_group_members_only() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let write = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write("crates/sc-equiv-model/Cargo.toml", "[package]\n");
+        write("crates/sc-equiv-model/src/lib.rs", "// fine\n");
+        write("crates/sc-equiv-model/build.rs", "use sc_word::X;\n");
+        // A directory whose name only starts like the group is not scanned.
+        write("crates/sc-equivx/src/lib.rs", "use sc_word::X;\n");
+        let v = scan_workspace(dir.path(), &table(ISOLATED));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].starts_with("crates/sc-equiv-model/build.rs:1:"),
+            "{v:?}"
         );
     }
 
