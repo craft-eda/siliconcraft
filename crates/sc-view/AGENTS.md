@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2. Owns bounded wire types, local byte relay and process transport for session views and workstation requests.
+Layer 2. Owns bounded wire types, local byte relay, process transport and the asynchronous local checkpoint client.
 
 ## Invariants
 
@@ -14,3 +14,10 @@ Layer 2. Owns bounded wire types, local byte relay and process transport for ses
 - Wire structs reject unknown fields; request validation reports typed `InvalidParams` errors.
 - JSON command payloads are validated by the registry downstream.
 - Missing configuration policy values produce one explicit note. Query limits are required.
+- Client callers never perform process, filesystem or descriptor I/O, wait for replies, or join workers. One Unix worker owns spawn, partial I/O and child reaping.
+- Client responses use the expected request family. Tile metadata and binary geometry escape only as one correlated pair. Reply handles preserve byte credit through actual last-owner drop.
+- Client submission borrows requests. Only prepaid framed bytes and fixed-size expectations enter queues; caller-owned String, Vec and opaque JSON map backing never enter retained client state.
+- Asynchronous failures are immutable charged handles, including disconnection. The shared wire error DTO carries no client accounting fields.
+- Display generations and connection identities never repeat. Full-key equality alone cannot validate a reply. Frozen checkpoints keep one renewed lease; expiry is explicit and never rebinds to latest.
+- Ordinary admission, speculative tiles, response queues and cancellation are bounded. Cancellation records local suppression even with a full ordinary queue.
+- Renewal counts against ordinary wire capacity, preserves the held lease on transient refusal, and retries before its conservative expiry. Only cancellation uses the reserved control lane.

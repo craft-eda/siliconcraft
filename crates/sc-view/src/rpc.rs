@@ -169,3 +169,128 @@ pub fn decode<'a>(
     }
     Ok(Incoming::Request(Request { id, method, params }))
 }
+
+/// Borrowed successful result or exact typed failure. Null IDs are failures only.
+#[derive(Debug)]
+pub enum Response<'a> {
+    Success(&'a RawValue),
+    Failure(ViewError),
+}
+
+/// Strict directional response envelope decoding without a generic JSON tree.
+///
+/// # Errors
+/// Rejects malformed fields, correlation, or inconsistent typed error codes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "strict borrowed response envelope and typed failure validation form one directional codec boundary"
+)]
+pub fn decode_response<'a>(
+    payload: &'a [u8],
+    header_id: u64,
+    limits: &Limits,
+) -> Result<Response<'a>, ViewError> {
+    #[derive(Default)]
+    struct ReplyFields<'a> {
+        version: Option<&'a RawValue>,
+        id: Option<&'a RawValue>,
+        result: Option<&'a RawValue>,
+        error: Option<&'a RawValue>,
+    }
+    impl<'de> Deserialize<'de> for ReplyFields<'de> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct FieldsVisitor;
+            impl<'de> Visitor<'de> for FieldsVisitor {
+                type Value = ReplyFields<'de>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a response object")
+                }
+                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                    let mut fields = ReplyFields::default();
+                    while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                        let value = map.next_value::<&RawValue>()?;
+                        let slot = match key.as_ref() {
+                            "jsonrpc" => &mut fields.version,
+                            "id" => &mut fields.id,
+                            "result" => &mut fields.result,
+                            "error" => &mut fields.error,
+                            _ => {
+                                return Err(serde::de::Error::custom(
+                                    "unknown or duplicate response field",
+                                ));
+                            }
+                        };
+                        if slot.replace(value).is_some() {
+                            return Err(serde::de::Error::custom(
+                                "unknown or duplicate response field",
+                            ));
+                        }
+                    }
+                    Ok(fields)
+                }
+            }
+            d.deserialize_map(FieldsVisitor)
+        }
+    }
+    let invalid = |message: &str| ViewError::new(ErrorKind::InvalidRequest, message);
+    if payload.len() as u64 > limits.json_bytes {
+        return Err(ViewError::new(
+            ErrorKind::ResourceExhausted,
+            "JSON payload exceeds limit",
+        ));
+    }
+    let _: &RawValue = serde_json::from_slice(payload)
+        .map_err(|_| ViewError::new(ErrorKind::Parse, "invalid JSON payload"))?;
+    let f: ReplyFields<'a> = serde_json::from_slice(payload)
+        .map_err(|_| invalid("unknown or duplicate response field"))?;
+    if f.version
+        .and_then(|r| serde_json::from_str::<Cow<'_, str>>(r.get()).ok())
+        .as_deref()
+        != Some("2.0")
+    {
+        return Err(invalid("jsonrpc must be 2.0"));
+    }
+    let id = f.id.ok_or_else(|| invalid("response id is required"))?;
+    let matches = if header_id == 0 {
+        id.get() == "null" && f.error.is_some()
+    } else {
+        serde_json::from_str::<Cow<'_, str>>(id.get()).is_ok_and(|id| id == header_id.to_string())
+    };
+    if !matches {
+        return Err(invalid("JSON id does not match frame request id"));
+    }
+    match (f.result, f.error) {
+        (Some(value), None) if header_id != 0 => Ok(Response::Success(value)),
+        (None, Some(value)) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Failure {
+                code: i32,
+                message: String,
+                data: ViewError,
+            }
+            let failure: Failure = serde_json::from_str(value.get())
+                .map_err(|_| invalid("invalid response error fields"))?;
+            if failure.code != failure.data.kind.code() || failure.message != failure.data.message {
+                return Err(invalid(
+                    "response error code or message does not match typed data",
+                ));
+            }
+            if failure.message.len() as u64 > limits.string_bytes {
+                return Err(ViewError::new(
+                    ErrorKind::ResourceExhausted,
+                    "response error message exceeds string limit",
+                ));
+            }
+            if failure
+                .data
+                .key
+                .is_some_and(|key| Some(key.session) != failure.data.session)
+            {
+                return Err(invalid("response error key does not match session"));
+            }
+            Ok(Response::Failure(failure.data))
+        }
+        _ => Err(invalid("response requires exactly one result or error")),
+    }
+}

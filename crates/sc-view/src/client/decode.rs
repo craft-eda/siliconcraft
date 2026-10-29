@@ -1,0 +1,531 @@
+use super::{ClientError, TileReply, ViewReply};
+use crate::{
+    RequestId, Validate, ViewKey,
+    cache::{Budget, Credit, ReplyHandle, Stamp},
+    error::{ErrorKind, ViewError},
+    frame::{Frame, FrameDecoder, FrameHeader, FrameKind, HEADER_BYTES},
+    limits::Limits,
+    request::Request,
+    response::{
+        CommandResponse, HelloResponse, Lease, NetPage, ObjectGeometry, ObjectPath, Property,
+        PropertyMaster, PropertyPage, QueryResult, SelectionObject, TileMetadata,
+    },
+    rpc::{self, Response},
+    tile::decode_tile,
+};
+use std::{collections::BTreeMap, sync::Arc};
+#[derive(Clone, Copy)]
+pub(super) struct Layers {
+    values: [crate::request::LayerKind; 9],
+    len: usize,
+}
+impl Layers {
+    fn contains(&self, layer: crate::request::LayerKind) -> bool {
+        self.values[..self.len].contains(&layer)
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct TileExpected {
+    key: ViewKey,
+    lod: u8,
+    max_records: u32,
+    layers: Layers,
+}
+#[derive(Clone, Copy)]
+pub(super) struct PageExpected {
+    key: ViewKey,
+    limit: u32,
+}
+#[derive(Clone, Copy)]
+pub(super) struct ObjectExpected {
+    key: ViewKey,
+    limit: u32,
+    object: crate::ObjectId,
+}
+#[derive(Clone, Copy)]
+pub(super) struct NetExpected {
+    key: ViewKey,
+    limit: u32,
+    net: crate::ObjectId,
+}
+/// Only response validation data. Caller strings, vectors and JSON maps never enter it.
+#[derive(Clone, Copy)]
+pub(super) enum Expectation {
+    Hello,
+    AcquireLatest,
+    RenewLease(ViewKey),
+    ReleaseLease(ViewKey),
+    TileQuery(TileExpected),
+    PropertiesQuery(ObjectExpected),
+    HierarchyQuery(PageExpected),
+    SearchQuery(PageExpected),
+    NetQuery(NetExpected),
+    TimingQuery(ViewKey),
+    HistoryQuery(ViewKey),
+    CommandRequest(ViewKey),
+    Undo(ViewKey),
+    Redo(ViewKey),
+    CancelQuery,
+}
+impl Expectation {
+    pub(super) fn from_request(request: &Request) -> Self {
+        match request {
+            Request::Hello(_) => Self::Hello,
+            Request::AcquireLatest(_) => Self::AcquireLatest,
+            Request::RenewLease(q) => Self::RenewLease(q.key),
+            Request::ReleaseLease(q) => Self::ReleaseLease(q.key),
+            Request::TileQuery(q) => {
+                let mut layers = Layers {
+                    values: [crate::request::LayerKind::Die; 9],
+                    len: 0,
+                };
+                for layer in q.layers.iter().take(9) {
+                    layers.values[layers.len] = *layer;
+                    layers.len += 1;
+                }
+                Self::TileQuery(TileExpected {
+                    key: q.key,
+                    lod: q.lod,
+                    max_records: q.max_records,
+                    layers,
+                })
+            }
+            Request::PropertiesQuery(q) => Self::PropertiesQuery(ObjectExpected {
+                key: q.key,
+                limit: q.limit,
+                object: q.object,
+            }),
+            Request::HierarchyQuery(q) => Self::HierarchyQuery(PageExpected {
+                key: q.key,
+                limit: q.limit,
+            }),
+            Request::SearchQuery(q) => Self::SearchQuery(PageExpected {
+                key: q.key,
+                limit: q.limit,
+            }),
+            Request::NetQuery(q) => Self::NetQuery(NetExpected {
+                key: q.key,
+                limit: q.limit,
+                net: q.net,
+            }),
+            Request::TimingQuery(q) => Self::TimingQuery(q.key),
+            Request::HistoryQuery(q) => Self::HistoryQuery(q.key),
+            Request::CommandRequest(q) => Self::CommandRequest(q.expected),
+            Request::Undo(q) => Self::Undo(q.expected),
+            Request::Redo(q) => Self::Redo(q.expected),
+            Request::CancelQuery(_) => Self::CancelQuery,
+        }
+    }
+    pub(super) fn key(self) -> Option<ViewKey> {
+        match self {
+            Self::Hello | Self::AcquireLatest | Self::CancelQuery => None,
+            Self::RenewLease(key)
+            | Self::ReleaseLease(key)
+            | Self::TimingQuery(key)
+            | Self::HistoryQuery(key)
+            | Self::CommandRequest(key)
+            | Self::Undo(key)
+            | Self::Redo(key) => Some(key),
+            Self::TileQuery(q) => Some(q.key),
+            Self::PropertiesQuery(q) => Some(q.key),
+            Self::HierarchyQuery(q) | Self::SearchQuery(q) => Some(q.key),
+            Self::NetQuery(q) => Some(q.key),
+        }
+    }
+}
+struct Expected {
+    request: Expectation,
+    stamp: Stamp,
+    metadata: Option<ReplyHandle<QueryResult<TileMetadata>>>,
+    budget: Option<Arc<Budget>>,
+}
+/// One completed response with its original request identity.
+pub type DecodedResponse = (RequestId, Result<ViewReply, ClientError>);
+/// Incremental response assembly. Expectations bound reordering and pair storage.
+pub struct ResponseDecoder {
+    limits: Limits,
+    budget: Arc<Budget>,
+    frames: FrameDecoder,
+    expected: BTreeMap<RequestId, Expected>,
+    header: [u8; HEADER_BYTES],
+    header_len: usize,
+    remaining: usize,
+    credit: Option<Credit>,
+    session: Option<crate::SessionId>,
+}
+impl ResponseDecoder {
+    /// # Errors
+    /// Rejects invalid limits.
+    pub fn new(limits: Limits) -> Result<Self, ViewError> {
+        limits.validate_config()?;
+        let budget = Budget::new(limits.cache_bytes);
+        Ok(Self::with_budget(limits, budget))
+    }
+    pub(super) fn with_budget(limits: Limits, budget: Arc<Budget>) -> Self {
+        Self {
+            frames: FrameDecoder::new(&limits),
+            limits,
+            budget,
+            expected: BTreeMap::new(),
+            header: [0; HEADER_BYTES],
+            header_len: 0,
+            remaining: 0,
+            credit: None,
+            session: None,
+        }
+    }
+    /// Register one expected response family before sending its request.
+    /// # Errors
+    /// Rejects zero/duplicate IDs and exhausted request admission.
+    pub fn expect(&mut self, id: RequestId, request: &Request) -> Result<(), ViewError> {
+        request.validate(&self.limits)?;
+        self.register(
+            id,
+            Expectation::from_request(request),
+            Stamp {
+                request: id.0,
+                ..Stamp::default()
+            },
+            None,
+        )
+    }
+    pub(super) fn register(
+        &mut self,
+        id: RequestId,
+        request: Expectation,
+        stamp: Stamp,
+        budget: Option<Arc<Budget>>,
+    ) -> Result<(), ViewError> {
+        if id.0 == 0 || self.expected.contains_key(&id) {
+            return Err(invalid("duplicate or zero expected request id"));
+        }
+        if self.expected.len() as u64 > self.limits.requests_per_client {
+            return Err(ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "response expectation limit reached",
+            ));
+        }
+        self.expected.insert(
+            id,
+            Expected {
+                request,
+                stamp,
+                metadata: None,
+                budget,
+            },
+        );
+        Ok(())
+    }
+    /// Consume any split of bounded response bytes. Incomplete tiles produce no result.
+    /// # Errors
+    /// Rejects malformed envelopes, unknown IDs, wrong families and mismatched tiles.
+    pub fn feed(&mut self, mut bytes: &[u8]) -> Result<Vec<DecodedResponse>, ViewError> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            if self.credit.is_none() {
+                let n = (HEADER_BYTES - self.header_len).min(bytes.len());
+                self.header[self.header_len..self.header_len + n].copy_from_slice(&bytes[..n]);
+                self.header_len += n;
+                bytes = &bytes[n..];
+                if self.header_len < HEADER_BYTES {
+                    break;
+                }
+                let header = FrameHeader::decode(&self.header, &self.limits)?;
+                let allowance = (header.payload_bytes as u64)
+                    .checked_mul(16)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or_else(|| {
+                        ViewError::new(ErrorKind::ResourceExhausted, "response allocation overflow")
+                    })?;
+                let budget = self
+                    .expected
+                    .get(&RequestId(header.request_id))
+                    .and_then(|e| e.budget.as_ref())
+                    .unwrap_or(&self.budget);
+                self.credit = Some(budget.reserve(allowance)?);
+                self.remaining = header.payload_bytes;
+                let (_, frame) = self.frames.feed_partial(&self.header)?;
+                if let Some(frame) = frame {
+                    let credit = self
+                        .credit
+                        .take()
+                        .ok_or_else(|| invalid("missing frame credit"))?;
+                    self.header_len = 0;
+                    if let Some(reply) = self.frame(&frame, credit)? {
+                        out.push(reply);
+                    }
+                    continue;
+                }
+            }
+            let n = self.remaining.min(bytes.len());
+            let (_, frame) = self.frames.feed_partial(&bytes[..n])?;
+            self.remaining -= n;
+            bytes = &bytes[n..];
+            if let Some(frame) = frame {
+                let credit = self
+                    .credit
+                    .take()
+                    .ok_or_else(|| invalid("missing frame credit"))?;
+                self.header_len = 0;
+                if let Some(reply) = self.frame(&frame, credit)? {
+                    out.push(reply);
+                }
+            }
+        }
+        Ok(out)
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "closed typed response-family dispatch retains correlation and ownership at one boundary"
+    )]
+    fn frame(
+        &mut self,
+        frame: &Frame,
+        credit: Credit,
+    ) -> Result<Option<DecodedResponse>, ViewError> {
+        let id = RequestId(frame.request_id);
+        if id.0 == 0 {
+            return match rpc::decode_response(&frame.payload, 0, &self.limits)? {
+                Response::Failure(error) => Err(error),
+                Response::Success(_) => Err(invalid("uncorrelated successful response")),
+            };
+        }
+        let expected = self
+            .expected
+            .get_mut(&id)
+            .ok_or_else(|| invalid(&format!("response has unknown request id {}", id.0)))?;
+        let stamp = expected.stamp;
+        if frame.kind == FrameKind::Tile {
+            if !matches!(expected.request, Expectation::TileQuery(_)) {
+                return Err(invalid("binary tile received for non-tile request"));
+            }
+            let metadata = expected
+                .metadata
+                .take()
+                .ok_or_else(|| invalid("binary tile received before metadata"))?;
+            let tile = decode_tile(&frame.payload, &self.limits)?;
+            let Expectation::TileQuery(query) = &expected.request else {
+                return Err(invalid("unexpected tile request"));
+            };
+            if tile.key != query.key || tile.key != metadata.key {
+                return Err(invalid("tile key does not match request and metadata"));
+            }
+            if tile.tile_id != metadata.data.tile_id {
+                return Err(invalid("tile id does not match metadata"));
+            }
+            if tile.lod != query.lod || tile.records.len() as u64 > u64::from(query.max_records) {
+                return Err(invalid("tile lod or record count does not match request"));
+            }
+            if tile.records.iter().any(|r| !query.layers.contains(r.layer)) {
+                return Err(invalid("tile contains an unrequested layer"));
+            }
+            // Metadata remains charged through its own handle, retained alongside geometry.
+            let reply = ViewReply::Tile(ReplyHandle::new(
+                TileReply {
+                    metadata: metadata.clone(),
+                    tile,
+                },
+                credit,
+                stamp,
+            ));
+            self.expected.remove(&id);
+            return Ok(Some((id, Ok(reply))));
+        }
+        if expected.metadata.is_some() {
+            return Err(invalid("duplicate tile metadata response"));
+        }
+        let raw = match rpc::decode_response(&frame.payload, id.0, &self.limits)? {
+            Response::Failure(error) => {
+                self.expected.remove(&id);
+                return Ok(Some((id, Err(ReplyHandle::new(error, credit, stamp)))));
+            }
+            Response::Success(raw) => raw,
+        };
+        macro_rules! typed {
+            ($ty:ty) => {{
+                let value: $ty = serde_json::from_str(raw.get()).map_err(|e| {
+                    invalid(&format!(
+                        "invalid response result at line {}, column {}",
+                        e.line(),
+                        e.column()
+                    ))
+                })?;
+                value
+            }};
+        }
+        let reply = match &expected.request {
+            Expectation::Hello => {
+                let v = typed!(HelloResponse);
+                v.version.validate(&self.limits)?;
+                v.limits.validate_config()?;
+                if v.key.is_some_and(|key| key.session != v.session) {
+                    return Err(invalid("hello key does not match session"));
+                }
+                self.limits.negotiate(&v.limits)?;
+                self.budget.restrict(self.limits.cache_bytes)?;
+                self.session = Some(v.session);
+                ViewReply::Hello(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::AcquireLatest => {
+                let v = typed!(Lease);
+                if self.session.is_some_and(|session| v.key.session != session) {
+                    return Err(invalid("lease session does not match hello"));
+                }
+                if v.lease.0 == 0 || v.idle_ms == 0 || v.idle_ms > self.limits.lease_idle_ms {
+                    return Err(invalid("invalid lease id or idle duration"));
+                }
+                ViewReply::Lease(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::TileQuery(q) => {
+                let v = typed!(QueryResult<TileMetadata>);
+                check_key(q.key, &v)?;
+                check_cursor(v.next.as_ref(), &self.limits)?;
+                if v.data.unavailable_layers.len() > 9 {
+                    return Err(invalid("too many unavailable tile layers"));
+                }
+                for layer in &v.data.unavailable_layers {
+                    check_string(&layer.reason, &self.limits)?;
+                    if !q.layers.contains(layer.layer) {
+                        return Err(invalid("unavailable layer was not requested"));
+                    }
+                }
+                expected.metadata = Some(ReplyHandle::new(v, credit, stamp));
+                return Ok(None);
+            }
+            Expectation::PropertiesQuery(q) => {
+                let v = typed!(QueryResult<PropertyPage>);
+                check_key(q.key, &v)?;
+                check_cursor(v.next.as_ref(), &self.limits)?;
+                if v.data.object != q.object {
+                    return Err(invalid("property object does not match request"));
+                }
+                check_count(v.data.properties.len(), q.limit, &self.limits)?;
+                for p in &v.data.properties {
+                    match p {
+                        Property::Name(name)
+                        | Property::Master(
+                            PropertyMaster::Module { name, .. }
+                            | PropertyMaster::LibraryCell { name, .. },
+                        ) => check_string(name, &self.limits)?,
+                        _ => (),
+                    }
+                }
+                ViewReply::Properties(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::HierarchyQuery(q) => {
+                let v = typed!(QueryResult<Vec<SelectionObject>>);
+                check_selection(q.key, q.limit, &v, &self.limits)?;
+                ViewReply::Hierarchy(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::SearchQuery(q) => {
+                let v = typed!(QueryResult<Vec<SelectionObject>>);
+                check_selection(q.key, q.limit, &v, &self.limits)?;
+                ViewReply::Search(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::NetQuery(q) => {
+                let v = typed!(QueryResult<NetPage>);
+                check_key(q.key, &v)?;
+                check_cursor(v.next.as_ref(), &self.limits)?;
+                if v.data.net != q.net {
+                    return Err(invalid("net object does not match request"));
+                }
+                check_count(v.data.endpoints.len(), q.limit, &self.limits)?;
+                if v.data.connections.len() as u64 > self.limits.tile_records {
+                    return Err(invalid("net connection count exceeds limit"));
+                }
+                for endpoint in &v.data.endpoints {
+                    check_string(&endpoint.name, &self.limits)?;
+                }
+                ViewReply::Net(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::RenewLease(_) | Expectation::ReleaseLease(_) => {
+                typed!(());
+                ViewReply::Unit(ReplyHandle::new((), credit, stamp))
+            }
+            Expectation::CancelQuery => {
+                ViewReply::Cancelled(ReplyHandle::new(typed!(bool), credit, stamp))
+            }
+            Expectation::CommandRequest(_) | Expectation::Undo(_) | Expectation::Redo(_) => {
+                ViewReply::Command(ReplyHandle::new(typed!(CommandResponse), credit, stamp))
+            }
+            Expectation::TimingQuery(_) | Expectation::HistoryQuery(_) => {
+                return Err(invalid("unavailable method returned success"));
+            }
+        };
+        self.expected.remove(&id);
+        Ok(Some((id, Ok(reply))))
+    }
+    /// # Errors
+    /// Reports partial framing and an absent binary half at EOF.
+    pub fn finish(&self) -> Result<(), ViewError> {
+        if self.header_len != 0 {
+            return Err(ViewError::new(ErrorKind::Parse, "truncated frame at EOF"));
+        }
+        self.frames.finish()?;
+        if self.expected.values().any(|e| e.metadata.is_some()) {
+            return Err(ViewError::new(
+                ErrorKind::Parse,
+                "incomplete tile response at EOF",
+            ));
+        }
+        Ok(())
+    }
+}
+fn invalid(message: &str) -> ViewError {
+    ViewError::new(ErrorKind::InvalidRequest, message)
+}
+fn check_key<T>(key: ViewKey, value: &QueryResult<T>) -> Result<(), ViewError> {
+    if value.key != key {
+        return Err(invalid("response key does not match request"));
+    }
+    Ok(())
+}
+fn check_string(value: &str, limits: &Limits) -> Result<(), ViewError> {
+    if value.len() as u64 > limits.string_bytes {
+        return Err(ViewError::new(
+            ErrorKind::ResourceExhausted,
+            "response string exceeds string limit",
+        ));
+    }
+    Ok(())
+}
+fn check_cursor(cursor: Option<&crate::request::Cursor>, limits: &Limits) -> Result<(), ViewError> {
+    if let Some(cursor) = cursor {
+        check_string(&cursor.0, limits)?;
+    }
+    Ok(())
+}
+fn check_count(count: usize, requested: u32, limits: &Limits) -> Result<(), ViewError> {
+    if count as u64 > u64::from(requested).min(limits.page_server_max) {
+        return Err(ViewError::new(
+            ErrorKind::ResourceExhausted,
+            "response page exceeds requested limit",
+        ));
+    }
+    Ok(())
+}
+fn check_selection(
+    key: ViewKey,
+    limit: u32,
+    v: &QueryResult<Vec<SelectionObject>>,
+    limits: &Limits,
+) -> Result<(), ViewError> {
+    check_key(key, v)?;
+    check_cursor(v.next.as_ref(), limits)?;
+    check_count(v.data.len(), limit, limits)?;
+    for row in &v.data {
+        check_string(&row.name, limits)?;
+        if let ObjectPath::Available { path } = &row.path {
+            check_string(path, limits)?;
+        }
+        if let ObjectGeometry::Available { bounds } = &row.geometry
+            && (bounds[0] > bounds[2] || bounds[1] > bounds[3])
+        {
+            return Err(invalid("selection geometry has inverted bounds"));
+        }
+    }
+    Ok(())
+}
+pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
+    Expectation::from_request(request).key()
+}

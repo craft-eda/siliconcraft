@@ -3798,6 +3798,7 @@ dependencies = [
  "reedline",
  "sc-api",
  "sc-app",
+ "sc-core",
  "sc-db",
  "sc-io",
  "sc-kernel",

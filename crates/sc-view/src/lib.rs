@@ -1,5 +1,10 @@
 //! Bounded session view wire types.
 
+#[cfg(unix)]
+pub mod cache;
+#[cfg(unix)]
+pub mod client;
+
 pub mod error;
 pub mod identity;
 pub mod limits;

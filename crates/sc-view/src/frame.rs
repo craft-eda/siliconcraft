@@ -99,34 +99,88 @@ impl FrameHeader {
 }
 
 fn validate_json(payload: &[u8], id: u64) -> Result<(), ViewError> {
-    let value: serde_json::Value = serde_json::from_slice(payload)
+    use serde::{
+        Deserialize, Deserializer,
+        de::{MapAccess, Visitor},
+    };
+    use serde_json::value::RawValue;
+    use std::borrow::Cow;
+    #[derive(Default)]
+    struct Fields<'a> {
+        id: Option<&'a RawValue>,
+        version: Option<&'a RawValue>,
+        error: Option<&'a RawValue>,
+        has_result: bool,
+    }
+    impl<'de> Deserialize<'de> for Fields<'de> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct FieldsVisitor;
+            impl<'de> Visitor<'de> for FieldsVisitor {
+                type Value = Fields<'de>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                    let mut fields = Fields::default();
+                    while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                        let value = map.next_value::<&RawValue>()?;
+                        match key.as_ref() {
+                            "id" => fields.id = Some(value),
+                            "jsonrpc" => fields.version = Some(value),
+                            "error" => fields.error = Some(value),
+                            "result" => fields.has_result = true,
+                            _ => (),
+                        }
+                    }
+                    Ok(fields)
+                }
+            }
+            d.deserialize_map(FieldsVisitor)
+        }
+    }
+    #[derive(Deserialize)]
+    struct Failure<'a> {
+        code: i64,
+        #[serde(borrow)]
+        message: Cow<'a, str>,
+    }
+    let raw: &RawValue = serde_json::from_slice(payload)
         .map_err(|_| err(ErrorKind::Parse, "invalid JSON payload"))?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| err(ErrorKind::InvalidRequest, "JSON payload must be an object"))?;
-    match obj.get("id") {
+    if !raw.get().starts_with('{') {
+        return Err(err(
+            ErrorKind::InvalidRequest,
+            "JSON payload must be an object",
+        ));
+    }
+    let obj: Fields<'_> = serde_json::from_slice(payload)
+        .map_err(|_| err(ErrorKind::InvalidRequest, "JSON payload must be an object"))?;
+    match obj.id {
         None if id == 0 => Ok(()),
-        Some(serde_json::Value::Null)
-            if id == 0
-                && obj.get("jsonrpc").and_then(serde_json::Value::as_str) == Some("2.0")
-                && !obj.contains_key("result")
+        Some(raw)
+            if raw.get() == "null"
+                && id == 0
                 && obj
-                    .get("error")
-                    .and_then(serde_json::Value::as_object)
-                    .is_some_and(|error| {
-                        error
-                            .get("code")
-                            .and_then(serde_json::Value::as_i64)
-                            .is_some()
-                            && error
-                                .get("message")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some()
-                    }) =>
+                    .version
+                    .and_then(|v| serde_json::from_str::<Cow<'_, str>>(v.get()).ok())
+                    .as_deref()
+                    == Some("2.0")
+                && !obj.has_result
+                && obj.error.is_some_and(|e| {
+                    serde_json::from_str::<Failure<'_>>(e.get()).is_ok_and(|e| {
+                        let _ = (e.code, e.message);
+                        true
+                    })
+                }) =>
         {
             Ok(())
         }
-        Some(serde_json::Value::String(s)) if id != 0 && *s == id.to_string() => Ok(()),
+        Some(raw)
+            if id != 0
+                && serde_json::from_str::<Cow<'_, str>>(raw.get())
+                    .is_ok_and(|s| s == id.to_string()) =>
+        {
+            Ok(())
+        }
         _ => Err(err(
             ErrorKind::InvalidRequest,
             "JSON id does not match frame request id",

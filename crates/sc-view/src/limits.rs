@@ -116,3 +116,41 @@ pub struct ResolvedLimits {
     pub limits: Limits,
     pub startup_note: Option<String>,
 }
+
+impl Limits {
+    /// Apply stricter negotiated server values without raising caller policy.
+    /// # Errors
+    /// Rejects invalid server settings or inconsistent negotiated relationships.
+    pub fn negotiate(&mut self, server: &Self) -> Result<(), ViewError> {
+        server.validate_config()?;
+        macro_rules! restrict {($($field:ident),+)=>{$(self.$field=self.$field.min(server.$field);)+};}
+        restrict!(
+            frame_bytes,
+            json_bytes,
+            connections,
+            requests_per_client,
+            query_workers,
+            query_queue,
+            view_bytes,
+            lease_per_client,
+            lease_global,
+            lease_idle_ms,
+            lease_renew_ms,
+            cache_bytes,
+            tile_requests,
+            prefetch_requests,
+            page_client_request,
+            page_server_max,
+            string_bytes,
+            tile_records,
+            tile_label_bytes,
+            output_bytes_per_client,
+            transient_entries,
+            transient_bytes,
+            refresh_ms,
+            query_soft_deadline_ms,
+            query_check_visits
+        );
+        self.validate_config()
+    }
+}
