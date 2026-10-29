@@ -7,6 +7,8 @@ members = ["xtask", "crates/*"]
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 # Pure-Rust ln and pow at an exact version, so fits give the same bits on every host.
 libm = { version = "=0.2.16", default-features = false }
+# AIGER 1.9 reader and writer for the equivalence checker (0BSD).
+flussab-aiger = "0.1.1"
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }

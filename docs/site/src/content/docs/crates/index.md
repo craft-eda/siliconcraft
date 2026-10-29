@@ -12,8 +12,10 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 | 0 | [sc-core](/crates/sc-core/), [sc-api](/crates/sc-api/), [sc-alloc-probe](/crates/sc-alloc-probe/) |
 | 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/), [sc-irtext](/crates/sc-irtext/) |
 | 2 | [sc-kernel](/crates/sc-kernel/), [sc-io](/crates/sc-io/), [sc-worker](/crates/sc-worker/), [sc-frontend](/crates/sc-frontend/), [sc-libbuild](/crates/sc-libbuild/) |
-| 3 | [sc-sat](/crates/sc-sat/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/) |
+| 3 | [sc-sat](/crates/sc-sat/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/), [sc-equiv](/crates/sc-equiv/), [sc-equiv-aig](/crates/sc-equiv-aig/), [sc-equiv-rtl](/crates/sc-equiv-rtl/), [sc-equiv-word](/crates/sc-equiv-word/), [sc-equiv-model](/crates/sc-equiv-model/), [sc-equiv-search](/crates/sc-equiv-search/), [sc-equiv-cert](/crates/sc-equiv-cert/) |
 | 4 | [sc-app](/crates/sc-app/) |
 | 5 | [sc-cli](/crates/sc-cli/) |
 
 The command line (`sc-cli`) holds no command logic. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `sc-api`.
+
+The `sc-equiv*` crates form an isolated group: they depend only on each other, on `sc-api`, `sc-core`, `sc-io` and `sc-db`, and on external crates. See [Equivalence](/design/equivalence-check/).

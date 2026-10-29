@@ -19,6 +19,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
+| Certificate | The evidence that a pass is correct: a witness circuit that the pinned certificate checker accepts against `model.aig`, with a checked trace for every cover target. A verdict `equivalent` exists only with an accepted certificate. | `sc_equiv::cert` |
 | Change log | The dirty sets of the epochs a database published last (commits, undo and redo), so that a reader can ask what changed since its epoch. Compaction, a step boundary and loading a checkpoint start it again. | `db::Db::changes_since` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
@@ -35,6 +36,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Construct record | An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error. | `sc_frontend::CONSTRUCTS` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Correlation endpoint | An endpoint whose late slack the timing correlation compares with OpenSTA and OpenROAD: a flip-flop data pin or an output port that the timer times, matched by name; the slack is the worst of rise and fall. | `xtask/src/timing/correlate.rs` |
+| Cover target | A literal of `cover.aig` that is 1 when an output bit of Gold is defined (not x) after step 0. A trace that reaches it shows that the output is not vacuously equivalent. | `sc_equiv_model::miter` |
 | Cut arc | A timing arc that starts a path instead of continuing one, so the timer leaves it out of the levels: the clock-to-output arc of a register and the data-to-output arc of a latch. It is still timed. | `sc_timing::graph::ArcTable::cut` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
@@ -61,6 +63,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
+| Gold | The reference side of an equivalence check: the RTL, read by the own mapping of `sc-equiv-rtl`. Its values carry an x mask per bit. | `sc_equiv_model::ir` |
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Group | A set of instances that belong together, optionally bound to a region. An instance is in at most one group. | `db::GroupTable` |
 | Hang guard | The wall-clock limit of one worker job. Reaching it fails the step and never changes a result. | `worker.hang_guard` |
@@ -68,6 +71,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
 | Identity tuple | The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
+| Impl | The side under check: the netlist or the Word IR. Its values are two-valued; every x source is a free value. | `sc_equiv_model::ir` |
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
@@ -81,6 +85,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
+| Miter | The sequential circuit that holds Gold and Impl side by side with one bad-state literal per output bit, `!(gold_x \| gold_v == impl)`. It is written as `model.aig`. | `sc_equiv_model::miter` |
 | Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
@@ -92,6 +97,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Placement model | The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command. | `place::PlaceModel` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |
+| Refinement semantics | The meaning of an equivalence verdict: Impl must equal Gold wherever Gold is defined, and may take any value where Gold is x. | `sc_equiv_model::miter` |
 | Region | A named set of rectangles: a fence, a guide, an inclusive region (members inside, other cells allowed) or a plain region. Groups can be bound to a region. | `db::RegionTable` |
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
@@ -142,6 +148,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
 | Usable cell | A library cell that synthesis may choose: its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. | `sc_synth::usable` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
+| Witness | A circuit that proves the safety properties of `model.aig` when the pinned certificate checker accepts it. A trace is the other kind of evidence: it shows a difference. | `sc_equiv_search::witness` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
 | Word IR golden | The frozen copy of the Word IR (`word.golden`) that `synth.elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |

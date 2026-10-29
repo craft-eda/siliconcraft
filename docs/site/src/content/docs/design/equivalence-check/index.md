@@ -1,0 +1,55 @@
+---
+title: Equivalence
+description: The isolated crates that check a synthesised design against its RTL, and the rule that keeps them independent.
+---
+
+The equivalence checker is a set of crates named `sc-equiv*`. It decides whether an implementation (a netlist, or the Word IR of the frontend) equals the golden RTL, and it backs every pass with a certificate that an external checker accepts. Its verdict must not depend on the code it checks, so the crates are isolated from the frontend, the Word IR, the Bit IR and synthesis.
+
+## Crates
+
+| Crate | Holds today |
+|---|---|
+| [sc-equiv](/crates/sc-equiv/) | The run API stubs (budgets, `Runner`, verdict, outputs) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
+| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, and the name tables (`NameTable`, `RailMap`). Stubs for the AIGER writer and trace evaluation. |
+| [sc-equiv-rtl](/crates/sc-equiv-rtl/) | Stubs for the slang AST reader, the driver and the mapping modules; the construct table. |
+| [sc-equiv-word](/crates/sc-equiv-word/) | Stubs for the reader of the Word IR text form and its mapping. |
+| [sc-equiv-model](/crates/sc-equiv-model/) | Stubs for the model IR, the x rules, bit-blasting, the miter and the cell models. |
+| [sc-equiv-search](/crates/sc-equiv-search/) | Stubs for the untrusted search. |
+| [sc-equiv-cert](/crates/sc-equiv-cert/) | Stubs for the certificate checker driver and the trace check. |
+
+The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299 and `sc-equiv-model` EQV 0300 to EQV 0399. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the four tables.
+
+```mermaid
+flowchart TD
+  app["sc-app"] --> equiv["sc-equiv"]
+  equiv --> rtl["sc-equiv-rtl"]
+  equiv --> word["sc-equiv-word"]
+  equiv --> model["sc-equiv-model"]
+  equiv --> search["sc-equiv-search"]
+  equiv --> cert["sc-equiv-cert"]
+  equiv --> aig["sc-equiv-aig"]
+  rtl --> model
+  word --> model
+  model --> aig
+  search --> aig
+  group["sc-api, sc-core, sc-io, sc-db"]
+  equiv -.-> group
+  model -.-> group
+```
+
+`sc-equiv-cert` has no arrows out: it depends on no workspace crate.
+
+## Dependency rule
+
+A crate of the group may depend on the other crates of the group that `xtask/layers.toml` lists for it, on external crates that pass `cargo deny`, and on `sc-api`, `sc-core`, `sc-io` and `sc-db`. `sc-mmap` is allowed only as a dependency of `sc-db`. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+
+Forbidden, directly or through any crate: the frontend and the slang worker, the Word IR, the Bit IR, synthesis, the checks and the SAT crate, the kernel and worker crates, the library build, timing, floorplan, placement, the application, the command line and the UI crates.
+
+## Two checks
+
+`cargo xtask layers`, part of `cargo xtask ci`, enforces the rule twice.
+
+1. The dependency closure. For each `sc-equiv*` crate it takes the crate's own normal, build and dev dependencies and the normal and build closure of those. Every workspace crate in it must be a group crate, an allowed crate, or `sc-mmap` reached from `sc-db`. A dev-dependency counts only for the crate itself, so the dev-dependencies of `sc-db` do not. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all. The table is the `[isolated.equiv]` section of `xtask/layers.toml`.
+2. The source scan. It reads the `Cargo.toml` and every `.rs` file under `src`, `tests`, `benches` and `examples` of each group crate, comments and strings included. Every name of the form `sc_...` must be `sc_api`, `sc_core`, `sc_io`, `sc_db` or a group crate (in `sc-equiv-cert` only `sc_equiv_cert`). Every name of the form `sc-...`, which covers paths such as `crates/sc-...`, must name an allowed crate. An `include!`, `include_str!`, `include_bytes!` or `#[path]` must name a plain string literal that stays inside the crate.
+
+Tests seed a forbidden dependency, a dev-dependency, a path through an allowed crate and a forbidden `sc_` path, and require the check to fail.

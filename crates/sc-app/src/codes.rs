@@ -643,10 +643,36 @@ pub struct CrateCodes {
     pub codes: &'static [&'static [CodeInfo]],
 }
 
+/// The code tables of the four `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
+fn equiv_codes() -> Vec<CrateCodes> {
+    vec![
+        CrateCodes {
+            krate: "sc-equiv",
+            about: "The equivalence run (`EQV0001` to `EQV0099`).",
+            codes: &sc_equiv::ALL_CODES[0..1],
+        },
+        CrateCodes {
+            krate: "sc-equiv-rtl",
+            about: "The equivalence RTL mapping (`EQV0100` to `EQV0199`).",
+            codes: &sc_equiv::ALL_CODES[1..2],
+        },
+        CrateCodes {
+            krate: "sc-equiv-word",
+            about: "The equivalence Word IR reader (`EQV0200` to `EQV0299`).",
+            codes: &sc_equiv::ALL_CODES[2..3],
+        },
+        CrateCodes {
+            krate: "sc-equiv-model",
+            about: "The equivalence model (`EQV0300` to `EQV0399`).",
+            codes: &sc_equiv::ALL_CODES[3..4],
+        },
+    ]
+}
+
 /// The codes of every crate that has any, in a fixed order.
 #[must_use]
 pub fn registered() -> Vec<CrateCodes> {
-    vec![
+    let mut all = vec![
         CrateCodes {
             krate: "sc-api",
             about: "Commands, knobs and metrics (`API`).",
@@ -727,5 +753,7 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "The registry and the application (`APP`).",
             codes: &[CODES],
         },
-    ]
+    ];
+    all.splice(all.len() - 1..all.len() - 1, equiv_codes());
+    all
 }

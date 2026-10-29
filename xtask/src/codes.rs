@@ -121,6 +121,10 @@ mod tests {
             ("sc-place", vec!["PLC"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
+            ("sc-equiv", vec!["EQV"]),
+            ("sc-equiv-rtl", vec!["EQV"]),
+            ("sc-equiv-word", vec!["EQV"]),
+            ("sc-equiv-model", vec!["EQV"]),
         ];
         for krate in registered() {
             let want = &prefixes
@@ -138,6 +142,73 @@ mod tests {
                 assert!(want.contains(&letters.as_str()), "{}", c.code.as_str());
             }
         }
+    }
+
+    /// The `EQV` numbers a crate of the equivalence group may use, as an inclusive range.
+    /// `sc-equiv-aig`, `sc-equiv-search` and `sc-equiv-cert` raise no codes and have no range.
+    fn equiv_range(krate: &str) -> Option<(u32, u32)> {
+        match krate {
+            "sc-equiv" => Some((1, 99)),
+            "sc-equiv-rtl" => Some((100, 199)),
+            "sc-equiv-word" => Some((200, 299)),
+            "sc-equiv-model" => Some((300, 399)),
+            _ => None,
+        }
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed, or `None` if it is.
+    fn equiv_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let Some(number) = code.strip_prefix("EQV") else {
+            return krate
+                .starts_with("sc-equiv")
+                .then(|| format!("{code} in {krate} does not have the prefix EQV"));
+        };
+        let Some((lo, hi)) = equiv_range(krate) else {
+            return Some(format!("{krate} may not raise {code}: it has no EQV range"));
+        };
+        match number.parse::<u32>() {
+            Ok(n) if (lo..=hi).contains(&n) => None,
+            _ => Some(format!(
+                "{code} in {krate} is outside EQV{lo:04} to EQV{hi:04}"
+            )),
+        }
+    }
+
+    #[test]
+    fn equiv_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                seen += 1;
+                if let Some(why) = equiv_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        // A code with the prefix lives only in the equivalence crates.
+        for krate in registered() {
+            if !krate.krate.starts_with("sc-equiv") {
+                for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                    assert!(!c.code.as_str().starts_with("EQV"), "{}", c.code.as_str());
+                }
+            }
+        }
+        assert!(seen > 0);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail: synthetic codes outside the ranges.
+        assert!(equiv_out_of_range("sc-equiv", "EQV0001").is_none());
+        assert!(equiv_out_of_range("sc-equiv", "EQV0099").is_none());
+        assert!(equiv_out_of_range("sc-equiv", "EQV0100").is_some());
+        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0099").is_some());
+        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0199").is_none());
+        assert!(equiv_out_of_range("sc-equiv-word", "EQV0300").is_some());
+        assert!(equiv_out_of_range("sc-equiv-model", "EQV0399").is_none());
+        assert!(equiv_out_of_range("sc-equiv-model", "EQV0400").is_some());
+        assert!(equiv_out_of_range("sc-equiv-model", "WRD0300").is_some());
+        assert!(equiv_out_of_range("sc-equiv-search", "EQV0001").is_some());
+        assert!(equiv_out_of_range("sc-equiv-cert", "EQV0001").is_some());
     }
 
     /// Checks that an explanation ends with `Severity: <error|warning|note>.` as its last

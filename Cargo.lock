@@ -3723,6 +3723,7 @@ dependencies = [
  "sc-check",
  "sc-core",
  "sc-db",
+ "sc-equiv",
  "sc-floorplan",
  "sc-frontend",
  "sc-io",
@@ -3836,6 +3837,58 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sc-equiv"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-aig",
+ "sc-equiv-cert",
+ "sc-equiv-model",
+ "sc-equiv-rtl",
+ "sc-equiv-search",
+ "sc-equiv-word",
+]
+
+[[package]]
+name = "sc-equiv-aig"
+version = "0.0.0"
+
+[[package]]
+name = "sc-equiv-cert"
+version = "0.0.0"
+
+[[package]]
+name = "sc-equiv-model"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-aig",
+]
+
+[[package]]
+name = "sc-equiv-rtl"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-model",
+]
+
+[[package]]
+name = "sc-equiv-search"
+version = "0.0.0"
+dependencies = [
+ "sc-equiv-aig",
+]
+
+[[package]]
+name = "sc-equiv-word"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-model",
 ]
 
 [[package]]

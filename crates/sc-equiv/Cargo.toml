@@ -1,0 +1,22 @@
+[package]
+name = "sc-equiv"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Fakes and `fuzz_one` entry points for other crates tests.
+testing = []
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-equiv-aig = { path = "../sc-equiv-aig" }
+sc-equiv-cert = { path = "../sc-equiv-cert" }
+sc-equiv-model = { path = "../sc-equiv-model" }
+sc-equiv-rtl = { path = "../sc-equiv-rtl" }
+sc-equiv-search = { path = "../sc-equiv-search" }
+sc-equiv-word = { path = "../sc-equiv-word" }

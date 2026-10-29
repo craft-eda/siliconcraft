@@ -87,6 +87,11 @@ export default defineConfig({
               ],
             },
             {
+              label: "Equivalence",
+              collapsed: true,
+              items: [{ autogenerate: { directory: "design/equivalence-check" } }],
+            },
+            {
               label: "Library and delay",
               collapsed: true,
               items: [
