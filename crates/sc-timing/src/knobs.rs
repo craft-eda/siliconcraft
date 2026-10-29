@@ -10,7 +10,8 @@ sc_api::knobs! {
         /// How cell delays are computed: `estimate` uses the fitted plane and slew line of each
         /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
-        /// reports. Proposed; not measured.
+        /// reports. Proposed; the design page reports the error of both modes against the
+        /// reference timer on the pinned designs.
         delay_calc: String = "estimate", one_of("estimate", "correlate"), proposed, experimental, semantic;
         /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
         /// Provisional: set from a stand-in placement with our own decision rule, see the design page.
@@ -86,7 +87,8 @@ sc_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
         /// The unit resistance and capacitance are the mean over the lowest this many routing
-        /// layers; 0 uses all of them. Proposed; set by the correlation.
+        /// layers; 0 uses all of them. Proposed; the correlation against the reference timer
+        /// cannot tell which layers the routes will use, see the design page.
         layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
     }
 }

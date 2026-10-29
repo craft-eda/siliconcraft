@@ -29,5 +29,6 @@ flowchart TD
 5. [Steiner trees](/design/timing/steiner-trees/): the routing tree of one net.
 6. [Incremental timing](/design/timing/incremental-timing/): what an edit recomputes.
 7. [Timing correlation references](/design/timing/timing-correlation/): the gate against two open-source timers.
+8. [Timing speed](/design/timing/timing-speed/): the speed targets, the trace format and the knob measurements.
 
 Cell delays come from [Library and delay](/design/library-and-delay/); the SDC file is read by the [SDC reader](/design/formats-and-io/sdc-reader/).

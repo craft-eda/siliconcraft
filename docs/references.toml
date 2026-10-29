@@ -378,6 +378,13 @@ publisher = "Springer"
 year = 2009
 doi = "10.1007/978-0-387-93820-2"
 
+[hit82]
+authors = ["R. B. Hitchcock"]
+title = "Timing Verification and the Timing Analysis Program"
+venue = "DAC"
+year = 1982
+doi = "10.1145/62882.62936"
+
 [sutherland99]
 authors = ["I. Sutherland", "B. Sproull", "D. Harris"]
 title = "Logical Effort: Designing Fast CMOS Circuits"

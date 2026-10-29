@@ -22,7 +22,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 
 Arcs that share one table record or one fit in the library share one packed copy. Each arc keeps the fit and the tables of its own library, so a set with two threshold-voltage libraries needs no global choice.
 
-`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that M1a does not time: recovery and removal (#123), minimum pulse width and non-sequential checks (#124). They stay in the arc list.
+`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that M1a does not time: recovery and removal, minimum pulse width and non-sequential checks. They stay in the arc list.
 
 ### Table lookup (correlate)
 
@@ -178,4 +178,4 @@ The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the 
 - extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
 - a netlist whose drivers stay in their gain range correlates below the shares of "Estimate mode: correlation with the tables";
-- derating (#122) or case analysis (#127) changes the merge of `when` arcs.
+- derating or case analysis changes the merge of `when` arcs.

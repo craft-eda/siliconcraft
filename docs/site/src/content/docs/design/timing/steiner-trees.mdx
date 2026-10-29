@@ -92,7 +92,7 @@ Both knobs are `proposed`. The numbers come from a stand-in placement and from a
 
 ## Revisit when
 
-- The pinned design (#16) and a placer give real net shapes: rerun `measure_pd_tradeoff` on its nets, rewrite the table above and, with an approved rule, mark the knobs `measured`.
-- The correlation work (#7, #15) shows that wire delay error depends on the tree: weigh the path length and the wirelength by their effect on Elmore delay and not equally.
+- The placed pinned designs (`ibex-small` and `cdc-fifo-gray`, placed by `place.global`) give real net shapes: rerun `measure_pd_tradeoff` on their nets, rewrite the table above and, with an approved rule, mark the knobs `measured`.
+- The correlation with the reference timers (see [Timing correlation references](/design/timing/timing-correlation/)) shows that wire delay error depends on the tree: weigh the path length and the wirelength by their effect on Elmore delay and not equally.
 - A net of 5000 pins or more must be built often: add the sparsified neighbour graph and PD-II of Prim-Dijkstra [@pd18] to bring PD from `O(n^2)` to near `O(n log n)`.
 - The tail of FLUTE against BI1S matters: raise the accuracy `A` or break at the best of more pins, and re-measure.

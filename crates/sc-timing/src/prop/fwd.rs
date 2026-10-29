@@ -1,6 +1,9 @@
 //! The forward pass: arrival times and slews.
 //!
-//! One level at a time. The vertices of a level are computed in parallel by
+//! One level at a time, the levelised order of Hitchcock (HIT82, "Timing Verification and the
+//! Timing Analysis Program", DAC 1982): the blocks are processed in level order, a block being
+//! in level k when the longest path back to a primary input has k blocks. The split of a level
+//! over threads and its barrier are the timer's own. The vertices of a level are computed in parallel by
 //! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels. At the barrier of
 //! the level the new tags are interned in sorted order, the per-vertex counts of tag slots are
 //! scanned into offsets (`exclusive_scan`) and the values are written in the order the level
