@@ -21,30 +21,30 @@ The memory of a row is `max_rss_mib`: `ru_maxrss` of `getrusage(RUSAGE_CHILDREN)
 
 ## Results
 
-The sweep `20261028T233548Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`) reads every variant with its Slang options. Its baseline, `20261028T233659Z-sc-elaborate`, is the same command with `--no-slang-options` (`slang_args_applied` is false in every row). Both ran at the commit named in the file with a clean tree (the baseline on the commit that holds the first result file), with time limit 1800 s and memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 21 to 31 for the first and 18 to 21 for the baseline, from other jobs, so the times are noisy. 20 variants ran in each; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`, and s and MiB are of the sweep with options. The `sc` columns are `ok` or the first error code. Both sweeps read the text between `translate_off` and `translate_on` comments as `read_slang` does (skipped) and define `SYNTHESIS`.
+The sweep `20261029T003338Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`) reads every variant with its Slang options. Its baseline, `20261029T003451Z-sc-elaborate`, is the same command with `--no-slang-options` (`slang_args_applied` is false in every row). Both ran at the commit named in the file with a clean tree (the baseline on the commit that holds the first result file), with time limit 1800 s and memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 31 to 44 for the first and 28 to 35 for the baseline, from other jobs, so the times are noisy. 20 variants ran in each; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`, and s and MiB are of the sweep with options. The `sc` columns are `ok` or the first error code. Both sweeps read the text between `translate_off` and `translate_on` comments as `read_slang` does (skipped) and define `SYNTHESIS`.
 
 | Variant | Estimate | Baseline | With options | s | MiB | Ops |
 | --- | ---: | --- | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | `RTL0401` | `RTL0256` | 12.6 | 490 |  |
-| `cheshire.default` | 500k | `RTL0401` | `RTL0302` | 3.0 | 425 |  |
-| `cv32e40p.default` | 20k | `RTL0221` | `RTL0221` | 0.4 | 63 |  |
-| `cva6.default` | 200k | `RTL0221` | `RTL0221` | 18.3 | 229 |  |
-| `cvfpu.fp32_fma` | 10k | ok | ok | 0.1 | 35 | 1072 |
-| `cvfpu.full` | 200k | ok | ok | 1.2 | 225 | 74072 |
-| `ibex.minimal` | 20k | ok | ok | 0.2 | 59 | 9943 |
-| `ibex.full` | 500k | `RTL0202` | `RTL0202` | 0.3 | 87 |  |
+| `ara.default` | 1M | `RTL0401` | `RTL0256` | 9.3 | 492 |  |
+| `cheshire.default` | 500k | `RTL0401` | `RTL0302` | 1.7 | 441 |  |
+| `cv32e40p.default` | 20k | `RTL0221` | `RTL0221` | 0.3 | 63 |  |
+| `cva6.default` | 200k | `RTL0221` | `RTL0221` | 16.9 | 227 |  |
+| `cvfpu.fp32_fma` | 10k | ok | ok | 0.9 | 35 | 1072 |
+| `cvfpu.full` | 200k | ok | ok | 5.7 | 225 | 74072 |
+| `ibex.minimal` | 20k | ok | ok | 0.4 | 59 | 9943 |
+| `ibex.full` | 500k | `RTL0202` | `RTL0202` | 0.5 | 87 |  |
 | `ita.default` | 500k | `RTL0302` | `RTL0302` | 0.1 | 41 |  |
-| `mempool.minpool` | 1M | `RTL0206` | `RTL0206` | 6.3 | 169 |  |
-| `nvdla.top` | 1M | `RTL0401` | `RTL0210` | 2.6 | 429 |  |
-| `opope.default` | 500k | `RTL0302` | `RTL0302` | 0.2 | 83 |  |
-| `pulp_c910.default` | 1M | `RTL0221` | `RTL0221` | 6.3 | 728 |  |
-| `redmule.default` | 5M | `RTL0401` | `RTL0302` | 1.3 | 435 |  |
+| `mempool.minpool` | 1M | `RTL0206` | `RTL0206` | 8.6 | 169 |  |
+| `nvdla.top` | 1M | `RTL0401` | `RTL0210` | 3.3 | 429 |  |
+| `opope.default` | 500k | `RTL0302` | `RTL0302` | 0.3 | 83 |  |
+| `pulp_c910.default` | 1M | `RTL0221` | `RTL0221` | 8.2 | 747 |  |
+| `redmule.default` | 5M | `RTL0401` | `RTL0302` | 2.1 | 435 |  |
 | `serial_link.default` | 10k | ok | ok | 0.3 | 37 | 61920 |
-| `snitch_cluster.minimal` | 1M | `RTL0302` | `RTL0302` | 1.0 | 336 |  |
-| `snitch_cluster.default` | 2M | `RTL0302` | `RTL0302` | 2.3 | 360 |  |
-| `snitch_cluster.default_latch` | 2M | `RTL0302` | `RTL0302` | 2.3 | 361 |  |
-| `spatz.default` | 2M | `RTL0302` | `RTL0302` | 1.2 | 256 |  |
-| `spi_host.default` | 20k | ok | ok | 0.9 | 72 | 215808 |
+| `snitch_cluster.minimal` | 1M | `RTL0302` | `RTL0302` | 1.5 | 337 |  |
+| `snitch_cluster.default` | 2M | `RTL0302` | `RTL0302` | 2.5 | 385 |  |
+| `snitch_cluster.default_latch` | 2M | `RTL0302` | `RTL0302` | 5.7 | 387 |  |
+| `spatz.default` | 2M | `RTL0302` | `RTL0302` | 1.3 | 261 |  |
+| `spi_host.default` | 20k | ok | ok | 1.2 | 72 | 215808 |
 
 Both sweeps elaborate 5 of the 20 (status counts: `ok` 5, `error` 15; no `worker_error`, `timeout`, `memory_cap` or `crash`; no process was left over after any run). The five Word IRs are byte-identical with and without the options (same SHA-256 in both sweeps).
 
@@ -64,7 +64,7 @@ Our failures with the options, by kind (a variant counts once per kind; the coun
 - Unsupported constructs (`RTL0302`), 8 variants: `expression/streaming concatenation` 4, `expression/string literal` 4, `hierarchy/hierarchical name` 3, `hierarchy/interface port connection` 3, `interface/interface instance` 3.
 - Slang errors: none. Without the options there are 4 variants with `RTL0401` (`NoImplicitConversion` 3, `UsedBeforeDeclared` 1, `MissingTimeScale` 1 with `ErrorLimitReached`).
 - Lowering errors, 8 variants (a variant counts once per code): `RTL0221` (reset branch with an `if` or a loop, `cv32e40p.default`, `cva6.default`, `pulp_c910.default`), `RTL0256` (`ara.default`, `cva6.default`, `mempool.minpool`, `pulp_c910.default`), `RTL0210` (`cva6.default`, `nvdla.top`), `RTL0206` (`mempool.minpool`), `RTL0202` (`ibex.full`: two equal constant `assign`s to one `logic` from a generate loop, which IEEE 1800 forbids for a variable [@ieee1800-2023, clause 6.5]).
-- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 19 s and 728 MiB, because each stops at its first failing stage.
+- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 17 s and 747 MiB, because each stops at its first failing stage.
 
 `spi_host.default` has 215808 ops and 4909 registers for a package estimate of 20k cells; the reason is not yet known.
 
