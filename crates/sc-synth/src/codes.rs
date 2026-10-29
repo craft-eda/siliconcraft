@@ -81,6 +81,21 @@ pub const SYN0406: Code = Code::error("SYN0406");
 /// Only special-purpose cells cover a node.
 pub const SYN0407: Code = Code::error("SYN0407");
 
+/// A literal that a cell pin or a port reads has no driver in the cover.
+pub const SYN0501: Code = Code::error("SYN0501");
+/// A tri-state cell has no pins the netlist can connect.
+pub const SYN0502: Code = Code::error("SYN0502");
+/// A cell of the Bit IR is not a fixed cell and has no pin names.
+pub const SYN0503: Code = Code::error("SYN0503");
+/// The cover or the sequential mapping does not match the Bit IR.
+pub const SYN0504: Code = Code::error("SYN0504");
+/// The design has a netlist already.
+pub const SYN0505: Code = Code::error("SYN0505");
+/// The design has no Bit IR to map.
+pub const SYN0506: Code = Code::error("SYN0506");
+/// The design has no library set to map with.
+pub const SYN0507: Code = Code::error("SYN0507");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -290,5 +305,40 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0407,
         summary: "only special-purpose cells cover a node",
         explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0501,
+        summary: "a pin reads a literal that nothing drives",
+        explanation: "The netlist writer connects a pin of a cell, an instance or a port to the net of the literal it reads, and no cell, wire, source or constant of the cover implements that literal. The cover covers every literal that `SeqMap::demands` lists, so this is a fault of the mapping and not of the design. The message names the module, the consumer and the literal. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0502,
+        summary: "a tri-state cell has pins the netlist cannot connect",
+        explanation: "A tri-state port node is bound to a library cell, and the cell has no output that is a buffer of one input with a three-state condition on one other pin. The netlist connects the data, the enable and the output by those pins. The enable pin is driven by the enable or its complement, as the three-state condition says. The message names the module, the port and the cell. Load a library whose three-state cell has that shape. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0503,
+        summary: "a cell of the Bit IR has no pin names",
+        explanation: "The Bit IR holds a cell that is not a fixed cell (a full adder, a half adder or a 4:2 compressor). Only a fixed cell keeps its pins by master pin index, so the netlist cannot connect any other kind. Lowering does not make them. The message names the module and the kind. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0504,
+        summary: "the cover or the sequential mapping does not match the Bit IR",
+        explanation: "The netlist writer found a module with no cover, a flop, latch or clock gate with no binding, a gate whose input count differs from the input pins of its cell, a pin index the cell does not have, or a port bit that does not fit a bit index. The passes before it agree on these by construction, so this is a fault of the caller. The message names the module and the object. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0505,
+        summary: "the design has a netlist already",
+        explanation: "The design holds a module, so the mapped netlist cannot be written next to it. Mapping makes the netlist of the Bit IR and nothing else; it does not merge into a netlist read from a file. Start from a design without a netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0506,
+        summary: "the design has no Bit IR to map",
+        explanation: "`synth.map` maps the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0507,
+        summary: "the design has no library set to map with",
+        explanation: "`synth.map` chooses cells from the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
 ];

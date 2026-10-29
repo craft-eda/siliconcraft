@@ -86,13 +86,25 @@ impl SeqMap {
     /// element order.
     #[must_use]
     pub fn demands(&self, ir: &BitIr, m: BModuleId) -> Vec<Lit> {
+        self.demands_with(ir, m, |_, l| l)
+    }
+
+    /// As [`SeqMap::demands`], with `adjust` applied to every output of `comb_cut` that stays
+    /// (the netlist uses it for the enable pin of a three-state cell that is active low).
+    #[must_use]
+    pub fn demands_with(
+        &self,
+        ir: &BitIr,
+        m: BModuleId,
+        adjust: impl Fn(&CutPoint, Lit) -> Lit,
+    ) -> Vec<Lit> {
         let mut out: Vec<Lit> = comb_cut(ir, m)
             .outputs
             .into_iter()
             .filter(
                 |(p, _)| !matches!(p, CutPoint::Seq { seq, .. } if self.binding(*seq).is_some()),
             )
-            .map(|(_, l)| l)
+            .map(|(p, l)| adjust(&p, l))
             .collect();
         out.extend(
             self.bindings

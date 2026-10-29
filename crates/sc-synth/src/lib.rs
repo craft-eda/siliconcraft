@@ -6,7 +6,8 @@
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
-//! - [`map`]: priority cuts of the Bit IR and their matches to library cells.
+//! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
+//!   sequential mapping and the mapped netlist.
 //! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the `abc` worker.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
@@ -27,8 +28,9 @@ pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt};
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
 pub use map::{
-    Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, PinBind, SeqBinding, SeqMap, cover,
-    cover_demands, cover_passes, cut_matches, enumerate, enumerate_priced, map_seq, map_seq_within,
+    Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, MapOpts, Mapped, NetlistStats,
+    PinBind, SeqBinding, SeqMap, cover, cover_demands, cover_passes, cut_matches, enumerate,
+    enumerate_priced, map_design, map_seq, map_seq_within, reg_name, write,
 };
 pub use matchlib::{
     AreaEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,

@@ -1,10 +1,88 @@
 //! Technology mapping: priority cuts of the Bit IR, their matches to library cells, the
-//! cover of a module for minimum area and the mapping of flops, latches and clock gates.
+//! cover of a module for minimum area, the mapping of flops, latches and clock gates and the
+//! mapped netlist.
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, MAX_NODES};
+use sc_db::{LibSet, Txn};
 
 pub mod cover;
 pub mod cuts;
+pub mod netlist;
 pub mod seq;
 
 pub use cover::{Cover, Gate, cover, cover_demands, cover_passes};
 pub use cuts::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
+pub use netlist::{NetlistStats, reg_name, write};
 pub use seq::{DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, map_seq, map_seq_within};
+
+use crate::matchlib::MatchLib;
+
+/// The options of [`map_design`].
+#[derive(Clone, Copy, Debug)]
+pub struct MapOpts {
+    /// The most inputs of a cut (2 to 6).
+    pub cut_size: u8,
+    /// The most cuts kept per node.
+    pub priority_cuts: u16,
+    /// The most nodes a Bit IR holds while mapping, at most `MAX_NODES`. The sequential mapping
+    /// checks its worst case against it before it edits a module.
+    pub node_limit: u32,
+}
+
+impl Default for MapOpts {
+    fn default() -> Self {
+        MapOpts {
+            cut_size: 6,
+            priority_cuts: 8,
+            node_limit: MAX_NODES,
+        }
+    }
+}
+
+/// What [`map_design`] made.
+#[derive(Clone, Debug, Default)]
+pub struct Mapped {
+    /// The counts and areas of the netlist.
+    pub stats: NetlistStats,
+    /// The notes of the sequential mapping.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
+///
+/// For each module in ID order: [`map_seq`] on a working copy (the logic a cell lacks becomes
+/// new nodes of the copy), the priority cuts, and the cover of the literals that
+/// [`netlist::demands`] lists. Then [`write()`] writes all modules. The node budget that
+/// `map_seq_within` reserves is the budget of the whole pass: the cover and the writer add no
+/// node. `ir` is not changed; the transaction is left as it is on error and the caller drops
+/// it.
+///
+/// # Errors
+/// The errors of [`map_seq_within`], [`cover_demands`], [`netlist::demands`] and [`write()`].
+pub fn map_design(
+    ir: &BitIr,
+    lib: &MatchLib,
+    libs: &LibSet,
+    opts: &MapOpts,
+    txn: &mut Txn<'_>,
+) -> Result<Mapped, Vec<Diagnostic>> {
+    let mut work = ir.clone();
+    let mut covers: Vec<(BModuleId, Cover)> = Vec::new();
+    let mut merged = SeqMap::default();
+    for m in ir.modules() {
+        let map = map_seq_within(&mut work, m, lib, opts.node_limit)?;
+        let cuts = enumerate_priced(&work, m, opts.cut_size, opts.priority_cuts, lib);
+        let demands = netlist::demands(&work, m, &map, libs).map_err(|d| vec![d])?;
+        let cover = cover_demands(&work, m, &cuts, lib, 2, &demands).map_err(|d| vec![d])?;
+        covers.push((m, cover));
+        merged.notes.extend(map.notes);
+        merged.bindings.extend(map.bindings);
+    }
+    merged.bindings.sort_by_key(|b| b.seq.raw());
+    let stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
+    Ok(Mapped {
+        stats,
+        notes: merged.notes,
+    })
+}
