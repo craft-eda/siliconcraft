@@ -1,0 +1,28 @@
+//! Self-checks of Bit IR by simulation and SAT sweeping.
+//!
+//! - [`mod@patterns`] holds random input patterns, 64 per word (`SplitMix64`).
+//! - [`cut`] holds the combinational cut of a module, and the pairing of two cuts by key.
+//! - [`sim`] holds bit-parallel simulation of a cut.
+//! - [`cnf`] holds the Tseitin encoding of cones, built lazily.
+//! - [`sweep`] holds simulation classes, then SAT on candidate pairs, then the output pairs.
+//! - [`knobs`] holds `CheckKnobs`.
+//! - [`codes`] holds the `CHK` diagnostic codes.
+//!
+//! These checks look at our own work inside the synthesis passes. They are never the
+//! verdict; sign-off is the external checker.
+
+pub mod cnf;
+pub mod codes;
+pub mod cut;
+pub mod knobs;
+pub mod patterns;
+pub mod sim;
+pub mod sweep;
+
+pub use cnf::Encoder;
+pub use codes::{CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CODES};
+pub use cut::{Cut, CutPoint, Pair, Pairs, SeqPin, TriPin, comb_cut, id_key, pair};
+pub use knobs::CheckKnobs;
+pub use patterns::{Patterns, patterns};
+pub use sim::{Values, simulate};
+pub use sweep::{CheckOpts, CheckReport, OutStatus, check_comb};

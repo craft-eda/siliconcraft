@@ -3720,6 +3720,7 @@ dependencies = [
  "rayon",
  "sc-api",
  "sc-bit",
+ "sc-check",
  "sc-core",
  "sc-db",
  "sc-floorplan",
@@ -3755,6 +3756,17 @@ dependencies = [
  "sc-db",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-check"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-bit",
+ "sc-core",
+ "sc-kernel",
+ "sc-sat",
 ]
 
 [[package]]

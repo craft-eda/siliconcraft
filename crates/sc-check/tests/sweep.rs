@@ -1,0 +1,647 @@
+//! Tests of the self-check: pairing, simulation, encoding and sweeping.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests unwrap, widths are small, and a, b, x, y name the circuits"
+)]
+
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use sc_check::{
+    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CheckOpts, CutPoint, OutStatus, Pairs,
+    Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
+};
+use sc_core::id::LibCellId;
+use sc_kernel::{Job, determinism_check};
+use sc_sat::{BatSolver, Budget};
+
+// ---- builders ----
+
+fn or(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Lit {
+    ir.and(m, a.not(), b.not(), None).unwrap().not()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Adder {
+    Ripple,
+    Sklansky,
+}
+
+/// An 8-bit adder without carry in: inputs `a[0..8]`, `b[0..8]`, outputs `s[0..8]`, `cout[0]`.
+/// `or_at` replaces the sum XOR of that bit by an OR.
+fn adder(kind: Adder, or_at: Option<usize>) -> (BitIr, BModuleId) {
+    const W: usize = 8;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("add");
+    let a: Vec<Lit> = (0..W)
+        .map(|i| ir.add_input(m, "a", i as u32).unwrap())
+        .collect();
+    let b: Vec<Lit> = (0..W)
+        .map(|i| ir.add_input(m, "b", i as u32).unwrap())
+        .collect();
+    let p: Vec<Lit> = (0..W)
+        .map(|i| ir.xor(m, a[i], b[i], None).unwrap())
+        .collect();
+    let g: Vec<Lit> = (0..W)
+        .map(|i| ir.and(m, a[i], b[i], None).unwrap())
+        .collect();
+    // carry[i] is the carry into bit i; carry[W] is the carry out.
+    let mut carry = [Lit::FALSE; W + 1];
+    match kind {
+        Adder::Ripple => {
+            for i in 0..W {
+                let t = ir.and(m, carry[i], p[i], None).unwrap();
+                carry[i + 1] = or(&mut ir, m, g[i], t);
+            }
+        }
+        Adder::Sklansky => {
+            let (mut gg, mut pp) = (g.clone(), p.clone());
+            for l in 0..3 {
+                let (og, op) = (gg.clone(), pp.clone());
+                for i in 0..W {
+                    if (i >> l) & 1 == 1 {
+                        let j = ((i >> l) << l) - 1;
+                        let t = ir.and(m, op[i], og[j], None).unwrap();
+                        gg[i] = or(&mut ir, m, og[i], t);
+                        pp[i] = ir.and(m, op[i], op[j], None).unwrap();
+                    }
+                }
+            }
+            carry[1..].copy_from_slice(&gg);
+        }
+    }
+    for i in 0..W {
+        let s = if or_at == Some(i) {
+            or(&mut ir, m, p[i], carry[i])
+        } else {
+            ir.xor(m, p[i], carry[i], None).unwrap()
+        };
+        ir.add_output(m, "s", i as u32, s).unwrap();
+    }
+    ir.add_output(m, "cout", 0, carry[W]).unwrap();
+    (ir, m)
+}
+
+fn opts() -> CheckOpts {
+    CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(100_000),
+        seed: 11,
+    }
+}
+
+fn paired(a: &(BitIr, BModuleId), b: &(BitIr, BModuleId)) -> Pairs {
+    let (ka, kb) = (id_key(&a.0), id_key(&b.0));
+    pair(&comb_cut(&a.0, a.1), &comb_cut(&b.0, b.1), &ka, &kb).unwrap()
+}
+
+fn run(a: &(BitIr, BModuleId), b: &(BitIr, BModuleId), o: &CheckOpts) -> sc_check::CheckReport {
+    let pairs = paired(a, b);
+    let mut solver = BatSolver::new();
+    check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap()
+}
+
+fn status(r: &sc_check::CheckReport, p: CutPoint) -> &OutStatus {
+    &r.outputs
+        .iter()
+        .find(|o| o.0 == p)
+        .expect("output present")
+        .1
+}
+
+fn port(x: &(BitIr, BModuleId), name: &str, bit: u32) -> CutPoint {
+    let ir = &x.0;
+    let cut = comb_cut(ir, x.1);
+    cut.outputs
+        .iter()
+        .chain(&cut.inputs)
+        .map(|o| o.0)
+        .find(
+            |p| matches!(p, CutPoint::Port { name: n, bit: b } if ir.str(*n) == name && *b == bit),
+        )
+        .expect("port present")
+}
+
+/// Whether the two outputs of `pairs` differ when the cex is replayed through `simulate`.
+fn replay_differs(
+    a: &(BitIr, BModuleId),
+    b: &(BitIr, BModuleId),
+    pairs: &Pairs,
+    out: usize,
+    cex: &[(CutPoint, bool)],
+) -> bool {
+    assert_eq!(cex.len(), pairs.inputs.len());
+    for (c, p) in cex.iter().zip(&pairs.inputs) {
+        assert_eq!(c.0, p.a.0, "the cex names inputs in pair order");
+    }
+    let bits: Vec<bool> = cex.iter().map(|c| c.1).collect();
+    let pats = Patterns::from_bits(&bits);
+    let cut = |side: usize| sc_check::Cut {
+        inputs: pairs
+            .inputs
+            .iter()
+            .map(|p| if side == 0 { p.a } else { p.b })
+            .collect(),
+        outputs: Vec::new(),
+    };
+    let va = simulate(&a.0, a.1, &cut(0), &pats).unwrap();
+    let vb = simulate(&b.0, b.1, &cut(1), &pats).unwrap();
+    va.bit(pairs.outputs[out].a.1, 0).unwrap() != vb.bit(pairs.outputs[out].b.1, 0).unwrap()
+}
+
+// ---- tests ----
+
+#[test]
+fn ripple_vs_prefix_adder_equal() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let r = run(&a, &b, &opts());
+    assert_eq!(r.outputs.len(), 9);
+    assert!(r.outputs.iter().all(|o| o.1 == OutStatus::Equal), "{r:?}");
+    assert!(!r.exhausted);
+    assert!(r.all_equal());
+    assert_eq!(r.diagnostics(&id_key(&a.0)), Vec::new());
+}
+
+#[test]
+fn one_gate_swapped_differs() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Ripple, Some(5));
+    let pairs = paired(&a, &b);
+    // Few patterns, so that at least one output falls to SAT; many, so that one is found by
+    // simulation. Both paths must give a replayable counterexample.
+    for words in [1, 16] {
+        let o = CheckOpts {
+            sim_words: words,
+            ..opts()
+        };
+        let r = run(&a, &b, &o);
+        let bad = port(&a, "s", 5);
+        for (k, (point, st)) in r.outputs.iter().enumerate() {
+            if *point == bad {
+                let OutStatus::Differs(cex) = st else {
+                    panic!("s[5] should differ, got {st:?}");
+                };
+                assert!(replay_differs(&a, &b, &pairs, k, cex));
+            } else {
+                assert_eq!(*st, OutStatus::Equal, "{point:?}");
+            }
+        }
+        let diags = r.diagnostics(&id_key(&a.0));
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code().as_str(), CHK0001.as_str());
+        assert!(
+            diags[0].message.contains("output `s[5]` differs"),
+            "{}",
+            diags[0].message
+        );
+        assert!(
+            diags[0].message.contains("counterexample: a[0]="),
+            "{}",
+            diags[0].message
+        );
+    }
+}
+
+#[test]
+fn xor_complement_edges() {
+    let build = |flip_a: bool, flip_b: bool, out_flip: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("x");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let (a, b) = (
+            if flip_a { a.not() } else { a },
+            if flip_b { b.not() } else { b },
+        );
+        let y = ir.xor(m, a, b, None).unwrap();
+        ir.add_output(m, "y", 0, if out_flip { y.not() } else { y })
+            .unwrap();
+        (ir, m)
+    };
+    // a ^ b == !a ^ !b == !(!a ^ b) == !(a ^ !b).
+    let reference = build(false, false, false);
+    for (fa, fb, fo) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let r = run(&reference, &build(fa, fb, fo), &opts());
+        assert!(r.all_equal(), "{fa} {fb} {fo}: {r:?}");
+    }
+    // One complement too many differs, and the counterexample is any input.
+    for (fa, fb, fo) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let r = run(&reference, &build(fa, fb, fo), &opts());
+        let y = port(&reference, "y", 0);
+        assert!(
+            matches!(status(&r, y), OutStatus::Differs(c) if c.len() == 2),
+            "{r:?}"
+        );
+    }
+}
+
+#[test]
+fn unpaired_point_is_chk0101() {
+    let one = |extra: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = if extra {
+            ir.add_input(m, "b", 0).unwrap()
+        } else {
+            a
+        };
+        let y = ir.and(m, a, b, None).unwrap();
+        ir.add_output(m, "y", 0, y).unwrap();
+        (ir, m)
+    };
+    let (a, b) = (one(true), one(false));
+    let cut_a = comb_cut(&a.0, a.1);
+    let cut_b = comb_cut(&b.0, b.1);
+    let err = pair(&cut_a, &cut_b, &id_key(&a.0), &id_key(&b.0)).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0101.as_str());
+    assert!(
+        err.message.contains("input `b[0]` of the first circuit"),
+        "{}",
+        err.message
+    );
+    // Swapped, the second circuit has the extra point.
+    let err = pair(&cut_b, &cut_a, &id_key(&b.0), &id_key(&a.0)).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0101.as_str());
+    assert!(
+        err.message.contains("input `b[0]` of the second circuit"),
+        "{}",
+        err.message
+    );
+    // A point without a key is also unpaired.
+    let nokey = |_: &CutPoint| None;
+    let err = pair(&cut_a, &cut_a, &nokey, &id_key(&a.0)).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0101.as_str());
+    assert!(err.message.contains("has no key"), "{}", err.message);
+    // Two points with one key are ambiguous: another code.
+    let same = |_: &CutPoint| Some("k".to_string());
+    let err = pair(&cut_a, &cut_a, &same, &same).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0104.as_str());
+    assert!(err.message.contains("key `k`"), "{}", err.message);
+}
+
+fn gated(invert_enable: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("cg");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let te = ir.add_input(m, "te", 0).unwrap();
+    let en = if invert_enable { en.not() } else { en };
+    let (_, g) = ir.clock_gate(m, clk, en, te, "cg0", None).unwrap();
+    ir.add_output(m, "gclk", 0, g).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn clock_gate_enable_is_compared() {
+    let (a, b) = (gated(false), gated(true));
+    let pairs = paired(&a, &b);
+    let r = run(&a, &b, &opts());
+    let seq = sc_bit::SeqId::new(0);
+    let pin = |p| CutPoint::Seq { seq, pin: p };
+    assert!(matches!(status(&r, pin(SeqPin::Gate)), OutStatus::Differs(c) if !c.is_empty()));
+    assert_eq!(*status(&r, pin(SeqPin::Clk)), OutStatus::Equal);
+    assert_eq!(*status(&r, pin(SeqPin::Test)), OutStatus::Equal);
+    assert_eq!(r.outputs.len(), pairs.outputs.len());
+    // The gate output feeds an output port only through the free Q: the port is equal.
+    assert_eq!(*status(&r, port(&a, "gclk", 0)), OutStatus::Equal);
+    let diags = r.diagnostics(&id_key(&a.0));
+    assert_eq!(diags.len(), 1);
+    assert!(
+        diags[0].message.contains("output `seq0#Gate` differs"),
+        "{}",
+        diags[0].message
+    );
+}
+
+/// A top module with a fixed cell (input pins 0 and 1, output pin 2) and an instance of a
+/// pass-through. `swap_cell` ORs instead of ANDs on cell pin 0; `swap_inst` ANDs instead of
+/// XORs on the instance input.
+fn pins(swap_cell: bool, swap_inst: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let i = ir.add_input(leaf, "i", 0).unwrap();
+    ir.add_output(leaf, "o", 0, i).unwrap();
+    let m = ir.add_module("top");
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let y = ir.add_input(m, "y", 0).unwrap();
+    let c0 = if swap_cell {
+        or(&mut ir, m, x, y)
+    } else {
+        ir.and(m, x, y, None).unwrap()
+    };
+    let (_, co) = ir
+        .fixed_cell(
+            m,
+            LibCellId::new(3),
+            "u_cell",
+            &[(0, c0), (1, y)],
+            &[2],
+            None,
+        )
+        .unwrap();
+    let i0 = if swap_inst {
+        ir.and(m, x, y, None).unwrap()
+    } else {
+        ir.xor(m, x, y, None).unwrap()
+    };
+    let (_, io) = ir.inst(m, leaf, "u_inst", &[i0]).unwrap();
+    ir.add_output(m, "c", 0, co[0]).unwrap();
+    ir.add_output(m, "o", 0, io[0]).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn fixed_and_inst_inputs_are_outputs() {
+    let a = pins(false, false);
+    let cut = comb_cut(&a.0, a.1);
+    let cell = sc_bit::CellId::new(0);
+    let inst = sc_bit::BInstId::new(0);
+    let outs: Vec<CutPoint> = cut.outputs.iter().map(|o| o.0).collect();
+    for p in [
+        CutPoint::Cell { cell, pin: 0 },
+        CutPoint::Cell { cell, pin: 1 },
+        CutPoint::Inst { inst, pin: 0 },
+    ] {
+        assert!(outs.contains(&p), "{p:?} is a cut output");
+    }
+    // The cell and instance outputs are cut inputs, with the master pin of the cell.
+    let ins: Vec<CutPoint> = cut.inputs.iter().map(|o| o.0).collect();
+    assert!(ins.contains(&CutPoint::Cell { cell, pin: 2 }));
+    assert!(ins.contains(&CutPoint::Inst { inst, pin: 1 }));
+
+    assert!(run(&a, &pins(false, false), &opts()).all_equal());
+    let r = run(&a, &pins(true, true), &opts());
+    assert!(matches!(
+        status(&r, CutPoint::Cell { cell, pin: 0 }),
+        OutStatus::Differs(_)
+    ));
+    assert_eq!(
+        *status(&r, CutPoint::Cell { cell, pin: 1 }),
+        OutStatus::Equal
+    );
+    assert!(matches!(
+        status(&r, CutPoint::Inst { inst, pin: 0 }),
+        OutStatus::Differs(_)
+    ));
+    // The ports read the cell and instance outputs, which are free: they stay equal.
+    assert_eq!(*status(&r, port(&a, "c", 0)), OutStatus::Equal);
+    // Only the cell input differs when only the cell changed.
+    let r = run(&a, &pins(true, false), &opts());
+    assert!(matches!(
+        status(&r, CutPoint::Cell { cell, pin: 0 }),
+        OutStatus::Differs(_)
+    ));
+    assert_eq!(
+        *status(&r, CutPoint::Inst { inst, pin: 0 }),
+        OutStatus::Equal
+    );
+}
+
+#[test]
+fn budget_zero_gives_undecided_and_exhausted() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let r = run(&a, &b, &o);
+    assert!(r.exhausted);
+    assert!(
+        r.outputs.iter().any(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    assert!(
+        r.outputs
+            .iter()
+            .all(|o| !matches!(o.1, OutStatus::Differs(_))),
+        "an undecided output is never reported as different: {r:?}"
+    );
+    assert!(!r.all_equal());
+    let diags = r.diagnostics(&id_key(&a.0));
+    assert_ne!(diags, Vec::new());
+    for d in &diags {
+        assert_eq!(d.code().as_str(), CHK0002.as_str());
+        assert!(
+            d.message.contains("undecided within the conflict budget"),
+            "{}",
+            d.message
+        );
+    }
+    // The same circuits are decided with a real budget.
+    assert!(run(&a, &b, &opts()).all_equal());
+}
+
+#[test]
+fn deterministic_at_any_thread_count() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, Some(6));
+    let r = determinism_check(|| run(&a, &b, &opts()));
+    // The check is not trivial: it has both verdicts.
+    assert!(r.outputs.iter().any(|o| o.1 == OutStatus::Equal));
+    assert!(
+        r.outputs
+            .iter()
+            .any(|o| matches!(o.1, OutStatus::Differs(_)))
+    );
+}
+
+fn flop(reset: bool, constant_output: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("f");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let rst = ir.add_input(m, "rst", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: reset.then_some((rst, SetReset::Reset)),
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    ir.add_output(m, "y", 0, if constant_output { Lit::FALSE } else { q })
+        .unwrap();
+    (ir, m)
+}
+
+#[test]
+fn unreset_flop_is_free_not_zero() {
+    // A flop without reset starts at x, so its output is a free input, never 0.
+    let a = flop(false, false);
+    let b = flop(false, true);
+    let r = run(&a, &b, &opts());
+    let y = port(&a, "y", 0);
+    let OutStatus::Differs(cex) = status(&r, y) else {
+        panic!("y should differ: {r:?}");
+    };
+    let q = CutPoint::Seq {
+        seq: sc_bit::SeqId::new(0),
+        pin: SeqPin::Q,
+    };
+    assert!(
+        cex.contains(&(q, true)),
+        "the free flop output is 1 in the cex: {cex:?}"
+    );
+    assert_eq!(cex.len(), 4);
+    let k = r.outputs.iter().position(|o| o.0 == y).unwrap();
+    assert!(replay_differs(&a, &b, &paired(&a, &b), k, cex));
+    // The same flop on both sides is equal.
+    assert!(run(&a, &flop(false, false), &opts()).all_equal());
+}
+
+#[test]
+fn set_against_reset_control_differs() {
+    let build = |kind| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("f");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let rst = ir.add_input(m, "rst", 0).unwrap();
+        let d = ir.add_input(m, "d", 0).unwrap();
+        let spec = DffSpec {
+            clk,
+            d,
+            en: None,
+            async_ctrl: Some((rst, kind)),
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+        ir.add_output(m, "y", 0, q).unwrap();
+        (ir, m)
+    };
+    let (a, b) = (build(SetReset::Reset), build(SetReset::Set));
+    let r = run(&a, &b, &opts());
+    let pin = CutPoint::Seq {
+        seq: sc_bit::SeqId::new(0),
+        pin: SeqPin::Async,
+    };
+    assert_eq!(*status(&r, pin), OutStatus::Differs(Vec::new()));
+    let diags = r.diagnostics(&id_key(&a.0));
+    assert_eq!(diags.len(), 1);
+    assert!(
+        diags[0]
+            .message
+            .contains("set control against a reset control"),
+        "{}",
+        diags[0].message
+    );
+    assert!(run(&a, &build(SetReset::Reset), &opts()).all_equal());
+}
+
+#[test]
+fn tri_state_enable_and_data_are_outputs() {
+    let build = |en_flip: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("t");
+        let en = ir.add_input(m, "en", 0).unwrap();
+        let d = ir.add_input(m, "d", 0).unwrap();
+        ir.add_tri_output(
+            m,
+            "pad",
+            0,
+            if en_flip { en.not() } else { en },
+            d,
+            LibCellId::new(4),
+        )
+        .unwrap();
+        (ir, m)
+    };
+    let (a, b) = (build(false), build(true));
+    let r = run(&a, &b, &opts());
+    let tri = sc_bit::TriId::new(0);
+    let en = CutPoint::Tri {
+        tri,
+        pin: sc_bit::TriPin::En,
+    };
+    let data = CutPoint::Tri {
+        tri,
+        pin: sc_bit::TriPin::Data,
+    };
+    assert!(matches!(status(&r, en), OutStatus::Differs(_)));
+    assert_eq!(*status(&r, data), OutStatus::Equal);
+}
+
+#[test]
+fn simulate_refuses_a_loop_and_a_bad_cut() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("loop");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.and(m, g1, b, None).unwrap();
+    ir.add_output(m, "y", 0, g2).unwrap();
+    let cut = comb_cut(&ir, m);
+    let pats = Patterns::from_bits(&[true, true]);
+    // The cut and patterns are fine for the loop-free module.
+    assert!(simulate(&ir, m, &cut, &pats).is_ok());
+    // A cut with a missing input.
+    let short = sc_check::Cut {
+        inputs: cut.inputs[..1].to_vec(),
+        outputs: Vec::new(),
+    };
+    let err = simulate(&ir, m, &short, &Patterns::from_bits(&[true])).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0103.as_str());
+    assert!(
+        err.message
+            .contains("is a source of the logic and is not a cut input"),
+        "{}",
+        err.message
+    );
+    // The wrong number of rows.
+    let err = simulate(&ir, m, &cut, &Patterns::from_bits(&[true])).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0103.as_str());
+    assert!(
+        err.message.contains("1 rows, but the cut has 2 inputs"),
+        "{}",
+        err.message
+    );
+    // Close a loop: g1 reads g2.
+    ir.set_fanin(g1.node(), 0, g2).unwrap();
+    let err = simulate(&ir, m, &cut, &pats).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0102.as_str());
+    assert!(
+        err.message.contains("is on a combinational loop"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn simulation_matches_the_gates() {
+    // y = (a & b) ^ !c on 64 patterns, against the same expression on the words.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("g");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let t = ir.and(m, a, b, None).unwrap();
+    let y = ir.xor(m, t, c.not(), None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let cut = comb_cut(&ir, m);
+    let pats = sc_check::patterns(5, 3, 2);
+    let v = simulate(&ir, m, &cut, &pats).unwrap();
+    for w in 0..2 {
+        let want = (pats.row(0)[w] & pats.row(1)[w]) ^ !pats.row(2)[w];
+        assert_eq!(v.word(y, w as u32), Some(want));
+    }
+}

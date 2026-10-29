@@ -16,6 +16,7 @@
 "sc-frontend" = 2
 "sc-libbuild" = 2
 "sc-sat" = 3
+"sc-check" = 3
 "sc-synth" = 3
 "sc-timing" = 3
 "sc-floorplan" = 3
@@ -32,6 +33,7 @@
 "sc-db" = ["sc-mmap"]
 "sc-word" = ["sc-db"]
 "sc-bit" = ["sc-db"]
+"sc-check" = ["sc-sat"]
 "sc-worker" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-worker"]
 "sc-libbuild" = ["sc-io"]

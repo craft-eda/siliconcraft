@@ -693,6 +693,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_sat::CODES],
         },
         CrateCodes {
+            krate: "sc-check",
+            about: "The simulation and SAT self-checks (`CHK`).",
+            codes: &[sc_check::CODES],
+        },
+        CrateCodes {
             krate: "sc-synth",
             about: "The synthesis passes (`SYN`).",
             codes: &[sc_synth::CODES],

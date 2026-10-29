@@ -4,7 +4,40 @@
 //! sequential element, a pin of a cell, a pin of an instance or a pin of a tri-state port
 //! node.
 
-use crate::ids::{BInstId, BStrId, CellId, SeqId, TriId};
+use crate::ids::{BInstId, BPortId, BStrId, CellId, SeqId, TriId};
+use crate::ir::BitIr;
+use crate::kind::BitPortDir;
+
+/// A port bit as stored.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct PortInfo {
+    /// The port name.
+    pub name: BStrId,
+    /// The bit index.
+    pub bit: u32,
+    /// The direction.
+    pub dir: BitPortDir,
+    /// The raw driver: the literal of an input node or an output driver, or the tri-state
+    /// port node ID for a tri-state port.
+    pub driver: u32,
+}
+
+impl BitIr {
+    /// A port bit with typed fields.
+    ///
+    /// # Panics
+    /// Panics when `p` is not a port of this value.
+    #[must_use]
+    pub fn port_info(&self, p: BPortId) -> PortInfo {
+        let i = p.raw();
+        PortInfo {
+            name: BStrId::new(*self.ports.name.get(i)),
+            bit: *self.ports.bit.get(i),
+            dir: *self.ports.dir.get(i),
+            driver: *self.ports.driver.get(i),
+        }
+    }
+}
 
 /// A pin of a sequential element.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]

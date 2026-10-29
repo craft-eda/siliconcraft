@@ -105,6 +105,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
+| Self-check | A check of our own work inside a synthesis pass, by simulation on random patterns and SAT sweeping of the cut points. Never the sign-off verdict, which comes from an external tool. | `sc_check::check_comb` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
 | Setup edge, hold edge | The capture edge a launch edge is checked against. The setup edge is the nearest capture edge strictly after the launch edge, taking the tightest launch edge over the least common period of the two clocks; the hold edge is the setup edge minus one capture period. A falling-edge register captures on the falling edge. This is the timer's own rule (see `timing-engine`). | `sc_timing::checks::relation` |

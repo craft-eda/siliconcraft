@@ -37,6 +37,27 @@ flowchart LR
 - **Initial values.** Gold flops and latches without reset start at x, which the x-propagation carries to the outputs, as in [@eqy-docs]. Gate flops and latches without reset get a free initial value (`formalff -ff2anyinit`).
 - **Don't-cares.** Gold is x-propagated (`xprop -formal -split-outputs -assume-def-inputs`), so each output has a value and an x mask, and the assert of an output bit is `gold_x || gold_d == gate`. An x bit of gold (`setundef` input, a `default: 'x`) matches any gate value. Inputs are assumed defined. `xprop` over the whole miter fails on Ibex ("Unhandled cell ... ($assert)"), so only the gold module is x-propagated.
 
+### The self-check
+
+The synthesis passes check their own work with `sc-check`: simulation and SAT sweeping on the Bit IR. It finds bugs in a pass early. It is never the verdict; sign-off stays with the checker above.
+
+```mermaid
+flowchart TD
+  a["Circuit A"] --> cut["Cut at the sequential and<br/>boundary points"]
+  b["Circuit B"] --> cut
+  cut --> pair["Pair the points by key<br/>(no partner: CHK0101)"]
+  pair --> sim["Simulate both on the same<br/>random patterns"]
+  sim --> cls["Group nodes by value;<br/>candidate pairs from the groups"]
+  cls --> sat["SAT on each candidate in topological order;<br/>merge the proven pairs"]
+  sat --> out["Decide each output pair:<br/>Equal, Differs with an assignment, or Undecided"]
+```
+
+- **Cut.** Every register, latch and clock gate output, every cell and instance output and every module input is a free input of the cut. The outputs of the cut are the module outputs, every data, clock, enable and control pin of a register or latch, the clock, gate enable and test enable of a clock gate, the inputs of every cell (fixed cells included) and instance, and the enable and data of a tri-state port node. Because registers are cut, a flop without reset is a free input and never 0, which is the refinement rule above: gold starts at x. A set control against a reset control on the same pin differs.
+- **Pairing.** Points are paired by key. A pass that keeps element IDs uses `id_key` (port name and bit, element ID and pin role). Circuits from different passes use `name_key`, which pairs by name. A point without a partner is `CHK0101`; two points with one key are `CHK0104`.
+- **Simulation.** 64 patterns per word, 16 words by default (`check.sim_words`), from SplitMix64 seeded by the caller. Nodes with equal values on all patterns (a node and its complement count as one) are candidate equivalent pairs. A differing output pattern is a counterexample at once.
+- **SAT sweeping.** Candidate pairs of the two circuits are asked in topological order, each under a conflict budget. A proven pair is merged: its equality is added as clauses, so later queries see through it. Cones are encoded when first needed: an AND is 3 clauses and an XOR is 4 [@tseitin68]. Then each output pair is asked. The result is `Equal`, `Differs` (an assignment of every paired input; it replays through the simulator) or `Undecided` when the budget ran out (`CHK0002`). A budget stop is never reported as a difference. Budgets count conflicts, never time.
+- **Deviation from the M2 spec: no induction.** The spec also lists induction-based register correspondence (proving that pairs of registers are equal by induction over the transition relation). It is not built. All the passes of this stage leave registers as they are, so cutting them is enough. The first pass that changes registers needs it, and then it is added to `sc-check`; until then such a pass has no pairing key for its registers and is refused (`CHK0101`).
+
 ## Evidence
 
 Trials on `mac4`, `ibex-small` (library clock gate variant of `prim_clock_gating`) and `cdc-fifo-gray`, each against the Yosys reference netlist of `cargo xtask bench ref-synth` and against the negative control of that command (the first `xor2_1` swapped for an `or2_1`). Tools from nixpkgs `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504`; rIC3 built from source. The host was shared (load 55 to 72 on 16 cores), so the times show only the order of magnitude. Unless noted, the runs gave gold flops without reset a free initial value instead of x; that is stricter than the refinement rule, so a proof there is also a proof under the rule.
@@ -61,6 +82,16 @@ On `ibex-small` 167 of the 428 output bits are the same constant in gold and gat
 - The check of the artefact: the same inputs replayed in the event-driven 3-valued simulation of Yosys (`sim`, every register at x, no `clk2fflogic`, no x-propagation, the same clock-gate model) give gold `instr_req_o` = x at step 10 and gate 1, which the rule allows. All earlier steps agree with the model. The reset sequence and the clock-gate model are not the cause: both runs use them.
 
 So `ibex-small` is not yet proved: the model must keep the clock-gate latch exact before rIC3 can decide it.
+
+Crate survey for the self-check (`cargo search` and `cargo info`, 2026-10-29; the SAT solver survey is on the SAT solving page):
+
+| Crate | Licence | What it is | Fit |
+|---|---|---|---|
+| `raig` 0.2.0 | MIT | AIG library for verification, with its own AIG type | Own graph type; no cut points of registers, cells or instances, no conflict budgets or job accounting. Not used. |
+| `aiger`, `gipsyh-aiger`, `aiger-circuit` | not checked | AIGER readers and writers | File formats only. `sc-bit` has its own AIGER reader and writer. |
+| `xlsynth-g8r` 0.76.0 | Apache-2.0 | XLS IR to gate mapping | Part of another toolchain. Not used. |
+
+No maintained crate does simulation and SAT sweeping over a graph with complemented edges and registers, cells and instances as cut points. The encoder is 7 clauses per gate pair and the sweep follows the method of SAT sweeping, so `sc-check` is built on `sc-sat` directly.
 
 Why the others are not the checker:
 
