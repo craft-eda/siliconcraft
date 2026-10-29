@@ -21,37 +21,37 @@ The memory of a row is `max_rss_mib`: `ru_maxrss` of `getrusage(RUSAGE_CHILDREN)
 
 ## Results
 
-The sweep `20261029T120504Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`) reads every variant with its Slang options. Its baseline, `20261029T120655Z-sc-elaborate`, is the same command with `--no-slang-options` (`slang_args_applied` is false in every row). Both ran at the commit named in the file with a clean tree (the baseline on the commit that holds the first result file), with time limit 1800 s and memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 2.6 to 4.3 for the first and 2.6 to 2.7 for the baseline, with other jobs running, so the times are approximate. 20 variants ran in each; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`, and s and MiB are of the sweep with options. The `sc` columns are `ok` or the first error code. Both sweeps read the text between `translate_off` and `translate_on` comments as `read_slang` does (skipped) and define `SYNTHESIS`.
+The sweep `20261029T123410Z-sc-elaborate` (`bench/results/corpus/pulp/sc-elaborate/`) reads every variant with its Slang options. Its baseline, `20261029T123603Z-sc-elaborate`, is the same command with `--no-slang-options` (`slang_args_applied` is false in every row). Both ran at the commit `79d50315` (the first with a clean tree; the baseline with the first result file as the only untracked file, so its `siliconcraft_dirty` is true), with time limit 1800 s and memory cap 24 GiB, on a shared 16-core host with 61 GiB of memory and a load average (1 minute) of 2.9 to 4.8 for the first and 2.7 to 3.0 for the baseline, with other jobs running, so the times are approximate. 20 variants ran in each; `mempool.mempool` (10M), `mempool.terapool` (50M) and `snitch_cluster.occamy` (100M) were skipped. No reference sweep (`yosys-elaborate`) is recorded. "Ops" is the op count of our Word IR; MiB is `max_rss_mib`, and s and MiB are of the sweep with options. The `sc` columns are `ok` or the first error code. Both sweeps read the text between `translate_off` and `translate_on` comments as `read_slang` does (skipped) and define `SYNTHESIS`.
 
 | Variant | Estimate | Baseline | With options | s | MiB | Ops |
 | --- | ---: | --- | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | `RTL0401` | `RTL0256` | 7.6 | 490 |  |
-| `cheshire.default` | 500k | `RTL0401` | `RTL0256` | 63.7 | 435 |  |
+| `ara.default` | 1M | `RTL0401` | `RTL0256` | 7.5 | 490 |  |
+| `cheshire.default` | 500k | `RTL0401` | `RTL0256` | 63.4 | 414 |  |
 | `cv32e40p.default` | 20k | `WRD0104` | `WRD0104` | 0.2 | 63 |  |
-| `cva6.default` | 200k | `RTL0256` | `RTL0256` | 12.3 | 239 |  |
+| `cva6.default` | 200k | `RTL0256` | `RTL0256` | 12.2 | 239 |  |
 | `cvfpu.fp32_fma` | 10k | ok | ok | 0.1 | 35 | 1072 |
 | `cvfpu.full` | 200k | ok | ok | 1.1 | 225 | 74072 |
 | `ibex.minimal` | 20k | ok | ok | 0.2 | 59 | 9943 |
 | `ibex.full` | 500k | `RTL0202` | `RTL0202` | 0.3 | 87 |  |
-| `ita.default` | 500k | ok | ok | 3.1 | 261 | 1312256 |
+| `ita.default` | 500k | ok | ok | 3.2 | 261 | 1312256 |
 | `mempool.minpool` | 1M | `RTL0206` | `RTL0206` | 4.4 | 169 |  |
-| `nvdla.top` | 1M | `RTL0401` | `RTL0210` | 2.5 | 429 |  |
-| `opope.default` | 500k | `WRD0104` | `WRD0104` | 0.2 | 85 |  |
-| `pulp_c910.default` | 1M | `RTL0256` | `RTL0256` | 5.6 | 747 |  |
-| `redmule.default` | 5M | `RTL0401` | `RTL0210` | 3.4 | 435 |  |
+| `nvdla.top` | 1M | `RTL0401` | `RTL0210` | 2.9 | 411 |  |
+| `opope.default` | 500k | `WRD0104` | `WRD0104` | 0.3 | 85 |  |
+| `pulp_c910.default` | 1M | `RTL0256` | `RTL0256` | 6.4 | 720 |  |
+| `redmule.default` | 5M | `RTL0401` | `RTL0210` | 3.7 | 419 |  |
 | `serial_link.default` | 10k | ok | ok | 0.3 | 37 | 61920 |
-| `snitch_cluster.minimal` | 1M | `RTL0302` | `RTL0302` | 1.0 | 337 |  |
-| `snitch_cluster.default` | 2M | `RTL0302` | `RTL0302` | 1.1 | 383 |  |
-| `snitch_cluster.default_latch` | 2M | `RTL0302` | `RTL0302` | 1.1 | 385 |  |
+| `snitch_cluster.minimal` | 1M | `RTL0302` | `RTL0302` | 1.0 | 331 |  |
+| `snitch_cluster.default` | 2M | `RTL0302` | `RTL0302` | 1.3 | 366 |  |
+| `snitch_cluster.default_latch` | 2M | `RTL0302` | `RTL0302` | 1.3 | 367 |  |
 | `spatz.default` | 2M | `RTL0302` | `RTL0302` | 0.9 | 261 |  |
-| `spi_host.default` | 20k | ok | ok | 0.8 | 70 | 215808 |
+| `spi_host.default` | 20k | ok | ok | 0.7 | 73 | 215808 |
 
 Both sweeps elaborate 6 of the 20 (status counts: `ok` 6, `error` 14; no `worker_error`, `timeout`, `memory_cap` or `crash`; no process was left over after any run). The six Word IRs are byte-identical with and without the options (same SHA-256 in both sweeps).
 
 The options change the first error of four variants:
 
 - `ara.default`: `NoImplicitConversion` (`'bit[0:0]'` to `vew_e`, 3 times) is gone with `compat = vcs`. The first error is now `RTL0256`, a select above a select with a computed start, which the lowering does not handle.
-- `cheshire.default`: `UsedBeforeDeclared` (`dtmcs_q`) and `NoImplicitConversion` are gone with `allow_use_before_declare` and `compat = vcs`. The first error is now `RTL0256`, a select above a select with a computed start, after the streaming concatenation and the reset branches (see below); it is also the variant that takes longest, 63.7 s, because lowering reaches its large modules.
+- `cheshire.default`: `UsedBeforeDeclared` (`dtmcs_q`) and `NoImplicitConversion` are gone with `allow_use_before_declare` and `compat = vcs`. The first error is now `RTL0256`, a select above a select with a computed start, after the streaming concatenation and the reset branches (see below); it is also the variant that takes longest, 63.4 s, because lowering reaches its large modules.
 - `nvdla.top`: `MissingTimeScale` (444 times, then the error limit) is gone with the default time scale. The first error is now `RTL0210`, a `for` loop whose condition is not a constant after constant propagation.
 - `redmule.default`: `NoImplicitConversion` (`'int unsigned'` to `fp_format_e`, 2 times) is gone with `compat = vcs`. The first error is now `RTL0210`, a `for` loop whose condition is not a constant after constant propagation, after the streaming concatenation (see below).
 
@@ -68,7 +68,7 @@ Our failures with the options, by kind (a variant counts once per kind; the coun
 - Unsupported constructs (`RTL0302`), 4 variants: `expression/string literal` 4.
 - Slang errors: none. Without the options there are 4 variants with `RTL0401` (`NoImplicitConversion` 3, `UsedBeforeDeclared` 1, `MissingTimeScale` 1 with `ErrorLimitReached`).
 - Lowering errors, 10 variants (a variant counts once per code): `RTL0256` (`ara.default`, `cheshire.default`, `cva6.default`, `mempool.minpool`, `pulp_c910.default`), `RTL0210` (`cheshire.default`, `cva6.default`, `nvdla.top`, `redmule.default`), `WRD0104` (combinational cycle found by the verifier, `cv32e40p.default`, `opope.default`), `RTL0206` (`mempool.minpool`), `RTL0202` (`ibex.full`: two equal constant `assign`s to one `logic` from a generate loop, which IEEE 1800 forbids for a variable [@ieee1800-2023, clause 6.5]).
-- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 64 s and 747 MiB, because each stops at its first failing stage.
+- Worker errors, timeouts, memory caps and crashes: none. Our runs end within 64 s and 720 MiB, because each stops at its first failing stage.
 
 `spi_host.default` has 215808 ops and 4909 registers for a package estimate of 20k cells; the reason is not yet known.
 

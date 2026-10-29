@@ -1,12 +1,12 @@
 {
   "schema_version": 2,
-  "sweep_id": "20261029T120504Z-sc-elaborate",
+  "sweep_id": "20261029T123603Z-sc-elaborate",
   "target_id": "sc-elaborate",
   "corpus_version": "v0.1.0",
   "corpus_commit": "03d3d0ee9331ac1c54a535b5f8b86738bcb9eca2",
   "corpus_path": "/nix/store/k3l3wybm7y3l44357247b6lsxaj6j3v8-pulp-benchmarks-0.1.0",
-  "siliconcraft_commit": "98fcd72346339d6319c1fd47fe7383d5de275e40",
-  "siliconcraft_dirty": false,
+  "siliconcraft_commit": "79d503153aca928d046d01c6fec57d6036b25c10",
+  "siliconcraft_dirty": true,
   "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
   "tool_version": "workers /nix/store/gsy0pjjpbzav1xdc4p1qyy2hvlna8222-sc-workers/workers.json",
   "timeout_s": 1800,
@@ -27,33 +27,32 @@
         "--ignore-assertions",
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
-          "RTL0256": 6
+          "RTL0401": 3
         },
         "warning_codes": {
-          "RTL0203": 5,
-          "RTL0204": 35,
-          "RTL0235": 2,
           "RTL0402": 1755
         },
         "constructs": [],
-        "slang": {},
-        "first_error": "RTL0256 a select above a select with a computed start is not lowered",
+        "slang": {
+          "NoImplicitConversion": 3
+        },
+        "first_error": "RTL0401 no implicit conversion from 'bit[0:0]' to 'vew_e'; explicit conversion exists, are you missing a cast?",
         "word": null,
         "reference_cells": null
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 7.6,
-      "max_rss_mib": 490,
-      "sampled_peak_mib": 491,
+      "wall_s": 0.9,
+      "max_rss_mib": 283,
+      "sampled_peak_mib": 213,
       "leftover_processes": 0,
-      "loadavg_start": "4.31 3.86 13.51",
-      "loadavg_end": "4.13 3.83 13.45",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/ara.default.log"
+      "loadavg_start": "3.03 5.34 9.41",
+      "loadavg_end": "3.03 5.34 9.41",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/ara.default.log"
     },
     {
       "design_id": "pulp/cheshire.default",
@@ -63,42 +62,40 @@
         "--ignore-assertions",
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
-          "RTL0210": 4,
-          "RTL0256": 8
+          "RTL0401": 2
         },
         "warning_codes": {
-          "RTL0203": 22,
-          "RTL0204": 75,
-          "RTL0212": 1,
-          "RTL0235": 1,
-          "RTL0402": 2195
+          "RTL0402": 2199
         },
         "constructs": [],
-        "slang": {},
-        "first_error": "RTL0256 a select above a select with a computed start is not lowered",
+        "slang": {
+          "NoImplicitConversion": 1,
+          "UsedBeforeDeclared": 1
+        },
+        "first_error": "RTL0401 identifier 'dtmcs_q' used before its declaration",
         "word": null,
         "reference_cells": null
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 63.7,
-      "max_rss_mib": 435,
-      "sampled_peak_mib": 401,
+      "wall_s": 1.5,
+      "max_rss_mib": 414,
+      "sampled_peak_mib": 459,
       "leftover_processes": 0,
-      "loadavg_start": "4.13 3.83 13.45",
-      "loadavg_end": "2.87 3.51 12.69",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/cheshire.default.log"
+      "loadavg_start": "3.03 5.34 9.41",
+      "loadavg_end": "2.94 5.28 9.37",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/cheshire.default.log"
     },
     {
       "design_id": "pulp/cv32e40p.default",
       "cells_estimate": 20000,
       "status": "error",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -120,16 +117,16 @@
       "max_rss_mib": 63,
       "sampled_peak_mib": 30,
       "leftover_processes": 0,
-      "loadavg_start": "2.87 3.51 12.69",
-      "loadavg_end": "2.87 3.51 12.69",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/cv32e40p.default.log"
+      "loadavg_start": "2.94 5.28 9.37",
+      "loadavg_end": "2.94 5.28 9.37",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/cv32e40p.default.log"
     },
     {
       "design_id": "pulp/cva6.default",
       "cells_estimate": 200000,
       "status": "error",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -149,20 +146,20 @@
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 12.3,
+      "wall_s": 13.0,
       "max_rss_mib": 239,
       "sampled_peak_mib": 240,
       "leftover_processes": 0,
-      "loadavg_start": "2.87 3.51 12.69",
-      "loadavg_end": "2.96 3.51 12.59",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/cva6.default.log"
+      "loadavg_start": "2.94 5.28 9.37",
+      "loadavg_end": "2.80 5.18 9.29",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/cva6.default.log"
     },
     {
       "design_id": "pulp/cvfpu.fp32_fma",
       "cells_estimate": 10000,
       "status": "ok",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -187,11 +184,11 @@
       "signal": null,
       "wall_s": 0.1,
       "max_rss_mib": 35,
-      "sampled_peak_mib": 10,
+      "sampled_peak_mib": 17,
       "leftover_processes": 0,
-      "loadavg_start": "2.96 3.51 12.59",
-      "loadavg_end": "2.96 3.51 12.59",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/cvfpu.fp32_fma.log"
+      "loadavg_start": "2.80 5.18 9.29",
+      "loadavg_end": "2.80 5.18 9.29",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/cvfpu.fp32_fma.log"
     },
     {
       "design_id": "pulp/cvfpu.full",
@@ -200,7 +197,7 @@
       "slang_args": [
         "--ignore-assertions"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -225,18 +222,18 @@
       "signal": null,
       "wall_s": 1.1,
       "max_rss_mib": 225,
-      "sampled_peak_mib": 248,
+      "sampled_peak_mib": 186,
       "leftover_processes": 0,
-      "loadavg_start": "2.96 3.51 12.59",
-      "loadavg_end": "2.88 3.49 12.53",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/cvfpu.full.log"
+      "loadavg_start": "2.80 5.18 9.29",
+      "loadavg_end": "2.80 5.18 9.29",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/cvfpu.full.log"
     },
     {
       "design_id": "pulp/ibex.minimal",
       "cells_estimate": 20000,
       "status": "ok",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -263,16 +260,16 @@
       "max_rss_mib": 59,
       "sampled_peak_mib": 25,
       "leftover_processes": 0,
-      "loadavg_start": "2.88 3.49 12.53",
-      "loadavg_end": "2.88 3.49 12.53",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/ibex.minimal.log"
+      "loadavg_start": "2.80 5.18 9.29",
+      "loadavg_end": "2.73 5.12 9.25",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/ibex.minimal.log"
     },
     {
       "design_id": "pulp/ibex.full",
       "cells_estimate": 500000,
       "status": "error",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -294,16 +291,16 @@
       "max_rss_mib": 87,
       "sampled_peak_mib": 40,
       "leftover_processes": 0,
-      "loadavg_start": "2.88 3.49 12.53",
-      "loadavg_end": "2.88 3.49 12.53",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/ibex.full.log"
+      "loadavg_start": "2.73 5.12 9.25",
+      "loadavg_end": "2.73 5.12 9.25",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/ibex.full.log"
     },
     {
       "design_id": "pulp/ita.default",
       "cells_estimate": 500000,
       "status": "ok",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -330,11 +327,11 @@
       "signal": null,
       "wall_s": 3.1,
       "max_rss_mib": 261,
-      "sampled_peak_mib": 262,
+      "sampled_peak_mib": 261,
       "leftover_processes": 0,
-      "loadavg_start": "2.88 3.49 12.53",
-      "loadavg_end": "2.88 3.49 12.53",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/ita.default.log"
+      "loadavg_start": "2.73 5.12 9.25",
+      "loadavg_end": "2.73 5.12 9.25",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/ita.default.log"
     },
     {
       "design_id": "pulp/mempool.minpool",
@@ -345,7 +342,7 @@
         "--ignore-initial",
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -355,7 +352,7 @@
         "warning_codes": {
           "RTL0203": 6,
           "RTL0204": 1,
-          "RTL0402": 834
+          "RTL0402": 838
         },
         "constructs": [],
         "slang": {},
@@ -366,12 +363,12 @@
       "exit_code": 0,
       "signal": null,
       "wall_s": 4.3,
-      "max_rss_mib": 169,
-      "sampled_peak_mib": 158,
+      "max_rss_mib": 167,
+      "sampled_peak_mib": 160,
       "leftover_processes": 0,
-      "loadavg_start": "2.88 3.49 12.53",
-      "loadavg_end": "2.81 3.46 12.47",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/mempool.minpool.log"
+      "loadavg_start": "2.73 5.12 9.25",
+      "loadavg_end": "2.76 5.09 9.21",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/mempool.minpool.log"
     },
     {
       "design_id": "pulp/nvdla.top",
@@ -380,38 +377,41 @@
       "slang_args": [
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
-          "RTL0210": 1
+          "RTL0401": 444,
+          "RTL0404": 1
         },
         "warning_codes": {
-          "RTL0203": 913,
-          "RTL0402": 1179
+          "RTL0402": 1
         },
         "constructs": [],
-        "slang": {},
-        "first_error": "RTL0210 the condition of this `for` loop is not a constant after constant propagation",
+        "slang": {
+          "ErrorLimitReached": 1,
+          "MissingTimeScale": 444
+        },
+        "first_error": "RTL0401 design element does not have a time scale defined but others in the design do",
         "word": null,
         "reference_cells": null
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 2.5,
-      "max_rss_mib": 429,
-      "sampled_peak_mib": 386,
+      "wall_s": 1.3,
+      "max_rss_mib": 411,
+      "sampled_peak_mib": 436,
       "leftover_processes": 0,
-      "loadavg_start": "2.81 3.46 12.47",
-      "loadavg_end": "2.82 3.45 12.42",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/nvdla.top.log"
+      "loadavg_start": "2.76 5.09 9.21",
+      "loadavg_end": "2.76 5.09 9.21",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/nvdla.top.log"
     },
     {
       "design_id": "pulp/opope.default",
       "cells_estimate": 500000,
       "status": "error",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -430,13 +430,13 @@
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 0.2,
+      "wall_s": 0.3,
       "max_rss_mib": 85,
-      "sampled_peak_mib": 26,
+      "sampled_peak_mib": 22,
       "leftover_processes": 0,
-      "loadavg_start": "2.82 3.45 12.42",
-      "loadavg_end": "2.82 3.45 12.42",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/opope.default.log"
+      "loadavg_start": "2.76 5.09 9.21",
+      "loadavg_end": "2.76 5.09 9.21",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/opope.default.log"
     },
     {
       "design_id": "pulp/pulp_c910.default",
@@ -445,7 +445,7 @@
       "slang_args": [
         "--ignore-timing"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
@@ -464,53 +464,52 @@
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 5.6,
-      "max_rss_mib": 747,
-      "sampled_peak_mib": 836,
+      "wall_s": 6.5,
+      "max_rss_mib": 718,
+      "sampled_peak_mib": 808,
       "leftover_processes": 0,
-      "loadavg_start": "2.82 3.45 12.42",
-      "loadavg_end": "2.76 3.43 12.37",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/pulp_c910.default.log"
+      "loadavg_start": "2.76 5.09 9.21",
+      "loadavg_end": "2.71 5.00 9.14",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/pulp_c910.default.log"
     },
     {
       "design_id": "pulp/redmule.default",
       "cells_estimate": 5000000,
       "status": "error",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
-          "RTL0210": 2
+          "RTL0401": 2
         },
         "warning_codes": {
-          "RTL0203": 9,
-          "RTL0204": 5,
-          "RTL0212": 5,
-          "RTL0402": 304
+          "RTL0402": 252
         },
         "constructs": [],
-        "slang": {},
-        "first_error": "RTL0210 the condition of this `for` loop is not a constant after constant propagation",
+        "slang": {
+          "NoImplicitConversion": 2
+        },
+        "first_error": "RTL0401 no implicit conversion from 'int unsigned' to 'fp_format_e'; explicit conversion exists, are you missing a cast?",
         "word": null,
         "reference_cells": null
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 3.4,
-      "max_rss_mib": 435,
-      "sampled_peak_mib": 329,
+      "wall_s": 1.3,
+      "max_rss_mib": 369,
+      "sampled_peak_mib": 389,
       "leftover_processes": 0,
-      "loadavg_start": "2.76 3.43 12.37",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/redmule.default.log"
+      "loadavg_start": "2.71 5.00 9.14",
+      "loadavg_end": "2.71 5.00 9.14",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/redmule.default.log"
     },
     {
       "design_id": "pulp/serial_link.default",
       "cells_estimate": 10000,
       "status": "ok",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -538,9 +537,9 @@
       "max_rss_mib": 37,
       "sampled_peak_mib": 26,
       "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/serial_link.default.log"
+      "loadavg_start": "2.71 5.00 9.14",
+      "loadavg_end": "2.71 5.00 9.14",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/serial_link.default.log"
     },
     {
       "design_id": "pulp/snitch_cluster.minimal",
@@ -549,14 +548,14 @@
       "slang_args": [
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
           "RTL0302": 1
         },
         "warning_codes": {
-          "RTL0402": 1235
+          "RTL0402": 1239
         },
         "constructs": [
           "expression/string literal"
@@ -569,12 +568,12 @@
       "exit_code": 0,
       "signal": null,
       "wall_s": 1.0,
-      "max_rss_mib": 337,
-      "sampled_peak_mib": 271,
+      "max_rss_mib": 335,
+      "sampled_peak_mib": 279,
       "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/snitch_cluster.minimal.log"
+      "loadavg_start": "2.71 5.00 9.14",
+      "loadavg_end": "2.71 5.00 9.14",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/snitch_cluster.minimal.log"
     },
     {
       "design_id": "pulp/snitch_cluster.default",
@@ -583,48 +582,14 @@
       "slang_args": [
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
           "RTL0302": 1
         },
         "warning_codes": {
-          "RTL0402": 1269
-        },
-        "constructs": [
-          "expression/string literal"
-        ],
-        "slang": {},
-        "first_error": "RTL0302 `string literal` in `expression` is not supported (8 times): String values are not in the exchange schema of version 1.",
-        "word": null,
-        "reference_cells": null
-      },
-      "exit_code": 0,
-      "signal": null,
-      "wall_s": 1.1,
-      "max_rss_mib": 383,
-      "sampled_peak_mib": 319,
-      "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/snitch_cluster.default.log"
-    },
-    {
-      "design_id": "pulp/snitch_cluster.default_latch",
-      "cells_estimate": 2000000,
-      "status": "error",
-      "slang_args": [
-        "--unroll-limit=100000"
-      ],
-      "slang_args_applied": true,
-      "outcome": {
-        "status": "error",
-        "error_codes": {
-          "RTL0302": 1
-        },
-        "warning_codes": {
-          "RTL0402": 1270
+          "RTL0402": 1273
         },
         "constructs": [
           "expression/string literal"
@@ -638,11 +603,45 @@
       "signal": null,
       "wall_s": 1.1,
       "max_rss_mib": 385,
-      "sampled_peak_mib": 323,
+      "sampled_peak_mib": 317,
       "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/snitch_cluster.default_latch.log"
+      "loadavg_start": "2.71 5.00 9.14",
+      "loadavg_end": "2.71 5.00 9.14",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/snitch_cluster.default.log"
+    },
+    {
+      "design_id": "pulp/snitch_cluster.default_latch",
+      "cells_estimate": 2000000,
+      "status": "error",
+      "slang_args": [
+        "--unroll-limit=100000"
+      ],
+      "slang_args_applied": false,
+      "outcome": {
+        "status": "error",
+        "error_codes": {
+          "RTL0302": 1
+        },
+        "warning_codes": {
+          "RTL0402": 1274
+        },
+        "constructs": [
+          "expression/string literal"
+        ],
+        "slang": {},
+        "first_error": "RTL0302 `string literal` in `expression` is not supported (8 times): String values are not in the exchange schema of version 1.",
+        "word": null,
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 1.1,
+      "max_rss_mib": 387,
+      "sampled_peak_mib": 319,
+      "leftover_processes": 0,
+      "loadavg_start": "2.71 5.00 9.14",
+      "loadavg_end": "2.66 4.95 9.10",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/snitch_cluster.default_latch.log"
     },
     {
       "design_id": "pulp/spatz.default",
@@ -651,14 +650,14 @@
       "slang_args": [
         "--unroll-limit=100000"
       ],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "error",
         "error_codes": {
           "RTL0302": 1
         },
         "warning_codes": {
-          "RTL0402": 1505
+          "RTL0402": 1509
         },
         "constructs": [
           "expression/string literal"
@@ -670,20 +669,20 @@
       },
       "exit_code": 0,
       "signal": null,
-      "wall_s": 0.9,
+      "wall_s": 0.8,
       "max_rss_mib": 261,
-      "sampled_peak_mib": 238,
+      "sampled_peak_mib": 292,
       "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.70 3.41 12.31",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/spatz.default.log"
+      "loadavg_start": "2.66 4.95 9.10",
+      "loadavg_end": "2.66 4.95 9.10",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/spatz.default.log"
     },
     {
       "design_id": "pulp/spi_host.default",
       "cells_estimate": 20000,
       "status": "ok",
       "slang_args": [],
-      "slang_args_applied": true,
+      "slang_args_applied": false,
       "outcome": {
         "status": "ok",
         "error_codes": {},
@@ -708,12 +707,12 @@
       "exit_code": 0,
       "signal": null,
       "wall_s": 0.8,
-      "max_rss_mib": 70,
-      "sampled_peak_mib": 71,
+      "max_rss_mib": 73,
+      "sampled_peak_mib": 49,
       "leftover_processes": 0,
-      "loadavg_start": "2.70 3.41 12.31",
-      "loadavg_end": "2.64 3.38 12.25",
-      "log": "out/corpus/pulp/20261029T120504Z-sc-elaborate/spi_host.default.log"
+      "loadavg_start": "2.66 4.95 9.10",
+      "loadavg_end": "2.66 4.95 9.10",
+      "log": "out/corpus/pulp/20261029T123603Z-sc-elaborate/spi_host.default.log"
     }
   ],
   "skipped": [
