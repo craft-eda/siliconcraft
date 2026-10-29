@@ -2399,3 +2399,113 @@ fn a_reorder_of_a_known_value_is_a_known_value() {
         );
     }
 }
+
+/// The sum of the offsets of a chain of selects never wraps, at the widest terms that
+/// `relative_offset` can give: a computed offset of `w` bits has a magnitude below
+/// `2^(w - 1)`, and a chain adds several of them to constants. The offsets below are the largest
+/// of 90 bits (a 64-bit start); the sum, the suffix sums that are the extents and the bias are
+/// compared with exact integer arithmetic.
+#[test]
+fn composed_offsets_do_not_wrap_at_the_widest_terms() {
+    use sc_word::{OpSpec, SrcSpan, WordIr};
+
+    use super::super::Cx;
+    use super::{Off, Step, compose};
+    use crate::fold::Fold;
+
+    let ex = one_out(&[], (4, false, false), |m, _, ty| m.konst(ty, "3"));
+    let mut ir = WordIr::new();
+    let m = ir.add_module("t").unwrap();
+    let sp = SrcSpan {
+        file: "f.sv",
+        start: 0,
+        end: 0,
+    };
+    let input = |ir: &mut WordIr, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 90 }, None, Some(sp))
+            .unwrap();
+        sc_word::ValueId::new(ir.op_results(op).start)
+    };
+    let (a, b, c) = (
+        input(&mut ir, "a"),
+        input(&mut ir, "b"),
+        input(&mut ir, "c"),
+    );
+    let (mut fold, mut diags) = (Fold::default(), Vec::new());
+    let layouts = crate::lower::name::Layouts::new(&ex);
+    let span = &ex.modules[0].span;
+    let far = 1i128 << 40;
+    let bias = 1u32 << 24;
+    let composed = {
+        let mut cx = Cx {
+            ex: &ex,
+            md: &ex.modules[0],
+            ir: &mut ir,
+            m,
+            fold: &mut fold,
+            diags: &mut diags,
+            opts: &OPTS,
+            layouts: &layouts,
+            known: std::collections::BTreeMap::new(),
+        };
+        let step = |off| Step { off, len: 8 };
+        let steps = [
+            step(Off::Val(a)),
+            step(Off::Const(far)),
+            step(Off::Val(b)),
+            step(Off::Val(c)),
+        ];
+        compose(&mut cx, &steps, (4, bias), span).unwrap()
+    };
+    // The offset, and the extents: the values below the window, lowest first.
+    assert_eq!(composed.extents.len(), 3);
+    let mut outs = vec![("offset".to_owned(), composed.offset)];
+    for (k, e) in composed.extents.iter().enumerate() {
+        outs.push((format!("d{k}"), e.d));
+    }
+    for (name, value) in &outs {
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name,
+                value: *value,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let w = ir.value_width(composed.offset);
+    assert!(w >= 90 + 3, "{w} bits for a sum of five terms of 90 bits");
+    let built = Built {
+        ir,
+        m,
+        reads: Vec::new(),
+        diags: Vec::new(),
+    };
+    let top = (1i128 << 89) - 1;
+    for (va, vb, vc) in [
+        (top, top, top),
+        (-top, -top, -top),
+        (top, -top, top),
+        (-top, top, -top),
+    ] {
+        let raw = |v: i128| v.cast_unsigned() & ((1u128 << 90) - 1);
+        let out = eval(
+            &built,
+            &[("a", raw(va)), ("b", raw(vb)), ("c", raw(vc))],
+            Dc::Zero,
+        );
+        // The window sits above step 3 (offset c), step 2 (b) and step 1 (the constant).
+        let want = [
+            ("offset", va + far + vb + vc + i128::from(bias)),
+            ("d0", far + vb + vc),
+            ("d1", vb + vc),
+            ("d2", vc),
+        ];
+        for (name, want) in want {
+            assert_eq!(signed(out[name], w), want, "{name}: a={va} b={vb} c={vc}");
+        }
+    }
+}

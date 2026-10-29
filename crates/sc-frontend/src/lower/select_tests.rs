@@ -1,0 +1,864 @@
+//! A select above a select with a computed index (IEEE 1800-2023 11.5.1, 7.4), read and written.
+//!
+//! The recorded fixtures `sel_nested_read` and `sel_nested_write` are lowered and the Word IR is
+//! evaluated, and every output is compared with a model written from the words of the standard,
+//! not from the lowering: a select picks the elements of a value that its indices name, an
+//! index outside the dimension reads x and writes nothing, and the selects of a left side are
+//! followed bit by bit from the variable (`pick` on the positions of the bits). The exchange
+//! builder makes the forms that slang does not accept (a select after an indexed part select,
+//! `a[s +: 8][3:0]`), which the exchange can carry.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "test arithmetic on small widths"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_word::OpKind;
+
+use super::eval::{Built, Dc, OPTS, eval};
+use super::{Lowered, lower};
+use crate::exchange::build::{ExBuilder, ModBuilder, span};
+use crate::exchange::model::{Exchange, Expr, PartDir, VarKind};
+
+// ----- the model -----
+
+/// A dimension `[left:right]`.
+#[derive(Clone, Copy)]
+struct Dim(i32, i32);
+
+impl Dim {
+    /// The position of the element with index `idx` from the lowest one, or `None` when the
+    /// index is outside the dimension (a descending dimension has the right bound lowest, an
+    /// ascending one the left bound).
+    fn pos(self, idx: i128) -> Option<usize> {
+        let (lo, hi) = (
+            i128::from(self.0.min(self.1)),
+            i128::from(self.0.max(self.1)),
+        );
+        if idx < lo || idx > hi {
+            return None;
+        }
+        let p = if self.0 >= self.1 {
+            idx - i128::from(self.1)
+        } else {
+            i128::from(self.1) - idx
+        };
+        Some(p as usize)
+    }
+
+    fn descending(self) -> bool {
+        self.0 >= self.1
+    }
+}
+
+/// The indices that `[s +: w]` (`up`) or `[s -: w]` names, the leftmost first (11.5.1): a
+/// descending dimension has the base at the lowest or highest index, an ascending one has the
+/// first (leftmost) index at the base for `+:` and at the end for `-:`.
+fn part(dim: Dim, up: bool, s: i128, w: i128) -> Vec<i128> {
+    match (dim.descending(), up) {
+        (true, true) => (s..s + w).rev().collect(),
+        (true, false) => (s - w + 1..=s).rev().collect(),
+        (false, true) => (s..s + w).collect(),
+        (false, false) => (s - w + 1..=s).collect(),
+    }
+}
+
+/// The indices of the range `[a:b]`, the leftmost first.
+fn range(a: i128, b: i128) -> Vec<i128> {
+    if a >= b {
+        (b..=a).rev().collect()
+    } else {
+        (a..=b).collect()
+    }
+}
+
+/// The bits of `v` that the indices `idxs` (leftmost first) name in a value with elements of
+/// `elem` bits along `dim`, lowest bit first: an element outside the dimension has no bits
+/// (`None`).
+fn pick<T: Clone>(v: &[Option<T>], dim: Dim, elem: usize, idxs: &[i128]) -> Vec<Option<T>> {
+    let mut out = Vec::with_capacity(idxs.len() * elem);
+    for idx in idxs.iter().rev() {
+        match dim.pos(*idx) {
+            Some(p) => {
+                assert!(
+                    (p + 1) * elem <= v.len(),
+                    "the model's dimension is too big"
+                );
+                out.extend_from_slice(&v[p * elem..(p + 1) * elem]);
+            }
+            None => out.extend(std::iter::repeat_n(None, elem)),
+        }
+    }
+    out
+}
+
+type Bits = Vec<Option<bool>>;
+
+fn bits_of(v: u128, w: usize) -> Bits {
+    (0..w).map(|i| Some(v >> i & 1 == 1)).collect()
+}
+
+/// The positions `0..w` of the bits of a variable, to follow a left side.
+fn positions(w: usize) -> Vec<Option<usize>> {
+    (0..w).map(Some).collect()
+}
+
+/// `v` with the bits at `at` replaced by the bits of `data` (lowest first); a bit with no
+/// position is not written.
+fn written(v: u128, at: &[Option<usize>], data: u128) -> u128 {
+    let mut out = v;
+    for (j, p) in at.iter().enumerate() {
+        if let Some(p) = p {
+            out = out & !(1u128 << p) | (data >> j & 1) << p;
+        }
+    }
+    out
+}
+
+fn mask(w: usize) -> u128 {
+    if w >= 128 { u128::MAX } else { (1 << w) - 1 }
+}
+
+/// A pseudo-random sequence.
+struct Rng(u128);
+
+impl Rng {
+    fn next(&mut self, w: usize) -> u128 {
+        self.0 = self
+            .0
+            .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0000_0000_0001)
+            .wrapping_add(0x1405_7b7e_f767_814f);
+        (self.0 >> 29) & mask(w)
+    }
+}
+
+// ----- the harness -----
+
+fn recorded(name: &str) -> Lowered {
+    let path = format!("{}/tests/exchange/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let ex = crate::exchange::read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    lowered(&ex)
+}
+
+fn lowered(ex: &Exchange) -> Lowered {
+    let l = lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"));
+    let r = sc_word::verify(
+        &l.ir,
+        &sc_db::Design::new().dp_regions,
+        &sc_word::VerifyOptions::structural(0),
+    );
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    l
+}
+
+/// The outputs of the top module for the inputs `ins` (0 for an input that is not given), with
+/// the don't-care bits read as 0 and as 1: a bit that differs is a don't care.
+fn run(l: &Lowered, ins: &[(&str, u128)]) -> BTreeMap<String, (u128, u128)> {
+    let b = Built {
+        ir: l.ir.clone(),
+        m: l.tops[0],
+        reads: Vec::new(),
+        diags: Vec::new(),
+    };
+    let full: Vec<(String, u128)> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Input)
+            .map(|o| {
+                let name = l.ir.str(sc_word::StrId::new(l.ir.op_attr(o)[0])).to_owned();
+                let v = ins.iter().find(|(n, _)| *n == name).map_or(0, |(_, v)| *v);
+                (name, v)
+            })
+            .collect();
+    let refs: Vec<(&str, u128)> = full.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    let zero = eval(&b, &refs, Dc::Zero);
+    let ones = eval(&b, &refs, Dc::Ones);
+    zero.into_iter()
+        .map(|(k, z)| {
+            let o = ones[&k];
+            (k, (z, o))
+        })
+        .collect()
+}
+
+/// Whether output `name` has `want` (`None` is a don't care bit) in every bit.
+fn same(out: &BTreeMap<String, (u128, u128)>, name: &str, want: &[Option<bool>]) -> bool {
+    let (z, o) = out[name];
+    want.iter().enumerate().all(|(i, w)| match w {
+        Some(b) => (z >> i & 1 == 1) == *b && (o >> i & 1 == 1) == *b,
+        None => (z >> i & 1) != (o >> i & 1),
+    })
+}
+
+fn show(v: &[Option<bool>]) -> String {
+    v.iter()
+        .rev()
+        .map(|b| match b {
+            Some(true) => '1',
+            Some(false) => '0',
+            None => 'x',
+        })
+        .collect()
+}
+
+fn got(out: &BTreeMap<String, (u128, u128)>, name: &str, w: usize) -> String {
+    let (z, o) = out[name];
+    (0..w)
+        .rev()
+        .map(|i| match (z >> i & 1, o >> i & 1) {
+            (1, 1) => '1',
+            (0, 0) => '0',
+            _ => 'x',
+        })
+        .collect()
+}
+
+fn check(out: &BTreeMap<String, (u128, u128)>, name: &str, want: &[Option<bool>], ctx: &str) {
+    assert!(
+        same(out, name, want),
+        "{name} ({ctx}): got {}, want {}",
+        got(out, name, want.len()),
+        show(want)
+    );
+}
+
+/// The starts of 64 and 70 bits that a naive sum or a narrow offset would get wrong, next to
+/// small ones.
+const WIDE: [u128; 16] = [
+    0,
+    1,
+    4,
+    5,
+    7,
+    8,
+    (1 << 32) - 4,
+    1 << 32,
+    (1 << 32) + 1,
+    (1 << 32) + 4,
+    1 << 63,
+    (1 << 63) + 5,
+    u64::MAX as u128 - 3,
+    u64::MAX as u128,
+    (1 << 64) + 1,
+    (1 << 69) + 4,
+];
+
+// ----- the recorded fixtures -----
+
+/// The model values of the arrays of the fixtures.
+struct Vars {
+    m: u128,
+    n: u128,
+    q: u128,
+    t: u128,
+}
+
+impl Vars {
+    fn random(rng: &mut Rng) -> Vars {
+        Vars {
+            m: rng.next(32),
+            n: rng.next(32),
+            q: rng.next(15),
+            t: rng.next(64),
+        }
+    }
+}
+
+/// `v[idx0][idx1]`... with the dimensions `dims` (each with the bits of its elements).
+fn walk<T: Clone>(v: &[Option<T>], steps: &[(Dim, usize, Vec<i128>)]) -> Vec<Option<T>> {
+    let mut cur = v.to_vec();
+    for (dim, elem, idxs) in steps {
+        cur = pick(&cur, *dim, *elem, idxs);
+    }
+    cur
+}
+
+fn signed5(s: i32) -> u128 {
+    (s as u128) & 0x1f
+}
+
+#[test]
+fn reads_of_a_select_above_a_computed_select_follow_the_standard() {
+    let l = recorded("sel_nested_read");
+    let mut rng = Rng(7);
+    let (md, nd) = (Dim(3, 0), Dim(0, 3));
+    for round in 0..3 {
+        let v = Vars::random(&mut rng);
+        let (m, n, q, t) = (
+            bits_of(v.m, 32),
+            bits_of(v.n, 32),
+            bits_of(v.q, 15),
+            bits_of(v.t, 64),
+        );
+        // `r` and `u` of the fixture.
+        let m3lo = walk(&m, &[(md, 8, vec![3]), (Dim(7, 0), 1, range(3, 0))]);
+        let n1 = walk(&n, &[(nd, 8, vec![1]), (Dim(0, 7), 1, range(0, 3))]);
+        let m1 = walk(&m, &[(md, 8, vec![1])]);
+        let r: Bits = [m1.clone(), n1, m3lo].concat();
+        let urow = |x: i128| -> Bits {
+            // u[x] = {n[x], m[x], 8'(q[x])} is assigned in three cases by the fixture.
+            match x {
+                0 => walk(&m, &[(md, 8, range(2, 0))]),
+                1 => [
+                    walk(&m, &[(md, 8, vec![0])]),
+                    walk(&m, &[(md, 8, vec![1])]),
+                    walk(&m, &[(md, 8, vec![3])]),
+                ]
+                .concat(),
+                _ => [
+                    walk(&n, &[(nd, 8, vec![3])]),
+                    walk(&n, &[(nd, 8, vec![2])]),
+                    walk(&n, &[(nd, 8, vec![0])]),
+                ]
+                .concat(),
+            }
+        };
+        for k in 0..4i128 {
+            for j in 0..8i128 {
+                for b in 0..2i128 {
+                    for s in -16..16i128 {
+                        let ins = [
+                            ("m", v.m),
+                            ("n", v.n),
+                            ("q", v.q),
+                            ("t", v.t),
+                            ("s", signed5(s as i32)),
+                            ("k", k as u128),
+                            ("j", j as u128),
+                            ("b", b as u128),
+                        ];
+                        let o = run(&l, &ins);
+                        let ctx = format!("round {round} k={k} j={j} b={b} s={s}");
+                        let outer = |a: &Bits, d: Dim, e: usize| pick(a, d, e, &[k]);
+                        let mk = outer(&m, md, 8);
+                        let nk = outer(&n, nd, 8);
+                        let qk = pick(&q, Dim(2, 0), 5, &[k]);
+                        check(
+                            &o,
+                            "up",
+                            &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 4)),
+                            &ctx,
+                        );
+                        check(
+                            &o,
+                            "dn",
+                            &pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), false, s, 4)),
+                            &ctx,
+                        );
+                        check(&o, "bit_", &pick(&mk, Dim(7, 0), 1, &[j]), &ctx);
+                        check(
+                            &o,
+                            "asc_up",
+                            &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), true, s, 4)),
+                            &ctx,
+                        );
+                        check(
+                            &o,
+                            "asc_dn",
+                            &pick(&nk, Dim(0, 7), 1, &part(Dim(0, 7), false, s, 4)),
+                            &ctx,
+                        );
+                        check(&o, "asc_bit", &pick(&nk, Dim(0, 7), 1, &[j]), &ctx);
+                        check(
+                            &o,
+                            "rows3",
+                            &pick(&qk, Dim(4, 0), 1, &part(Dim(4, 0), true, s, 3)),
+                            &ctx,
+                        );
+                        check(&o, "odd_bit", &pick(&qk, Dim(4, 0), 1, &[j]), &ctx);
+                        let tk = walk(&t, &[(Dim(1, 0), 32, vec![b]), (Dim(3, 0), 8, vec![k])]);
+                        check(
+                            &o,
+                            "t3",
+                            &pick(&tk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
+                            &ctx,
+                        );
+                        check(&o, "rng", &pick(&mk, Dim(7, 0), 1, &range(5, 3)), &ctx);
+                        let rarr = &r[0..12];
+                        let rb = pick(rarr, Dim(1, 0), 6, &[b]);
+                        check(
+                            &o,
+                            "mem",
+                            &pick(&rb, Dim(5, 0), 1, &part(Dim(5, 0), true, s, 2)),
+                            &ctx,
+                        );
+                        // An unpacked array: an invalid index reads x.
+                        let row: Bits = if (0..3).contains(&k) {
+                            urow(k)
+                        } else {
+                            vec![None; 24]
+                        };
+                        let e = pick(&row, Dim(2, 0), 8, &[j]);
+                        check(
+                            &o,
+                            "unp",
+                            &pick(&e, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 2)),
+                            &ctx,
+                        );
+                    }
+                }
+            }
+        }
+        // Starts of 64 and 70 bits, signed and unsigned.
+        for k in 0..4i128 {
+            let mk = pick(&m, md, 8, &[k]);
+            for w in WIDE {
+                let signed = w as u64 as i64;
+                let ins = [
+                    ("m", v.m),
+                    ("k", k as u128),
+                    ("s64", w & u128::from(u64::MAX)),
+                    ("ss64", w & u128::from(u64::MAX)),
+                    ("s70", w & mask(70)),
+                ];
+                let o = run(&l, &ins);
+                let ctx = format!("round {round} k={k} w={w:#x}");
+                let up = |s: i128| pick(&mk, Dim(7, 0), 1, &part(Dim(7, 0), true, s, 4));
+                check(&o, "wide_u", &up((w & u128::from(u64::MAX)) as i128), &ctx);
+                check(&o, "wide_s", &up(i128::from(signed)), &ctx);
+                check(&o, "wide_70", &up((w & mask(70)) as i128), &ctx);
+            }
+        }
+    }
+}
+
+#[test]
+fn writes_of_a_select_above_a_computed_select_follow_the_standard() {
+    let l = recorded("sel_nested_write");
+    let mut rng = Rng(11);
+    let (md, nd) = (Dim(3, 0), Dim(0, 3));
+    for round in 0..2 {
+        let v = Vars::random(&mut rng);
+        let d = rng.next(4);
+        let pm = positions(32);
+        let pn = positions(32);
+        let pq = positions(15);
+        let pt = positions(64);
+        // The initial value of `r` and of `unp` as the fixture builds them.
+        let (m, n) = (bits_of(v.m, 32), bits_of(v.n, 32));
+        let m3lo = walk(&m, &[(md, 8, vec![3]), (Dim(7, 0), 1, range(3, 0))]);
+        let n1 = walk(&n, &[(nd, 8, vec![1]), (Dim(0, 7), 1, range(0, 3))]);
+        let m1 = walk(&m, &[(md, 8, vec![1])]);
+        let r0: u128 = to_u(&[m1, n1, m3lo].concat());
+        for k in 0..4i128 {
+            for j in 0..8i128 {
+                for b in 0..2i128 {
+                    for s in -16..16i128 {
+                        let ins = [
+                            ("m", v.m),
+                            ("n", v.n),
+                            ("q", v.q),
+                            ("t", v.t),
+                            ("s", signed5(s as i32)),
+                            ("k", k as u128),
+                            ("j", j as u128),
+                            ("b", b as u128),
+                            ("d4", d),
+                            ("d3", d & 7),
+                            ("d2", d & 3),
+                            ("d1", d & 1),
+                        ];
+                        let o = run(&l, &ins);
+                        let ctx = format!("round {round} k={k} j={j} b={b} s={s} d={d:#x}");
+                        let up = |dim: Dim, w, u| part(dim, u, s, w);
+                        let at =
+                            |p: &[Option<usize>], steps: &[(Dim, usize, Vec<i128>)]| walk(p, steps);
+                        let var = |name: &str,
+                                   init: u128,
+                                   w: usize,
+                                   pos: Vec<Option<usize>>,
+                                   data: u128| {
+                            let want = bits_of(written(init, &pos, data), w);
+                            check(&o, name, &want, &ctx);
+                        };
+                        let elem = |dim: Dim, e: usize, i: i128| (dim, e, vec![i]);
+                        let prt = |dim: Dim, w: i128, u: bool| (dim, 1usize, up(dim, w, u));
+                        var(
+                            "up",
+                            v.m,
+                            32,
+                            at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, true)]),
+                            d,
+                        );
+                        var(
+                            "dn",
+                            v.m,
+                            32,
+                            at(&pm, &[elem(md, 8, k), prt(Dim(7, 0), 4, false)]),
+                            d,
+                        );
+                        var(
+                            "bit_",
+                            v.m,
+                            32,
+                            at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, vec![j])]),
+                            d & 1,
+                        );
+                        var(
+                            "asc_up",
+                            v.n,
+                            32,
+                            at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, true)]),
+                            d,
+                        );
+                        var(
+                            "asc_dn",
+                            v.n,
+                            32,
+                            at(&pn, &[elem(nd, 8, k), prt(Dim(0, 7), 4, false)]),
+                            d,
+                        );
+                        var(
+                            "asc_bit",
+                            v.n,
+                            32,
+                            at(&pn, &[elem(nd, 8, k), (Dim(0, 7), 1, vec![j])]),
+                            d & 1,
+                        );
+                        var(
+                            "rows3",
+                            v.q,
+                            15,
+                            at(&pq, &[elem(Dim(2, 0), 5, k), prt(Dim(4, 0), 3, true)]),
+                            d & 7,
+                        );
+                        var(
+                            "odd_bit",
+                            v.q,
+                            15,
+                            at(&pq, &[elem(Dim(2, 0), 5, k), (Dim(4, 0), 1, vec![j])]),
+                            d & 1,
+                        );
+                        var(
+                            "t3",
+                            v.t,
+                            64,
+                            at(
+                                &pt,
+                                &[
+                                    elem(Dim(1, 0), 32, b),
+                                    elem(Dim(3, 0), 8, k),
+                                    prt(Dim(7, 0), 2, true),
+                                ],
+                            ),
+                            d & 3,
+                        );
+                        var(
+                            "rng",
+                            v.m,
+                            32,
+                            at(&pm, &[elem(md, 8, k), (Dim(7, 0), 1, range(5, 3))]),
+                            d & 7,
+                        );
+                        // `r.arr` is the low 12 bits of `r`.
+                        let parr = positions(12);
+                        var(
+                            "mem",
+                            r0,
+                            16,
+                            at(&parr, &[elem(Dim(1, 0), 6, b), prt(Dim(5, 0), 2, true)]),
+                            d & 3,
+                        );
+                        // `unp[x]` is {n[x], m[x], 8'(q[x])}.
+                        for x in 0..3i128 {
+                            let init = to_u(&unp_row(
+                                &bits_of(v.m, 32),
+                                &bits_of(v.n, 32),
+                                &bits_of(v.q, 15),
+                                x,
+                            ));
+                            let pos = if x == k {
+                                at(
+                                    &positions(24),
+                                    &[elem(Dim(2, 0), 8, j), prt(Dim(7, 0), 2, true)],
+                                )
+                            } else {
+                                vec![None; 2]
+                            };
+                            var(&format!("unp[{x}]"), init, 24, pos, d & 3);
+                        }
+                    }
+                }
+            }
+        }
+        // Starts of 64 and 70 bits, signed and unsigned.
+        for k in 0..4i128 {
+            for w in WIDE {
+                let signed = w as u64 as i64;
+                let ins = [
+                    ("m", v.m),
+                    ("k", k as u128),
+                    ("d4", d),
+                    ("s64", w & u128::from(u64::MAX)),
+                    ("ss64", w & u128::from(u64::MAX)),
+                    ("s70", w & mask(70)),
+                ];
+                let o = run(&l, &ins);
+                let ctx = format!("round {round} k={k} w={w:#x}");
+                let pos = |s: i128| {
+                    walk(
+                        &pm,
+                        &[
+                            (md, 8, vec![k]),
+                            (Dim(7, 0), 1, part(Dim(7, 0), true, s, 4)),
+                        ],
+                    )
+                };
+                for (name, s) in [
+                    ("wide_u", (w & u128::from(u64::MAX)) as i128),
+                    ("wide_s", i128::from(signed)),
+                    ("wide_70", (w & mask(70)) as i128),
+                ] {
+                    let want = bits_of(written(v.m, &pos(s), d), 32);
+                    check(&o, name, &want, &ctx);
+                }
+            }
+        }
+    }
+}
+
+/// The value of known bits.
+fn to_u(b: &[Option<bool>]) -> u128 {
+    b.iter()
+        .enumerate()
+        .fold(0, |v, (i, x)| v | u128::from(x.expect("a known bit")) << i)
+}
+
+/// `{n[x], m[x], 8'(q[x])}` of the write fixture.
+fn unp_row(m: &Bits, n: &Bits, q: &Bits, x: i128) -> Bits {
+    let nx = pick(n, Dim(0, 3), 8, &[x]);
+    let mx = pick(m, Dim(3, 0), 8, &[x]);
+    let mut qx = pick(q, Dim(2, 0), 5, &[x]);
+    qx.resize(8, Some(false));
+    [qx, mx, nx].concat()
+}
+
+// ----- the forms that only the exchange can carry -----
+
+/// What the select above the computed one is.
+#[derive(Clone, Copy)]
+enum Outer {
+    /// `[hi:lo]` with constant bounds.
+    Range(i32, i32),
+    /// `[i]` with the 4-bit input `i`.
+    Index,
+}
+
+/// `x[s +: 8][outer]` or `x[s -: 8][outer]` of the 16-bit `x` with the bounds `bounds` and the
+/// start `s` of `sw` bits (signed or not). A read assigns it to the output `y`; a write is
+/// `v = x; v[s +: 8][outer] = d;` with `y = v`, the data `d` (4 bits) or `d1` (1 bit).
+fn nested(
+    bounds: (i32, i32),
+    (up, sw, signed): (bool, u32, bool),
+    outer: Outer,
+    write: bool,
+) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8, t16) = (
+        b.bits(1, false, true),
+        b.bits(4, false, true),
+        b.bits(8, false, true),
+        b.bits(16, false, true),
+    );
+    let ts = b.bits(sw, signed, false);
+    let ti = b.bits(4, false, false);
+    let mut m = b.module("t");
+    let x = m.input("x", t16);
+    let s = m.input("s", ts);
+    let i = m.input("i", ti);
+    let d = m.input("d", t4);
+    let d1 = m.input("d1", t1);
+    let (data, ty) = match outer {
+        Outer::Range(..) => (d, t4),
+        Outer::Index => (d1, t1),
+    };
+    let y = m.output("y", if write { t16 } else { ty });
+    let make = |m: &mut ModBuilder<'_>, base: u32| {
+        let rs = m.refv(s);
+        let inner = m.expr(Expr::Part {
+            base,
+            start: rs,
+            width: 8,
+            dir: if up { PartDir::Up } else { PartDir::Down },
+            left: bounds.0,
+            right: bounds.1,
+            elem: 1,
+            ty: t8,
+            span: span(),
+        });
+        match outer {
+            Outer::Range(hi, lo) => m.expr(Expr::Range {
+                base: inner,
+                msb: i64::from(hi),
+                lsb: i64::from(lo),
+                left: 7,
+                right: 0,
+                elem: 1,
+                ty,
+                span: span(),
+            }),
+            Outer::Index => {
+                let ri = m.refv(i);
+                m.expr(Expr::Index {
+                    base: inner,
+                    index: ri,
+                    left: 7,
+                    right: 0,
+                    elem: 1,
+                    ty,
+                    span: span(),
+                })
+            }
+        }
+    };
+    if write {
+        let v = m.var("v", VarKind::Variable, t16);
+        let (rx, lv) = (m.refv(x), m.refv(v));
+        let init = m.stmt_assign(lv, rx, false);
+        let base = m.refv(v);
+        let target = make(&mut m, base);
+        let rd = m.refv(data);
+        let store = m.stmt_assign(target, rd, false);
+        let body = m.stmt_block(&[init, store]);
+        m.proc_comb(body);
+        let (rv, ly) = (m.refv(v), m.refv(y));
+        m.assign(ly, rv);
+    } else {
+        let base = m.refv(x);
+        let sel = make(&mut m, base);
+        let ly = m.refv(y);
+        m.assign(ly, sel);
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+/// The model of `x[s +- 8][outer]` as the positions of the bits it names, lowest first.
+fn nested_positions(
+    bounds: (i32, i32),
+    (up, s): (bool, i128),
+    outer: Outer,
+    i: i128,
+) -> Vec<Option<usize>> {
+    let dim = Dim(bounds.0, bounds.1);
+    let inner = pick(&positions(16), dim, 1, &part(dim, up, s, 8));
+    match outer {
+        Outer::Range(hi, lo) => pick(&inner, Dim(7, 0), 1, &range(i128::from(hi), i128::from(lo))),
+        Outer::Index => pick(&inner, Dim(7, 0), 1, &[i]),
+    }
+}
+
+#[test]
+fn a_select_above_an_indexed_part_select_reads_and_writes_by_composition() {
+    let mut rng = Rng(3);
+    let forms = [
+        // `a[s +: 8][3:0]`, `a[s -: 8][i]` and their ascending twins.
+        ((15, 0), true, Outer::Range(3, 0)),
+        ((15, 0), false, Outer::Index),
+        ((0, 15), true, Outer::Range(3, 0)),
+        ((0, 15), false, Outer::Index),
+        ((15, 0), true, Outer::Index),
+        ((0, 15), false, Outer::Range(5, 2)),
+    ];
+    for (bounds, up, outer) in forms {
+        // A signed start of 6 bits, an unsigned one of 5 bits, and starts of 64 and 70 bits.
+        for (sw, signed) in [
+            (6u32, true),
+            (5, false),
+            (64, false),
+            (64, true),
+            (70, false),
+        ] {
+            let read = lowered(&nested(bounds, (up, sw, signed), outer, false));
+            let wr = lowered(&nested(bounds, (up, sw, signed), outer, true));
+            let (min, max) = if signed {
+                (-(1i128 << (sw - 1)), (1i128 << (sw - 1)) - 1)
+            } else {
+                (0, (1i128 << sw) - 1)
+            };
+            let starts: Vec<i128> = if sw <= 6 {
+                (min..=max).collect()
+            } else {
+                // The wide starts, their negatives, and a few beside them.
+                WIDE.iter()
+                    .flat_map(|w| {
+                        let w = (w & mask(sw as usize)) as i128;
+                        let w = if signed && w > max {
+                            w - (1i128 << sw)
+                        } else {
+                            w
+                        };
+                        [w, -w, w - 9, w + 9]
+                    })
+                    .filter(|s| (min..=max).contains(s))
+                    .collect()
+            };
+            for s in starts {
+                let raw = (s as u128) & mask(sw as usize);
+                for i in 0..16i128 {
+                    if matches!(outer, Outer::Range(..)) && i > 0 {
+                        break;
+                    }
+                    let x = rng.next(16);
+                    let d = rng.next(4);
+                    let ins = [
+                        ("x", x),
+                        ("s", raw),
+                        ("i", i as u128),
+                        ("d", d),
+                        ("d1", d & 1),
+                    ];
+                    let at = nested_positions(bounds, (up, s), outer, i);
+                    let ctx =
+                        format!("{bounds:?} up={up} sw={sw} signed={signed} s={s} i={i} x={x:#x}");
+                    let o = run(&read, &ins);
+                    let want: Bits = at.iter().map(|p| p.map(|p| x >> p & 1 == 1)).collect();
+                    check(&o, "y", &want, &ctx);
+                    let o = run(&wr, &ins);
+                    let data = if matches!(outer, Outer::Index) {
+                        d & 1
+                    } else {
+                        d
+                    };
+                    let want = bits_of(written(x, &at, data), 16);
+                    check(&o, "y", &want, &ctx);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_wider_than_the_evaluator_lowers_and_verifies() {
+    // The test interpreter holds 128 bits, and the offset of a start of 128 or 200 bits has
+    // more (`max(width, 32) + 26` plus the bits of the sum): the lowering must still verify,
+    // every constant it compares with being sign extended to that width.
+    for (bounds, up, outer) in [
+        ((15, 0), true, Outer::Range(3, 0)),
+        ((0, 15), false, Outer::Index),
+    ] {
+        for (sw, signed) in [(128u32, false), (128, true), (200, false), (200, true)] {
+            for write in [false, true] {
+                let l = lowered(&nested(bounds, (up, sw, signed), outer, write));
+                let widest =
+                    l.ir.ops_of(l.tops[0])
+                        .into_iter()
+                        .flat_map(|o| l.ir.op_results(o))
+                        .map(|v| l.ir.value_width(sc_word::ValueId::new(v)))
+                        .max()
+                        .unwrap();
+                if write {
+                    assert!(widest >= sw + 26 + 2, "{widest} bits for a start of {sw}");
+                }
+            }
+        }
+    }
+}

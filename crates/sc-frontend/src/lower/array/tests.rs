@@ -2315,52 +2315,87 @@ fn ff_target(
     b.finish(&[0])
 }
 
-#[test]
-fn select_above_a_computed_part_in_an_element_is_rtl0256() {
-    // mem[i][j +: 2][0] <= d;
-    let ex = ff_target(1, |m, (mem, _), (i, j)| {
-        let (t1, t2, t4) = (
-            m.bits(1, false, false),
-            m.bits(2, false, false),
-            m.bits(4, false, false),
-        );
-        let ri = m.refv(i);
-        let element = elem(m, mem, ri, (0, 1), 4, t4);
-        let rj = m.refv(j);
-        let p = m.expr(Expr::Part {
-            base: element,
-            start: rj,
-            width: 2,
-            dir: PartDir::Up,
-            left: 3,
-            right: 0,
-            elem: 1,
-            ty: t2,
-            span: span(),
-        });
-        let k0 = kidx(m, 0);
-        m.expr(Expr::Index {
-            base: p,
-            index: k0,
-            left: 1,
-            right: 0,
-            elem: 1,
-            ty: t1,
-            span: span(),
-        })
-    });
-    let d = errors(&ex);
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), crate::codes::RTL0256);
-    assert_eq!(
-        d[0].message,
-        "a select above a select with a computed start is not lowered"
-    );
+/// The index `k` as a constant select of a 2-bit value `base` (an indexed part select).
+fn bit_of(m: &mut ModBuilder<'_>, base: u32, k: i32, t1: u32) -> u32 {
+    let k = kidx(m, k);
+    m.expr(Expr::Index {
+        base,
+        index: k,
+        left: 1,
+        right: 0,
+        elem: 1,
+        ty: t1,
+        span: span(),
+    })
 }
 
 #[test]
-fn select_above_a_computed_part_of_a_vector_is_rtl0256() {
-    // x[j +: 4][1] <= d;
+fn select_above_a_computed_part_in_an_element_clips_at_the_part_and_the_element() {
+    // mem[i][j +: 2][c] <= d;  over `logic [3:0] mem [0:1]`, for c = 0, 1 and 2. The part is the
+    // elements j and j + 1 of the element picked by i, `c` picks one of them (element j + c),
+    // and a bit past the element is not written (IEEE 1800-2023 11.5.1); c = 2 is outside the
+    // part, so nothing is written and nothing is driven.
+    for c in 0..3 {
+        let ex = ff_target(1, |m, (mem, _), (i, j)| {
+            let (t1, t2, t4) = (
+                m.bits(1, false, false),
+                m.bits(2, false, false),
+                m.bits(4, false, false),
+            );
+            let ri = m.refv(i);
+            let element = elem(m, mem, ri, (0, 1), 4, t4);
+            let rj = m.refv(j);
+            let p = m.expr(Expr::Part {
+                base: element,
+                start: rj,
+                width: 2,
+                dir: PartDir::Up,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty: t2,
+                span: span(),
+            });
+            bit_of(m, p, c, t1)
+        });
+        let l = lowered(&ex);
+        let r = regs(&l);
+        if c == 2 {
+            // The index is outside the part: the write does nothing, so nothing is driven.
+            assert!(r.is_empty(), "{r:?}");
+            continue;
+        }
+        // Each bit of an element has its own select: bit `b` of element `e` is register
+        // `4 * e + b`.
+        assert_eq!(r.len(), 8, "c={c}");
+        let old = [0b0101u128, 0b1010];
+        let mut state = Storage::new();
+        for (k, id) in r.iter().enumerate() {
+            state.insert(*id, (old[k / 4] >> (k % 4)) & 1);
+        }
+        for iv in 0..2u128 {
+            for jv in 0..8u128 {
+                for dv in 0..2u128 {
+                    let ins = [inp("i", iv), inp("j", jv), inp("d", dv)];
+                    let (_, next) = run_state(&l, &ins, &state);
+                    for e in 0..2usize {
+                        let mut want = old[e];
+                        let idx = jv + u128::from(c.unsigned_abs());
+                        if e as u128 == iv && idx < 4 {
+                            want = (want & !(1 << idx)) | (dv << idx);
+                        }
+                        let got: u128 = (0..4).map(|b| next[&r[4 * e + b]] << b).sum();
+                        assert_eq!(got, want, "c={c} i={iv} j={jv} d={dv} element {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn select_above_a_computed_part_of_a_vector_writes_the_bit_it_names() {
+    // x[j +: 4][1] <= d;  over `logic [7:0] x`: the bit j + 1, when it is inside x.
     let ex = ff_target(1, |m, (_, x), (_, j)| {
         let (t1, t4) = (m.bits(1, false, false), m.bits(4, false, false));
         let (rx, rj) = (m.refv(x), m.refv(j));
@@ -2386,9 +2421,25 @@ fn select_above_a_computed_part_of_a_vector_is_rtl0256() {
             span: span(),
         })
     });
-    let d = errors(&ex);
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), crate::codes::RTL0256);
+    let l = lowered(&ex);
+    let r = regs(&l);
+    assert_eq!(r.len(), 8);
+    let old = 0b1001_0110u128;
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, (old >> k) & 1);
+    }
+    for jv in 0..8u128 {
+        for dv in 0..2u128 {
+            let (_, next) = run_state(&l, &[inp("j", jv), inp("d", dv)], &state);
+            let mut want = old;
+            if jv + 1 < 8 {
+                want = (want & !(1 << (jv + 1))) | (dv << (jv + 1));
+            }
+            let got: u128 = (0..8).map(|b| next[&r[b]] << b).sum();
+            assert_eq!(got, want, "j={jv} d={dv}");
+        }
+    }
 }
 
 #[test]

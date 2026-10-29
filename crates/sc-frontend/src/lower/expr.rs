@@ -24,8 +24,8 @@ use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 use super::array::{self, Geom, Index};
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
-    CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0256,
-    RTL0257, SYS_NAME, WIDTH_RULE,
+    CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0257,
+    SYS_NAME, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -2250,56 +2250,265 @@ pub(super) struct Dynamic {
     /// sticks out of them is clipped (IEEE 1800-2023 11.5.1).
     pub lo: u32,
     pub hi: u32,
-    /// The bit offset of the lowest selected bit from bit 0 of the variable, as an unsigned
-    /// value wide enough that a start before the variable is above its width.
+    /// The bit offset of the lowest selected bit from bit 0 of the variable, a signed value
+    /// wide enough that a start before the variable is negative.
     pub offset: ValueId,
     pub width: u32,
+    /// The values between the variable and the window that the selects above the first
+    /// computed one pick: the window is clipped at each of them.
+    pub extents: Vec<Extent>,
 }
 
-/// The target of an element or indexed part select with a computed start, on a constant window
-/// of a packed variable; `None` for any other form.
-///
-/// The offset is `((start + delta) - right) * elem` for a descending dimension and
-/// `((right - (n - 1)) - (start + delta)) * elem` for an ascending one, plus the offset of the
-/// base, in `max(width of start, 32) + 26` bits: the start is extended by its signedness, and
-/// the product of a start below `2^32` and an element width below `2^24` does not wrap.
+/// A value that a select above a computed select picks, in which the window is clipped: an
+/// out-of-range read gives x, so an out-of-range write is ignored bit by bit (IEEE 1800-2023
+/// 11.5.1, page 296). Bit `j` of the window is bit `d + j` of this value, and is written only
+/// when that bit is inside the value, `0 <= d + j < len`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Extent {
+    /// The offset of the lowest bit of the window from the lowest bit of the value, signed.
+    pub d: ValueId,
+    /// The bits of the value.
+    pub len: u32,
+}
+
+/// The largest bit offset of a constant select that is kept as it is, `2^40`. A value of the
+/// Word IR has at most `2^24` bits (`sc_word::MAX_WIDTH`), so a window at an offset of this
+/// size or beyond is wholly outside every value it is taken from; the offset is clamped to
+/// this size, which keeps it wholly outside and the arithmetic below small.
+const FAR: i128 = 1 << 40;
+
+/// How a select moves the window inside the value below it.
+#[derive(Clone, Copy)]
+enum Off {
+    /// A constant bit offset, at most [`FAR`] in size.
+    Const(i128),
+    /// A computed bit offset, signed, of the width of the value.
+    Val(ValueId),
+}
+
+/// One select of a packed value, member or field: the bit offset of its lowest bit from the
+/// lowest bit of the value it selects from, and the bits of the result.
+#[derive(Clone, Copy)]
+struct Step {
+    off: Off,
+    len: u32,
+}
+
+/// The step of the select, member or field `c`; the offset of a computed start is lowered here.
 ///
 /// # Errors
-/// The errors of lowering the start expression and of the ops.
-pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<Dynamic>> {
-    let e = node(cx, i)?;
-    let Some(s) = sel_of(cx, e)? else {
-        return Ok(None);
+/// The errors of lowering a start, `RTL0116` for a select that is not a packed one.
+fn step_of(cx: &mut Cx<'_>, rd: &mut dyn Reads, c: u32) -> R<Step> {
+    let e = node(cx, c)?;
+    let span = span_of(e);
+    let len = flat_info(cx, expr_ty(e), span)?.width;
+    let off = match e {
+        Expr::Field { base, index, .. } => {
+            Off::Const(i128::from(field_offset(cx, *base, *index, span)?))
+        }
+        Expr::Member { lo, .. } => Off::Const(i128::from(*lo)),
+        _ => {
+            let Some(s) = sel_of(cx, e)? else {
+                return Err(range_err(cx, span));
+            };
+            match s.start {
+                // A packed select only: an unpacked array is `elem_target`.
+                _ if s.arr.is_some() => return Err(range_err(cx, span)),
+                // A start with x bits is an invalid index, which `invalid_select` finds first.
+                Start::Const(None) => return Err(range_err(cx, span)),
+                Start::Const(Some(first)) => Off::Const(const_offset(&s, first)),
+                Start::Dyn(_) => Off::Val(relative_offset(cx, rd, &s)?),
+            }
+        }
     };
-    if !matches!(s.start, Start::Dyn(_)) {
-        return Ok(None);
-    }
-    if s.arr.is_some() {
-        // An element select of an unpacked array is `elem_target`.
-        return Ok(None);
-    }
-    let Some(base) = window(cx, s.base)? else {
-        return Ok(None);
-    };
-    let t = ty_info(cx, s.ty, s.span)?;
-    let base_w = flat_info(cx, expr_ty(node(cx, s.base)?), s.span)?.width;
-    let rel = relative_offset(cx, rd, &s)?;
-    let w = width(cx, rel);
-    let lo = u32::try_from(base.lo).map_err(|_| range_err(cx, s.span))?;
-    let pos = if lo == 0 {
-        rel
+    Ok(Step { off, len })
+}
+
+/// The bit offset of the lowest selected bit of the select `s` with the constant first element
+/// `first` (start plus `delta`), from the lowest bit of its base: `(first - right) * elem` for a
+/// descending dimension and `((right - (n - 1)) - first) * elem` for an ascending one, with
+/// `first` and the result clamped to [`FAR`]. Both stay below `2^65`, so the arithmetic does not
+/// overflow, and a clamped offset is still wholly outside the base: the sign of the offset does
+/// not change, because `|right|` is below `2^31` and `n` below `2^24`.
+fn const_offset(s: &Sel<'_>, first: i128) -> i128 {
+    let first = first.clamp(-FAR, FAR);
+    let d = if s.left >= s.right {
+        first - i128::from(s.right)
     } else {
-        let c = int_const(cx, w, i128::from(lo), s.span)?;
-        nary(cx, OpKind::Add, &[rel, c], s.span)?
+        i128::from(s.right) - (i128::from(s.n) - 1) - first
     };
+    (d * i128::from(s.elem)).clamp(-FAR, FAR)
+}
+
+/// The sum of two offsets, in `w` bits.
+fn off_add(cx: &mut Cx<'_>, a: Off, b: Off, w: u32, span: &Span) -> R<Off> {
+    Ok(match (a, b) {
+        (Off::Const(x), Off::Const(y)) => Off::Const(x + y),
+        (Off::Const(0), Off::Val(v)) | (Off::Val(v), Off::Const(0)) => Off::Val(v),
+        (Off::Const(c), Off::Val(v)) | (Off::Val(v), Off::Const(c)) => {
+            let k = int_const(cx, w, c, span)?;
+            Off::Val(nary(cx, OpKind::Add, &[v, k], span)?)
+        }
+        (Off::Val(x), Off::Val(y)) => Off::Val(nary(cx, OpKind::Add, &[x, y], span)?),
+    })
+}
+
+/// A window picked by selects from a value: the offset of its lowest bit from the lowest bit of
+/// the value (plus the bias), and the values between that it must stay inside.
+pub(crate) struct Composed {
+    pub offset: ValueId,
+    pub extents: Vec<Extent>,
+}
+
+/// The window that the `steps` (the lowest select first) pick from a value, with `bias` added to
+/// its offset. The last step is the window, of `window` bits.
+///
+/// The offset is the sum of the offsets of the steps. The offset of a computed start is a signed
+/// value of `w_k >= 58` bits with a magnitude below `2^(w_k - 1)` (see [`relative_offset`]), a
+/// constant one has a magnitude of at most `2^40`, and the bias is at most `2^32`. The sum has at
+/// most `steps + 1` terms, each of magnitude below `2^(wmax - 1)` with `wmax` the largest `w_k`
+/// (or 58), so it is below `2^(wmax - 1 + ceil(log2(steps + 1)))` and fits a signed value of
+/// `wmax + ceil(log2(steps + 1)) + 1` bits. Every term is sign extended to that width, and every
+/// partial sum, which has fewer terms, fits as well, so no sum wraps. One computed step alone is
+/// its offset as it is (plus the bias, which the width of [`relative_offset`] holds).
+///
+/// A value between the variable and the window is an [`Extent`], unless the window is inside it
+/// whatever the computed starts are, which is only known when the offset is constant.
+///
+/// # Errors
+/// The errors of the ops.
+fn compose(
+    cx: &mut Cx<'_>,
+    steps: &[Step],
+    (window, bias): (u32, u32),
+    span: &Span,
+) -> R<Composed> {
+    if let [
+        Step {
+            off: Off::Val(v), ..
+        },
+    ] = steps
+    {
+        let offset = if bias == 0 {
+            *v
+        } else {
+            let w = width(cx, *v);
+            let c = int_const(cx, w, i128::from(bias), span)?;
+            nary(cx, OpKind::Add, &[*v, c], span)?
+        };
+        return Ok(Composed {
+            offset,
+            extents: Vec::new(),
+        });
+    }
+    let wmax = steps
+        .iter()
+        .filter_map(|s| match s.off {
+            Off::Val(v) => Some(width(cx, v)),
+            Off::Const(_) => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .max(58);
+    // At most `2^16` terms of at most `2^40` keep the constant sums below `2^57`.
+    let terms = u32::try_from(steps.len() + 1)
+        .ok()
+        .filter(|t| *t <= 1 << 16)
+        .ok_or_else(|| range_err(cx, span))?;
+    let w = wmax + (32 - (terms - 1).leading_zeros()) + 1;
+    let mut acc = Off::Const(0);
+    let mut extents = Vec::new();
+    for (k, st) in steps.iter().enumerate().rev() {
+        if k + 1 < steps.len() {
+            // The value after step `k`: the window sits at the sum of the steps above it.
+            let inside = matches!(acc, Off::Const(d)
+                if d >= 0 && d + i128::from(window) <= i128::from(st.len));
+            if !inside {
+                let d = match acc {
+                    Off::Const(c) => int_const(cx, w, c, span)?,
+                    Off::Val(v) => v,
+                };
+                extents.push(Extent { d, len: st.len });
+            }
+        }
+        let t = match st.off {
+            Off::Const(c) => Off::Const(c),
+            Off::Val(v) => Off::Val(resize_at(cx, v, w, true, span)?),
+        };
+        acc = off_add(cx, acc, t, w, span)?;
+    }
+    acc = off_add(cx, acc, Off::Const(i128::from(bias)), w, span)?;
+    let offset = match acc {
+        Off::Const(c) => int_const(cx, w, c, span)?,
+        Off::Val(v) => v,
+    };
+    // The lowest value first, as the steps are.
+    extents.reverse();
+    Ok(Composed { offset, extents })
+}
+
+/// The target of a chain of selects, at least one of them with a computed start, on a constant
+/// window of a packed variable; `None` for any other form. The chain is the selects, members and
+/// fields from the first one above the constant window up to the left side.
+///
+/// The offset of a select is `((start + delta) - right) * elem` for a descending dimension and
+/// `((right - (n - 1)) - (start + delta)) * elem` for an ascending one, in
+/// `max(width of start, 32) + 26` bits ([`relative_offset`]); the offset of the window is the
+/// sum of the offsets of the chain plus the offset of the base ([`compose`]), and the window is
+/// clipped at every value of the chain below it (IEEE 1800-2023 11.5.1).
+///
+/// # Errors
+/// The errors of lowering the start expressions and of the ops.
+pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<Dynamic>> {
+    let mut chain: Vec<u32> = Vec::new();
+    let mut cur = i;
+    let base = loop {
+        if let Some(w) = window(cx, cur)? {
+            break w;
+        }
+        match node(cx, cur)? {
+            Expr::Index { base, .. }
+            | Expr::Range { base, .. }
+            | Expr::Part { base, .. }
+            | Expr::Member { base, .. }
+            | Expr::Field { base, .. } => {
+                chain.push(cur);
+                cur = *base;
+            }
+            _ => return Ok(None),
+        }
+    };
+    let mut computed = false;
+    for c in &chain {
+        if let Some(s) = sel_of(cx, node(cx, *c)?)? {
+            if s.arr.is_some() {
+                // An element select of an unpacked array is `elem_target`.
+                return Ok(None);
+            }
+            computed |= matches!(s.start, Start::Dyn(_));
+        }
+    }
+    if !computed {
+        return Ok(None);
+    }
+    let top = node(cx, i)?;
+    let span = span_of(top);
+    let width = flat_info(cx, expr_ty(top), span)?.width;
+    let base_w = flat_info(cx, expr_ty(node(cx, cur)?), span)?.width;
+    let mut steps = Vec::with_capacity(chain.len());
+    for c in chain.iter().rev() {
+        steps.push(step_of(cx, rd, *c)?);
+    }
+    let lo = u32::try_from(base.lo).map_err(|_| range_err(cx, span))?;
+    let hi = lo.checked_add(base_w).ok_or_else(|| range_err(cx, span))?;
+    let c = compose(cx, &steps, (width, lo), span)?;
     Ok(Some(Dynamic {
         var: base.var,
         lo,
-        hi: lo
-            .checked_add(base_w)
-            .ok_or_else(|| range_err(cx, s.span))?,
-        offset: pos,
-        width: t.width,
+        hi,
+        offset: c.offset,
+        width,
+        extents: c.extents,
     }))
 }
 
@@ -2416,6 +2625,9 @@ pub(crate) struct BitSel {
     pub offset: ValueId,
     /// The bits of the element.
     pub region: u32,
+    /// The values between the element and the window that the selects above the first
+    /// computed one pick: the window is clipped at each of them.
+    pub extents: Vec<Extent>,
 }
 
 /// One computed index of a write.
@@ -2437,13 +2649,13 @@ pub(super) enum ElemTarget {
 }
 
 /// The target of a select chain that has an element select of an unpacked array with a
-/// computed index; `None` when it has none. Constant selects below and above add to the offset;
-/// the selects above the last array are inside one element and must be constant and fit it.
+/// computed index; `None` when it has none. Constant selects below the first computed select
+/// inside an element add to the offset and must fit the element; the selects from that one up
+/// are one window of the element ([`compose`]).
 ///
 /// # Errors
-/// The errors of lowering an index, `RTL0116` for a select that does not fit, `RTL0256` for a
-/// select above a select with a computed start, and `RTL0257` for a constant select that sticks
-/// out of the element.
+/// The errors of lowering an index, `RTL0116` for a select that does not fit, and `RTL0257` for
+/// a constant select that sticks out of the element.
 #[allow(clippy::too_many_lines, reason = "one arm per kind of select")]
 pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<ElemTarget>> {
     // The chain from the top select down to the variable.
@@ -2482,17 +2694,16 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     let mut lo: u64 = 0;
     let mut levels: Vec<Level> = Vec::new();
     let mut outside = false;
-    let mut bit: Option<BitSel> = None;
+    // The selects from the first computed one inside the element up to the left side, and the
+    // bits of the value that the first one selects from.
+    let mut inner: Vec<u32> = Vec::new();
+    let mut region = 0u32;
     for c in chain.iter().rev() {
         let e = node(cx, *c)?;
         let span = span_of(e);
-        if bit.is_some() {
-            return Err(err(
-                cx,
-                RTL0256,
-                span,
-                "a select above a select with a computed start is not lowered",
-            ));
+        if !inner.is_empty() {
+            inner.push(*c);
+            continue;
         }
         match e {
             Expr::Field { base, index, .. } => lo += field_offset(cx, *base, *index, span)?,
@@ -2513,11 +2724,8 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                         });
                     }
                     (Start::Dyn(_), None) => {
-                        let base_w = flat_info(cx, expr_ty(node(cx, s.base)?), span)?.width;
-                        bit = Some(BitSel {
-                            offset: relative_offset(cx, rd, &s)?,
-                            region: base_w,
-                        });
+                        region = flat_info(cx, expr_ty(node(cx, s.base)?), span)?.width;
+                        inner.push(*c);
                     }
                     (Start::Const(None), _) => outside = true,
                     (Start::Const(Some(first)), arr) => {
@@ -2547,6 +2755,22 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
             }
         }
     }
+    // The selects inside the element are one window of it, clipped at the element and at the
+    // value of each select below the window.
+    let bit = if inner.is_empty() {
+        None
+    } else {
+        let mut steps = Vec::with_capacity(inner.len());
+        for c in &inner {
+            steps.push(step_of(cx, rd, *c)?);
+        }
+        let c = compose(cx, &steps, (width, 0), span_of(top))?;
+        Some(BitSel {
+            offset: c.offset,
+            region,
+            extents: c.extents,
+        })
+    };
     if outside {
         return Ok(Some(ElemTarget::Outside(var)));
     }
@@ -2560,27 +2784,15 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     })))
 }
 
-/// Why expression `i` is not a target: `RTL0256` for a select above a select with a computed
-/// start, `RTL0116` for a constant select that does not fit its value (`lvalue` finds an
-/// invalid index before, with [`invalid_select`]), and `RTL0255` for any other form.
+/// Why expression `i` is not a target: `RTL0116` for a constant select that does not fit its
+/// value (`lvalue` finds an invalid index before, with [`invalid_select`]), and `RTL0255` for
+/// any other form.
 pub(super) fn target_error(cx: &Cx<'_>, i: u32) -> Diagnostic {
     let e = match node(cx, i) {
         Err(d) => return d,
         Ok(e) => e,
     };
     let span = span_of(e);
-    match below_dynamic(cx, i) {
-        Err(d) => return d,
-        Ok(true) => {
-            return err(
-                cx,
-                RTL0256,
-                span,
-                "a select above a select with a computed start is not lowered",
-            );
-        }
-        Ok(false) => {}
-    }
     if matches!(
         sel_of(cx, e),
         Ok(Some(Sel {
@@ -2609,21 +2821,6 @@ fn sel_base(e: &Expr) -> Option<u32> {
         | Expr::Field { base, .. } => Some(*base),
         _ => None,
     }
-}
-
-/// Whether a select below the top of the select chain `i` has a computed start.
-fn below_dynamic(cx: &Cx<'_>, i: u32) -> R<bool> {
-    let mut next = sel_base(node(cx, i)?);
-    while let Some(cur) = next {
-        let e = node(cx, cur)?;
-        if let Some(s) = sel_of(cx, e)?
-            && matches!(s.start, Start::Dyn(_))
-        {
-            return Ok(true);
-        }
-        next = sel_base(e);
-    }
-    Ok(false)
 }
 
 /// Whether a constant select of the select chain `i` is an invalid index: outside its

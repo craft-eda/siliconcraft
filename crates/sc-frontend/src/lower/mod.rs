@@ -39,6 +39,8 @@ mod lvalue;
 mod module;
 mod name;
 mod proc;
+#[cfg(test)]
+mod select_tests;
 mod seqname;
 mod split;
 mod state;

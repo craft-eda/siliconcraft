@@ -39,7 +39,7 @@ use super::expr::support::{
     expr_kids, expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit,
     static_range_hit, sx, truth_value, value_width,
 };
-use super::expr::{BitSel, Level};
+use super::expr::{BitSel, Extent, Level};
 use super::lvalue::{Target, targets};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
@@ -55,6 +55,81 @@ type R<T> = Result<T, Diagnostic>;
 /// The most ops that one write with a computed index may make: the width of the variable times
 /// the width of the select (proposed).
 const MAX_DYNAMIC_OPS: u64 = 1 << 22;
+
+/// The window of a write at a computed offset when everything about it is constant after all:
+/// its offset `p` and the bits `[j0, j1)` of the value that are inside every value of `extents`.
+/// `None` when the offset or an extent is not a constant.
+fn const_window(
+    cx: &Cx<'_>,
+    offset: ValueId,
+    width: u32,
+    extents: &[Extent],
+) -> Option<(i128, (i128, i128))> {
+    let (ow, raw) = const_cone(cx, offset)?;
+    let (mut j0, mut j1) = (0i128, i128::from(width));
+    for e in extents {
+        let (dw, raw) = const_cone(cx, e.d)?;
+        let d = sx(raw, dw);
+        // Bit `j` is inside the value when `0 <= d + j < len`.
+        j0 = j0.max(-d);
+        j1 = j1.min(i128::from(e.len) - d);
+    }
+    Some((sx(raw, ow), (j0, j1)))
+}
+
+/// For each bit `j` of a window of `width` bits, the paths where it is inside every value of
+/// `extents`: `0 <= d + j < len` (IEEE 1800-2023 11.5.1). Empty when there is no extent. An
+/// extent with a constant `d` gives a constant; for a computed one the compares are signed, in
+/// the width of `d`, which holds `d` and the constants `-j` and `len - j` (their magnitude is
+/// below `2^25`, and `d` has at least 58 bits).
+fn window_inside(cx: &mut Cx<'_>, extents: &[Extent], width: u32, span: &Span) -> R<Vec<Cond>> {
+    if extents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(width as usize);
+    for j in 0..width {
+        let mut ok = Cond::Always;
+        for e in extents {
+            let (lo, hi) = (-i128::from(j), i128::from(e.len) - i128::from(j));
+            let here = if let Some((dw, raw)) = const_cone(cx, e.d) {
+                let d = sx(raw, dw);
+                if lo <= d && d < hi {
+                    Cond::Always
+                } else {
+                    Cond::Never
+                }
+            } else {
+                let dw = value_width(cx, e.d);
+                let (kl, kh) = (
+                    const_value(cx, dw, lo.cast_unsigned(), span)?,
+                    const_value(cx, dw, hi.cast_unsigned(), span)?,
+                );
+                let ge = emit_op(
+                    cx,
+                    OpSpec::Icmp {
+                        pred: sc_word::Pred::Sge,
+                        a: e.d,
+                        b: kl,
+                    },
+                    span,
+                )?;
+                let lt = emit_op(
+                    cx,
+                    OpSpec::Icmp {
+                        pred: sc_word::Pred::Slt,
+                        a: e.d,
+                        b: kh,
+                    },
+                    span,
+                )?;
+                Cond::Val(ge).and(Cond::Val(lt), cx, span)?
+            };
+            ok = ok.and(here, cx, span)?;
+        }
+        out.push(ok);
+    }
+    Ok(out)
+}
 
 /// A read of bits of a local variable that were not assigned.
 #[derive(Clone, Copy, Debug)]
@@ -806,17 +881,16 @@ impl<'e> Exec<'e> {
                 width,
                 lo: rlo,
                 hi: rhi,
+                extents,
             } => {
                 self.check_writable(cx, var, span)?;
-                if let Some((ow, raw)) = const_cone(cx, offset) {
+                if let Some(window) = const_window(cx, offset, width, &extents) {
                     // A start that is a constant after all. The offset is a signed number (a
                     // start before the variable is negative): the bits of the window that are
-                    // inside the variable are written, and nothing else (IEEE 1800-2023 11.5.1).
-                    let p = sx(raw, ow);
-                    let (lo, hi) = (
-                        p.max(i128::from(rlo)),
-                        (p + i128::from(width)).min(i128::from(rhi)),
-                    );
+                    // inside every value it is taken from and inside the variable are written,
+                    // and nothing else (IEEE 1800-2023 11.5.1).
+                    let (p, (j0, j1)) = window;
+                    let (lo, hi) = ((p + j0).max(i128::from(rlo)), (p + j1).min(i128::from(rhi)));
                     if lo >= hi {
                         self.outside_writes.push((var, *span));
                         return Ok(());
@@ -836,7 +910,7 @@ impl<'e> Exec<'e> {
                 self.write_dynamic(
                     cx,
                     (var, region),
-                    (offset, width),
+                    (offset, width, &extents),
                     part,
                     (nonblocking, Cond::Always),
                     span,
@@ -945,7 +1019,7 @@ impl<'e> Exec<'e> {
                 self.write_dynamic(
                     cx,
                     (var, (lo, lo + b.region)),
-                    (abs, width),
+                    (abs, width, &b.extents),
                     value,
                     (nonblocking, hit),
                     span,
@@ -979,13 +1053,14 @@ impl<'e> Exec<'e> {
     /// no offset covers it do not write it.
     ///
     /// The bits written are those of the region `[lo, hi)` of the variable (the value that the
-    /// select is taken from), and only on the paths where `extra` holds as well.
+    /// select is taken from), and only on the paths where `extra` holds as well. Bit `j` of the
+    /// value is written only when it is inside every value of `extents` (11.5.1).
     #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
     fn write_dynamic(
         &mut self,
         cx: &mut Cx<'_>,
         (var, (rlo, rhi)): (u32, (u32, u32)),
-        (offset, width): (ValueId, u32),
+        (offset, width, extents): (ValueId, u32, &[Extent]),
         value: ValueId,
         (nonblocking, extra): (bool, Cond),
         span: &Span,
@@ -1026,6 +1101,8 @@ impl<'e> Exec<'e> {
         for j in 0..width {
             vbit.push(slice_value(cx, value, j, 1, span)?);
         }
+        // Where bit `j` of the value is inside every value that the window is clipped at.
+        let inside = window_inside(cx, extents, width, span)?;
         let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
         for b in 0..total {
             // Bit `j` of the value goes to bit `b` when the offset is `b - j`.
@@ -1045,20 +1122,32 @@ impl<'e> Exec<'e> {
                     span,
                 )?;
             }
-            let hit = if let [one] = cands.as_slice() {
-                eq[*one as usize]
+            let hit = if inside.is_empty() {
+                if let [one] = cands.as_slice() {
+                    Cond::Val(eq[*one as usize])
+                } else {
+                    let terms: Vec<ValueId> = cands.iter().map(|k| eq[*k as usize]).collect();
+                    Cond::Val(emit_op(
+                        cx,
+                        OpSpec::Nary {
+                            kind: OpKind::Or,
+                            args: &terms,
+                        },
+                        span,
+                    )?)
+                }
             } else {
-                let terms: Vec<ValueId> = cands.iter().map(|k| eq[*k as usize]).collect();
-                emit_op(
-                    cx,
-                    OpSpec::Nary {
-                        kind: OpKind::Or,
-                        args: &terms,
-                    },
-                    span,
-                )?
+                // The offset is one of the candidates, and bit `j` counts only where it is
+                // inside; the candidates are exclusive, so the terms are `or`ed.
+                let mut hit = Cond::Never;
+                for k in &cands {
+                    let (ki, ji) = at(*k);
+                    let term = Cond::Val(eq[ki]).and(inside[ji], cx, span)?;
+                    hit = hit.or(term, cx, span)?;
+                }
+                hit
             };
-            per_bit.push((val, Cond::Val(hit)));
+            per_bit.push((val, hit));
         }
         let guard = self.st.live.and(extra, cx, span)?;
         let map = if nonblocking {

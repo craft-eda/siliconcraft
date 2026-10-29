@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::ValueId;
 
 use super::expr::{
-    BitSel, Dynamic, ElemTarget, Fixed, Level, clipped_target, dynamic_target, elem_target,
+    BitSel, Dynamic, ElemTarget, Extent, Fixed, Level, clipped_target, dynamic_target, elem_target,
     fixed_target, invalid_select, packed_width, static_prefix, target_error, target_var,
 };
 use super::{Cx, Reads};
@@ -29,7 +29,7 @@ pub(crate) enum Target {
         width: u32,
     },
     /// A range whose start is computed: `offset` is the bit offset from bit 0 of the variable,
-    /// an unsigned value wide enough that a start before the variable is above its width.
+    /// a signed value wide enough that a start before the variable is negative.
     Dynamic {
         /// The variable.
         var: u32,
@@ -41,6 +41,8 @@ pub(crate) enum Target {
         lo: u32,
         /// One past the highest of them.
         hi: u32,
+        /// The values between the variable and the window that the window is clipped at.
+        extents: Vec<Extent>,
     },
     /// An element of an unpacked array with a computed index: the element whose position
     /// equals each computed position is written, and no element when the index is outside its
@@ -167,8 +169,7 @@ pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic>
 /// 7.4.5), and one that sticks out of its variable is a [`Target::Clipped`] (11.5.1).
 ///
 /// # Errors
-/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0256` for a select
-/// above a select with a computed start, `RTL0257` for a constant select that sticks out of an
+/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0257` for a constant select that sticks out of an
 /// element with a computed index, and the errors of lowering a computed start.
 pub(crate) fn targets(
     cx: &mut Cx<'_>,
@@ -228,6 +229,7 @@ pub(crate) fn targets(
             hi,
             offset,
             width,
+            extents,
         }) = dynamic_target(cx, rd, leaf)?
         {
             out.push((
@@ -237,6 +239,7 @@ pub(crate) fn targets(
                     width,
                     lo,
                     hi,
+                    extents,
                 },
                 w,
             ));

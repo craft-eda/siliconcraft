@@ -197,8 +197,6 @@ pub const RTL0253: Code = Code::note("RTL0253");
 pub const RTL0254: Code = Code::note("RTL0254");
 /// A left side is not a variable or a select of one.
 pub const RTL0255: Code = Code::error("RTL0255");
-/// A select of a left side is above a select with a computed start.
-pub const RTL0256: Code = Code::error("RTL0256");
 /// A constant select sticks out of an element that a computed index selects.
 pub const RTL0257: Code = Code::error("RTL0257");
 /// A static variable of a subroutine is read before the call writes it.
@@ -678,11 +676,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The left side of an assignment, an output or inout argument, or an output connection of an instance is a form that cannot be written: not a variable, a select of a variable, or a concatenation of those. The message names the form. Severity: error.",
     },
     CodeInfo {
-        code: RTL0256,
-        summary: "select above a select with a computed start",
-        explanation: "A left side selects from a select whose start is computed, as in `x[i +: 4][1] = d;` or `mem[i][j][0] <= d;` with `j` computed. The lowering writes a select with a computed start as one window, and does not follow a second select inside that window. The message names the select. Write the bits with one select from the variable or the element, such as `x[i + 1] = d;`. Severity: error.",
-    },
-    CodeInfo {
         code: RTL0257,
         summary: "constant select sticks out of an element with a computed index",
         explanation: "A left side selects bits of an element of an unpacked array with a computed index, with a constant select that is partly outside the element, as in `mem[i][5:2] <= d;` on elements of `logic [3:0]`. The lowering writes such an element for each value of the index, and clips a select only when its start is computed. The message names the select. Select bits that are inside the element. Severity: error.",
@@ -1120,7 +1113,6 @@ mod tests {
             (RTL0253, "note"),
             (RTL0254, "note"),
             (RTL0255, "error"),
-            (RTL0256, "error"),
             (RTL0257, "error"),
             (RTL0258, "error"),
             (RTL0259, "note"),
