@@ -656,3 +656,19 @@ year = 2020
 pages = "11"
 doi = "10.1145/3373087.3375310"
 url = "https://www.cl.cam.ac.uk/~jpw48/papers/verismith_fpga20.pdf"
+
+[manohararajah06]
+authors = ["Valavan Manohararajah", "Stephen D. Brown", "Zvonko G. Vranesic"]
+title = "Heuristics for Area Minimization in LUT-Based FPGA Technology Mapping"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+year = 2006
+volume = "25(11)"
+pages = "2331-2340"
+url = "https://www.eecg.utoronto.ca/~brown/papers/tcad06-manohararajah.pdf"
+
+[rudell89]
+authors = ["Richard L. Rudell"]
+title = "Logic Synthesis for VLSI Design"
+venue = "Memorandum No. UCB/ERL M89/49, Electronics Research Laboratory, University of California, Berkeley"
+year = 1989
+url = "http://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/ERL-89-49.pdf"

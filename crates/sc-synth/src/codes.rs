@@ -62,6 +62,11 @@ pub const SYN0303: Code = Code::error("SYN0303");
 /// The libraries have no usable inverter.
 pub const SYN0304: Code = Code::error("SYN0304");
 
+/// No cell of the libraries, usable or not, covers a node.
+pub const SYN0401: Code = Code::error("SYN0401");
+/// Only cells that may not be chosen cover a node.
+pub const SYN0405: Code = Code::error("SYN0405");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -226,5 +231,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0304,
         summary: "the libraries have no usable inverter",
         explanation: "No usable cell of the loaded libraries has one input and the negated input as its output. Mapping inserts inverters to fix the phase of a signal, so it cannot run. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0401,
+        summary: "no cell of the libraries covers a node",
+        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs, or the constant when a tie cell is missing. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0405,
+        summary: "only cells that may not be chosen cover a node",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
     },
 ];

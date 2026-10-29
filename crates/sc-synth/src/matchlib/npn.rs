@@ -133,23 +133,40 @@ pub fn apply(f: u64, k: u8, t: &Transform) -> u64 {
 /// Never for `k <= 6`; a larger `k` is clamped.
 #[must_use]
 pub fn canonical(f: u64, k: u8) -> (u64, Transform) {
+    let (c, mut all) = search(f, k, false);
+    (c, all.swap_remove(0))
+}
+
+/// The canonical form of `f` and every transform that gives it, in the order of the search:
+/// the first is the one [`canonical`] returns. The transforms differ by the symmetries of `f`
+/// (a swap of two inputs that leaves `f` as it is, the negation of an input together with the
+/// output for an XOR, and so on), so a function without symmetry has one transform.
+///
+/// # Panics
+/// Never for `k <= 6`; a larger `k` is clamped.
+#[must_use]
+pub fn canonical_all(f: u64, k: u8) -> (u64, Vec<Transform>) {
+    search(f, k, true)
+}
+
+fn search(f: u64, k: u8, all: bool) -> (u64, Vec<Transform>) {
     let k = k.min(6);
     let kk = usize::from(k);
     let m = mask(k);
     let mut t = f & m;
     let mut cur = Transform::identity();
-    let mut best = (t, cur);
+    let mut best = (t, vec![cur]);
     let mut consider = |t: u64, cur: &Transform| {
         for out in [false, true] {
             let v = if out { !t & m } else { t };
+            let tr = Transform {
+                out_neg: out,
+                ..*cur
+            };
             if v < best.0 {
-                best = (
-                    v,
-                    Transform {
-                        out_neg: out,
-                        ..*cur
-                    },
-                );
+                best = (v, vec![tr]);
+            } else if all && v == best.0 && !best.1.contains(&tr) {
+                best.1.push(tr);
             }
         }
     };

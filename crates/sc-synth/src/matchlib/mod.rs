@@ -30,7 +30,7 @@ pub use dont_use::{DontUse, Reason, unusable_reason, usable};
 pub use tie::{TieCell, best_tie, tie_cell, tie_output};
 
 use crate::codes::{SYN0301, SYN0304};
-use npn::{Transform, between, canonical, mask};
+use npn::{Transform, between, canonical, canonical_all, mask};
 
 /// A library cell that implements a target function.
 ///
@@ -60,6 +60,18 @@ struct Member {
     cell: LibCellId,
     area: f64,
     to_canonical: Transform,
+}
+
+/// A cell that is left out of the classes because it is not usable, kept so that a mapper can
+/// say that only such cells would have covered a function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Excluded {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The cell name.
+    pub name: String,
+    /// Why it is not usable.
+    pub reason: Reason,
 }
 
 /// A usable flop, latch or clock gate.
@@ -105,6 +117,13 @@ pub struct MatchLib {
     tristates: Vec<TriStateCell>,
     ties: Vec<TieCell>,
     estimate: AreaEstimate,
+    /// The pin of `Master::pins` that feeds each variable of the function of a usable cell.
+    var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    /// The cells of the classes that are not usable, by class.
+    excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
+    /// The cells that are tie cells in all but usability: the cells with a constant 0 output,
+    /// then those with a constant 1 output.
+    excluded_ties: [Vec<Excluded>; 2],
 }
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs.
@@ -168,6 +187,63 @@ struct Found {
     clock_gates: Vec<SeqCell>,
     tristates: Vec<TriStateCell>,
     ties: Vec<TieCell>,
+    var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
+    excluded_ties: [Vec<Excluded>; 2],
+}
+
+/// The pins of the variables of a function, if every variable is a pin.
+fn pins_of(m: &Master) -> Option<Vec<u16>> {
+    let out = m
+        .pins
+        .iter()
+        .find(|p| p.direction == PinDirection::Output)?;
+    let Some(Function::TruthTable { vars, .. }) = &out.function else {
+        return None;
+    };
+    vars.iter()
+        .map(|v| match v {
+            FnVar::Pin(p) => Some(*p),
+            FnVar::State(_) => None,
+        })
+        .collect()
+}
+
+impl Found {
+    /// Files a cell that is not usable, for the report of a mapper.
+    fn add_excluded(&mut self, id: LibCellId, m: &Master, why: Reason) {
+        if m.seq.is_some() || m.area_um2.is_none_or(|a| !a.is_finite()) {
+            return;
+        }
+        let entry = Excluded {
+            cell: id,
+            name: m.name.clone(),
+            reason: why,
+        };
+        let tie_class = matches!(
+            m.class,
+            MasterClass::Core | MasterClass::CoreTieHigh | MasterClass::CoreTieLow
+        );
+        let (low, high) = (tie_output(m, false), tie_output(m, true));
+        if tie_class && (low.is_some() || high.is_some()) {
+            if low.is_some() {
+                self.excluded_ties[0].push(entry.clone());
+            }
+            if high.is_some() {
+                self.excluded_ties[1].push(entry);
+            }
+            return;
+        }
+        if m.class != MasterClass::Core || has_tri_state_output(m) {
+            return;
+        }
+        if let Some((k, bits)) = comb_function(m) {
+            self.excluded
+                .entry((k, canonical(bits, k).0))
+                .or_default()
+                .push(entry);
+        }
+    }
 }
 
 impl Found {
@@ -211,6 +287,9 @@ impl Found {
         {
             self.inverter = Some((id, area));
         }
+        if let Some(pins) = pins_of(m) {
+            self.var_pins.insert(id, pins);
+        }
         let (canon, to_canonical) = canonical(bits, k);
         self.classes.entry((k, canon)).or_default().push(Member {
             cell: id,
@@ -234,8 +313,12 @@ impl MatchLib {
             let Some(area) = m.area_um2.filter(|a| a.is_finite()) else {
                 continue;
             };
-            if m.has_liberty && usable(m, d) {
-                f.add(id, m, area, d);
+            if !m.has_liberty {
+                continue;
+            }
+            match unusable_reason(m, d) {
+                None => f.add(id, m, area, d),
+                Some(why) => f.add_excluded(id, m, why),
             }
         }
         for v in f.classes.values_mut() {
@@ -272,6 +355,9 @@ impl MatchLib {
                 and2_um2: and2,
                 xor2_um2: xor2,
             },
+            var_pins: f.var_pins,
+            excluded: f.excluded,
+            excluded_ties: f.excluded_ties,
         })
     }
 
@@ -321,6 +407,74 @@ impl MatchLib {
                 }
             })
             .collect()
+    }
+
+    /// The cells that would implement the function `tt` of `k` leaves if they were usable: the
+    /// members of its class that `Liberty dont_use` or `synth.dont_use` keep out, by
+    /// `LibCellId`. A mapper that finds no usable match uses this to tell "no cell at all"
+    /// from "only cells that may not be chosen".
+    #[must_use]
+    pub fn excluded(&self, tt: u64, k: u8) -> &[Excluded] {
+        if !(1..=6).contains(&k) {
+            return &[];
+        }
+        let (canon, _) = canonical(tt & mask(k), k);
+        self.excluded.get(&(k, canon)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The tie cells for `value` that are not usable, by `LibCellId`.
+    #[must_use]
+    pub fn excluded_ties(&self, value: bool) -> &[Excluded] {
+        &self.excluded_ties[usize::from(value)]
+    }
+
+    /// The pin of `Master::pins` that feeds each variable of the function of a usable
+    /// combinational cell: entry `i` is the pin of the `i`-th variable of the truth table,
+    /// which is the `i`-th cell input of a [`Match`]. `None` for any other cell.
+    #[must_use]
+    pub fn var_pins(&self, cell: LibCellId) -> Option<&[u16]> {
+        self.var_pins.get(&cell).map(Vec::as_slice)
+    }
+
+    /// As [`MatchLib::matches`], with every way to wire each cell, not only the first one the
+    /// search reaches: a cell whose function has symmetries (the two data inputs of a
+    /// multiplexer with the select negated, the inputs of a NAND) implements the target with
+    /// different input and output negations, and a mapper that prices the inverters picks the
+    /// cheapest. Cells in the order of [`MatchLib::matches`], and per cell the wirings in the
+    /// order of the search; wirings of one cell that differ only by which of two equal
+    /// literals feeds which pin are one entry per distinct (output negation, leaf and
+    /// negation of each input).
+    #[must_use]
+    pub fn matches_all(&self, tt: u64, k: u8) -> Vec<Match> {
+        if !(1..=6).contains(&k) {
+            return Vec::new();
+        }
+        let (canon, targets) = canonical_all(tt & mask(k), k);
+        let Some(class) = self.classes.get(&(k, canon)) else {
+            return Vec::new();
+        };
+        let kk = usize::from(k);
+        let mut out = Vec::new();
+        for m in class {
+            let mut seen: BTreeSet<(bool, Vec<(u8, bool)>)> = BTreeSet::new();
+            for target in &targets {
+                let t = between(&m.to_canonical, target, k);
+                let mut wiring: Vec<(u8, bool)> = (0..kk)
+                    .map(|i| (t.perm[i], t.in_neg >> i & 1 == 1))
+                    .collect();
+                wiring.sort_unstable();
+                if seen.insert((t.out_neg, wiring)) {
+                    out.push(Match {
+                        cell: m.cell,
+                        perm: t.perm,
+                        in_neg: t.in_neg,
+                        out_neg: t.out_neg,
+                        area: m.area,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Every cell that some call of [`MatchLib::matches`] can return, by `LibCellId`.
