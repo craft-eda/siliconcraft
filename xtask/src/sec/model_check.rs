@@ -518,7 +518,7 @@ fn dropped_register(env: &Env) -> Result<Vec<String>> {
         logic [3:0] r;\n  always_ff @(posedge clk or negedge rst_n) begin\n    if (!rst_n) r <= 4'd5;\n    else begin if ((!4'd6)) r[3] <= i0[0]; r[2:0] <= i0[2:0]; end\n  end\n  \
         assign o0 = sel ? r : i0;\nendmodule\n";
     let bit_gate = "module bp(input clk, input rst_n, input sel, input [3:0] i0, output [3:0] o0);\n  \
-        reg [3:0] r;\n  always @(posedge clk or negedge rst_n) if (!rst_n) r <= 4'd9; else r <= i0;\n  \
+        reg [3:0] r;\n  always @(posedge clk or negedge rst_n) if (!rst_n) r <= 4'd13; else r <= i0;\n  \
         assign o0 = sel ? r : i0;\nendmodule\n";
     let mut b = demo_job(
         env,

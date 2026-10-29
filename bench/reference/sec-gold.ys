@@ -3,7 +3,7 @@
 # {field} and runs the script with the pinned Yosys.
 #
 #  - `write_rtlil {read_il}` writes the RTL as the reader hands it over; the command refuses it
-#    when a variable is driven only by x and read (src/sec/readcheck.rs: `read_slang` drops the
+#    when a variable has any bit driven by a source with an x bit and is read (src/sec/readcheck.rs: `read_slang` drops the
 #    process of a register with an asynchronous reset and a constant false branch).
 #  - `proc; flatten` is the elaborated RTL form, no structural golden form (that one,
 #    bench/reference/golden.ys, exists for kepler-formal's Verilog parser only).

@@ -18,6 +18,9 @@
 //!   `\r [3:2]`, `\g[0].r`, concatenations), and
 //! - is read by a cell or a connection.
 //!
+//! Reads are per whole wire: a register of which only some bits were dropped is refused when any
+//! of its bits is read, also when nothing reads the dropped bits (conservative).
+//!
 //! The command refuses such an RTL. A variable that nothing reads is harmless and passes (the
 //! unused `i_dst.rptr_bin_d` of the FIFO of the pinned designs). The cost is that RTL which
 //! reads a variable that nothing drives, or that assigns x to part of a variable it reads, is
@@ -43,10 +46,12 @@ fn sigspec(value: &str) -> Vec<Item<'_>> {
         .split_whitespace()
         .filter(|t| !matches!(*t, "{" | "}") && !t.starts_with('['))
         .map(|t| {
-            if t.starts_with(|c: char| c.is_ascii_digit()) || t.contains('\'') {
-                Item::Const(t)
-            } else {
+            // A name starts with `\` or `$` and may hold any other character, an apostrophe
+            // too; every other token is a constant.
+            if t.starts_with(['\\', '$']) {
                 Item::Wire(t)
+            } else {
+                Item::Const(t)
             }
         })
         .collect()
@@ -246,11 +251,22 @@ mod tests {
             ("\\r", "{ \\r [3] \\r [0] }", "2'x"),
             ("\\r", "\\r", "4'x01x"),
             ("\\r", "\\r", "{ 2'x1 \\i [1:0] }"),
+            ("\\r'q", "\\r'q", "4'x"),
+            ("\\r", "\\r", "{ \\a'x 2'x }"),
         ] {
             let t = module(wire, &buf(a, y));
             let name = wire.trim_start_matches('\\');
             assert_eq!(x_driven_reads(&t, "fz"), [name], "{wire} {y} {a}");
         }
+    }
+
+    #[test]
+    fn a_name_with_an_apostrophe_is_a_wire_not_a_constant() {
+        assert_eq!(sigspec("\\a'x"), [Item::Wire("\\a'x")]);
+        assert_eq!(sigspec("2'x1"), [Item::Const("2'x1")]);
+        // A buffer from the wire `\a'x` is not an x source.
+        let t = module("\\r", &buf("\\a'x", "\\r"));
+        assert_eq!(x_driven_reads(&t, "fz"), Vec::<String>::new());
     }
 
     #[test]
