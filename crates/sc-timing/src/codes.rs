@@ -852,7 +852,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "These pins have library checks of a kind the timer does not do: \
                       recovery and removal, or minimum pulse width and non-sequential \
                       checks. The checks are not done, so the pins are not checked \
-                      and never count as passing. One message per kind names the issue, \
+                      and never count as passing. One message per kind names the kind, \
                       gives the count and names the first ten pins. Severity: note.",
     },
     CodeInfo {
