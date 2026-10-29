@@ -1,6 +1,6 @@
 //! Bounded instance properties for an exact published view.
 
-use super::{PublishedView, ViewBudget, ViewReservation};
+use super::{PublishedView, ViewBudget, ViewCatalog, ViewReservation};
 use sc_core::geom::Orient;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Job;
@@ -195,8 +195,19 @@ fn orientation(value: Orient) -> PropertyOrientation {
 /// Query a page of real instance properties.
 ///
 /// # Errors
-/// Rejects stale keys, invalid cursors or objects, cancellation, and exhausted credit.
+/// Rejects expired leases, stale keys, invalid cursors or objects, cancellation,
+/// and exhausted credit.
 pub fn query(
+    catalog: &ViewCatalog,
+    q: &PropertiesQuery,
+    limits: &Limits,
+    job: &Job,
+) -> Result<ViewOutput<QueryResult<PropertyPage>>, ViewError> {
+    let view = catalog.get(q.lease, q.key)?;
+    project(&view, q, limits, &catalog.budget(), job)
+}
+
+fn project(
     view: &PublishedView,
     q: &PropertiesQuery,
     limits: &Limits,
