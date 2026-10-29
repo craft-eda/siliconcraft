@@ -3957,6 +3957,7 @@ name = "sc-view"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "sc-alloc-probe",
  "sc-core",
  "serde",
  "serde_json",

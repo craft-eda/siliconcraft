@@ -84,6 +84,7 @@ pub struct FrameDecoder {
     id: u64,
     frame_limit: usize,
     json_limit: usize,
+    batch_limit: u64,
     failed: bool,
 }
 impl FrameDecoder {
@@ -102,6 +103,7 @@ impl FrameDecoder {
             json_limit: usize::try_from(limits.json_bytes)
                 .unwrap_or(usize::MAX)
                 .min(HARD_MAX),
+            batch_limit: limits.requests_per_client,
             failed: false,
         }
     }
@@ -198,7 +200,8 @@ impl FrameDecoder {
         self.expected = 0;
         Ok((pos, Some(frame)))
     }
-    /// Decodes a bounded batch. For larger batches, use `feed_partial`.
+    /// Decodes a batch of at most the configured in-flight request limit.
+    /// For larger batches, use `feed_partial`. A rejected batch closes the decoder.
     ///
     /// # Errors
     /// Rejects oversized batches and malformed frames.
@@ -212,6 +215,15 @@ impl FrameDecoder {
         let mut out = Vec::new();
         let mut pos = 0;
         while pos < bytes.len() {
+            if out.len() as u64 >= self.batch_limit {
+                self.failed = true;
+                self.header_len = 0;
+                self.payload = Vec::new();
+                return Err(err(
+                    ErrorKind::ResourceExhausted,
+                    "frame batch exceeds completed-frame limit; use feed_partial",
+                ));
+            }
             let (n, frame) = self.feed_partial(&bytes[pos..])?;
             pos += n;
             if let Some(frame) = frame {
