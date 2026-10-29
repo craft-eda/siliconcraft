@@ -10,7 +10,7 @@ The equivalence checker is a set of crates named `sc-equiv*`. It decides whether
 | Crate | Holds today |
 |---|---|
 | [sc-equiv](/crates/sc-equiv/) | The run API stubs (budgets, `Runner`, verdict, outputs) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
-| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, and the name tables (`NameTable`, `RailMap`). Stubs for the AIGER writer and trace evaluation. |
+| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader and evaluation, and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
 | [sc-equiv-rtl](/crates/sc-equiv-rtl/) | Stubs for the slang AST reader, the driver and the mapping modules; the construct table. |
 | [sc-equiv-word](/crates/sc-equiv-word/) | Stubs for the reader of the Word IR text form and its mapping. |
 | [sc-equiv-model](/crates/sc-equiv-model/) | Stubs for the model IR, the x rules, bit-blasting, the miter and the cell models. |

@@ -16,4 +16,5 @@ Layer 3, see `xtask/layers.toml`. The and-inverter graph: the builder (`aig.rs`)
 
 - `nix develop -c cargo nextest run -p sc-equiv-aig`
 - The builder does no hashing and no folding. Keep it that way: the miter relies on the graph holding the gates that were asked for.
-- Design pages: `design/equivalence-check/index.md`.
+- Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/certificates.md`.
+- The writer renumbers into inputs, latches, gates and never optimises. It writes no constraint, justice or fairness section and no time stamp; keep the output a function of the graph.
