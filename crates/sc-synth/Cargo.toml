@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "sc-fake-abc"
+path = "src/bin/sc_fake_abc.rs"
+
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
@@ -16,11 +20,14 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
+sc-sat = { path = "../sc-sat" }
 sc-word = { path = "../sc-word" }
+sc-worker = { path = "../sc-worker" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-sat = { path = "../sc-sat" }
+blake3 = "1.8.7"
+tempfile = "3.27.0"
 toml = "1.1.7"

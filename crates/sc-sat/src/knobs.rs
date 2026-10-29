@@ -1,5 +1,5 @@
-//! The knob that holds the measured default of the in-process budget. No command reads it yet,
-//! so the app does not register it.
+//! The knob that holds the measured default of the in-process budget. The app registers it;
+//! `synth.logic_opt` reads it as the budget of the self-check of each job.
 
 sc_api::knobs! {
     /// Knobs of the SAT solvers.

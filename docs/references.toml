@@ -618,6 +618,17 @@ venue = "ERL Technical Report, EECS Department, University of California, Berkel
 year = 2005
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2005/tech05_fraigs.pdf"
 
+[mishchenko06]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton"]
+title = "DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis"
+venue = "Design Automation Conference (DAC)"
+year = 2006
+
+[mishchenko06b]
+authors = ["Alan Mishchenko", "Robert Brayton"]
+title = "Scalable Logic Synthesis using a Simple Circuit Structure"
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iwls06_sls.pdf"
+
 [yosys-docs]
 authors = ["YosysHQ"]
 title = "Yosys: command help of clk2fflogic, formalff and xprop, and the peepopt pattern formal_clockgateff"

@@ -365,9 +365,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Technology-independent logic optimisation"
 need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
-status = "planned"
+status = "in-progress"
 issues = [68, 101, 113]
-note = "ABC behind a trait, out of process"
+note = "`synth.logic_opt`: one recipe in the pinned ABC worker, run per job, each answer proved equal by the self-check and spliced when the estimated area is smaller. No second worker."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

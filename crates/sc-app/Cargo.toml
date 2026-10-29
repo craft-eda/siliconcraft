@@ -12,6 +12,10 @@ workspace = true
 name = "sc-app-fake-slang"
 path = "../sc-frontend/src/bin/sc_fake_slang.rs"
 
+[[bin]]
+name = "sc-app-fake-abc"
+path = "../sc-synth/src/bin/sc_fake_abc.rs"
+
 [features]
 default = ["parquet"]
 # The `metrics.parquet` sink. Engine development can build without it.

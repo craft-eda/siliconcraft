@@ -1,0 +1,252 @@
+//! `synth.logic_opt`: technology-independent optimisation of the Bit IR by the `abc` worker.
+//!
+//! The command cuts each module into jobs, sends each to the pinned `abc` worker, checks every
+//! answer against its job and splices the ones that are equal and smaller. It builds the new
+//! Bit IR on a copy and opens its transaction only at the end, so a failure of any step leaves
+//! the design as it was.
+
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::knob::Knobs;
+use sc_bit::{BIT, BitIr};
+use sc_check::CheckKnobs;
+use sc_kernel::{Ctx, TaskKey};
+use sc_sat::SatKnobs;
+use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
+use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, logic_opt};
+use sc_worker::WorkerEnv;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::rtl::contract;
+use crate::builtin::fail;
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(LogicOptCmd));
+}
+
+/// The parameters of `synth.logic_opt`: none. The knobs `logic_opt`, `check`, `sat` and
+/// `worker` steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogicOptParams {}
+
+/// The output of `synth.logic_opt`. The gates are counted on the AIGs of the jobs, where an
+/// XOR is found again by its shape and counted as one XOR.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LogicOptimisation {
+    /// The number of jobs.
+    pub jobs: u32,
+    /// The jobs whose answer was equal to the job and smaller, and was spliced in.
+    pub accepted: u32,
+    /// The jobs whose answer was equal to the job but not smaller by `logic_opt.accept_gain`.
+    pub below_gain: u32,
+    /// The jobs whose answer was refused: not valid, a difference, or not decided.
+    pub refused: u32,
+    /// The ANDs of the AIGs of all jobs before, an XOR counted as three ANDs.
+    pub aig_ands_before: u32,
+    /// The ANDs of the AIGs of all jobs after.
+    pub aig_ands_after: u32,
+    /// The AND gates of all jobs before, an XOR shape not counted.
+    pub and_before: u32,
+    /// The XOR gates of all jobs before.
+    pub xor_before: u32,
+    /// The AND gates of all jobs after.
+    pub and_after: u32,
+    /// The XOR gates of all jobs after.
+    pub xor_after: u32,
+    /// The estimated area of all jobs before, in square microns.
+    pub area_before_um2: f64,
+    /// The estimated area of all jobs after, in square microns.
+    pub area_after_um2: f64,
+}
+
+struct LogicOptCmd;
+
+/// Emits the errors of a verifier report and gives `SYN0001` when there are any.
+fn refuse(ctx: &mut Ctx, diags: Vec<Diagnostic>) -> Result<(), Diagnostic> {
+    let bad: Vec<Diagnostic> = diags
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let n = bad.len();
+    for d in bad {
+        ctx.env.emit(d);
+    }
+    Err(Diagnostic::new(
+        SYN0001,
+        format!("the result of pass synth.logic_opt fails the verifier with {n} errors"),
+    ))
+}
+
+fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
+    for (name, v) in [
+        ("jobs", out.jobs),
+        ("accepted", out.accepted),
+        ("below_gain", out.below_gain),
+        ("refused", out.refused),
+        ("aig_ands_before", out.aig_ands_before),
+        ("aig_ands_after", out.aig_ands_after),
+        ("and_before", out.and_before),
+        ("xor_before", out.xor_before),
+        ("and_after", out.and_after),
+        ("xor_after", out.xor_after),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.logic_opt.{name}"), f64::from(v));
+    }
+    for (name, v) in [
+        ("area_before_um2", out.area_before_um2),
+        ("area_after_um2", out.area_after_um2),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.logic_opt.{name}"), v);
+    }
+}
+
+fn n32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+impl Command<Ctx> for LogicOptCmd {
+    type Params = LogicOptParams;
+    type Output = LogicOptimisation;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "synth.logic_opt",
+            "Optimise the Bit IR with the ABC worker",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["logic_opt", "check", "sat", "worker", "synth.dont_use"],
+            &[],
+        )
+        .with_description(
+            "Optimises the logic between the cut points of the Bit IR. Each module is cut into jobs: with `logic_opt.region_cuts` on, one job for the nodes of each datapath region and one for the rest, otherwise one job. A job is the AND and XOR nodes between its input and output literals; flops, latches, clock gates, cells and instances are never changed.\n\n\
+            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs recipe A: `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`), and the self-check must prove it equal to the job on every output within `sat.inproc_conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). A refused job keeps its logic and the run goes on. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            An answer that is equal is spliced in when its estimated area is smaller by at least `logic_opt.accept_gain`, as a share of the area before (`SYN0202` otherwise). The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
+            The command needs the pinned `abc` worker (`SC_WORKERS`).",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Lower a register behind a select and optimise it",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["sel_reg"] }
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+
+[[step]]
+path = "opt"
+command = "synth.logic_opt"
+"#,
+            ).with_worker(),
+        ]})
+        .with_see_also(&["synth.lower", "lib.load"])
+        .with_diagnostics(&[
+            "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0205", "SYN0206",
+            "SYN0207", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+        ])
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_facts(
+            contract("synth.logic_opt").requires,
+            contract("synth.logic_opt").provides,
+            contract("synth.logic_opt").invalidates,
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
+        let knobs = LogicOptKnobs::from_values(&ctx.env.knobs)?;
+        let check = CheckKnobs::from_values(&ctx.env.knobs)?;
+        let sat = SatKnobs::from_values(&ctx.env.knobs)?;
+        let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
+            Ok(d) => d,
+            Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+        };
+        ctx.env.job.check()?;
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        let Some(bit) = design.ext::<BitIr>(&BIT) else {
+            return Err(Diagnostic::new(
+                SYN0206,
+                "the design holds no Bit IR: run `synth.lower` first",
+            ));
+        };
+        let Some(libs) = design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                SYN0207,
+                "the design holds no library set: run `lib.load` first",
+            ));
+        };
+        let lib = match MatchLib::new(libs, &dont_use) {
+            Ok(l) => l,
+            Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
+        };
+        let opts = LogicOptOpts {
+            recipes: u32::try_from(knobs.recipes).unwrap_or(0),
+            accept_gain: knobs.accept_gain,
+            region_cuts: knobs.region_cuts,
+            sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+            conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
+            seed: ctx.env.rng(TaskKey(0)).next_u64(),
+        };
+        let mut work = bit.clone();
+        let result = {
+            let wenv = WorkerEnv::of(&ctx.env)?;
+            logic_opt(&mut work, &wenv, &lib, &opts)
+        };
+        let report = match result {
+            Ok(r) => r,
+            Err(diags) => return Err(fail(ctx, diags, "optimising the logic")),
+        };
+        let verified = sc_bit::verify(&work, &design.dp_regions);
+        refuse(ctx, verified.diags)?;
+        let out = LogicOptimisation {
+            jobs: n32(report.jobs.len()),
+            accepted: n32(report.count(sc_synth::JobStatus::Accepted)),
+            below_gain: n32(report.count(sc_synth::JobStatus::BelowGain)),
+            refused: n32(report.count(sc_synth::JobStatus::Refused)),
+            aig_ands_before: report.before.aig_ands,
+            aig_ands_after: report.after.aig_ands,
+            and_before: report.before.ands,
+            xor_before: report.before.xors,
+            and_after: report.after.ands,
+            xor_after: report.after.xors,
+            area_before_um2: report.area_before,
+            area_after_um2: report.area_after,
+        };
+        record(ctx, &out);
+        for d in report.diags {
+            ctx.env.emit(d);
+        }
+        let mut t = ctx.db.begin();
+        if let Err(e) = t.set_extension(Arc::new(work)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("synth.logic_opt");
+        Ok(out)
+    }
+}

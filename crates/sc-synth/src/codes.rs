@@ -39,6 +39,20 @@ pub const SYN0110: Code = Code::error("SYN0110");
 pub const SYN0111: Code = Code::error("SYN0111");
 /// A port of a library module is wider than one bit.
 pub const SYN0112: Code = Code::error("SYN0112");
+/// A worker job of the logic optimisation failed.
+pub const SYN0201: Code = Code::error("SYN0201");
+/// A job result was not accepted: its gain is below the threshold.
+pub const SYN0202: Code = Code::note("SYN0202");
+/// The AIGER answer of a worker is not valid or has the wrong shape.
+pub const SYN0203: Code = Code::warning("SYN0203");
+/// The self-check found that a worker result differs from its job.
+pub const SYN0204: Code = Code::warning("SYN0204");
+/// The self-check could not decide whether a worker result equals its job.
+pub const SYN0205: Code = Code::warning("SYN0205");
+/// The design has no Bit IR to optimise.
+pub const SYN0206: Code = Code::error("SYN0206");
+/// The design has no library set to price a logic optimisation job with.
+pub const SYN0207: Code = Code::error("SYN0207");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).
@@ -157,6 +171,41 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0110,
         summary: "the design has no library set",
         explanation: "`synth.lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0201,
+        summary: "a worker job of the logic optimisation failed",
+        explanation: "The `abc` worker could not run a job of `synth.logic_opt`: it did not start, ended on a signal, exited with a non-zero code, wrote no `out.aig`, wrote one above the size limit, or hit the hang guard. The message names the job and the cause; the payload holds the cause code, the job directory and the tail of standard error. The job directory is kept. The design is as it was before the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0202,
+        summary: "a job result was not accepted, the gain is below the threshold",
+        explanation: "The worker answered a job, the answer is equal to the job, and its estimated area is not smaller by at least `logic_opt.accept_gain` (a share of the area before). The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0203,
+        summary: "the AIGER answer of a worker is not valid or has the wrong shape",
+        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The job is refused and keeps its logic, and the run goes on with the other jobs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0204,
+        summary: "the self-check found that a worker result differs from its job",
+        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The job is refused and keeps its logic, and the run goes on with the other jobs. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0205,
+        summary: "the self-check could not decide whether a worker result equals its job",
+        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it used up its conflict budget (`sat.inproc_conflicts`) without a proof. The message names the job, the output and the budget. The job is refused and keeps its logic, because an answer that is not proved is not used; a larger budget may decide it. The run goes on with the other jobs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0206,
+        summary: "the design has no Bit IR to optimise",
+        explanation: "`synth.logic_opt` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0207,
+        summary: "the design has no library set to price a logic optimisation job with",
+        explanation: "`synth.logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,

@@ -16,7 +16,8 @@ use sc_check::CheckKnobs;
 use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
-use sc_synth::{DatapathKnobs, MapKnobs, SynthKnobs};
+use sc_sat::SatKnobs;
+use sc_synth::{DatapathKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
@@ -103,6 +104,8 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, DatapathKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, MapKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, CheckKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, SatKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, LogicOptKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);

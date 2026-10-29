@@ -7,6 +7,7 @@
 //! - [`knobs`]: the knob sets of the synthesis commands.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
 //! - [`map`]: priority cuts of the Bit IR and their matches to library cells.
+//! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the `abc` worker.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
 //!
@@ -14,6 +15,7 @@
 
 pub mod codes;
 pub mod knobs;
+pub mod logic_opt;
 pub mod lower;
 pub mod map;
 pub mod matchlib;
@@ -22,6 +24,7 @@ pub mod word;
 
 pub use codes::CODES;
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
+pub use logic_opt::{AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt};
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
 pub use map::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
 pub use matchlib::{

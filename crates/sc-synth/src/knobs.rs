@@ -55,7 +55,8 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the technology-independent optimisation.
     pub struct LogicOptKnobs in "logic_opt" {
-        /// The number of optimisation recipes tried per job.
+        /// The number of optimisation recipes tried per job: 0 runs nothing, 1 runs recipe A of
+        /// the ABC worker.
         recipes: i64 = 1, range(0, 1), proposed, experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;

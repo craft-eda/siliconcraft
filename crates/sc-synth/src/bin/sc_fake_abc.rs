@@ -1,0 +1,213 @@
+//! A stand-in for the `abc` worker, for tests and CI. CI never runs ABC.
+//!
+//! It requires the arguments `-q "read_aiger in.aig; <script>; write_aiger out.aig"` and exits
+//! with code 2 on anything else. It reads `in.aig` and writes `out.aig`. What it writes is set
+//! by the text of the file `<this executable>.mode` (a missing file or an empty text is
+//! `copy`):
+//!
+//! - `copy`: the input, unchanged.
+//! - `strash`: the same function with equal ANDs merged and constants folded.
+//! - `swap`: the first two outputs swapped.
+//! - `extra_input`: one input more than the job.
+//! - `garbage`: bytes that are not AIGER.
+//! - `hard`: a multiplier of the first half of the inputs by the second half, with the
+//!   partial products added in the reverse order, so a proof that it equals an array
+//!   multiplier of the same operands is beyond a budget of one conflict.
+//! - `fail`: an empty output, exit code 3 and a line on standard output.
+//! - `no_output`: no output, exit code 0.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "a, b, p, q, x, y are the operands of gates"
+)]
+
+use std::collections::HashMap;
+use std::process::ExitCode;
+
+use sc_bit::aiger::{Aig, AigAnd, Format, read, write};
+
+/// An AIG under construction, with structural hashing when `hash` is set.
+struct Builder {
+    inputs: u32,
+    ands: Vec<AigAnd>,
+    table: HashMap<(u32, u32), u32>,
+    hash: bool,
+}
+
+impl Builder {
+    fn new(inputs: u32, hash: bool) -> Builder {
+        Builder {
+            inputs,
+            ands: Vec::new(),
+            table: HashMap::new(),
+            hash,
+        }
+    }
+
+    /// The literal of input `k` (from 0).
+    fn input(k: u32) -> u32 {
+        2 * (k + 1)
+    }
+
+    fn and(&mut self, a: u32, b: u32) -> u32 {
+        let (a, b) = if a >= b { (a, b) } else { (b, a) };
+        if self.hash {
+            if b == 0 || a == b ^ 1 {
+                return 0;
+            }
+            if b == 1 || a == b {
+                return a;
+            }
+            if let Some(&l) = self.table.get(&(a, b)) {
+                return l;
+            }
+        }
+        let lhs = 2 * (self.inputs + 1 + u32::try_from(self.ands.len()).unwrap_or(0));
+        self.ands.push(AigAnd {
+            lhs,
+            rhs0: a,
+            rhs1: b,
+        });
+        if self.hash {
+            self.table.insert((a, b), lhs);
+        }
+        lhs
+    }
+
+    fn xor(&mut self, a: u32, b: u32) -> u32 {
+        let x = self.and(a, b ^ 1);
+        let y = self.and(a ^ 1, b);
+        self.and(x ^ 1, y ^ 1) ^ 1
+    }
+
+    fn finish(self, outputs: Vec<u32>) -> Aig {
+        let max_var = self.inputs + u32::try_from(self.ands.len()).unwrap_or(0);
+        Aig {
+            max_var,
+            inputs: (0..self.inputs).map(Builder::input).collect(),
+            outputs,
+            ands: self.ands,
+            ..Aig::default()
+        }
+    }
+}
+
+/// The same function with equal ANDs merged. The AIG must be in binary order.
+fn strash(aig: &Aig) -> Aig {
+    let n = u32::try_from(aig.inputs.len()).unwrap_or(0);
+    let mut b = Builder::new(n, true);
+    // The literal in the new AIG of each variable of the old one.
+    let mut map: HashMap<u32, u32> = HashMap::new();
+    map.insert(0, 0);
+    for (k, &l) in aig.inputs.iter().enumerate() {
+        map.insert(l >> 1, Builder::input(u32::try_from(k).unwrap_or(0)));
+    }
+    let at = |map: &HashMap<u32, u32>, l: u32| map.get(&(l >> 1)).copied().unwrap_or(0) ^ (l & 1);
+    for g in &aig.ands {
+        let (x, y) = (at(&map, g.rhs0), at(&map, g.rhs1));
+        let l = b.and(x, y);
+        map.insert(g.lhs >> 1, l);
+    }
+    let outs = aig.outputs.iter().map(|&l| at(&map, l)).collect();
+    b.finish(outs)
+}
+
+/// The sum of two bit vectors of equal length with a ripple adder, without the carry out.
+fn add(b: &mut Builder, x: &[u32], y: &[u32]) -> Vec<u32> {
+    let mut carry = 0u32;
+    let mut out = Vec::new();
+    for (&p, &q) in x.iter().zip(y) {
+        let s = b.xor(p, q);
+        out.push(b.xor(s, carry));
+        let g = b.and(p, q);
+        let t = b.and(carry, s);
+        carry = b.xor(g, t);
+    }
+    out
+}
+
+/// The product of the first `n` inputs by the last `n`, rows added from the last to the first.
+fn multiplier(n: u32) -> Aig {
+    let mut b = Builder::new(2 * n, false);
+    let width = 2 * n as usize;
+    let mut acc = vec![0u32; width];
+    for i in (0..n).rev() {
+        let mut row = vec![0u32; width];
+        for j in 0..n {
+            let at = (i + j) as usize;
+            row[at] = b.and(Builder::input(j), Builder::input(n + i));
+        }
+        acc = add(&mut b, &acc, &row);
+    }
+    b.finish(acc)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [flag, script] = args.as_slice() else {
+        eprintln!("sc-fake-abc: expected `-q \"read_aiger in.aig; ...; write_aiger out.aig\"`");
+        return ExitCode::from(2);
+    };
+    if flag != "-q"
+        || !script.starts_with("read_aiger in.aig; ")
+        || !script.ends_with("; write_aiger out.aig")
+    {
+        eprintln!("sc-fake-abc: expected `-q \"read_aiger in.aig; ...; write_aiger out.aig\"`");
+        return ExitCode::from(2);
+    }
+    let mode = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::read_to_string(format!("{}.mode", exe.display())).ok())
+        .unwrap_or_default();
+    let mode = mode.trim();
+    let Ok(bytes) = std::fs::read("in.aig") else {
+        eprintln!("sc-fake-abc: cannot read in.aig");
+        return ExitCode::from(2);
+    };
+    let out: Vec<u8> = match mode {
+        "" | "copy" => bytes,
+        "garbage" => b"this is not an AIG\n".to_vec(),
+        "fail" => {
+            // The runner reads the declared output before the exit code, so write one.
+            let _ = std::fs::write("out.aig", "");
+            println!("Error: the fake worker was told to fail");
+            return ExitCode::from(3);
+        }
+        "no_output" => return ExitCode::SUCCESS,
+        "strash" | "swap" | "extra_input" | "hard" => {
+            let Ok(aig) = read(&bytes, "in.aig") else {
+                eprintln!("sc-fake-abc: in.aig is not AIGER");
+                return ExitCode::from(2);
+            };
+            let changed = match mode {
+                "strash" => strash(&aig),
+                "swap" => {
+                    let mut a = aig;
+                    if a.outputs.len() >= 2 {
+                        a.outputs.swap(0, 1);
+                    }
+                    a
+                }
+                "extra_input" => {
+                    let mut a = aig;
+                    a.max_var += 1;
+                    a.inputs.push(2 * a.max_var);
+                    a.reencode()
+                }
+                _ => multiplier(u32::try_from(aig.inputs.len() / 2).unwrap_or(0)),
+            };
+            match write(&changed, Format::Binary) {
+                Ok(b) => b,
+                Err(_) => return ExitCode::from(2),
+            }
+        }
+        other => {
+            eprintln!("sc-fake-abc: unknown mode `{other}`");
+            return ExitCode::from(2);
+        }
+    };
+    match std::fs::write("out.aig", out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(2),
+    }
+}

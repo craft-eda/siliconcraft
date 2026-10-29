@@ -3951,6 +3951,7 @@ dependencies = [
 name = "sc-synth"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-bit",
  "sc-check",
@@ -3961,7 +3962,9 @@ dependencies = [
  "sc-libbuild",
  "sc-sat",
  "sc-word",
+ "sc-worker",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

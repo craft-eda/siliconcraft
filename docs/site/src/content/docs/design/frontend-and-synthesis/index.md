@@ -3,7 +3,7 @@ title: Frontend and synthesis
 description: From RTL to the Word IR, the Bit IR, and the reference flow for comparison.
 ---
 
-This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR. The reference synthesis and the pinned designs give the benchmarks something to compare with.
+This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, and `synth.logic_opt` optimises it. The reference synthesis and the pinned designs give the benchmarks something to compare with.
 
 ```mermaid
 flowchart LR
@@ -12,6 +12,7 @@ flowchart LR
   wk -->|"slang exchange"| low["RTL lowering"]
   low --> word["Word IR"]
   word -->|"synth.lower"| bit["Bit IR"]
+  bit -->|"synth.logic_opt"| abc["ABC worker"]
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
   ref -->|"gate-level netlists"| pin["Pinned designs"]
@@ -31,5 +32,6 @@ flowchart LR
 8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
 9. [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): the usable library cells by NPN class, and `dont_use`.
 10. [Bit lowering](/design/frontend-and-synthesis/bit-lowering/): the lowering of the Word IR to the Bit IR, and its self-check.
+11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).
