@@ -1,0 +1,5 @@
+sc.word 1
+module "iface_func_unused" {
+  %0 = input "x" : i1 loc "iface_func_unused.sv" 275..276
+  output "y" %0 loc "iface_func_unused.sv" 295..296
+}

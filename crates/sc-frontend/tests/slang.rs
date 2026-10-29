@@ -257,6 +257,7 @@ fn each_worker_diagnostic_has_its_own_code() {
         ("GenericInterfacePort", "RTL0418"),
         ("InterfacePortAlias", "RTL0419"),
         ("InterfaceOfInterface", "RTL0420"),
+        ("InterfaceInInterface", "RTL0421"),
     ] {
         let mut ex = good_exchange();
         ex.diags.push(SlangDiag {

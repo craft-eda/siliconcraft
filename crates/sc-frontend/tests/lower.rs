@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 113] = [
+const RECORDED: [&str; 122] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -47,13 +47,22 @@ const RECORDED: [&str; 113] = [
     "hier_ref_write",
     "hier_uniquify",
     "iface_alias",
+    "iface_alias_pattern",
     "iface_array",
+    "iface_array2d",
     "iface_basic",
+    "iface_desc",
+    "iface_escape",
+    "iface_func",
+    "iface_func_unused",
     "iface_generic",
+    "iface_in_iface",
     "iface_mismatch",
     "iface_nomodport",
     "iface_of_iface",
     "iface_pass",
+    "iface_ports",
+    "iface_static",
     "ignored_blocks",
     "include_abs",
     "include_abs_here",
@@ -141,7 +150,7 @@ const RECORDED: [&str; 113] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 52] = [
+const NO_GOLDEN: [(&str, &str); 55] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -150,7 +159,10 @@ const NO_GOLDEN: [(&str, &str); 52] = [
     ("hier_ref_up", "exchange:HierarchicalReference"),
     ("hier_ref_write", "exchange:HierarchicalReference"),
     ("iface_alias", "exchange:InterfacePortAlias"),
+    ("iface_alias_pattern", "exchange:InterfacePortAlias"),
+    ("iface_func", "RTL0302"),
     ("iface_generic", "exchange:GenericInterfacePort"),
+    ("iface_in_iface", "exchange:InterfaceInInterface"),
     ("iface_mismatch", "exchange:PortConnDimensionsMismatch"),
     ("iface_nomodport", "exchange:InterfacePortNoModport"),
     ("iface_of_iface", "exchange:InterfaceOfInterface"),

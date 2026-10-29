@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 113] = [
+const CASES: [&str; 122] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -39,13 +39,22 @@ const CASES: [&str; 113] = [
     "hier_ref_write",
     "hier_uniquify",
     "iface_alias",
+    "iface_alias_pattern",
     "iface_array",
+    "iface_array2d",
     "iface_basic",
+    "iface_desc",
+    "iface_escape",
+    "iface_func",
+    "iface_func_unused",
     "iface_generic",
+    "iface_in_iface",
     "iface_mismatch",
     "iface_nomodport",
     "iface_of_iface",
     "iface_pass",
+    "iface_ports",
+    "iface_static",
     "ignored_blocks",
     "include_abs",
     "include_abs_here",
@@ -131,13 +140,15 @@ const CASES: [&str; 113] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 34] = [
+const ERROR_CASES: [&str; 36] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
     "hier_ref_write",
     "iface_alias",
+    "iface_alias_pattern",
     "iface_generic",
+    "iface_in_iface",
     "iface_mismatch",
     "iface_nomodport",
     "iface_of_iface",
@@ -1286,6 +1297,158 @@ fn unsupported_interface_ports_are_errors_with_their_own_names() {
     // slang itself refuses an array port connected to an array of another size.
     let (sev, _) = diag("iface_mismatch", "PortConnDimensionsMismatch").expect("slang's error");
     assert_eq!(sev, DiagSeverity::Error);
+}
+
+/// The elements of an interface array and of a module instance array are named by their declared
+/// index, whatever the direction of the range, and the elements of a connection go to the
+/// elements of an array port by position, left to left (IEEE 1800-2023 23.3.3.5, page 748).
+#[test]
+fn array_elements_are_named_by_their_declared_index() {
+    use sc_frontend::exchange::model::Expr;
+    let ex = fixture("iface_desc");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let top = ex.modules.last().expect("the top");
+    let name_of = |e: u32| match &top.exprs[e as usize] {
+        Expr::Ref { var, .. } => top.vars[*var as usize].name.clone(),
+        other => format!("{other:?}"),
+    };
+    let conns = |inst: &str| -> Vec<(String, String)> {
+        let i = top.insts.iter().find(|i| i.name == inst).expect(inst);
+        let callee = &ex.modules[i.module.expect("module") as usize];
+        callee
+            .ports
+            .iter()
+            .zip(&i.conns)
+            .map(|(p, c)| (p.name.clone(), name_of(c.expect("connected"))))
+            .collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    // `a[0:1]` goes to `p[1:0]`: the left element to the left element.
+    assert_eq!(
+        conns("l"),
+        [
+            pair("p[1].v", "a[0].v"),
+            pair("p[0].v", "a[1].v"),
+            pair("x", "x")
+        ]
+    );
+    // The slice `c[1:2]` goes to `p[3:2]`.
+    assert_eq!(
+        conns("k"),
+        [
+            pair("p[3].v", "c[1].v"),
+            pair("p[2].v", "c[2].v"),
+            pair("x", "x")
+        ]
+    );
+    // The elements of `d[1:0]` are `d[0]` and `d[1]`, and `d[1].v` is the one that is driven
+    // by `x[1]`.
+    let driver = |var: &str| {
+        top.assigns
+            .iter()
+            .find(|a| name_of(a.lhs) == var)
+            .map(|a| &top.exprs[a.rhs as usize])
+            .expect(var)
+    };
+    assert!(matches!(driver("d[1].v"), Expr::Index { .. }));
+    assert!(matches!(driver("d[0].v"), Expr::Const { .. }));
+    // A module instance array: `u[1:0]` stores `u[0]` first.
+    let names: Vec<&str> = top.insts.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["l", "k", "u[0]", "u[1]"]);
+}
+
+/// The flattened ports are escaped like variables, so a port named `p.v` and the signal `v` of
+/// the interface port `p` are two ports.
+#[test]
+fn flattened_port_names_are_escaped() {
+    let ex = fixture("iface_escape");
+    let leaf = ex
+        .modules
+        .iter()
+        .find(|m| m.def == "iface_escape_leaf")
+        .expect("leaf");
+    let names: Vec<&str> = leaf.ports.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["p.v", "p.x\\.y", "p\\.v", "p\\.x\\.y"]);
+}
+
+/// Two ports that reach one instance are an error of that instance only: the module that is
+/// connected to two instances keeps its ports, and the other shape is a module of its own.
+#[test]
+fn the_alias_pattern_is_part_of_the_shape() {
+    let ex = fixture("iface_alias_pattern");
+    let leaves: Vec<usize> = ex
+        .modules
+        .iter()
+        .filter(|m| m.def == "iface_alias_pattern_leaf")
+        .map(|m| m.ports.len())
+        .collect();
+    assert_eq!(leaves, [5, 3]);
+    let (_, msg) = diag("iface_alias_pattern", "InterfacePortAlias").expect("the error");
+    assert!(msg.contains("interface port `m`"), "{msg}");
+}
+
+/// A static variable of a procedure in an interface is named after the instance.
+#[test]
+fn interface_static_variables_have_the_instance_name() {
+    let ex = fixture("iface_static");
+    let top = ex.modules.last().expect("the top");
+    let vars: Vec<&str> = top.vars.iter().map(|v| v.name.as_str()).collect();
+    for want in ["a.blk.t", "b.blk.t", "a.w", "b.w"] {
+        assert!(vars.contains(&want), "{want} not in {vars:?}");
+    }
+    assert!(!vars.iter().any(|v| v.contains("$redefined")), "{vars:?}");
+}
+
+/// A port of the interface listed in a modport, an output port of the interface and a
+/// two-dimensional array of interfaces.
+#[test]
+fn interface_ports_and_two_dimensional_arrays_flatten() {
+    let ex = fixture("iface_ports");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let leaf = ex
+        .modules
+        .iter()
+        .find(|m| m.def == "iface_ports_leaf")
+        .expect("leaf");
+    let names: Vec<&str> = leaf.ports.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["p.clk", "p.q", "d", "y"]);
+    let ex = fixture("iface_array2d");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let tx = ex
+        .modules
+        .iter()
+        .find(|m| m.def == "iface_array2d_tx")
+        .expect("tx");
+    let names: Vec<&str> = tx.ports.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "p[0][0].v",
+            "p[0][1].v",
+            "p[0][2].v",
+            "p[1][0].v",
+            "p[1][1].v",
+            "p[1][2].v",
+            "x"
+        ]
+    );
+}
+
+/// A function of an interface is an error when a call reaches it, with a record on the call; a
+/// function that nothing calls raises nothing. An interface in an interface is an error of its
+/// own, and a name through a port that is an error adds no record.
+#[test]
+fn interface_functions_are_errors_only_when_called() {
+    let ex = fixture("iface_func");
+    let names: Vec<&str> = ex.constructs.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["interface task or function"]);
+    let ex = fixture("iface_func_unused");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let (_, msg) = diag("iface_in_iface", "InterfaceInInterface").expect("the error");
+    assert!(msg.contains("interface instance `inner`"), "{msg}");
+    for case in ["iface_nomodport", "iface_generic"] {
+        assert!(fixture(case).constructs.is_empty(), "{case}");
+    }
 }
 
 /// The regions between translate-off comments are not read and are counted in a note; with the

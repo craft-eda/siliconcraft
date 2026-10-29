@@ -256,6 +256,8 @@ pub const IFACE_GENERIC: Code = Code::error("RTL0418");
 pub const IFACE_ALIAS: Code = Code::error("RTL0419");
 /// An interface has an interface port.
 pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
+/// An interface instance is declared inside an interface.
+pub const IFACE_IN_IFACE: Code = Code::error("RTL0421");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -950,7 +952,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IFACE_NO_MODPORT,
         summary: "interface port without a modport",
-        explanation: "An interface port has no modport, neither in its declaration (`bus_if p`) nor in the connection (`.p(i.m)`). The frontend flattens an interface port into one port per signal, and the modport lists the signals and gives each its direction (IEEE 1800-2023 25.5, page 786), so a port without one has signals with no direction. The message names the port. Name a modport in the port declaration or in the connection. Severity: error.",
+        explanation: "An interface port has no modport, neither in its declaration (`bus_if p`) nor in the connection (`.p(i.m)`). The frontend flattens an interface port into one port per signal, and the modport lists the signals and gives each its direction (IEEE 1800-2023 25.5, page 786), so a port without one has signals with no direction: without a modport every net and variable of the interface is accessible as `inout` or `ref` (25.5, page 788), and flattening cannot give a signal one driving side. The message names the port. Name a modport in the port declaration or in the connection. Severity: error.",
     },
     CodeInfo {
         code: IFACE_GENERIC,
@@ -966,6 +968,11 @@ pub const CODES: &[CodeInfo] = &[
         code: IFACE_OF_IFACE,
         summary: "interface with an interface port",
         explanation: "An interface has an interface port, so it is connected to another interface (IEEE 1800-2023 25.4, page 785). An interface is part of the module that declares it, and its signals are variables of that module, so an interface port of an interface has no module to cross. The message names the interface and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_IN_IFACE,
+        summary: "interface instance inside an interface",
+        explanation: "An interface declares an instance of another interface (IEEE 1800-2023 25.3, page 781). An interface instance is part of the module that declares it, with the signals of the interface as variables named after the instance; an interface inside an interface would need those names to nest, which the frontend does not do. The message names the outer interface and the inner instance. Declare both interfaces in the module. Severity: error.",
     },
     CodeInfo {
         code: DUP_VAR_NAME,
@@ -1133,6 +1140,7 @@ mod tests {
             (IFACE_GENERIC, "error"),
             (IFACE_ALIAS, "error"),
             (IFACE_OF_IFACE, "error"),
+            (IFACE_IN_IFACE, "error"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),

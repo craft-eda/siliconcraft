@@ -1,0 +1,18 @@
+sc.word 1
+module "iface_ports_leaf" {
+  %0 = input "p.clk" : i1 loc "iface_ports.sv" 195..198
+  %1 = input "p.q" : i1 loc "iface_ports.sv" 230..231
+  %2 = input "d" : i1 loc "iface_ports.sv" 398..399
+  %3 = and %2, %1 : i1 loc "iface_ports.sv" 468..475
+  %4 = reg "r" %0, %3 : i1 loc "iface_ports.sv" 436..476
+  output "y" %4 loc "iface_ports.sv" 418..419
+}
+module "iface_ports" {
+  %0 = input "clk" : i1 loc "iface_ports.sv" 541..544
+  %1 = input "d" : i1 loc "iface_ports.sv" 562..563
+  %2 = not %3 : i1 loc "iface_ports.sv" 265..267
+  %3 = reg "i.q" %0, %2 : i1 loc "iface_ports.sv" 235..268
+  %4 = inst "iface_ports_leaf" "l" (%0, %3, %1) : i1 loc "iface_ports.sv" 681..726
+  output "o" %3 loc "iface_ports.sv" 582..583
+  output "y" %4 loc "iface_ports.sv" 602..603
+}
