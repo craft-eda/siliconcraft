@@ -267,3 +267,27 @@ fn certification_limit_refuses_views_without_rejecting_mutation() {
     db.redo().unwrap();
     assert!(db.view_bound().is_ok());
 }
+
+#[test]
+fn btree_bound_includes_padding_before_internal_edges() {
+    #[repr(align(256))]
+    #[derive(Eq, PartialEq, Ord, PartialOrd)]
+    struct Aligned(u8);
+    #[repr(C)]
+    struct Leaf {
+        parent: usize,
+        parent_index: u16,
+        len: u16,
+        keys: [std::mem::MaybeUninit<Aligned>; 11],
+        values: [std::mem::MaybeUninit<u8>; 11],
+    }
+    #[repr(C)]
+    struct Internal {
+        leaf: Leaf,
+        edges: [usize; 12],
+    }
+    let map = std::collections::BTreeMap::<Aligned, u8>::new();
+    let mut a = Accounting::new(10);
+    a.btree_map(&map).unwrap();
+    assert!(a.bytes() >= size_of::<Internal>());
+}

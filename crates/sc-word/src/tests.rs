@@ -1773,3 +1773,24 @@ fn set_extension_refuses_tags_outside_the_region_table() {
     );
     assert!(!t.design().extensions.contains_key("word"));
 }
+
+#[test]
+fn retained_bound_charges_intern_nodes_and_nested_port_capacity() {
+    let bytes = |ir: &WordIr| {
+        let mut a = sc_db::accounting::Accounting::new(100_000);
+        ir.account_retained(&mut a).unwrap();
+        a.bytes()
+    };
+    let empty = WordIr::new();
+    let base = bytes(&empty);
+    let mut with_intern = empty.clone();
+    Arc::make_mut(&mut with_intern.intern).insert(Arc::from("x"), 0);
+    let node_min = 11 * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>())
+        + 12 * std::mem::size_of::<usize>();
+    assert!(bytes(&with_intern) >= base + node_min);
+    let mut with_ports = empty.clone();
+    Arc::make_mut(&mut with_ports.ports).push(Vec::new());
+    let before = bytes(&with_ports);
+    Arc::make_mut(&mut with_ports.ports)[0].reserve(1024);
+    assert!(bytes(&with_ports) >= before + 1024 * std::mem::size_of::<u32>());
+}

@@ -393,24 +393,21 @@ fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
 }
 
 #[repr(C)]
-struct MapNode<K, V> {
+struct MapLeaf<K, V> {
     parent: usize,
     parent_index: u16,
     len: u16,
     keys: [std::mem::MaybeUninit<K>; 11],
     values: [std::mem::MaybeUninit<V>; 11],
-    edges: [usize; 12],
 }
 
 #[repr(C)]
-struct EmptyExtensionLeaf {
-    parent: usize,
-    parent_index: u16,
-    len: u16,
-    keys: [std::mem::MaybeUninit<&'static str>; 11],
-    values: [std::mem::MaybeUninit<std::sync::Arc<dyn crate::Extension>>; 11],
+struct MapNode<K, V> {
+    leaf: MapLeaf<K, V>,
     edges: [usize; 12],
 }
+
+type EmptyExtensionLeaf = MapNode<&'static str, std::sync::Arc<dyn crate::Extension>>;
 
 impl Design {
     /// Walk retained allocations. Call on a worker, not a publication thread.

@@ -1626,3 +1626,32 @@ impl BitIr {
             && same(&a.strings, &b.strings)
     }
 }
+
+#[cfg(test)]
+mod accounting_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn retained_bound_charges_maps_and_module_vector_capacity() {
+        let bytes = |ir: &BitIr| {
+            let mut a = sc_db::accounting::Accounting::new(100_000);
+            ir.account_retained(&mut a).unwrap();
+            a.bytes()
+        };
+        let empty = BitIr::new();
+        let base = bytes(&empty);
+        let mut intern = empty.clone();
+        intern.interner.insert(Arc::from("x"), 0);
+        let intern_min = 11 * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>())
+            + 12 * std::mem::size_of::<usize>();
+        assert!(bytes(&intern) >= base + intern_min);
+        let mut ports = empty.clone();
+        ports.port_bits.insert((0, 0, false), 0);
+        let port_min = 11 * (std::mem::size_of::<(u32, u32, bool)>() + std::mem::size_of::<u32>())
+            + 12 * std::mem::size_of::<usize>();
+        assert!(bytes(&ports) >= base + port_min);
+        let mut modules = empty.clone();
+        modules.mod_ports.reserve(1024);
+        assert!(bytes(&modules) >= base + 1024 * std::mem::size_of::<[u32; 4]>());
+    }
+}
