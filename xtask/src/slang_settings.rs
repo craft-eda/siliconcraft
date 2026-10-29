@@ -399,7 +399,7 @@ mod tests {
         let dropped = main.replace("{\"xilinx\", \"translate_off\", \"translate_on\"},", "");
         assert_ne!(dropped, main);
         let e = check_rows(&request, &dropped, &page).unwrap_err();
-        assert!(e.contains("5") || e.contains("xilinx"), "{e}");
+        assert!(e.contains("not 6"), "{e}");
         let no_row = page.replace(
             "| `xilinx,translate_off,translate_on` |",
             "| `xilinx,translate_off,translate_onn` |",
