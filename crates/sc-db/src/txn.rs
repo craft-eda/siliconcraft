@@ -11,6 +11,7 @@ use sc_core::id::{
 };
 use sc_core::names::NameLookup;
 
+use crate::accounting::{NestedCertificate, certify_constraints, certify_library};
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
 use crate::db::{Change, Db};
@@ -34,6 +35,7 @@ use crate::tables::{
 pub struct Txn<'a> {
     db: &'a mut Db,
     design: Design,
+    nested: NestedCertificate,
     ops: Vec<Op>,
     /// The constant nets of the design, keyed by module and value. Filled by one pass over
     /// the nets on the first `add_const_net` call, then kept up to date by that method.
@@ -75,9 +77,11 @@ fn check_rect(r: Rect) -> Result<(), DbError> {
 
 impl<'a> Txn<'a> {
     pub(crate) fn new(db: &'a mut Db, design: Design) -> Self {
+        let nested = db.nested_certificate();
         Self {
             db,
             design,
+            nested,
             ops: Vec::new(),
             const_nets: HashMap::new(),
             const_indexed: false,
@@ -1288,6 +1292,7 @@ impl<'a> Txn<'a> {
             self.intern(&l.path);
         }
         let libs = Arc::new(libs);
+        self.nested.library = certify_library(Some(&libs), self.nested.limit);
         self.design.libs = Some(Arc::clone(&libs));
         self.ops.push(Op::SetLibs { libs });
         Ok(())
@@ -1324,6 +1329,7 @@ impl<'a> Txn<'a> {
         let set = Arc::make_mut(&mut self.design.constraints);
         set.files.push(file.to_owned());
         set.cmds.extend(cmds);
+        self.nested.constraints = certify_constraints(&self.design.constraints, self.nested.limit);
         self.ops.push(Op::AddConstraints {
             file: index,
             count: after - before,
@@ -1371,7 +1377,8 @@ impl<'a> Txn<'a> {
     /// Publishes the changes as one journal group at a new epoch.
     #[must_use]
     pub fn commit(self, label: &str) -> Change {
-        self.db.commit_group(label, self.ops, self.design)
+        self.db
+            .commit_group(label, self.ops, self.design, self.nested)
     }
 }
 

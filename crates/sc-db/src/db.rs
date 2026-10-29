@@ -7,6 +7,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use sc_core::id::{Epoch, NameId};
 use sc_core::names::NameInterner;
 
+use crate::accounting::{Accounting, AccountingError, NestedCertificate, RetainedSize};
 use crate::checkpoint::CheckpointError;
 use crate::checkpoint::reader::Reader;
 use crate::checkpoint::sections::to_design;
@@ -124,6 +125,11 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub struct Db {
     source: SnapshotSource,
+    current: Arc<Snapshot>,
+    bound: Result<RetainedSize, AccountingError>,
+    nested: NestedCertificate,
+    history_nested: Vec<(NestedCertificate, NestedCertificate)>,
+    names_bound: Result<usize, AccountingError>,
     interner: NameInterner,
     names: Column<Arc<str>>,
     pub(crate) hwm: HighWater,
@@ -157,10 +163,17 @@ impl Db {
             design: Design::new(),
             epoch: Epoch(0),
         };
+        let nested = NestedCertificate::new(&snap.design, None);
+        let bound = snap.design.cached_snapshot_bound(Ok(0), &nested);
         Self {
             source: SnapshotSource {
-                current: Arc::new(RwLock::new(snap)),
+                current: Arc::new(RwLock::new(snap.clone())),
             },
+            current: Arc::new(snap),
+            bound,
+            nested,
+            history_nested: Vec::new(),
+            names_bound: Ok(0),
             interner: NameInterner::new(),
             names: Column::new(),
             hwm: HighWater::default(),
@@ -180,6 +193,52 @@ impl Db {
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         self.source.latest()
+    }
+
+    /// Bound for the current handle. Reserve this amount before capture, with no
+    /// intervening mutation of this database.
+    ///
+    /// # Errors
+    /// Returns an error if the current snapshot cannot be bounded.
+    pub fn view_bound(&self) -> Result<RetainedSize, AccountingError> {
+        self.bound.clone()
+    }
+
+    /// Configure the visit allowance for each nested value certification.
+    ///
+    /// This certifies the current snapshot at the call boundary. Subsequent nested
+    /// mutations and restored history versions use the same allowance. Exhaustion
+    /// makes the view unavailable and does not affect database operations.
+    pub fn configure_view_accounting(&mut self, work_limit: usize) {
+        self.nested = NestedCertificate::new(&self.current.design, Some(work_limit));
+        self.bound = self
+            .current
+            .design
+            .cached_snapshot_bound(self.names_bound.clone(), &self.nested);
+    }
+
+    /// Clone the current immutable handle without allocation or source locking.
+    /// The caller must reserve against [`Self::view_bound`] under the same
+    /// uninterrupted database borrow before calling this method.
+    #[must_use]
+    pub fn capture_view(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.current)
+    }
+
+    fn install_handle(&mut self, snap: Snapshot) {
+        self.bound = snap
+            .design
+            .cached_snapshot_bound(self.names_bound.clone(), &self.nested);
+        self.source.publish(snap.clone());
+        self.current = Arc::new(snap);
+    }
+
+    fn account_name(&mut self, name: &str) {
+        self.names_bound = self.names_bound.clone().and_then(|old| {
+            let mut a = Accounting::new(1);
+            a.arc_str(name)?;
+            old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
+        });
     }
 
     /// A handle that reads the latest snapshot from any thread.
@@ -206,6 +265,10 @@ impl Db {
         &self.names
     }
 
+    pub(crate) fn nested_certificate(&self) -> NestedCertificate {
+        self.nested.clone()
+    }
+
     /// A database holding `design`, with the given name store and high-water marks, at
     /// epoch 0 with no history. Tests use it to build designs that no `Txn` call can make.
     #[cfg(test)]
@@ -213,11 +276,13 @@ impl Db {
         let mut db = Db::new();
         for n in names.iter() {
             db.interner.intern(n);
+            db.account_name(n);
         }
         design.names = names.clone();
         db.names = names;
         db.hwm = hwm;
-        db.source.publish(Snapshot {
+        db.nested = NestedCertificate::new(&design, None);
+        db.install_handle(Snapshot {
             design,
             epoch: Epoch(0),
         });
@@ -243,10 +308,12 @@ impl Db {
                     what: format!("name {i} appears twice"),
                 });
             }
+            db.account_name(n);
         }
         db.names = design.names.clone();
         db.hwm = r.manifest().hwm;
-        db.source.publish(Snapshot {
+        db.nested = NestedCertificate::new(&design, None);
+        db.install_handle(Snapshot {
             design,
             epoch: Epoch(0),
         });
@@ -261,6 +328,7 @@ impl Db {
     /// marks and names stay as they are.
     pub fn start_step(&mut self) {
         self.history.clear();
+        self.history_nested.clear();
         self.applied = 0;
         self.epoch_base = self.last_epoch;
         self.restart_log();
@@ -326,6 +394,13 @@ impl Db {
             return Err(DbError::NothingToUndo);
         };
         let design = self.history[i].before.clone();
+        let restored = self.history_nested[i].0.clone();
+        if restored.limit == self.nested.limit {
+            self.nested = restored;
+        } else {
+            self.nested = NestedCertificate::new(&design, self.nested.limit);
+            self.history_nested[i].0 = self.nested.clone();
+        }
         let dirty = self.history[i].dirty();
         self.applied = i;
         let epoch = self.publish(design);
@@ -342,6 +417,13 @@ impl Db {
             return Err(DbError::NothingToRedo);
         };
         let design = g.after.clone();
+        let restored = self.history_nested[self.applied].1.clone();
+        if restored.limit == self.nested.limit {
+            self.nested = restored;
+        } else {
+            self.nested = NestedCertificate::new(&design, self.nested.limit);
+            self.history_nested[self.applied].1 = self.nested.clone();
+        }
         let dirty = g.dirty();
         self.applied += 1;
         let epoch = self.publish(design);
@@ -424,6 +506,11 @@ impl Db {
         let id = self.interner.intern(s);
         while (self.names.len() as usize) < self.interner.len() {
             let next = NameId::new(self.names.len());
+            let mut a = Accounting::new(1);
+            self.names_bound = self.names_bound.clone().and_then(|old| {
+                a.arc_str(self.interner.get(next))?;
+                old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
+            });
             self.names.push(Arc::from(self.interner.get(next)));
         }
         id
@@ -433,13 +520,14 @@ impl Db {
     fn publish(&mut self, mut design: Design) -> Epoch {
         design.names = self.names.clone();
         let epoch = self.next_epoch();
-        self.source.publish(Snapshot { design, epoch });
+        self.install_handle(Snapshot { design, epoch });
         epoch
     }
 
     /// Replaces the design with a compacted one, clears the history and publishes it.
     pub(crate) fn install_compacted(&mut self, design: Design) -> Epoch {
         self.history.clear();
+        self.history_nested.clear();
         self.applied = 0;
         let epoch = self.publish(design);
         self.restart_log();
@@ -457,6 +545,7 @@ impl Db {
         label: &str,
         ops: Vec<crate::journal::Op>,
         mut design: Design,
+        nested: NestedCertificate,
     ) -> Change {
         let before = self.snapshot().design;
         design.names = self.names.clone();
@@ -470,11 +559,15 @@ impl Db {
         };
         let dirty = group.dirty();
         self.history.truncate(self.applied);
+        self.history_nested.truncate(self.applied);
+        self.history_nested
+            .push((self.nested.clone(), nested.clone()));
+        self.nested = nested;
         self.history.push(group);
         self.applied += 1;
         self.trim();
         self.log_change(epoch, &dirty);
-        self.source.publish(Snapshot { design, epoch });
+        self.install_handle(Snapshot { design, epoch });
         Change { epoch, dirty }
     }
 
@@ -482,6 +575,7 @@ impl Db {
         let extra = self.applied.saturating_sub(self.undo_limit);
         if extra > 0 {
             self.history.drain(..extra);
+            self.history_nested.drain(..extra);
             self.applied -= extra;
         }
     }
@@ -489,6 +583,14 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_does_not_take_source_lock() {
+        let mut db = super::Db::new();
+        db.configure_view_accounting(100_000);
+        let _held = db.source.current.write().unwrap();
+        assert_eq!(db.capture_view().epoch, sc_core::id::Epoch(0));
+        assert!(db.view_bound().is_ok());
+    }
     use super::*;
     use crate::tables::{MasterRef, PlaceStatus};
     use proptest::prelude::*;

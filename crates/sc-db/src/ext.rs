@@ -657,12 +657,32 @@ mod tests {
 
     #[test]
     fn unsupported_extension_names_itself_in_accounting_error() {
-        let db = db_with(&[value(&TEST, 1)]);
+        let mut db = db_with(&[value(&TEST, 1)]);
+        db.configure_view_accounting(100_000);
+        assert_eq!(
+            db.view_bound(),
+            Err(crate::accounting::AccountingError::UnavailableExtension(
+                "test"
+            ))
+        );
         let error = db.snapshot().design.retained_size(10_000).unwrap_err();
         assert_eq!(
             error,
             crate::accounting::AccountingError::UnavailableExtension("test")
         );
+        let mut txn = db.begin();
+        txn.remove_extension(&TEST);
+        let _ = txn.commit("remove");
+        assert!(db.view_bound().is_ok());
+        db.undo().unwrap();
+        assert_eq!(
+            db.view_bound(),
+            Err(crate::accounting::AccountingError::UnavailableExtension(
+                "test"
+            ))
+        );
+        db.redo().unwrap();
+        assert!(db.view_bound().is_ok());
     }
 
     #[test]

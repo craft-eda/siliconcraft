@@ -157,3 +157,113 @@ fn unsupported_compiler_layout_is_refused() {
         "unknown-target"
     ));
 }
+
+// A missed capacity update after COW, replacement or truncation must undercharge.
+#[test]
+fn cached_column_bound_covers_each_mutation() {
+    let mut first = Vec::with_capacity(30);
+    first.extend([1u32, 2, 3, 4]);
+    let mut c = Column::<u32, 4, 2>::from_chunks(vec![first, vec![5, 6, 7, 8], vec![9]]).unwrap();
+    let check = |c: &Column<u32, 4, 2>| {
+        let mut reference = Accounting::new(100);
+        c.account_retained(&mut reference).unwrap();
+        assert!(c.cached_retained_size().unwrap() >= reference.bytes());
+    };
+    check(&c);
+    let old = c.clone();
+    c.set(0, 42);
+    check(&c);
+    check(&old);
+    let mut replacement = Vec::with_capacity(80);
+    replacement.extend([10, 11, 12, 13]);
+    c.replace_chunk(1, Arc::new(replacement)).unwrap();
+    check(&c);
+    c.push(14);
+    check(&c);
+    c.truncate(3);
+    check(&c);
+    c.truncate(0);
+    check(&c);
+}
+
+// A stale bound after undo or redo must not cover a different snapshot.
+#[test]
+fn current_handle_bound_tracks_commit_undo_and_redo() {
+    let mut db = crate::Db::new();
+    db.configure_view_accounting(100_000);
+    let check = |db: &crate::Db| {
+        let bound = db.view_bound().unwrap();
+        let snapshot = db.capture_view();
+        let reference = snapshot.retained_size(100_000).unwrap();
+        assert!(bound.core >= reference.core);
+        assert!(bound.library >= reference.library);
+    };
+    check(&db);
+    let old = db.capture_view();
+    let mut txn = db.begin();
+    txn.add_module("a name that requires retained storage");
+    let _ = txn.commit("module");
+    check(&db);
+    assert!(!Arc::ptr_eq(&old, &db.capture_view()));
+    db.undo().unwrap();
+    check(&db);
+    db.redo().unwrap();
+    check(&db);
+}
+
+// Certificates must follow nested values across history, including their capacity.
+#[test]
+fn nested_certificates_follow_history_versions() {
+    let mut db = crate::Db::new();
+    db.configure_view_accounting(100_000);
+    let check = |db: &crate::Db| {
+        let bound = db.view_bound().unwrap();
+        let actual = db.capture_view().retained_size(100_000).unwrap();
+        assert!(bound.core >= actual.core, "{bound:?} < {actual:?}");
+        assert!(bound.library >= actual.library, "{bound:?} < {actual:?}");
+    };
+    let mut lib = crate::libset::testlib::tiny("lib", &["cell"], &[]);
+    lib.masters[0].name.reserve(300);
+    let mut txn = db.begin();
+    txn.set_libs(LibSet {
+        corner: "tt".into(),
+        libs: vec![LoadedLib {
+            path: "lib".into(),
+            digest: [0; 32],
+            library: Arc::new(lib),
+        }],
+    })
+    .unwrap();
+    let _ = txn.commit("library");
+    check(&db);
+    let mut txn = db.begin();
+    txn.add_constraints(&"x".repeat(400), vec![]).unwrap();
+    let _ = txn.commit("constraints");
+    check(&db);
+    db.undo().unwrap();
+    check(&db);
+    db.undo().unwrap();
+    check(&db);
+    db.redo().unwrap();
+    check(&db);
+    db.redo().unwrap();
+    check(&db);
+}
+
+#[test]
+fn certification_limit_refuses_views_without_rejecting_mutation() {
+    let mut db = crate::Db::new();
+    assert_eq!(db.view_bound(), Err(AccountingError::Unconfigured));
+    db.configure_view_accounting(1);
+    assert_eq!(db.view_bound(), Err(AccountingError::WorkLimit));
+    let mut txn = db.begin();
+    txn.add_constraints("valid.sdc", vec![]).unwrap();
+    let _ = txn.commit("constraints");
+    assert_eq!(db.view_bound(), Err(AccountingError::WorkLimit));
+    db.configure_view_accounting(100_000);
+    assert!(db.view_bound().is_ok());
+    db.undo().unwrap();
+    assert!(db.view_bound().is_ok());
+    db.redo().unwrap();
+    assert!(db.view_bound().is_ok());
+}

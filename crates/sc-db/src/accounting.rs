@@ -10,6 +10,9 @@ use crate::{Design, Snapshot};
 /// Why a retained-size walk could not produce a bound.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AccountingError {
+    /// View accounting has not been configured on the database.
+    #[error("view accounting is not configured")]
+    Unconfigured,
     /// The compiler or target has no verified container layout.
     #[error("retained size unavailable for this compiler or target layout")]
     UnsupportedLayout,
@@ -523,6 +526,153 @@ impl Design {
         })
     }
 }
+#[derive(Clone, Debug)]
+pub(crate) struct NestedCertificate {
+    pub constraints: Result<usize, AccountingError>,
+    pub library: Result<usize, AccountingError>,
+    pub limit: Option<usize>,
+}
+
+pub(crate) fn certify_constraints(
+    value: &crate::Constraints,
+    limit: Option<usize>,
+) -> Result<usize, AccountingError> {
+    let mut a = Accounting::new(limit.ok_or(AccountingError::Unconfigured)?);
+    constraints(&mut a, value)?;
+    Ok(a.bytes())
+}
+
+pub(crate) fn certify_library(
+    value: Option<&crate::LibSet>,
+    limit: Option<usize>,
+) -> Result<usize, AccountingError> {
+    let mut a = Accounting::new(limit.ok_or(AccountingError::Unconfigured)?);
+    if let Some(set) = value {
+        a.arc::<crate::LibSet>()?;
+        a.string(&set.corner)?;
+        a.vec(&set.libs)?;
+        for lib in &set.libs {
+            a.string(&lib.path)?;
+            library(&mut a, &lib.library)?;
+        }
+    }
+    Ok(a.bytes())
+}
+
+impl NestedCertificate {
+    pub fn new(design: &Design, limit: Option<usize>) -> Self {
+        Self {
+            constraints: certify_constraints(&design.constraints, limit),
+            library: certify_library(design.libs.as_deref(), limit),
+            limit,
+        }
+    }
+}
+
+impl Design {
+    pub(crate) fn cached_snapshot_bound(
+        &self,
+        names: Result<usize, AccountingError>,
+        nested: &NestedCertificate,
+    ) -> Result<RetainedSize, AccountingError> {
+        if !cfg!(sc_db_supported_layout) {
+            return Err(AccountingError::UnsupportedLayout);
+        }
+        if let Some(name) = self.extensions.keys().next() {
+            return Err(AccountingError::UnavailableExtension(name));
+        }
+        let mut a = Accounting::new(usize::MAX);
+        a.arc::<Snapshot>()?;
+        // BTreeMap may retain an empty root after removal.
+        a.add(size_of::<EmptyExtensionLeaf>())?;
+        a.add(self.names.cached_retained_size()?)?;
+        a.add(self.modules.name.cached_retained_size()?)?;
+        a.add(self.modules.alive.cached_retained_size()?)?;
+        a.add(self.insts.name.cached_retained_size()?)?;
+        a.add(self.insts.parent.cached_retained_size()?)?;
+        a.add(self.insts.master.cached_retained_size()?)?;
+        a.add(self.insts.alive.cached_retained_size()?)?;
+        a.add(self.insts.x.cached_retained_size()?)?;
+        a.add(self.insts.y.cached_retained_size()?)?;
+        a.add(self.insts.orient.cached_retained_size()?)?;
+        a.add(self.insts.status.cached_retained_size()?)?;
+        a.add(self.insts.last_pin.cached_retained_size()?)?;
+        a.add(self.insts.group.cached_retained_size()?)?;
+        a.add(self.insts.dp_region.cached_retained_size()?)?;
+        a.add(self.nets.name.cached_retained_size()?)?;
+        a.add(self.nets.parent.cached_retained_size()?)?;
+        a.add(self.nets.alive.cached_retained_size()?)?;
+        a.add(self.nets.bit.cached_retained_size()?)?;
+        a.add(self.nets.constant.cached_retained_size()?)?;
+        a.add(self.pins.inst.cached_retained_size()?)?;
+        a.add(self.pins.port.cached_retained_size()?)?;
+        a.add(self.pins.net.cached_retained_size()?)?;
+        a.add(self.pins.alive.cached_retained_size()?)?;
+        a.add(self.pins.prev_in_inst.cached_retained_size()?)?;
+        a.add(self.pins.bit.cached_retained_size()?)?;
+        a.add(self.rows.name.cached_retained_size()?)?;
+        a.add(self.rows.site.cached_retained_size()?)?;
+        a.add(self.rows.origin.cached_retained_size()?)?;
+        a.add(self.rows.orient.cached_retained_size()?)?;
+        a.add(self.rows.count.cached_retained_size()?)?;
+        a.add(self.rows.step.cached_retained_size()?)?;
+        a.add(self.rows.alive.cached_retained_size()?)?;
+        a.add(self.ports.module.cached_retained_size()?)?;
+        a.add(self.ports.name.cached_retained_size()?)?;
+        a.add(self.ports.bit.cached_retained_size()?)?;
+        a.add(self.ports.dir.cached_retained_size()?)?;
+        a.add(self.ports.net.cached_retained_size()?)?;
+        a.add(self.ports.alive.cached_retained_size()?)?;
+        a.add(self.buses.module.cached_retained_size()?)?;
+        a.add(self.buses.name.cached_retained_size()?)?;
+        a.add(self.buses.msb.cached_retained_size()?)?;
+        a.add(self.buses.lsb.cached_retained_size()?)?;
+        a.add(self.buses.kind.cached_retained_size()?)?;
+        a.add(self.buses.alive.cached_retained_size()?)?;
+        a.add(self.tracks.layer.cached_retained_size()?)?;
+        a.add(self.tracks.dir.cached_retained_size()?)?;
+        a.add(self.tracks.start.cached_retained_size()?)?;
+        a.add(self.tracks.count.cached_retained_size()?)?;
+        a.add(self.tracks.step.cached_retained_size()?)?;
+        a.add(self.tracks.alive.cached_retained_size()?)?;
+        a.add(self.io_pins.port.cached_retained_size()?)?;
+        a.add(self.io_pins.layer.cached_retained_size()?)?;
+        a.add(self.io_pins.shape.cached_retained_size()?)?;
+        a.add(self.io_pins.at.cached_retained_size()?)?;
+        a.add(self.io_pins.orient.cached_retained_size()?)?;
+        a.add(self.io_pins.status.cached_retained_size()?)?;
+        a.add(self.io_pins.alive.cached_retained_size()?)?;
+        a.add(self.blockages.kind.cached_retained_size()?)?;
+        a.add(self.blockages.rect.cached_retained_size()?)?;
+        a.add(self.blockages.max_density.cached_retained_size()?)?;
+        a.add(self.blockages.layer.cached_retained_size()?)?;
+        a.add(self.blockages.alive.cached_retained_size()?)?;
+        a.add(self.regions.name.cached_retained_size()?)?;
+        a.add(self.regions.kind.cached_retained_size()?)?;
+        a.add(self.regions.alive.cached_retained_size()?)?;
+        a.add(self.region_rects.region.cached_retained_size()?)?;
+        a.add(self.region_rects.rect.cached_retained_size()?)?;
+        a.add(self.region_rects.alive.cached_retained_size()?)?;
+        a.add(self.groups.name.cached_retained_size()?)?;
+        a.add(self.groups.region.cached_retained_size()?)?;
+        a.add(self.groups.alive.cached_retained_size()?)?;
+        a.add(self.dp_regions.name.cached_retained_size()?)?;
+        a.add(self.dp_regions.alive.cached_retained_size()?)?;
+        a.add(self.segs.net.cached_retained_size()?)?;
+        a.add(self.segs.layer.cached_retained_size()?)?;
+        a.add(self.segs.a.cached_retained_size()?)?;
+        a.add(self.segs.b.cached_retained_size()?)?;
+        a.add(self.segs.width.cached_retained_size()?)?;
+        a.add(self.segs.alive.cached_retained_size()?)?;
+        a.add(names?)?;
+        a.add(nested.constraints.clone()?)?;
+        Ok(RetainedSize {
+            core: a.bytes(),
+            library: nested.library.clone()?,
+        })
+    }
+}
+
 impl Snapshot {
     /// Count this snapshot's retained data with at most `work` visits.
     ///
