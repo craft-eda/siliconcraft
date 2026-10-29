@@ -32,7 +32,11 @@ pub(crate) fn chain() -> (Db, InstId) {
 /// [`chain`], and with `floating` an inverter `g4` whose input is on net `n_float`, which
 /// has no driver. Returns `g4` as well.
 fn chain_with(floating: bool) -> ((Db, InstId), Option<InstId>) {
-    let libs = common::sky130().clone();
+    chain_in(common::sky130().clone(), floating)
+}
+
+/// [`chain_with`] on the library set `libs`, which must have the sky130 cells it names.
+pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Option<InstId>) {
     let cell = |n: &str| MasterRef::LibCell(libs.cell(n).unwrap());
     let (inv, buf, dff) = (
         cell("sky130_fd_sc_hd__inv_1"),

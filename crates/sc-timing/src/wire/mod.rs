@@ -240,6 +240,34 @@ mod tests {
     }
 
     #[test]
+    fn a_sink_waveform_that_is_not_finite_is_tim0407_with_the_net_named() {
+        use crate::Rf;
+        use crate::delay::PinThr;
+        let thr = PinThr {
+            input: [50.0; 2],
+            output: [50.0; 2],
+            slew_lower: [20.0; 2],
+            slew_upper: [80.0; 2],
+            derate: 1.0,
+        };
+        // A NaN Elmore delay is not below the limits of the shortcut, so the waveform is
+        // solved and refused: the sink keeps its Elmore delay and the driver slew.
+        let o = sink::sink_ceff(f64::NAN, 30.0, &thr, &thr, Rf::Rise);
+        assert_eq!(o.fallback, Some(Fallback::Sink));
+        let mut log = FallbackLog::default();
+        log.record(o.fallback.unwrap(), "net_a");
+        log.record(Fallback::Sink, "net_b");
+        let notes = log.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "TIM0407");
+        assert_eq!(
+            notes[0].message,
+            "2 nets have a sink waveform that is not usable and were timed at their Elmore \
+             delay; first: net_a, net_b"
+        );
+    }
+
+    #[test]
     fn fallback_notes_count_per_reason_and_name_the_first_nets() {
         let mut log = FallbackLog::default();
         assert_eq!(log.notes().len(), 0);

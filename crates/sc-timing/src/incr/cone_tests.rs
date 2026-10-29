@@ -404,6 +404,52 @@ fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
     }
 }
 
+/// The sky130 set with the cell `name` stripped of its delay tables (and fits) on every arc:
+/// same pins and arcs, no edge with a delay.
+fn without_delay_tables(name: &str) -> sc_db::LibSet {
+    let mut set = common::sky130().clone();
+    let full = format!("sky130_fd_sc_hd__{name}");
+    for l in &mut set.libs {
+        let lib = std::sync::Arc::make_mut(&mut l.library);
+        for m in lib.masters.iter_mut().filter(|m| m.name == full) {
+            for a in &mut m.arcs {
+                let mut t = (*a.tables).clone();
+                t.cell_rise = None;
+                t.cell_fall = None;
+                a.tables = std::sync::Arc::new(t);
+                if let Some(f) = &a.fit {
+                    let mut f = (**f).clone();
+                    f.rise = None;
+                    f.fall = None;
+                    a.fit = Some(std::sync::Arc::new(f));
+                }
+            }
+        }
+    }
+    set
+}
+
+#[test]
+fn a_resize_that_loses_a_delay_table_is_tim0607() {
+    let ((db, _), _) = crate::incr::tests::chain_in(without_delay_tables("dfxtp_2"), false);
+    let mut t = timer(&db, &TimingKnobs::default());
+    // The control: the same shape with its tables is a move that applies.
+    t.evaluate(&resize_move(&db, "f1", "dfxtp_4"), BIG, &NOJOB())
+        .unwrap();
+    let before = fingerprint(&t);
+    let e = t
+        .evaluate(&resize_move(&db, "f1", "dfxtp_2"), BIG, &NOJOB())
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0607");
+    assert!(
+        e.message == "the move gives vertex `f1/Q` other tags than it has",
+        "{}",
+        e.message
+    );
+    // The failed evaluation leaves no trace.
+    assert_eq!(fingerprint(&t), before);
+}
+
 #[test]
 fn cone_stats_count_disagreement() {
     // A whole cone agrees with its commit.
