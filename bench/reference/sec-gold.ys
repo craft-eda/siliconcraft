@@ -2,6 +2,9 @@
 # reference. Design page: design/frontend-and-synthesis/equivalence. The command fills every
 # {field} and runs the script with the pinned Yosys.
 #
+#  - `write_rtlil {read_il}` writes the RTL as the reader hands it over; the command refuses it
+#    when a variable is driven only by x and read (src/sec/readcheck.rs: `read_slang` drops the
+#    process of a register with an asynchronous reset and a constant false branch).
 #  - `proc; flatten` is the elaborated RTL form, no structural golden form (that one,
 #    bench/reference/golden.ys, exists for kepler-formal's Verilog parser only).
 #  - {clocking} is the clocking block of the design: sec-clock-multi.ys for a design with more
@@ -20,12 +23,14 @@
 #    name: the wires {probe_select} (the Q nets of the flops and latches of the netlist) are
 #    made outputs, the other public wires are removed. The wrapper asserts that a paired
 #    register of the netlist equals its gold register wherever gold is defined. These asserts
-#    are candidate invariants (bits of such a wire that nothing drives are set to 0, so that
-#    their pair fails and is dropped): rIC3 proves them together with the outputs, and a pair that is
+#    are candidate invariants (a bit of such a wire that nothing drives stays a free value,
+#    `setundef -anyseq`, as it is without the probe, so a probe never changes the model; its pair
+#    fails and is dropped): rIC3 proves them together with the outputs, and a pair that is
 #    not an invariant is dropped by the command (it can never make a proof wrong).
 read_verilog {icg_model}
 {gold_read}
 hierarchy -check -top {top}
+write_rtlil {read_il}
 proc
 flatten
 opt_clean
@@ -39,7 +44,7 @@ tee -q -o {gold_outputs} select -list o:*
 select -set sc_probe {probe_select}
 select -set sc_probe @sc_probe o:* %d
 expose @sc_probe
-setundef -undriven -zero @sc_probe
+setundef -undriven -anyseq @sc_probe
 select -clear
 opt_clean -purge
 rename {top} gold

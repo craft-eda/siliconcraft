@@ -11,7 +11,8 @@
 #  - The netlist is not x-propagated: it has no x.
 #  - The Q nets of its flops and latches that carry a name of the RTL ({probe_select}) are made
 #    outputs, to be paired with the registers of gold (see sec-gold.ys). `gate_outputs` lists
-#    the outputs of the netlist before that.
+#    the outputs of the netlist before that. A bit of such a wire that nothing drives stays a free
+#    value (`setundef -undriven -anyseq`), never 0: a probe must not change the model.
 read_liberty -ignore_miss_func {lib}
 read_verilog -overwrite {icg_model}
 read_verilog {netlist}
@@ -27,7 +28,7 @@ tee -q -o {gate_outputs} select -list o:*
 select -set sc_probe {probe_select}
 select -set sc_probe @sc_probe o:* %d
 expose @sc_probe
-setundef -undriven -zero @sc_probe
+setundef -undriven -anyseq @sc_probe
 select -clear
 opt_clean
 rename {top} gate

@@ -39,10 +39,12 @@ mod clockcheck;
 mod model;
 mod model_check;
 mod proc;
+mod readcheck;
 mod sim;
 mod verdict;
 
 pub use model_check::{Env as ModelCheckEnv, model_check};
+pub use readcheck::MARK as READER_REFUSAL;
 pub use verdict::{Outcome, SecRow};
 
 use model::{OutputBit, Wrapper, aiger_counts};
@@ -343,6 +345,7 @@ fn labels_are_exact(labels: &[usize], n: usize) -> bool {
 fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
     let gold_il = job.work.join("gold.il");
     let gold_pre = job.work.join("gold-clock.il");
+    let gold_read_il = job.work.join("gold-read.il");
     let gold_outputs = job.work.join("gold_outputs.txt");
     let dir = job.work.join(init.dir());
     std::fs::create_dir_all(&dir)?;
@@ -368,6 +371,7 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
             &[
                 ("icg_model", path(&icg)),
                 ("gold_read", job.gold_read.clone()),
+                ("read_il", path(&gold_read_il)),
                 ("top", job.top.clone()),
                 ("clocking", clocking(&gold_pre)?),
                 ("gold_il", path(&gold_il)),
@@ -378,6 +382,13 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
         if let Err(e) = yosys_run(job, &script, "gold", &job.work, clock)? {
             return Ok(Err(e));
         }
+    }
+    let unread = readcheck::x_driven_reads(
+        &std::fs::read_to_string(&gold_read_il)
+            .with_context(|| format!("cannot read {}", gold_read_il.display()))?,
+    );
+    if !unread.is_empty() {
+        return Ok(Err(readcheck::refusal(&unread)));
     }
     if !job.multiclock
         && let Some(why) = single_clock_refusal(job, "RTL", &gold_pre)?
@@ -425,7 +436,15 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
     gold_real.sort();
     gold_real.dedup();
     let gold = model::rtlil_ports(&std::fs::read_to_string(&gold_il)?, "gold")?;
-    let gate = model::rtlil_ports(&std::fs::read_to_string(&gate_il)?, "gate")?;
+    let gate_text = std::fs::read_to_string(&gate_il)?;
+    let mut gate = model::rtlil_ports(&gate_text, "gate")?;
+    // A state pair compares bit i of the two vectors, so a register that the two sides declare
+    // with different ranges (`[7:4]` against `[3:0]`, ascending against descending) is not paired.
+    let unpaired = model::range_mismatch(
+        (&std::fs::read_to_string(&gold_read_il)?, &job.top),
+        (&gate_text, "gate"),
+    );
+    gate.retain(|p| !unpaired.contains(&p.name) || real.contains(&p.name));
     let resets = model::parse_resets(&job.resets)?;
     let Wrapper {
         text,

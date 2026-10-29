@@ -24,6 +24,14 @@
 //!    vacuous.
 //! 6. **Undefined outputs.** An output that is x in every state, and one that is x whenever the
 //!    reset is inactive, must be reported as vacuous and never proved.
+//! 8. **Undriven state bit.** A netlist in which one bit of a register has lost its flop, so the
+//!    bit is undriven and read, differs from the RTL. It must not be proved: with the state pairs
+//!    (the register name is kept on the Q nets) the bit is a free value and the check finds the
+//!    difference; without them (the name is anonymous) the model builder refuses the undriven net.
+//! 7. **Dropped register.** `read_slang` replaces a register with an asynchronous reset and a
+//!    constant false clocked branch by a constant x (`readcheck.rs`). A netlist that resets that
+//!    register to another value must be refused, never proved; a variable that nothing reads
+//!    and nothing drives must not be refused.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -415,6 +423,143 @@ fn undefined_outputs(env: &Env) -> Result<Vec<String>> {
     Ok(failed)
 }
 
+/// The RTL of part 7. `{cond}` is the enable of the clocked branch of `r`.
+const DROPPED_RTL: &str = "module fp(input logic clk, input logic rst_n, input logic sel, input logic [3:0] i0, output logic [3:0] o0);\n  \
+    logic [3:0] r;\n  logic [3:0] unused;\n  \
+    always_ff @(posedge clk or negedge rst_n) begin\n    if (!rst_n) r <= 4'd5;\n    else begin if ({cond}) r <= i0; end\n  end\n  \
+    assign o0 = sel ? r : i0;\nendmodule\n";
+
+/// Part 7: the register that `read_slang` drops is refused, a variable nobody reads is not.
+fn dropped_register(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("dropped");
+    let mut failed = Vec::new();
+    let slang = |job: &mut Job| {
+        job.gold_read = format!(
+            "read_slang {} --top fp",
+            job.work
+                .parent()
+                .unwrap_or(&job.work)
+                .join("gold.sv")
+                .display()
+        );
+    };
+    // The netlist resets the register to 9 where the RTL resets it to 5, and loads it.
+    let gate_bad = "module fp(input clk, input rst_n, input sel, input [3:0] i0, output [3:0] o0);\n  \
+        reg [3:0] r;\n  always @(posedge clk or negedge rst_n) if (!rst_n) r <= 4'd9; else r <= i0;\n  \
+        assign o0 = sel ? r : i0;\nendmodule\n";
+    let dropped = DROPPED_RTL.replace("{cond}", "(!4'd6)");
+    let mut bad = demo_job(
+        env,
+        &dir.join("dropped"),
+        "dropped",
+        "fp",
+        (&dropped, gate_bad),
+        &["clk"],
+    )?;
+    slang(&mut bad);
+    let r = super::run(&bad)?;
+    println!(
+        "model check, register dropped by the reader, netlist with another reset value: {} ({:?})",
+        r.row.line(),
+        r.reason
+    );
+    let refused = r.row.verdict == super::verdict::Verdict::Refused
+        && r.reason
+            .as_deref()
+            .is_some_and(|w| w.contains(super::readcheck::MARK));
+    if r.row.passes() || !refused {
+        failed.push(format!(
+            "a register dropped by the reader was not refused: {} ({:?})",
+            r.row.line(),
+            r.reason
+        ));
+    }
+    // A live enable: the register is kept, the same netlist differs, and the unread, undriven
+    // variable `unused` is not a reason to refuse.
+    let live = DROPPED_RTL.replace("{cond}", "sel");
+    let gate_live = gate_bad
+        .replace("4'd9", "4'd5")
+        .replace("r <= i0;\n", "if (sel) r <= i0;\n");
+    let mut ok = demo_job(
+        env,
+        &dir.join("live"),
+        "live",
+        "fp",
+        (&live, &gate_live),
+        &["clk"],
+    )?;
+    slang(&mut ok);
+    let r = super::run(&ok)?;
+    println!(
+        "  control, the register with a live enable and an unread variable: {}",
+        r.row.line()
+    );
+    if !r.row.passes() {
+        failed.push(format!(
+            "the design with a live enable is not proved: {} ({:?})",
+            r.row.line(),
+            r.reason
+        ));
+    }
+    Ok(failed)
+}
+
+/// The RTL of part 8: `foo[3]` holds 0 after the reset, `o` reads it.
+const UNDRIVEN_RTL: &str = "module pr(input clk, input rst_n, input d, output o);\n  reg [3:0] foo;\n  \
+    always @(posedge clk) if (!rst_n) foo <= 4'd0; else foo <= {foo[3], foo[1:0], d};\n  \
+    assign o = foo[3];\nendmodule\n";
+
+/// The netlist of part 8: three flops for `foo[2:0]`, none for `foo[3]`, which `o` reads.
+fn undriven_netlist(name: &str) -> String {
+    let flop = |i: usize, d: &str| {
+        format!(
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (\n    .CLK(clk),\n    .D({d}),\n    .Q({name}[{i}])\n  );\n"
+        )
+    };
+    format!(
+        "module pr(clk, rst_n, d, o);\n  input clk;\n  input rst_n;\n  input d;\n  output o;\n  wire [3:0] {name};\n{}{}{}  assign o = {name}[3];\nendmodule\n",
+        flop(0, "d"),
+        flop(1, &format!("{name}[0]")),
+        flop(2, &format!("{name}[1]")),
+    )
+}
+
+/// Part 8: a bit of a register that has no driver in the netlist is a free value, not 0.
+fn undriven_state_bit(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("undriven");
+    let mut failed = Vec::new();
+    for (tag, name) in [
+        ("with state pairs", "foo"),
+        ("without state pairs", "_foo_"),
+    ] {
+        let job = demo_job(
+            env,
+            &dir.join(name),
+            "undriven",
+            "pr",
+            (UNDRIVEN_RTL, &undriven_netlist(name)),
+            &["clk"],
+        )?;
+        let r = super::run(&job)?;
+        println!(
+            "model check, register bit without a flop in the netlist, {tag}: {} ({:?})",
+            r.row.line(),
+            r.reason
+        );
+        // With the pairs the bit is a free value and the check finds the difference. Without
+        // them the model builder stops at the undriven net, which is a refusal, never a proof.
+        let seen = r.row.differs + r.row.differs_unreset > 0
+            || (name != "foo" && r.row.verdict == super::verdict::Verdict::Refused);
+        if r.row.passes() || !seen {
+            failed.push(format!(
+                "a register bit without a flop in the netlist was not found, {tag}: {}",
+                r.row.line()
+            ));
+        }
+    }
+    Ok(failed)
+}
+
 /// Part 6, continued: assertions with the same inputs must not hide each other. Every
 /// `opt_merge` after `setattr -unset keep` (the one in `opt -fast` too) merges identical
 /// assertions unless they are kept (`sec-top.ys`), and a merged assertion has no result of its
@@ -602,6 +747,8 @@ pub fn model_check(env: &Env) -> Result<()> {
     failed.extend(one_clock(env)?);
     failed.extend(two_clocks(env)?);
     failed.extend(undefined_outputs(env)?);
+    failed.extend(dropped_register(env)?);
+    failed.extend(undriven_state_bit(env)?);
     if failed.is_empty() {
         println!("model check: passed");
         Ok(())

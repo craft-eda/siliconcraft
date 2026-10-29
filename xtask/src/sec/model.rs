@@ -1,7 +1,7 @@
 //! The miter of the sign-off check: the ports of the two sides, the Verilog wrapper with one
 //! assertion per output bit, the script templates, and the maps of the AIGER model.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
@@ -78,6 +78,55 @@ pub fn rtlil_ports(text: &str, module: &str) -> Result<Vec<Port>> {
     }
     ports.sort_by_key(|(i, _)| *i);
     Ok(ports.into_iter().map(|(_, p)| p).collect())
+}
+
+/// The declared range of every public wire of `module` in an RTLIL text: the index of its lowest
+/// bit (`offset`) and whether the range is ascending (`upto`). `wire [7:4] x` has offset 4,
+/// `wire [0:7] x` is `upto`.
+#[must_use]
+pub fn wire_ranges(text: &str, module: &str) -> BTreeMap<String, (i64, bool)> {
+    let mut ranges = BTreeMap::new();
+    let mut current = "";
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("module ") {
+            current = rest.trim().trim_start_matches('\\');
+            continue;
+        }
+        if current != module || !t.starts_with("wire ") {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().skip(1).collect();
+        let Some(name) = words.last().filter(|n| n.starts_with('\\')) else {
+            continue;
+        };
+        let offset = words
+            .windows(2)
+            .find(|w| w[0] == "offset")
+            .and_then(|w| w[1].parse().ok())
+            .unwrap_or(0);
+        ranges.insert(
+            name.trim_start_matches('\\').to_owned(),
+            (offset, words.contains(&"upto")),
+        );
+    }
+    ranges
+}
+
+/// The wires that both texts declare with a different range. A state pair compares bit `i` of
+/// the vectors of the two sides, so it means the same register bit only when the declared index
+/// of bit `i` is the same on both sides; a wire in this list is not paired.
+#[must_use]
+pub fn range_mismatch(
+    (gold, gold_module): (&str, &str),
+    (gate, gate_module): (&str, &str),
+) -> BTreeSet<String> {
+    let a = wire_ranges(gold, gold_module);
+    let b = wire_ranges(gate, gate_module);
+    a.iter()
+        .filter(|(n, r)| b.get(*n).is_some_and(|q| q != *r))
+        .map(|(n, _)| n.clone())
+        .collect()
 }
 
 /// A reset of the design: the port and the level that is active.
@@ -600,6 +649,21 @@ end
         );
         let e = rtlil_ports("module \\m\n  wire inout 1 \\z\nend\n", "m").unwrap_err();
         assert!(e.to_string().contains("inout"), "{e}");
+    }
+
+    #[test]
+    fn declared_ranges_are_read_and_a_different_range_is_not_paired() {
+        let text_a = "module \\m\n  wire width 4 offset 4 \\foo\n  wire width 8 upto \\bar\n  wire width 4 \\same\n  wire $x\nend\n";
+        let r = wire_ranges(text_a, "m");
+        assert_eq!(r["foo"], (4, false));
+        assert_eq!(r["bar"], (0, true));
+        assert_eq!(r["same"], (0, false));
+        assert!(!r.contains_key("$x"));
+        let text_b = "module \\gate\n  wire width 4 \\foo\n  wire width 8 \\bar\n  wire width 4 \\same\n  wire width 2 \\only_gate\nend\n";
+        let m = range_mismatch((text_a, "m"), (text_b, "gate"));
+        assert_eq!(m.into_iter().collect::<Vec<_>>(), ["bar", "foo"]);
+        let text_c = text_a.replace("module \\m", "module \\gate");
+        assert!(range_mismatch((text_a, "m"), (&text_c, "gate")).is_empty());
     }
 
     #[test]
