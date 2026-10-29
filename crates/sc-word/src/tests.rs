@@ -1157,6 +1157,26 @@ fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
 }
 
 #[test]
+fn word_and_golden_shared_graphs_are_both_charged() {
+    let ir = sample();
+    let mut one = db_with(vec![Arc::new(ir.clone())], 2);
+    let mut both = db_with(vec![Arc::new(ir.clone()), Arc::new(ir.golden())], 2);
+    one.configure_view_accounting(100_000);
+    both.configure_view_accounting(100_000);
+    let full_one = one.snapshot().retained_size(100_000).unwrap();
+    let full_both = both.snapshot().retained_size(100_000).unwrap();
+    assert!(full_both.core > full_one.core + 1024);
+    assert!(both.view_bound().unwrap().core >= full_both.core);
+    both.configure_view_accounting(1);
+    assert_eq!(
+        both.view_bound(),
+        Err(sc_db::accounting::AccountingError::WorkLimit)
+    );
+    both.configure_view_accounting(100_000);
+    assert!(both.view_bound().unwrap().core >= full_both.core);
+}
+
+#[test]
 fn word_checkpoint_round_trip() {
     let ir = sample();
     let golden = ir.golden();
@@ -1165,7 +1185,11 @@ fn word_checkpoint_round_trip() {
     let db = db_with(vec![Arc::new(ir.clone()), Arc::new(golden.clone())], 2);
     let dir = tempfile::tempdir().unwrap();
     let w = write_db(&db, &dir.path().join("a"));
-    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let (mut loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    loaded.configure_view_accounting(100_000);
+    assert!(
+        loaded.view_bound().unwrap().core >= loaded.snapshot().retained_size(100_000).unwrap().core
+    );
     let snap = loaded.snapshot();
     let got = snap.design.ext::<WordIr>(&WORD).unwrap();
     let got_golden = snap.design.ext::<WordIr>(&WORD_GOLDEN).unwrap();

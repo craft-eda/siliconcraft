@@ -102,12 +102,55 @@ fn load_bit(db: &Db) -> BitIr {
 }
 
 #[test]
+fn bit_retained_bound_covers_snapshot_and_history() {
+    let mut db = db_with(&sample(), 2);
+    db.configure_view_accounting(100_000);
+    let full = db.snapshot().retained_size(100_000).unwrap();
+    let bound = db.view_bound().unwrap();
+    assert!(bound.core >= full.core);
+    let mut t = db.begin();
+    t.remove_extension(&BIT);
+    let _ = t.commit("remove");
+    assert!(db.view_bound().unwrap().core < bound.core);
+    db.undo().unwrap();
+    assert_eq!(db.view_bound().unwrap(), bound);
+    db.redo().unwrap();
+    assert!(db.view_bound().unwrap().core < bound.core);
+}
+
+#[test]
+fn bit_retag_and_replacement_refresh_certificates() {
+    let mut db = db_with(&sample(), 2);
+    db.configure_view_accounting(100_000);
+    let before = db.view_bound().unwrap();
+    let mut t = db.begin();
+    t.dissolve_dp_region(DpRegionId::new(0)).unwrap();
+    let _ = t.commit("retag");
+    let retagged = db.view_bound().unwrap();
+    assert!(retagged.core >= db.snapshot().retained_size(100_000).unwrap().core);
+    db.undo().unwrap();
+    assert_eq!(db.view_bound().unwrap(), before);
+    db.redo().unwrap();
+    assert_eq!(db.view_bound().unwrap(), retagged);
+    let mut t = db.begin();
+    t.set_extension(Arc::new(BitIr::new())).unwrap();
+    let _ = t.commit("replace");
+    assert!(db.view_bound().unwrap().core < retagged.core);
+    db.undo().unwrap();
+    assert_eq!(db.view_bound().unwrap(), retagged);
+}
+
+#[test]
 fn bit_checkpoint_round_trip() {
     let ir = sample();
     let db = db_with(&ir, 2);
     let dir = tempfile::tempdir().unwrap();
     let w = write_to(&db, &dir.path().join("a"));
-    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let (mut loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    loaded.configure_view_accounting(100_000);
+    assert!(
+        loaded.view_bound().unwrap().core >= loaded.snapshot().retained_size(100_000).unwrap().core
+    );
     let got = load_bit(&loaded);
     assert!(got.content_eq(&ir));
     assert!(loaded.snapshot().design.content_eq(&db.snapshot().design));

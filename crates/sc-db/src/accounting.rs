@@ -110,6 +110,26 @@ impl Accounting {
             .map_err(|_| AccountingError::Overflow)?;
         self.add(layout.pad_to_align().size())
     }
+    /// Charge a `BTreeMap` using the verified maximum-size node bound.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported layout, overflow or work exhaustion.
+    pub fn btree_map<K, V>(
+        &mut self,
+        map: &std::collections::BTreeMap<K, V>,
+    ) -> Result<(), AccountingError> {
+        if !cfg!(sc_db_supported_layout) {
+            return Err(AccountingError::UnsupportedLayout);
+        }
+        self.visit()?;
+        let nodes = map.len().checked_add(1).ok_or(AccountingError::Overflow)?;
+        self.add(
+            nodes
+                .checked_mul(size_of::<MapNode<K, V>>())
+                .ok_or(AccountingError::Overflow)?,
+        )
+    }
+
     /// Charge an Arc string header and its text.
     ///
     /// # Errors
@@ -373,6 +393,16 @@ fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
 }
 
 #[repr(C)]
+struct MapNode<K, V> {
+    parent: usize,
+    parent_index: u16,
+    len: u16,
+    keys: [std::mem::MaybeUninit<K>; 11],
+    values: [std::mem::MaybeUninit<V>; 11],
+    edges: [usize; 12],
+}
+
+#[repr(C)]
 struct EmptyExtensionLeaf {
     parent: usize,
     parent_index: u16,
@@ -531,6 +561,7 @@ pub(crate) struct NestedCertificate {
     pub constraints: Result<usize, AccountingError>,
     pub library: Result<usize, AccountingError>,
     pub limit: Option<usize>,
+    pub extensions: std::collections::BTreeMap<&'static str, Result<usize, AccountingError>>,
 }
 
 pub(crate) fn certify_constraints(
@@ -559,12 +590,34 @@ pub(crate) fn certify_library(
     Ok(a.bytes())
 }
 
+pub(crate) fn certify_extension(
+    value: &dyn crate::Extension,
+    limit: Option<usize>,
+) -> Result<usize, AccountingError> {
+    let mut a = Accounting::new(limit.ok_or(AccountingError::Unconfigured)?);
+    if !value.retained_is_immutable() {
+        return Err(AccountingError::UnavailableExtension(value.def().name));
+    }
+    a.visit()?;
+    let (layout, _) = Layout::new::<[usize; 2]>()
+        .extend(Layout::for_value(value))
+        .map_err(|_| AccountingError::Overflow)?;
+    a.add(layout.pad_to_align().size())?;
+    value.account_retained(&mut a)?;
+    Ok(a.bytes())
+}
+
 impl NestedCertificate {
     pub fn new(design: &Design, limit: Option<usize>) -> Self {
         Self {
             constraints: certify_constraints(&design.constraints, limit),
             library: certify_library(design.libs.as_deref(), limit),
             limit,
+            extensions: design
+                .extensions
+                .iter()
+                .map(|(&name, value)| (name, certify_extension(value.as_ref(), limit)))
+                .collect(),
         }
     }
 }
@@ -578,13 +631,13 @@ impl Design {
         if !cfg!(sc_db_supported_layout) {
             return Err(AccountingError::UnsupportedLayout);
         }
-        if let Some(name) = self.extensions.keys().next() {
-            return Err(AccountingError::UnavailableExtension(name));
-        }
         let mut a = Accounting::new(usize::MAX);
         a.arc::<Snapshot>()?;
         // BTreeMap may retain an empty root after removal.
-        a.add(size_of::<EmptyExtensionLeaf>())?;
+        a.btree_map(&self.extensions)?;
+        for certificate in nested.extensions.values() {
+            a.add(certificate.clone()?)?;
+        }
         a.add(self.names.cached_retained_size()?)?;
         a.add(self.modules.name.cached_retained_size()?)?;
         a.add(self.modules.alive.cached_retained_size()?)?;

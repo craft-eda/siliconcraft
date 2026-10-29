@@ -456,6 +456,37 @@ impl Extension for Rtl {
         &RTL
     }
 
+    fn retained_is_immutable(&self) -> bool {
+        true
+    }
+
+    fn account_retained(
+        &self,
+        a: &mut sc_db::accounting::Accounting,
+    ) -> Result<(), sc_db::accounting::AccountingError> {
+        let Self {
+            defines_name,
+            defines_value,
+            files_kind,
+            files_path,
+            files_text,
+            include_dirs_path,
+            strings,
+            unit,
+        } = self;
+        defines_name.account_retained(a)?;
+        defines_value.account_retained(a)?;
+        files_kind.account_retained(a)?;
+        files_path.account_retained(a)?;
+        files_text.account_retained(a)?;
+        include_dirs_path.account_retained(a)?;
+        strings.account_retained(a)?;
+        for s in strings.iter() {
+            a.arc_str(s)?;
+        }
+        unit.account_retained(a)
+    }
+
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let n = |i: usize| SECTIONS[i].name;
         let (offsets, bytes) =
@@ -551,12 +582,32 @@ mod tests {
     }
 
     #[test]
+    fn retained_bound_includes_source_text_and_supports_cached_view() {
+        let small = Rtl::new(input()).unwrap();
+        let mut large_input = input();
+        large_input.sources[0].1.push_str(&"x".repeat(4096));
+        let large = Rtl::new(large_input).unwrap();
+        let small_db = db_with(&small);
+        let mut large_db = db_with(&large);
+        let small_size = small_db.snapshot().retained_size(100_000).unwrap();
+        let large_size = large_db.snapshot().retained_size(100_000).unwrap();
+        assert!(large_size.core >= small_size.core + 4096);
+        large_db.configure_view_accounting(100_000);
+        assert!(large_db.view_bound().unwrap().core >= large_size.core);
+    }
+
+    #[test]
     fn rtl_checkpoint_round_trip() {
         let rtl = Rtl::new(input()).unwrap();
         let db = db_with(&rtl);
         let dir = tempfile::tempdir().unwrap();
         let w = write_to(&db, &dir.path().join("a"));
-        let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+        let (mut loaded, _) = read_owned(&w.file, &reg()).unwrap();
+        loaded.configure_view_accounting(100_000);
+        assert!(
+            loaded.view_bound().unwrap().core
+                >= loaded.snapshot().retained_size(100_000).unwrap().core
+        );
         let snap = loaded.snapshot();
         let got = snap.design.ext::<Rtl>(&RTL).unwrap();
         assert!(got.content_eq(&rtl));

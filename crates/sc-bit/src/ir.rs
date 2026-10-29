@@ -194,6 +194,132 @@ pub struct BitIr {
     max_nodes: u32,
 }
 
+impl BitIr {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exhaustive field accounting keeps ownership visible"
+    )]
+    pub(crate) fn account_retained(
+        &self,
+        a: &mut sc_db::accounting::Accounting,
+    ) -> Result<(), sc_db::accounting::AccountingError> {
+        let Self {
+            modules,
+            nodes,
+            ports,
+            seqs,
+            cells,
+            insts,
+            tris,
+            strings,
+            interner,
+            mod_ports,
+            port_bits,
+            #[cfg(test)]
+                max_nodes: _,
+        } = self;
+        let ModTable {
+            alive: modules_alive,
+            name: modules_name,
+        } = modules;
+        modules_alive.account_retained(a)?;
+        modules_name.account_retained(a)?;
+        let NodeTable {
+            alive: nodes_alive,
+            fanin: nodes_fanin,
+            kind: nodes_kind,
+            module: nodes_module,
+            dp_region: nodes_dp_region,
+        } = nodes;
+        nodes_alive.account_retained(a)?;
+        nodes_fanin.account_retained(a)?;
+        nodes_kind.account_retained(a)?;
+        nodes_module.account_retained(a)?;
+        nodes_dp_region.account_retained(a)?;
+        let PortTable {
+            bit: ports_bit,
+            dir: ports_dir,
+            driver: ports_driver,
+            module: ports_module,
+            name: ports_name,
+        } = ports;
+        ports_bit.account_retained(a)?;
+        ports_dir.account_retained(a)?;
+        ports_driver.account_retained(a)?;
+        ports_module.account_retained(a)?;
+        ports_name.account_retained(a)?;
+        let SeqTable {
+            async_: seqs_async_,
+            ctrl: seqs_ctrl,
+            data: seqs_data,
+            flags: seqs_flags,
+            kind: seqs_kind,
+            node: seqs_node,
+            sync: seqs_sync,
+        } = seqs;
+        seqs_async_.account_retained(a)?;
+        seqs_ctrl.account_retained(a)?;
+        seqs_data.account_retained(a)?;
+        seqs_flags.account_retained(a)?;
+        seqs_kind.account_retained(a)?;
+        seqs_node.account_retained(a)?;
+        seqs_sync.account_retained(a)?;
+        let CellTable {
+            alive: cells_alive,
+            kind: cells_kind,
+            libcell: cells_libcell,
+            module: cells_module,
+            pins: cells_pins,
+            dp_region: cells_dp_region,
+            pin_lit: cells_pin_lit,
+        } = cells;
+        cells_alive.account_retained(a)?;
+        cells_kind.account_retained(a)?;
+        cells_libcell.account_retained(a)?;
+        cells_module.account_retained(a)?;
+        cells_pins.account_retained(a)?;
+        cells_dp_region.account_retained(a)?;
+        cells_pin_lit.account_retained(a)?;
+        let InstTable {
+            alive: insts_alive,
+            callee: insts_callee,
+            module: insts_module,
+            name: insts_name,
+            pins: insts_pins,
+            pin_lit: insts_pin_lit,
+        } = insts;
+        insts_alive.account_retained(a)?;
+        insts_callee.account_retained(a)?;
+        insts_module.account_retained(a)?;
+        insts_name.account_retained(a)?;
+        insts_pins.account_retained(a)?;
+        insts_pin_lit.account_retained(a)?;
+        let TriTable {
+            alive: tris_alive,
+            cell: tris_cell,
+            data: tris_data,
+            en: tris_en,
+            module: tris_module,
+        } = tris;
+        tris_alive.account_retained(a)?;
+        tris_cell.account_retained(a)?;
+        tris_data.account_retained(a)?;
+        tris_en.account_retained(a)?;
+        tris_module.account_retained(a)?;
+        strings.account_retained(a)?;
+        for s in strings.iter() {
+            a.arc_str(s)?;
+        }
+        a.btree_map(interner)?;
+        for s in interner.keys() {
+            a.arc_str(s)?;
+        }
+        a.vec(mod_ports)?;
+        a.btree_map(port_bits)?;
+        Ok(())
+    }
+}
+
 impl Default for BitIr {
     fn default() -> Self {
         BitIr::new()

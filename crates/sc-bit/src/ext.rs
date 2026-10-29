@@ -569,6 +569,17 @@ impl Extension for BitIr {
         &BIT
     }
 
+    fn retained_is_immutable(&self) -> bool {
+        true
+    }
+
+    fn account_retained(
+        &self,
+        a: &mut sc_db::accounting::Accounting,
+    ) -> Result<(), sc_db::accounting::AccountingError> {
+        BitIr::account_retained(self, a)
+    }
+
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let (offsets, bytes) =
             RawSection::strings("bit.strings.offsets", "bit.strings.bytes", &self.strings)?;

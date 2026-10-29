@@ -11,7 +11,9 @@ use sc_core::id::{
 };
 use sc_core::names::NameLookup;
 
-use crate::accounting::{NestedCertificate, certify_constraints, certify_library};
+use crate::accounting::{
+    NestedCertificate, certify_constraints, certify_extension, certify_library,
+};
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
 use crate::db::{Change, Db};
@@ -1077,6 +1079,9 @@ impl<'a> Txn<'a> {
 
     fn put_extension(&mut self, value: Arc<dyn Extension>) {
         let name = value.def().name;
+        self.nested
+            .extensions
+            .insert(name, certify_extension(value.as_ref(), self.nested.limit));
         let prev = self.design.extensions.insert(name, Arc::clone(&value));
         self.ops.push(Op::SetExtension { name, value, prev });
     }
@@ -1084,6 +1089,7 @@ impl<'a> Txn<'a> {
     /// Removes the value of an extension. Does nothing when the design has none.
     pub fn remove_extension(&mut self, def: &'static ExtensionDef) {
         if let Some(prev) = self.design.extensions.remove(def.name) {
+            self.nested.extensions.remove(def.name);
             self.ops.push(Op::RemoveExtension {
                 name: def.name,
                 prev,

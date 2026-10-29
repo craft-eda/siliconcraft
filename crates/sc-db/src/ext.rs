@@ -49,6 +49,15 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Opt in to cached accounting only when every retained allocation stays unchanged
+    /// for the lifetime of this value, including through shared references. Changes must
+    /// create a replacement value through `Txn::set_extension`.
+    ///
+    /// The default refuses cached accounting, including for interior-mutable values.
+    fn retained_is_immutable(&self) -> bool {
+        false
+    }
+
     /// The sections of the value, in `def().sections` order, with names taken from that list.
     ///
     /// # Errors
@@ -653,6 +662,57 @@ mod tests {
         let after = design.retained_size(10_000).unwrap().core;
         assert!(after >= before + 1000 + std::mem::size_of::<Accounted>());
         assert_eq!(after, design.clone().retained_size(10_000).unwrap().core);
+    }
+
+    #[test]
+    fn interior_mutable_extension_cannot_use_a_cached_certificate() {
+        #[derive(Debug)]
+        struct Mutable(std::sync::Mutex<Vec<u8>>);
+        impl Extension for Mutable {
+            fn def(&self) -> &'static ExtensionDef {
+                &TEST
+            }
+            fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+                unreachable!()
+            }
+            fn content_eq(&self, _: &dyn Extension) -> bool {
+                false
+            }
+            fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+                None
+            }
+            fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+                Vec::new()
+            }
+            fn dp_region_tag_end(&self) -> u32 {
+                0
+            }
+            fn account_retained(
+                &self,
+                a: &mut crate::accounting::Accounting,
+            ) -> Result<(), crate::accounting::AccountingError> {
+                a.vec(&self.0.lock().unwrap())
+            }
+        }
+        let value = Arc::new(Mutable(std::sync::Mutex::new(Vec::new())));
+        let mut db = crate::Db::new();
+        db.configure_view_accounting(10_000);
+        let mut t = db.begin();
+        t.set_extension(value.clone()).unwrap();
+        let _ = t.commit("mutable");
+        assert_eq!(
+            db.view_bound(),
+            Err(crate::accounting::AccountingError::UnavailableExtension(
+                "test"
+            ))
+        );
+        value.0.lock().unwrap().reserve(4096);
+        assert_eq!(
+            db.view_bound(),
+            Err(crate::accounting::AccountingError::UnavailableExtension(
+                "test"
+            ))
+        );
     }
 
     #[test]
