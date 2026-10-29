@@ -107,7 +107,6 @@ fn raster(k: usize, n: usize, side: i32) -> Point {
     let rows = n.div_ceil(cols).max(1);
     let px = f64::from(side) / cols as f64;
     let py = f64::from(side) / rows as f64;
-    #[allow(clippy::cast_possible_truncation, reason = "inside the die")]
     Point {
         x: ((k % cols) as f64 * px) as i32,
         y: ((k / cols) as f64 * py) as i32,

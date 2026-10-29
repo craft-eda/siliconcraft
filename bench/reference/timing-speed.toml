@@ -2,7 +2,7 @@
 # Page: `design/timing/timing-speed`.
 #
 # Targets: spec section 10, through the Rust API, 16 threads. `bytes_per_pin` is the budget per
-# pin per scenario excluding the database (the owner raised it from 300 to 320).
+# pin per scenario excluding the database.
 
 [targets]
 full_estimate_s = 2.0

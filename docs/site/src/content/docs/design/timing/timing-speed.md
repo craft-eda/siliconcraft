@@ -57,7 +57,7 @@ Measured at 16 threads, `--repeat` 5 (`ibex-small`, 1000 steps, load average 21.
 | `Timer::evaluate`, median | 2962 us | no | 1540 us | no |
 | Bytes per pin | 333.4 | no | 406.0 | no |
 
-The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only, and only for the generated trace of the default seed at 16 threads with the default knobs; any other run (a trace file, another seed, `--set`, `--sweep`, other threads) prints that the reference was not checked. The benchmark job of the continuous integration does not exist, so no job runs it.
+The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only, and only for the generated trace of the default seed at 16 threads with the default knobs; any other run (a trace file, given steps, another seed, `--set`, `--sweep`, other threads) prints that the reference was not checked. The benchmark job of the continuous integration does not exist, so no job runs it.
 
 ### Profile of the misses
 
@@ -100,7 +100,7 @@ The default stays 4, `measured` on the weight updates of timing-driven placement
 | 0.05 | 6822 | 13429 | 0 |
 | 0.2 | 6769 | 6195 | 0 |
 
-The totals do not tell the spare fraction apart: the two runs of one setting differ by up to 60 percent, more than the settings differ, and the rebuilds are the same. `level_spare` stays `proposed`. The totals separate the bound only in the best of the two runs, which falls with the rebuilds (9.5 s at 0.001 with 17 rebuilds, 8.6 s, 8.3 s, 6.8 s and 6.2 s at 0.2 with none); a rebuild costs about the 0.2 s that a new timer and full update take on this design. The trace carries under one percent of overflow (about 770 vertices of 110 000), so it never reaches 0.05 and cannot show what carrying a larger overflow costs the passes. `overflow_rebuild` stays `proposed` for that reason.
+The totals do not tell the spare fraction apart: the two runs of one `level_spare` setting differ by up to 60 percent, more than the settings differ, and the rebuilds are the same. `level_spare` stays `proposed`. The two runs of one `overflow_rebuild` setting differ by up to 98 percent (8304 against 16441 ms at 0.01, 6822 against 13429 ms at 0.05). The best of the two runs falls with the rebuilds (9.5 s at 0.001 with 17 rebuilds, 8.6 s, 8.3 s, 6.8 s and 6.2 s at 0.2 with none), which suggests that a rebuild costs about the 0.2 s that a new timer and full update take on this design, but the noise is larger than the trend and it is not shown. The overflow of the trace passes 0.01 of the vertices three times (each rebuild empties it) and never reaches 0.05, so the trace cannot show what carrying a larger overflow costs the passes. `overflow_rebuild` stays `proposed` for that reason.
 
 ### `timing.cone_limit`
 
@@ -132,7 +132,7 @@ No cone disagreed with its commit on the endpoints it reached (762 compared on `
 | 512 | 0.2270 | 1.05 |
 | 768 | 0.2019 | 0.94 |
 
-The incremental update costs as much as a new timer at about 512 epochs, so the log keeps 512 epochs (`CHANGE_LOG_LEN`), at most as many as the undo limit. A reader further back gets `None` and rebuilds, which costs about the same.
+The column is not monotonic at this load (16 epochs 0.42, 64 epochs 0.38; 768 epochs 0.94, 512 epochs 1.05), so the crossover lies between about 384 and 768 epochs, and 512 is a round value inside that range. The log keeps 512 epochs (`CHANGE_LOG_LEN`), at most as many as the undo limit. A reader further back gets `None` and rebuilds, which costs about the same.
 
 ### `timing.f32`
 

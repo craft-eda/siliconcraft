@@ -957,6 +957,8 @@ pub struct Opts {
 fn reference_skipped(o: &Opts) -> Option<&'static str> {
     if o.trace != "gen" {
         Some("the trace is a file")
+    } else if o.steps.is_some() {
+        Some("the steps are given")
     } else if o.seed != SEED {
         Some("the seed is not the default")
     } else if !o.set.is_empty() || o.sweep.is_some() {
@@ -1260,7 +1262,7 @@ mod tests {
 
     #[test]
     fn undo_to_takes_back_the_trace_and_never_the_setup() {
-        use super::super::trace::{Query, Step};
+        use super::super::trace::Step;
         let libs = sky130().unwrap();
         let mut db = synthetic(&libs, 400, 3).unwrap();
         let orig = db.snapshot().design;
@@ -1278,7 +1280,6 @@ mod tests {
                 query: q,
             },
         );
-        let Query::Slack(_) = &steps[0].query;
         let trace = Trace { steps };
         let res = resolve_design(&db, &trace).unwrap();
         let job = Job::new(None);
@@ -1319,6 +1320,9 @@ mod tests {
         o.trace = "t.jsonl".into();
         assert!(reference_skipped(&o).unwrap().contains("file"));
         o.trace = "gen".into();
+        o.steps = Some(50);
+        assert!(reference_skipped(&o).unwrap().contains("steps"));
+        o.steps = None;
         o.seed = SEED + 1;
         assert!(reference_skipped(&o).unwrap().contains("seed"));
         o.seed = SEED;
