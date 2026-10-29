@@ -9,7 +9,7 @@ Published sources that the code cites as a reference. No source text is copied i
 | slang v12.1 (commit `42710c788ce76cd08ce2080773e0b8286c428a05`, pinned in `nix/slang.nix`) | MIT | Elaborates SystemVerilog in the slang worker (`workers/slang`), a separate binary that runs as a worker process and is never linked into the tool. Bundled parts keep their own licences under `LICENSES/` in the slang source. |
 | OpenSTA (commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, pinned in `nix/opensta.nix`) | GPL-3.0 | External timing reference. Built by nix, available only in `nix develop .#bench`, and only run as a separate process by `cargo xtask bench`. Never linked into or shipped with the tool. |
 | OpenROAD (commit `6556255d82c707820dd400e9b8cf331b378b735e`, pinned in `nix/openroad.nix`) | BSD-3-Clause | External timing reference, used like OpenSTA. Its `src/sta` copy of OpenSTA is GPL-3.0 and its submodules keep their own licences. Never linked into or shipped with the tool. |
-| Yosys 0.70 (tag `v0.70`, nixpkgs package `yosys`), with the ABC copy it carries (`YosysHQ/abc`, commit `6c5104934c90eb3cdef9ea063318f7588908a185`) | ISC (Yosys), University of California permissive licence (ABC) | Reference synthesis flow (`bench/reference/synth.ys`). Built by nix, available only in `nix develop .#ref`, and only run as a separate process by `cargo xtask bench`. Never linked into or shipped with the tool. |
+| Yosys 0.70 (tag `v0.70`, nixpkgs package `yosys`), with the ABC copy it carries (`YosysHQ/abc`, commit `6c5104934c90eb3cdef9ea063318f7588908a185`) | ISC (Yosys), University of California permissive licence (ABC) | Reference synthesis flow (`bench/reference/synth.ys`), run by `cargo xtask bench` in `nix develop .#ref`. Its `yosys-abc` binary is also the `abc` worker of `synth.logic_opt` (`nix/sc-workers.nix`, available in `nix develop .#synth`), pinned by its blake3 digest. Both run only as separate processes and are never linked into or shipped with the tool. The ABC notice below applies to the worker. |
 | kepler-formal (commit `48498cc5af5c42602d821ffb05d3f11a54a583e9`, pinned in `nix/kepler-formal.nix`) | Apache-2.0 | External equivalence oracle of the benchmarks, used like Yosys. Its vendored solvers and libraries keep their own licences (CaDiCaL and Kissat MIT, Glucose MIT, Naja Apache-2.0, yaml-cpp MIT); GPL-3.0-only applies only to benchmark data under `regress/`, which the fetch deletes (`postFetch` in `nix/kepler-formal.nix`). The licences of its vendored Naja submodules and its slang copy have not been audited here. Never linked into or shipped with the tool. |
 | FLUTE lookup tables `POWV9.dat` and `POST9.dat` (FLUTE 3.1 as received in FastRoute 4.1, from OpenROAD `src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`, stored in `crates/sc-timing/data/flute`), and the FLUTE algorithm (C. Chu and Y.-C. Wong, IEEE TCAD 27(1):70-83, 2008) | BSD-3-Clause | Data of the Steiner tree builder in `sc-timing` (`wire/steiner`). Stored in this repository byte for byte (`crates/sc-timing/data/flute`, with the two notices below as its `LICENSE`) and embedded into the binary with `include_bytes!`, so the two notices below ship with it. The table lookup (`lookup` in `wire/steiner/flute.rs`) follows OpenROAD `src/stt/src/flt/flute.cpp` (BSD-3-Clause), function `flutes_low_degree` (`flutes_LD` in FLUTE 3.1), for the table conventions: gap numbering, node numbering and the swap of the top pair. The net breaking, the refinement and the Prim-Dijkstra tree are written from the papers. |
 | OpenROAD SPEF writers (`src/rcx/src/extSpef.cpp` and `src/dbSta/src/SpefWriter.cc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`) | BSD-3-Clause | Reference for the SPEF syntax that `sc-io` writes (`crates/sc-io/src/spef`), since IEEE Std 1481 is not held: header, name map, node names, escaping, direction letters, unit words. No code is copied. The OpenROAD notice below applies to it and to the FLUTE tables. |
@@ -32,6 +32,20 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## ABC notice
+
+ABC: System for Sequential Synthesis and Verification
+
+http://www.eecs.berkeley.edu/~alanmi/abc/
+
+Copyright (c) The Regents of the University of California. All rights reserved.
+
+Permission is hereby granted, without written agreement and without license or royalty fees, to use, copy, modify, and distribute this software and its documentation for any purpose, provided that the above copyright notice and the following two paragraphs appear in all copies of this software.
+
+IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE SOFTWARE PROVIDED HEREUNDER IS ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
 ## slang notice
 

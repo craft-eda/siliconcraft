@@ -52,8 +52,10 @@
         sc-slang-worker = pkgs.callPackage ./workers/slang {
           slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
         };
+        # The manifest of the pinned workers: the slang worker and `yosys-abc` of the Yosys pin.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
+          yosys = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
         };
       });
 
@@ -118,7 +120,7 @@
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
         });
-        # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
+        # The default shell plus the pinned workers (slang and abc): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the PULP suite
         # `SC_PULP_BENCH`.
         synth = default.overrideAttrs (_: {
