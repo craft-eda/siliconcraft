@@ -283,6 +283,16 @@ fn tie(c: Level) -> Lit {
     if c.high { Lit::FALSE } else { Lit::TRUE }
 }
 
+/// The clock of a flop or clock gate. The Bit IR builder gives both a clock, so a missing one
+/// is a broken Bit IR, which the verifier reports before the mapping runs.
+#[allow(
+    clippy::expect_used,
+    reason = "a dff and a clock gate always have a clock; one place states the invariant"
+)]
+fn clock_of(info: &SeqInfo) -> Lit {
+    info.clk.expect("a flop or a clock gate has a clock")
+}
+
 /// The price of a choice and the cell, which breaks a tie.
 type Key = (f64, LibCellId);
 
@@ -290,12 +300,8 @@ fn better(a: Key, b: Key) -> bool {
     a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).is_lt()
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the Bit IR builder gives a flop and a clock gate a clock"
-)]
 fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<usize, String> {
-    let clk = info.clk.expect("a dff has a clock");
+    let clk = clock_of(info);
     let mut best: Option<(usize, Key)> = None;
     for (i, s) in sh.flops.iter().enumerate() {
         match info.async_ctrl {
@@ -437,16 +443,12 @@ fn sort_pins(mut v: Vec<PinBind>) -> Vec<PinBind> {
     v
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the Bit IR builder gives a flop and a clock gate a clock"
-)]
 fn bind_dff(
     b: &mut Builder<'_>,
     info: &SeqInfo,
     s: &FlopShape,
 ) -> Result<Vec<PinBind>, Diagnostic> {
-    let clk = info.clk.expect("a dff has a clock");
+    let clk = clock_of(info);
     let mut pins = vec![PinBind {
         pin: s.clk.pin,
         lit: drive(clk, s.clk.high),
@@ -490,17 +492,13 @@ fn bind_dff(
     Ok(sort_pins(pins))
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the Bit IR builder gives a flop and a clock gate a clock"
-)]
 fn bind_gate(
     b: &mut Builder<'_>,
     info: &SeqInfo,
     s: &GateShape,
     fold_test: bool,
 ) -> Result<Vec<PinBind>, Diagnostic> {
-    let clk = info.clk.expect("a clock gate has a clock");
+    let clk = clock_of(info);
     let en = info.en.unwrap_or(Lit::FALSE);
     let mut pins = vec![PinBind {
         pin: s.cg.clock,

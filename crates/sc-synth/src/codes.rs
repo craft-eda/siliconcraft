@@ -66,8 +66,6 @@ pub const SYN0305: Code = Code::note("SYN0305");
 
 /// No cell of the libraries, usable or not, covers a node.
 pub const SYN0401: Code = Code::error("SYN0401");
-/// Only special-purpose cells cover a node.
-pub const SYN0407: Code = Code::error("SYN0407");
 /// A latch enable needs an inverter.
 pub const SYN0402: Code = Code::note("SYN0402");
 /// No usable clock-gate cell for a clock gate.
@@ -78,6 +76,8 @@ pub const SYN0404: Code = Code::error("SYN0404");
 pub const SYN0405: Code = Code::error("SYN0405");
 /// No usable latch for a latch.
 pub const SYN0406: Code = Code::error("SYN0406");
+/// Only special-purpose cells cover a node.
+pub const SYN0407: Code = Code::error("SYN0407");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -275,13 +275,13 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. When the only cells that would cover the node are kept out for their special purpose, the code is SYN0407 instead. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
     },
     CodeInfo {
-        code: SYN0407,
-        summary: "only special-purpose cells cover a node",
-        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0406,
         summary: "no usable latch for a latch",
         explanation: "A `latch` of the Bit IR has no usable latch cell. The cell must have a data input, an enable pin of one level, no asynchronous clear or preset, and an output that carries the stored value. The message names the module, the latch and how many usable latch cells the libraries have. Load a library with a latch or change the `dont_use` patterns. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0407,
+        summary: "only special-purpose cells cover a node",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
     },
 ];

@@ -24,8 +24,9 @@
 //!   RTL constant, and the tie cells come later from `synth.insert_ties`;
 //! - a function of one leaf is a wire to that leaf, or to its complement (an inverter, shared
 //!   with the other users of that phase);
-//! - a node whose cuts all match no cell makes the cover fail: `SYN0405` (`SYN0407` when all are special-purpose) when only cells that
-//!   may not be chosen would cover it, `SYN0401` when no cell at all would.
+//! - a node whose cuts all match no cell makes the cover fail: `SYN0405` (`SYN0407` when all
+//!   are special-purpose) when only cells that may not be chosen would cover it, `SYN0401` when
+//!   no cell at all would.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -94,8 +95,8 @@ impl Cover {
 /// by cell area).
 ///
 /// # Errors
-/// `SYN0405` (`SYN0407` when all are special-purpose cells) when only cells that may not be chosen cover a node, `SYN0401` when no cell covers
-/// it.
+/// `SYN0405` (`SYN0407` when all are special-purpose cells) when only cells that may not be
+/// chosen cover a node, `SYN0401` when no cell covers it.
 pub fn cover(ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib) -> Result<Cover, Diagnostic> {
     cover_passes(ir, m, cuts, lib, 2)
 }

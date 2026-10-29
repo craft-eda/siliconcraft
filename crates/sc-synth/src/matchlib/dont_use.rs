@@ -113,8 +113,9 @@ impl DontUse {
     }
 
     /// The note `SYN0302` when a cell that the RTL instantiates by name is not usable because of
-    /// the Liberty flag or a pattern, `SYN0305` when it has a special purpose, else `None`. The cell stays in the design, because an explicit choice wins over `dont_use`;
-    /// `instance` names the RTL instance for the message.
+    /// the Liberty flag or a pattern, `SYN0305` when it has a special purpose, else `None`. The
+    /// cell stays in the design, because an explicit choice wins over `dont_use`; `instance`
+    /// names the RTL instance for the message.
     #[must_use]
     pub fn fixed_cell_note(&self, m: &Master, instance: &str) -> Option<Diagnostic> {
         let why = unusable_reason(m, self)?;

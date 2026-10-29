@@ -1448,7 +1448,7 @@ fn the_enable_or_is_charged_only_with_an_enable() {
     assert_eq!(pin(b, "DE"), Lit::TRUE);
     assert_eq!(f.ir.node_count(), 7 + 1, "only the forced data");
     // The same register with a synchronous reset and an enable pays for the OR: the plain
-    // flop and its multiplexer cost 20.02 + 11.26, the flop with an enable pin 19.9 + 3.75.
+    // flop and its multiplexer cost 20.02 + 11.26, the flop with an enable pin 28.0 + 3.75.
     let slower = edited(|m| {
         if m.name.contains("edfx") {
             m.area_um2 = Some(28.0);
