@@ -767,6 +767,11 @@ fn a_select_above_an_indexed_part_select_reads_and_writes_by_composition() {
         ((0, 15), false, Outer::Index),
         ((15, 0), true, Outer::Index),
         ((0, 15), false, Outer::Range(5, 2)),
+        // A constant range that sticks out of the inner part at the top, at the bottom, and
+        // wholly (a write reaches only the bits inside).
+        ((15, 0), true, Outer::Range(9, 6)),
+        ((0, 15), true, Outer::Range(2, -1)),
+        ((15, 0), false, Outer::Range(12, 9)),
     ];
     for (bounds, up, outer) in forms {
         // A signed start of 6 bits, an unsigned one of 5 bits, and starts of 64 and 70 bits.
