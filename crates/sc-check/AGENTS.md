@@ -20,7 +20,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 
 - This is a self-check of our own work and never the sign-off verdict. Sign-off is the external checker.
 - A cut input is free. A flop or latch without reset starts at x in gold, so its output is a free input and never 0.
-- Every value that leaves the logic is a cut output: ports, every data, clock, enable and control pin of flops and latches, clock gate clock, gate enable and test enable, the inputs of cells (fixed cells included) and instances, tri-state enable and data. A set control against a reset control on the same pin differs (`Differs` with an empty assignment).
+- Every value that leaves the logic is a cut output: ports, every data, clock, enable and control pin of flops and latches, clock gate clock, gate enable and test enable, the inputs of cells (fixed cells included) and instances, tri-state enable and data. A set control against a reset control on the same pin differs exactly when a control can be active: the solver is asked, and the answer is an assignment, `Equal` or `Undecided`.
 - Points are paired by key, and a point without a partner is `CHK0101`. The key of one comparison kind is used on both sides.
 - Budgets count conflicts, never time. A budget stop is `Undecided`, never `Differs`, and `exhausted` records it.
 - Determinism: patterns come from the seed, classes and queries go in topological order, ordered maps only, and the solver is single-threaded. A caller that runs checks in parallel uses one solver and one `Job::child` per task.

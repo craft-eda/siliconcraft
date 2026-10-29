@@ -89,12 +89,4 @@ impl Encoder {
         let v = self.vars[&l.node().raw()];
         if l.is_compl() { !v } else { v }
     }
-
-    /// The solver literal of a node that is already encoded, with its polarity.
-    #[must_use]
-    pub fn known(&self, l: Lit) -> Option<sc_sat::Lit> {
-        self.vars
-            .get(&l.node().raw())
-            .map(|&v| if l.is_compl() { !v } else { v })
-    }
 }

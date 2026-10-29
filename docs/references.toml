@@ -571,3 +571,16 @@ authors = ["Yuheng Su"]
 title = "rIC3 Hardware Model Checker (README and command-line help)"
 url = "https://github.com/gipsyh/rIC3"
 note = "Version 1.5.2, commit 4d638992d8b58f5ac0295e41c690878bd9326571."
+
+[kuehlmann02]
+authors = ["Andreas Kuehlmann", "Viresh Paruthi", "Florian Krohm", "Malay K. Ganai"]
+title = "Robust Boolean Reasoning for Equivalence Checking and Functional Property Verification"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 21, no. 12"
+year = 2002
+
+[mishchenko05]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Roland Jiang", "Robert Brayton"]
+title = "FRAIGs: A Unifying Representation for Logic Synthesis and Verification"
+venue = "ERL Technical Report, EECS Department, University of California, Berkeley"
+year = 2005
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2005/tech05_fraigs.pdf"

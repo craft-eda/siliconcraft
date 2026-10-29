@@ -12,6 +12,9 @@
 //! 4. Decide each output pair: simulation first (a differing pattern is a counterexample),
 //!    then the solver.
 //!
+//! Simulation classes and SAT sweeping follow Kuehlmann et al. (2002) and Mishchenko et al.
+//! (2005); see the design page `equivalence`.
+//!
 //! The check is a self-check of our own work. It is never the sign-off verdict.
 #![allow(
     clippy::many_single_char_names,
@@ -46,8 +49,8 @@ pub enum OutStatus {
     /// The two outputs are equal for every input.
     Equal,
     /// The outputs differ. The assignment gives a value to every paired input, named by the
-    /// point of the first circuit, and the outputs differ under it. It is empty when the two
-    /// outputs differ in kind (a set control against a reset control), whatever the inputs.
+    /// point of the first circuit, and the outputs differ under it. For a flop control that
+    /// sets on one side and resets on the other, the assignment makes a control active.
     Differs(Vec<(CutPoint, bool)>),
     /// The solver used its budget without an answer.
     Undecided,
@@ -92,7 +95,7 @@ impl CheckReport {
                         text.push(format!("and {} more", cex.len() - SHOWN));
                     }
                     let under = if cex.is_empty() {
-                        "the two circuits use a set control against a reset control".to_string()
+                        "counterexample: the circuits have no inputs".to_string()
                     } else {
                         format!("counterexample: {}", text.join(", "))
                     };
@@ -158,6 +161,22 @@ fn can_differ(
     let q = sc_sat::Lit::pos(s.new_var());
     s.add_clause(&[!q, x, y]);
     s.add_clause(&[!q, !x, !y]);
+    let r = s.solve(&[q], budget, job);
+    s.add_clause(&[!q]);
+    r
+}
+
+/// Asks whether the control `x` or the control `y` can be active (1). The query variable is
+/// fixed false afterwards.
+fn can_fire(
+    s: &mut dyn SatSolver,
+    x: sc_sat::Lit,
+    y: sc_sat::Lit,
+    budget: Budget,
+    job: &Job,
+) -> Result<SatResult, Diagnostic> {
+    let q = sc_sat::Lit::pos(s.new_var());
+    s.add_clause(&[!q, x, y]);
     let r = s.solve(&[q], budget, job);
     s.add_clause(&[!q]);
     r
@@ -293,8 +312,26 @@ pub fn check_comb(
         let kinds_differ = is_control(&p.a.0)
             && is_control(&p.b.0)
             && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
-        let status = if kinds_differ {
-            OutStatus::Differs(Vec::new())
+        // A control that sets on one side and resets on the other differs whenever either
+        // control is active, so ask the solver whether one can be.
+        let early = if kinds_differ {
+            let x = ea.lit(solver, ira, la);
+            let y = eb.lit(solver, irb, lb);
+            match can_fire(solver, x, y, opts.budget, job)? {
+                SatResult::Sat(model) => Some(OutStatus::Differs(assignment(&|i| {
+                    model.lit_value(in_vars[i])
+                }))),
+                SatResult::Exhausted => {
+                    exhausted = true;
+                    Some(OutStatus::Undecided)
+                }
+                SatResult::Unsat(_) => None,
+            }
+        } else {
+            None
+        };
+        let status = if let Some(status) = early {
+            status
         } else if let Some(pattern) = first_difference(&va, &vb, la, lb, pats.words()) {
             OutStatus::Differs(assignment(&|i| {
                 pats.bit(u32::try_from(i).unwrap_or(0), pattern)

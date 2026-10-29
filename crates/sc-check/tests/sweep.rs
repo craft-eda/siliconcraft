@@ -10,8 +10,8 @@
 
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CheckOpts, CutPoint, OutStatus, Pairs,
-    Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
+    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CheckOpts, CutPoint, OutStatus,
+    Pairs, Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -427,10 +427,20 @@ fn budget_zero_gives_undecided_and_exhausted() {
     };
     let r = run(&a, &b, &o);
     assert!(r.exhausted);
-    assert!(
-        r.outputs.iter().any(|o| o.1 == OutStatus::Undecided),
-        "{r:?}"
-    );
+    let key = id_key(&a.0);
+    let undecided: Vec<String> = r
+        .outputs
+        .iter()
+        .filter(|o| o.1 == OutStatus::Undecided)
+        .map(|o| key(&o.0).unwrap())
+        .collect();
+    // Every output needs a search: none is decided by unit propagation alone.
+    let want: Vec<String> = [
+        "cout[0]", "s[0]", "s[1]", "s[2]", "s[3]", "s[4]", "s[5]", "s[6]", "s[7]",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(undecided, want);
     assert!(
         r.outputs
             .iter()
@@ -510,42 +520,173 @@ fn unreset_flop_is_free_not_zero() {
     assert!(run(&a, &flop(false, false), &opts()).all_equal());
 }
 
-#[test]
-fn set_against_reset_control_differs() {
-    let build = |kind| {
-        let mut ir = BitIr::new();
-        let m = ir.add_module("f");
-        let clk = ir.add_input(m, "clk", 0).unwrap();
-        let rst = ir.add_input(m, "rst", 0).unwrap();
-        let d = ir.add_input(m, "d", 0).unwrap();
-        let spec = DffSpec {
-            clk,
-            d,
-            en: None,
-            async_ctrl: Some((rst, kind)),
-            sync_ctrl: None,
-        };
-        let (_, q) = ir.dff(m, spec, "r", None).unwrap();
-        ir.add_output(m, "y", 0, q).unwrap();
-        (ir, m)
+/// A flop whose asynchronous control is the input `rst`, or the constant 0 when `tied`.
+fn ctrl_flop(kind: SetReset, tied: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("f");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let rst = ir.add_input(m, "rst", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: Some((if tied { Lit::FALSE } else { rst }, kind)),
+        sync_ctrl: None,
     };
-    let (a, b) = (build(SetReset::Reset), build(SetReset::Set));
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    ir.add_output(m, "y", 0, q).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn set_against_reset_control_differs_when_it_can_fire() {
+    let (a, b) = (
+        ctrl_flop(SetReset::Reset, false),
+        ctrl_flop(SetReset::Set, false),
+    );
     let r = run(&a, &b, &opts());
     let pin = CutPoint::Seq {
         seq: sc_bit::SeqId::new(0),
         pin: SeqPin::Async,
     };
-    assert_eq!(*status(&r, pin), OutStatus::Differs(Vec::new()));
+    let OutStatus::Differs(cex) = status(&r, pin) else {
+        panic!("the control can fire: {r:?}");
+    };
+    // The assignment makes the control active.
+    assert!(cex.contains(&(port(&a, "rst", 0), true)), "{cex:?}");
     let diags = r.diagnostics(&id_key(&a.0));
     assert_eq!(diags.len(), 1);
     assert!(
-        diags[0]
-            .message
-            .contains("set control against a reset control"),
+        diags[0].message.contains("counterexample: ") && diags[0].message.contains("rst[0]=1"),
         "{}",
         diags[0].message
     );
-    assert!(run(&a, &build(SetReset::Reset), &opts()).all_equal());
+    assert!(run(&a, &ctrl_flop(SetReset::Reset, false), &opts()).all_equal());
+}
+
+#[test]
+fn set_against_reset_control_tied_off_is_equal() {
+    let (a, b) = (
+        ctrl_flop(SetReset::Reset, true),
+        ctrl_flop(SetReset::Set, true),
+    );
+    let r = run(&a, &b, &opts());
+    assert!(r.all_equal(), "{r:?}");
+    assert!(!r.exhausted);
+}
+
+/// Inputs `x[0..n]`; output `y` is the AND of the first `ky` of them and `z` the AND of the
+/// first `kz` (`None` for the constant 0 in both cases).
+fn wide_and(n: u32, ky: Option<u32>, kz: Option<u32>) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("w");
+    let xs: Vec<Lit> = (0..n).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+    let and = |ir: &mut BitIr, k: u32| {
+        xs[..k as usize]
+            .iter()
+            .fold(Lit::TRUE, |acc, &x| ir.and(m, acc, x, None).unwrap())
+    };
+    let y = ky.map_or(Lit::FALSE, |k| and(&mut ir, k));
+    ir.add_output(m, "y", 0, y).unwrap();
+    let z = kz.map_or(Lit::FALSE, |kz| and(&mut ir, kz));
+    ir.add_output(m, "z", 0, z).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn sat_finds_what_simulation_misses() {
+    // y is the AND of 16 inputs against the constant 0. One word of random patterns sees 0 on
+    // both sides; only SAT finds the all-ones assignment.
+    let a = wide_and(16, Some(16), None);
+    let b = wide_and(16, None, None);
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let cut_a = sc_check::Cut {
+        inputs: pairs.inputs.iter().map(|p| p.a).collect(),
+        outputs: Vec::new(),
+    };
+    let pats = sc_check::patterns(o.seed, 16, 1);
+    let va = simulate(&a.0, a.1, &cut_a, &pats).unwrap();
+    let y = pairs.outputs.iter().find(|p| p.key == "y[0]").unwrap();
+    assert!(
+        (0..64).all(|p| !va.bit(y.a.1, p).unwrap()),
+        "this seed must not hit all ones"
+    );
+    let r = run(&a, &b, &o);
+    let OutStatus::Differs(cex) = status(&r, port(&a, "y", 0)) else {
+        panic!("y differs: {r:?}");
+    };
+    assert_eq!(cex.len(), 16);
+    assert!(cex.iter().all(|c| c.1), "all ones: {cex:?}");
+    let k = r
+        .outputs
+        .iter()
+        .position(|o| o.0 == port(&a, "y", 0))
+        .unwrap();
+    assert!(replay_differs(&a, &b, &pairs, k, cex));
+    assert_eq!(*status(&r, port(&a, "z", 0)), OutStatus::Equal);
+}
+
+#[test]
+fn a_false_class_candidate_is_not_merged() {
+    // On one word of patterns the AND of 15 inputs and the AND of 16 inputs both read 0, like
+    // the constant, so they share a class. SAT must refute the candidate: if the AND of 15
+    // were merged with the constant, z would read as equal to the constant 0.
+    let a = wide_and(16, Some(16), None);
+    let b = wide_and(16, Some(16), Some(15));
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let r = run(&a, &b, &o);
+    assert_eq!(*status(&r, port(&a, "y", 0)), OutStatus::Equal);
+    let OutStatus::Differs(cex) = status(&r, port(&a, "z", 0)) else {
+        panic!("z differs: {r:?}");
+    };
+    // Only the first 15 inputs must be 1, and x[15] is 0 or 1; z is 1 on the B side.
+    let low = |c: &&(CutPoint, bool)| matches!(c.0, CutPoint::Port { bit, .. } if bit < 15);
+    assert_eq!(cex.iter().filter(low).count(), 15);
+    assert!(cex.iter().filter(low).all(|c| c.1), "{cex:?}");
+    let pairs = paired(&a, &b);
+    let k = r
+        .outputs
+        .iter()
+        .position(|o| o.0 == port(&a, "z", 0))
+        .unwrap();
+    assert!(replay_differs(&a, &b, &pairs, k, cex));
+}
+
+#[test]
+fn listed_twice_and_deleted_nodes_have_their_own_codes() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("d");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "y", 0, a).unwrap();
+    let cut = comb_cut(&ir, m);
+    // An input listed twice.
+    let mut twice = cut.clone();
+    twice.inputs[1] = twice.inputs[0];
+    let err = simulate(&ir, m, &twice, &Patterns::from_bits(&[true, true])).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0103.as_str());
+    assert!(err.message.contains("is listed twice"), "{}", err.message);
+    // A cut output on a node that has been deleted.
+    ir.kill_node(g.node()).unwrap();
+    let mut dead = cut.clone();
+    dead.outputs.push((dead.outputs[0].0, g));
+    let err = simulate(&ir, m, &dead, &Patterns::from_bits(&[true, true])).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0105.as_str());
+    assert!(
+        err.message.contains("uses the deleted node"),
+        "{}",
+        err.message
+    );
+    assert!(simulate(&ir, m, &cut, &Patterns::from_bits(&[true, true])).is_ok());
 }
 
 #[test]

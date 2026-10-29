@@ -7,7 +7,7 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 
-use crate::codes::{CHK0102, CHK0103};
+use crate::codes::{CHK0102, CHK0103, CHK0105};
 use crate::cut::Cut;
 use crate::patterns::Patterns;
 
@@ -54,7 +54,7 @@ impl Values {
 /// The live nodes of module `m` in an order where every fanin comes before its node.
 ///
 /// # Errors
-/// `CHK0102` for a loop, `CHK0103` for a fanin that is deleted.
+/// `CHK0102` for a loop, `CHK0105` for a fanin that is deleted.
 pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> {
     let nodes = ir.nodes_of(m);
     // 0 unseen, 1 on the stack, 2 done.
@@ -78,7 +78,7 @@ pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> 
                 }
                 if !ir.is_alive(child) {
                     return Err(Diagnostic::new(
-                        CHK0103,
+                        CHK0105,
                         format!("{n} uses the deleted node {child}"),
                     ));
                 }
@@ -111,8 +111,9 @@ pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> 
 ///
 /// # Errors
 /// `CHK0103` when the patterns have a different number of rows than the cut has inputs, when
-/// a source node of the module is missing from the cut inputs or listed twice, or when a
-/// node uses a deleted node; `CHK0102` for a combinational loop.
+/// a source node of the module is missing from the cut inputs or listed twice, or when a cut
+/// literal is outside the circuit; `CHK0105` when a cut literal or a gate uses a deleted
+/// node; `CHK0102` for a combinational loop.
 pub fn simulate(
     ir: &BitIr,
     m: BModuleId,
@@ -128,6 +129,25 @@ pub fn simulate(
                 cut.inputs.len()
             ),
         ));
+    }
+    for (what, l) in cut
+        .inputs
+        .iter()
+        .map(|p| ("cut input", p.1))
+        .chain(cut.outputs.iter().map(|p| ("cut output", p.1)))
+    {
+        if l.node().raw() >= ir.node_count() {
+            return Err(Diagnostic::new(
+                CHK0103,
+                format!("a {what} uses {}, which is outside the circuit", l.node()),
+            ));
+        }
+        if l.node().raw() != 0 && !ir.is_alive(l.node()) {
+            return Err(Diagnostic::new(
+                CHK0105,
+                format!("a {what} uses the deleted node {}", l.node()),
+            ));
+        }
     }
     let mut input_of = vec![ABSENT; ir.node_count() as usize];
     for (i, (_, l)) in cut.inputs.iter().enumerate() {

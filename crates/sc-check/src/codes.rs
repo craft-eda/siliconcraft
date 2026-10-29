@@ -14,6 +14,8 @@ pub const CHK0102: Code = Code::error("CHK0102");
 pub const CHK0103: Code = Code::error("CHK0103");
 /// Two cut points of one circuit have the same key.
 pub const CHK0104: Code = Code::error("CHK0104");
+/// A cut literal or a fanin uses a deleted node.
+pub const CHK0105: Code = Code::error("CHK0105");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -56,10 +58,10 @@ pub const CODES: &[CodeInfo] = &[
         summary: "cut does not match the module",
         explanation: "A cut or a pattern set given to a check does not describe the module: a \
                       node that is a source of the logic (an input, a register output, a cell or \
-                      instance output) is missing from the cut inputs or listed twice, a node \
-                      uses a deleted node, or the patterns have a different number of rows than \
-                      the cut has inputs. The message names the node or the counts. Severity: \
-                      error.",
+                      instance output) is missing from the cut inputs or listed twice, a cut \
+                      literal is outside the circuit, or the patterns have a different number \
+                      of rows than the cut has inputs. The message names the node or the \
+                      counts. Severity: error.",
     },
     CodeInfo {
         code: CHK0104,
@@ -68,5 +70,12 @@ pub const CODES: &[CodeInfo] = &[
                       key, so the pairing is ambiguous. The message names the key. Check that \
                       the names of registers, cells and instances are unique in their module. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: CHK0105,
+        summary: "use of a deleted node",
+        explanation: "A cut input or output, or the fanin of a live gate, is a node that has been \
+                      deleted, so its value is not defined. The message names the node. The \
+                      pass that left the reference is a bug. Severity: error.",
     },
 ];

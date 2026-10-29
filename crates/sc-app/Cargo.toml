@@ -26,6 +26,7 @@ parquet = { version = "60.0.0", default-features = false, optional = true }
 rayon = "1.12.0"
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
+sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-floorplan = { path = "../sc-floorplan" }
@@ -34,7 +35,6 @@ sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-check = { path = "../sc-check" }
 sc-sat = { path = "../sc-sat" }
 sc-synth = { path = "../sc-synth" }
 sc-timing = { path = "../sc-timing" }
