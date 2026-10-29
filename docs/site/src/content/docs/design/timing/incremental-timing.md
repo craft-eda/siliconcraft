@@ -8,7 +8,7 @@ A timer follows the epochs of its database. After an edit it marks what changed 
 
 ### What changed: the change log
 
-`Db::changes_since(epoch)` is the union of the dirty sets (`Dirty`) of every epoch published after `epoch`: commits, undo and redo, sorted and deduplicated. It is `None` when the log does not reach back that far. The log keeps the last `CHANGE_LOG_LEN` epochs, and at most as many as the undo limit (`Db::set_undo_limit`); compaction (which renumbers the rows and changes the generation), a step boundary (`start_step`) and loading a checkpoint start it again, and an epoch the database has not published is not in it. `CHANGE_LOG_LEN` is 1024, measured on [Timing speed](/design/timing/timing-speed/): a timer further behind does better to build again. `Db::id` is a number no other database of the process has, so a timer can tell its own database from a reloaded one.
+`Db::changes_since(epoch)` is the union of the dirty sets (`Dirty`) of every epoch published after `epoch`: commits, undo and redo, sorted and deduplicated. It is `None` when the log does not reach back that far. The log keeps the last `CHANGE_LOG_LEN` epochs, and at most as many as the undo limit (`Db::set_undo_limit`); compaction (which renumbers the rows and changes the generation), a step boundary (`start_step`) and loading a checkpoint start it again, and an epoch the database has not published is not in it. `CHANGE_LOG_LEN` is 512, measured on [Timing speed](/design/timing/timing-speed/): a timer further behind does better to build again. `Db::id` is a number no other database of the process has, so a timer can tell its own database from a reloaded one.
 
 ### Sync: rebuild or local update
 

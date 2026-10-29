@@ -103,12 +103,12 @@ pub struct HighWater {
 }
 
 /// The most epochs the change log of [`Db::changes_since`] keeps. Measured with `cargo xtask
-/// bench timing --change-log` on `ibex-small`: a timer that is 256 epochs behind updates in 0.8
-/// of the time a new timer needs, one 1024 epochs behind in 1.3 of it, so a reader further back
-/// than 1024 epochs does better to build again, and the log need not reach back further. A
-/// lower undo limit ([`Db::set_undo_limit`]) bounds the log to as many epochs. See the page
-/// `design/timing/timing-speed`.
-pub const CHANGE_LOG_LEN: usize = 1024;
+/// bench timing --change-log` on `ibex-small`: a timer 384 epochs behind updates in 0.73 of the
+/// time a new timer needs, one 512 epochs behind in 1.05, one 768 epochs behind in 0.94, so a
+/// reader further back than about 512 epochs does no better than to build again, and the log
+/// need not reach back further. A lower undo limit ([`Db::set_undo_limit`]) bounds the log to
+/// as many epochs. See the page `design/timing/timing-speed`.
+pub const CHANGE_LOG_LEN: usize = 512;
 
 /// The next [`Db::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);

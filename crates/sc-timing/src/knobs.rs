@@ -51,15 +51,17 @@ sc_api::knobs! {
         /// The spare slots of each level of the graph, as a fraction of its vertices: a level
         /// of `n` vertices gets `ceil(n * level_spare)`. A vertex that a topology edit adds
         /// (a buffer insertion) takes a spare slot of its level; without one it goes to the
-        /// overflow list of its level. Proposed: on an edit trace of `ibex-small` the step times
-        /// and the rebuilds do not change between 0 and 0.25, see the design page.
+        /// overflow list of its level. Proposed: on an edit trace of `ibex-small` the time of the
+        /// whole trace and the rebuilds do not change between 0 and 0.25 beyond the noise, see
+        /// the design page.
         level_spare: f64 = 0.125, range(0.0, 1.0), proposed, experimental, non_semantic;
         /// The overflow, as a fraction of the vertices of the graph, past which a sync builds
         /// the timer again and so renumbers the graph: the vertices that topology edits added
         /// without a spare slot or moved to another level. `update_full` renumbers a graph
-        /// with any overflow. Proposed: on an edit trace of `ibex-small` 0.001 rebuilds eight
-        /// times in 400 steps, 0.01 twice and 0.05 never, with the same step times, see the
-        /// design page.
+        /// with any overflow. Proposed: on an edit trace of `ibex-small` 0.001 rebuilds 17
+        /// times in 1000 steps, 0.005 four times, 0.01 three times and 0.05 never; the trace
+        /// does not carry enough overflow to measure what carrying it costs, see the design
+        /// page.
         overflow_rebuild: f64 = 0.01, range(0.0, 1.0), proposed, experimental, non_semantic;
         /// The most vertices the cone of one `Timer::evaluate` computes before it stops and
         /// says it is truncated (cut in the order of level, then source pin). A larger cone
