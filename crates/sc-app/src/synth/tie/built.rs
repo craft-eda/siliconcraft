@@ -837,8 +837,8 @@ fn an_invalid_dont_use_pattern_is_syn0303_and_changes_nothing() {
 }
 
 #[test]
-fn a_tie_cell_named_by_tie_cell_must_be_usable() {
-    // By the knob.
+fn a_named_tie_cell_wins_over_the_liberty_flag_but_not_over_the_knob() {
+    // Excluded by a pattern of the knob and named: contradictory knobs.
     let mut b = built(vec![tie("tie1", 2.0), tie("tie2", 3.0), load_cell("load")]);
     let top = b.top;
     b.load(top, "l0", true);
@@ -846,7 +846,7 @@ fn a_tie_cell_named_by_tie_cell_must_be_usable() {
     set_dont_use(&mut b, &["tie2"]);
     let before = b.ctx.db.snapshot().epoch;
     let e = b.run().unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0905", "{e:?}");
+    assert_eq!(e.code().as_str(), "APP0906", "{e:?}");
     assert!(
         e.message.contains("tie2") && e.message.contains("synth.dont_use"),
         "{}",
@@ -854,21 +854,41 @@ fn a_tie_cell_named_by_tie_cell_must_be_usable() {
     );
     assert_eq!(b.ctx.db.snapshot().epoch, before);
 
-    // By the Liberty flag.
+    // Flagged in Liberty and named: used, with a note. The flag still keeps the cell out of
+    // the choice by function.
+    let mut flagged = tie("tie2", 3.0);
+    flagged.dont_use = true;
+    let mut b = built(vec![tie("tie1", 2.0), flagged, load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie1");
+    assert_eq!(b.ctx.env.events.take_sorted().0.len(), 0);
+
     let mut flagged = tie("tie2", 3.0);
     flagged.dont_use = true;
     let mut b = built(vec![tie("tie1", 2.0), flagged, load_cell("load")]);
     let top = b.top;
     b.load(top, "l0", true);
     set_cells(&mut b, &[("tie2", "both")]);
-    let e = b.run().unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0905", "{e:?}");
-    assert!(e.message.contains("Liberty"), "{}", e.message);
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie2");
+    let (events, _) = b.ctx.env.events.take_sorted();
+    let notes: Vec<_> = events.into_iter().map(|(_, _, d)| d).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].code().as_str(), "APP0905");
+    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
+    assert!(
+        notes[0].message.contains("tie2") && notes[0].message.contains("Liberty"),
+        "{}",
+        notes[0].message
+    );
 
-    // A usable named cell is taken even when a smaller one exists.
+    // A usable named cell is taken even when a smaller one exists, with no note.
     let mut b = built(vec![tie("tie1", 2.0), tie("tie2", 3.0), load_cell("load")]);
     let top = b.top;
     b.load(top, "l0", true);
     set_cells(&mut b, &[("tie2", "both")]);
     assert_eq!(b.run().unwrap()["cell_high"], "tie2");
+    assert_eq!(b.ctx.env.events.take_sorted().0.len(), 0);
 }

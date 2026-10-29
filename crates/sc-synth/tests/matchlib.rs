@@ -621,21 +621,40 @@ fn missing_inverter_and_functions_are_errors() {
     let ml = lib(&libs, &DontUse::none());
     assert_eq!(name(&libs, ml.inverter().0), "inv_1");
     assert_eq!(ml.inverter().1, 3.0);
-    // No XOR in any phase.
-    let v: Vec<Master> = base_cells()
-        .into_iter()
-        .filter(|m| !m.name.starts_with("xor") && !m.name.starts_with("xnor"))
-        .collect();
-    let e = MatchLib::new(&libset(v), &DontUse::none()).unwrap_err();
-    assert_eq!(e.len(), 1);
-    assert_eq!(*e[0].code(), SYN0301);
-    assert!(e[0].message.contains("XOR"), "{}", e[0].message);
-    // No AND in any phase and no inverter: both errors are reported.
+    // A library with only an XOR is accepted when it has an inverter.
+    let v = vec![comb("xor2_1", 9.0, 2, XOR2), comb("inv_1", 3.0, 1, INV)];
+    let ml = MatchLib::new(&libset(v), &DontUse::none()).unwrap();
+    assert_eq!(ml.estimate().and2_um2, None);
+    assert_eq!(ml.estimate().xor2_um2, Some(9.0));
+    // No inverter: one error.
     let v = vec![comb("xor2_1", 9.0, 2, XOR2)];
-    let e = MatchLib::new(&libset(v), &DontUse::none()).unwrap_err();
-    let got: Vec<_> = e.iter().map(|d| d.code().as_str()).collect();
-    assert_eq!(got, ["SYN0304", "SYN0301"]);
-    assert!(e[1].message.contains("AND"), "{}", e[1].message);
+    assert_eq!(
+        codes(MatchLib::new(&libset(v), &DontUse::none())),
+        ["SYN0304"]
+    );
+}
+
+#[test]
+fn a_function_nothing_covers_is_syn0301() {
+    // No XOR or XNOR is usable: the library is accepted, the XOR price is missing and a
+    // request for the function is SYN0301.
+    let libs = built(vec![]);
+    let d = DontUse::new(&["*xor*".to_owned(), "*xnor*".to_owned()]).unwrap();
+    let ml = lib(&libs, &d);
+    assert_eq!(ml.estimate().xor2_um2, None);
+    assert_eq!(ml.estimate().and2_um2, Some(4.0));
+    let e = ml.require(XOR2, 2).unwrap_err();
+    assert_eq!(*e.code(), SYN0301);
+    assert_eq!(e.severity(), Severity::Error);
+    assert!(
+        e.message.contains("0x6") && e.message.contains("2 inputs"),
+        "{}",
+        e.message
+    );
+    // Every phase of the function is refused alike, and a covered function passes.
+    assert_eq!(*ml.require(XNOR2, 2).unwrap_err().code(), SYN0301);
+    assert!(ml.require(NAND2, 2).is_ok());
+    assert!(lib(&libs, &DontUse::none()).require(XOR2, 2).is_ok());
 }
 
 // ---- the area estimate ----------------------------------------------------------------------
@@ -646,27 +665,28 @@ fn estimate_from_library() {
     let e = lib(&libs, &DontUse::none()).estimate();
     // Any phase counts: nand2_1 and nor2_1 (4.0) beat and2_1 and or2_1 (6.0); xor2_1 and
     // xnor2_1 are both 9.0.
-    assert_eq!(e.and2_um2, 4.0);
-    assert_eq!(e.xor2_um2, 9.0);
+    assert_eq!(e.and2_um2, Some(4.0));
+    assert_eq!(e.xor2_um2, Some(9.0));
     // A smaller XNOR sets the XOR price too.
     let libs = built(vec![comb("xnor2_0", 7.5, 2, XNOR2)]);
-    assert_eq!(lib(&libs, &DontUse::none()).estimate().xor2_um2, 7.5);
+    assert_eq!(lib(&libs, &DontUse::none()).estimate().xor2_um2, Some(7.5));
     // The estimate follows dont_use: the flag and the knob move it up.
     let libs = built(vec![flagged(comb("and2_0", 2.0, 2, AND2))]);
-    assert_eq!(lib(&libs, &DontUse::none()).estimate().and2_um2, 4.0);
+    assert_eq!(lib(&libs, &DontUse::none()).estimate().and2_um2, Some(4.0));
     let libs = built(vec![comb("and2_0", 2.0, 2, AND2)]);
-    assert_eq!(lib(&libs, &DontUse::none()).estimate().and2_um2, 2.0);
+    assert_eq!(lib(&libs, &DontUse::none()).estimate().and2_um2, Some(2.0));
     let d = DontUse::new(&["and2_0".to_owned()]).unwrap();
-    assert_eq!(lib(&libs, &d).estimate().and2_um2, 4.0);
+    assert_eq!(lib(&libs, &d).estimate().and2_um2, Some(4.0));
     let d = DontUse::new(&[
         "nand2_*".to_owned(),
         "nor2_*".to_owned(),
         "and2_0".to_owned(),
     ])
     .unwrap();
-    assert_eq!(lib(&libs, &d).estimate().and2_um2, 6.0);
+    assert_eq!(lib(&libs, &d).estimate().and2_um2, Some(6.0));
+    // No class left: no price, and the library is still accepted.
     let d = DontUse::new(&["x*".to_owned()]).unwrap();
-    assert_eq!(*MatchLib::new(&libs, &d).unwrap_err()[0].code(), SYN0301);
+    assert_eq!(lib(&libs, &d).estimate().xor2_um2, None);
 }
 
 // ---- sequential, three-state and tie cells --------------------------------------------------
@@ -879,16 +899,16 @@ fn sky130_classes_match_by_function() {
     assert_eq!(libs.master(c).pins[p].name, "HI");
 }
 
-#[test]
-fn estimate_matches_a_scan_of_the_library() {
-    let libs = sky130();
-    // Independent of the classes: scan every two-input single-output cell by its truth table.
-    let mut and2 = f64::INFINITY;
-    let mut xor2 = f64::INFINITY;
+/// The smallest areas of a 2-input AND-like and XOR-like cell, found by scanning the truth
+/// tables of the cells, without the classes, leaving out `skip` and the cells flagged.
+fn scan_estimate(libs: &LibSet, skip: Option<LibCellId>) -> (Option<f64>, Option<f64>) {
+    let mut and2: Option<f64> = None;
+    let mut xor2: Option<f64> = None;
+    let min = |a: Option<f64>, b: f64| Some(a.map_or(b, |a| a.min(b)));
     for i in 0..libs.cell_count() {
         let c = LibCellId::new(i);
         let m = libs.master(c);
-        if m.dont_use || m.seq.is_some() || m.class != MasterClass::Core {
+        if Some(c) == skip || m.dont_use || m.seq.is_some() || m.class != MasterClass::Core {
             continue;
         }
         let outs = m
@@ -910,28 +930,49 @@ fn estimate_matches_a_scan_of_the_library() {
         let bits = bits & 0xF;
         let area = m.area_um2.unwrap();
         match bits.count_ones() {
-            1 | 3 => and2 = and2.min(area),
-            2 if bits == 0b0110 || bits == 0b1001 => xor2 = xor2.min(area),
+            1 | 3 => and2 = min(and2, area),
+            2 if bits == 0b0110 || bits == 0b1001 => xor2 = min(xor2, area),
             _ => {}
         }
     }
+    (and2, xor2)
+}
+
+#[test]
+fn estimate_matches_a_scan_of_the_library() {
+    let libs = sky130();
+    let (and2, xor2) = scan_estimate(libs, None);
     let e = lib(libs, &DontUse::none()).estimate();
-    assert_eq!(e.and2_um2, and2);
-    assert_eq!(e.xor2_um2, xor2);
+    assert_eq!((e.and2_um2, e.xor2_um2), (and2, xor2));
+    let (and2, xor2) = (and2.unwrap(), xor2.unwrap());
     assert!(and2 > 0.0 && xor2 > and2);
-    // A cell of the minimum area, once dont_use, raises the estimate or finds an equal twin.
-    let small = (0..libs.cell_count())
-        .map(LibCellId::new)
-        .find(|c| {
-            libs.master(*c)
-                .area_um2
-                .is_some_and(|a| (a - and2).abs() < 1e-9)
-                && bits_of_opt(libs, *c)
-                    .is_some_and(|(k, b)| k == 2 && matches!(b.count_ones(), 1 | 3))
-        })
-        .unwrap();
-    let d = DontUse::new(&[libs.master(small).name.clone()]).unwrap();
-    assert!(lib(libs, &d).estimate().and2_um2 >= and2);
+    // Each cell of the smallest area of the AND class and of the XOR class, once left out by
+    // the knob, gives what a scan without that cell gives.
+    for target in [and2, xor2] {
+        let small = (0..libs.cell_count())
+            .map(LibCellId::new)
+            .find(|c| {
+                libs.master(*c)
+                    .area_um2
+                    .is_some_and(|a| (a - target).abs() < 1e-9)
+                    && bits_of_opt(libs, *c).is_some_and(|(k, b)| {
+                        k == 2 && (matches!(b.count_ones(), 1 | 3) || b == 0b0110 || b == 0b1001)
+                    })
+            })
+            .unwrap();
+        let d = DontUse::new(&[libs.master(small).name.clone()]).unwrap();
+        let e = lib(libs, &d).estimate();
+        let (a, x) = scan_estimate(libs, Some(small));
+        assert_eq!(
+            (e.and2_um2, e.xor2_um2),
+            (a, x),
+            "without {}",
+            name(libs, small)
+        );
+    }
+    // All the XOR-like cells out: no price.
+    let d = DontUse::new(&["*xor2_*".to_owned(), "*xnor2_*".to_owned()]).unwrap();
+    assert_eq!(lib(libs, &d).estimate().xor2_um2, None);
 }
 
 fn bits_of_opt(libs: &LibSet, c: LibCellId) -> Option<(u8, u64)> {

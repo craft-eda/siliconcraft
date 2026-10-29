@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`. Owns the synthesis passes. It holds:
 - the pass runner (`runner.rs`): one runner for every pass. It verifies the input, runs the pass, verifies the result, self-checks the result against the input, records metrics and charges the job;
 - the Word IR side of the runner (`word.rs`): `WordSubject` and `WordRefinement`, which compare on care bits with `sc_word::refines`;
 - the knob sets (`knobs.rs`): `SynthKnobs` (registered by `sc-app`), and `DatapathKnobs`, `HierKnobs`, `MapKnobs` and `LogicOptKnobs` (registered by the command that first reads them);
-- the usable library (`matchlib/`): `MatchLib` (usable combinational cells by NPN class with `matches`, the inverter, flops, latches, clock gates, three-state and tie cells, `estimate`), `npn.rs` (canonical form and transforms of truth tables up to 6 inputs) and `dont_use.rs` (`DontUse` from the knob `synth.dont_use`, `usable`, `tie_output`);
+- the usable library (`matchlib/`): `MatchLib` (usable combinational cells by NPN class with `matches`, the inverter, flops, latches, clock gates, three-state and tie cells, `estimate`), `npn.rs` (canonical form and transforms of truth tables up to 6 inputs) and `dont_use.rs` (`DontUse` from the knob `synth.dont_use`, `usable`, `unusable_reason`) and `tie.rs` (`tie_cell`, `best_tie`, `tie_output`: the one tie rule, shared with `synth.insert_ties`);
 - the codes (`codes.rs`), prefix `SYN`, in `CODES`. `SYN00xx` belong to the runner; `SYN01xx` lowering, `SYN02xx` logic optimisation, `SYN03xx` library and dont_use, `SYN04xx` mapping, `SYN05xx` netlist, import and check.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-io` (the wildcard matcher `sc_io::glob`), `sc-kernel` and `sc-word`.
@@ -29,5 +29,6 @@ Layer 3, see `xtask/layers.toml`. Owns the synthesis passes. It holds:
 ## Recurring mistakes
 
 - Do not widen a code. A new case gets a new code.
-- A cell that the RTL instantiates stays, whatever `dont_use` says (`SYN0302`); `MatchLib` never replaces it and never chooses it for another function.
+- An explicit choice wins over the Liberty flag: a cell that the RTL instantiates stays, whatever `dont_use` says, and `MatchLib` never replaces it or chooses it for another function. `SYN0302` is the note for it; no pass raises it yet.
+- A library is never refused for lacking a function class: `AreaEstimate` fields are `Option`, and `MatchLib::require` raises `SYN0301` for a function a caller needs.
 - Do not read the runner knobs again inside a pass. The runner reads them once.

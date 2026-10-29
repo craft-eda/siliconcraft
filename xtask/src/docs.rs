@@ -680,8 +680,9 @@ fn knobs_page(reg: &Registry) -> String {
 Class and stability are shown as they are written in `config.lock`. `sc help knob <name>` prints the same facts for one knob.\n\n\
 ## Precedence\n\n\
 A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
-then `--set`. A value at a higher level replaces the lower one as a whole. A table knob is \
-replaced, never merged. `run.threads` applies to the whole run, so a step may not set it.\n\n\
+then `--set`. A value at a higher level replaces the lower one as a whole. A table knob or a \
+list knob is replaced, never merged. A list knob is an array of strings in the order given: \
+`--set 'name=[\"a\", \"b\"]'`. `run.threads` applies to the whole run, so a step may not set it.\n\n\
 ## Knobs\n\n\
 | Name | Type | Default | Class | Stability | Provenance | Read by | Description |\n\
 |---|---|---|---|---|---|---|---|\n",

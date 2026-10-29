@@ -19,7 +19,7 @@ pub const SYN0005: Code = Code::note("SYN0005");
 pub const SYN0006: Code = Code::error("SYN0006");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
-/// A cell that the RTL instantiates is not usable.
+/// A cell that the RTL instantiates is not usable (no pass raises it yet).
 pub const SYN0302: Code = Code::note("SYN0302");
 /// A pattern of `synth.dont_use` is not valid.
 pub const SYN0303: Code = Code::error("SYN0303");
@@ -83,13 +83,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0301,
-        summary: "no usable cell implements a needed function",
-        explanation: "The synthesis needs a function that no usable cell of the loaded libraries implements, in any input order or phase (any NPN class member). The message names the function. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Load a library that has the function, or narrow the patterns. Severity: error.",
+        summary: "no usable cell implements a function",
+        explanation: "A function that the synthesis must implement has no usable cell in the loaded libraries, in any input order or phase (no member of its NPN class). The message names the function and the number of inputs. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Load a library that has a cell for the function, or narrow the patterns. Severity: error.",
     },
     CodeInfo {
         code: SYN0302,
         summary: "a cell that the RTL instantiates is not usable",
-        explanation: "The RTL instantiates a library cell by name, and the cell is marked `dont_use` in Liberty or a pattern of `synth.dont_use` matches its name. The instance stays as written: synthesis never replaces a cell that the design names. It is not chosen for any other function. The message names the instance, the cell and the reason. Severity: note.",
+        explanation: "The RTL instantiates a library cell by name, and the cell is marked `dont_use` in Liberty or a pattern of `synth.dont_use` matches its name. The instance stays as written, because an explicit choice wins over `dont_use`: synthesis never replaces a cell that the design names, and never chooses it for another function. The message names the instance, the cell and the reason. No pass raises this note yet. Severity: note.",
     },
     CodeInfo {
         code: SYN0303,

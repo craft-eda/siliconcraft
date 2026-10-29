@@ -8,7 +8,7 @@
 
 use sc_api::diag::{API0003, Diagnostic};
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_db::library::{Function, Master, PinDirection, PinUse};
+use sc_db::library::Master;
 use sc_io::glob::Pattern;
 
 use crate::codes::{SYN0302, SYN0303};
@@ -17,6 +17,26 @@ use crate::codes::{SYN0302, SYN0303};
 #[derive(Clone, Debug, Default)]
 pub struct DontUse {
     patterns: Vec<Pattern>,
+}
+
+/// Why a cell is not usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// A pattern of `synth.dont_use` matches the name: the user's own choice.
+    Pattern,
+    /// The Liberty `dont_use` flag is set.
+    Flag,
+}
+
+impl Reason {
+    /// The reason as it reads in a message.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Reason::Pattern => "a pattern of `synth.dont_use` matches it",
+            Reason::Flag => "its Liberty `dont_use` flag is set",
+        }
+    }
 }
 
 impl DontUse {
@@ -63,22 +83,17 @@ impl DontUse {
     /// `API0003` when the knob has no value or not a list, else the errors of [`DontUse::new`].
     pub fn from_knobs(values: &KnobValues) -> Result<DontUse, Vec<Diagnostic>> {
         let name = "synth.dont_use";
-        let list = match values.get(name) {
-            Some(KnobValue::List(l)) => l,
-            Some(_) => {
-                return Err(vec![Diagnostic::new(
-                    API0003,
-                    format!("knob `{name}` has a value of the wrong type"),
-                )]);
-            }
-            None => {
-                return Err(vec![Diagnostic::new(
-                    API0003,
-                    format!("knob `{name}` has no value"),
-                )]);
-            }
-        };
-        DontUse::new(list)
+        match values.get(name) {
+            Some(KnobValue::List(l)) => DontUse::new(l),
+            Some(_) => Err(vec![Diagnostic::new(
+                API0003,
+                format!("knob `{name}` has a value of the wrong type"),
+            )]),
+            None => Err(vec![Diagnostic::new(
+                API0003,
+                format!("knob `{name}` has no value"),
+            )]),
+        }
     }
 
     /// Whether a pattern matches the cell name.
@@ -92,22 +107,17 @@ impl DontUse {
     }
 
     /// The note `SYN0302` when a cell that the RTL instantiates by name is not usable, else
-    /// `None`. The cell stays in the design; `instance` names the RTL instance for the message.
+    /// `None`. The cell stays in the design, because an explicit choice wins over `dont_use`;
+    /// `instance` names the RTL instance for the message.
     #[must_use]
     pub fn fixed_cell_note(&self, m: &Master, instance: &str) -> Option<Diagnostic> {
-        if usable(m, self) {
-            return None;
-        }
-        let why = if m.dont_use {
-            "its Liberty dont_use flag is set"
-        } else {
-            "a pattern of `synth.dont_use` matches it"
-        };
+        let why = unusable_reason(m, self)?;
         Some(Diagnostic::new(
             SYN0302,
             format!(
-                "instance `{instance}` of the RTL is the cell `{}`, which is not usable ({why}); it stays",
-                m.name
+                "instance `{instance}` of the RTL is the cell `{}`, which is not usable ({}); it stays as written",
+                m.name,
+                why.text()
             ),
         ))
     }
@@ -126,37 +136,22 @@ fn invalid(g: &str) -> Option<&'static str> {
     None
 }
 
+/// Why synthesis may not choose the cell, or `None` when it may. A pattern of the knob comes
+/// before the Liberty flag as the reason, because it is the user's own choice.
+#[must_use]
+pub fn unusable_reason(m: &Master, d: &DontUse) -> Option<Reason> {
+    if d.matches(&m.name) {
+        Some(Reason::Pattern)
+    } else if m.dont_use {
+        Some(Reason::Flag)
+    } else {
+        None
+    }
+}
+
 /// Whether synthesis may choose the cell: its Liberty `dont_use` flag is off and no pattern of
 /// the knob matches its name.
 #[must_use]
 pub fn usable(m: &Master, d: &DontUse) -> bool {
-    !m.dont_use && !d.matches(&m.name)
-}
-
-/// The output pin of a cell without signal inputs that is constant `value`, as an index into
-/// `Master::pins`. A cell with a signal or clock input, a sequential cell, a three-state
-/// output and any output that is not constant do not qualify.
-#[must_use]
-pub fn tie_output(m: &Master, value: bool) -> Option<usize> {
-    let has_input = m.pins.iter().any(|p| {
-        matches!(p.direction, PinDirection::Input | PinDirection::Inout)
-            && matches!(p.use_, PinUse::Signal | PinUse::Clock)
-    });
-    if has_input || m.seq.is_some() {
-        return None;
-    }
-    m.pins.iter().position(|p| {
-        p.direction == PinDirection::Output
-            && p.use_ == PinUse::Signal
-            && p.three_state.is_none()
-            && p.function.as_ref().and_then(constant_of) == Some(value)
-    })
-}
-
-/// The constant that a function gives, if it has no variable.
-fn constant_of(f: &Function) -> Option<bool> {
-    match f {
-        Function::TruthTable { vars, bits } if vars.is_empty() => Some(bits & 1 == 1),
-        _ => None,
-    }
+    unusable_reason(m, d).is_none()
 }

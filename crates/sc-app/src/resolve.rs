@@ -18,11 +18,13 @@ pub const RUN_SCOPED: &[&str] = &["run.threads"];
 /// Parses a `--set name=value` argument.
 ///
 /// The value is read as a TOML value. A bare word that is no TOML value is a string.
-/// A table of strings is a `Map` knob value. The name is not checked here.
+/// A table of strings is a `Map` knob value and an array of strings is a `List` knob value
+/// (`--set 'synth.dont_use=["a*", "b?"]'`, quoted for the shell). The name is not checked here.
 ///
 /// # Errors
 /// `APP0202` if the argument has no `=`. `APP0203` if the value is a date, a time, an
-/// array, a non-finite float or a table with values that are not strings.
+/// array with an entry that is not a string, a non-finite float or a table with values that
+/// are not strings.
 pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
     let Some((name, text)) = arg.split_once('=') else {
         return Err(Diagnostic::new(

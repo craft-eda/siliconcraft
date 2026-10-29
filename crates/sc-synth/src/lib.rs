@@ -18,6 +18,8 @@ pub mod word;
 
 pub use codes::CODES;
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
-pub use matchlib::{AreaEstimate, DontUse, Match, MatchLib, tie_output, usable};
+pub use matchlib::{
+    AreaEstimate, DontUse, Match, MatchLib, best_tie, tie_cell, tie_output, usable,
+};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use word::{WordRefinement, WordSubject};

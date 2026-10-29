@@ -184,8 +184,10 @@ pub(crate) const TIE_CELL_CHOICE: Code = Code::error("APP0902");
 pub(crate) const TIE_CONSTANT_DRIVEN: Code = Code::error("APP0903");
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
-/// The tie cell named by the `cell` parameter is not usable.
-pub(crate) const TIE_CELL_UNUSABLE: Code = Code::error("APP0905");
+/// The tie cell named by the `cell` parameter is flagged `dont_use` in Liberty and used.
+pub(crate) const TIE_CELL_FLAGGED: Code = Code::note("APP0905");
+/// The tie cell named by the `cell` parameter is excluded by `synth.dont_use`.
+pub(crate) const TIE_CELL_EXCLUDED: Code = Code::error("APP0906");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -620,9 +622,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`synth.insert_ties` added tie cells to a design that has placed instances. The new cells have no position, so the placement is no longer complete and the `placed` fact no longer holds. Place or legalise the design again. The message gives the number of cells. Severity: note.",
     },
     CodeInfo {
-        code: TIE_CELL_UNUSABLE,
-        summary: "the tie.cell choice is not a usable cell",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that the library marks `dont_use` or that a pattern of `synth.dont_use` matches. A cell that synthesis must not choose is not chosen by name either. Name another cell, change the pattern, or clear the knob to choose by function. The message names the cell and the reason. Severity: error.",
+        code: TIE_CELL_FLAGGED,
+        summary: "the tie.cell choice has the Liberty dont_use flag",
+        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell whose Liberty `dont_use` flag is set. An explicit choice wins over the flag, so the cell is used as named. The flag still keeps the cell out of the choice by function. The message names the cell. Severity: note.",
+    },
+    CodeInfo {
+        code: TIE_CELL_EXCLUDED,
+        summary: "the tie.cell choice is excluded by synth.dont_use",
+        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
     },
 ];
 

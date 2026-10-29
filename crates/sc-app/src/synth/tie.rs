@@ -14,16 +14,17 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
 use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::library::{Master, MasterClass, PinDirection};
+use sc_db::library::{Master, PinDirection};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::Ctx;
-use sc_synth::{DontUse, tie_output, usable};
+use sc_synth::{DontUse, best_tie, tie_cell, tie_output};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::builtin::fail;
 use crate::codes::{
-    TIE_CELL_CHOICE, TIE_CELL_UNUSABLE, TIE_CONSTANT_DRIVEN, TIE_NO_CELL, TIE_UNPLACED,
+    TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
+    TIE_UNPLACED,
 };
 use crate::registry::Registry;
 
@@ -84,7 +85,7 @@ impl Command<Ctx> for InsertTiesCmd {
             &[],
         )
         .with_description(
-            "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a usable cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. The knob `tie.cell` names cells instead; a named cell must be usable.\n\n\
+            "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a usable cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. The knob `tie.cell` names cells instead; a named cell wins over the Liberty `dont_use` flag (a note), but a cell excluded by a pattern of `synth.dont_use` and named is an error.\n\n\
             Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
             New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.",
         )
@@ -108,7 +109,7 @@ command = "synth.insert_ties"
             ),
         ]})
         .with_see_also(&["io.read_verilog", "place.global"])
-        .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "SYN0303"])
+        .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "APP0906", "SYN0303"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist],
@@ -129,10 +130,13 @@ command = "synth.insert_ties"
         };
         let snap = ctx.db.snapshot();
         let design = &snap.design;
-        let plan = match plan(design, &knobs.cell, &dont_use, max_fanout) {
+        let mut plan = match plan(design, &knobs.cell, &dont_use, max_fanout) {
             Ok(plan) => plan,
             Err(diags) => return Err(fail(ctx, diags, "inserting tie cells")),
         };
+        for note in plan.notes.drain(..) {
+            ctx.env.emit(note);
+        }
         let out = TiesInserted {
             ties_low: plan.count(false),
             ties_high: plan.count(true),
@@ -210,6 +214,8 @@ struct Plan {
     low: Option<Choice>,
     high: Option<Choice>,
     groups: Vec<Group>,
+    /// Notes about the choice, emitted when the plan is used.
+    notes: Vec<Diagnostic>,
 }
 
 impl Plan {
@@ -237,29 +243,17 @@ impl Plan {
     }
 }
 
-/// The tie cell for `value` among `masters`, chosen by function: usable (neither flagged
-/// `dont_use` in Liberty nor matched by `synth.dont_use`), smallest area, lowest ID.
+/// The tie cell for `value` among `masters`, chosen by function (`sc_synth::tie_cell` and
+/// `best_tie`): usable, smallest area, lowest ID.
 fn pick_from<'a>(
     masters: impl Iterator<Item = (LibCellId, &'a Master)>,
     value: bool,
     dont_use: &DontUse,
 ) -> Option<Choice> {
-    let mut best: Option<(f64, Choice)> = None;
-    for (id, m) in masters {
-        let usable = usable(m, dont_use)
-            && matches!(
-                m.class,
-                MasterClass::Core | MasterClass::CoreTieHigh | MasterClass::CoreTieLow
-            );
-        let Some(pin) = tie_output(m, value).filter(|_| usable) else {
-            continue;
-        };
-        let area = m.area_um2.unwrap_or(f64::INFINITY);
-        if best.is_none_or(|(a, _)| area.total_cmp(&a).is_lt()) {
-            best = Some((area, Choice { cell: id, pin }));
-        }
-    }
-    best.map(|(_, c)| c)
+    let ties: Vec<_> = masters
+        .filter_map(|(id, m)| tie_cell(id, m, dont_use))
+        .collect();
+    best_tie(&ties, value).map(|(cell, pin)| Choice { cell, pin })
 }
 
 fn pick(libs: &LibSet, value: bool, dont_use: &DontUse) -> Option<Choice> {
@@ -407,27 +401,37 @@ fn named_cells(cells: &BTreeMap<String, String>, value: bool) -> Vec<&str> {
 }
 
 /// Checks every entry of `tie.cell`, also those for constants the design does not use: the
-/// cell exists, gives each constant it claims, and no constant has two cells.
+/// cell exists, gives each constant it claims, no pattern of `synth.dont_use` excludes it, and
+/// no constant has two cells. A cell the library flags `dont_use` is used as named, with a
+/// note: an explicit choice wins over the flag.
 fn check_cells(
     libs: Option<&LibSet>,
     cells: &BTreeMap<String, String>,
     dont_use: &DontUse,
     diags: &mut Vec<Diagnostic>,
+    notes: &mut Vec<Diagnostic>,
 ) {
     for (name, which) in cells {
-        if let Some(m) = libs.and_then(|l| l.cell(name).map(|id| l.master(id)))
-            && !usable(m, dont_use)
-        {
-            let why = if m.dont_use {
-                "its Liberty dont_use flag is set"
-            } else {
-                "a pattern of `synth.dont_use` matches it"
-            };
-            diags.push(Diagnostic::new(
-                TIE_CELL_UNUSABLE,
-                format!("cell `{name}` of `tie.cell` is not usable: {why}"),
-            ));
-            continue;
+        if let Some(m) = libs.and_then(|l| l.cell(name).map(|id| l.master(id))) {
+            if dont_use.matches(name) {
+                diags.push(Diagnostic::new(
+                    TIE_CELL_EXCLUDED,
+                    format!(
+                        "cell `{name}` is named in `tie.cell` and excluded by a pattern of \
+                         `synth.dont_use`; remove one of the two"
+                    ),
+                ));
+                continue;
+            }
+            if m.dont_use {
+                notes.push(Diagnostic::new(
+                    TIE_CELL_FLAGGED,
+                    format!(
+                        "cell `{name}` of `tie.cell` has its Liberty `dont_use` flag set; it is \
+                         used as named"
+                    ),
+                ));
+            }
         }
         let claimed: &[bool] = match which.as_str() {
             "low" => &[false],
@@ -640,14 +644,17 @@ fn plan(
     let mut diags = Vec::new();
     let loads = constant_loads(d, &mut diags);
     let libs = d.libs.as_deref();
-    check_cells(libs, cells, dont_use, &mut diags);
+    let mut notes = Vec::new();
+    check_cells(libs, cells, dont_use, &mut diags, &mut notes);
     if !diags.is_empty() {
+        diags.extend(notes);
         return Err(diags);
     }
     let mut plan = Plan {
         low: None,
         high: None,
         groups: Vec::new(),
+        notes,
     };
     for value in [false, true] {
         if !loads.iter().any(|(v, _, _)| *v == value) {
@@ -661,6 +668,7 @@ fn plan(
         }
     }
     if !diags.is_empty() {
+        diags.append(&mut plan.notes);
         return Err(diags);
     }
     let Some(libs) = libs else {

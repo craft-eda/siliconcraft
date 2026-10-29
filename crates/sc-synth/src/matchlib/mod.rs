@@ -15,6 +15,7 @@
 
 pub mod dont_use;
 pub mod npn;
+pub mod tie;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +26,8 @@ use sc_db::library::{
     FnVar, Function, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
 };
 
-pub use dont_use::{DontUse, tie_output, usable};
+pub use dont_use::{DontUse, Reason, unusable_reason, usable};
+pub use tie::{TieCell, best_tie, tie_cell, tie_output};
 
 use crate::codes::{SYN0301, SYN0304};
 use npn::{Transform, between, canonical, mask};
@@ -80,27 +82,16 @@ pub struct TriStateCell {
     pub area: f64,
 }
 
-/// A usable tie cell: no signal input and a constant output.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TieCell {
-    /// The cell.
-    pub cell: LibCellId,
-    /// The area in square microns.
-    pub area: f64,
-    /// The index in `Master::pins` of the output that is constant 0, if any.
-    pub low: Option<usize>,
-    /// The index in `Master::pins` of the output that is constant 1, if any.
-    pub high: Option<usize>,
-}
-
 /// The areas that the technology-independent optimisation prices a node by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AreaEstimate {
     /// The smallest area of a usable cell whose function is a 2-input AND in any phase (an
     /// AND, NAND, OR or NOR of two inputs, each input negated or not), in square microns.
-    pub and2_um2: f64,
-    /// The smallest area of a usable 2-input XOR or XNOR cell, in square microns.
-    pub xor2_um2: f64,
+    /// `None` when no usable cell is one.
+    pub and2_um2: Option<f64>,
+    /// The smallest area of a usable 2-input XOR or XNOR cell, in square microns. `None` when
+    /// no usable cell is one.
+    pub xor2_um2: Option<f64>,
 }
 
 /// The usable cells of a library set. See the module documentation.
@@ -181,7 +172,7 @@ struct Found {
 
 impl Found {
     /// Files a usable cell of area `area` under its kind.
-    fn add(&mut self, id: LibCellId, m: &Master, area: f64) {
+    fn add(&mut self, id: LibCellId, m: &Master, area: f64, d: &DontUse) {
         if let Some(seq) = &m.seq {
             if m.class == MasterClass::Core {
                 let cell = SeqCell {
@@ -197,17 +188,7 @@ impl Found {
             }
             return;
         }
-        let tie = TieCell {
-            cell: id,
-            area,
-            low: tie_output(m, false),
-            high: tie_output(m, true),
-        };
-        let tie_class = matches!(
-            m.class,
-            MasterClass::Core | MasterClass::CoreTieHigh | MasterClass::CoreTieLow
-        );
-        if tie_class && (tie.low.is_some() || tie.high.is_some()) {
+        if let Some(tie) = tie_cell(id, m, d) {
             self.ties.push(tie);
             return;
         }
@@ -243,9 +224,8 @@ impl MatchLib {
     /// Reads the usable cells of `libs`.
     ///
     /// # Errors
-    /// `SYN0304` when no usable cell is an inverter. `SYN0301` when no usable cell is a
-    /// 2-input AND in any phase, or none is a 2-input XOR in any phase, because
-    /// [`MatchLib::estimate`] prices nodes by them. Every error found is returned.
+    /// `SYN0304` when no usable cell is an inverter. A library without a 2-input AND or XOR
+    /// class is accepted; [`MatchLib::estimate`] then has no price for it.
     pub fn new(libs: &LibSet, d: &DontUse) -> Result<MatchLib, Vec<Diagnostic>> {
         let mut f = Found::default();
         for i in 0..libs.cell_count() {
@@ -255,7 +235,7 @@ impl MatchLib {
                 continue;
             };
             if m.has_liberty && usable(m, d) {
-                f.add(id, m, area);
+                f.add(id, m, area, d);
             }
         }
         for v in f.classes.values_mut() {
@@ -274,37 +254,43 @@ impl MatchLib {
                 .map(|m| m.area)
         };
         let (and2, xor2) = (smallest(0b1000), smallest(0b0110));
-        let mut diags = Vec::new();
-        if f.inverter.is_none() {
-            diags.push(Diagnostic::new(
+        let Some(inverter) = f.inverter else {
+            return Err(vec![Diagnostic::new(
                 SYN0304,
                 "the libraries have no usable inverter: no cell with one input whose output is the negated input",
+            )]);
+        };
+        Ok(MatchLib {
+            classes: f.classes,
+            inverter,
+            flops: f.flops,
+            latches: f.latches,
+            clock_gates: f.clock_gates,
+            tristates: f.tristates,
+            ties: f.ties,
+            estimate: AreaEstimate {
+                and2_um2: and2,
+                xor2_um2: xor2,
+            },
+        })
+    }
+
+    /// Checks that some usable cell implements the function `tt` of `k` leaves, in any input
+    /// order and phase.
+    ///
+    /// # Errors
+    /// `SYN0301` when no cell does.
+    pub fn require(&self, tt: u64, k: u8) -> Result<(), Diagnostic> {
+        if self.matches(tt, k).is_empty() {
+            return Err(Diagnostic::new(
+                SYN0301,
+                format!(
+                    "no usable cell implements the function {:#x} of {k} inputs, in any input order or phase",
+                    tt & mask(k)
+                ),
             ));
         }
-        for (v, what) in [
-            (and2, "a 2-input AND in any phase (AND, NAND, OR or NOR)"),
-            (xor2, "a 2-input XOR or XNOR"),
-        ] {
-            if v.is_none() {
-                diags.push(Diagnostic::new(
-                    SYN0301,
-                    format!("no usable cell is {what}; the area estimate needs one"),
-                ));
-            }
-        }
-        match (f.inverter, and2, xor2) {
-            (Some(inverter), Some(and2_um2), Some(xor2_um2)) => Ok(MatchLib {
-                classes: f.classes,
-                inverter,
-                flops: f.flops,
-                latches: f.latches,
-                clock_gates: f.clock_gates,
-                tristates: f.tristates,
-                ties: f.ties,
-                estimate: AreaEstimate { and2_um2, xor2_um2 },
-            }),
-            _ => Err(diags),
-        }
+        Ok(())
     }
 
     /// The cells that implement the function `tt` of `k` leaves (1 to 6), smallest area
@@ -384,12 +370,11 @@ impl MatchLib {
     /// that output in `Master::pins`.
     #[must_use]
     pub fn tie(&self, value: bool) -> Option<(LibCellId, usize)> {
-        self.ties
-            .iter()
-            .find_map(|t| (if value { t.high } else { t.low }).map(|p| (t.cell, p)))
+        best_tie(&self.ties, value)
     }
 
-    /// The area of a 2-input AND and of a 2-input XOR, the smallest cell of each class.
+    /// The area of a 2-input AND and of a 2-input XOR, the smallest cell of each class. A class
+    /// with no usable cell has no price.
     #[must_use]
     pub fn estimate(&self) -> AreaEstimate {
         self.estimate
