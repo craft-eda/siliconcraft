@@ -1767,6 +1767,7 @@ uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
         for (uint64_t k = 0; k < leaves[l].from.size(); k++)
             owner[leaves[l].from[k]] = {static_cast<uint32_t>(l), static_cast<uint32_t>(k)};
     std::vector<uint32_t> pieces;
+    std::map<const Expression*, uint32_t> selUse;
     for (uint64_t q = 0; q < n;) {
         auto [l, k0] = owner[q];
         uint64_t run = 1;
@@ -1789,8 +1790,11 @@ uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
                 if (auto pr = partRun(op, lo, width)) {
                     pieces.push_back(*pr);
                 } else {
-                    pieces.push_back(pushUnsup(useAttr("stream:select", spanOf(op.sourceRange)),
-                                               ty, spanOf(op.sourceRange)));
+                    // One record for each select, not for each run.
+                    auto it = selUse.find(&op);
+                    if (it == selUse.end())
+                        it = selUse.emplace(&op, useAttr("stream:select", spanOf(op.sourceRange))).first;
+                    pieces.push_back(pushUnsup(it->second, ty, spanOf(op.sourceRange)));
                 }
                 q += run;
                 continue;
@@ -1889,7 +1893,9 @@ std::optional<uint32_t> Emitter::partRun(const Expression& op, uint32_t lo, uint
     if (!w || *w < 1 || startW > 62) return std::nullopt;
     bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
     int64_t delta = up ? static_cast<int64_t>(lo) : static_cast<int64_t>(lo) - *w + 1;
-    uint32_t sw = static_cast<uint32_t>(startW) + 2;
+    // The sum holds the start and an offset of at most 2^32 in magnitude: 33 bits or the start, and
+    // two more for the sign and the carry. At most 64 bits, so the constant fits a uint64_t.
+    uint32_t sw = std::max<uint32_t>(static_cast<uint32_t>(startW), 33) + 2;
     uint32_t wide = bitsType(sw, true, s.left().type->isFourState());
     auto ty = typeOf(*op.type);
     if (!ty) return std::nullopt;
@@ -1903,7 +1909,7 @@ std::optional<uint32_t> Emitter::partRun(const Expression& op, uint32_t lo, uint
                              jw.u64(start);
                          }, wide, sp),
                          wide});
-    uint64_t mask = (uint64_t{1} << sw) - 1;
+    uint64_t mask = sw >= 64 ? ~uint64_t{0} : (uint64_t{1} << sw) - 1;
     uint32_t off = pushConst(SVInt(sw, static_cast<uint64_t>(delta) & mask, true), wide, sp);
     uint32_t sum = push({Node::Plain,
                          simpleExpr("binary", [&](JsonWriter& jw) {

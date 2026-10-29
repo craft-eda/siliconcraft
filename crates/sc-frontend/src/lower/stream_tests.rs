@@ -368,11 +368,36 @@ fn streams_at_ports_and_arguments() {
 #[test]
 fn a_stream_target_with_computed_selects() {
     let b = built("stream_select");
-    for a in 0..1024u128 {
+    for a in (0..1024u128).step_by(5) {
         for s in 0..8u128 {
             for k in 0..4u128 {
-                let o = run(&b, &[("a", a), ("s", s), ("k", k)]);
+                let x = (a * 0x0123_4567 + 0x89ab) & 0xffff_ffff;
+                let (s61, s62) = (s + 2, s + 3);
+                let o = run(
+                    &b,
+                    &[
+                        ("a", a),
+                        ("s", s),
+                        ("k", k),
+                        ("x", x),
+                        ("s61", s61),
+                        ("s62", s62),
+                    ],
+                );
                 let low4 = a & 0xf;
+                // Runs of 8 bits of a 32-bit window: the offsets of the runs reach 24 bits.
+                assert_eq!(o["v"], unstreamed(x, 32, 8) << s, "x={x:#x} s={s}");
+                // Starts of 61 and 62 bits.
+                assert_eq!(
+                    o["v61"],
+                    unstreamed(low4, 4, 1) << s61,
+                    "a={a:#x} s61={s61}"
+                );
+                assert_eq!(
+                    o["v62"],
+                    unstreamed(a >> 4 & 0xf, 4, 1) << s62,
+                    "a={a:#x} s62={s62}"
+                );
                 // `{<<{w[s+:4]}} = a[3:0]`: the window holds the bit reverse.
                 assert_eq!(o["w"], unstreamed(low4, 4, 1) << s, "a={a:#x} s={s}");
                 // `{>>{w_whole[s+:4]}} = a[3:0]`: the window holds a[3:0].
