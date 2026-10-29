@@ -53,3 +53,7 @@ Forbidden, directly or through any crate: the frontend and the slang worker, the
 2. The source scan. It reads the `Cargo.toml` and every `.rs` file under `src`, `tests`, `benches` and `examples` of each group crate, comments and strings included. Every name of the form `sc_...` must be `sc_api`, `sc_core`, `sc_io`, `sc_db` or a group crate (in `sc-equiv-cert` only `sc_equiv_cert`). Every name of the form `sc-...`, which covers paths such as `crates/sc-...`, must name an allowed crate. An `include!`, `include_str!`, `include_bytes!` or `#[path]` must name a plain string literal that stays inside the crate.
 
 Tests seed a forbidden dependency, a dev-dependency, a path through an allowed crate and a forbidden `sc_` path, and require the check to fail.
+
+## Pages, in reading order
+
+1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.

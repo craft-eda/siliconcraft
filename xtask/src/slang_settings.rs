@@ -197,6 +197,165 @@ mod tests {
         Ok(())
     }
 
+    /// The diagnostics that the driver makes errors in the default compat mode and the worker
+    /// leaves as warnings: (slang code, driver option), read from `CompatSettings.cpp` and
+    /// `scripts/diagnostics.txt` of slang 12.1. `Redefinition` and `RedefinitionDifferentType`
+    /// are errors in the worker too and are not listed.
+    const WNO_ERROR: [(&str, &str); 39] = [
+        ("BadProceduralForce", "bad-procedural-force"),
+        ("BareAssociativePattern", "nonstandard-bare-assoc-pattern"),
+        ("CannotIndexScalar", "cannot-index-scalar"),
+        ("ClockVarTargetAssign", "clockvar-target-assign"),
+        ("ConcatWithStringInt", "string-int-concat"),
+        ("CrossIdentInBinsof", "cross-ident-in-binsof"),
+        ("DigitsLeadingUnderscore", "literal-leading-underscore"),
+        ("DPIPureTask", "dpi-pure-task"),
+        ("DuplicateDefinition", "duplicate-definition"),
+        ("DynamicNotProcedural", "dynamic-non-procedural"),
+        ("ForeachCallExpr", "foreach-call-expr"),
+        ("FormatEmptyArg", "format-empty-arg"),
+        ("FormatTooManyArgs", "format-too-many-args"),
+        (
+            "ImplicitNamedPortTypeMismatch",
+            "implicit-port-type-mismatch",
+        ),
+        ("IndexOOB", "index-oob"),
+        ("InitializerRequired", "initializer-required"),
+        ("MemberImplNotFound", "member-impl-not-found"),
+        ("MisplacedTrailingSeparator", "misplaced-trailing-separator"),
+        ("MixedVarAssigns", "mixed-var-assigns"),
+        ("MultipleAlwaysAssigns", "multiple-always-assigns"),
+        ("MultipleContAssigns", "multiple-cont-assigns"),
+        ("NonstandardConstraintBlock", "nonstandard-constraint-block"),
+        (
+            "NonstandardHierarchicalCross",
+            "nonstandard-hierarchical-cross",
+        ),
+        ("NonstandardInside", "nonstandard-inside"),
+        ("NonstandardStringConcat", "nonstandard-string-concat"),
+        ("PackageImportInClass", "package-import-in-class"),
+        ("ParameterDoesNotExist", "undefined-param-override"),
+        ("QualifiersOnOutOfBlock", "qualifiers-on-out-of-block"),
+        ("RangeOOB", "range-oob"),
+        ("RangeSelectReversed", "range-select-reversed"),
+        ("RangeWidthOOB", "range-width-oob"),
+        ("RefArgAutomaticFunc", "ref-arg-automatic"),
+        ("RefArgForkJoin", "ref-arg-in-fork-join"),
+        ("SolveBeforeDisallowed", "nested-solve-before"),
+        ("SpecifyPathConditionExpr", "specify-condition-expr"),
+        ("SplitDistWeightOp", "split-distweight-op"),
+        ("StringConstraintExpr", "string-in-constraint"),
+        ("UnknownSystemName", "unknown-sys-name"),
+        ("VirtualArgNameMismatch", "virtual-arg-name-mismatch"),
+    ];
+
+    /// The cells of `page` that are exactly one code span, in the first column of a table row.
+    fn first_cells(page: &str) -> Vec<String> {
+        page.lines()
+            .filter_map(|l| l.strip_prefix("| `"))
+            .filter_map(|l| l.split_once("` |").map(|(c, _)| c.to_string()))
+            .collect()
+    }
+
+    /// The code spans of the row after the header "Driver options".
+    fn wno_error_names(page: &str) -> Vec<String> {
+        let row = page
+            .lines()
+            .map(str::trim_start)
+            .skip_while(|l| *l != "| Driver options |")
+            .nth(2)
+            .unwrap_or("");
+        row.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect()
+    }
+
+    /// The rows of the page against what the worker reads: both ways.
+    fn check_rows(request: &str, main: &str, page: &str) -> Result<(), String> {
+        // The parser reads 7 members of the bundle (`unit`, `sources`, `headers`,
+        // `include_dirs`, `defines`, `top`, `params`), 5 options and 12 limits. Not counted:
+        // the envelope (`format`, `version`), the two containers (`options`, `limits`) and the
+        // members of the entries of `sources`, `headers`, `defines` and `params`, which the
+        // rows of those four describe.
+        let mut members = request_members(request);
+        members.retain(|n| {
+            ![
+                "format", "version", "options", "limits", "path", "text", "name", "value",
+            ]
+            .contains(&n.as_str())
+        });
+        if members.len() != 24 {
+            return Err(format!("the request members are {members:?}, not 24"));
+        }
+        let cells = first_cells(page);
+        let rows: std::collections::BTreeSet<&str> = cells
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'))
+            .collect();
+        for m in &members {
+            if !rows.contains(m.as_str()) {
+                return Err(format!(
+                    "the request member `{m}` has no row in slang-settings.md"
+                ));
+            }
+        }
+        for r in &rows {
+            if !members.iter().any(|m| m == r) {
+                return Err(format!(
+                    "the row `{r}` names a request member the worker does not read"
+                ));
+            }
+        }
+
+        // The translate-off formats of `kTranslateOff`.
+        let table = main
+            .split("kTranslateOff[][3] = {")
+            .nth(1)
+            .and_then(|s| s.split("};").next())
+            .ok_or("no kTranslateOff table")?;
+        let mut formats = Vec::new();
+        for line in table.lines().filter(|l| l.contains('{')) {
+            let words: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            if words.len() != 3 {
+                return Err(format!("odd kTranslateOff row {line}"));
+            }
+            formats.push(words.join(","));
+        }
+        if formats.len() != 6 {
+            return Err(format!(
+                "the worker has {} translate-off formats, not 6",
+                formats.len()
+            ));
+        }
+        for f in &formats {
+            if !page.contains(&format!("| `{f}` | `--translate-off-format {f}` |")) {
+                return Err(format!("no row for the translate-off format `{f}`"));
+            }
+        }
+        for c in &cells {
+            if c.matches(',').count() == 2 && !c.contains('-') && !formats.iter().any(|f| f == c) {
+                return Err(format!(
+                    "the row `{c}` names a translate-off format the worker does not have"
+                ));
+            }
+        }
+
+        // The severity options against the list read from the slang source.
+        let mut want: Vec<&str> = WNO_ERROR.iter().map(|(_, o)| *o).collect();
+        want.sort_unstable();
+        let mut have = wno_error_names(page);
+        have.sort_unstable();
+        if have != want {
+            return Err(format!(
+                "the -Wno-error options of the page are {have:?}, not {want:?}"
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn slang_settings_page_has_every_worker_option() {
         let request = read("workers/slang/src/request.cpp");
@@ -204,42 +363,9 @@ mod tests {
         let emit = read("workers/slang/src/emit.cpp");
         let page = page();
 
-        // The parser reads 7 members of the bundle (`unit`, `sources`, `headers`,
-        // `include_dirs`, `defines`, `top`, `params`), 5 options and 12 limits. Not counted:
-        // the envelope (`format`, `version`), the two containers (`options`, `limits`) and the
-        // members of the entries of `sources`, `headers`, `defines` and `params`, which the
-        // rows of those four describe.
-        let mut members = request_members(&request);
-        members.retain(|n| {
-            ![
-                "format", "version", "options", "limits", "path", "text", "name", "value",
-            ]
-            .contains(&n.as_str())
-        });
-        assert_eq!(members.len(), 24, "the request members are {members:?}");
-        for m in &members {
-            assert!(
-                page.contains(&format!("| `{m}` |")),
-                "the request member `{m}` has no row in slang-settings.md"
-            );
+        if let Err(e) = check_rows(&request, &main, &page) {
+            panic!("{e}");
         }
-
-        // The six translate-off formats of `kTranslateOff`.
-        let table = main
-            .split("kTranslateOff[][3] = {")
-            .nth(1)
-            .and_then(|s| s.split("};").next())
-            .expect("the kTranslateOff table");
-        let mut formats = 0;
-        for line in table.lines().filter(|l| l.contains('{')) {
-            let words: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-            assert_eq!(words.len(), 3, "{line}");
-            let flag = format!("--translate-off-format {}", words.join(","));
-            assert!(page.contains(&flag), "no row for `{flag}`");
-            formats += 1;
-        }
-        assert_eq!(formats, 6, "the worker has six translate-off formats");
-
         // The default flag of `CompilationOptions` that the worker keeps: nothing may replace
         // the flags.
         assert!(
@@ -247,10 +373,46 @@ mod tests {
             "main.cpp replaces the default flags"
         );
         assert!(page.contains("--allow-toplevel-iface-ports"));
-
         if let Err(e) = check(&main, &emit, &page) {
             panic!("{e}");
         }
+    }
+
+    #[test]
+    fn slang_settings_rows_fail_when_stale_or_missing() {
+        let request = read("workers/slang/src/request.cpp");
+        let main = read("workers/slang/src/main.cpp");
+        let page = page();
+        assert_eq!(check_rows(&request, &main, &page), Ok(()));
+        // A row for a limit the worker no longer reads.
+        let stale = page.replace("| `error_limit` |", "| `error_limit_old` |");
+        let e = check_rows(&request, &main, &stale).unwrap_err();
+        assert!(e.contains("error_limit"), "{e}");
+        // A row for a member the worker does not read at all.
+        let extra = page.replace("| `top` |", "| `top` |\n| `ghost` |");
+        let e = check_rows(&request, &main, &extra).unwrap_err();
+        assert!(e.contains("ghost"), "{e}");
+        // A request that no longer reads `top` leaves a stale row.
+        let fewer = request.replace("\"top\"", "\"toq\"");
+        assert!(check_rows(&fewer, &main, &page).is_err());
+        // A format the worker has dropped, and one the page has dropped.
+        let dropped = main.replace("{\"xilinx\", \"translate_off\", \"translate_on\"},", "");
+        assert_ne!(dropped, main);
+        let e = check_rows(&request, &dropped, &page).unwrap_err();
+        assert!(e.contains("5") || e.contains("xilinx"), "{e}");
+        let no_row = page.replace(
+            "| `xilinx,translate_off,translate_on` |",
+            "| `xilinx,translate_off,translate_onn` |",
+        );
+        let e = check_rows(&request, &main, &no_row).unwrap_err();
+        assert!(e.contains("xilinx"), "{e}");
+        // A deleted and an altered -Wno-error option.
+        let deleted = page.replace("`index-oob`, ", "");
+        let e = check_rows(&request, &main, &deleted).unwrap_err();
+        assert!(e.contains("-Wno-error"), "{e}");
+        let altered = page.replace("`range-oob`", "`range-oobb`");
+        let e = check_rows(&request, &main, &altered).unwrap_err();
+        assert!(e.contains("-Wno-error"), "{e}");
     }
 
     #[test]

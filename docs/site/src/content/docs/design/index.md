@@ -1,6 +1,6 @@
 ---
 title: Design decisions
-description: How the tool is built, as seven groups of decision records.
+description: How the tool is built, as eight groups of decision records.
 ---
 
 Each page under this section records one design decision as it stands now:
@@ -47,7 +47,8 @@ Solid arrows carry design data. Dotted arrows are the checkpoint that each step 
 1. [Platform and database](/design/platform/): the design tables, names, extensions and worker processes that every other group builds on.
 2. [Formats and IO](/design/formats-and-io/): the readers and writers for netlists, placements, constraints and parasitics.
 3. [Frontend and synthesis](/design/frontend-and-synthesis/): RTL to Word IR, the Bit IR, and the reference flow that the results are compared with.
-4. [Library and delay](/design/library-and-delay/): the compiled library, library sets and the cell delay model.
-5. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
-6. [Floorplan and placement](/design/floorplan-and-placement/): the die, global placement, legalisation and detailed placement.
-7. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the interactive shell and the terminal dashboard.
+4. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.
+5. [Library and delay](/design/library-and-delay/): the compiled library, library sets and the cell delay model.
+6. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
+7. [Floorplan and placement](/design/floorplan-and-placement/): the die, global placement, legalisation and detailed placement.
+8. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the interactive shell and the terminal dashboard.

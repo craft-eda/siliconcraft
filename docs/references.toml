@@ -583,7 +583,7 @@ note = "Repository YosysHQ/eqy, docs/source (config.rst, strategies.rst, xprop.r
 authors = ["Michael Popoloski"]
 title = "slang: SystemVerilog compiler and language services, command line reference"
 url = "https://sv-lang.com/command-line-ref.html"
-note = "Repository MikePopoloski/slang at v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05: docs/command-line-ref.dox (sections Compatibility and Elaboration), source/driver/CompatSettings.cpp, source/driver/Driver.cpp and source/ast/Compilation.cpp."
+note = "Repository MikePopoloski/slang at v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05: docs/command-line-ref.dox (sections Compatibility and Elaboration), source/driver/CompatSettings.cpp, source/driver/Driver.cpp, source/ast/Compilation.cpp, include/slang/ast/Compilation.h and scripts/diagnostics.txt."
 
 [sv-elab]
 authors = ["Martin Povišer"]

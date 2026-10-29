@@ -96,3 +96,15 @@ None of these changes the elaborated design. They are listed so that nobody look
   A design that raises one of these is accepted by the worker with a warning, so a driver error from one of them is not a refusal reason of the frontend.
 - The worker exits with 0 when slang reports errors and sends them as diagnostics. The driver exits with a failure code. The equivalence check treats any slang error as a refusal.
 - The worker writes a note for each option that is on (`CompatModeApplied`, `UseBeforeDeclareAllowed`, `DefaultTimeScaleApplied`, `TranslateOffApplied`, `SynthesisDefineApplied`). The driver has none.
+
+## Evidence
+
+- The flags and their meaning are the command line reference of slang v12.1 [@slang-docs]. Each flag was checked against `slang --help` of the pinned build and against `source/driver/Driver.cpp`, `source/driver/CompatSettings.cpp` and `scripts/diagnostics.txt` of the same release [@slang-docs].
+- The settings of the worker are those of `workers/slang/src/main.cpp`, `request.cpp` and `emit.cpp`. A test of `xtask` (`slang_settings`) reads these files and fails when a request member, a limit, a translate-off format, a field set on a slang option bag, a compilation flag or a severity setting has no row, when a row names something the worker no longer has, and when the list of `-Wno-error` options differs from the one read from the slang source.
+- The mapping was not measured by running both sides; it is a reading of the two code paths. The equivalence check compares the design that the driver elaborates with the one the frontend lowers, so a wrong row shows as a disagreement on a design, not as a silent pass.
+
+## Revisit when
+
+- The slang pin changes: the help, `Driver.cpp`, the compat lists and the defaults of `CompilationOptions` are read again, and the rows and the `-Wno-error` list follow.
+- The worker sets another option or severity: the row is added in the same commit.
+- The equivalence check gains a way to read the elaborated design that does not go through the driver: the driver column then states the effect in that interface.

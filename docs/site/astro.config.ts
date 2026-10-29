@@ -84,7 +84,6 @@ export default defineConfig({
                 "design/frontend-and-synthesis/pinned-designs",
                 "design/frontend-and-synthesis/benchmark-corpus",
                 "design/frontend-and-synthesis/equivalence",
-                "design/equivalence-check/slang-settings",
               ],
             },
             {
