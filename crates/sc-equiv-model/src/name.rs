@@ -1,0 +1,448 @@
+//! Declared names of signals and registers, following the name grammar of the Word text form
+//! ("Names of registers" in `formats/word-text.md`).
+//!
+//! ```text
+//! regname  = item , { "," , item } ;
+//! item     = { piece , "." } , piece ;
+//! piece    = ident , { selector } ;
+//! selector = "[" , int , "]" | "[" , int , ":" , int , "]" ;
+//! ident    = identpart , { identpart } ;
+//! identpart = plain | "\" , anychar ;
+//! plain    = any character except "\" "," "." "[" "]" ;
+//! ```
+//!
+//! A [`DeclName`] is one item; a [`RegName`] is the comma list. The identifier is kept as
+//! written, backslashes included, because the label of a bit is the text of the item as written.
+//! The page lets a reader refuse a range selector on a piece that is not the last one of an
+//! item (those carry single indexes only); this reader does.
+
+use std::fmt::{self, Write as _};
+
+/// A selector of a piece: one index or a range from the most significant to the least
+/// significant index of the declared dimension.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Selector {
+    /// `[i]`.
+    Index(i64),
+    /// `[msb:lsb]`; `msb` may be below `lsb` for an ascending declaration.
+    Range {
+        /// The first index, for the most significant bit.
+        msb: i64,
+        /// The second index, for the least significant bit.
+        lsb: i64,
+    },
+}
+
+impl Selector {
+    /// The number of indexes the selector names, `|msb - lsb| + 1` for a range; `None` when
+    /// that does not fit 64 bits (the range from `i64::MIN` to `i64::MAX` holds 2^64 indexes).
+    #[must_use]
+    pub fn len(&self) -> Option<u64> {
+        match *self {
+            Selector::Index(_) => Some(1),
+            Selector::Range { msb, lsb } => {
+                u64::try_from(i128::from(msb).abs_diff(i128::from(lsb)) + 1).ok()
+            }
+        }
+    }
+
+    /// Never empty: a selector names at least one index.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// The `k`-th index from the most significant one (`k < len()`).
+    fn nth(&self, k: u64) -> i64 {
+        match *self {
+            Selector::Index(i) => i,
+            Selector::Range { msb, lsb } => {
+                let step = i128::from(k);
+                let v = if msb >= lsb {
+                    i128::from(msb) - step
+                } else {
+                    i128::from(msb) + step
+                };
+                // k < len, so v stays between msb and lsb and fits i64.
+                i64::try_from(v).unwrap_or(i64::MAX)
+            }
+        }
+    }
+}
+
+impl fmt::Display for Selector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Selector::Index(i) => write!(f, "[{i}]"),
+            Selector::Range { msb, lsb } => write!(f, "[{msb}:{lsb}]"),
+        }
+    }
+}
+
+/// One level of a hierarchical name: an identifier as written and its selectors.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NamePiece {
+    /// The identifier text as written, backslash quotes included.
+    pub prefix: String,
+    /// The selectors, in order.
+    pub selectors: Vec<Selector>,
+    /// The text of the piece when it is not the canonical rendering of `prefix` and
+    /// `selectors` (a number written with leading zeros, `g[007]`). The label of a bit keeps the
+    /// leading pieces as written.
+    pub written: Option<String>,
+}
+
+impl fmt::Display for NamePiece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(text) = &self.written {
+            return f.write_str(text);
+        }
+        f.write_str(&self.prefix)?;
+        self.selectors.iter().try_for_each(|s| write!(f, "{s}"))
+    }
+}
+
+/// Why a name was refused.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NameError {
+    /// The byte offset in the text where the problem was found.
+    pub pos: usize,
+    /// What is wrong.
+    pub message: String,
+}
+
+impl fmt::Display for NameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "bad declared name at byte {}: {}",
+            self.pos, self.message
+        )
+    }
+}
+
+impl std::error::Error for NameError {}
+
+/// The declared name of the bits of one variable or part of it: one item of a register name.
+///
+/// The selectors of the last piece are the dimension selectors that give the bits.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeclName {
+    /// The pieces joined by `.`; never empty.
+    pub pieces: Vec<NamePiece>,
+}
+
+/// The comma list of items that names the bits of a register, latch or clock gate. The first
+/// item holds the most significant bits.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RegName(pub Vec<DeclName>);
+
+struct Parser<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl Parser<'_> {
+    fn err<T>(&self, message: impl Into<String>) -> Result<T, NameError> {
+        Err(NameError {
+            pos: self.pos,
+            message: message.into(),
+        })
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.text[self.pos..].chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+
+    fn ident(&mut self) -> Result<String, NameError> {
+        let start = self.pos;
+        while let Some(c) = self.peek() {
+            match c {
+                '\\' => {
+                    self.bump();
+                    // A backslash quotes the next character; a trailing one quotes nothing and
+                    // belongs to the identifier.
+                    self.bump();
+                }
+                ',' | '.' | '[' | ']' => break,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        if self.pos == start {
+            return self.err("empty identifier");
+        }
+        Ok(self.text[start..self.pos].to_owned())
+    }
+
+    fn int(&mut self) -> Result<i64, NameError> {
+        let start = self.pos;
+        if self.peek() == Some('-') {
+            self.bump();
+        }
+        let digits = self.pos;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.bump();
+        }
+        if self.pos == digits {
+            self.pos = start;
+            return self.err("expected a decimal number");
+        }
+        if let Ok(v) = self.text[start..self.pos].parse::<i64>() {
+            Ok(v)
+        } else {
+            self.pos = start;
+            self.err("number does not fit a signed 64-bit integer")
+        }
+    }
+
+    fn selector(&mut self) -> Result<Selector, NameError> {
+        self.bump(); // '['
+        let first = self.int()?;
+        let sel = match self.peek() {
+            Some(']') => Selector::Index(first),
+            Some(':') => {
+                self.bump();
+                let second = self.int()?;
+                if self.peek() != Some(']') {
+                    return self.err("expected `]`");
+                }
+                Selector::Range {
+                    msb: first,
+                    lsb: second,
+                }
+            }
+            _ => return self.err("expected `]` or `:`"),
+        };
+        self.bump(); // ']'
+        Ok(sel)
+    }
+
+    fn piece(&mut self) -> Result<NamePiece, NameError> {
+        let start = self.pos;
+        let prefix = self.ident()?;
+        let mut selectors = Vec::new();
+        while self.peek() == Some('[') {
+            selectors.push(self.selector()?);
+        }
+        let mut piece = NamePiece {
+            prefix,
+            selectors,
+            written: None,
+        };
+        let text = &self.text[start..self.pos];
+        if piece.to_string() != text {
+            piece.written = Some(text.to_owned());
+        }
+        Ok(piece)
+    }
+
+    fn item(&mut self) -> Result<DeclName, NameError> {
+        let mut pieces = vec![self.piece()?];
+        while self.peek() == Some('.') {
+            self.bump();
+            pieces.push(self.piece()?);
+        }
+        let last = pieces.len() - 1;
+        for p in &pieces[..last] {
+            if p.selectors
+                .iter()
+                .any(|s| matches!(s, Selector::Range { .. }))
+            {
+                return self.err(format!(
+                    "piece `{p}` is not the last piece of its item and has a range selector"
+                ));
+            }
+        }
+        Ok(DeclName { pieces })
+    }
+}
+
+fn width_of(selectors: &[Selector]) -> Option<u64> {
+    selectors
+        .iter()
+        .try_fold(1u64, |acc, s| acc.checked_mul(s.len()?))
+}
+
+impl DeclName {
+    /// Reads one item.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`NameError`] for an empty name, an empty identifier, a malformed or
+    /// overflowing selector, a range selector on a piece that is not the last one, a comma that
+    /// is not quoted, or text after the last selector.
+    pub fn parse(text: &str) -> Result<DeclName, NameError> {
+        let mut p = Parser { text, pos: 0 };
+        if text.is_empty() {
+            return p.err("empty name");
+        }
+        let item = p.item()?;
+        match p.peek() {
+            None => Ok(item),
+            Some(',') => p.err("a comma list is a register name, not one item"),
+            Some(c) => p.err(format!("unexpected `{c}`")),
+        }
+    }
+
+    /// The number of bits the item holds, the product of the lengths of the selectors of the
+    /// last piece. `None` when the product does not fit 64 bits.
+    #[must_use]
+    pub fn width(&self) -> Option<u64> {
+        self.pieces.last().and_then(|p| width_of(&p.selectors))
+    }
+
+    /// The absolute declared name of value bit `i` (bit 0 is the least significant), or `None`
+    /// when `i` is not below [`DeclName::width`]. The last selector changes fastest and each
+    /// range runs from its first to its second index; bit 0 is the last position of the item.
+    #[must_use]
+    pub fn try_bit(&self, i: u64) -> Option<String> {
+        let width = self.width()?;
+        if i >= width {
+            return None;
+        }
+        // Position counted from the most significant bit of the item.
+        let mut rest = width - 1 - i;
+        let last = self.pieces.last()?;
+        let mut stride = width;
+        let mut indexes = Vec::with_capacity(last.selectors.len());
+        for s in &last.selectors {
+            stride /= s.len()?;
+            indexes.push(s.nth(rest / stride));
+            rest %= stride;
+        }
+        let mut out = String::new();
+        for p in &self.pieces[..self.pieces.len() - 1] {
+            out.push_str(&p.to_string());
+            out.push('.');
+        }
+        out.push_str(&last.prefix);
+        for k in indexes {
+            let _ = write!(out, "[{k}]");
+        }
+        Some(out)
+    }
+
+    /// The absolute declared name of value bit `i`; see [`DeclName::try_bit`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `i` is not below [`DeclName::width`]; a caller checks the width first.
+    #[must_use]
+    pub fn bit(&self, i: u64) -> String {
+        self.try_bit(i)
+            .unwrap_or_else(|| panic!("bit {i} is outside the {:?} bits of `{self}`", self.width()))
+    }
+}
+
+impl fmt::Display for DeclName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (k, p) in self.pieces.iter().enumerate() {
+            if k > 0 {
+                f.write_str(".")?;
+            }
+            write!(f, "{p}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for DeclName {
+    type Err = NameError;
+
+    fn from_str(s: &str) -> Result<Self, NameError> {
+        DeclName::parse(s)
+    }
+}
+
+impl RegName {
+    /// Reads a comma list of items.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`NameError`] for an empty name, an empty item and every error of
+    /// [`DeclName::parse`].
+    pub fn parse(text: &str) -> Result<RegName, NameError> {
+        let mut p = Parser { text, pos: 0 };
+        if text.is_empty() {
+            return p.err("empty name");
+        }
+        let mut items = vec![p.item()?];
+        loop {
+            match p.peek() {
+                None => return Ok(RegName(items)),
+                Some(',') => {
+                    p.bump();
+                    items.push(p.item()?);
+                }
+                Some(c) => return p.err(format!("unexpected `{c}`")),
+            }
+        }
+    }
+
+    /// The number of bits the list holds, or `None` when it does not fit 64 bits.
+    #[must_use]
+    pub fn width(&self) -> Option<u64> {
+        self.0
+            .iter()
+            .try_fold(0u64, |acc, d| acc.checked_add(d.width()?))
+    }
+
+    /// The declared name of value bit `i` across the list, or `None` when `i` is not below
+    /// [`RegName::width`]. The first item holds the most significant bits, so bit `b` of a
+    /// register of `W` bits has the label of position `W - 1 - b` in the list of all labels.
+    #[must_use]
+    pub fn try_bit(&self, i: u64) -> Option<String> {
+        let width = self.width()?;
+        if i >= width {
+            return None;
+        }
+        let mut pos = width - 1 - i;
+        for item in &self.0 {
+            let w = item.width()?;
+            if pos < w {
+                return item.try_bit(w - 1 - pos);
+            }
+            pos -= w;
+        }
+        None
+    }
+
+    /// The declared name of value bit `i` across the list; see [`RegName::try_bit`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `i` is not below [`RegName::width`]; a caller checks the width first.
+    #[must_use]
+    pub fn bit(&self, i: u64) -> String {
+        self.try_bit(i)
+            .unwrap_or_else(|| panic!("bit {i} is outside the {:?} bits of `{self}`", self.width()))
+    }
+}
+
+impl fmt::Display for RegName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (k, d) in self.0.iter().enumerate() {
+            if k > 0 {
+                f.write_str(",")?;
+            }
+            write!(f, "{d}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for RegName {
+    type Err = NameError;
+
+    fn from_str(s: &str) -> Result<Self, NameError> {
+        RegName::parse(s)
+    }
+}

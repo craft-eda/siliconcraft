@@ -17,3 +17,10 @@ Layer 3, see `xtask/layers.toml`. The equivalence model: the IR, the x rules, bi
 - `nix develop -c cargo nextest run -p sc-equiv-model`
 - It never uses `sc-equiv-search`. Feature `mutation-controls` turns on the seeded rule mutations, for the mutation control tests only.
 - Design pages: `design/equivalence-check/index.md`.
+
+## Encodings and rules
+
+- Two encodings: `Dual` (gold: a value literal and an x literal per bit, IEEE 1800 four-state tables) and `Two` (impl: two-valued, the x literal is `Lit::FALSE`, every x source is a free value).
+- Propagation is exact per the rule of the semantics page, never more and never less x. `Rules::exact()` is the only rule set that ships.
+- Feature `mutation-controls` turns on `Rules::mutated(Mutation)` for the mutation control tests. It is enabled only through dev-dependency edges (Task 24 checks it), never by a normal dependency of `sc-equiv` or `sc-app`.
+- `verify` raises `EQV0301` to `EQV0310`. The blasters in `src/blast/` raise no codes; they return a `Refusal`.

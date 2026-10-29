@@ -1,1 +1,467 @@
 //! The equivalence model IR.
+//!
+//! A [`Model`] keeps its hierarchy until the miter. A [`Module`] is a table of signals
+//! ([`Sig`]) with width, and the things that drive them: input ports, combinational [`Node`]s,
+//! registers, latches, clock gates and instances. Every signal has exactly one driver and a
+//! value in every step; [`crate::verify::verify`] checks it.
+//!
+//! The semantics of the ops are IEEE 1800 four-state semantics in the dual encoding (a value
+//! rail and an x rail per bit); the blasters give the rules, this file only names the ops.
+
+use std::fmt;
+
+pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
+
+/// A module of a model, by position in [`Model::modules`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ModuleId(pub u32);
+
+/// A signal of a module, by position in [`Module::sigs`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SigId(pub u32);
+
+impl SigId {
+    /// The position as an index.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl ModuleId {
+    /// The position as an index.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One bit of a four-state value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Bit4 {
+    /// 0.
+    Zero,
+    /// 1.
+    One,
+    /// Unknown.
+    X,
+    /// High impedance.
+    Z,
+}
+
+impl Bit4 {
+    /// The character of the bit in a binary literal: `0`, `1`, `x` or `z`.
+    #[must_use]
+    pub fn to_char(self) -> char {
+        match self {
+            Bit4::Zero => '0',
+            Bit4::One => '1',
+            Bit4::X => 'x',
+            Bit4::Z => 'z',
+        }
+    }
+}
+
+/// A four-state constant. Bit 0 is the least significant bit.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Bits4(Vec<Bit4>);
+
+impl Bits4 {
+    /// A constant from its bits, bit 0 first.
+    #[must_use]
+    pub fn new(bits: Vec<Bit4>) -> Bits4 {
+        Bits4(bits)
+    }
+
+    /// `width` copies of `bit`.
+    #[must_use]
+    pub fn repeat(bit: Bit4, width: u32) -> Bits4 {
+        Bits4(vec![bit; width as usize])
+    }
+
+    /// The low `width` bits of `value`, zero extended past bit 63.
+    #[must_use]
+    pub fn from_u64(width: u32, value: u64) -> Bits4 {
+        Bits4(
+            (0..width)
+                .map(|i| {
+                    if i < 64 && value >> i & 1 == 1 {
+                        Bit4::One
+                    } else {
+                        Bit4::Zero
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The number of bits.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        u32::try_from(self.0.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The bits, bit 0 first.
+    #[must_use]
+    pub fn bits(&self) -> &[Bit4] {
+        &self.0
+    }
+
+    /// Whether no bit is x or z.
+    #[must_use]
+    pub fn is_two_valued(&self) -> bool {
+        self.0.iter().all(|b| matches!(b, Bit4::Zero | Bit4::One))
+    }
+}
+
+impl fmt::Display for Bits4 {
+    /// `<width>'b` and the bits, most significant first.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}'b", self.0.len())?;
+        self.0
+            .iter()
+            .rev()
+            .try_for_each(|b| write!(f, "{}", b.to_char()))
+    }
+}
+
+/// Direction of a port or an instance connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    /// Into the module.
+    In,
+    /// Out of the module.
+    Out,
+}
+
+/// The active clock edge of a register.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    /// Rising.
+    Pos,
+    /// Falling.
+    Neg,
+}
+
+/// The active level of a reset or a latch enable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    /// Active while 1.
+    High,
+    /// Active while 0.
+    Low,
+}
+
+/// How a dynamic slice counts from its index operand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Base {
+    /// `v[i +: width]`: the index names the lowest bit read.
+    Up,
+    /// `v[i -: width]`: the index names the highest bit read.
+    Down,
+}
+
+/// The source form of a mux. The form only selects the mutation hook of the rules; every form
+/// uses the same merge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SelectForm {
+    /// `c ? a : b`.
+    Cond,
+    /// `if (c) a else b`.
+    If,
+    /// A `case` statement.
+    Case,
+    /// A `unique` selection.
+    Unique,
+    /// A `priority` selection.
+    Priority,
+}
+
+/// An operation of a combinational node.
+///
+/// Operand order of [`Node::args`] is given per op. Widths are checked by
+/// [`crate::verify::verify`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Op {
+    /// A constant (no operands).
+    Const(Bits4),
+    /// Bitwise not (1 operand).
+    Not,
+    /// Bitwise and (2 operands of equal width).
+    And,
+    /// Bitwise or (2 operands of equal width).
+    Or,
+    /// Bitwise xor (2 operands of equal width).
+    Xor,
+    /// Bitwise xnor (2 operands of equal width).
+    Xnor,
+    /// Reduction and (1 operand, 1 bit result).
+    RedAnd,
+    /// Reduction or (1 operand, 1 bit result).
+    RedOr,
+    /// Reduction xor (1 operand, 1 bit result).
+    RedXor,
+    /// Reduction nand (1 operand, 1 bit result).
+    RedNand,
+    /// Reduction nor (1 operand, 1 bit result).
+    RedNor,
+    /// Reduction xnor (1 operand, 1 bit result).
+    RedXnor,
+    /// Logical not (1 operand of any width, 1 bit result).
+    LogNot,
+    /// Logical and (2 operands of any width, 1 bit result).
+    LogAnd,
+    /// Logical or (2 operands of any width, 1 bit result).
+    LogOr,
+    /// Addition (2 operands of equal width).
+    Add,
+    /// Subtraction (2 operands of equal width).
+    Sub,
+    /// Negation (1 operand).
+    Neg,
+    /// Multiplication (2 operands of equal width, result of that width).
+    Mul,
+    /// Division (2 operands of equal width).
+    Div {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Remainder (2 operands of equal width).
+    Mod {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Less than (2 operands of equal width, 1 bit result).
+    Lt {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Less or equal (2 operands of equal width, 1 bit result).
+    Le {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Greater than (2 operands of equal width, 1 bit result).
+    Gt {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Greater or equal (2 operands of equal width, 1 bit result).
+    Ge {
+        /// Whether the operands are signed.
+        signed: bool,
+    },
+    /// Logical equality `==` (2 operands of equal width, 1 bit result).
+    Eq,
+    /// Logical inequality `!=`.
+    Ne,
+    /// Case equality `===`.
+    CaseEq,
+    /// Case inequality `!==`.
+    CaseNe,
+    /// Wildcard equality `==?`; the second operand holds the wildcards.
+    WildEq,
+    /// Wildcard inequality `!=?`.
+    WildNe,
+    /// Shift left (operands: value, amount; the amount has any width; result of the value width).
+    Shl,
+    /// Logical shift right (operands: value, amount).
+    Shr,
+    /// Arithmetic shift right (operands: value, amount).
+    AShr,
+    /// Concatenation (at least 1 operand; the first operand holds the most significant bits).
+    Concat,
+    /// Replication of the operand this many times.
+    Repl(u32),
+    /// A constant slice `lo +: width` of the operand.
+    Slice {
+        /// The lowest bit read.
+        lo: u32,
+        /// The number of bits.
+        width: u32,
+    },
+    /// A dynamic slice (operands: value, index). A part outside the value, and an index with an
+    /// x bit, read x.
+    DynSlice {
+        /// The number of bits.
+        width: u32,
+        /// How the index counts.
+        base: Base,
+    },
+    /// Extension of the operand to a larger width.
+    Ext {
+        /// Whether the operand is sign extended (zero extended otherwise).
+        signed: bool,
+        /// The result width.
+        width: u32,
+    },
+    /// A selection (operands: selector of any width, then-value, else-value of equal width).
+    Mux {
+        /// The source form.
+        form: SelectForm,
+    },
+    /// A tristate driver: the value `d` while `en` is 1. It has no operands; the signals `en`
+    /// (1 bit) and `d` are named in the op.
+    Tristate {
+        /// The enable.
+        en: SigId,
+        /// The driven value.
+        d: SigId,
+    },
+    /// A fresh free value in every step (no operands). Used on the implementation side only.
+    Free,
+}
+
+/// A combinational node: `out = op(args)`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Node {
+    /// The operation.
+    pub op: Op,
+    /// The operands, in the order the op states.
+    pub args: Vec<SigId>,
+    /// The signal the node drives.
+    pub out: SigId,
+}
+
+/// A signal: a width and, when it has a declared name, that name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Sig {
+    /// The number of bits, at least 1.
+    pub width: u32,
+    /// The declared name, when the signal has one.
+    pub name: Option<DeclName>,
+}
+
+/// A port of a module. An input port drives its signal; an output port reads it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Port {
+    /// The declared name; ports of a module and the connections of its instances are paired by
+    /// the text of this name.
+    pub name: DeclName,
+    /// The direction.
+    pub dir: Dir,
+    /// The signal.
+    pub sig: SigId,
+}
+
+/// A register.
+///
+/// Without `init` the dual model starts it at x and the two-valued model starts it with a free
+/// value. `init` comes only from a documented initial value.
+///
+/// Control order, highest priority first: the asynchronous reset (an x on it merges the reset
+/// value with the held or next value), then the synchronous reset, then the enable. The
+/// synchronous reset takes effect at the next step whether or not `en` is active, and `en` is
+/// ignored while the synchronous reset is active. A mapper puts a reset in `sync_rst` only when
+/// the RTL has this order; when the RTL lets the enable gate the reset, the reset belongs in
+/// `d` instead.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Reg {
+    /// The declared names of the bits; an empty list means the register has no declared name.
+    pub name: RegName,
+    /// The clock (1 bit).
+    pub clk: SigId,
+    /// The active edge.
+    pub edge: Edge,
+    /// The next value.
+    pub d: SigId,
+    /// The enable (1 bit); the register holds while it is 0 and no reset is active.
+    pub en: Option<SigId>,
+    /// A synchronous reset (1 bit) and the value it loads.
+    pub sync_rst: Option<(SigId, Bits4)>,
+    /// An asynchronous reset (1 bit), its active level and the value it loads.
+    pub async_rst: Option<(SigId, Level, Bits4)>,
+    /// The documented initial value.
+    pub init: Option<Bits4>,
+    /// The stored value.
+    pub q: SigId,
+}
+
+/// A latch, transparent while its enable has the active level.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Latch {
+    /// The declared names of the bits; an empty list means no declared name.
+    pub name: RegName,
+    /// The enable (1 bit).
+    pub en: SigId,
+    /// The active level of the enable.
+    pub en_level: Level,
+    /// The input.
+    pub d: SigId,
+    /// The stored value.
+    pub q: SigId,
+}
+
+/// A clock gate. The gated clock is enabled by `en | te`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClockGate {
+    /// The clock (1 bit).
+    pub clk: SigId,
+    /// The enable (1 bit).
+    pub en: SigId,
+    /// The test enable (1 bit).
+    pub te: SigId,
+    /// The gated clock (1 bit).
+    pub gclk: SigId,
+}
+
+/// What an instance stands for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InstTarget {
+    /// A module of the model.
+    Module(ModuleId),
+    /// A library cell, by name.
+    Cell(String),
+}
+
+/// One connection of an instance: the callee port, its direction and the signal bound to it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Conn {
+    /// The text of the callee port name.
+    pub port: String,
+    /// The direction of the callee port.
+    pub dir: Dir,
+    /// The signal of the instantiating module: read for an input, driven for an output.
+    pub sig: SigId,
+}
+
+/// An instance.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Inst {
+    /// The instance name.
+    pub name: String,
+    /// What it instantiates.
+    pub target: InstTarget,
+    /// The connections.
+    pub conns: Vec<Conn>,
+}
+
+/// A module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Module {
+    /// The module name.
+    pub name: String,
+    /// The ports, in port order.
+    pub ports: Vec<Port>,
+    /// The signals.
+    pub sigs: Vec<Sig>,
+    /// The combinational nodes.
+    pub nodes: Vec<Node>,
+    /// The registers.
+    pub regs: Vec<Reg>,
+    /// The latches.
+    pub latches: Vec<Latch>,
+    /// The clock gates.
+    pub clock_gates: Vec<ClockGate>,
+    /// The instances.
+    pub insts: Vec<Inst>,
+}
+
+/// A model: modules with their hierarchy, and the top module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Model {
+    /// The modules, in creation order.
+    pub modules: Vec<Module>,
+    /// The top module.
+    pub top: ModuleId,
+}

@@ -15,3 +15,7 @@ mutation-controls = []
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-equiv-aig = { path = "../sc-equiv-aig" }
+
+[dev-dependencies]
+# Turns on the mutation controls for the tests of this crate (a dev-dependency edge).
+sc-equiv-model = { path = ".", features = ["mutation-controls"] }

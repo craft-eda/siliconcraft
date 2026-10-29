@@ -1,1 +1,66 @@
 //! The x rules and the seeded mutations of them.
+//!
+//! [`Rules::exact`] is the rule set of the semantics page: propagation is exact per the rule,
+//! never more and never less x. With the feature `mutation-controls`, `Rules::mutated` makes
+//! the rule set with one seeded fault, for the mutation control tests that show the checks can
+//! fail. The feature is enabled only through dev-dependency edges, never by a normal dependency.
+
+/// One seeded fault of the x rules.
+#[cfg(feature = "mutation-controls")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mutation {
+    /// An `if` on an x condition takes the else branch instead of merging.
+    IfOnXTakesElse,
+    /// A `case` on an x selector matches no item.
+    CaseOnXNoMatch,
+    /// A `?:` on an x condition takes the false value instead of merging.
+    CondOnXTakesFalse,
+    /// A `unique` violation keeps the old value instead of merging.
+    UniqueViolationKeepsOld,
+    /// An arithmetic operator with an x operand gives x only in the low bits.
+    ArithXOnlyLowBits,
+    /// A shift by an amount with an x bit shifts by 0.
+    ShiftXAmountIsZero,
+    /// A dynamic slice with an x index reads at index 0.
+    DynSliceXIndexIsZero,
+    /// An x on an asynchronous reset is ignored.
+    AsyncResetOnXIgnored,
+    /// An unreset gold register starts at 0 instead of x.
+    UnresetGoldStartsZero,
+    /// A clock gate latch is ignored: the gated clock follows `clk & (en | te)` directly.
+    ClockGateLatchIgnored,
+}
+
+/// The rule set the blasters apply.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rules {
+    #[cfg(feature = "mutation-controls")]
+    mutation: Option<Mutation>,
+}
+
+impl Rules {
+    /// The exact rules.
+    #[must_use]
+    pub fn exact() -> Rules {
+        Rules {
+            #[cfg(feature = "mutation-controls")]
+            mutation: None,
+        }
+    }
+
+    /// The exact rules with one seeded fault.
+    #[cfg(feature = "mutation-controls")]
+    #[must_use]
+    pub fn mutated(mutation: Mutation) -> Rules {
+        Rules {
+            mutation: Some(mutation),
+        }
+    }
+
+    /// The seeded fault, if any.
+    #[cfg(feature = "mutation-controls")]
+    #[must_use]
+    pub fn mutation(&self) -> Option<Mutation> {
+        self.mutation
+    }
+}

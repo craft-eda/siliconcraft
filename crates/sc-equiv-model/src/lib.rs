@@ -6,6 +6,7 @@ pub mod clock_gate;
 pub mod codes;
 pub mod ir;
 pub mod miter;
+pub mod name;
 pub mod rules;
 pub mod seq;
 pub mod verify;
