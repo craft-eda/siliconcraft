@@ -61,9 +61,9 @@ The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [E
 | Design | Outputs | Proved | Differs | Vacuous | Undecided | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | proved, 1.7 s |
-| `ibex-small` | 428 | 1 | 0 | 167 | 260 | vacuous |
+| `ibex-small` | 428 | 0 | 0 | 0 | 428 | timeout |
 
-`cdc-fifo-gray` passes. `ibex-small` fails: 167 output bits are x in the RTL in every state (vacuous, not proved), 1 is proved, and the 260 others have no result within the limit (`instr_req_o`, `instr_addr_o`, `data_req_o`, `data_we_o`, `data_be_o`, `data_addr_o`, `data_wdata_o`, `crash_dump_o` except bit 96, `double_fault_seen_o`, `core_sleep_o`: no result before the time limit). No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for both designs.
+`cdc-fifo-gray` passes. `ibex-small` fails: no output has a result within the limit. No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for both designs.
 
 kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
 

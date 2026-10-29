@@ -409,6 +409,94 @@ fn undefined_outputs(env: &Env) -> Result<Vec<String>> {
             r.row.line()
         ));
     }
+    failed.extend(merged_assertions(env, &dir)?);
+    Ok(failed)
+}
+
+/// Part 6, continued: assertions with the same inputs must not hide each other. `opt_merge`
+/// merges identical assertions unless they are kept (`sec-top.ys`), and a merged assertion has
+/// no result of its own.
+fn merged_assertions(env: &Env, dir: &Path) -> Result<Vec<String>> {
+    use super::verdict::Outcome;
+    let mut failed = Vec::new();
+    // Constant outputs: defined, and equal on both sides. Both must be proved.
+    let consts = "module consts(input clk, input rst_n, input d, output z0, output z1, output reg q);\n  \
+        assign z0 = 1'b0;\n  assign z1 = 1'b1;\n  \
+        always @(posedge clk) if (!rst_n) q <= 1'b0; else q <= d;\nendmodule\n";
+    let job = demo_job(
+        env,
+        &dir.join("consts"),
+        "consts",
+        "consts",
+        (consts, consts),
+        &["clk"],
+    )?;
+    let r = super::run(&job)?;
+    println!("  constant outputs: {}", r.row.line());
+    if !r.row.passes() {
+        failed.push(format!(
+            "constant outputs were not proved: {}",
+            r.row.line()
+        ));
+    }
+    // Two outputs with the same x mask: one is changed in the netlist and must differ, the
+    // other must be proved.
+    let shared = "module shared(input clk, input rst_n, input d, output a, output b);\n  \
+        reg r;\n  always @(posedge clk) if (!rst_n) r <= 1'b0; else r <= d;\n  \
+        assign a = r;\n  assign b = ~r;\nendmodule\n";
+    let changed = shared.replace("assign b = ~r;", "assign b = r;");
+    let job = demo_job(
+        env,
+        &dir.join("shared"),
+        "shared",
+        "shared",
+        (shared, &changed),
+        &["clk"],
+    )?;
+    let r = super::run(&job)?;
+    println!(
+        "  two outputs with one x mask, one changed: {}",
+        r.row.line()
+    );
+    let only_b =
+        r.failing.len() == 1 && r.failing[0].0.port == "b" && r.failing[0].1 == Outcome::Differs;
+    if r.row.proved != 1 || r.row.differs != 1 || !only_b {
+        failed.push(format!(
+            "the changed output with a shared x mask was not the only difference: {}",
+            r.row.line()
+        ));
+    }
+    // An output that is a register of the netlist that a state pair also names: the netlist
+    // inverts the data. The pair and the output have the same inputs.
+    let rtl = "module aliased(input clk_i, input rst_ni, input din, output q);\n  reg q_r;\n  \
+        always @(posedge clk_i or negedge rst_ni) if (!rst_ni) q_r <= 1'b0; else q_r <= din;\n  \
+        assign q = q_r;\nendmodule\n";
+    let net = "module aliased(input clk_i, input rst_ni, input din, output q);\n  wire q_r;\n  wire nd;\n  \
+        sky130_fd_sc_hd__inv_1 u0 (.A(din), .Y(nd));\n  \
+        sky130_fd_sc_hd__dfrtp_1 u1 (\n    .CLK(clk_i),\n    .D(nd),\n    .Q(q_r),\n    .RESET_B(rst_ni)\n  );\n  \
+        assign q = q_r;\nendmodule\n";
+    let mut job = demo_job(
+        env,
+        &dir.join("aliased"),
+        "aliased",
+        "aliased",
+        (rtl, net),
+        &["clk_i"],
+    )?;
+    job.resets = vec!["rst_ni=0".to_owned()];
+    let r = super::run(&job)?;
+    println!(
+        "  output aliased to a probed register, changed netlist: {}",
+        r.row.line()
+    );
+    // The wrapper must hold the state pair of the register next to the output.
+    let wrapper = std::fs::read_to_string(dir.join("aliased/run/free/sec_top.v"))?;
+    if !wrapper.contains("q_r_d") || r.row.passes() || r.row.differs + r.row.differs_unreset != 1 {
+        failed.push(format!(
+            "the changed aliased output (with its state pair) was not found: {}",
+            r.row.line()
+        ));
+    }
     Ok(failed)
 }
 

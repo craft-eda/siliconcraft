@@ -10,6 +10,10 @@
 # rIC3. SymbiYosys itself is not needed. `setundef -zero` before `aigmap` is ours: the public wires
 # that `xprop -split-public` gave to the RTL side have undriven bits, which the state pairs read;
 # a pair on such a bit fails and is dropped.
+# `setattr -set keep 1` on the assertions: `opt -full` runs `opt_merge -share_all`, which merges
+# identical assertions (two outputs with the same x mask, or an output and a state pair with the
+# same inputs). A merged assertion has no label of its own in the witness map and no result.
+# The command refuses a model whose labels are not exactly o0 to oN.
 read_rtlil {gold_il}
 read_rtlil {gate_il}
 read_verilog -formal {wrapper}
@@ -35,6 +39,7 @@ opt_clean
 flatten
 setundef -undriven -anyseq
 setattr -unset keep
+setattr -set keep 1 t:$assert t:$check
 delete -output
 opt -full
 techmap

@@ -237,8 +237,7 @@ struct Model {
 }
 
 impl Model {
-    /// The bad-state property of output bit `output`, if the model has one (an assertion that
-    /// is constant true is removed when the model is built).
+    /// The bad-state property of output bit `output` (every output has one, `build` checks).
     fn prop_of(&self, output: usize) -> Option<usize> {
         self.prop_output.iter().position(|&o| o == output)
     }
@@ -320,6 +319,13 @@ fn single_clock_refusal(job: &Job, side: &str, pre_il: &Path) -> Result<Option<S
     let clock = &job.clocks[0];
     let found = clockcheck::violations(&text, &job.top, clock);
     Ok((!found.is_empty()).then(|| clockcheck::refusal(side, clock, &found)))
+}
+
+/// Whether `labels` are the assertion numbers 0 to `n - 1`, each once.
+fn labels_are_exact(labels: &[usize], n: usize) -> bool {
+    let mut sorted = labels.to_vec();
+    sorted.sort_unstable();
+    sorted == (0..n).collect::<Vec<_>>()
 }
 
 /// Builds the AIGER model for `init`. The gold side is built once per run.
@@ -460,11 +466,16 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
             )));
         }
     }
-    if let Some(l) = labels.iter().find(|&&l| l >= bits.len()) {
-        bail!(
-            "the witness map names assertion o{l} but the wrapper has {} outputs",
-            bits.len()
-        );
+    // Every assertion of the wrapper is a property of the model, once. A missing label would be
+    // an assertion that the model builder merged into another or dropped: it would have no
+    // result of its own.
+    if !labels_are_exact(&labels, bits.len()) {
+        return Ok(Err(format!(
+            "the witness map has {} assertions for the {} assertions of the wrapper (labels must be exactly o0 to o{})",
+            labels.len(),
+            bits.len(),
+            bits.len().saturating_sub(1)
+        )));
     }
     Ok(Ok(Model {
         aig,
@@ -699,7 +710,7 @@ fn check(
             }
         }
         if free.prop_output.is_empty() {
-            break Run::Done(Ric3::Unsat);
+            bail!("the model has no bad-state property");
         }
         let r = c.run(&free.aig, c.clock.remaining(), &format!("all{round}"))?;
         if let Run::Done(Ric3::Sat(bad)) = &r {
@@ -750,8 +761,9 @@ fn check_model(
     control: bool,
 ) -> Result<Checked> {
     let n = free.n_outputs;
-    // An output without a property is proved when the model is built.
-    let mut out: Vec<Outcome> = vec![Outcome::Proved; n];
+    // Every output has a property (`build` checks the labels); an output is proved only by a
+    // result for its property.
+    let mut out: Vec<Outcome> = vec![Outcome::Undecided("no result".to_owned()); n];
     let mut failing: Vec<usize> = Vec::new();
     // The properties of the outputs; the state pairs only help the proof.
     let real: Vec<usize> = (0..free.prop_output.len())
@@ -762,7 +774,7 @@ fn check_model(
         Run::TimedOut => real
             .iter()
             .for_each(|&p| set(&mut out, p, Outcome::TimedOut)),
-        Run::Done(Ric3::Unsat) => {}
+        Run::Done(Ric3::Unsat) => real.iter().for_each(|&p| set(&mut out, p, Outcome::Proved)),
         Run::Done(Ric3::Error(e)) => {
             let outcomes = vec![Outcome::Undecided(e.clone()); n];
             return Ok((SecRow::tally(design, &outcomes, true), Vec::new(), Some(e)));
@@ -803,7 +815,7 @@ fn check_model(
             });
             for (&p, r) in rest.iter().zip(results) {
                 match r {
-                    Single::Proved => {}
+                    Single::Proved => set(&mut out, p, Outcome::Proved),
                     Single::Fails => failing.push(free.prop_output[p]),
                     Single::TimedOut => set(&mut out, p, Outcome::TimedOut),
                     Single::Undecided(w) => set(&mut out, p, Outcome::Undecided(w)),
@@ -842,8 +854,8 @@ fn classify(
         return Ok(());
     };
     let results = par_map(failing, c.jobs, |&o| match zero.prop_of(o) {
-        // The assertion is constant true when the unreset flops start at 0.
-        None => Single::Proved,
+        // Not possible: `build` requires a property for every output.
+        None => Single::Fails,
         Some(p) => single(
             only(&zero, p, &format!("z{p}"))
                 .and_then(|aig| c.run(&aig, c.per_output, &format!("z{p}"))),
@@ -857,15 +869,6 @@ fn classify(
     Ok(())
 }
 
-/// The outputs whose definedness assertion is missing from `vac`: Yosys removes an assertion
-/// that is constant true when it builds the model, which is the case for an RTL output that is
-/// x in every state.
-fn constant_x(vac: &Model) -> Vec<usize> {
-    (0..vac.n_outputs)
-        .filter(|&i| !vac.prop_output.iter().any(|&l| l - vac.n_proof == i))
-        .collect()
-}
-
 /// The outputs of the RTL that no reachable state defines.
 ///
 /// `vac` is the model with the definedness assertions only: its bad-state property of an output
@@ -877,13 +880,7 @@ fn constant_x(vac: &Model) -> Vec<usize> {
 fn vacuity(vac: &Model, resets: &[model::Reset], c: &Checker) -> Result<Vec<(usize, Outcome)>> {
     let n = vac.prop_output.len();
     let output_of = |p: usize| vac.prop_output[p] - vac.n_proof;
-    // Yosys removes an assertion that is constant true when it builds the model. The definedness
-    // assertion of an output is constant true when the RTL output is x in every state, so an
-    // output without one is vacuous.
-    let mut result: Vec<(usize, Outcome)> = constant_x(vac)
-        .into_iter()
-        .map(|i| (i, Outcome::Vacuous))
-        .collect();
+    let mut result: Vec<(usize, Outcome)> = Vec::new();
     let mut todo: Vec<usize> = (0..n).collect();
     let sim = std::fs::read(&vac.aig)
         .map_err(anyhow::Error::from)
@@ -966,25 +963,12 @@ fn settle(
     checker: &Checker,
     failing: &[(OutputBit, Outcome)],
 ) -> Result<(SecRow, Vec<(OutputBit, Outcome)>)> {
-    // An output without a property was "proved" when the model was built; if the RTL output is
-    // x in every state that proves nothing.
     let mut out = vec![Outcome::Proved; vac.n_outputs];
     for (bit, outcome) in failing {
         if let Some(i) = vac.bits[..vac.n_outputs].iter().position(|b| b == bit) {
             out[i] = outcome.clone();
         }
     }
-    let constant = constant_x(vac);
-    for &i in &constant {
-        if out[i] == Outcome::Proved {
-            out[i] = Outcome::Vacuous;
-        }
-    }
-    println!(
-        "  outputs that are x in every state: {} of {}",
-        constant.len(),
-        vac.n_outputs
-    );
     // The same clock: `timeout_s` bounds the whole run.
     if out
         .iter()
@@ -1176,10 +1160,10 @@ mod tests {
         }
     }
 
-    /// Three output bits; output 0 has no property (constant true), outputs 1 and 2 have the
-    /// properties 0 and 1 with the literals `a` and `b`.
+    /// Three output bits; output 0 holds (literal 0), outputs 1 and 2 have the literals `a` and
+    /// `b` (the properties 1 and 2).
     fn model(dir: &Path, name: &str, a: u32, b: u32) -> Model {
-        model_with(dir, name, 3, 0, &[(1, a), (2, b)])
+        model_with(dir, name, 3, 0, &[(0, 0), (1, a), (2, b)])
     }
 
     fn checker<'a>(ric3: &'a Path, dir: &Path, secs: u64) -> Checker<'a> {
@@ -1242,8 +1226,8 @@ mod tests {
         assert_eq!(row.verdict, Verdict::Timeout);
         assert_eq!(
             (row.proved, row.undecided),
-            (1, 2),
-            "the output without a property is proved"
+            (0, 3),
+            "no output is proved without a result"
         );
         assert!(!row.passes());
         assert!(failing.iter().all(|(_, o)| *o == Outcome::TimedOut));
@@ -1302,7 +1286,13 @@ mod tests {
         // The run for all properties names the first failing property only (property 0). The
         // properties 1 and 3 hold, 2 fails: only the output of property 2 is added.
         let ric3 = stub(d.path(), &mini(true));
-        let m = model_with(d.path(), "m.aig", 5, 0, &[(1, 2), (2, 0), (3, 2), (4, 0)]);
+        let m = model_with(
+            d.path(),
+            "m.aig",
+            5,
+            0,
+            &[(0, 0), (1, 2), (2, 0), (3, 2), (4, 0)],
+        );
         let (row, failing, _) = check(
             "d",
             &[],
@@ -1388,10 +1378,13 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!((row.differs, row.proved, row.undecided), (1, 1, 1));
+        assert_eq!((row.differs, row.proved, row.undecided), (1, 0, 2));
         assert_eq!(row.verdict, Verdict::Differs);
         assert!(failing.iter().any(
             |(b, o)| b.bit == 2 && matches!(o, Outcome::Undecided(w) if w.contains("not run"))
+        ));
+        assert!(failing.iter().any(
+            |(b, o)| b.bit == 0 && matches!(o, Outcome::Undecided(w) if w.contains("not run"))
         ));
     }
 
@@ -1401,7 +1394,13 @@ mod tests {
         // Three outputs that hold and two state pairs (wires r0 and r1); the pair r0 fails and
         // only the checker finds it. The run is repeated without it.
         let ric3 = stub(d.path(), &mini(false));
-        let m = model_with(d.path(), "m.aig", 3, 2, &[(1, 0), (2, 0), (3, 2), (4, 0)]);
+        let m = model_with(
+            d.path(),
+            "m.aig",
+            3,
+            2,
+            &[(0, 0), (1, 0), (2, 0), (3, 2), (4, 0)],
+        );
         let (row, failing, _) = check(
             "d",
             &[],
@@ -1415,7 +1414,7 @@ mod tests {
         assert_eq!(failing.len(), 0);
         // The model of the second run has the two outputs and the pair r1, in this order.
         let rest = std::fs::read(d.path().join("model-c0.aig")).unwrap();
-        assert_eq!(rest, aiger(&[0, 0, 0]));
+        assert_eq!(rest, aiger(&[0, 0, 0, 0]));
         assert!(!d.path().join("model-c1.aig").exists());
     }
 
@@ -1527,14 +1526,12 @@ mod tests {
     }
 
     #[test]
-    fn an_output_without_a_definedness_property_is_vacuous() {
-        // Yosys removes the assertion of an output that is x in every state (it is constant
-        // true). The model has the properties of the outputs 0 and 2 only.
-        let d = tempfile::tempdir().unwrap();
-        let vac = model_with(d.path(), "vac.aig", 3, 0, &[(3, 1), (5, 1)]);
-        let ric3 = stub(d.path(), &mini(false));
-        let found = vacuity(&vac, &[], &checker(&ric3, d.path(), 60)).unwrap();
-        assert_eq!(found, [(1, Outcome::Vacuous)]);
+    fn a_model_with_a_missing_or_repeated_assertion_label_is_refused() {
+        assert!(labels_are_exact(&[2, 0, 1], 3));
+        // An assertion that the model builder merged into another has no label.
+        assert!(!labels_are_exact(&[0, 2], 3));
+        assert!(!labels_are_exact(&[0, 1, 1], 3));
+        assert!(!labels_are_exact(&[0, 1, 2, 3], 3));
     }
 
     #[test]
