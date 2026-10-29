@@ -39,7 +39,11 @@ macro_rules! limit_fields {
         }
 
         impl Limits {
-            fn validate_config(&self) -> Result<(), ViewError> {
+            /// Validates an explicit set of limits.
+            ///
+            /// # Errors
+            /// Rejects zero limits and inconsistent budgets.
+            pub fn validate_config(&self) -> Result<(), ViewError> {
                 $(if self.$field == 0 { return Err(invalid(concat!(stringify!($field), " must be positive"))); })+
                 self.validate_relationships()
             }

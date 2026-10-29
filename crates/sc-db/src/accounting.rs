@@ -27,6 +27,12 @@ pub enum AccountingError {
     UnavailableExtension(&'static str),
 }
 
+/// Whether the compiler and target match the audited retained-layout model.
+#[must_use]
+pub const fn supported_layout() -> bool {
+    cfg!(sc_db_supported_layout)
+}
+
 /// Separate retained byte totals for the design and its library set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetainedSize {

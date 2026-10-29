@@ -3704,8 +3704,10 @@ version = "0.0.0"
 dependencies = [
  "ariadne",
  "blake3",
+ "libc",
  "parquet",
  "rayon",
+ "sc-alloc-probe",
  "sc-api",
  "sc-bit",
  "sc-core",

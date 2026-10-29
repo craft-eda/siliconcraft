@@ -480,3 +480,23 @@ authors = ["JSON-RPC Working Group"]
 title = "JSON-RPC 2.0 Specification"
 year = 2013
 url = "https://www.jsonrpc.org/specification"
+
+[rust-arc]
+title = "Arc in std::sync"
+url = "https://doc.rust-lang.org/std/sync/struct.Arc.html"
+
+[rust-mutex]
+title = "Mutex in std::sync"
+url = "https://doc.rust-lang.org/std/sync/struct.Mutex.html"
+
+[crossbeam-channel]
+title = "crossbeam-channel 0.5.17"
+url = "https://docs.rs/crate/crossbeam-channel/0.5.17"
+
+[rust-sync-layout]
+title = "Rust standard library synchronization implementation"
+url = "https://github.com/rust-lang/rust/tree/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/sync"
+
+[rust-libc]
+title = "libc 0.2.191"
+url = "https://docs.rs/crate/libc/0.2.191"

@@ -1337,8 +1337,9 @@ area = "GUI and visualisation"
 name = "View protocol serving the design to the GUI"
 need = "Thin viewer on snapshots"
 reference = "gui in process"
-status = "planned"
+status = "in-progress"
 issues = [168, 64]
+note = "Wire codec and bounded in-process snapshot leases; no transport or GUI connection"
 
 [[capability]]
 area = "GUI and visualisation"
