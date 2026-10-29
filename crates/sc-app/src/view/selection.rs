@@ -1,6 +1,6 @@
 //! Shared mechanics for the two name/hierarchy projections, not a query registry.
 
-mod paths;
+pub(super) mod paths;
 
 use super::{ViewBudget, ViewCatalog, properties::ViewOutput, scene};
 use sc_core::id::NetId;
@@ -47,7 +47,7 @@ fn exhausted(message: &'static str) -> ViewError {
 fn invalid(message: &'static str) -> ViewError {
     ViewError::new(ErrorKind::InvalidParams, message)
 }
-fn charge(job: &Job) -> Result<(), ViewError> {
+pub(super) fn charge(job: &Job) -> Result<(), ViewError> {
     job.charge(1).map_err(|_| {
         if job.is_cancelled() {
             ViewError::new(ErrorKind::Cancelled, "view query cancelled")
@@ -56,7 +56,7 @@ fn charge(job: &Job) -> Result<(), ViewError> {
         }
     })
 }
-fn vector<T>(count: usize) -> Result<Vec<T>, ViewError> {
+pub(super) fn vector<T>(count: usize) -> Result<Vec<T>, ViewError> {
     let mut out = Vec::new();
     out.try_reserve_exact(count)
         .map_err(|_| exhausted("cannot allocate selection storage"))?;
@@ -72,17 +72,17 @@ fn append(out: &mut String, value: &str, job: &Job) -> Result<(), ViewError> {
     }
     Ok(())
 }
-fn owned(value: &str, job: &Job) -> Result<String, ViewError> {
+pub(super) fn owned(value: &str, job: &Job) -> Result<String, ViewError> {
     let mut out = String::new();
     out.try_reserve_exact(value.len())
         .map_err(|_| exhausted("cannot allocate selection string"))?;
     append(&mut out, value, job)?;
     Ok(out)
 }
-fn module_live(d: &Design, raw: u32) -> bool {
+pub(super) fn module_live(d: &Design, raw: u32) -> bool {
     raw < d.modules.len() && *d.modules.alive.get(raw)
 }
-fn instance_live(d: &Design, raw: u32) -> bool {
+pub(super) fn instance_live(d: &Design, raw: u32) -> bool {
     raw < d.insts.len() && *d.insts.alive.get(raw) && module_live(d, d.insts.parent.get(raw).raw())
 }
 

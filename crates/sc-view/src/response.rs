@@ -89,6 +89,82 @@ pub struct SelectionObject {
     pub geometry: ObjectGeometry,
 }
 
+/// Canonical joined identity, or why only raw connectivity is available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JoinedNet {
+    Available { net: ObjectId },
+    Unavailable { reason: PathUnavailable },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointUnavailable {
+    Unplaced,
+    MissingMaster,
+    MissingShapes,
+    NoPhysicalIo,
+    ModuleBoundary,
+}
+
+/// A real source shape and its lower-left anchor. Physical I/O keeps its own identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EndpointGeometry {
+    Available {
+        source: ObjectId,
+        bounds: [i32; 4],
+        anchor: [i32; 2],
+    },
+    Unavailable {
+        reason: EndpointUnavailable,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetEndpoint {
+    pub object: ObjectId,
+    pub owner: ObjectId,
+    pub name: String,
+    pub bit: Option<i32>,
+    /// The endpoint's original raw net, before boundary joining.
+    pub net: ObjectId,
+    pub geometry: EndpointGeometry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionKind {
+    LogicalConnection,
+}
+
+/// A visual relationship between real endpoint anchors, not routed geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogicalConnection {
+    pub kind: ConnectionKind,
+    pub from: ObjectId,
+    pub to: ObjectId,
+    pub coordinates: [i32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetPage {
+    pub net: ObjectId,
+    pub joined: JoinedNet,
+    pub total_endpoints: u64,
+    /// All endpoints outside this page, including earlier pages.
+    pub omitted_endpoints: u64,
+    /// Endpoints on this page without a real anchor.
+    pub unavailable_geometry: u64,
+    /// Page-local star segments excluded by the configured record limit.
+    pub omitted_connections: u64,
+    pub endpoints: Vec<NetEndpoint>,
+    pub connections: Vec<LogicalConnection>,
+}
+
 /// A master reference in the namespace of its owning design or library set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

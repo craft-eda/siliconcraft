@@ -1,7 +1,7 @@
 //! Immutable, byte-admitted geometry for an exact published view.
 
 mod geometry;
-pub(super) use geometry::instance_box;
+pub(super) use geometry::{endpoint_geometry, instance_box};
 mod output;
 #[cfg(test)]
 mod tests;

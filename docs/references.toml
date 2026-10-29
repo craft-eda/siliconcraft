@@ -551,3 +551,22 @@ url = "https://docs.rs/crate/petgraph/0.8.3"
 [petgraph-project]
 title = "petgraph: Graph data structure library for Rust"
 url = "https://github.com/petgraph/petgraph"
+
+[petgraph-union-find]
+title = "UnionFind in petgraph::unionfind"
+url = "https://docs.rs/petgraph/0.8.3/petgraph/unionfind/struct.UnionFind.html"
+
+[mit-heapsort]
+authors = ["Srini Devadas"]
+title = "Lecture 4: Heaps and Heap Sort"
+venue = "MIT OpenCourseWare, Introduction to Algorithms"
+year = 2011
+url = "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/resources/lecture-4-heaps-and-heap-sort/index.html"
+
+[princeton-union-find]
+title = "Case Study: Union-Find"
+url = "https://algs4.cs.princeton.edu/15uf/"
+
+[rust-slice-sort]
+title = "slice - Rust"
+url = "https://doc.rust-lang.org/std/primitive.slice.html#method.sort_unstable_by"

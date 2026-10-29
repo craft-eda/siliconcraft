@@ -277,6 +277,110 @@ pub(in crate::view) fn instance_box(
     .instance_box(inst)
 }
 
+/// Projects one validated logical endpoint, retaining the actual source shape identity.
+pub(in crate::view) fn endpoint_geometry(
+    d: &Design,
+    object: ObjectId,
+    job: &Job,
+) -> Result<sc_view::response::EndpointGeometry, ViewError> {
+    use sc_view::response::{EndpointGeometry, EndpointUnavailable};
+    let unavailable = |reason| Ok(EndpointGeometry::Unavailable { reason });
+    let available = |source, rect: Rect| EndpointGeometry::Available {
+        source,
+        bounds: coordinates(rect),
+        anchor: [rect.lo.x, rect.lo.y],
+    };
+    charge(job, 1)?;
+    if object.kind == ObjectKind::Port {
+        let mut unplaced = false;
+        let mut missing = false;
+        for raw in 0..d.io_pins.len() {
+            charge(job, 1)?;
+            if !*d.io_pins.alive.get(raw) || d.io_pins.port.get(raw).raw() != object.raw {
+                continue;
+            }
+            if *d.io_pins.status.get(raw) == PlaceStatus::Unplaced {
+                unplaced = true;
+                continue;
+            }
+            let shape = *d.io_pins.shape.get(raw);
+            if shape.lo.x == shape.hi.x || shape.lo.y == shape.hi.y {
+                missing = true;
+                continue;
+            }
+            // An I/O shape is relative to its placement origin, not a master box.
+            let rect = oriented(
+                shape,
+                Point::default(),
+                *d.io_pins.at.get(raw),
+                *d.io_pins.orient.get(raw),
+            )?;
+            return Ok(available(
+                ObjectId {
+                    kind: ObjectKind::IoPin,
+                    raw,
+                },
+                rect,
+            ));
+        }
+        return unavailable(if missing {
+            EndpointUnavailable::MissingShapes
+        } else if unplaced {
+            EndpointUnavailable::Unplaced
+        } else {
+            EndpointUnavailable::NoPhysicalIo
+        });
+    }
+    let inst = d.pins.inst.get(object.raw).raw();
+    if matches!(*d.insts.master.get(inst), MasterRef::Module(_)) {
+        return unavailable(EndpointUnavailable::ModuleBoundary);
+    }
+    if *d.insts.status.get(inst) == PlaceStatus::Unplaced {
+        return unavailable(EndpointUnavailable::Unplaced);
+    }
+    let projection = Projection {
+        design: d,
+        job,
+        emit: |_| Ok(()),
+        availability: Availability::default(),
+    };
+    let Some(master) = projection.master(inst)? else {
+        return unavailable(EndpointUnavailable::MissingMaster);
+    };
+    let name: &str = d.names.get(d.pins.port.get(object.raw).raw());
+    for port in &master.pins {
+        charge(job, 1)?;
+        if port.name.len() != name.len() {
+            continue;
+        }
+        let mut matches = true;
+        for (a, b) in port.name.bytes().zip(name.bytes()) {
+            charge(job, 1)?;
+            if a != b {
+                matches = false;
+                break;
+            }
+        }
+        if !matches {
+            continue;
+        }
+        let Some(shape) = port.shapes.first() else {
+            return unavailable(EndpointUnavailable::MissingShapes);
+        };
+        let rect = oriented(
+            shape.rect,
+            master.size,
+            Point {
+                x: *d.insts.x.get(inst),
+                y: *d.insts.y.get(inst),
+            },
+            *d.insts.orient.get(inst),
+        )?;
+        return Ok(available(object, rect));
+    }
+    unavailable(EndpointUnavailable::MissingShapes)
+}
+
 pub(super) fn enumerate(
     d: &Design,
     job: &Job,

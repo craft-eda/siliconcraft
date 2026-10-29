@@ -15,7 +15,7 @@ struct Module {
     reached: bool,
     ambiguous: bool,
 }
-pub(super) struct Paths {
+pub(in crate::view) struct Paths {
     modules: Vec<Module>,
     next: Vec<Option<u32>>,
     queue: Vec<u32>,
@@ -24,7 +24,7 @@ pub(super) struct Paths {
     _credit: ViewReservation,
 }
 impl Paths {
-    pub(super) fn new(
+    pub(in crate::view) fn new(
         d: &Design,
         page: usize,
         limits: &Limits,
@@ -135,6 +135,29 @@ impl Paths {
             }
         }
         Ok(())
+    }
+    pub(in crate::view) fn status(&self, owner: u32) -> Option<PathUnavailable> {
+        if self.top.is_none() {
+            return Some(PathUnavailable::NoTop);
+        }
+        match self.modules.get(owner as usize) {
+            Some(state) if state.ambiguous => Some(PathUnavailable::SharedOrCyclic),
+            Some(state) if state.reached => None,
+            _ => Some(PathUnavailable::Unreachable),
+        }
+    }
+    pub(in crate::view) fn joined_status(
+        &self,
+        owner: u32,
+        job: &Job,
+    ) -> Result<Option<PathUnavailable>, ViewError> {
+        for state in &self.modules {
+            charge(job)?;
+            if state.ambiguous {
+                return Ok(Some(PathUnavailable::SharedOrCyclic));
+            }
+        }
+        Ok(self.status(owner))
     }
     pub(super) fn path(
         &mut self,

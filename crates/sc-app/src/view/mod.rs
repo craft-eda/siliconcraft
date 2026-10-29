@@ -1,5 +1,6 @@
 //! Session view projections.
 
+pub mod connectivity;
 pub mod hierarchy;
 pub mod history;
 pub mod properties;
