@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Bounded read-only local stream server with JSON-RPC envelopes, snapshot leases, real geometry tiles, instance properties, hierarchy, name search and joined-net endpoints; no discovery or GUI connection"
+note = "Read-only checkpoint server with owner-checked local discovery, framed proxy and SSH process transport, snapshot leases, real geometry tiles, instance properties, hierarchy, name search and joined-net endpoints; no GUI connection"
 
 [[capability]]
 area = "GUI and visualisation"

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain` and the flow entry point (`lib.rs`, `main.rs`).
+Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, the flow entry point (`lib.rs`, `main.rs`) and Unix checkpoint-serving entry points (`serving.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
 - Design pages: `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/tools-and-ui/terminal-dashboard.mdx`, `design/tools-and-ui/interactive-shell.mdx`, `design/tools-and-ui/command-help.mdx`.
@@ -24,3 +24,4 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 - Diagnostics reach the user with their codes and spans. Do not turn an error into a plain string.
 - Do not add a default in the CLI that the command does not publish. A value not given stays absent.
 - Assert exit codes as well as output.
+- `serve` and `rpc-proxy` are builtin process entry points. Publication and discovery stay in `sc-app`; wire relay and remote process transport stay in `sc-view`. Protocol bytes use stdout and registered diagnostics use stderr. Flow-only options are refused. `serve` joins and cleans up on SIGINT, SIGTERM or SIGHUP.

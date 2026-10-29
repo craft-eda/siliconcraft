@@ -6,6 +6,8 @@ pub mod limits;
 pub mod request;
 pub mod response;
 pub mod rpc;
+#[cfg(unix)]
+pub mod transport;
 pub use identity::{LeaseId, ObjectId, ObjectKind, ObjectRef, RequestId, SessionId, ViewKey};
 
 use error::{ErrorKind, ViewError};

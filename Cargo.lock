@@ -3745,6 +3745,7 @@ dependencies = [
  "parquet",
  "rayon",
  "rstar",
+ "rustix 1.1.5",
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
@@ -3800,6 +3801,7 @@ dependencies = [
  "sc-db",
  "sc-io",
  "sc-kernel",
+ "sc-view",
  "sc-worker",
  "schemars",
  "serde",
@@ -3998,6 +4000,7 @@ name = "sc-view"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rustix 1.1.5",
  "sc-alloc-probe",
  "sc-core",
  "serde",

@@ -185,8 +185,114 @@ pub(crate) const TIE_CONSTANT_DRIVEN: Code = Code::error("APP0903");
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
 
+/// View input is not parseable.
+pub const VIEW_PARSE: Code = Code::error("APP1001");
+/// A view request envelope is invalid.
+pub const VIEW_INVALID_REQUEST: Code = Code::error("APP1002");
+/// A view method is unknown.
+pub const VIEW_METHOD: Code = Code::error("APP1003");
+/// A view parameter or local session-file constraint is invalid.
+pub const VIEW_PARAMS: Code = Code::error("APP1004");
+/// View protocol versions are incompatible.
+pub const VIEW_PROTOCOL: Code = Code::error("APP1005");
+/// A view session or key is stale.
+pub const VIEW_STALE: Code = Code::error("APP1006");
+/// A view lease expired.
+pub const VIEW_LEASE: Code = Code::error("APP1007");
+/// A view resource allowance is exhausted.
+pub const VIEW_RESOURCE: Code = Code::error("APP1008");
+/// View work was cancelled.
+pub const VIEW_CANCELLED: Code = Code::error("APP1009");
+/// A view mutation was refused by read-only policy.
+pub const VIEW_READ_ONLY: Code = Code::error("APP1010");
+/// A view service resource has another active owner.
+pub const VIEW_BUSY: Code = Code::error("APP1011");
+/// A view service resource is unavailable.
+pub const VIEW_UNAVAILABLE: Code = Code::error("APP1012");
+/// A view service invariant failed.
+pub const VIEW_INTERNAL: Code = Code::error("APP1013");
+/// The view service selected omitted application policy values.
+pub const VIEW_DEFAULTS: Code = Code::note("APP1020");
+/// A flow-only option was supplied to a view service command.
+pub const VIEW_OPTION: Code = Code::error("APP1021");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: VIEW_PARSE,
+        summary: "view input cannot be parsed",
+        explanation: "View input is not parseable JSON or framing. The payload retains the parse error details. Send a complete valid protocol message. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_INVALID_REQUEST,
+        summary: "view request envelope is invalid",
+        explanation: "A view request or reply violates the protocol envelope. The payload retains the invalid-request details. Check message shape and request identities. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_METHOD,
+        summary: "view method is unknown",
+        explanation: "The view service does not recognize the requested method. The payload retains the method-not-found details. Use a method supported by the negotiated protocol. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_PARAMS,
+        summary: "view parameters are invalid",
+        explanation: "A view parameter or local session-file ownership, type or permission constraint is invalid. The payload retains the invalid-params details. Correct the named value or filesystem constraint. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_PROTOCOL,
+        summary: "view protocol is incompatible",
+        explanation: "The view discovery or protocol version is unsupported. The payload retains the incompatible-protocol details. Use endpoints with the same supported protocol. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_STALE,
+        summary: "view identity is stale",
+        explanation: "The view session or complete view key differs from the expected identity. The payload retains the stale-view details. Discover or acquire the current session and view again. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_LEASE,
+        summary: "view lease expired",
+        explanation: "The connection no longer owns the requested view lease. The payload retains the lease-expired details. Acquire another lease before querying. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_RESOURCE,
+        summary: "view resource allowance is exhausted",
+        explanation: "A configured view memory, capacity or work allowance cannot admit the operation. The payload retains the resource-exhausted details. Reduce the request or explicitly adjust the named allowance. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_CANCELLED,
+        summary: "view work was cancelled",
+        explanation: "View query work was cancelled or reached its soft deadline. The payload retains the cancelled details. Retry with an appropriate request and deadline. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_READ_ONLY,
+        summary: "view service is read-only",
+        explanation: "A mutation request reached a read-only view service. The payload retains the read-only details. Use this service for queries. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_BUSY,
+        summary: "view service resource is busy",
+        explanation: "Another active owner holds a required view service resource. The payload retains the busy details. Use a different session directory or stop the owner before retrying. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_UNAVAILABLE,
+        summary: "view service resource is unavailable",
+        explanation: "A required view service resource cannot be accessed. The payload retains the unavailable details. Check the named socket, stale discovery, file or transport condition. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_INTERNAL,
+        summary: "view service invariant failed",
+        explanation: "An internal view service invariant failed. The payload retains the internal-error details. Report the operation and its input. Severity: error.",
+    },
+    CodeInfo {
+        code: VIEW_DEFAULTS,
+        summary: "view service policy defaults selected",
+        explanation: "The view service resolved omitted application policy values. The message lists every selected value. Pass explicit settings to select other values. These are application policy, not values implied by a checkpoint. Severity: note.",
+    },
+    CodeInfo {
+        code: VIEW_OPTION,
+        summary: "flow option does not apply to a view service",
+        explanation: "A flow-only global option was given to serve or rpc-proxy. These commands do not execute flows and cannot apply that option. Remove the named option and use the command's explicit arguments. Severity: error.",
+    },
     CodeInfo {
         code: RUN_DIR_IN_USE,
         summary: "run directory is in use",

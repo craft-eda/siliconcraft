@@ -5,6 +5,8 @@
 //! all of them.
 
 pub mod args;
+#[cfg(unix)]
+mod serving;
 #[cfg(feature = "shell")]
 mod shell;
 #[cfg(feature = "tui")]
@@ -256,6 +258,13 @@ fn run_on(
         }
         return help_command(&reg, &build, leaf, &host, &mut io);
     }
+    #[cfg(unix)]
+    if path == ["serve"] || path == ["rpc-proxy"] {
+        for note in notes {
+            io.print(note);
+        }
+        return serving::run(path[0], leaf, &mut io);
+    }
     #[cfg(feature = "tui")]
     if path == ["watch"] {
         for n in notes {
@@ -272,22 +281,7 @@ fn run_on(
         for n in notes {
             io.print(n);
         }
-        if let Some(d) = shell_option(leaf) {
-            return io.fail(d);
-        }
-        let workers = match workers {
-            Ok(w) => w,
-            Err(d) => return io.fail(d),
-        };
-        let history = match (text(leaf, "history"), leaf.get_flag("no_history")) {
-            (_, true) => shell::History::Off,
-            (Some(f), false) => shell::History::File(PathBuf::from(f)),
-            (None, false) => shell::History::Default,
-        };
-        return match shell::shell(reg, build, workers, &mut io, &history, host.interactive) {
-            Ok(()) => 0,
-            Err(d) => io.fail(d),
-        };
+        return run_shell(reg, build, workers, leaf, host.interactive, &mut io);
     }
     let target = if path == ["flow", "run"] {
         Target::File(required(leaf, "file"))
@@ -295,6 +289,33 @@ fn run_on(
         Target::Command(path.join("."))
     };
     run_flow(reg, build, workers, leaf, &target, notes, &mut io)
+}
+
+#[cfg(feature = "shell")]
+fn run_shell(
+    reg: Registry,
+    build: BuildId,
+    workers: Result<Workers, Diagnostic>,
+    leaf: &ArgMatches,
+    interactive: bool,
+    io: &mut Io,
+) -> i32 {
+    if let Some(diagnostic) = shell_option(leaf) {
+        return io.fail(diagnostic);
+    }
+    let workers = match workers {
+        Ok(workers) => workers,
+        Err(diagnostic) => return io.fail(diagnostic),
+    };
+    let history = match (text(leaf, "history"), leaf.get_flag("no_history")) {
+        (_, true) => shell::History::Off,
+        (Some(file), false) => shell::History::File(PathBuf::from(file)),
+        (None, false) => shell::History::Default,
+    };
+    match shell::shell(reg, build, workers, io, &history, interactive) {
+        Ok(()) => 0,
+        Err(diagnostic) => io.fail(diagnostic),
+    }
 }
 
 /// The error for an option of `sc` that `sc shell` would ignore: it has no run directory,

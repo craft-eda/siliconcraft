@@ -22,7 +22,7 @@ tracy = ["sc-app/tracy"]
 # `sc watch`: a terminal dashboard that follows a run directory. Off by default: it pulls in ratatui.
 tui = ["dep:ratatui"]
 # `sc shell`: an interactive console on a live session. Off by default: it pulls in reedline.
-shell = ["dep:crossterm", "dep:reedline", "dep:signal-hook", "dep:tempfile"]
+shell = ["dep:crossterm", "dep:reedline", "dep:tempfile"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["string"] }
@@ -36,8 +36,9 @@ sc-app = { path = "../sc-app" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-worker = { path = "../sc-worker" }
+sc-view = { path = "../sc-view" }
 serde_json = { workspace = true }
-signal-hook = { version = "0.3.18", optional = true }
+signal-hook = { version = "0.3.18" }
 tempfile = { version = "3.27.0", optional = true }
 terminal_size = "0.4.4"
 toml = "1.1.7"

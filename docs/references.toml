@@ -582,3 +582,29 @@ url = "https://github.com/rust-random/getrandom"
 [rust-unixstream]
 title = "UnixStream in std::os::unix::net"
 url = "https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html"
+
+[rust-file-lock]
+title = "File in std::fs"
+url = "https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock"
+
+[rustix-115]
+title = "rustix 1.1.5"
+url = "https://docs.rs/crate/rustix/1.1.5"
+
+[rustix-uid]
+title = "geteuid in rustix::process"
+url = "https://docs.rs/rustix/1.1.5/rustix/process/fn.geteuid.html"
+
+[rustix-rename]
+title = "renameat_with in rustix::fs"
+url = "https://docs.rs/rustix/1.1.5/rustix/fs/fn.renameat_with.html"
+
+[openssh-command]
+title = "ssh(1)"
+url = "https://man.openbsd.org/ssh.1"
+
+[posix-shell-quoting]
+title = "Shell Command Language"
+venue = "The Open Group Base Specifications Issue 8"
+year = 2024
+url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html"

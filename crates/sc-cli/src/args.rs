@@ -350,7 +350,50 @@ fn shell_command() -> Command {
         )
 }
 
-/// The `sc` command tree: the built-ins `flow run`, `explain` and (with the `tui` feature)
+#[cfg(unix)]
+fn service_commands(root: Command) -> Command {
+    root.subcommand(
+        Command::new("serve")
+            .about("Serve a checkpoint read-only over a local session socket")
+            .arg(
+                Arg::new("checkpoint")
+                    .required(true)
+                    .value_name("CHECKPOINT"),
+            )
+            .arg(
+                Arg::new("run")
+                    .long("run")
+                    .required(true)
+                    .value_name("DIRECTORY")
+                    .help("Existing owner-controlled discovery directory"),
+            )
+            .arg(
+                Arg::new("limits")
+                    .long("limits")
+                    .value_name("FILE")
+                    .help("JSON view-limit overrides; omitted values are reported"),
+            )
+            .arg(
+                Arg::new("poll_ms")
+                    .long("poll-ms")
+                    .value_parser(value_parser!(u64))
+                    .help("Service poll interval in milliseconds; omitted value is reported"),
+            )
+            .arg(
+                Arg::new("cancel_requests")
+                    .long("cancel-requests")
+                    .value_parser(value_parser!(usize))
+                    .help("Prepaid cancellation slots; omitted value is reported"),
+            ),
+    )
+    .subcommand(
+        Command::new("rpc-proxy")
+            .about("Relay framed protocol bytes to a discovered local session")
+            .arg(Arg::new("run").required(true).value_name("DIRECTORY")),
+    )
+}
+
+/// The `sc` command tree: the built-ins `flow run`, `explain`, Unix `serve`/`rpc-proxy` and (with the `tui` feature)
 /// `watch` and `shell`, and one subcommand per registry command.
 #[must_use]
 pub fn command(reg: &Registry, build: &BuildId) -> Command {
@@ -421,6 +464,10 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                         .required(true),
                 ),
         );
+    #[cfg(unix)]
+    {
+        root = service_commands(root);
+    }
     #[cfg(feature = "tui")]
     {
         root = root.subcommand(

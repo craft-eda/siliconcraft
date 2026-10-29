@@ -1,6 +1,8 @@
 //! Session view projections.
 
 pub mod connectivity;
+#[cfg(unix)]
+pub mod discovery;
 pub mod hierarchy;
 pub mod history;
 pub mod properties;
@@ -9,6 +11,8 @@ pub mod search;
 mod selection;
 #[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
+pub mod serving;
 pub use scene::{SceneIndex, TileData, TileOutput};
 
 mod publication;
