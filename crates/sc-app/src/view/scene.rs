@@ -79,7 +79,7 @@ fn charge(job: &Job, visits: u64) -> Result<(), ViewError> {
     })
 }
 
-// This mirrors rstar 0.13.0's private InsertionResult on the pinned compiler.
+// This mirrors rstar 0.13.0's private InsertionAction on the pinned compiler.
 // Neither variant is constructed; only its audited requested layout is used.
 #[allow(
     dead_code,
@@ -125,12 +125,24 @@ impl std::fmt::Debug for SceneIndex {
     }
 }
 impl SceneIndex {
-    /// Build real geometry with the publication's shared budget and an independent view job.
+    /// Build real geometry after validating the lease and complete view key.
+    /// The captured view and shared byte budget come from this catalog.
     ///
     /// # Errors
-    /// Rejects mismatched budgets, unsupported layouts or insertion strides, exhausted
-    /// work or byte credit, cancellation and coordinate overflow.
+    /// Rejects expired or unknown leases, stale keys, unsupported layouts or insertion
+    /// strides, exhausted work or byte credit, cancellation and coordinate overflow.
     pub fn build(
+        catalog: &ViewCatalog,
+        lease: sc_view::LeaseId,
+        key: ViewKey,
+        limits: &Limits,
+        job: &Job,
+    ) -> Result<Self, ViewError> {
+        let view = catalog.get(lease, key)?;
+        Self::build_captured(&view, &catalog.budget(), limits, job)
+    }
+
+    fn build_captured(
         view: &PublishedView,
         budget: &ViewBudget,
         limits: &Limits,

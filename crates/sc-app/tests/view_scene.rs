@@ -17,6 +17,92 @@ use sc_view::{
 #[global_allocator]
 static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
 
+#[derive(Default)]
+struct BuildClock(std::sync::atomic::AtomicU64);
+impl sc_app::view::Clock for BuildClock {
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn retained_bytes(&self) -> Option<usize> {
+        Some(0)
+    }
+}
+
+#[allow(clippy::unwrap_used, reason = "known-valid published view fixture")]
+fn build_requires_live_lease(invalidation: u8) {
+    let db = placed();
+    let limits = Limits::default();
+    let clock = Arc::new(BuildClock::default());
+    let config = ViewConfig {
+        handoff_slots: 2,
+        anchors: 4,
+        poll_interval: Duration::from_millis(1),
+    };
+    let (catalog, mut publisher) = ViewCatalog::new(&limits, config, clock.clone()).unwrap();
+    assert_eq!(
+        publisher.try_publish(&db, SessionId([71; 16]), 1, PublicationKind::InputReset),
+        PublishOutcome::Queued
+    );
+    catalog.synchronize();
+    let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+    let _retained_view = catalog.get(lease.id, lease.key).unwrap();
+    let budget = catalog.budget();
+    let available = budget.available_bytes();
+    match invalidation {
+        0 => catalog.release(lease.id).unwrap(),
+        1 => clock
+            .0
+            .store(limits.lease_idle_ms, std::sync::atomic::Ordering::SeqCst),
+        _ => catalog.disconnect(ClientId(1)),
+    }
+    let job = Job::new(None);
+    let error = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::LeaseExpired);
+    assert!(error.message.contains("lease expired"));
+    assert_eq!(job.progress().done, 0);
+    assert_eq!(budget.available_bytes(), available);
+}
+
+#[test]
+fn new_scene_build_rejects_released_lease_with_retained_view() {
+    build_requires_live_lease(0);
+}
+
+#[test]
+fn new_scene_build_rejects_expired_lease_with_retained_view() {
+    build_requires_live_lease(1);
+}
+
+#[test]
+fn new_scene_build_rejects_disconnected_lease_with_retained_view() {
+    build_requires_live_lease(2);
+}
+
+#[test]
+fn new_scene_build_checks_every_key_field_before_projection() {
+    let db = placed();
+    let limits = Limits::default();
+    let (catalog, _publisher, lease, _retained_view) = publish(&db, &limits);
+    let budget = catalog.budget();
+    let available = budget.available_bytes();
+    for field in 0..5 {
+        let mut key = lease.key;
+        match field {
+            0 => key.session.0[0] ^= 1,
+            1 => key.design += 1,
+            2 => key.generation += 1,
+            3 => key.epoch += 1,
+            _ => key.revision += 1,
+        }
+        let job = Job::new(None);
+        let error = SceneIndex::build(&catalog, lease.id, key, &limits, &job).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::StaleView);
+        assert!(error.message.contains("key"));
+        assert_eq!(job.progress().done, 0);
+        assert_eq!(budget.available_bytes(), available);
+    }
+}
+
 fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
 }
@@ -46,9 +132,9 @@ fn tile_clips_geometry_and_omits_offscreen_blockages() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -100,9 +186,9 @@ fn tile_signals_truncation_when_many_visible_records_exceed_the_limit() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -267,9 +353,9 @@ fn tiles_use_instance_and_pin_geometry_for_all_orientations() {
         Orient::FW,
     ];
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -370,9 +456,9 @@ fn missing_core_is_reported_without_hiding_the_die() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -415,17 +501,17 @@ fn cancelled_build_and_query_release_reservations() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let budget = catalog.budget();
     let available = budget.available_bytes();
     let cancelled = Job::new(None);
     cancelled.cancel();
-    let error = SceneIndex::build(&view, &budget, &limits, &cancelled).unwrap_err();
+    let error = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &cancelled).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
     assert!(error.message.contains("cancelled"));
     assert_eq!(budget.available_bytes(), available);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &budget, &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     assert!(budget.available_bytes() < available);
     let query = TileQuery {
         lease: lease.id,
@@ -462,9 +548,9 @@ fn retained_index_rejects_released_lease() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -509,14 +595,15 @@ fn build_refuses_a_stride_below_the_indivisible_insertion_bound() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
-    let error = SceneIndex::build(&view, &catalog.budget(), &limits, &Job::new(None)).unwrap_err();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
+    let error =
+        SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ResourceExhausted);
     assert!(error.message.contains("stride"));
 }
 
 #[test]
-fn build_rejects_a_budget_from_another_catalog() {
+fn build_rejects_a_lease_unknown_to_its_catalog() {
     let mut db = Db::new();
     db.configure_view_accounting(100_000);
     let limits = Limits::default();
@@ -535,10 +622,11 @@ fn build_rejects_a_budget_from_another_catalog() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
-    let error = SceneIndex::build(&view, &other.budget(), &limits, &Job::new(None)).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::InvalidParams);
-    assert!(error.message.contains("budget"));
+    let _view = catalog.get(lease.id, lease.key).unwrap();
+    let error =
+        SceneIndex::build(&other, lease.id, lease.key, &limits, &Job::new(None)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::LeaseExpired);
+    assert!(error.message.contains("lease expired"));
 }
 
 #[test]
@@ -568,9 +656,9 @@ fn full_signed_coordinate_range_is_queryable() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -604,14 +692,15 @@ fn empty_index_requires_credit_before_tree_root_allocation() {
     );
     catalog.synchronize();
     let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let view = catalog.get(lease.id, lease.key).unwrap();
+    let _view = catalog.get(lease.id, lease.key).unwrap();
     let budget = catalog.budget();
     let held = budget.reserve(budget.available_bytes()).unwrap();
-    let error = SceneIndex::build(&view, &budget, &limits, &Job::new(None)).unwrap_err();
+    let error =
+        SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ResourceExhausted);
     assert!(error.message.contains("budget"));
     drop(held);
-    assert!(SceneIndex::build(&view, &budget, &limits, &Job::new(None)).is_ok());
+    assert!(SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).is_ok());
 }
 
 #[allow(clippy::unwrap_used, reason = "known-valid published view fixture")]
@@ -648,11 +737,11 @@ fn labels_are_bounded_utf8_and_output_credit_outlives_index() {
         tile_label_bytes: 4,
         ..Limits::default()
     };
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
     let budget = catalog.budget();
     let baseline = budget.available_bytes();
-    let index = SceneIndex::build(&view, &budget, &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let indexed = budget.available_bytes();
     let q = TileQuery {
         lease: lease.id,
@@ -685,9 +774,9 @@ fn labels_are_bounded_utf8_and_output_credit_outlives_index() {
 fn lod_aggregates_are_nonselectable_and_explicitly_hide_labels() {
     let db = placed();
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let mut q = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -753,9 +842,9 @@ fn omissions_distinguish_valid_empty_partial_and_unavailable_layers() {
     );
     let _ = tx.commit("omissions");
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -811,14 +900,21 @@ fn work_is_charged_for_rejected_nodes_and_failed_build_releases_credit() {
     }
     let _ = tx.commit("overlapping geometry");
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let budget = catalog.budget();
     let baseline = budget.available_bytes();
-    let failed = SceneIndex::build(&view, &budget, &limits, &Job::new(Some(1500))).unwrap_err();
+    let failed = SceneIndex::build(
+        &catalog,
+        lease.id,
+        lease.key,
+        &limits,
+        &Job::new(Some(1500)),
+    )
+    .unwrap_err();
     assert_eq!(failed.kind, ErrorKind::ResourceExhausted);
     assert_eq!(failed.message, "view query work exhausted");
     assert_eq!(budget.available_bytes(), baseline);
-    let index = SceneIndex::build(&view, &budget, &limits, &Job::new(None)).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap();
     let indexed = budget.available_bytes();
     let mut q = TileQuery {
         lease: lease.id,
@@ -856,17 +952,17 @@ fn build_scratch_is_preadmitted_and_empty_root_is_not_allocated_on_refusal() {
     let mut db = Db::new();
     db.configure_view_accounting(100_000);
     let limits = Limits::default();
-    let (catalog, _publisher, _lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let budget = catalog.budget();
     let baseline = budget.available_bytes();
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &budget, &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let retained = baseline - budget.available_bytes();
     drop(index);
     let held = budget.reserve(baseline - retained).unwrap();
     // Enough for the finished index, but not for its transient allocations.
     let ((), measurement) = sc_alloc_probe::measure_peak(|| {
-        let error = SceneIndex::build(&view, &budget, &limits, &job).unwrap_err();
+        let error = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
         assert_eq!(error.message, "view byte budget exhausted");
     });
@@ -911,9 +1007,9 @@ fn row_extents_use_oriented_real_sites_counts_and_vertical_steps() {
     );
     let _ = tx.commit("rows");
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -959,9 +1055,9 @@ fn retained_scene_checks_expiry_disconnect_and_complete_generation_key() {
         );
         catalog.synchronize();
         let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-        let view = catalog.get(lease.id, lease.key).unwrap();
+        let _view = catalog.get(lease.id, lease.key).unwrap();
         let job = Job::new(None);
-        let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+        let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
         let mut q = TileQuery {
             lease: lease.id,
             key: lease.key,
@@ -990,9 +1086,9 @@ fn retained_scene_checks_expiry_disconnect_and_complete_generation_key() {
 fn query_limits_refuse_long_labels_and_bound_small_frames() {
     let db = placed();
     let limits = Limits::default();
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -1024,9 +1120,9 @@ fn removed_instance_is_absent_from_new_view_and_old_index_rejects_new_key() {
     use sc_core::id::InstId;
     let mut db = placed();
     let limits = Limits::default();
-    let (catalog, mut publisher, lease, view) = publish(&db, &limits);
+    let (catalog, mut publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
-    let old_index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let old_index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let mut tx = db.begin();
     tx.delete_inst(InstId::new(0)).unwrap();
     let _ = tx.commit("remove selected instance");
@@ -1042,8 +1138,8 @@ fn removed_instance_is_absent_from_new_view_and_old_index_rejects_new_key() {
     catalog.synchronize();
     let new_lease = catalog.acquire_latest(ClientId(2)).unwrap();
     assert_ne!(new_lease.key, lease.key);
-    let new_view = catalog.get(new_lease.id, new_lease.key).unwrap();
-    let index = SceneIndex::build(&new_view, &catalog.budget(), &limits, &job).unwrap();
+    let _new_view = catalog.get(new_lease.id, new_lease.key).unwrap();
+    let index = SceneIndex::build(&catalog, new_lease.id, new_lease.key, &limits, &job).unwrap();
     let mut q = TileQuery {
         lease: new_lease.id,
         key: new_lease.key,
@@ -1087,8 +1183,8 @@ fn absent_library_and_pin_shapes_have_explicit_availability() {
         .unwrap();
     let _ = tx.add_pin(inst, "a").unwrap();
     let _ = tx.commit("no library");
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
         lease: lease.id,
         key: lease.key,
@@ -1120,8 +1216,8 @@ fn absent_library_and_pin_shapes_have_explicit_availability() {
     let mut tx = db.begin();
     let _ = tx.add_pin(InstId::new(0), "missing_shape").unwrap();
     let _ = tx.commit("missing shape");
-    let (catalog, _publisher, lease, view) = publish(&db, &limits);
-    let index = SceneIndex::build(&view, &catalog.budget(), &limits, &job).unwrap();
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
         lease: lease.id,
         key: lease.key,

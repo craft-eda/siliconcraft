@@ -2,7 +2,7 @@
 title: View geometry
 ---
 
-`sc-app::view::SceneIndex` projects an exact published database view into an immutable spatial index. It is an in-process query API. Every tile request resolves its lease and complete key through `ViewCatalog`, including requests against a retained index. The captured view and index must belong to the same catalog budget. Expiry, release and disconnect reject subsequent requests; a request already holding its captured view can finish.
+`sc-app::view::SceneIndex` projects an exact published database view into an immutable spatial index. It is an in-process query API. Both index construction and every tile request resolve their lease and complete key through `ViewCatalog`, including requests made while a published view or index is retained. Construction derives its captured view and shared byte budget from that catalog; the raw-view projection is private. A tile's captured view and index must belong to the same catalog budget. Expiry, release and disconnect reject subsequent requests; a request already holding its validated captured view can finish.
 
 ## Geometry and availability
 
