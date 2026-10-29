@@ -561,6 +561,113 @@ fn jobs_that_read_each_other_are_spliced_in_order() {
 }
 
 #[test]
+fn a_diamond_of_regions_is_spliced_in_order() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let r = |k| Some(DpRegionId::new(k));
+    let [z1, z2] = doubled(&mut ir, m, [a, b, c], r(0));
+    let [p1, _] = doubled(&mut ir, m, [z1, z2, d], r(1));
+    let [q1, _] = doubled(&mut ir, m, [z1, z2, c], r(2));
+    let [w1, w2] = doubled(&mut ir, m, [p1, q1, d], r(3));
+    ir.add_output(m, "o0", 0, w1).unwrap();
+    ir.add_output(m, "o1", 0, w2).unwrap();
+    let ir0 = ir.clone();
+    assert_eq!(jobs(&ir, m, true).len(), 4);
+    let rep = run("strash", &mut ir, &opts()).unwrap();
+    assert!(rep.count(JobStatus::Accepted) >= 2, "{:?}", rep.diags);
+    assert!(rep.jobs.iter().all(|j| j.status != JobStatus::Refused));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_loop_job_and_a_region_below_it_are_spliced() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let r0 = Some(DpRegionId::new(0));
+    // Region 0, the rest, region 0 again: one job. Built twice, so strash has work.
+    let mut z = Vec::new();
+    for _ in 0..2 {
+        let x = ir.and(m, a, b, r0).unwrap();
+        let y = ir.xor(m, x, a, None).unwrap();
+        z.push(ir.and(m, y, b, r0).unwrap());
+    }
+    let [w1, w2] = doubled(&mut ir, m, [z[0], z[1], c], Some(DpRegionId::new(1)));
+    ir.add_output(m, "o0", 0, w1).unwrap();
+    ir.add_output(m, "o1", 0, w2).unwrap();
+    let ir0 = ir.clone();
+    assert_eq!(jobs(&ir, m, true).len(), 2);
+    let rep = run("strash", &mut ir, &opts()).unwrap();
+    assert_eq!(rep.count(JobStatus::Accepted), 2, "{:?}", rep.diags);
+    assert!(gates(&ir, m) < gates(&ir0, m));
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn every_job_of_a_random_module_exports_and_splices_in_order() {
+    // A small generator with a fixed seed: gates over earlier nodes, random region tags and
+    // polarities, random outputs. Each job is exported on the original and spliced back as
+    // exported, in job order, on a copy; the copy must equal the original.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for round in 0..200 {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let mut lits: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+        for _ in 0..(5 + next(40)) {
+            let pick = |next: &mut dyn FnMut(u64) -> u64, lits: &[Lit]| {
+                let l = lits[usize::try_from(next(lits.len() as u64)).unwrap()];
+                if next(2) == 1 { l.not() } else { l }
+            };
+            let (x, y) = (pick(&mut next, &lits), pick(&mut next, &lits));
+            let region = match next(4) {
+                0 => None,
+                k => Some(DpRegionId::new(u32::try_from(k).unwrap())),
+            };
+            let g = if next(3) == 0 {
+                ir.xor(m, x, y, region)
+            } else {
+                ir.and(m, x, y, region)
+            };
+            lits.push(g.unwrap());
+        }
+        for k in 0..3 {
+            let l = lits[lits.len() - 1 - usize::try_from(next(6)).unwrap().min(lits.len() - 1)];
+            ir.add_output(m, "o", k, l).unwrap();
+        }
+        for cuts in [true, false] {
+            let list = jobs(&ir, m, cuts);
+            let mut work = ir.clone();
+            let exported: Vec<_> = list
+                .iter()
+                .map(|s| {
+                    export_job(&ir, s)
+                        .unwrap_or_else(|e| panic!("round {round}: {e:?}"))
+                        .0
+                })
+                .collect();
+            for (s, aig) in list.iter().zip(&exported) {
+                sc_bit::aiger::splice_job(&mut work, s, aig)
+                    .unwrap_or_else(|e| panic!("round {round} cuts {cuts}: {}", e.message));
+            }
+            assert!(equal(&ir, &work, m), "round {round} cuts {cuts}");
+        }
+    }
+}
+
+#[test]
 fn recipes_zero_runs_nothing() {
     let (ir0, _) = duplicated();
     let mut ir = ir0.clone();
@@ -654,7 +761,11 @@ fn undecided_is_refused() {
     assert_eq!(d.code().as_str(), "SYN0205");
     assert_eq!(d.severity(), Severity::Warning);
     assert!(d.message.contains("`top/rest`"), "{}", d.message);
-    assert!(d.message.contains("within 1 conflicts"), "{}", d.message);
+    assert!(
+        d.message.contains("within a budget of 1 conflicts"),
+        "{}",
+        d.message
+    );
     assert!(d.message.contains("outputs are open"), "{}", d.message);
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
 }

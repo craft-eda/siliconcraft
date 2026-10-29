@@ -167,6 +167,8 @@ pub fn logic_opt(
     .map_err(|d| vec![d])?;
     let mut report = OptReport::default();
     let mut work = shared.clone();
+    // The budget is charged here, in job order, and not in the parallel jobs: the job that
+    // runs out of budget is then the same at any thread count.
     for ((_, spec), r) in list.iter().zip(results) {
         env.job
             .charge(1 + n64(r.report.before.ands as usize) + n64(r.report.after.ands as usize))
@@ -179,7 +181,10 @@ pub fn logic_opt(
             report.diags.push(d);
         }
         if let Some(aig) = &r.accepted {
-            let s = splice_job(&mut work, spec, aig).map_err(|d| vec![d])?;
+            let s = splice_job(&mut work, spec, aig).map_err(|d| {
+                let msg = format!("job `{}`: {}", r.report.name, d.message);
+                vec![d.with_message(msg)]
+            })?;
             report.splice.added += s.added;
             report.splice.removed += s.removed;
             report.splice.redirected += s.redirected;
@@ -268,7 +273,7 @@ fn run_job(
             SYN0205,
             format!(
                 "job `{name}` refused: the self-check could not prove the answer of the worker \
-                 within {} conflicts: {why}",
+                 within a budget of {} conflicts: {why}",
                 opts.conflicts
             ),
         ))),
