@@ -283,19 +283,19 @@ fn tie(c: Level) -> Lit {
     if c.high { Lit::FALSE } else { Lit::TRUE }
 }
 
-type Key = (u8, f64, LibCellId);
+/// The price of a choice and the cell, which breaks a tie.
+type Key = (f64, LibCellId);
 
 fn better(a: Key, b: Key) -> bool {
-    a.0.cmp(&b.0)
-        .then(a.1.total_cmp(&b.1))
-        .then(a.2.cmp(&b.2))
-        .is_lt()
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).is_lt()
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the Bit IR builder gives a flop and a clock gate a clock"
+)]
 fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<usize, String> {
-    // A register without a clock is a shape the Bit IR builder never makes.
-    debug_assert!(info.clk.is_some(), "a dff has a clock");
-    let clk = info.clk.unwrap_or(Lit::FALSE);
+    let clk = info.clk.expect("a dff has a clock");
     let mut best: Option<(usize, Key)> = None;
     for (i, s) in sh.flops.iter().enumerate() {
         match info.async_ctrl {
@@ -320,10 +320,11 @@ fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<usize, String> {
             (Load::Enable { en, .. }, Some(e)) => inv += inv_count(drive(e, en.high)),
             _ => {}
         }
-        if matches!(s.load, Load::Enable { .. }) && info.sync_ctrl.is_some() {
+        // `en | s` is a node only when there is an enable to OR with.
+        if matches!(s.load, Load::Enable { .. }) && info.en.is_some() && info.sync_ctrl.is_some() {
             logic += sh.or_area;
         }
-        let key = (0, s.area + logic + f64::from(inv) * sh.inv_area, s.cell);
+        let key = (s.area + logic + f64::from(inv) * sh.inv_area, s.cell);
         if best.as_ref().is_none_or(|(_, k)| better(key, *k)) {
             best = Some((i, key));
         }
@@ -348,7 +349,6 @@ fn plan_latch(en: Lit, shapes: &[LatchShape], inv_area: f64) -> Option<usize> {
     let mut best: Option<(usize, Key)> = None;
     for (i, s) in shapes.iter().enumerate() {
         let key = (
-            0,
             s.area + f64::from(inv_count(drive(en, s.gate.high))) * inv_area,
             s.cell,
         );
@@ -372,7 +372,7 @@ fn plan_gate(
             && (info.data == Lit::FALSE || s.cg.test == GateTest::BeforeLatch);
         let fold = info.data != Lit::FALSE && !native;
         let cost = s.area + f64::from(inv_count(clk)) * inv_area + if fold { or_area } else { 0.0 };
-        let key = (0, cost, s.cell);
+        let key = (cost, s.cell);
         if best.as_ref().is_none_or(|(_, k)| better(key, *k)) {
             best = Some(((i, fold), key));
         }
@@ -437,12 +437,16 @@ fn sort_pins(mut v: Vec<PinBind>) -> Vec<PinBind> {
     v
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the Bit IR builder gives a flop and a clock gate a clock"
+)]
 fn bind_dff(
     b: &mut Builder<'_>,
     info: &SeqInfo,
     s: &FlopShape,
 ) -> Result<Vec<PinBind>, Diagnostic> {
-    let clk = info.clk.unwrap_or(Lit::FALSE);
+    let clk = info.clk.expect("a dff has a clock");
     let mut pins = vec![PinBind {
         pin: s.clk.pin,
         lit: drive(clk, s.clk.high),
@@ -486,13 +490,17 @@ fn bind_dff(
     Ok(sort_pins(pins))
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the Bit IR builder gives a flop and a clock gate a clock"
+)]
 fn bind_gate(
     b: &mut Builder<'_>,
     info: &SeqInfo,
     s: &GateShape,
     fold_test: bool,
 ) -> Result<Vec<PinBind>, Diagnostic> {
-    let clk = info.clk.unwrap_or(Lit::FALSE);
+    let clk = info.clk.expect("a clock gate has a clock");
     let en = info.en.unwrap_or(Lit::FALSE);
     let mut pins = vec![PinBind {
         pin: s.cg.clock,
@@ -555,6 +563,21 @@ fn level_name(high: bool) -> &'static str {
 /// a clock gate with no clock-gate cell, all reported together. The Bit IR is not changed.
 /// `BIT0002` when the new logic does not fit in the node limit.
 pub fn map_seq(ir: &mut BitIr, m: BModuleId, lib: &MatchLib) -> Result<SeqMap, Vec<Diagnostic>> {
+    map_seq_within(ir, m, lib, MAX_NODES)
+}
+
+/// As [`map_seq`], with the Bit IR limited to `limit` nodes (at most `MAX_NODES`). The worst
+/// case of the new nodes (`DFF_NODES` per register, `GATE_NODES` per clock gate) is checked
+/// against `limit` before the first edit.
+///
+/// # Errors
+/// As [`map_seq`]; `BIT0002` when the worst case does not fit in `limit`.
+pub fn map_seq_within(
+    ir: &mut BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    limit: u32,
+) -> Result<SeqMap, Vec<Diagnostic>> {
     let shapes = Shapes {
         flops: lib.flops().iter().filter_map(flop_shape).collect(),
         latches: lib.latches().iter().filter_map(latch_shape).collect(),
@@ -566,7 +589,7 @@ pub fn map_seq(ir: &mut BitIr, m: BModuleId, lib: &MatchLib) -> Result<SeqMap, V
     };
     let module = ir.module_name(m).to_owned();
     let plans = plan_all(ir, m, &shapes, &module)?;
-    reserve(ir.node_count(), &plans, MAX_NODES).map_err(|d| vec![d])?;
+    reserve(ir.node_count(), &plans, limit.min(MAX_NODES)).map_err(|d| vec![d])?;
     let mut map = SeqMap::default();
     let mut made = BTreeMap::new();
     for (seq, plan) in plans {

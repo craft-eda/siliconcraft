@@ -9,8 +9,8 @@
 //! - the usable cells with a three-state output;
 //! - the usable tie cells.
 //!
-//! A cell is usable when its Liberty `dont_use` flag is off and no pattern of
-//! `synth.dont_use` matches its name ([`usable`]). A cell without a Liberty area cannot be
+//! A cell is usable when its Liberty `dont_use` flag is off, no pattern of
+//! `synth.dont_use` matches its name and it has no special purpose ([`usable`]). A cell without a Liberty area cannot be
 //! priced and is left out.
 
 pub mod dont_use;
@@ -425,8 +425,8 @@ impl MatchLib {
     }
 
     /// The cells that would implement the function `tt` of `k` leaves if they were usable: the
-    /// members of its class that `Liberty dont_use` or `synth.dont_use` keep out, by
-    /// `LibCellId`. A mapper that finds no usable match uses this to tell "no cell at all"
+    /// members of its class that the Liberty `dont_use` flag, `synth.dont_use` or a
+    /// special purpose keep out, by `LibCellId`. A mapper that finds no usable match uses this to tell "no cell at all"
     /// from "only cells that may not be chosen".
     #[must_use]
     pub fn excluded(&self, tt: u64, k: u8) -> &[Excluded] {

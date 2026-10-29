@@ -61,9 +61,13 @@ pub const SYN0302: Code = Code::note("SYN0302");
 pub const SYN0303: Code = Code::error("SYN0303");
 /// The libraries have no usable inverter.
 pub const SYN0304: Code = Code::error("SYN0304");
+/// A cell that the RTL instantiates has a special purpose.
+pub const SYN0305: Code = Code::note("SYN0305");
 
 /// No cell of the libraries, usable or not, covers a node.
 pub const SYN0401: Code = Code::error("SYN0401");
+/// Only special-purpose cells cover a node.
+pub const SYN0407: Code = Code::error("SYN0407");
 /// A latch enable needs an inverter.
 pub const SYN0402: Code = Code::note("SYN0402");
 /// No usable clock-gate cell for a clock gate.
@@ -143,7 +147,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0103,
         summary: "no usable tri-state cell",
-        explanation: "A module drives an output port with a tri-state driver, and no usable cell of the loaded libraries has a three-state output. The port node of the Bit IR binds the smallest usable tri-state cell. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. The message names the module and the port. Severity: error.",
+        explanation: "A module drives an output port with a tri-state driver, and no usable cell of the loaded libraries has a three-state output. The port node of the Bit IR binds the smallest usable tri-state cell. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose (isolation, level shifter, always-on, retention, power switch or backup supply), so a pattern that is too wide can cause this. The message names the module and the port. Severity: error.",
     },
     CodeInfo {
         code: SYN0105,
@@ -231,6 +235,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The RTL instantiates a library cell by name, and the cell is marked `dont_use` in Liberty or a pattern of `synth.dont_use` matches its name. The instance stays as written, because an explicit choice wins over `dont_use`: synthesis never replaces a cell that the design names, and never chooses it for another function. The message names the instance, the cell and the reason. No pass raises this note yet. Severity: note.",
     },
     CodeInfo {
+        code: SYN0305,
+        summary: "a cell that the RTL instantiates has a special purpose",
+        explanation: "The RTL instantiates a library cell by name, and the Liberty cell declares a special purpose: isolation, clock isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin. Such a cell is no general-purpose gate, flop or latch, so synthesis never chooses it for a function of the design. The instance stays as written, because an explicit choice wins: synthesis never replaces a cell that the design names. The message names the instance and the cell. No pass raises this note yet. Severity: note.",
+    },
+    CodeInfo {
         code: SYN0303,
         summary: "a dont_use pattern is not valid",
         explanation: "An entry of `synth.dont_use` is empty or ends in a lone backslash. A pattern is a cell name pattern: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position of the entry and its text. Fix the entry. Severity: error.",
@@ -243,7 +252,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0401,
         summary: "no cell of the libraries covers a node",
-        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead. Severity: error.",
+        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` or its special purpose keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead, and when only cells with a special purpose exist, SYN0407. Severity: error.",
     },
     CodeInfo {
         code: SYN0402,
@@ -263,7 +272,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0405,
         summary: "only cells that may not be chosen cover a node",
-        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. When the only cells that would cover the node are kept out for their special purpose, the code is SYN0407 instead. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0407,
+        summary: "only special-purpose cells cover a node",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
     },
     CodeInfo {
         code: SYN0406,

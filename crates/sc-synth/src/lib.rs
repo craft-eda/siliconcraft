@@ -28,7 +28,7 @@ pub use logic_opt::{AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
 pub use map::{
     Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, PinBind, SeqBinding, SeqMap, cover,
-    cover_demands, cover_passes, cut_matches, enumerate, enumerate_priced, map_seq,
+    cover_demands, cover_passes, cut_matches, enumerate, enumerate_priced, map_seq, map_seq_within,
 };
 pub use matchlib::{
     AreaEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,

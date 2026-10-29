@@ -24,7 +24,7 @@
 //!   RTL constant, and the tie cells come later from `synth.insert_ties`;
 //! - a function of one leaf is a wire to that leaf, or to its complement (an inverter, shared
 //!   with the other users of that phase);
-//! - a node whose cuts all match no cell makes the cover fail: `SYN0405` when only cells that
+//! - a node whose cuts all match no cell makes the cover fail: `SYN0405` (`SYN0407` when all are special-purpose) when only cells that
 //!   may not be chosen would cover it, `SYN0401` when no cell at all would.
 
 #![allow(
@@ -40,8 +40,8 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use crate::codes::{SYN0401, SYN0405};
-use crate::matchlib::{Excluded, Match, MatchLib};
+use crate::codes::{SYN0401, SYN0405, SYN0407};
+use crate::matchlib::{Excluded, Match, MatchLib, Reason};
 
 /// One cell of the cover.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +94,7 @@ impl Cover {
 /// by cell area).
 ///
 /// # Errors
-/// `SYN0405` when only cells that may not be chosen cover a node, `SYN0401` when no cell covers
+/// `SYN0405` (`SYN0407` when all are special-purpose cells) when only cells that may not be chosen cover a node, `SYN0401` when no cell covers
 /// it.
 pub fn cover(ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib) -> Result<Cover, Diagnostic> {
     cover_passes(ir, m, cuts, lib, 2)
@@ -632,8 +632,15 @@ impl State {
             .collect();
         let more = cells.len().saturating_sub(shown.len());
         let names: Vec<&str> = cells.values().map(|e| e.name.as_str()).collect();
+        // Cells kept out by the flag or a pattern are SYN0405; if every one is a cell with a
+        // special purpose, SYN0407.
+        let code = if cells.values().all(|e| e.reason == Reason::Special) {
+            SYN0407
+        } else {
+            SYN0405
+        };
         Diagnostic::new(
-            SYN0405,
+            code,
             format!(
                 "module `{module}`: no usable cell implements {what}; only cells that may not be chosen do: {}{}",
                 shown.join(", "),

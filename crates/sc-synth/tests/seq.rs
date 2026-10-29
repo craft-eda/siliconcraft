@@ -1390,7 +1390,74 @@ fn every_special_role_keeps_a_cell_out() {
         let note = DontUse::none()
             .fixed_cell_note(libs.master(id), "u_flop")
             .unwrap();
-        assert_eq!(*note.code(), sc_synth::codes::SYN0302);
+        assert_eq!(*note.code(), sc_synth::codes::SYN0305);
         assert!(note.message.contains("special-purpose"), "{}", note.message);
     }
+}
+
+// ---- the node budget, the OR of the enable --------------------------------------------------
+
+#[test]
+fn a_nearly_full_ir_is_refused_before_any_edit() {
+    // A register with an enable and a synchronous control on a plain flop: the worst case is
+    // `DFF_NODES` new nodes.
+    let cfg = Cfg {
+        en: Some(true),
+        syn: Some((false, SetReset::Reset)),
+        ..PLAIN
+    };
+    let lib = full();
+    let mut f = make_dff(cfg);
+    let before = f.ir.clone();
+    let count = f.ir.node_count();
+    let errs = sc_synth::map_seq_within(&mut f.ir, f.m, lib, count + DFF_NODES - 1).unwrap_err();
+    assert_eq!(errs.len(), 1);
+    assert_eq!(*errs[0].code(), sc_bit::BIT0002);
+    assert!(
+        errs[0].message.contains("up to 4 more nodes")
+            && errs[0].message.contains(&format!("it has {count}")),
+        "{}",
+        errs[0].message
+    );
+    assert!(f.ir.content_eq(&before), "the Bit IR is as it was");
+    // One more node of room and the same call maps, adding at most the budget.
+    let map = sc_synth::map_seq_within(&mut f.ir, f.m, lib, count + DFF_NODES).unwrap();
+    assert_eq!(map.bindings.len(), 1);
+    assert!(f.ir.node_count() <= count + DFF_NODES);
+    assert!(!f.ir.content_eq(&before));
+}
+
+#[test]
+fn the_enable_or_is_charged_only_with_an_enable() {
+    // Flops with an enable pin are cheaper than the plain flop. A register with a synchronous
+    // reset and no enable has nothing to OR the reset with, so the enable pin is tied active
+    // and the cheap flop wins; with an enable the OR is charged and the plain flop wins.
+    let cheap = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = Some(19.9);
+        }
+    });
+    let lib = mlib(&cheap, &[]);
+    let no_en = Cfg {
+        syn: Some((false, SetReset::Reset)),
+        ..PLAIN
+    };
+    let (f, map) = check_dff(&lib, no_en);
+    let b = map.binding(f.seq).unwrap();
+    assert!(short(b.cell).starts_with("edfx"), "{}", short(b.cell));
+    assert_eq!(pin(b, "DE"), Lit::TRUE);
+    assert_eq!(f.ir.node_count(), 7 + 1, "only the forced data");
+    // The same register with a synchronous reset and an enable pays for the OR: the plain
+    // flop and its multiplexer cost 20.02 + 11.26, the flop with an enable pin 19.9 + 3.75.
+    let slower = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = Some(28.0);
+        }
+    });
+    let en = Cfg {
+        en: Some(false),
+        ..no_en
+    };
+    let (f, map) = check_dff(&mlib(&slower, &[]), en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
 }

@@ -29,7 +29,7 @@ use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::codes::{SYN0401, SYN0405};
+use sc_synth::codes::{SYN0401, SYN0405, SYN0407};
 use sc_synth::{Cover, DontUse, LowerOpts, MatchLib, cover, cover_passes, enumerate_priced, lower};
 use sc_word::{OpId, OpKind, OpSpec, ValueId, VerifyOptions, WordIr, verify};
 
@@ -795,6 +795,50 @@ fn a_flagged_cell_alone_is_syn0405_and_is_named_with_its_reason() {
     assert!(
         e.message
             .contains("`xor2_1` (its Liberty `dont_use` flag is set)"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_special_purpose_cell_alone_is_syn0407_and_a_mix_stays_syn0405() {
+    use sc_db::library::SpecialRole;
+    let build = |flagged: bool| {
+        let mut x = comb("xor2_1", 9.0, 2, XOR2);
+        x.special = vec![SpecialRole::Isolation];
+        let mut y = comb("xor2_2", 10.0, 2, XOR2);
+        y.dont_use = flagged;
+        y.special = vec![SpecialRole::AlwaysOn];
+        let libs = libset(vec![
+            comb("inv_1", 3.0, 1, INV),
+            comb("and2_1", 6.0, 2, AND2),
+            x,
+            y,
+        ]);
+        let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+        let (ir, m) = small(|ir, m, [a, b, _]| vec![ir.xor(m, a, b, None).unwrap()]);
+        let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+        cover(&ir, m, &cuts, &lib).unwrap_err()
+    };
+    // Every cell that would cover the node is kept out for its purpose.
+    let e = build(false);
+    assert_eq!(e.code(), SYN0407);
+    assert_eq!(e.severity(), Severity::Error);
+    for want in [
+        "module `top`",
+        "`xor2_1`",
+        "`xor2_2`",
+        "special-purpose cell",
+        "0x6 of 2 inputs",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    // One of them also flagged: the flag is the older condition and stays SYN0405.
+    let e = build(true);
+    assert_eq!(e.code(), SYN0405);
+    assert!(
+        e.message
+            .contains("`xor2_2` (its Liberty `dont_use` flag is set)"),
         "{}",
         e.message
     );

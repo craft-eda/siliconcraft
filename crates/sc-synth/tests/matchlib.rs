@@ -20,7 +20,7 @@ use sc_db::library::{
 };
 use sc_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_synth::codes::{SYN0301, SYN0302, SYN0303, SYN0304};
+use sc_synth::codes::{SYN0301, SYN0302, SYN0303, SYN0304, SYN0305};
 use sc_synth::matchlib::npn::{self, Transform, apply, canonical, mask};
 use sc_synth::{DontUse, Match, MatchLib, usable};
 
@@ -601,7 +601,8 @@ fn special_purpose_cells_are_not_usable() {
         );
         // A cell of the RTL stays, with the note.
         let n = none.fixed_cell_note(libs.master(id), "u7").unwrap();
-        assert_eq!(*n.code(), SYN0302);
+        assert_eq!(*n.code(), SYN0305);
+        assert_eq!(n.severity(), Severity::Note);
         assert!(
             n.message.contains("u7") && n.message.contains("special-purpose"),
             "{}",
@@ -1056,4 +1057,52 @@ fn the_knob_is_read_from_resolved_values() {
         KnobValue::List(vec![String::new()]),
     );
     assert_eq!(*DontUse::from_knobs(&v).unwrap_err()[0].code(), SYN0303);
+}
+
+/// The sizes of the indexes of `sky130_fd_sc_hd` under the default configuration and under the
+/// `DONT_USE_CELLS` list; `technology-mapping.md` quotes them.
+#[test]
+fn sky130_index_sizes() {
+    let libs = sky130();
+    let sizes = |ml: &MatchLib| {
+        let cells = ml.matchable();
+        let mut classes: [BTreeSet<u64>; 7] = Default::default();
+        for c in &cells {
+            let (k, bits) = bits_of(libs, *c);
+            classes[usize::from(k)].insert(npn::canonical(bits, k).0);
+        }
+        let per_k: Vec<usize> = classes[1..].iter().map(BTreeSet::len).collect();
+        (
+            libs.cell_count(),
+            cells.len(),
+            per_k,
+            ml.flops().len(),
+            ml.latches().len(),
+            ml.clock_gates().len(),
+            ml.tristates().len(),
+            ml.ties().len(),
+        )
+    };
+    let ml = lib(libs, &DontUse::none());
+    // Cells, candidates, classes for 1 to 6 inputs, flops, latches, clock gates, three-state
+    // cells, tie cells. The 21 low-power combinational cells and the isolation latch that the
+    // Liberty file marks with a special purpose are not among them.
+    assert_eq!(
+        sizes(&ml),
+        (437, 296, vec![1, 2, 5, 4, 5, 2], 45, 17, 6, 13, 2)
+    );
+    assert_eq!(ml.inverter().1.to_bits(), 3.7536_f64.to_bits());
+    assert_eq!(
+        ml.estimate().and2_um2.map(f64::to_bits),
+        Some(3.7536_f64.to_bits())
+    );
+    assert_eq!(
+        ml.estimate().xor2_um2.map(f64::to_bits),
+        Some(8.7584_f64.to_bits())
+    );
+    let listed = lib(libs, &DontUse::new(&bench_dont_use()).unwrap());
+    assert_eq!(
+        sizes(&listed),
+        (437, 294, vec![1, 2, 5, 4, 5, 2], 45, 17, 6, 13, 2)
+    );
 }

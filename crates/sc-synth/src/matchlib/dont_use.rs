@@ -11,7 +11,7 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_db::library::Master;
 use sc_io::glob::Pattern;
 
-use crate::codes::{SYN0302, SYN0303};
+use crate::codes::{SYN0302, SYN0303, SYN0305};
 
 /// The compiled patterns of `synth.dont_use`.
 #[derive(Clone, Debug, Default)]
@@ -112,14 +112,19 @@ impl DontUse {
             .any(|p| p.matches(name, &mut steps) == Some(true))
     }
 
-    /// The note `SYN0302` when a cell that the RTL instantiates by name is not usable, else
-    /// `None`. The cell stays in the design, because an explicit choice wins over `dont_use`;
+    /// The note `SYN0302` when a cell that the RTL instantiates by name is not usable because of
+    /// the Liberty flag or a pattern, `SYN0305` when it has a special purpose, else `None`. The cell stays in the design, because an explicit choice wins over `dont_use`;
     /// `instance` names the RTL instance for the message.
     #[must_use]
     pub fn fixed_cell_note(&self, m: &Master, instance: &str) -> Option<Diagnostic> {
         let why = unusable_reason(m, self)?;
+        let code = if why == Reason::Special {
+            SYN0305
+        } else {
+            SYN0302
+        };
         Some(Diagnostic::new(
-            SYN0302,
+            code,
             format!(
                 "instance `{instance}` of the RTL is the cell `{}`, which is not usable ({}); it stays as written",
                 m.name,
