@@ -101,11 +101,11 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         seconds: u32,
         /// `synth-diff` only: the seed of the first generated module.
-        #[arg(long, default_value_t = 1)]
-        seed: u64,
+        #[arg(long)]
+        seed: Option<u64>,
         /// `synth-diff` only: the flow under test.
-        #[arg(long, value_enum, default_value = "reference")]
-        flow: fuzz_synth::Flow,
+        #[arg(long, value_enum)]
+        flow: Option<fuzz_synth::Flow>,
     },
     /// Manage the self-hosted CI runner on this machine.
     Runner {

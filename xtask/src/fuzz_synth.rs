@@ -4,18 +4,23 @@
 //! A seeded generator writes small random RTL modules (combinational and sequential, one or two
 //! clocks, resets, enables, arithmetic, selects) from constructs that the frontend supports. The
 //! flow under test synthesises each module, and the sign-off check (`sec::run`, rIC3) compares
-//! the RTL with the netlist. Three results are kept apart:
+//! the RTL with the netlist. Results are kept apart:
 //!
 //! - a mismatch: the checker found a difference. The module is saved with its netlist and the
 //!   logs, and reduced by statement deletion (delta debugging, Zeller and Hildebrandt 2002);
-//! - undecided: the checker timed out, refused the model or left an output vacuous or without a
-//!   result. These are counted and logged, never treated as passes, and never reduced;
+//! - refused by the reader: the sign-off check refused the RTL because the reader (`read_slang`)
+//!   turned a register into a constant x (`sec/readcheck.rs`). Counted on its own, never a pass;
+//! - undecided: the checker timed out, refused the model for another reason or left an output
+//!   vacuous or without a result. These are counted and logged, never treated as passes, and
+//!   never reduced;
 //! - a failure of the flow itself (the synthesis script stops): counted and saved like a
 //!   mismatch, but it is not a difference.
 //!
 //! The generator follows the idea of random RTL for testing synthesis tools (Herklotz and Wickerson 2020) but is
 //! far smaller. This module is not a verdict module: it uses the entry points of `sec` and never
-//! decides anything itself. Not part of CI.
+//! decides anything itself. The flow under test and the gold side of the check share the reader
+//! `read_slang`, so a reader bug is invisible to this fuzzing unless the check itself looks for it.
+//! Not part of CI.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -34,9 +39,6 @@ pub enum Flow {
     /// The own synthesis flow.
     Ours,
 }
-
-/// A construct of the frontend table, `(context, name)`.
-pub type Construct = (&'static str, &'static str);
 
 /// `SplitMix64`: the generator of every random choice, so a seed fixes a module.
 struct Rng(u64);
@@ -68,8 +70,6 @@ impl Rng {
 pub struct Stmt {
     pub target: String,
     pub text: String,
-    /// The frontend constructs the text uses.
-    pub uses: Vec<Construct>,
 }
 
 /// A generated module `fz`.
@@ -85,20 +85,6 @@ pub struct Case {
     pub outputs: Vec<String>,
     pub stmts: Vec<Stmt>,
 }
-
-/// The constructs of the module frame: ports and declarations.
-#[cfg(test)]
-const FRAME: &[Construct] = &[
-    ("hierarchy", "module"),
-    ("hierarchy", "ANSI port list"),
-    ("hierarchy", "input"),
-    ("hierarchy", "output"),
-    ("declaration", "vector declaration"),
-    ("declaration", "variable declaration"),
-    ("procedure", "assign"),
-    ("expression", "integer literal"),
-    ("expression", "unbased unsized literal"),
-];
 
 impl Case {
     /// The clocks of the checker.
@@ -119,17 +105,6 @@ impl Case {
         } else {
             vec!["rst_n=0".to_owned()]
         }
-    }
-
-    /// Every construct that the module can use, with the frame.
-    #[cfg(test)]
-    #[must_use]
-    pub fn constructs(&self) -> BTreeSet<Construct> {
-        let mut set: BTreeSet<Construct> = FRAME.iter().copied().collect();
-        for s in &self.stmts {
-            set.extend(s.uses.iter().copied());
-        }
-        set
     }
 
     /// The `SystemVerilog` text. A signal that no statement drives is tied to 0.
@@ -181,16 +156,10 @@ impl Case {
 struct Gen<'a> {
     rng: &'a mut Rng,
     w: usize,
-    uses: BTreeSet<Construct>,
 }
 
 impl Gen<'_> {
-    fn use_(&mut self, context: &'static str, name: &'static str) {
-        self.uses.insert((context, name));
-    }
-
     fn literal(&mut self) -> String {
-        self.use_("expression", "integer literal");
         let k = self.rng.below(1 << self.w);
         format!("{}'d{k}", self.w)
     }
@@ -210,18 +179,15 @@ impl Gen<'_> {
         }
         match self.rng.below(10) {
             0 => {
-                self.use_("expression", "~");
                 format!("(~{})", self.expr(depth - 1, readable))
             }
             1 | 2 => {
                 let a = self.expr(depth - 1, readable);
-                let (op, name) = [("<<", "<<"), (">>", ">>")][self.rng.below(2)];
-                self.use_("expression", name);
+                let op = ["<<", ">>"][self.rng.below(2)];
                 let c = 1 + self.rng.below(self.w - 1);
                 format!("({a} {op} {c})")
             }
             3 | 4 => {
-                self.use_("expression", "?:");
                 let c = self.cond(depth - 1, readable);
                 let a = self.expr(depth - 1, readable);
                 let b = self.expr(depth - 1, readable);
@@ -230,7 +196,6 @@ impl Gen<'_> {
             _ => {
                 let ops = ["+", "-", "*", "&", "|", "^", "~^"];
                 let op = ops[self.rng.below(ops.len())];
-                self.use_("expression", op);
                 let a = self.expr(depth - 1, readable);
                 let b = self.expr(depth - 1, readable);
                 format!("({a} {op} {b})")
@@ -245,24 +210,19 @@ impl Gen<'_> {
             1 => self.compare(depth, readable, "=="),
             2 => self.compare(depth, readable, "!="),
             3 => {
-                self.use_("expression", "reduction |");
                 format!("(|{})", self.expr(depth, readable))
             }
             4 => {
-                self.use_("expression", "reduction &");
                 format!("(&{})", self.expr(depth, readable))
             }
             5 => {
-                self.use_("expression", "reduction ^");
                 format!("(^{})", self.expr(depth, readable))
             }
             6 => {
-                self.use_("expression", "!");
                 format!("(!{})", self.expr(depth, readable))
             }
             _ => {
                 let op = ["&&", "||"][self.rng.below(2)];
-                self.use_("expression", if op == "&&" { "&&" } else { "||" });
                 let a = self.compare(depth, readable, "<");
                 let b = self.compare(depth, readable, "!=");
                 format!("({a} {op} {b})")
@@ -271,7 +231,6 @@ impl Gen<'_> {
     }
 
     fn compare(&mut self, depth: usize, readable: &[String], op: &'static str) -> String {
-        self.use_("expression", op);
         let a = self.expr(depth, readable);
         let b = self.expr(depth, readable);
         format!("({a} {op} {b})")
@@ -287,7 +246,6 @@ fn reg_stmt(g: &mut Gen, r: &str, two_clock: bool, k: usize, all: &[String]) -> 
     } else {
         ("clk", "rst_n")
     };
-    g.uses.clear();
     let asynchronous = !second && g.rng.chance(1, 2);
     let reset_value = if g.rng.chance(1, 3) {
         g.literal()
@@ -300,13 +258,7 @@ fn reg_stmt(g: &mut Gen, r: &str, two_clock: bool, k: usize, all: &[String]) -> 
         || format!("{r} <= {next};"),
         |c| format!("if ({c}) {r} <= {next};"),
     );
-    for name in ["begin", "if", "else", "nonblocking assignment", "posedge"] {
-        g.use_("statement", name);
-    }
-    g.use_("procedure", "always_ff");
     let text = if asynchronous {
-        g.use_("statement", "negedge");
-        g.use_("statement", "event or");
         format!(
             "always_ff @(posedge {clk} or negedge {rst}) begin\n  if (!{rst}) {r} <= {reset_value};\n  else begin\n    {body}\n  end\nend"
         )
@@ -315,17 +267,14 @@ fn reg_stmt(g: &mut Gen, r: &str, two_clock: bool, k: usize, all: &[String]) -> 
             "always_ff @(posedge {clk}) begin\n  if (!{rst}) {r} <= {reset_value};\n  else begin\n    {body}\n  end\nend"
         )
     };
-    g.use_("expression", "!");
     Stmt {
         target: r.to_owned(),
         text,
-        uses: g.uses.iter().copied().collect(),
     }
 }
 
 /// The statement of wire `wname`: an `assign` or a `case` on two bits of a signal.
 fn wire_stmt(g: &mut Gen, wname: &str, readable: &[String]) -> Stmt {
-    g.uses.clear();
     let text = if g.rng.chance(1, 4) {
         let sel = g.operand(readable);
         let sel = if readable.contains(&sel) {
@@ -334,7 +283,6 @@ fn wire_stmt(g: &mut Gen, wname: &str, readable: &[String]) -> Stmt {
             readable.first().cloned().unwrap_or(sel)
         };
         let sel = if readable.contains(&sel) {
-            g.use_("expression", "part select");
             format!("{sel}[1:0]")
         } else {
             "2'd0".to_owned()
@@ -346,20 +294,14 @@ fn wire_stmt(g: &mut Gen, wname: &str, readable: &[String]) -> Stmt {
         }
         let e = g.expr(1, readable);
         write!(t, "    default: {wname} = {e};\n  endcase\nend").ok();
-        g.use_("procedure", "always_comb");
-        for name in ["begin", "case", "default", "blocking assignment"] {
-            g.use_("statement", name);
-        }
         t
     } else {
-        g.use_("procedure", "assign");
         let e = g.expr(2, readable);
         format!("assign {wname} = {e};")
     };
     Stmt {
         target: wname.to_owned(),
         text,
-        uses: g.uses.iter().copied().collect(),
     }
 }
 
@@ -386,7 +328,6 @@ pub fn generate(seed: u64) -> Case {
     let mut g = Gen {
         rng: &mut rng,
         w: width,
-        uses: BTreeSet::new(),
     };
     // Registers may read everything, wires only inputs, registers and earlier wires.
     let all: Vec<String> = inputs.iter().chain(&regs).chain(&wires).cloned().collect();
@@ -403,13 +344,10 @@ pub fn generate(seed: u64) -> Case {
         stmts.push(wire_stmt(&mut g, wname, &readable));
     }
     for o in &outputs {
-        g.uses.clear();
-        g.use_("procedure", "assign");
         let e = g.expr(3, &all);
         stmts.push(Stmt {
             target: o.clone(),
             text: format!("assign {o} = {e};"),
-            uses: g.uses.iter().copied().collect(),
         });
     }
     Case {
@@ -466,6 +404,8 @@ pub enum Result3 {
     Pass,
     /// The checker found a difference.
     Mismatch(String),
+    /// The check refused the RTL because the reader made a register a constant x.
+    Refused(String),
     /// No difference and no full proof: a time limit, a refusal, a vacuous or an open output.
     Undecided(String),
     /// The flow under test stopped.
@@ -590,6 +530,12 @@ impl Env {
             Result3::Pass
         } else if row.differs + row.differs_unreset > 0 {
             Result3::Mismatch(row.line())
+        } else if report
+            .reason
+            .as_deref()
+            .is_some_and(|w| w.contains(crate::sec::READER_REFUSAL))
+        {
+            Result3::Refused(first_line(report.reason.as_deref().unwrap_or("")))
         } else {
             Result3::Undecided(report.reason.clone().unwrap_or_else(|| row.line()))
         })
@@ -606,6 +552,7 @@ struct Totals {
     cases: usize,
     passed: usize,
     mismatches: Vec<u64>,
+    refused: usize,
     undecided: usize,
     flow_failed: Vec<u64>,
 }
@@ -622,6 +569,16 @@ fn load_average() -> String {
                 .into()
         })
         .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Puts the RTL of a case that is not a pass in `dir`, which is `undecided` or `refused`.
+fn keep_rtl(out: &Path, kind: &str, seed: u64, from: &Path) -> Result<()> {
+    std::fs::create_dir_all(out.join(kind))?;
+    std::fs::copy(
+        from.join("rtl.sv"),
+        out.join(kind).join(format!("{seed}.sv")),
+    )?;
+    Ok(())
 }
 
 fn append(path: &Path, line: &str) -> Result<()> {
@@ -704,6 +661,16 @@ pub fn run(root: &Path, seconds: u32, seed: u64, flow: Flow) -> Result<()> {
     let env = Env::new(root)?;
     let out = root.join(".scratch/experiments/fuzz-synth");
     std::fs::create_dir_all(&out)?;
+    // The log and the kept RTL of the cases that are not passes belong to this run.
+    for kind in ["undecided", "refused"] {
+        if out.join(kind).exists() {
+            std::fs::remove_dir_all(out.join(kind))?;
+        }
+    }
+    std::fs::write(
+        out.join("undecided.log"),
+        format!("fuzz synth-diff: flow reference, seed {seed}, {seconds} s\n"),
+    )?;
     let budget = Duration::from_secs(u64::from(seconds));
     let start = Instant::now();
     let mut t = Totals::default();
@@ -720,16 +687,20 @@ pub fn run(root: &Path, seconds: u32, seed: u64, flow: Flow) -> Result<()> {
                 t.mismatches.push(case.seed);
                 save(&env, &case, &result, &dir, &out)?;
             }
-            Result3::Undecided(why) => {
-                t.undecided += 1;
-                std::fs::create_dir_all(out.join("undecided"))?;
-                std::fs::copy(
-                    dir.join("rtl.sv"),
-                    out.join("undecided").join(format!("{}.sv", case.seed)),
-                )?;
+            Result3::Refused(why) => {
+                t.refused += 1;
+                keep_rtl(&out, "refused", case.seed, &dir)?;
                 append(
                     &out.join("undecided.log"),
-                    &format!("seed {}: {why}", case.seed),
+                    &format!("seed {}: refused (reader): {why}", case.seed),
+                )?;
+            }
+            Result3::Undecided(why) => {
+                t.undecided += 1;
+                keep_rtl(&out, "undecided", case.seed, &dir)?;
+                append(
+                    &out.join("undecided.log"),
+                    &format!("seed {}: undecided: {why}", case.seed),
                 )?;
             }
             Result3::FlowFailed(why) => {
@@ -740,11 +711,12 @@ pub fn run(root: &Path, seconds: u32, seed: u64, flow: Flow) -> Result<()> {
         }
     }
     println!(
-        "cases {}, proved {}, mismatches {} {:?}, undecided {}, flow failures {} {:?}, {:.0} s, load average {}",
+        "cases {}, proved {}, mismatches {} {:?}, refused (reader) {}, undecided {}, flow failures {} {:?}, {:.0} s (the reduction of a mismatch is not counted against the budget), load average {}",
         t.cases,
         t.passed,
         t.mismatches.len(),
         t.mismatches,
+        t.refused,
         t.undecided,
         t.flow_failed.len(),
         t.flow_failed,
@@ -780,11 +752,147 @@ mod tests {
         );
     }
 
+    /// The constructs that the text of a module writes, read from the text itself: every word and
+    /// operator is mapped, and one that is not is a panic, so a new construct in the generator
+    /// cannot slip past the check.
+    #[allow(clippy::too_many_lines, reason = "one table of words and operators")]
+    fn constructs_of(text: &str) -> BTreeSet<(&'static str, &'static str)> {
+        let mut set = BTreeSet::new();
+        let mut toks: Vec<String> = Vec::new();
+        for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            let b: Vec<char> = line.chars().collect();
+            let mut i = 0;
+            while i < b.len() {
+                let c = b[i];
+                if c.is_whitespace() {
+                    i += 1;
+                } else if c.is_ascii_alphabetic() || c == '_' {
+                    let j = (i..b.len())
+                        .find(|&j| !(b[j].is_ascii_alphanumeric() || b[j] == '_'))
+                        .unwrap_or(b.len());
+                    toks.push(b[i..j].iter().collect());
+                    i = j;
+                } else if c.is_ascii_digit() || c == '\'' {
+                    let mut j = i;
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j < b.len() && b[j] == '\'' {
+                        j += 1;
+                        while j < b.len() && (b[j].is_ascii_alphanumeric()) {
+                            j += 1;
+                        }
+                    }
+                    toks.push(b[i..j].iter().collect());
+                    i = j;
+                } else {
+                    let two: String = b[i..(i + 2).min(b.len())].iter().collect();
+                    let n = if ["~^", "&&", "||", "==", "!=", "<<", ">>", "<="]
+                        .contains(&two.as_str())
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    toks.push(b[i..i + n].iter().collect());
+                    i += n;
+                }
+            }
+        }
+        let mut in_comb = false;
+        let mut prev = String::new();
+        for t in &toks {
+            let unary = prev.is_empty()
+                || ["(", "[", "{", ",", ";", "?", ":", "=", "<=", "~", "!"]
+                    .contains(&prev.as_str())
+                || [
+                    "+", "-", "*", "&", "|", "^", "~^", "<<", ">>", "<", "==", "!=", "&&", "||",
+                ]
+                .contains(&prev.as_str());
+            let c: Option<(&'static str, &'static str)> = match t.as_str() {
+                "module" => {
+                    set.insert(("hierarchy", "ANSI port list"));
+                    Some(("hierarchy", "module"))
+                }
+                "input" => Some(("hierarchy", "input")),
+                "output" => Some(("hierarchy", "output")),
+                "logic" => Some(("type", "logic")),
+                "assign" => {
+                    in_comb = false;
+                    Some(("procedure", "assign"))
+                }
+                "always_ff" => {
+                    in_comb = false;
+                    Some(("procedure", "always_ff"))
+                }
+                "always_comb" => {
+                    in_comb = true;
+                    Some(("procedure", "always_comb"))
+                }
+                "begin" => Some(("statement", "begin")),
+                "if" => Some(("statement", "if")),
+                "else" => Some(("statement", "else")),
+                "case" => Some(("statement", "case")),
+                "default" => Some(("statement", "default")),
+                "posedge" => Some(("statement", "posedge")),
+                "negedge" => Some(("statement", "negedge")),
+                "or" => Some(("statement", "event or")),
+                "@" => Some(("statement", "event control")),
+                "<=" => Some(("statement", "nonblocking assignment")),
+                "=" if in_comb => Some(("statement", "blocking assignment")),
+                "=" => Some(("expression", "=")),
+                "[" => Some(if prev == "logic" {
+                    ("declaration", "vector declaration")
+                } else {
+                    ("expression", "part select")
+                }),
+                "?" => Some(("expression", "?:")),
+                "~" => Some(("expression", "~")),
+                "!" => Some(("expression", "!")),
+                "&" if unary => Some(("expression", "reduction &")),
+                "|" if unary => Some(("expression", "reduction |")),
+                "^" if unary => Some(("expression", "reduction ^")),
+                "+" => Some(("expression", "+")),
+                "-" => Some(("expression", "-")),
+                "*" => Some(("expression", "*")),
+                "&" => Some(("expression", "&")),
+                "|" => Some(("expression", "|")),
+                "^" => Some(("expression", "^")),
+                "~^" => Some(("expression", "~^")),
+                "<<" => Some(("expression", "<<")),
+                ">>" => Some(("expression", ">>")),
+                "<" => Some(("expression", "<")),
+                "==" => Some(("expression", "==")),
+                "!=" => Some(("expression", "!=")),
+                "&&" => Some(("expression", "&&")),
+                "||" => Some(("expression", "||")),
+                "'0" => Some(("expression", "unbased unsized literal")),
+                "(" | ")" | "]" | "{" | "}" | ";" | "," | ":" | "endmodule" | "endcase" | "end" => {
+                    None
+                }
+                w if w.chars().next().is_some_and(|c| c.is_ascii_digit()) => {
+                    Some(("expression", "integer literal"))
+                }
+                w if ["clk", "clk2", "rst_n", "rst2_n", "fz"].contains(&w)
+                    || (w.len() > 1
+                        && "irwo".contains(&w[..1])
+                        && w[1..].bytes().all(|b| b.is_ascii_digit())) =>
+                {
+                    None
+                }
+                w => panic!("the construct check does not know `{w}`"),
+            };
+            set.extend(c);
+            prev.clone_from(t);
+        }
+        set
+    }
+
     #[test]
     fn generator_uses_supported_constructs() {
         let mut seen = BTreeSet::new();
         for seed in 0..300 {
-            for (context, name) in generate(seed).constructs() {
+            for (context, name) in constructs_of(&generate(seed).render()) {
                 let row = sc_frontend::CONSTRUCTS
                     .iter()
                     .find(|c| c.context == context && c.name == name)
@@ -797,14 +905,44 @@ mod tests {
         for want in [
             ("expression", "*"),
             ("expression", "?:"),
+            ("expression", "reduction ^"),
+            ("expression", "~^"),
+            ("expression", "part select"),
             ("statement", "case"),
             ("statement", "negedge"),
+            ("statement", "event or"),
+            ("statement", "blocking assignment"),
+            ("declaration", "vector declaration"),
         ] {
             assert!(seen.contains(&want), "{want:?} never generated");
         }
         assert!((0..300).any(|s| generate(s).two_clock));
         assert!((0..300).any(|s| !generate(s).two_clock));
         assert!((0..300).any(|s| generate(s).regs.is_empty()));
+    }
+
+    #[test]
+    fn the_construct_reader_sees_what_the_text_writes() {
+        let t = "module m (input logic [3:0] a);\n  assign y = (a >> 1) ^ (|a) ? 4'd3 : 'z;\nendmodule\n";
+        assert!(std::panic::catch_unwind(|| constructs_of(t)).is_err());
+        let t = "module fz (input logic [3:0] i0);\n  assign o0 = (&i0) ? (i0 * i0) : (i0 << 1);\nendmodule\n";
+        let got = constructs_of(t);
+        assert!(got.contains(&("expression", "reduction &")) && got.contains(&("expression", "*")));
+        assert!(got.contains(&("expression", "<<")) && !got.contains(&("expression", "&")));
+    }
+
+    #[test]
+    fn the_rendered_text_of_a_seed_is_pinned() {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(generate(545).render().as_bytes());
+        let hex = digest.iter().fold(String::new(), |mut h, b| {
+            write!(h, "{b:02x}").ok();
+            h
+        });
+        assert_eq!(
+            hex,
+            "51000de4e59f1775246f9cf7cb66d5b1da2a1816302f00d1f0f2f8d4038296cd"
+        );
     }
 
     #[test]

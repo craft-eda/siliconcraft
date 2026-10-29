@@ -37,7 +37,7 @@ pub enum Target {
 }
 
 impl Target {
-    /// Every target.
+    /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
     const ALL: [Target; 12] = [
         Target::Liberty,
@@ -75,9 +75,25 @@ impl Target {
 
 /// Runs `cargo fuzz run` for `seconds`. `RUSTC_BOOTSTRAP=1` lets the stable toolchain accept
 /// the unstable flags that cargo-fuzz passes.
-pub fn run(target: Target, seconds: u32, seed: u64, flow: crate::fuzz_synth::Flow) -> Result<()> {
+///
+/// `seed` and `flow` belong to `synth-diff` (defaults 1 and `reference`); any other target
+/// refuses them.
+pub fn run(
+    target: Target,
+    seconds: u32,
+    seed: Option<u64>,
+    flow: Option<crate::fuzz_synth::Flow>,
+) -> Result<()> {
     if matches!(target, Target::SynthDiff) {
-        return crate::fuzz_synth::run(&workspace_root(), seconds, seed, flow);
+        return crate::fuzz_synth::run(
+            &workspace_root(),
+            seconds,
+            seed.unwrap_or(1),
+            flow.unwrap_or(crate::fuzz_synth::Flow::Reference),
+        );
+    }
+    if seed.is_some() || flow.is_some() {
+        anyhow::bail!("--seed and --flow apply to the synth-diff target only");
     }
     std::env::set_current_dir(workspace_root())?;
     let max_time = format!("-max_total_time={seconds}");
