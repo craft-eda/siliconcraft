@@ -1919,6 +1919,9 @@ mod tests {
     fn no_file_names_a_design_page_without_its_group() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut slugs = Vec::new();
+        // A page may share its name with a group, so the path of a group is not a page
+        // without its group.
+        let mut groups = Vec::new();
         // `design/<group>/<page>.<ext>` with the extension the file does not have.
         let mut wrong_ext = Vec::new();
         for g in std::fs::read_dir(root.join("docs/site/src/content/docs/design")).unwrap() {
@@ -1927,6 +1930,7 @@ mod tests {
                 continue;
             }
             let group = g.file_name().unwrap().to_string_lossy().into_owned();
+            groups.push(group.clone());
             for p in std::fs::read_dir(&g).unwrap() {
                 let p = p.unwrap().path();
                 let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
@@ -1976,6 +1980,9 @@ mod tests {
             }
             for s in &slugs {
                 for tail in [".md", ".mdx", "/", "`", "\"", " "] {
+                    if tail == "/" && groups.contains(s) {
+                        continue;
+                    }
                     let bad = format!("design/{s}{tail}");
                     assert!(
                         !text.contains(&bad),
