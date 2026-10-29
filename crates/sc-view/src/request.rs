@@ -22,7 +22,7 @@ impl Version {
     pub const CURRENT: Self = Self { major: 1, minor: 0 };
 }
 impl Validate for Version {
-    fn validate(&self) -> Result<(), ViewError> {
+    fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
         if *self != Self::CURRENT {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
@@ -40,10 +40,7 @@ impl Validate for Version {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor(pub String);
 impl Validate for Cursor {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         bounded_string("cursor", &self.0, limits)
     }
 }
@@ -54,8 +51,8 @@ pub struct Hello {
     pub version: Version,
 }
 impl Validate for Hello {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.version.validate()
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
+        self.version.validate(limits)
     }
 }
 
@@ -63,7 +60,7 @@ impl Validate for Hello {
 #[serde(deny_unknown_fields)]
 pub struct AcquireLatest {}
 impl Validate for AcquireLatest {
-    fn validate(&self) -> Result<(), ViewError> {
+    fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
         Ok(())
     }
 }
@@ -77,7 +74,7 @@ macro_rules! lease_request {
             pub key: ViewKey,
         }
         impl Validate for $name {
-            fn validate(&self) -> Result<(), ViewError> {
+            fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
                 Ok(())
             }
         }
@@ -147,10 +144,7 @@ pub struct TileQuery {
     pub max_records: u32,
 }
 impl Validate for TileQuery {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         if self.rect.lo.x > self.rect.hi.x || self.rect.lo.y > self.rect.hi.y {
             return Err(invalid("rect has inverted bounds"));
         }
@@ -193,31 +187,24 @@ fn page(limit: u32, cursor: Option<&Cursor>, limits: &Limits) -> Result<(), View
         return Err(invalid("limit exceeds the configured or protocol limit"));
     }
     if let Some(cursor) = cursor {
-        cursor.validate_with_limits(limits)?;
+        cursor.validate(limits)?;
     }
     Ok(())
 }
 macro_rules! validate_page {
     ($($name:ident),+) => { $(impl Validate for $name {
-        fn validate(&self) -> Result<(), ViewError> { self.validate_with_limits(&Limits::default()) }
-        fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref(), limits) }
+        fn validate(&self, limits: &Limits) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref(), limits) }
     })+ }
 }
 validate_page!(PropertiesQuery, HierarchyQuery, TimingQuery, HistoryQuery);
 impl Validate for SearchQuery {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         page(self.limit, self.cursor.as_ref(), limits)?;
         bounded_string("text", &self.text, limits)
     }
 }
 impl Validate for NetQuery {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         page(self.limit, self.cursor.as_ref(), limits)?;
         if self.net.kind != crate::ObjectKind::Net {
             return Err(invalid("net.kind must be net"));
@@ -235,10 +222,7 @@ pub struct CommandRequest {
     pub knob_overrides: BTreeMap<String, Value>,
 }
 impl Validate for CommandRequest {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         bounded_string("registry_id", &self.registry_id, limits)?;
         if self.registry_id.is_empty() {
             return Err(invalid("registry_id must not be empty"));
@@ -257,7 +241,7 @@ macro_rules! expected_request {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $name { pub expected: ViewKey }
-        impl Validate for $name { fn validate(&self) -> Result<(), ViewError> { Ok(()) } }
+        impl Validate for $name { fn validate(&self, _limits: &Limits) -> Result<(), ViewError> { Ok(()) } }
     )+ }
 }
 expected_request!(Undo, Redo);
@@ -269,7 +253,7 @@ pub struct CancelQuery {
     pub request: RequestId,
 }
 impl Validate for CancelQuery {
-    fn validate(&self) -> Result<(), ViewError> {
+    fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
         if self.request.0 == 0 {
             return Err(invalid("request must be nonzero"));
         }
@@ -302,26 +286,23 @@ pub enum Request {
     CancelQuery(CancelQuery),
 }
 impl Validate for Request {
-    fn validate(&self) -> Result<(), ViewError> {
-        self.validate_with_limits(&Limits::default())
-    }
-    fn validate_with_limits(&self, limits: &Limits) -> Result<(), ViewError> {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         match self {
-            Self::Hello(v) => v.validate_with_limits(limits),
-            Self::AcquireLatest(v) => v.validate_with_limits(limits),
-            Self::RenewLease(v) => v.validate_with_limits(limits),
-            Self::ReleaseLease(v) => v.validate_with_limits(limits),
-            Self::TileQuery(v) => v.validate_with_limits(limits),
-            Self::PropertiesQuery(v) => v.validate_with_limits(limits),
-            Self::HierarchyQuery(v) => v.validate_with_limits(limits),
-            Self::SearchQuery(v) => v.validate_with_limits(limits),
-            Self::NetQuery(v) => v.validate_with_limits(limits),
-            Self::TimingQuery(v) => v.validate_with_limits(limits),
-            Self::HistoryQuery(v) => v.validate_with_limits(limits),
-            Self::CommandRequest(v) => v.validate_with_limits(limits),
-            Self::Undo(v) => v.validate_with_limits(limits),
-            Self::Redo(v) => v.validate_with_limits(limits),
-            Self::CancelQuery(v) => v.validate_with_limits(limits),
+            Self::Hello(v) => v.validate(limits),
+            Self::AcquireLatest(v) => v.validate(limits),
+            Self::RenewLease(v) => v.validate(limits),
+            Self::ReleaseLease(v) => v.validate(limits),
+            Self::TileQuery(v) => v.validate(limits),
+            Self::PropertiesQuery(v) => v.validate(limits),
+            Self::HierarchyQuery(v) => v.validate(limits),
+            Self::SearchQuery(v) => v.validate(limits),
+            Self::NetQuery(v) => v.validate(limits),
+            Self::TimingQuery(v) => v.validate(limits),
+            Self::HistoryQuery(v) => v.validate(limits),
+            Self::CommandRequest(v) => v.validate(limits),
+            Self::Undo(v) => v.validate(limits),
+            Self::Redo(v) => v.validate(limits),
+            Self::CancelQuery(v) => v.validate(limits),
         }
     }
 }

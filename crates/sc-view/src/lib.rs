@@ -16,14 +16,7 @@ pub trait Validate {
     ///
     /// # Errors
     /// Returns a typed error naming an invalid field.
-    fn validate(&self) -> Result<(), ViewError>;
-    /// Checks this value against the resolved application policy.
-    ///
-    /// # Errors
-    /// Returns a typed error naming an invalid field.
-    fn validate_with_limits(&self, _limits: &limits::Limits) -> Result<(), ViewError> {
-        self.validate()
-    }
+    fn validate(&self, limits: &limits::Limits) -> Result<(), ViewError>;
 }
 
 /// Decodes parameters against the resolved application policy.
@@ -38,7 +31,7 @@ pub fn decode_params<T: DeserializeOwned + Validate>(
         return Err(invalid("JSON parameters exceed json_bytes"));
     }
     let value: T = serde_json::from_str(json).map_err(|error| invalid(error.to_string()))?;
-    value.validate_with_limits(limits)?;
+    value.validate(limits)?;
     Ok(value)
 }
 
@@ -46,12 +39,12 @@ pub(crate) fn invalid(message: impl Into<String>) -> ViewError {
     ViewError::new(ErrorKind::InvalidParams, message)
 }
 impl Validate for ViewKey {
-    fn validate(&self) -> Result<(), ViewError> {
+    fn validate(&self, _limits: &limits::Limits) -> Result<(), ViewError> {
         Ok(())
     }
 }
 impl Validate for ObjectId {
-    fn validate(&self) -> Result<(), ViewError> {
+    fn validate(&self, _limits: &limits::Limits) -> Result<(), ViewError> {
         Ok(())
     }
 }

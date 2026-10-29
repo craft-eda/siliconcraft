@@ -6,6 +6,27 @@ use sc_view::request::{Hello, Request, SearchQuery, TileQuery};
 use sc_view::{SessionId, ViewKey};
 use serde_json::json;
 
+#[test]
+fn direct_validation_uses_selected_policy() -> Result<(), Box<dyn std::error::Error>> {
+    let limits = LimitConfig {
+        string_bytes: Some(4),
+        ..Default::default()
+    }
+    .resolve()?
+    .limits;
+    let query = SearchQuery {
+        lease: sc_view::LeaseId(1),
+        key: decode_params(&key_json().to_string())?,
+        limit: 1,
+        cursor: None,
+        text: "abcde".into(),
+    };
+    let error = query.validate(&limits).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidParams);
+    assert!(error.message.contains("text"));
+    Ok(())
+}
+
 fn decode_params<T: serde::de::DeserializeOwned + Validate>(json: &str) -> Result<T, ViewError> {
     sc_view::decode_params(json, &Limits::default())
 }

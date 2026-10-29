@@ -1,6 +1,6 @@
 //! Explicit application-policy limits. Omitted settings are reported together.
 
-use crate::{Validate, error::ViewError, invalid};
+use crate::{error::ViewError, invalid};
 use serde::{Deserialize, Serialize};
 
 macro_rules! limit_fields {
@@ -29,7 +29,7 @@ macro_rules! limit_fields {
                     selected.push(format!("{}={}", stringify!($field), $value));
                     $value
                 })),+ };
-                limits.validate()?;
+                limits.validate_config()?;
                 selected.sort();
                 let startup_note = (!selected.is_empty()).then(|| {
                     format!("Selected application-policy defaults: {}.", selected.join(", "))
@@ -38,8 +38,8 @@ macro_rules! limit_fields {
             }
         }
 
-        impl Validate for Limits {
-            fn validate(&self) -> Result<(), ViewError> {
+        impl Limits {
+            fn validate_config(&self) -> Result<(), ViewError> {
                 $(if self.$field == 0 { return Err(invalid(concat!(stringify!($field), " must be positive"))); })+
                 self.validate_relationships()
             }
