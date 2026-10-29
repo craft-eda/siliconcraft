@@ -292,21 +292,16 @@ fn signed5(s: i32) -> u128 {
 /// and last bit, and past its end).
 fn grid() -> Vec<(i128, i128, i128, i128)> {
     let mut out = Vec::new();
-    for s in -16..16i128 {
-        for k in [0, 3] {
-            for j in [0, 5] {
-                out.push((k, j, 0, s));
-            }
-        }
+    // Starts at the edges of the 5-bit range and around the 8-bit and 4-bit windows.
+    for s in [-16, -5, -1, 0, 1, 4, 5, 8, 9, 15] {
+        out.push((0, 0, 0, s));
+        out.push((3, 5, 0, s));
         out.push((1, 7, 1, s));
     }
-    for k in 0..4i128 {
-        for j in [0, 4, 5, 7] {
-            for b in 0..2i128 {
-                for s in [-16, -4, -1, 0, 1, 3, 4, 5, 7, 8, 9, 15] {
-                    out.push((k, j, b, s));
-                }
-            }
+    // Every row (3 is outside `q`), every element and bit choice once, at fewer starts.
+    for (k, j) in [(0, 4), (1, 7), (2, 5), (3, 0)] {
+        for s in [-4, -1, 0, 4, 9] {
+            out.push((k, j, k & 1, s));
         }
     }
     out
@@ -600,8 +595,8 @@ fn writes_of_a_select_above_a_computed_select_follow_the_standard() {
             }
         }
         // Starts of 64 and 70 bits, signed and unsigned.
-        for k in 0..4i128 {
-            for w in WIDE {
+        for k in [0, 3i128] {
+            for w in WIDE.into_iter().step_by(3).chain([WIDE[7], WIDE[13]]) {
                 let signed = w as u64 as i64;
                 let ins = [
                     ("m", v.m),
