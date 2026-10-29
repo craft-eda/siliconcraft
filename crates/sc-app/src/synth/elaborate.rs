@@ -65,6 +65,7 @@ impl Command<Ctx> for ElaborateCmd {
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
             Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
+            On success the design holds the Word IR (`word`) and a frozen copy of it (`word.golden`), both set in one step. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
@@ -191,10 +192,18 @@ fn finish(
         ops: u32::try_from(op_total).unwrap_or(u32::MAX),
         tops,
     };
+    // The frozen copy shares the columns of the working value. This is the only place that
+    // writes `word.golden`; the later sign-off checks a netlist against it.
+    let golden = ir.golden();
     let mut t = ctx.db.begin();
-    if let Err(e) = t.set_extension(Arc::new(ir)) {
-        drop(t);
-        return Err(Diagnostic::from(e));
+    for set in [
+        t.set_extension(Arc::new(ir)),
+        t.set_extension(Arc::new(golden)),
+    ] {
+        if let Err(e) = set {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
     }
     let _ = t.commit("synth.elaborate");
     for d in diags {
@@ -220,7 +229,7 @@ mod tests {
     use sc_frontend::FrontendKnobs;
     use sc_frontend::exchange::build::ExBuilder;
     use sc_kernel::{Ctx, Job};
-    use sc_word::{WORD, WordIr, WordKnobs};
+    use sc_word::{Role, WORD, WORD_GOLDEN, WordIr, WordKnobs};
 
     use super::*;
 
@@ -288,5 +297,85 @@ mod tests {
         let out = finish(&mut c, done(), &|| Ok(())).unwrap();
         assert_eq!(out.tops, ["top"]);
         assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
+    }
+
+    #[test]
+    fn elaborate_writes_word_golden() {
+        let mut c = ctx();
+        finish(&mut c, done(), &|| Ok(())).unwrap();
+        let d = c.db.snapshot().design;
+        let work = d.ext::<WordIr>(&WORD).unwrap();
+        let golden = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+        assert_eq!(work.role(), Role::Working);
+        assert_eq!(golden.role(), Role::Golden);
+        assert!(golden.content_eq(&work.golden()));
+        assert_eq!(golden.modules().len(), 2);
+        // One undo removes both.
+        c.db.undo().unwrap();
+        let d = c.db.snapshot().design;
+        assert!(d.ext::<WordIr>(&WORD).is_none());
+        assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_none());
+    }
+
+    /// Strips the comments of a source line so a mention in prose does not count.
+    fn code_of(line: &str) -> &str {
+        line.split("//").next().unwrap_or("")
+    }
+
+    /// The files under `crates/*/src` whose shipped code sets `word.golden`, found from the text
+    /// of the sources, in sorted order.
+    fn golden_writers(root: &std::path::Path) -> Vec<String> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|e| e == "rs")
+                    && !p
+                        .file_stem()
+                        .is_some_and(|n| n.to_string_lossy().ends_with("tests"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        let mut crates: Vec<_> = std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        crates.sort();
+        for c in crates {
+            if c.join("src").is_dir() {
+                walk(&c.join("src"), &mut files);
+            }
+        }
+        let mut hits = Vec::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            // Files of tests (`tests.rs`) and test modules build their own values; only the code that ships counts. A write of
+            // the golden is a `set_extension` call that names it, by its key or by a value made
+            // with `golden()`.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            let writes = shipped
+                .lines()
+                .map(code_of)
+                .any(|l| l.contains("set_extension") && l.to_ascii_lowercase().contains("golden"));
+            if writes {
+                hits.push(f.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn only_elaborate_writes_golden() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let hits = golden_writers(&root);
+        assert_eq!(hits, ["crates/sc-app/src/synth/elaborate.rs"]);
     }
 }

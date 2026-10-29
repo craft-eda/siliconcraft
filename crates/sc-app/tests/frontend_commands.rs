@@ -28,7 +28,7 @@ use sc_frontend::exchange::model::{Edge, Exchange, ProcKind, UnaryOp};
 use sc_frontend::exchange::write;
 use sc_frontend::rtl::{FileKind, RTL, Rtl};
 use sc_kernel::Ctx;
-use sc_word::{WORD, WordIr};
+use sc_word::{Role, WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
@@ -1109,6 +1109,36 @@ fn resume_after_elaborate() {
     assert!(word_of(&sa).content_eq(word_of(&sb)));
     // Loading the stored checkpoints gives the design that the step made.
     assert!(sa.content_eq(&sb));
+}
+
+/// `word.golden` is stored in the checkpoint of the step, loads back as a golden copy equal to
+/// the working value, and a resumed run holds the same one.
+#[test]
+fn golden_survives_checkpoint_and_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = flow_for(dir.path(), &write(&ff_exchange()));
+    let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    assert!(a.ok, "{a:?}");
+    let (b, rb) = run_flow(dir.path(), "b", &flow, &w, Some("elaborate"), Some("a"));
+    assert!(b.ok, "{b:?}");
+    let read = checkpoint_design(&ra, "read").0.snapshot().design;
+    assert!(read.ext::<WordIr>(&WORD_GOLDEN).is_none());
+    let mut seen = Vec::new();
+    for run in [&ra, &rb] {
+        let d = checkpoint_design(run, "elaborate").0.snapshot().design;
+        let g = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+        assert_eq!(g.role(), Role::Golden);
+        assert!(g.content_eq(&word_of(&d).golden()));
+        assert_eq!(g.modules().len(), 1);
+        seen.push(d);
+    }
+    assert!(
+        seen[0]
+            .ext::<WordIr>(&WORD_GOLDEN)
+            .unwrap()
+            .content_eq(seen[1].ext::<WordIr>(&WORD_GOLDEN).unwrap())
+    );
 }
 
 #[test]

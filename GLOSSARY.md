@@ -142,6 +142,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Usable cell | A library cell that synthesis may choose: its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. | `sc_synth::usable` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
+| Word IR golden | The frozen copy of the Word IR (`word.golden`) that `synth.elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 | Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |
 | Worker pin | A worker's path, version and blake3 digest from the worker manifest. Part of the identity. | `sc_worker::WorkerPin` |
