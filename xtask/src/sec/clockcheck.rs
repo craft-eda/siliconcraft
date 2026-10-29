@@ -63,10 +63,11 @@ fn read_module(text: &str, name: &str) -> Option<Module> {
                 None => in_module = false,
             }
         } else if let Some(rest) = t.strip_prefix("parameter ") {
-            if let (Some(c), Some((k, v))) = (cell.as_mut(), rest.split_once(' ')) {
-                // `parameter signed \X 8` has a qualifier before the name; the value is last.
-                let key = k.trim_start_matches('\\').to_owned();
-                c.params.insert(key, v.trim().to_owned());
+            // `parameter [signed|real] \X value`: the name and the value are the last two words.
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            if let (Some(c), [.., k, v]) = (cell.as_mut(), words.as_slice()) {
+                c.params
+                    .insert(k.trim_start_matches('\\').to_owned(), (*v).to_owned());
             }
         } else if let Some(rest) = t.strip_prefix("connect ") {
             let mut it = rest.splitn(2, ' ');
@@ -153,8 +154,14 @@ fn fine_flop(ty: &str) -> Option<bool> {
     FINE_KINDS.contains(&kind).then(|| pols.starts_with('P'))
 }
 
+/// Whether a parameter value has a bit set: `N'<bits>` or a decimal integer.
 fn has_one(v: Option<&String>) -> bool {
-    v.is_some_and(|v| v.chars().skip_while(|&c| c != '\'').any(|c| c == '1') || v == "1")
+    v.is_some_and(|v| match v.split_once('\'') {
+        Some((_, bits)) => bits.contains('1'),
+        None => v
+            .parse::<i64>()
+            .map_or_else(|_| v.contains('1'), |n| n != 0),
+    })
 }
 
 /// Why `text` (the RTLIL of the module `module` after `formalff -declockgate`) is not a design
@@ -212,7 +219,12 @@ pub fn violations(text: &str, module: &str, clock: &str) -> Vec<String> {
             continue;
         } else {
             let l = ty.to_ascii_lowercase();
-            if l.contains("ff") || l.contains("latch") || l.contains("mem") || l.contains("_sr_") {
+            if l.contains("ff")
+                || l.contains("latch")
+                || l.contains("mem")
+                || l.contains("_sr_")
+                || l.contains("fsm")
+            {
                 out.push(what(
                     "a cell that keeps state and that the check does not know",
                 ));
@@ -358,6 +370,13 @@ mod tests {
             1
         );
         assert_eq!(found("  cell $futureff $x\n  end\n").len(), 1);
+        assert_eq!(found("  cell $fsm $x\n  end\n").len(), 1);
+        // Parameters printed as decimal integers.
+        let mem =
+            |p: &str| format!("  cell $mem_v2 $m\n    parameter \\WR_CLK_ENABLE {p}\n  end\n");
+        assert_eq!(found(&mem("1")).len(), 1);
+        assert_eq!(found(&mem("2")).len(), 1);
+        clean(&mem("0"));
         // Logic is fine.
         clean("  cell $and $a\n    connect \\A \\d\n  end\n");
     }

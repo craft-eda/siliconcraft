@@ -196,6 +196,12 @@ fn check_ports(
             bail!("the RTL has an output `{g}` that the netlist does not have");
         }
     }
+    // And every output of the netlist is an output of the RTL.
+    for r in real {
+        if !gold_real.contains(r) {
+            bail!("the netlist has an output `{r}` that the RTL does not have");
+        }
+    }
     for p in &outs {
         for suffix in ["d", "x"] {
             let n = format!("{}_{suffix}", p.name);
@@ -355,13 +361,23 @@ pub fn wrapper(
         }
     }
     let n_proof = bits.len();
-    // The definedness of each output bit, after the first step.
+    // The definedness of each output bit in a state after reset: not in the first step, not
+    // while a reset is at its active level, and (several clocks) not before every clock has
+    // ticked.
+    let mut escape = String::from("$initstate");
+    for r in resets {
+        let level = if r.active_high { "1'b1" } else { "1'b0" };
+        let _ = write!(escape, " || {} == {level}", verilog_id(&r.port));
+    }
+    if clocks.len() > 1 {
+        escape.push_str(" || !sc_done");
+    }
     for (k, p) in outs.iter().enumerate() {
         for bit in 0..p.width {
             let n = bits.len();
             let _ = writeln!(
                 t,
-                "  always @* o{n}: assert (gold_x_{k}[{bit}] || $initstate);"
+                "  always @* o{n}: assert (gold_x_{k}[{bit}] || {escape});"
             );
             bits.push(OutputBit {
                 port: p.name.clone(),
@@ -619,12 +635,14 @@ end
         assert_eq!((w.bits.len(), w.n_outputs, w.n_proof), (18, 9, 9));
         assert_eq!(w.bits[9], w.bits[0]);
         assert!(
-            w.text.contains("o9: assert (gold_x_0[0] || $initstate);"),
+            w.text
+                .contains("o9: assert (gold_x_0[0] || $initstate || rst_n == 1'b0);"),
             "{}",
             w.text
         );
         assert!(
-            w.text.contains("o17: assert (gold_x_1[0] || $initstate);"),
+            w.text
+                .contains("o17: assert (gold_x_1[0] || $initstate || rst_n == 1'b0);"),
             "{}",
             w.text
         );
@@ -729,6 +747,19 @@ end
             .unwrap_err()
             .to_string();
         assert!(e.contains("output `v`"), "{e}");
+        // And the other way: an output of the netlist that the RTL does not list.
+        let gate = rtlil_ports(GATE, "gate").unwrap();
+        let e = wrapper(
+            &gold,
+            &gate,
+            &gold_real,
+            &real[..1],
+            &r,
+            &["clk".to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("netlist has an output `v`"), "{e}");
     }
 
     #[test]
@@ -759,6 +790,11 @@ end
         assert!(w.text.contains("always @($global_clock)"), "{}", w.text);
         assert!(!w.text.contains("$initstate ? "), "{}", w.text);
         // One clock: the reset is active in the first step only.
+        assert!(
+            w.text.contains("|| rst_n == 1'b0 || !sc_done);"),
+            "{}",
+            w.text
+        );
         let one = wrapper(&gold, &gate, &real(), &real(), &r, &clocks[..1]).unwrap();
         assert!(!one.text.contains("sc_done"));
     }

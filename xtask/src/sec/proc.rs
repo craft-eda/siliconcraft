@@ -157,10 +157,15 @@ mod tests {
         assert_eq!(proof, Some(Ric3::Unsat));
         let diff = ric3_portfolio(&stub(d.path(), false), d.path(), &aig, "u", limit).unwrap();
         assert_eq!(diff, Some(Ric3::Sat(vec![3])));
-        // A witness that does not come in time leaves the difference without a property.
-        let diff =
-            ric3_portfolio(&stub(d.path(), false), d.path(), &aig, "v", Duration::ZERO).unwrap();
-        assert_eq!(diff, None);
+        // A `SAT` whose run with `--cex` does not end in time stays a `SAT` with no property.
+        let slow = d.path().join("slow");
+        std::fs::create_dir(&slow).unwrap();
+        let body = "case \"$*\" in *--cex*) sleep 300;; *) printf 'SAT\\n';; esac";
+        let p = slow.join("ric3");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = ric3_portfolio(&p, &slow, &aig, "w", Duration::from_secs(2)).unwrap();
+        assert_eq!(r, Some(Ric3::Sat(Vec::new())));
     }
 
     #[test]

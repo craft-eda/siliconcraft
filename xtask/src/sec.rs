@@ -857,6 +857,15 @@ fn classify(
     Ok(())
 }
 
+/// The outputs whose definedness assertion is missing from `vac`: Yosys removes an assertion
+/// that is constant true when it builds the model, which is the case for an RTL output that is
+/// x in every state.
+fn constant_x(vac: &Model) -> Vec<usize> {
+    (0..vac.n_outputs)
+        .filter(|&i| !vac.prop_output.iter().any(|&l| l - vac.n_proof == i))
+        .collect()
+}
+
 /// The outputs of the RTL that no reachable state defines.
 ///
 /// `vac` is the model with the definedness assertions only: its bad-state property of an output
@@ -868,6 +877,13 @@ fn classify(
 fn vacuity(vac: &Model, resets: &[model::Reset], c: &Checker) -> Result<Vec<(usize, Outcome)>> {
     let n = vac.prop_output.len();
     let output_of = |p: usize| vac.prop_output[p] - vac.n_proof;
+    // Yosys removes an assertion that is constant true when it builds the model. The definedness
+    // assertion of an output is constant true when the RTL output is x in every state, so an
+    // output without one is vacuous.
+    let mut result: Vec<(usize, Outcome)> = constant_x(vac)
+        .into_iter()
+        .map(|i| (i, Outcome::Vacuous))
+        .collect();
     let mut todo: Vec<usize> = (0..n).collect();
     let sim = std::fs::read(&vac.aig)
         .map_err(anyhow::Error::from)
@@ -878,7 +894,6 @@ fn vacuity(vac: &Model, resets: &[model::Reset], c: &Checker) -> Result<Vec<(usi
         todo.retain(|&p| !hit.get(p).copied().unwrap_or(false));
     }
     let by_simulation = n - todo.len();
-    let mut result = Vec::new();
     let mut round = 0;
     while !todo.is_empty() {
         let drop: Vec<usize> = (0..n).filter(|p| !todo.contains(p)).collect();
@@ -940,6 +955,53 @@ fn vacuity(vac: &Model, resets: &[model::Reset], c: &Checker) -> Result<Vec<(usi
             .count(),
     );
     Ok(result)
+}
+
+/// The row after the definedness of the outputs: an output the RTL leaves x in every state is
+/// vacuous, never proved.
+fn settle(
+    design: &str,
+    vac: &Model,
+    resets: &[model::Reset],
+    checker: &Checker,
+    failing: &[(OutputBit, Outcome)],
+) -> Result<(SecRow, Vec<(OutputBit, Outcome)>)> {
+    // An output without a property was "proved" when the model was built; if the RTL output is
+    // x in every state that proves nothing.
+    let mut out = vec![Outcome::Proved; vac.n_outputs];
+    for (bit, outcome) in failing {
+        if let Some(i) = vac.bits[..vac.n_outputs].iter().position(|b| b == bit) {
+            out[i] = outcome.clone();
+        }
+    }
+    let constant = constant_x(vac);
+    for &i in &constant {
+        if out[i] == Outcome::Proved {
+            out[i] = Outcome::Vacuous;
+        }
+    }
+    println!(
+        "  outputs that are x in every state: {} of {}",
+        constant.len(),
+        vac.n_outputs
+    );
+    // The same clock: `timeout_s` bounds the whole run.
+    if out
+        .iter()
+        .all(|o| matches!(o, Outcome::Proved | Outcome::Vacuous))
+    {
+        for (i, outcome) in vacuity(vac, resets, checker)? {
+            out[i] = outcome;
+        }
+    }
+    let row = SecRow::tally(design, &out, false);
+    let failing = out
+        .into_iter()
+        .enumerate()
+        .filter(|(_, o)| *o != Outcome::Proved)
+        .map(|(i, o)| (vac.bits[i].clone(), o))
+        .collect();
+    Ok((row, failing))
 }
 
 /// The report of a run that could not start.
@@ -1028,26 +1090,8 @@ pub fn run(job: &Job) -> Result<Report> {
     };
     let (mut row, mut failing, reason) =
         check(&job.name, &resets, free, &zero, &checker, job.control)?;
-    if row.passes() {
-        let vac_checker = Checker {
-            clock: Clock::new(Duration::from_secs(job.config.timeout_s)),
-            dir: job.work.clone(),
-            ..checker
-        };
-        let found = vacuity(&vac, &resets, &vac_checker)?;
-        if !found.is_empty() {
-            let mut out = vec![Outcome::Proved; vac.n_outputs];
-            for (o, outcome) in found {
-                out[o] = outcome;
-            }
-            row = SecRow::tally(&job.name, &out, false);
-            failing = out
-                .into_iter()
-                .enumerate()
-                .filter(|(_, o)| *o != Outcome::Proved)
-                .map(|(i, o)| (vac.bits[i].clone(), o))
-                .collect();
-        }
+    if reason.is_none() {
+        (row, failing) = settle(&job.name, &vac, &resets, &checker, &failing)?;
     }
     Ok(Report {
         row,
@@ -1480,6 +1524,17 @@ mod tests {
                 .iter()
                 .all(|(_, o)| matches!(o, Outcome::Undecided(_)))
         );
+    }
+
+    #[test]
+    fn an_output_without_a_definedness_property_is_vacuous() {
+        // Yosys removes the assertion of an output that is x in every state (it is constant
+        // true). The model has the properties of the outputs 0 and 2 only.
+        let d = tempfile::tempdir().unwrap();
+        let vac = model_with(d.path(), "vac.aig", 3, 0, &[(3, 1), (5, 1)]);
+        let ric3 = stub(d.path(), &mini(false));
+        let found = vacuity(&vac, &[], &checker(&ric3, d.path(), 60)).unwrap();
+        assert_eq!(found, [(1, Outcome::Vacuous)]);
     }
 
     #[test]

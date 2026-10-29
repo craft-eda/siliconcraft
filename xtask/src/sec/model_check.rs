@@ -22,6 +22,8 @@
 //!    domain must be proved (the reset is held until both clocks have ticked); the same design
 //!    with no reset in the second domain leaves that output undefined and must be reported as
 //!    vacuous.
+//! 6. **Undefined outputs.** An output that is x in every state, and one that is x whenever the
+//!    reset is inactive, must be reported as vacuous and never proved.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -378,6 +380,38 @@ fn two_clocks(env: &Env) -> Result<Vec<String>> {
     Ok(failed)
 }
 
+/// Part 6: outputs that the RTL leaves undefined are vacuous, never proved.
+fn undefined_outputs(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("undefined");
+    let mut failed = Vec::new();
+    // `p` is x in every state; `o` is x whenever the reset is inactive and defined while it is
+    // active, because `x_reg` is never written; `q` is a defined output.
+    let rtl = "module undef(input clk, input rst_n, input d, output p, output o, output reg q);\n  \
+        reg x_reg;\n  always @(posedge clk) x_reg <= x_reg;\n  assign p = 1'bx;\n  \
+        assign o = rst_n ? x_reg : 1'b0;\n  \
+        always @(posedge clk) if (!rst_n) q <= 1'b0; else q <= d;\nendmodule\n";
+    let job = demo_job(env, &dir, "undef", "undef", (rtl, rtl), &["clk"])?;
+    let r = super::run(&job)?;
+    println!(
+        "model check, outputs the RTL leaves undefined: {}",
+        r.row.line()
+    );
+    let mut vacuous: Vec<&str> = r
+        .failing
+        .iter()
+        .filter(|(_, o)| *o == super::verdict::Outcome::Vacuous)
+        .map(|(b, _)| b.port.as_str())
+        .collect();
+    vacuous.sort_unstable();
+    if r.row.passes() || r.row.proved != 1 || vacuous != ["o", "p"] {
+        failed.push(format!(
+            "outputs that are x were not reported as vacuous: {} ({vacuous:?})",
+            r.row.line()
+        ));
+    }
+    Ok(failed)
+}
+
 /// Runs the checks and their controls.
 ///
 /// # Errors
@@ -448,6 +482,7 @@ pub fn model_check(env: &Env) -> Result<()> {
     failed.extend(x_clock(env)?);
     failed.extend(one_clock(env)?);
     failed.extend(two_clocks(env)?);
+    failed.extend(undefined_outputs(env)?);
     if failed.is_empty() {
         println!("model check: passed");
         Ok(())
