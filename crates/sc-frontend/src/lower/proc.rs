@@ -24,7 +24,7 @@
     reason = "bits a and b, a value v and a select c, as in the IR rules"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId};
@@ -1322,63 +1322,67 @@ fn pure_op(kind: OpKind) -> bool {
     )
 }
 
-/// The number of readers of each value of a module, in a table the size of the module's value
-/// range, so the cost of a pass does not depend on the rest of the design.
+/// The number of readers of each value of a module. The table has one slot per result of the
+/// module's own ops, found by search over their result ranges, so its size is the size of the
+/// module whatever the IDs of its ops are, and the cost of a pass does not depend on the rest
+/// of the design.
 pub(super) struct Users {
-    base: u32,
+    /// The first result value of each op that has results, in increasing order.
+    starts: Vec<u32>,
+    /// The slot of the first result of the same op.
+    slots: Vec<u32>,
+    /// The number of results of the same op.
+    lens: Vec<u32>,
     counts: Vec<u32>,
 }
 
 impl Users {
-    /// Counts the operands of `ops`, the ops of one module.
+    /// Counts the operands of `ops`, the ops of one module in ID order.
     pub(super) fn new(cx: &Cx<'_>, ops: &[sc_word::OpId]) -> Users {
-        let mut lo = u32::MAX;
-        let mut hi = 0;
+        let mut u = Users {
+            starts: Vec::new(),
+            slots: Vec::new(),
+            lens: Vec::new(),
+            counts: Vec::new(),
+        };
+        let mut total = 0u32;
         for o in ops {
             let r = cx.ir.op_results(*o);
             if r.start < r.end {
-                lo = lo.min(r.start);
-                hi = hi.max(r.end);
+                u.starts.push(r.start);
+                u.slots.push(total);
+                u.lens.push(r.end - r.start);
+                total += r.end - r.start;
             }
         }
-        let lo = if lo > hi { 0 } else { lo };
-        let mut u = Users {
-            base: lo,
-            counts: vec![0; (hi - lo) as usize],
-        };
+        u.counts = vec![0; total as usize];
         for o in ops {
             for a in cx.ir.op_args(*o) {
-                u.inc(a.raw());
+                if let Some(k) = u.slot(a.raw()) {
+                    u.counts[k] += 1;
+                }
             }
         }
         u
     }
 
-    fn inc(&mut self, v: u32) {
-        if let Some(c) = v
-            .checked_sub(self.base)
-            .and_then(|i| self.counts.get_mut(i as usize))
-        {
-            *c += 1;
-        }
+    /// The slot of value `v`, none for a value outside the module.
+    fn slot(&self, v: u32) -> Option<usize> {
+        let k = self.starts.partition_point(|s| *s <= v).checked_sub(1)?;
+        let off = v - self.starts[k];
+        (off < self.lens[k]).then(|| (self.slots[k] + off) as usize)
     }
 
     /// One reader less, saturating at zero.
     pub(super) fn dec(&mut self, v: u32) {
-        if let Some(c) = v
-            .checked_sub(self.base)
-            .and_then(|i| self.counts.get_mut(i as usize))
-        {
-            *c = c.saturating_sub(1);
+        if let Some(k) = self.slot(v) {
+            self.counts[k] = self.counts[k].saturating_sub(1);
         }
     }
 
     /// The readers of `v`; a value outside the module has none.
     pub(super) fn count(&self, v: u32) -> u32 {
-        v.checked_sub(self.base)
-            .and_then(|i| self.counts.get(i as usize))
-            .copied()
-            .unwrap_or(0)
+        self.slot(v).map_or(0, |k| self.counts[k])
     }
 }
 
@@ -1400,7 +1404,7 @@ pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
         .filter(|o| unused(cx, &users, *o))
         .collect();
     let mut dead: Vec<sc_word::OpId> = Vec::new();
-    let mut gone: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut gone: HashSet<u32> = HashSet::new();
     while let Some(o) = work.pop() {
         if !gone.insert(o.raw()) {
             continue;

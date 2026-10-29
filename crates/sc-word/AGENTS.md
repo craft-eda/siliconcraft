@@ -12,7 +12,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-laye
 ## Invariants
 
 - IDs are row indexes, never reused. A killed op keeps its row and its values.
-- Edits and queries of one module (`ops_of`, `replace_uses`, `replace_uses_map`, `kill_op`, `kill_ops`) visit the rows of that module only, through the derived index `mod_ops`, so a pass over every module costs the size of the design. `rows_visited` (test builds and the `testing` feature) counts the rows, and tests bound it.
+- Edits and queries of one module (`ops_of`, `replace_uses`, `replace_uses_map`, `kill_op`, `kill_ops`) visit the rows of that module only, through the derived index `mod_ops` (one shared list per module, so an edit after a clone copies the list of its module). They rely on every operand being a value of the op's own module, which the loader checks. `rows_visited` (test builds and the `testing` feature) counts the reads of the op columns `ops_alive` and `ops_module`, and tests bound it.
 - Op codes are pinned, not taken from enum order. A new op gets the next code.
 - Only `clear_dp_region` and `merge_dp_region` change a region tag. `Extension::retag` calls them for a working value and leaves a golden value alone.
 - The checkpoint sections are `word.<table>.<column>` and `word.golden.<table>.<column>`, and `word_sections_match_def` pins them. A change updates the extension doc and the golden bytes in the same commit.

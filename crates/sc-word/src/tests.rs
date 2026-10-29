@@ -1843,36 +1843,72 @@ fn chain_module(ir: &mut WordIr, name: &str, n: u32) -> (WModuleId, Vec<OpId>) {
     (m, ops)
 }
 
-fn scanned() -> u64 {
-    crate::ir::rows_visited()
+/// The op rows that the edits of one module visit, in a design of `others` more modules.
+fn module_edit_rows(others: u32) -> [u64; 5] {
+    let mut ir = WordIr::new();
+    for k in 0..others {
+        chain_module(&mut ir, &format!("o{k}"), 10);
+    }
+    let (m, ops) = chain_module(&mut ir, "m", 10);
+    let rows = crate::ir::rows_visited;
+    let input_value = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
+    let mut out = [0; 5];
+    let before = rows();
+    assert_eq!(ir.ops_of(m).len(), 11);
+    out[0] = rows() - before;
+    let first = val(&ir, ops[0]);
+    let before = rows();
+    let map = BTreeMap::from([(first, input_value)]);
+    assert_eq!(ir.replace_uses_map(&map).unwrap(), 1);
+    out[1] = rows() - before;
+    let before = rows();
+    ir.replace_uses(val(&ir, ops[1]), input_value).unwrap();
+    out[2] = rows() - before;
+    let before = rows();
+    ir.kill_ops(&ops[9..]).unwrap();
+    out[3] = rows() - before;
+    let before = rows();
+    ir.kill_op(ops[8]).unwrap();
+    out[4] = rows() - before;
+    out
 }
 
 #[test]
 fn module_edits_visit_only_the_module() {
-    // 200 modules of 11 ops each (the input and 10 `not`). A pass over one module visits its
-    // rows, not the 2200 rows of the design.
+    // The reads of the row columns do not depend on the other modules of the design, and
+    // each edit reads at least the 11 rows of its module.
+    let alone = module_edit_rows(0);
+    assert_eq!(module_edit_rows(200), alone);
+    assert!(alone.iter().all(|n| *n >= 11), "{alone:?}");
+}
+
+#[test]
+fn a_clone_shares_the_op_lists_of_the_modules_it_does_not_edit() {
     let mut ir = WordIr::new();
-    let mut last = chain_module(&mut ir, "m", 10);
-    for k in 0..200 {
-        last = chain_module(&mut ir, &format!("m{k}"), 10);
-    }
-    let (m, ops) = last;
-    let before = scanned();
-    assert_eq!(ir.ops_of(m).len(), 11);
-    assert_eq!(scanned() - before, 11, "ops_of");
-    let input_value = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
-    let first = val(&ir, ops[0]);
-    let before = scanned();
-    let map = BTreeMap::from([(first, input_value)]);
-    assert_eq!(ir.replace_uses_map(&map).unwrap(), 1);
-    assert_eq!(scanned() - before, 11, "replace_uses_map");
-    let before = scanned();
-    ir.replace_uses(val(&ir, ops[1]), input_value).unwrap();
-    assert_eq!(scanned() - before, 11, "replace_uses");
-    let before = scanned();
-    ir.kill_ops(&ops[9..]).unwrap();
-    assert_eq!(scanned() - before, 11, "kill_ops");
-    let before = scanned();
-    ir.kill_op(ops[8]).unwrap();
-    assert_eq!(scanned() - before, 11, "kill_op");
+    let (a, _) = chain_module(&mut ir, "a", 3);
+    let (b, _) = chain_module(&mut ir, "b", 3);
+    let golden = ir.golden();
+    let (ai, bi) = (a.index(), b.index());
+    let first = ValueId::new(ir.op_results(ir.ops_of(b)[0]).start);
+    nary(&mut ir, b, OpKind::Not, &[first]).unwrap();
+    // The list of module `a` is the one of the clone, the list of `b` was copied for the edit.
+    assert!(Arc::ptr_eq(&ir.mod_ops[ai], &golden.mod_ops[ai]));
+    assert!(!Arc::ptr_eq(&ir.mod_ops[bi], &golden.mod_ops[bi]));
+    assert_eq!(golden.ops_of(b).len(), 4);
+    assert_eq!(ir.ops_of(b).len(), 5);
+}
+
+#[test]
+fn word_load_rejects_an_operand_of_another_module() {
+    let mut ir = WordIr::new();
+    let m0 = ir.add_module("a").unwrap();
+    let a = input(&mut ir, m0, "a", 8);
+    nary(&mut ir, m0, OpKind::Not, &[a]).unwrap();
+    let m1 = ir.add_module("b").unwrap();
+    input(&mut ir, m1, "x", 8);
+    // The `not` (row 1) moves to module `b` and reads the input of module `a`.
+    let d = load_error(ir, "word.ops.module", ElemKind::U32, u32s(&[0, 1, 1]));
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("another module"), "{}", d.message);
+    assert!(d.message.contains("word.args.value"), "{}", d.message);
 }

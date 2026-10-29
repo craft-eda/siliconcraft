@@ -48,11 +48,11 @@ pub struct WordIr {
     pub(crate) modules_alive: Column<bool>,
     pub(crate) modules_library: Column<bool>,
     pub(crate) modules_name: Column<u32>,
-    pub(crate) ops_alive: Column<bool>,
+    pub(crate) ops_alive: Counted<bool>,
     pub(crate) ops_args: Column<[u32; 2]>,
     pub(crate) ops_attr: Column<[u32; 2]>,
     pub(crate) ops_kind: Column<OpKind>,
-    pub(crate) ops_module: Column<u32>,
+    pub(crate) ops_module: Counted<u32>,
     pub(crate) ops_dp_region: Column<Option<DpRegionId>>,
     pub(crate) ops_results: Column<[u32; 2]>,
     pub(crate) ops_span: Column<[u32; 2]>,
@@ -65,8 +65,9 @@ pub struct WordIr {
     /// Derived: the port ops (inputs and outputs) of each module in creation order.
     pub(crate) ports: Arc<Vec<Vec<u32>>>,
     /// Derived: every op (live or killed) of each module in creation order, so a pass over
-    /// one module costs its size and not the size of the design.
-    pub(crate) mod_ops: Arc<Vec<Vec<u32>>>,
+    /// one module costs its size and not the size of the design. Each module's list is shared
+    /// on its own, so an edit after a clone copies the list of its module only.
+    pub(crate) mod_ops: Arc<Vec<Arc<Vec<u32>>>>,
 }
 
 impl Default for WordIr {
@@ -109,6 +110,41 @@ thread_local! {
     /// the cost of a pass by the size of its module.
     #[cfg(any(test, feature = "testing"))]
     static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A column whose reads are counted in a test build, so a loop over the rows of the whole
+/// design shows in `rows_visited` however it is written. It is a plain column otherwise.
+#[derive(Clone, Debug)]
+pub(crate) struct Counted<T: Clone>(Column<T>);
+
+impl<T: Clone> Counted<T> {
+    pub(crate) fn new() -> Self {
+        Counted(Column::new())
+    }
+
+    pub(crate) fn from_column(c: Column<T>) -> Self {
+        Counted(c)
+    }
+
+    /// The row `row`; a read counts as one visited row in a test build.
+    pub(crate) fn get(&self, row: u32) -> &T {
+        count_scan();
+        self.0.get(row)
+    }
+}
+
+impl<T: Clone> std::ops::Deref for Counted<T> {
+    type Target = Column<T>;
+
+    fn deref(&self) -> &Column<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut Column<T> {
+        &mut self.0
+    }
 }
 
 /// Counts one visited op row in a test build.
@@ -171,11 +207,11 @@ impl WordIr {
             modules_alive: Column::new(),
             modules_library: Column::new(),
             modules_name: Column::new(),
-            ops_alive: Column::new(),
+            ops_alive: Counted::new(),
             ops_args: Column::new(),
             ops_attr: Column::new(),
             ops_kind: Column::new(),
-            ops_module: Column::new(),
+            ops_module: Counted::new(),
             ops_dp_region: Column::new(),
             ops_results: Column::new(),
             ops_span: Column::new(),
@@ -226,7 +262,7 @@ impl WordIr {
         self.modules_alive.push(true);
         self.modules_library.push(false);
         Arc::make_mut(&mut self.ports).push(Vec::new());
-        Arc::make_mut(&mut self.mod_ops).push(Vec::new());
+        Arc::make_mut(&mut self.mod_ops).push(Arc::new(Vec::new()));
         Ok(WModuleId::new(id))
     }
 
@@ -404,10 +440,9 @@ impl WordIr {
     pub fn ops_of(&self, m: WModuleId) -> Vec<OpId> {
         self.mod_ops
             .get(m.index())
-            .map_or(&[][..], Vec::as_slice)
+            .map_or(&[][..], |l| l.as_slice())
             .iter()
             .copied()
-            .inspect(|_| count_scan())
             .filter(|i| *self.ops_alive.get(*i))
             .map(OpId::new)
             .collect()
@@ -551,7 +586,7 @@ impl WordIr {
             self.ops_span_file.push(NONE);
         }
         self.ops_alive.push(true);
-        Arc::make_mut(&mut self.mod_ops)[m.index()].push(id);
+        Arc::make_mut(&mut Arc::make_mut(&mut self.mod_ops)[m.index()]).push(id);
         if matches!(kind, OpKind::Input | OpKind::Output) {
             Arc::make_mut(&mut self.ports)[m.index()].push(id);
         }
@@ -1056,7 +1091,6 @@ impl WordIr {
         let mut slots = Vec::new();
         let owner = self.op_module(self.value_op(old));
         for o in self.mod_ops[owner.index()].iter().copied() {
-            count_scan();
             if !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1128,7 +1162,6 @@ impl WordIr {
             .iter()
             .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
         {
-            count_scan();
             if !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1181,7 +1214,6 @@ impl WordIr {
             .iter()
             .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
         {
-            count_scan();
             if dying.contains(&o) || !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1227,7 +1259,6 @@ impl WordIr {
         let results = self.op_results(op);
         let owner = self.op_module(op);
         for o in self.mod_ops[owner.index()].iter().copied() {
-            count_scan();
             if o == op.raw() || !*self.ops_alive.get(o) {
                 continue;
             }
