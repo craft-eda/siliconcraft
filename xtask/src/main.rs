@@ -16,6 +16,7 @@ mod docs;
 mod examples;
 mod frontend;
 mod fuzz;
+mod fuzz_synth;
 mod help_examples;
 mod labels;
 mod layers;
@@ -99,6 +100,12 @@ enum Command {
         /// How long to run.
         #[arg(long, default_value_t = 60)]
         seconds: u32,
+        /// `synth-diff` only: the seed of the first generated module.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// `synth-diff` only: the flow under test.
+        #[arg(long, value_enum, default_value = "reference")]
+        flow: fuzz_synth::Flow,
     },
     /// Manage the self-hosted CI runner on this machine.
     Runner {
@@ -224,7 +231,12 @@ fn main() -> Result<()> {
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Frontend { action } => frontend::run(&workspace_root(), &action),
-        Command::Fuzz { target, seconds } => fuzz::run(target, seconds),
+        Command::Fuzz {
+            target,
+            seconds,
+            seed,
+            flow,
+        } => fuzz::run(target, seconds, seed, flow),
         Command::Runner { action } => runner::run(&action),
         Command::Docs { action } => docs::run(
             &workspace_root(),

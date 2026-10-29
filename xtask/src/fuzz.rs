@@ -31,6 +31,9 @@ pub enum Target {
     RtlExchange,
     /// The checkpoint reader.
     Checkpoint,
+    /// Differential fuzzing of synthesis against the sign-off checker (`--seed`, `--flow`;
+    /// needs `nix develop .#ref`).
+    SynthDiff,
 }
 
 impl Target {
@@ -65,13 +68,17 @@ impl Target {
             Target::Aiger => "aiger",
             Target::RtlExchange => "rtl_exchange",
             Target::Checkpoint => "checkpoint",
+            Target::SynthDiff => "synth-diff",
         }
     }
 }
 
 /// Runs `cargo fuzz run` for `seconds`. `RUSTC_BOOTSTRAP=1` lets the stable toolchain accept
 /// the unstable flags that cargo-fuzz passes.
-pub fn run(target: Target, seconds: u32) -> Result<()> {
+pub fn run(target: Target, seconds: u32, seed: u64, flow: crate::fuzz_synth::Flow) -> Result<()> {
+    if matches!(target, Target::SynthDiff) {
+        return crate::fuzz_synth::run(&workspace_root(), seconds, seed, flow);
+    }
     std::env::set_current_dir(workspace_root())?;
     let max_time = format!("-max_total_time={seconds}");
     cmd::run_with(

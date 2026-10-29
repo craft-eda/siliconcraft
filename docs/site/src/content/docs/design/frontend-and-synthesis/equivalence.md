@@ -81,6 +81,15 @@ flowchart TD
 - **SAT sweeping** [@kuehlmann02; @mishchenko05]. Candidate pairs of the two circuits are asked in topological order, each under a conflict budget. A proven pair is merged: its equality is added as clauses, so later queries see through it. Cones are encoded when first needed: an AND is 3 clauses and an XOR is 4 [@tseitin68]. Then each output pair is asked. The result is `Equal`, `Differs` (an assignment of every paired input; it replays through the simulator) or `Undecided` when the budget ran out (`CHK0002`). A budget stop is never reported as a difference. Budgets count conflicts, never time.
 - **Deviation from the M2 spec: no induction.** The spec lists induction-based register correspondence (proving register pairs equal by induction over the transition relation). The self-check does not do it. Registers are cut: each register output is a free input and each register pin an output, so a pass that keeps its registers and their names is checked in full. A pass that adds, removes or renames a register leaves points without a partner, and the check refuses it with `CHK0101`.
 
+### Differential fuzzing
+
+`cargo xtask fuzz synth-diff` (`xtask/src/fuzz_synth.rs`) tests a synthesis flow against the sign-off check with random RTL, the way Verismith tests FPGA synthesis tools [@herklotz20], but with a far smaller generator. It is not part of CI.
+
+- **Generator.** A module `fz` of 3 to 5 bit signals from SplitMix64, seeded by the seed of the run plus the case number, so a seed fixes the module. It has 2 to 4 inputs, up to 4 registers, up to 4 wires and 1 to 3 outputs. Registers have a reset (asynchronous or synchronous, value 0 or a constant) and often an enable. One case in three has two clocks, each with its own reset, and registers in both domains read each other. Wires are `assign` or a `case` on two bits of a signal. Expressions use `+ - * & | ^ ~^ ~ << >>`, `?:`, comparisons, reduction operators and `&&` `||`. A test requires every construct the generator can write to be `Supported` in `sc_frontend::CONSTRUCTS`.
+- **Flow and verdict.** The flow under test is `reference`, the Yosys script of `bench ref-synth`. The check is the sign-off check of this page, with a time limit of 60 s a case and 20 s an output (proposed, not measured). One clock is the synchronous mode, two clocks the multi-clock mode.
+- **Three results.** A *mismatch* is a case with an output that differs (`differs` or `differs_unreset`). It is saved with its netlist and logs under `.scratch/experiments/fuzz-synth/<seed>/` and reduced by deleting statements until no single statement can go (delta debugging [@zeller02]; a signal whose statement is deleted is tied to 0, so every subset is a valid module); the command then fails. An *undecided* case has no difference but is not proved: a time limit, a refusal, a vacuous or an open output. These are counted and listed in `undecided.log` with their RTL, never treated as passes and never reduced. A flow that stops is counted on its own and saved, but it is not a difference.
+- **Limits.** The generator makes no memories, latches, clock gates or hierarchy, so it tests the logic and flop mapping of the flow, not the clock gate model.
+
 ## Evidence
 
 Measurements on the pinned designs, against the netlists of `cargo xtask bench ref-synth`. Tools from nixpkgs `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504`: Yosys 0.70, rIC3 `4d638992`. The host was shared (load 40 to 100 on 16 cores), so the times show only the order of magnitude.
@@ -95,6 +104,15 @@ Measurements on the pinned designs, against the netlists of `cargo xtask bench r
 - **`ibex-small`** is not proved. No output has a result after the limit of 600 s (428 of 428 undecided, none differs). This is a failure, and it stays open until the owner waives it. The model has 2864 bad-state properties (428 outputs, 2436 pairs). Where the time goes: the Yosys scripts take 45 to 90 s at a load of 60 (both sides and the miter); the pairing starts 2436 candidate pairs (386 are kept; the 2050 dropped pairs are 19 that fail in random simulation and 2031 that rIC3 shows false, with the other pairs of the same wire; none is dropped for another reason); rIC3 preprocessing (`scorr`) takes 30 to 80 s; the rest of the limit is the search of the portfolio, which proved no frame beyond depth 7 in the runs without pairs (84 minutes, no result) and does not finish with them. The exact latch of the clock gate is not the cause: the model with the rewritten gate is the cheaper form, and the single clock mode removed the stored past values of clocks and data inputs of `clk2fflogic`, which halves the state of the model (11955 to 5970 latches). Most registers of Ibex are not paired: the nets of its register file and of the control registers have names in the netlist that the RTL side does not carry, or the pair is dropped. A pairing that covers them is what is left to try.
 - The survey runs of rIC3 without pairs (free initial values of gold, `clk2fflogic`, all clocks free): `mac4` 12 of 12 in 0.3 s; `ibex-small` found only a false counterexample, 84 minutes of the portfolio gave no proof.
 
+
+Differential fuzzing of the reference flow (`nix develop .#ref -c cargo xtask fuzz synth-diff --seconds 600 --flow reference`, seed 1, once):
+
+| Cases | Proved | Mismatches | Undecided | Flow failures | Time | Load average (1, 5, 15 min) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 830 | 824 | 0 | 6 (all vacuous) | 0 | 600 s | 12.0, 8.0, 25.9 |
+
+- No difference was found, so nothing was reduced. A control that swapped the first `xor2_1` of each netlist made every affected case a mismatch and reduced it (for example 3 statements of 9).
+- Each undecided case has outputs that the check calls vacuous. Seed 545 has a register with an asynchronous reset whose enable is constant 0. The likely cause, from reading the RTL and not checked further, is that `async2sync` forces the reset value only while the reset is active, so the never loaded state is x again afterwards and the outputs that read it are x in every reachable state. The case stays counted as undecided.
 
 The survey that chose the checker (`mac4`, `ibex-small`, `cdc-fifo-gray`, each against the Yosys netlist and against the negative control with the first `xor2_1` swapped for an `or2_1`):
 

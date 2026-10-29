@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// The script, relative to the workspace root.
-const SCRIPT: &str = "bench/reference/synth.ys";
+pub(crate) const SCRIPT: &str = "bench/reference/synth.ys";
 /// The script of the golden form of the RTL and its gate map, relative to the workspace root.
 pub(crate) const GOLDEN: &str = "bench/reference/golden.ys";
 const GOLDEN_MAP: &str = "bench/reference/golden_map.v";

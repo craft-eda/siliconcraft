@@ -640,3 +640,19 @@ authors = ["The SkyWater PDK Authors"]
 title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlclkp_1 clock gate"
 url = "https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
 note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v and models/udp_dlatch_p/sky130_fd_sc_hd__udp_dlatch_p.v; Apache-2.0."
+
+[zeller02]
+authors = ["Andreas Zeller", "Ralf Hildebrandt"]
+title = "Simplifying and Isolating Failure-Inducing Input"
+venue = "IEEE Transactions on Software Engineering, vol. 28, no. 2"
+year = 2002
+url = "https://www.cs.purdue.edu/homes/xyzhang/spring07/Papers/delta-debugging.pdf"
+
+[herklotz20]
+authors = ["Yann Herklotz", "John Wickerson"]
+title = "Finding and Understanding Bugs in FPGA Synthesis Tools"
+venue = "Proceedings of the 2020 ACM/SIGDA International Symposium on Field-Programmable Gate Arrays (FPGA '20)"
+year = 2020
+pages = "11"
+doi = "10.1145/3373087.3375310"
+url = "https://www.cl.cam.ac.uk/~jpw48/papers/verismith_fpga20.pdf"
