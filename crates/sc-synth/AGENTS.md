@@ -9,6 +9,7 @@ Layer 3, see `xtask/layers.toml`. Owns the synthesis passes. It holds:
 - the lowering (`lower/`): `lower(word, libs, lib, opts)` makes a Bit IR from a Word IR and gives the `ValueMap` of every Word IR value to its literals. `logic.rs` (gates, balanced trees, constant folding at construction), `bits.rs`, `select.rs`, `state.rs` (named elements, data set last), `hier.rs` (instances and fixed cells), `tristate.rs` (tri-state port nodes), `arith.rs` (the Brent-Kung adder: `add` of two operands, `sub`, `neg`), `cmp.rs` (`icmp`), `shift.rs` (the barrel shifter), `mod.rs` (module order, op order, placeholders) and `check.rs` (`self_check`: the Bit IR against `sc_word::Evaluator`, on care bits, by the value map);
 - the knob sets (`knobs.rs`): `SynthKnobs`, `DatapathKnobs` (both registered by `sc-app`), and `HierKnobs`, `MapKnobs` and `LogicOptKnobs` (registered by the command that first reads them);
 - the usable library (`matchlib/`): `MatchLib` (usable combinational cells by NPN class with `matches`, the inverter, flops, latches, clock gates, three-state and tie cells, `estimate`), `npn.rs` (canonical form and transforms of truth tables up to 6 inputs) and `dont_use.rs` (`DontUse` from the knob `synth.dont_use`, `usable`, `unusable_reason`) and `tie.rs` (`tie_cell`, `best_tie`, `tie_output`: the one tie rule, shared with `synth.insert_ties`);
+- the mapping (`map/`): `cuts.rs` enumerates the priority cuts of a module (`enumerate`, `enumerate_priced`) with the truth table of each cut, and matches a cut to library cells (`cut_matches`, `CutMatcher`);
 - the codes (`codes.rs`), prefix `SYN`, in `CODES`. `SYN00xx` belong to the runner; `SYN01xx` lowering, `SYN02xx` logic optimisation, `SYN03xx` library and dont_use, `SYN04xx` mapping, `SYN05xx` netlist, import and check.
 
 - Depends on `sc-api`, `sc-bit`, `sc-check`, `sc-core`, `sc-db`, `sc-io` (the wildcard matcher `sc_io::glob`), `sc-kernel` and `sc-word`.
@@ -26,6 +27,7 @@ Layer 3, see `xtask/layers.toml`. Owns the synthesis passes. It holds:
 - A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name (`usable`). Every place that chooses a cell calls `usable`; never test `Master::dont_use` alone.
 - The NPN canonical form is the smallest `u64` table of the class, and `npn::apply` is the definition that every fast step is tested against. A `Match` gives the leaf, the negation of each cell input and the output negation as `Match` documents them; a change to `npn::between` is checked by the tests that evaluate a match row by row.
 - A new comparison kind plugs in through the `Refinement` trait. The Bit IR comparator is added there, not in the runner.
+- Cuts: leaves ascending by node ID, row `r` of a table has leaf `i` at bit `i`, the table is of the node and not of a complemented edge. The cut of the fanins is always kept; the trivial cut is last. Ties break by area flow, leaf count, leaf IDs, so the order is total.
 
 ## Recurring mistakes
 

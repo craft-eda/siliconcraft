@@ -603,6 +603,14 @@ title = "Robust Boolean Reasoning for Equivalence Checking and Functional Proper
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 21, no. 12"
 year = 2002
 
+[mishchenko07]
+authors = ["Alan Mishchenko", "Sungmin Cho", "Satrajit Chatterjee", "Robert Brayton"]
+title = "Combinational and Sequential Mapping with Priority Cuts"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2007)"
+pages = "354-361"
+year = 2007
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2007/iccad07_map.pdf"
+
 [mishchenko05]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Roland Jiang", "Robert Brayton"]
 title = "FRAIGs: A Unifying Representation for Logic Synthesis and Verification"

@@ -6,6 +6,7 @@
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
+//! - [`map`]: priority cuts of the Bit IR and their matches to library cells.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
 //!
@@ -14,6 +15,7 @@
 pub mod codes;
 pub mod knobs;
 pub mod lower;
+pub mod map;
 pub mod matchlib;
 pub mod runner;
 pub mod word;
@@ -21,6 +23,7 @@ pub mod word;
 pub use codes::CODES;
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
+pub use map::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
 pub use matchlib::{
     AreaEstimate, DontUse, Match, MatchLib, best_tie, tie_cell, tie_output, usable,
 };
