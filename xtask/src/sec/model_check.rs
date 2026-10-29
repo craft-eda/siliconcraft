@@ -24,14 +24,14 @@
 //!    vacuous.
 //! 6. **Undefined outputs.** An output that is x in every state, and one that is x whenever the
 //!    reset is inactive, must be reported as vacuous and never proved.
+//! 7. **Dropped register.** `read_slang` replaces a register with an asynchronous reset and a
+//!    constant false clocked branch by a constant x (`readcheck.rs`). A netlist that resets that
+//!    register to another value must be refused, never proved, for a plain register, one bit of a
+//!    register and a register in a generate block; a variable that nothing reads and nothing drives must not be refused.
 //! 8. **Undriven state bit.** A netlist in which one bit of a register has lost its flop, so the
 //!    bit is undriven and read, differs from the RTL. It must not be proved: with the state pairs
 //!    (the register name is kept on the Q nets) the bit is a free value and the check finds the
 //!    difference; without them (the name is anonymous) the model builder refuses the undriven net.
-//! 7. **Dropped register.** `read_slang` replaces a register with an asynchronous reset and a
-//!    constant false clocked branch by a constant x (`readcheck.rs`). A netlist that resets that
-//!    register to another value must be refused, never proved; a variable that nothing reads
-//!    and nothing drives must not be refused.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -430,6 +430,7 @@ const DROPPED_RTL: &str = "module fp(input logic clk, input logic rst_n, input l
     assign o0 = sel ? r : i0;\nendmodule\n";
 
 /// Part 7: the register that `read_slang` drops is refused, a variable nobody reads is not.
+#[allow(clippy::too_many_lines, reason = "one case after the other")]
 fn dropped_register(env: &Env) -> Result<Vec<String>> {
     let dir = env.work.join("dropped");
     let mut failed = Vec::new();
@@ -470,6 +471,81 @@ fn dropped_register(env: &Env) -> Result<Vec<String>> {
     if r.row.passes() || !refused {
         failed.push(format!(
             "a register dropped by the reader was not refused: {} ({:?})",
+            r.row.line(),
+            r.reason
+        ));
+    }
+    // The same register in a generate block (`g[0].r`) is dropped the same way.
+    let gen_rtl = "module gp(input logic clk, input logic rst_n, input logic sel, input logic [3:0] i0, output logic [3:0] o0);\n  \
+        for (genvar k = 0; k < 2; k++) begin : g\n    logic [3:0] r;\n    \
+        always_ff @(posedge clk or negedge rst_n) begin\n      if (!rst_n) r <= 4'd5;\n      else begin if ((!4'd6)) r <= i0; end\n    end\n  end\n  \
+        assign o0 = sel ? g[0].r : g[1].r;\nendmodule\n";
+    let gen_gate = "module gp(input clk, input rst_n, input sel, input [3:0] i0, output [3:0] o0);\n  \
+        reg [3:0] ra, rb;\n  always @(posedge clk or negedge rst_n) if (!rst_n) begin ra <= 4'd9; rb <= 4'd9; end else begin ra <= i0; rb <= i0; end\n  \
+        assign o0 = sel ? ra : rb;\nendmodule\n";
+    let mut g = demo_job(
+        env,
+        &dir.join("generate"),
+        "generate",
+        "gp",
+        (gen_rtl, gen_gate),
+        &["clk"],
+    )?;
+    g.gold_read = format!(
+        "read_slang {} --top gp",
+        g.work.parent().unwrap_or(&g.work).join("gold.sv").display()
+    );
+    let r = super::run(&g)?;
+    println!(
+        "  control, the register of a generate block dropped by the reader: {} ({:?})",
+        r.row.line(),
+        r.reason
+    );
+    if r.row.passes()
+        || !r
+            .reason
+            .as_deref()
+            .is_some_and(|w| w.contains(super::readcheck::MARK))
+    {
+        failed.push(format!(
+            "a register of a generate block dropped by the reader was not refused: {} ({:?})",
+            r.row.line(),
+            r.reason
+        ));
+    }
+    // One bit of a register written in its own branch (`r[3]`) is dropped the same way.
+    let bit_rtl = "module bp(input logic clk, input logic rst_n, input logic sel, input logic [3:0] i0, output logic [3:0] o0);\n  \
+        logic [3:0] r;\n  always_ff @(posedge clk or negedge rst_n) begin\n    if (!rst_n) r <= 4'd5;\n    else begin if ((!4'd6)) r[3] <= i0[0]; r[2:0] <= i0[2:0]; end\n  end\n  \
+        assign o0 = sel ? r : i0;\nendmodule\n";
+    let bit_gate = "module bp(input clk, input rst_n, input sel, input [3:0] i0, output [3:0] o0);\n  \
+        reg [3:0] r;\n  always @(posedge clk or negedge rst_n) if (!rst_n) r <= 4'd9; else r <= i0;\n  \
+        assign o0 = sel ? r : i0;\nendmodule\n";
+    let mut b = demo_job(
+        env,
+        &dir.join("bit"),
+        "bit",
+        "bp",
+        (bit_rtl, bit_gate),
+        &["clk"],
+    )?;
+    b.gold_read = format!(
+        "read_slang {} --top bp",
+        b.work.parent().unwrap_or(&b.work).join("gold.sv").display()
+    );
+    let r = super::run(&b)?;
+    println!(
+        "  control, one bit of a register dropped by the reader: {} ({:?})",
+        r.row.line(),
+        r.reason
+    );
+    if r.row.passes()
+        || !r
+            .reason
+            .as_deref()
+            .is_some_and(|w| w.contains(super::readcheck::MARK))
+    {
+        failed.push(format!(
+            "a register bit dropped by the reader was not refused: {} ({:?})",
             r.row.line(),
             r.reason
         ));
@@ -549,7 +625,11 @@ fn undriven_state_bit(env: &Env) -> Result<Vec<String>> {
         // With the pairs the bit is a free value and the check finds the difference. Without
         // them the model builder stops at the undriven net, which is a refusal, never a proof.
         let seen = r.row.differs + r.row.differs_unreset > 0
-            || (name != "foo" && r.row.verdict == super::verdict::Verdict::Refused);
+            || (name != "foo"
+                && r.row.verdict == super::verdict::Verdict::Refused
+                && r.reason
+                    .as_deref()
+                    .is_some_and(|w| w.contains("is used but has no driver")));
         if r.row.passes() || !seen {
             failed.push(format!(
                 "a register bit without a flop in the netlist was not found, {tag}: {}",

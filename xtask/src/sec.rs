@@ -302,7 +302,16 @@ fn yosys_run(
                 .rfind(|l| l.contains("ERROR"))
                 .or_else(|| out.stderr.lines().rfind(|l| !l.trim().is_empty()))
                 .unwrap_or("no message");
-            Ok(Err(format!("Yosys script {name} failed: {}", why.trim())))
+            // `check -assert` stops at an undriven net; the log names it.
+            let net = text
+                .lines()
+                .find(|l| l.contains("is used but has no driver"))
+                .map(|l| format!(" ({})", l.trim()))
+                .unwrap_or_default();
+            Ok(Err(format!(
+                "Yosys script {name} failed: {}{net}",
+                why.trim()
+            )))
         }
     }
 }
@@ -386,6 +395,7 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
     let unread = readcheck::x_driven_reads(
         &std::fs::read_to_string(&gold_read_il)
             .with_context(|| format!("cannot read {}", gold_read_il.display()))?,
+        &job.top,
     );
     if !unread.is_empty() {
         return Ok(Err(readcheck::refusal(&unread)));
