@@ -391,7 +391,7 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
 reference = "Yosys dfflibmap"
-status = "planned"
+status = "in-progress"
 issues = [99]
 note = "Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
 

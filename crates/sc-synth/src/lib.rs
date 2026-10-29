@@ -27,8 +27,8 @@ pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt};
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
 pub use map::{
-    Cover, Cut, CutMatcher, Cuts, Gate, cover, cover_passes, cut_matches, enumerate,
-    enumerate_priced,
+    Cover, Cut, CutMatcher, Cuts, Gate, PinBind, SeqBinding, SeqMap, cover, cover_demands,
+    cover_passes, cut_matches, enumerate, enumerate_priced, map_seq,
 };
 pub use matchlib::{
     AreaEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,

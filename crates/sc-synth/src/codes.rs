@@ -64,8 +64,16 @@ pub const SYN0304: Code = Code::error("SYN0304");
 
 /// No cell of the libraries, usable or not, covers a node.
 pub const SYN0401: Code = Code::error("SYN0401");
+/// A latch enable needs an inverter.
+pub const SYN0402: Code = Code::note("SYN0402");
+/// No usable clock-gate cell for a clock gate.
+pub const SYN0403: Code = Code::error("SYN0403");
+/// No usable flop for a register.
+pub const SYN0404: Code = Code::error("SYN0404");
 /// Only cells that may not be chosen cover a node.
 pub const SYN0405: Code = Code::error("SYN0405");
+/// No usable latch for a latch.
+pub const SYN0406: Code = Code::error("SYN0406");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -238,8 +246,28 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead. Severity: error.",
     },
     CodeInfo {
+        code: SYN0402,
+        summary: "a latch enable needs an inverter",
+        explanation: "A latch of the Bit IR is transparent while its enable literal is 1. The usable latch cell that suits the design best is transparent at the other level of the pin, so the pin is driven by the complement of the net and the netlist gets an inverter on the enable. The message names the module, the latch, the net polarity and the cell polarity. Mapping goes on. A library with a latch of the other enable polarity removes the inverter. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0403,
+        summary: "no usable clock-gate cell",
+        explanation: "A `clock_gate` of the Bit IR is `clk & latch(en | te)` with the latch transparent while the clock is low. No usable integrated clock-gate cell implements it: the cell must be latch-based, suit rising-edge registers and have a usable output. A cell of the falling edge computes the complement of this gate and is not used. The message names the module, the clock gate and how many usable clock-gate cells the libraries have. The fallback of a latch and an AND gate is not built. Load a library with a clock-gate cell or instantiate one in the RTL. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0404,
+        summary: "no usable flop for a register",
+        explanation: "A register (`dff`) of the Bit IR has no usable flop cell. The flop must have a data input that is the plain data or a multiplexer of data and the stored value on an enable pin, a clock pin of one level, an asynchronous clear when the register resets and an asynchronous preset when it sets, and an output that carries the stored value. Scan flops are not used. The message names the module, the register, what the register needs and what the usable flops lack. Load a library with such a flop or change the `dont_use` patterns. Severity: error.",
+    },
+    CodeInfo {
         code: SYN0405,
         summary: "only cells that may not be chosen cover a node",
         explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0406,
+        summary: "no usable latch for a latch",
+        explanation: "A `latch` of the Bit IR has no usable latch cell. The cell must have a data input, an enable pin of one level, no asynchronous clear or preset, and an output that carries the stored value. The message names the module, the latch and how many usable latch cells the libraries have. Load a library with a latch or change the `dont_use` patterns. Severity: error.",
     },
 ];

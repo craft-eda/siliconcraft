@@ -111,16 +111,34 @@ pub fn cover_passes(
     lib: &MatchLib,
     exact: u8,
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, m, cuts, lib);
     let demands: Vec<Lit> = comb_cut(ir, m).outputs.iter().map(|o| o.1).collect();
-    st.flow(&st.estimate(ir, &demands));
+    cover_demands(ir, m, cuts, lib, exact, &demands)
+}
+
+/// As [`cover_passes`], for the literals in `demands` instead of the outputs of `comb_cut`.
+/// The caller lists every literal the module reads, for example `SeqMap::demands` after
+/// `map_seq`, which replaces the control literals of the sequential elements by the literals
+/// that drive the pins of their cells.
+///
+/// # Errors
+/// As [`cover`].
+pub fn cover_demands(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    exact: u8,
+    demands: &[Lit],
+) -> Result<Cover, Diagnostic> {
+    let mut st = State::new(ir, m, cuts, lib);
+    st.flow(&st.estimate(ir, demands));
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[d.node().raw() as usize][usize::from(d.is_compl())])
     {
         return Err(st.explain(ir, m, cuts, lib, *d));
     }
-    st.select(&demands);
+    st.select(demands);
     let mut passes = vec![st.area()];
     for _ in 0..exact {
         st.exact();

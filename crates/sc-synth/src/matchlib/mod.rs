@@ -83,6 +83,10 @@ pub struct SeqCell {
     pub area: f64,
     /// Its sequential data: clock, next state, clear, preset and the clock-gate roles.
     pub seq: Sequential,
+    /// The index in `Master::pins` of the output that carries the stored value (for a clock
+    /// gate, the gated clock). `None` when the cell has no such output, for example a latch
+    /// with only an inverted output.
+    pub q_pin: Option<u16>,
 }
 
 /// A usable cell with a three-state output.
@@ -170,6 +174,25 @@ fn comb_function(m: &Master) -> Option<(u8, u64)> {
     Some((k, bits & mask(k)))
 }
 
+/// The output pin that carries the stored value: the pin whose function is the first state
+/// variable, or the gated clock output of a clock gate.
+fn q_pin_of(m: &Master, seq: &Sequential) -> Option<u16> {
+    if let Some(g) = &seq.clock_gate {
+        return Some(g.out);
+    }
+    m.pins
+        .iter()
+        .position(|p| {
+            p.direction == PinDirection::Output
+                && matches!(
+                    &p.function,
+                    Some(Function::TruthTable { vars, bits })
+                        if vars.as_slice() == [FnVar::State(0)] && bits & 3 == 2
+                )
+        })
+        .and_then(|i| u16::try_from(i).ok())
+}
+
 fn has_tri_state_output(m: &Master) -> bool {
     m.pins
         .iter()
@@ -247,6 +270,7 @@ impl Found {
                     cell: id,
                     area,
                     seq: seq.clone(),
+                    q_pin: q_pin_of(m, seq),
                 };
                 match seq.kind {
                     SeqKind::Flop => self.flops.push(cell),
