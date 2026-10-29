@@ -38,7 +38,7 @@ use super::stats::quantile;
 pub const SINK_CAP_FF: f64 = 2.0;
 
 /// The `pd_degree` values of the sweep.
-const DEGREES: [usize; 13] = [2, 3, 4, 6, 8, 9, 11, 13, 15, 20, 30, 50, usize::MAX];
+const DEGREES: [usize; 15] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 30, 50, 100, usize::MAX];
 
 /// The `pd_alpha` values of the sweep.
 const ALPHAS: [f64; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.45, 0.5, 0.6, 0.7, 0.85, 1.0];
@@ -354,7 +354,7 @@ pub fn report(name: &str, p: &Placed, repeat: usize) -> Result<String> {
     )?;
     writeln!(
         o,
-        "  class       nets   WL PD/FL  mean sink dly PD/FL  worst sink PD/FL  work/net FLUTE  work/net PD  us/net FLUTE  us/net PD"
+        "  class       nets   WL PD/FL  mean sink dly PD/FL  worst sink PD/FL  work/net FLUTE  work/net PD"
     )?;
     for (lo, hi) in CLASSES {
         let nets: Vec<Pins> = p
@@ -374,24 +374,24 @@ pub fn report(name: &str, p: &Placed, repeat: usize) -> Result<String> {
         let sr = reference(&sub, lut);
         let q = quality(&sub, &sr, lut, 1, 0.45);
         let per = sub.nets.len() as f64;
-        let tf = build_ms(&sub, lut, &setting(usize::MAX, 0.45), repeat) * 1e3 / per;
-        let tp = build_ms(&sub, lut, &setting(1, 0.45), repeat) * 1e3 / per;
         let wf = work(&sub, lut, &setting(usize::MAX, 0.45)) as f64 / per;
         let wp = work(&sub, lut, &setting(1, 0.45)) as f64 / per;
         writeln!(
             o,
-            "  {:<9} {:>6} {:>10.4} {:>20.4} {:>17.4} {:>15.0} {:>12.0} {:>13.2} {:>10.2}",
+            "  {:<9} {:>6} {:>10.4} {:>20.4} {:>17.4} {:>15.0} {:>12.0}",
             range_label(lo, hi),
             sub.nets.len(),
             q.wl_ratio,
             1.0 + q.mean_signed,
             q.worst_sink,
             wf,
-            wp,
-            tf,
-            tp
+            wp
         )?;
     }
+    writeln!(
+        o,
+        "  build times are the best of {repeat} runs on one thread and move with the load, by 30 percent or more within one run"
+    )?;
     writeln!(
         o,
         "  load average before {load0:.2}, after {:.2}",
@@ -466,14 +466,22 @@ mod tests {
     }
 
     #[test]
-    fn flute_setting_is_the_reference() {
+    fn degree_threshold_decides_which_nets_change() {
         let p = design();
         let lut = Lut::load().unwrap();
+        // The reference is built here from FLUTE alone, not from `reference`.
+        let flute = steiner(&p.nets[0], &setting(usize::MAX, 0.45), lut);
         let r = reference(&p, lut);
-        let q = quality(&p, &r, lut, usize::MAX, 0.45);
-        assert_eq!(q.changed, 0);
-        assert!((q.wl_ratio - 1.0).abs() < 1e-12);
-        assert!(q.mean_abs.abs() < 1e-12);
+        assert_eq!(r.trees[0].length(), flute.length());
+        // 14 pins: pd_degree 14 keeps FLUTE, 13 builds Prim-Dijkstra.
+        let keep = quality(&p, &r, lut, 14, 0.45);
+        assert_eq!(keep.changed, 0);
+        assert!((keep.wl_ratio - 1.0).abs() < 1e-12);
+        assert!(keep.mean_abs.abs() < 1e-12);
+        let pd = quality(&p, &r, lut, 13, 0.45);
+        assert_eq!(pd.changed, 1);
+        assert!(pd.mean_abs > 1e-3, "{pd:?}");
+        assert!((pd.wl_ratio - 1.0).abs() > 1e-4, "{pd:?}");
     }
 
     #[test]

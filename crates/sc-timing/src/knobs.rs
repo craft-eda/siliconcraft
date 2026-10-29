@@ -17,7 +17,7 @@ sc_api::knobs! {
         /// Proposed: placed Ibex and a stand-in placement do not separate 11 from nearby values, see the design page.
         pd_degree: i64 = 11, range(2, i64::MAX), proposed, experimental, semantic;
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
-        /// Proposed: the references put the best value between 0 and 0.45, see the design page.
+        /// Proposed: the references put the best value between 0 and 0.45; 0.70 and above cost wirelength and mean error, see the design page.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
         /// What the driver of a net sees: `lumped` the total capacitance, `ceff` the effective
         /// capacitance of the pi model of the net.
