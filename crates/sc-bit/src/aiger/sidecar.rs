@@ -57,6 +57,71 @@ fn shape(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(BIT0401, msg)
 }
 
+/// Checks the literals of a job before anything is read or changed.
+///
+/// Every input literal is a live node of the module, none is the constant, no two share a
+/// node, every output literal is the constant or a live node of the module, and no input
+/// reads an output through logic (the splice would then make a loop).
+fn validate(ir: &BitIr, job: &JobSpec) -> Result<(), Diagnostic> {
+    let m = job.module;
+    if !ir.modules().contains(&m) {
+        return Err(not_exportable(format!("{m} is not a live module")));
+    }
+    let count = ir.node_count();
+    let mut seen_in = vec![false; count as usize];
+    for &l in &job.inputs {
+        let node = l.node();
+        if node.raw() == 0
+            || node.raw() >= count
+            || !ir.is_alive(node)
+            || ir.node_module(node) != Some(m)
+        {
+            return Err(not_exportable(format!(
+                "job input {node} is the constant, not live or not in {m}"
+            )));
+        }
+        if std::mem::replace(&mut seen_in[node.raw() as usize], true) {
+            return Err(not_exportable(format!(
+                "{node} is listed twice in the job inputs"
+            )));
+        }
+    }
+    let mut is_out = vec![false; count as usize];
+    for &l in &job.outputs {
+        let node = l.node();
+        if node.raw() != 0
+            && (node.raw() >= count || !ir.is_alive(node) || ir.node_module(node) != Some(m))
+        {
+            return Err(not_exportable(format!(
+                "job output {node} is not live or not in {m}"
+            )));
+        }
+        is_out[node.raw() as usize] = true;
+    }
+    // The logic below an input must not hold an output.
+    let mut seen = vec![false; count as usize];
+    for &l in &job.inputs {
+        let mut stack = vec![l.node()];
+        let mut first = true;
+        while let Some(n) = stack.pop() {
+            if !first && is_out[n.raw() as usize] && !seen_in[n.raw() as usize] {
+                return Err(not_exportable(format!(
+                    "job input {} reads the job output {n}; the splice would make a loop",
+                    l.node()
+                )));
+            }
+            if !first && std::mem::replace(&mut seen[n.raw() as usize], true) {
+                continue;
+            }
+            first = false;
+            if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                stack.extend(ir.fanins(n).iter().map(|f| f.node()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The AIG of a job and its sidecar.
 ///
 /// The AIG has one input per input literal and one output per output literal, in the order of
@@ -67,14 +132,13 @@ fn shape(msg: impl Into<String>) -> Diagnostic {
 ///
 /// # Errors
 /// `BIT0406` for a module that is not live, an input literal that is the constant, not live
-/// or of another module, two input literals of one node, or logic between the literals that
+/// or of another module, two input literals of one node, an input that reads an output
+/// through logic, an output literal that is not live, or logic between the literals that
 /// is not an `and` or `xor` node of the module (it reads a source that is not an input of
 /// the job) or that has a loop.
 pub fn export_job(ir: &BitIr, job: &JobSpec) -> Result<(Aig, Vec<u8>), Diagnostic> {
+    validate(ir, job)?;
     let m = job.module;
-    if !ir.modules().contains(&m) {
-        return Err(not_exportable(format!("{m} is not a live module")));
-    }
     let mut e = Export {
         ir,
         m,
@@ -84,33 +148,13 @@ pub fn export_job(ir: &BitIr, job: &JobSpec) -> Result<(Aig, Vec<u8>), Diagnosti
     };
     let mut aig = Aig::default();
     for &l in &job.inputs {
-        let node = l.node();
-        if node.raw() == 0
-            || node.raw() >= ir.node_count()
-            || !ir.is_alive(node)
-            || ir.node_module(node) != Some(m)
-        {
-            return Err(not_exportable(format!(
-                "job input {node} is the constant, not live or not in {m}"
-            )));
-        }
         let var = 2 * e.next_var;
         e.next_var += 1;
-        if e.lit_of
-            .insert(node.raw(), var ^ u32::from(l.is_compl()))
-            .is_some()
-        {
-            return Err(not_exportable(format!(
-                "{node} is listed twice in the job inputs"
-            )));
-        }
+        e.lit_of
+            .insert(l.node().raw(), var ^ u32::from(l.is_compl()));
         aig.inputs.push(var);
     }
     for &l in &job.outputs {
-        let root = l.node();
-        if root.raw() != 0 && (root.raw() >= ir.node_count() || !ir.is_alive(root)) {
-            return Err(not_exportable(format!("job output {root} is not live")));
-        }
         aig.outputs
             .push(e.export(l).map_err(|d| not_exportable(d.message.clone()))?);
     }
@@ -195,18 +239,21 @@ fn lit_at(lit_of: &[Lit], x: u32) -> Lit {
 /// The AIG's inputs stand for the job's input literals and its outputs for the job's output
 /// literals, by position. The AND gates become `and` nodes of the job's module with the
 /// job's region tag. Every use of an output literal is redirected with
-/// [`BitIr::replace_uses`]; an output literal that is a cut point (an input, the output of a
-/// sequential element, cell or instance, or the constant) is left alone, so a sequential
-/// element, cell, instance or tri-state node is never changed. Then the old logic that
+/// [`BitIr::replace_uses`]. An output literal that is a cut point (an input, the output of a
+/// sequential element, cell or instance, or the constant) must come back as the same
+/// literal, and then nothing is redirected, so a sequential element, cell, instance or
+/// tri-state node is never changed. Then the old logic that
 /// nothing reads is removed, and so are new nodes that nothing reads. An AIG that is not in
 /// binary order is re-encoded first.
 ///
 /// # Errors
-/// `BIT0401` when the AIG has another number of inputs or outputs than the job, a latch or a
-/// property, a cycle, or an output literal of an undefined variable; the module is then
+/// `BIT0406` as [`export_job`] for a job whose literals are not valid. `BIT0401` when the AIG has another number of inputs or outputs than the job, a latch or a
+/// property, a cycle, an output literal of an undefined variable, or another function for an output
+/// literal that is a cut point; the module is then
 /// unchanged. Other errors come from the edits (`BIT0002` at the node limit, `BIT0101` for a
 /// literal that is not valid) and leave the module as far as they got.
 pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStats, Diagnostic> {
+    validate(ir, job)?;
     if aig.inputs.len() != job.inputs.len() || aig.outputs.len() != job.outputs.len() {
         return Err(shape(format!(
             "the job has {} inputs and {} outputs, the AIG has {} and {}",
@@ -243,6 +290,26 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
             "the AIG output {l} is of an undefined variable"
         )));
     }
+    // An output literal that is a cut point is not logic and cannot be rewired: the AIG must
+    // hand back the very literal.
+    let n_in = job.inputs.len();
+    for (k, (&old, &new)) in job.outputs.iter().zip(&ag.outputs).enumerate() {
+        if !is_cut_point(ir, old.node()) {
+            continue;
+        }
+        let var = (new >> 1) as usize;
+        let base = match var {
+            0 => Some(Lit::FALSE),
+            v if v <= n_in => Some(job.inputs[v - 1]),
+            _ => None,
+        };
+        let same = base.is_some_and(|b| (if new & 1 == 1 { b.not() } else { b }) == old);
+        if !same {
+            return Err(shape(format!(
+                "output {k} of the job is the cut point {old:?}, but the AIG returns another function for it"
+            )));
+        }
+    }
     let old_cone = cone(ir, module, &job.outputs, &job.inputs);
     // The IR literal of each AIG variable.
     let mut lit_of: Vec<Lit> = Vec::with_capacity(1 + ag.inputs.len() + ag.ands.len());
@@ -265,7 +332,7 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
     let mut stats = SpliceStats::default();
     for (&old, &new) in job.outputs.iter().zip(&ag.outputs) {
         let new = lit_at(&lit_of, new);
-        if new == old || is_cut_point(ir, old.node()) {
+        if new == old {
             continue;
         }
         stats.redirected += ir.replace_uses(old, new)?;

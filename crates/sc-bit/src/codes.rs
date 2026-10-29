@@ -279,7 +279,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0401,
         summary: "returned job shape does not match",
-        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, and every literal it uses defined, because the splice connects its inputs and outputs to the job's by position. Severity: error.",
+        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, no cycle among its ANDs and every literal it uses defined, and when it returns, for an output literal that is a cut point, that very literal, because the splice connects its inputs and outputs to the job's by position and never rewires a cut point. Severity: error.",
     },
     CodeInfo {
         code: BIT0402,
@@ -304,7 +304,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0406,
         summary: "job cannot be exported",
-        explanation: "A job is exported only when its module is live, each input literal is a live node of that module and no two input literals share a node, and the logic from the output literals down to the input literals holds only `and` and `xor` nodes of the module with no loop. A source of the logic that is not an input of the job (a module input, a sequential element, a cell or an instance output) cannot be exported. Severity: error.",
+        explanation: "A job is exported, and spliced, only when its module is live, each input literal is a live node of that module and no two input literals share a node, each output literal is the constant or a live node of that module, no input literal reads an output literal through logic (the splice would make a loop), and the logic from the output literals down to the input literals holds only `and` and `xor` nodes of the module with no loop. A source of the logic that is not an input of the job (a module input, a sequential element, a cell or an instance output) cannot be exported. Severity: error.",
     },
 ];
 

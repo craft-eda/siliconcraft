@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
+use sc_bit::is_cut_point;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellKind, Lit, NodeKind, SeqId, TriId};
 pub use sc_bit::{CutPoint, SeqPin, TriPin};
 
@@ -54,6 +55,9 @@ pub fn comb_cut(ir: &BitIr, m: BModuleId) -> Cut {
     }
     for n in ir.nodes_of(m) {
         let lit = Lit::new(n, false);
+        if !is_cut_point(ir, n) {
+            continue;
+        }
         let [f0, _] = ir.fanins(n);
         match ir.node_kind(n) {
             NodeKind::Input => {

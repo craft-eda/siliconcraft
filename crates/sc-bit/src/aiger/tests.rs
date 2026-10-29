@@ -1406,16 +1406,34 @@ fn splice_accepts_an_aig_out_of_binary_order() {
 #[test]
 fn splice_never_touches_seq_cells_insts() {
     let mut f = job_fixture();
-    // Output 0 of the job is the flop's own literal, a cut point. The returned AIG tries to
-    // rewire it to the constant; output 1 is the real function.
+    // Output 0 of the job is the flop's own literal, a cut point; output 1 is a real function.
     let job = JobSpec {
         module: f.m,
         region: None,
         inputs: f.ins.to_vec(),
         outputs: vec![f.ins[3], f.outs[1]],
     };
-    let (mut aig, _) = export_job(&f.ir, &job).unwrap();
-    aig.outputs[0] = 0;
+    let (aig, _) = export_job(&f.ir, &job).unwrap();
+    // A returned AIG that hands back another function for the cut point is refused.
+    let snapshot = f.ir.clone();
+    let mut bad = aig.clone();
+    bad.outputs[0] = 0;
+    let diag = splice_job(&mut f.ir, &job, &bad).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0401");
+    assert!(diag.message.contains("cut point"), "{}", diag.message);
+    assert!(diag.message.contains("output 0"), "{}", diag.message);
+    assert!(f.ir.content_eq(&snapshot));
+    // The complement of it is another function too.
+    let mut bad = aig.clone();
+    bad.outputs[0] ^= 1;
+    assert_eq!(
+        splice_job(&mut f.ir, &job, &bad)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "BIT0401"
+    );
+    assert!(f.ir.content_eq(&snapshot));
     let rows = |ir: &BitIr, f: &JobFixture| {
         (
             ir.seq_info(f.seq),
@@ -1461,4 +1479,67 @@ fn splice_never_touches_seq_cells_insts() {
         "the cell reads y, which the job did not change"
     );
     verified(&f.ir);
+}
+
+fn port_driver(f: &JobFixture, name: &str) -> Lit {
+    f.ir.ports_of(f.m)
+        .into_iter()
+        .map(|p| f.ir.port_info(p))
+        .find(|i| f.ir.str(i.name) == name)
+        .map(|i| Lit::from_raw(i.driver))
+        .unwrap()
+}
+
+#[test]
+fn input_that_reads_an_output_is_bit0406() {
+    let mut f = job_fixture();
+    // `w = !z & a` reads the output `z`; as a job input it would make a loop.
+    let w = port_driver(&f, "w");
+    let mut job = job_of(&f, None);
+    job.inputs.push(w);
+    let diag = export_job(&f.ir, &job).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0406");
+    assert!(
+        diag.message.contains("would make a loop"),
+        "{}",
+        diag.message
+    );
+    // The splice refuses it before it changes anything, with an AIG of the right shape.
+    let (good, _) = export_job(&f.ir, &job_of(&f, None)).unwrap();
+    let mut aig = good;
+    aig.inputs.push(2 * (aig.max_var + 1));
+    aig.max_var += 1;
+    let snapshot = f.ir.clone();
+    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0406");
+    assert!(
+        diag.message.contains("would make a loop"),
+        "{}",
+        diag.message
+    );
+    assert!(f.ir.content_eq(&snapshot));
+}
+
+#[test]
+fn splice_checks_literals_before_reading_them() {
+    let mut f = job_fixture();
+    let (aig, _) = export_job(&f.ir, &job_of(&f, None)).unwrap();
+    let snapshot = f.ir.clone();
+    let far = Lit::new(NodeId::new(f.ir.node_count() + 5), false);
+    let mut job = job_of(&f, None);
+    job.outputs[0] = far;
+    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0406");
+    assert!(diag.message.contains("not live"), "{}", diag.message);
+    let mut job = job_of(&f, None);
+    job.inputs[0] = far;
+    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0406");
+    assert!(f.ir.content_eq(&snapshot));
+    let mut job = job_of(&f, None);
+    job.outputs[1] = far;
+    assert_eq!(
+        export_job(&f.ir, &job).unwrap_err().code().as_str(),
+        "BIT0406"
+    );
 }
