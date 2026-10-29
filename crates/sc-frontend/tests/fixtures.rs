@@ -1465,7 +1465,8 @@ fn interface_functions_are_errors_only_when_called() {
     assert_eq!(msgs.len(), 2, "{msgs:?}");
     assert!(msgs[0].contains("interface instance `inner`"), "{msgs:?}");
     assert!(msgs[1].contains("interface instance `pair`"), "{msgs:?}");
-    assert!(fixture("iface_in_iface").constructs.is_empty());
+    let constructs = fixture("iface_in_iface").constructs;
+    assert!(constructs.is_empty(), "{constructs:?}");
     for case in ["iface_nomodport", "iface_generic"] {
         assert!(fixture(case).constructs.is_empty(), "{case}");
     }
