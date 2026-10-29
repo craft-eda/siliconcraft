@@ -446,6 +446,7 @@ authors = ["Matthew R. Pillmeier", "Michael J. Schulte", "E. George Walters III"
 title = "Design alternatives for barrel shifters"
 venue = "Advanced Signal Processing Algorithms, Architectures, and Implementations XII, Proceedings of SPIE"
 volume = "4791"
+pages = "436-447"
 year = 2002
 
 [dragon06]
