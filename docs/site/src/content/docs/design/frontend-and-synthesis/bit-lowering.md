@@ -46,18 +46,18 @@ The pairing of a value with its literals is the `ValueMap` that `lower` returns,
 
 - **Time.** `crates/sc-synth/tests/lower_measure.rs` (ignored; `SC_LOWER_PAIRS`, release build, shared host) lowers one module of 2 x pairs one-bit registers, where each register is enabled by the complement of the other, so no register can be lowered first and every register needs placeholders. Seconds, one run each:
 
-  | Registers | `lower` with a pass per placeholder | `lower` with one pass per module | Self-check, 16 words |
+  | Registers | `lower` (one pass per module) | Alternative: `replace_uses` and `kill_node` per placeholder | Self-check, 16 words |
   |---|---|---|---|
-  | 500 | 0.009 | 0.001 | 0.27 |
-  | 1000 | 0.044 | 0.003 | 0.85 |
-  | 2000 | 0.128 | 0.016 | 2.2 |
-  | 4000 | 0.467 | 0.017 | 7.1 |
-  | 16000 | 4.323 | 0.171 | 28.2 |
+  | 500 | 0.001 | 0.009 | 0.27 |
+  | 1000 | 0.003 | 0.044 | 0.85 |
+  | 2000 | 0.016 | 0.128 | 2.2 |
+  | 4000 | 0.017 | 0.467 | 7.1 |
+  | 16000 | 0.171 | 4.323 | 28.2 |
 
-  Resolving each placeholder with `replace_uses` and `kill_node` scans every slot of the Bit IR, so the time grew with the square of the register count (4x per doubling); `resolve_placeholders` makes one pass. The self-check grows in step with the register count and the number of patterns: about 1.8 ms for each register at the default 16 words (1024 patterns), and it is the larger cost of the command on a design like this one. Lower `check.sim_words` to cut it in proportion.
+  The alternative column is the measured cost of the design that was replaced: resolving each placeholder with `replace_uses` and `kill_node` scans every slot of the Bit IR, so its time grows with the square of the register count (4x per doubling). `resolve_placeholders` makes one pass. The self-check grows in step with the register count and the number of patterns: about 1.8 ms for each register at the default 16 words (1024 patterns), and it is the larger cost of the command on a design like this one. Lower `check.sim_words` to cut it in proportion.
 
 - The rules above are checked against the evaluator. Tests in `crates/sc-synth/tests/lower.rs`: `logic_ops_match_eval` (2 to 5 operands), `reductions_are_balanced` (depth of 2, 5, 8, 9, 16 and 33 bits), `n_ary_trees_are_balanced`, `mux_chain_priority`, `onehot_mux_and_or` (a decoded select, and a select that is not one-hot), `reg_with_async_reset_and_enable`, `sync_reset_to_a_constant_and_to_a_value`, `seq_elements_are_named`, `latch_and_clock_gate_lowered`, `register_feedback_needs_no_placeholder`, `cross_coupled_instances_use_placeholders`, `library_cell_instance_is_fixed_cell` (`dlclkp_1` of `sky130_hd`), `tristate_port_binds_cell`, `internal_tristate_is_syn0105`, `region_tags_carried`, `unlowered_op_is_syn0101`, and `lower_is_deterministic` (one thread and eight threads give the same Bit IR, map and notes).
-- State that reads its own output: `register_enabled_by_its_own_complement`, `clock_gate_enabled_by_its_own_output` and `instance_that_reads_its_own_output` lower and pass the self-check. The self-check finds a wrong port bit order, a swapped reset polarity, a wrong enable and a data bit read in place of another under a 16-bit one-hot select (`self_check_finds_a_wrong_port_bit_order`, `self_check_finds_a_swapped_reset_polarity`, `self_check_finds_a_wrong_enable`, `wide_one_hot_select_is_exercised`); without the one-hot bias the last one finds nothing. `SYN0108`, `SYN0111` and `SYN0112` each have a test.
+- State that reads its own output: `register_enabled_by_its_own_complement`, `clock_gate_enabled_by_its_own_output` and `instance_that_reads_its_own_output` lower and pass the self-check. The self-check finds a wrong port bit order, a swapped reset polarity, a wrong enable and a data bit read in place of another under a 16-bit one-hot select (`self_check_finds_a_wrong_port_bit_order`, `self_check_finds_a_swapped_reset_polarity`, `self_check_finds_a_wrong_enable`, `wide_one_hot_select_is_exercised`); without the one-hot bias the last one finds nothing. Each kind of cut output has a corrupting test: `self_check_finds_a_wrong_latch_next_state`, `self_check_finds_wrong_clock_gate_pins`, `self_check_finds_a_wrong_flop_clock`, `self_check_finds_a_wrong_instance_input`, `self_check_finds_a_wrong_fixed_cell_input` and `self_check_finds_wrong_tristate_pins`. `SYN0108`, `SYN0111` and `SYN0112` each have a test.
 - The self-check can fail: `self_check_finds_a_wrong_lowering` breaks one AND node after lowering and expects `CHK0001` with the module, the op and the bit. Reversing the operand order of `concat`, using XOR in place of OR in `onehot_mux`, cutting the trees at the first element and swapping set and reset in the asynchronous controls each make tests fail.
 - `crates/sc-app/tests/synth_lower.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, the errors that leave the epoch as it was, `SYN0005` when the self-check is off, and the work of the self-check set by `check.sim_words`.
 

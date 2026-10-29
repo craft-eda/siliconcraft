@@ -1574,6 +1574,172 @@ fn wide_one_hot_select_is_exercised() {
     );
 }
 
+/// Checks that `self_check` reports exactly one `CHK0001` whose message holds `detail`.
+fn assert_caught(ir: &WordIr, l: &Lowered, detail: &str) {
+    let found = self_check(ir, l, 4, 7).unwrap();
+    assert_eq!(codes(&found), ["CHK0001"], "{detail}: {found:?}");
+    assert!(
+        found[0].message.contains("synth.lower") && found[0].message.contains(detail),
+        "{detail}: {}",
+        found[0].message
+    );
+}
+
+#[test]
+fn self_check_finds_a_wrong_latch_next_state() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 1);
+    let other = input(&mut ir, m, "o", 1);
+    let lat = ir
+        .add_op(m, OpSpec::Latch { name: "l", en, d }, None, None)
+        .unwrap();
+    output_of(&mut ir, m, "l", lat);
+    let mut l = lowered(&ir);
+    let (d_lit, o_lit) = (l.map.get(d).unwrap()[0], l.map.get(other).unwrap()[0]);
+    l.bit.replace_uses(d_lit, o_lit).unwrap();
+    assert_caught(&ir, &l, "next state of l bit 0");
+}
+
+#[test]
+fn self_check_finds_wrong_clock_gate_pins() {
+    for (pin, detail) in [
+        (0, "clock of cg"),
+        (1, "enable of cg"),
+        (2, "test enable of cg"),
+    ] {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let clk = input(&mut ir, m, "clk", 1);
+        let en = input(&mut ir, m, "en", 1);
+        let te = input(&mut ir, m, "te", 1);
+        let other = input(&mut ir, m, "o", 1);
+        let cg = ir
+            .add_op(
+                m,
+                OpSpec::ClockGate {
+                    name: "cg",
+                    clk,
+                    en,
+                    te,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        output_of(&mut ir, m, "g", cg);
+        let mut l = lowered(&ir);
+        let old = l.map.get([clk, en, te][pin]).unwrap()[0];
+        l.bit
+            .replace_uses(old, l.map.get(other).unwrap()[0])
+            .unwrap();
+        assert_caught(&ir, &l, detail);
+    }
+}
+
+#[test]
+fn self_check_finds_a_wrong_flop_clock() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let other = input(&mut ir, m, "o", 1);
+    let d = input(&mut ir, m, "d", 1);
+    let q = reg(&mut ir, m, "q", clk, d, None, None);
+    output(&mut ir, m, "q", q);
+    let mut l = lowered(&ir);
+    let (c, o) = (l.map.get(clk).unwrap()[0], l.map.get(other).unwrap()[0]);
+    l.bit.replace_uses(c, o).unwrap();
+    assert_caught(&ir, &l, "clock of q");
+}
+
+#[test]
+fn self_check_finds_a_wrong_instance_input() {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let x = input(&mut ir, leaf, "x", 1);
+    output(&mut ir, leaf, "y", x);
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 1);
+    let other = input(&mut ir, top, "o", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    output_of(&mut ir, top, "y", u);
+    let mut l = lowered(&ir);
+    let (a_lit, o_lit) = (l.map.get(a).unwrap()[0], l.map.get(other).unwrap()[0]);
+    l.bit.replace_uses(a_lit, o_lit).unwrap();
+    assert_caught(&ir, &l, "input 0 of instance (argument 0)");
+}
+
+#[test]
+fn self_check_finds_a_wrong_fixed_cell_input() {
+    let mut ir = WordIr::new();
+    let cell = ir.add_library_module(DLCLKP).unwrap();
+    let c_clk = input(&mut ir, cell, "CLK", 1);
+    let c_gate = input(&mut ir, cell, "GATE", 1);
+    ir.add_op(
+        cell,
+        OpSpec::LibraryOutput {
+            name: "GCLK",
+            width: 1,
+            deps: &[c_clk, c_gate],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("gated").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let en = input(&mut ir, top, "en", 1);
+    let other = input(&mut ir, top, "o", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "icg",
+                args: &[clk, en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    output_of(&mut ir, top, "g", u);
+    let mut l = lowered(&ir);
+    let (e, o) = (l.map.get(en).unwrap()[0], l.map.get(other).unwrap()[0]);
+    l.bit.replace_uses(e, o).unwrap();
+    assert_caught(&ir, &l, "input 1 of instance (argument 1)");
+}
+
+#[test]
+fn self_check_finds_wrong_tristate_pins() {
+    for (corrupt_enable, detail) in [(true, "y[0] enable"), (false, "y[0] data")] {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let en = input(&mut ir, m, "en", 1);
+        let a = input(&mut ir, m, "a", 1);
+        let other = input(&mut ir, m, "o", 1);
+        let t = tristate(&mut ir, m, en, a);
+        output(&mut ir, m, "y", t);
+        let mut l = lowered(&ir);
+        let old = l.map.get(if corrupt_enable { en } else { a }).unwrap()[0];
+        l.bit
+            .replace_uses(old, l.map.get(other).unwrap()[0])
+            .unwrap();
+        assert_caught(&ir, &l, detail);
+    }
+}
+
 // ---- the self-check can fail ------------------------------------------------------------------
 
 #[test]

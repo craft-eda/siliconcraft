@@ -429,7 +429,7 @@ impl Module<'_> {
                         reported_values.insert(*v);
                         let what =
                             format!("{v} ({}) bit {k}", word.op_kind(word.value_op(*v)).name());
-                        found.push(mismatch(name, &what, p, want, got, v.raw(), k));
+                        found.push(mismatch(name, &what, p, want, got, Some(v.raw()), k));
                         break;
                     }
                 }
@@ -444,7 +444,7 @@ impl Module<'_> {
                 let bad = self.probe_difference(probe, &results, &values, p)?;
                 if let Some((what, want, got, k)) = bad {
                     reported_probes.insert(i);
-                    found.push(mismatch(name, &what, p, want, got, u32::MAX, k));
+                    found.push(mismatch(name, &what, p, want, got, None, k));
                     if found.len() >= MAX_REPORTED {
                         return Ok(());
                     }
@@ -539,7 +539,7 @@ fn mismatch(
     p: u32,
     want: bool,
     got: Option<bool>,
-    value: u32,
+    value: Option<u32>,
     bit: u32,
 ) -> Diagnostic {
     Diagnostic::new(
@@ -550,12 +550,17 @@ fn mismatch(
             got.map_or("no value".to_owned(), |g| u8::from(g).to_string()),
         ),
     )
-    .with_payload(serde_json::json!({
-        "pass": "synth.lower",
-        "module": module,
-        "what": what,
-        "value": value,
-        "bit": bit,
-        "pattern": p,
-    }))
+    .with_payload({
+        let mut payload = serde_json::json!({
+            "pass": "synth.lower",
+            "module": module,
+            "what": what,
+            "bit": bit,
+            "pattern": p,
+        });
+        if let Some(v) = value {
+            payload["value"] = v.into();
+        }
+        payload
+    })
 }
