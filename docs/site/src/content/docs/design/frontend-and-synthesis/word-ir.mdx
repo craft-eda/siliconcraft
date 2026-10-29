@@ -132,7 +132,7 @@ Don't-care bits come from `dontcare`, from a division or remainder by zero, from
 
 **Region tags.** Each op has a datapath region tag (`ops.dp_region`). No method changes a tag except `clear_dp_region` and `merge_dp_region`, which are what `Extension::retag` calls for a working value. A golden value keeps its tags. A tag is checked against the row count of the core region table on load (`DB0106`); a dissolved region is allowed.
 
-**Text form.** `sc_word::print(ir, design)` writes a Word IR as canonical text and `sc_word::parse(text, file, txn)` reads it back. It is a format for tests and debugging, not a published format, so it has no construct inventory. The grammar is line based:
+**Text form.** `sc_word::print(ir, design)` writes a Word IR as canonical text and `sc_word::parse(text, file, txn)` reads it back. The [Word IR text form](/formats/word-text/) page is normative: it holds the grammar, the meaning of every op, the rules for register names, the version rule and a table of constructs, and the equivalence reader is written from it. The grammar is line based:
 
 ```text
 sc.word 1

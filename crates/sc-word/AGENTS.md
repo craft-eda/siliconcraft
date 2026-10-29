@@ -16,6 +16,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-laye
 - Only `clear_dp_region` and `merge_dp_region` change a region tag. `Extension::retag` calls them for a working value and leaves a golden value alone.
 - The checkpoint sections are `word.<table>.<column>` and `word.golden.<table>.<column>`, and `word_sections_match_def` pins them. A change updates the extension doc and the golden bytes in the same commit.
 - The verifier returns diagnostics sorted by code, then by object. The text printer is canonical: only the canonical form parses back.
+- The text form is normative and has a format page, `formats/word-text.md` (grammar, every op, state, register names, construct table, examples). The equivalence reader is written from the page only. A change to the accepted text or to its meaning changes the page, bumps the version of the header `sc.word <version>` (`parse` refuses unknown versions with `WRD0204`) and updates the examples in the same commit. `tests/text_page.rs` parses and re-prints every example of the page.
 - The text parser and the checkpoint loader take hostile input. Text size and constant width have limits (`WRD0205`).
 - The name of a register, latch or clock gate names exactly its bits and shares no bit with another in its module (`WRD0121`); the verifier and the loader count bits (`bit_count`) and never build a name per bit. A backslash quotes the next character of a name.
 

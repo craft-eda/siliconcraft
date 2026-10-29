@@ -1,5 +1,9 @@
 //! The text form of the Word IR.
 //!
+//! The format page `formats/word-text.md` of the documentation is normative: it gives the
+//! grammar, the meaning of every op, the names of registers and the version rule. A change to
+//! the form changes the page and the version in the same commit.
+//!
 //! [`print()`] writes a [`WordIr`](crate::WordIr) in one canonical form and [`parse()`] reads it
 //! back. The form is line based:
 //!

@@ -1,0 +1,952 @@
+---
+title: Word IR text form
+description: The normative grammar and semantics of the Word IR text form (sc.word 1), the exchange between the frontend and the equivalence tool.
+---
+
+## Role and version
+
+The text form is the exchange format of the Word IR. `sc_word::print` writes it, `sc_word::parse` reads it, and the equivalence tool reads it with its own reader written from this page. The page is normative: when the page and a reader disagree, the reader is wrong, or the page and the version change together.
+
+A text starts with the header `sc.word 1`. The number is the version of the text form. A reader accepts the versions it knows and refuses every other one (`WRD0204` in the reference reader). Any change to the accepted text or to its meaning (a new op, a new form, a changed rule of an op, a changed name rule) changes this page and raises the version in the same commit. Version 1 is the only version.
+
+A writer produces the canonical form only. The reference reader accepts only the canonical form: any other spacing, a blank line, a leading zero, an upper-case hex digit or a missing final newline is `WRD0201`. A reader written from this page must accept every canonical text. It may accept more only if each extra text has the meaning that this page gives to the canonical text it stands for.
+
+The Word IR has modules, ops and values. A value is one result of an op and is a bit vector of fixed width. There is no 4-state value, no memory op and no inout port. Hierarchy is kept: an `inst` op instantiates another module.
+
+## Lexical rules
+
+A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are single spaces; there are no tabs, no comments and no blank lines. Spaces are placed as the grammar below writes them: none before `,`, `)`, `..` and the line end, none after `(` and `..`, one space everywhere else, and two spaces of indent for the lines inside a module.
+
+| Token | Form |
+|---|---|
+| word | `[A-Za-z_][A-Za-z0-9_.]*`. It names a keyword, an op, a predicate or a type. A word may hold a dot (`sc.word`). |
+| value | `%` and then `[A-Za-z0-9_.]+`. The canonical writer uses `%0`, `%1`, ... |
+| region | `#` and then a decimal number. |
+| decimal | digits without a leading zero (`0` is one digit), at most `4294967295`. |
+| hex constant | `0x` and then lower-case hex digits `[0-9a-f]+` without a leading zero (`0x0` is zero). |
+| string | `"`, characters, `"`. A string holds one line. `\"`, `\\` and `\n` stand for a quote, a backslash and a newline; `\xHH` (two lower-case hex digits) stands for a control byte (0x00 to 0x1f except newline, and 0x7f). Every other character, including every non-ASCII UTF-8 character, stands for itself. A raw control byte in a string, and any other escape, is an error. |
+| punctuation | `=` `,` `:` `(` `)` `{` `}` `..` |
+
+The string is the only place where a name can hold arbitrary characters (module names, port names, instance names, region names, file names and the names of registers). The name of a register has a syntax of its own inside the decoded string; see [Names of registers](#names-of-registers).
+
+Limits of the reference reader, each `WRD0205` when exceeded: a text of at most 2^26 bytes, and all constants of the text together at most 2^22 32-bit words (a constant has the words of its type, not of its digits). A type `iN` has `1 <= N <= 16777216` (2^24), else `WRD0206`. A reader allocates by these limits, never by a count in the text.
+
+## Grammar
+
+The grammar is in EBNF. A quoted text is written as it stands, with the spaces it shows. `NL` is `\n`.
+
+```ebnf
+file        = header , { region } , { module } ;
+header      = "sc.word 1" , NL ;
+region      = "dp_region " , regionref , " " , string , NL ;
+module      = ( "module" | "library" ) , " " , string , " {" , NL , { line } , "}" , NL ;
+
+line        = "  " , [ results , " = " ] , op , [ " : " , types ] ,
+              [ " " , regionref ] , [ " loc " , string , " " , dec , ".." , dec ] , NL ;
+results     = value , { ", " , value } ;
+types       = type , { ", " , type } ;
+values      = value , { ", " , value } ;
+type        = "i" , dec ;
+value       = "%" , namechar , { namechar } ;
+regionref   = "#" , dec ;
+hex         = "0x" , hexdigit , { hexdigit } ;
+
+op          = "input " , string
+            | "output " , string , " " , value
+            | "output " , string , [ " " , values ]
+            | "const " , hex
+            | "dontcare"
+            | listop , " " , values
+            | unary , " " , value
+            | "icmp " , pred , " " , value , ", " , value
+            | "slice " , value , ", " , dec
+            | "replicate " , value , ", " , dec
+            | "mux " , value , ", " , value , ", " , value
+            | "onehot_mux " , values
+            | "tristate " , value , ", " , value
+            | "reg " , string , " " , value , ", " , value ,
+              [ " en " , value ] , [ " rst " , ( "sync" | "async" ) , " " , value , ", " , value ]
+            | "latch " , string , " " , value , ", " , value
+            | "clock_gate " , string , " " , value , ", " , value , ", " , value
+            | "inst " , string , " " , string , " (" , [ values ] , ")" ;
+
+listop       = "add" | "and" | "or" | "xor" | "concat" | "sub" | "mul" | "divu" | "divs"
+            | "modu" | "mods" | "shl" | "shru" | "shrs" ;
+unary       = "neg" | "not" | "and_r" | "or_r" | "xor_r" | "zext" | "sext" ;
+pred        = "eq" | "ne" | "ult" | "ule" | "ugt" | "uge" | "slt" | "sle" | "sgt" | "sge" ;
+
+(* terminals, as in the table of the lexical rules *)
+dec         = "0" | nonzero , { digit } ;
+namechar    = letter | digit | "_" | "." ;
+hexdigit    = digit | "a" | "b" | "c" | "d" | "e" | "f" ;
+string      = '"' , { strchar } , '"' ;
+strchar     = plainchar | escape ;
+plainchar   = any character except the quote, the backslash and the control bytes ;
+escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdigit , hexdigit ;
+```
+
+`letter`, `digit` and `nonzero` are the ASCII letters, the ASCII digits and the digits 1 to 9; `backslash` and `quote` are the characters `\` and `"`. The first `output` form is the form in a `module`, the second the form in a `library`. The rules that the grammar does not carry follow.
+
+- **Results.** Every op has exactly one result, except `output` (none in a `module`, one in a `library`) and `inst` (one per output of the callee, in port order, and none for a callee without outputs). The line names as many values as the op has results, and then `: ` and as many types, in the same order. A line with no result has no `=` and no type.
+- **Values.** A value name is defined once per module and used only in the module that defines it. A use may come before the definition (a register reads values defined below it). The canonical writer numbers the results `%0`, `%1`, ... in line order per module; a reader takes any name that the token rule allows. The first result of an op gets the next free value, so the value order is the line order.
+- **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
+- **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs and outputs of its module. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
+- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate` take 1. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
+- **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
+
+A parsed text goes through the verifier of the Word IR. Its error rules are part of the form; a reader that does not check one of them must not rely on it being false.
+
+| Code | Rule |
+|---|---|
+| `WRD0101` | The widths of operands and result obey the table of the ops below. |
+| `WRD0102` | The operand count obeys the rule above. |
+| `WRD0104` | There is no combinational cycle. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
+| `WRD0105` | Port names are unique in a module. |
+| `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
+| `WRD0109` | An attribute fits its op: a `slice` inside its operand, a `replicate` count of at least 1, the reset value of an asynchronous reset is the result of a `const`. |
+| `WRD0112`, `WRD0114` | Module names are unique, and the hierarchy has no recursion. |
+| `WRD0115` | A constant fits its type. |
+| `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
+| `WRD0121` | The name of a `reg`, `latch` or `clock_gate` names exactly the bits of the op, and no two such names of a module share a bit. |
+
+The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region and `WRD0115` for a constant that does not fit.
+
+## Values, widths and signedness
+
+A value of type `iW` is a vector of `W` bits, bit 0 least significant. There is no signedness in a type. An op that needs it says so: `u(a)` is the unsigned integer of `a` (0 to 2^W - 1) and `s(a)` is the two's complement integer (-2^(W-1) to 2^(W-1) - 1). Every result wraps to the result width.
+
+A constant is written as its unsigned value in lower-case hex. It must fit the type.
+
+## Free values and don't-care
+
+A module may have bits that no rule fixes. The text form has no 4-state value; such a bit is a free value: it may be any value, and each free value is independent of every other one and of the same free value in an earlier or later step. The meaning of a module is the set of its behaviours over all choices of its free values. Something that holds "for a module" holds for every choice.
+
+Free values come from five places, each stated at its op: `dontcare`, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
+
+An input is not a free value of the module: the caller gives every input in every step.
+
+The reference evaluator (`sc_word::Evaluator`) reports every value with a care mask. A care bit of 1 means the bit has that value for every choice of the free values. A care bit of 0 means the evaluator makes no claim, and the bit may still be fixed (the evaluator is conservative per op, and `x ^ x` of a free `x` has care 0). The rules of the evaluator are the last column of the table of the ops. A reader that is more exact is correct, if it agrees on every bit with care 1. The examples of the page state the bits with care 0 as `x`.
+
+## Ops
+
+Each row gives the form of the line, the widths, and the value. In every row `W` is the width of the operands, `R` the width of the result. "Defined" in the last column is the care rule of the reference evaluator for operands that have bits with care 0.
+
+### Ports and constants
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.input` | `%v = input "name" : iW` | `W`. | The value that the caller gives. The `k`-th `input` line of a module is input `k`. | All. |
+| `op.output` | `output "name" %v` | any | Output `k` of the module has the value of `%v`. The line has no result. | |
+| `op.output.lib` | `%v = output "name" %i, ... : iW` (in a `library`) | `W`. | The port of a library cell. It has no driver; the listed inputs are the inputs it depends on combinationally, in input order and each once, none for a registered output. | |
+| `op.const` | `%v = const 0xH : iW` | `W`. | `H`, which must be below 2^W. | All. |
+| `op.dontcare` | `%v = dontcare : iW` | `W`. | A free value. | None. |
+
+### Arithmetic
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.add` | `add %a, %b, ...` | `R = W`. | Sum of the operands, modulo 2^W. | Bit `i` if bit `i` and every lower bit of every operand is defined. |
+| `op.sub` | `sub %a, %b` | `R = W`. | `a - b` modulo 2^W. | As `add`. |
+| `op.mul` | `mul %a, %b` | `R = W`. | `a * b` modulo 2^W (the low `W` bits of the product). | As `add`. |
+| `op.neg` | `neg %a` | `R = W`. | `-a` modulo 2^W. | As `add`. |
+| `op.divu` | `divu %a, %b` | `R = W`. | `u(a) / u(b)` rounded down. If `b` is 0 the result is a free value of `W` bits. | All bits or none: all if both operands are fully defined and `b` is not 0. |
+| `op.modu` | `modu %a, %b` | `R = W`. | `u(a)` modulo `u(b)`. If `b` is 0 the result is free. | As `divu`. |
+| `op.divs` | `divs %a, %b` | `R = W`. | `s(a) / s(b)` truncated toward zero, modulo 2^W. The most negative value divided by -1 gives the most negative value. If `b` is 0 the result is free. | As `divu`. |
+| `op.mods` | `mods %a, %b` | `R = W`. | `s(a) - s(b) * trunc(s(a) / s(b))`: the sign of the dividend, modulo 2^W. The most negative value modulo -1 is 0. If `b` is 0 the result is free. | As `divu`. |
+
+Division by zero is the undefined value of CIRCT `comb` [@circt-comb], here a free value.
+
+### Bitwise and reductions
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.and` | `and %a, %b, ...` | `R = W`. | Bitwise and. | Bit `i` if every operand is defined at `i`, or some operand is a defined 0 at `i`. |
+| `op.or` | `or %a, %b, ...` | `R = W`. | Bitwise or. | Bit `i` if every operand is defined at `i`, or some operand is a defined 1 at `i`. |
+| `op.xor` | `xor %a, %b, ...` | `R = W`. | Bitwise xor. | Bit `i` if every operand is defined at `i`. |
+| `op.not` | `not %a` | `R = W`. | Bitwise not. | The bits of the operand. |
+| `op.and_r` | `and_r %a` | `R = 1`. | 1 if all bits of `a` are 1, else 0. | A defined 0 if some bit is a defined 0; a defined 1 if all bits are defined; else not defined. |
+| `op.or_r` | `or_r %a` | `R = 1`. | 1 if some bit of `a` is 1, else 0. | A defined 1 if some bit is a defined 1; a defined 0 if all bits are defined; else not defined. |
+| `op.xor_r` | `xor_r %a` | `R = 1`. | 1 if the number of 1 bits of `a` is odd, else 0. | Defined only if all bits are defined. |
+
+### Comparison and shifts
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.icmp.eq`, `op.icmp.ne` | `icmp eq %a, %b` | `R = 1`, both operands `W`. | `a == b` or `a != b`. | Defined if some bit is defined in both operands and differs, or if both operands are fully defined. |
+| `op.icmp.ult`, `ule`, `ugt`, `uge` | `icmp ult %a, %b` | as above | The comparison of `u(a)` and `u(b)`. | Defined only if both operands are fully defined. |
+| `op.icmp.slt`, `sle`, `sgt`, `sge` | `icmp slt %a, %b` | as above | The comparison of `s(a)` and `s(b)`. | As above. |
+| `op.shl` | `shl %a, %b` | `R = W`, `b` has width `W` too. | `a` shifted left by `u(b)` bits, zero fill, modulo 2^W. If `u(b) >= W` the result is 0. | If `b` is not fully defined, none. Otherwise the shifted care bits, and the fill is defined. |
+| `op.shru` | `shru %a, %b` | as `shl` | Logical shift right, zero fill. If `u(b) >= W` the result is 0. | As `shl`. |
+| `op.shrs` | `shrs %a, %b` | as `shl` | Arithmetic shift right: the sign bit (bit `W-1`) fills from the top. If `u(b) >= W` every bit is the sign bit. | As `shl`, but the fill is defined only if the sign bit is. |
+
+The shift amount is unsigned and has the width of the value. The ten predicates are `eq ne ult ule ugt uge slt sle sgt sge`. A comparison of operands of one bit width: `W` is the same for `a` and `b`.
+
+### Bit selection and extension
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.slice` | `%v = slice %a, L : iR` | `0 < R`, `L + R <= W`. | Bits `L` to `L + R - 1` of `a`; bit `i` of the result is bit `L + i` of `a`. | The same bits. |
+| `op.concat` | `concat %a, %b, ...` | `R` is the sum of the widths. | The first operand is the most significant: `concat %a, %b` is `a * 2^Wb + b`. | The same bits. |
+| `op.replicate` | `%v = replicate %a, N : iR` | `N >= 1`, `R = W * N`. | `N` copies of `a`, bit `i` of the result is bit `i mod W` of `a`. | The same bits. |
+| `op.zext` | `%v = zext %a : iR` | `R > W`. | `a` with zero bits above. | The added bits are defined. |
+| `op.sext` | `%v = sext %a : iR` | `R > W`. | `a` with copies of its bit `W-1` above. | The added bits take the care of the sign bit. |
+
+### Selection and tri-state
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.mux` | `mux %s, %t, %f` | `s` has 1 bit, `t`, `f` and the result `W`. | `t` if `s` is 1, else `f`. | If `s` is defined, the bits of the chosen operand. Otherwise bit `i` is defined if `t` and `f` are both defined and equal at `i`. |
+| `op.onehot_mux` | `onehot_mux %s, %d0, %d1, ...` | `s` has `N` bits, there are `N >= 2` data values of width `W`, `R = W`. | `d_i` if exactly one bit of `s` is set and it is bit `i`. If no bit or two or more bits are set, the result is a free value of `W` bits. | The bits of `d_i` if `s` is fully defined with one bit set; else none. |
+| `op.tristate` | `tristate %e, %d` | `e` has 1 bit, `d` and the result `W`. | `d` if `e` is 1. If `e` is 0 the result is a free value. | The bits of `d` if `e` is defined and 1; else none. |
+
+A value has one driver. `tristate` is the only op whose result can be free because of a control value. At an output port the same value is a high-impedance driver in the circuit; the text form has no `z`, and for a module the value is `e ? d : free`. A module that exports the enable of a tri-state output does so as an extra output port named `<port>#en` (an ordinary output with that string as its name), after the declared outputs.
+
+### State and hierarchy
+
+| Id | Form | Value |
+|---|---|---|
+| `reg.plain` | `%v = reg "name" %clk, %d : iW` | See [State](#state). |
+| `reg.en` | `... %clk, %d en %e : iW` | |
+| `reg.sync` | `... %clk, %d rst sync %r, %rv : iW` | |
+| `reg.async` | `... %clk, %d rst async %r, %rv : iW` | |
+| `reg.en.sync` | `... %clk, %d en %e rst sync %r, %rv : iW` | |
+| `reg.en.async` | `... %clk, %d en %e rst async %r, %rv : iW` | |
+| `latch` | `%v = latch "name" %en, %d : iW` | |
+| `clock_gate` | `%v = clock_gate "name" %clk, %en, %te : i1` | |
+| `inst.module` | `%v, ... = inst "callee" "name" (%a, ...) : iW, ...` | See [Instances](#instances). |
+| `inst.library` | the same, with a `library` callee | |
+
+Widths of state ops: `clk`, `en`, `e`, `r`, `te` and the result of a `clock_gate` have 1 bit; `d`, `rv` and the result of a `reg` or `latch` have `W` bits.
+
+## State
+
+State ops are the sources of a module: their results are the present state, and the combinational logic reads them. The state has an initial value. A `reg` without a reset, a `latch` and the enable latch of a `clock_gate` start as free values. A register with an asynchronous reset starts as free too; its reset takes effect when the reset signal is 1.
+
+**Steps.** The meaning of a module is given in steps of one clock: in one step the caller gives the inputs, the combinational logic and the present state give the outputs, and then one rising clock edge ends the step and makes the next state. The clock is the value that the `clk` operands of the registers share (or the output of a `clock_gate` of it). The examples on this page name the clock input `clk` and leave it out of the step lines.
+
+**`reg`.** A rising-edge register: it takes its next state at a rising edge of its `clk` operand. A falling-edge register, or one with an active-low control, uses a `not` on the operand. Let `state` be the present state:
+
+- With no `rst` and no `en`: next state is `d`.
+- `en`: next state is `d` if `en` is 1, else `state`.
+- `rst sync`: if `r` is 1 at the edge, the next state is `rv`; otherwise as without `rst`. The register output seen in the step of `r` is still the old state: the reset takes effect at the next step. `rv` may be any value of width `W`.
+- `rst async`: while `r` is 1 the output of the register is `rv`, in the same step, from `r` alone (no clock needed), and the state takes `rv` too. When `r` is 0 the output is `state`. The reset value `rv` must be the result of a `const`.
+- Reset has priority over the enable.
+
+The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync and in the async form; in the async form the output is `r ? rv : state`. A free enable or reset keeps the bits on which both choices agree (the evaluator rule of `mux`).
+
+**`latch`.** Transparent while `en` is 1: the output is `d`. While `en` is 0 the output holds the last value. Within a step, the output is `en ? d : state`, and the state becomes that output.
+
+**`clock_gate`.** `clk & latch(en | te)`, where the latch is transparent while `clk` is 0. `te` is required; tie it to `const 0` when there is none. The result is a clock, not data. A register clocked by the result of a gate takes its edge in a step exactly when `en | te` is 1 in that step, and holds its state otherwise; so a gate is a clock enable of the registers it drives. The latch holds `en | te` as sampled while the clock is low, so within a step the value that counts is the value of `en | te` before the rising edge.
+
+**Clocking.** A module has one clock if every `reg` has the same `clk` operand, or the result of a `clock_gate` of it. A `reg` clocked by any other value, a `latch` that is not the enable latch of a `clock_gate`, and a module in which the result of a `clock_gate` is read as data are not covered by the single clock rule above; the text form allows them, and their meaning needs the real time of the clock edges.
+
+## Instances
+
+`%r1, %r2 = inst "callee" "name" (%a1, %a2) : i8, i1` instantiates the module `callee`. The instance has the meaning of a copy of the callee with its inputs bound to the arguments and its outputs given as the results. Each instance has its own state. The callee is defined in the text, before or after the instance. The instance name is a string; it names the instance in its module.
+
+A **library module** (`library "cell" { ... }`) stands for a cell of a cell library. It has ports and no body, and its name is the name of the cell. The text form gives it no function: the result of an `inst` of a library module is a free value in every step, and the listed dependencies of its outputs only say which inputs the output can depend on (for the cycle rule). A reader gets the function of the cell from the library, not from the text.
+
+## Names of registers
+
+The name of a `reg`, `latch` or `clock_gate` lists the declared name of each bit the op holds, as a reader of the RTL writes it. A register that holds part of a variable names each bit by its index in the declared variable, never by its place in the register.
+
+The name is a string of the text form. After the string is decoded (see the lexical rules) the name has this grammar:
+
+```ebnf
+regname  = item , { "," , item } ;
+item     = { piece , "." } , piece ;
+piece    = ident , { selector } ;
+selector = "[" , int , "]" | "[" , int , ":" , int , "]" ;
+ident    = identpart , { identpart } ;
+identpart = plain | "\" , anychar ;
+plain    = any character except "\" "," "." "[" "]" ;
+int      = [ "-" ] , digit , { digit } ;
+```
+
+- **Pieces and items.** A piece is an identifier and selectors. Pieces joined by `.` are the levels of a hierarchical name: a generate block, an interface instance, a struct member, a variable. The pieces before the last piece of an item carry selectors that are single indexes only (`g[1].cnt.c`: the iteration `1` of the generate loop `g`). The reference reader is wider: it takes everything before the dimension selectors as text. A name outside this grammar is not written by the frontend, and a reader may refuse it.
+- **Bit selectors.** The selectors of the last piece of an item are its dimension selectors. `[i]` is one index. `[i:j]` runs from the index `i`, for the most significant bit, to the index `j`, for the least, one step at a time in the direction from `i` to `j`; `i` may be below `j` for a variable declared with an ascending range (`logic [0:7] q`). A variable with several packed dimensions, an unpacked array of vectors, or both have several selectors on the last piece (`m[3:0][7:0]`, `mem[3][7:0]`). A one-bit variable has no selector (`q`). An int is a decimal number that fits a signed 64-bit integer. The writer writes no leading zeros and no `+`; the reference reader reads `007` as 7.
+- **Number of bits.** An item holds the product of the lengths of its selectors, a selector `[i]` has length 1 and `[i:j]` has length `|i - j| + 1`. The name holds the sum over its items. An item with no selector holds one bit. A name that holds a different number of bits than the width of its op, an empty name and an item with an empty identifier are errors (`WRD0121`).
+- **Escapes.** A backslash quotes the next character of the name, so an identifier that holds a comma, a dot, a bracket or a backslash is not taken for syntax. The writer quotes exactly these five characters in an identifier. A trailing backslash that quotes nothing belongs to the identifier. `a\,b[3:0]` is one item with the identifier `a\,b` and one selector. `foo\[3\]` is a one-bit item whose identifier is `foo[3]`.
+- **Escaped identifiers of the RTL.** An escaped identifier of the RTL language (`\blk.c ` in IEEE 1800-2023, 5.6.1 [@ieee1800-2023]) has the identifier text that follows the backslash, up to the white space. Its characters are written with the quoting above: `\blk.c ` becomes `blk\.c`, and `\a[0] ` becomes `a\[0\]`, a scalar.
+- **Two escape levels.** The name is itself written inside a string of the text form, in which the backslash is quoted again. The name `blk\.c[3:0]` is written `"blk\\.c[3:0]"`, and the name `a\,b[1:0]` is written `"a\\,b[1:0]"`.
+- **Generate blocks.** A variable in a generate block has the block as a piece. A named block `g` of a loop is `g[k]` where `k` is the value of the loop variable of the iteration (it may be negative); a named block of an if or case generate is `g`. An unnamed generate construct is called `genblk<n>` where `n` is the 1-based position of the construct among the unnamed generate constructs of its scope (IEEE 1800-2023, 27.6 [@ieee1800-2023]); an unnamed loop gives `genblk<n>[k]`. So `g[0].c`, `genblk2[1].c` and `genblk3.c` are variables `c` of a named loop iteration, of an unnamed loop iteration and of an unnamed if generate. Nested blocks add pieces: `g[1].h[0].c`.
+- **Struct members and interface instances.** A member of a struct variable is a piece after the variable (`s.f[3:0]`); an interface instance is a piece before the signal (`bus.data[7:0]`). The identifiers are quoted as above.
+- **Bit order of an item.** The bits of an item are listed from the most significant to the least significant. The first selector changes slowest and the last selector fastest; each range runs from its first to its second index. The item `m[3:0][7:0]` lists `m[3][7]`, `m[3][6]`, down to `m[3][0]`, then `m[2][7]`, down to `m[0][0]`.
+- **Comma lists.** A register that the frontend makes from several variables, or from several ranges of one variable, has several items separated by commas. The first item holds the most significant bits of the register and the last item the least significant ones. The bits of the register are the bits of the items in the order of the list. A register is split into items when its bits do not form one run of one item: bits of two rows of a matrix (`q[1][1:0],q[0][7:6]`), a struct member and another member (`q.g,q.f[3:2]`), or several variables.
+- **The label of a bit.** The label of a bit is the text of the item up to its dimension selectors, as written (backslashes included), followed by `[k]` for the index of each dimension selector. Two registers, latches or clock gates of a module never share a label. A one-bit item with no selector has the item text as its label.
+
+The bit with the value index `b` (bit 0 is the least significant) of a register of `W` bits has the label of position `W - 1 - b` in the list of all labels, taken in the order of the items and, within an item, in the bit order above.
+
+| Declaration | Bits held | Name | Bit 0, bit 1, ... |
+|---|---|---|---|
+| `logic [7:0] q` | bits 7 to 4 | `q[7:4]` | `q[4]`, `q[5]`, `q[6]`, `q[7]` |
+| `logic [11:4] q` | the lowest four | `q[7:4]` | `q[4]`, `q[5]`, `q[6]`, `q[7]` |
+| `logic [0:7] q` | the lowest four bits (bit 0 is `q[7]`) | `q[4:7]` | `q[7]`, `q[6]`, `q[5]`, `q[4]` |
+| `logic [0:7] q` | bits 7 to 4 (the highest four) | `q[0:3]` | `q[3]`, `q[2]`, `q[1]`, `q[0]` |
+| `logic [3:0][7:0] m` | all | `m[3:0][7:0]` | `m[0][0]`, `m[0][1]`, ..., `m[0][7]`, `m[1][0]`, ..., `m[3][7]` |
+| `logic [3:0][7:0] m` | bits 6 to 9 | `m[1][1:0],m[0][7:6]` | `m[0][6]`, `m[0][7]`, `m[1][0]`, `m[1][1]` |
+| `logic [7:0] mem [0:3]` | element 3 | `mem[3][7:0]` | `mem[3][0]`, `mem[3][1]`, ... |
+| a struct member `s.f` of `logic [3:0]` and a bit `s.g` | `s.g` and `s.f[3:2]` | `s.g,s.f[3:2]` | `s.f[2]`, `s.f[3]`, `s.g` |
+| a variable `valid`, a vector `tag` of `ents[0]` | both | `ents[0].valid,ents[0].tag[3:0]` | `ents[0].tag[0]`, ..., `ents[0].tag[3]`, `ents[0].valid` |
+| `logic q` | one bit | `q` | `q` |
+| a loop variable of an unnamed generate | 4 bits | `genblk2[1].c[3:0]` | `genblk2[1].c[0]`, ..., `genblk2[1].c[3]` |
+| an escaped identifier `\a,b ` with a vector | 2 bits | `a\,b[1:0]` | `a\,b[0]`, `a\,b[1]` |
+| an escaped identifier `\foo[3] ` | one bit | `foo\[3\]` | `foo\[3\]` |
+
+A type with no declared range counts as `[W-1:0]`, and a one-bit scalar has no selector.
+
+## Examples
+
+Every example is an `sc.word` block and then an `expect` block with the result. The top module of an example is the last module of its block. A line `step n: ...` gives the values of the inputs of step `n` (steps count from 0, the clock input `clk` is not listed) and, after `->`, the value of every output in that step. The outputs of a step are read after the combinational logic has settled and before the clock edge that ends the step. Values are written in lower-case hex with `ceil(W/4)` digits, without `0x`. A digit `x` stands for four bits (the bits of the digit within the width) that are not defined: the evaluator marks them with care 0, and a reader may give any value there. A defined digit stands for four defined bits.
+
+Constants and widths:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = const 0x2a : i8
+  %1 = const 0x0 : i1
+  %2 = const 0x2ffffffffffffffff : i70
+  output "y" %0
+  output "z" %1
+  output "w" %2
+}
+```
+
+```expect
+step 0: -> y=2a z=0 w=02ffffffffffffffff
+```
+
+Arithmetic, with a region tag and a source location:
+
+```sc.word
+sc.word 1
+dp_region #0 "mac"
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2 = input "c" : i8
+  %3 = add %0, %1, %2 : i8 #0
+  %4 = sub %0, %1 : i8 loc "top.sv" 10..24
+  %5 = mul %0, %1 : i8
+  %6 = neg %0 : i8
+  output "sum" %3
+  output "diff" %4
+  output "prod" %5
+  output "neg" %6
+}
+```
+
+```expect
+step 0: a=c8 b=64 c=01 -> sum=2d diff=64 prod=20 neg=38
+step 1: a=05 b=0a c=ff -> sum=0e diff=fb prod=32 neg=fb
+```
+
+Division, remainder and division by zero (a free result):
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2 = divu %0, %1 : i8
+  %3 = modu %0, %1 : i8
+  %4 = divs %0, %1 : i8
+  %5 = mods %0, %1 : i8
+  output "qu" %2
+  output "ru" %3
+  output "qs" %4
+  output "rs" %5
+}
+```
+
+```expect
+step 0: a=f9 b=02 -> qu=7c ru=01 qs=fd rs=ff
+step 1: a=80 b=ff -> qu=00 ru=80 qs=80 rs=00
+step 2: a=07 b=00 -> qu=xx ru=xx qs=xx rs=xx
+step 3: a=f9 b=fe -> qu=00 ru=f9 qs=03 rs=ff
+```
+
+Bitwise ops and reductions:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2 = input "c" : i8
+  %3 = and %0, %1, %2 : i8
+  %4 = or %0, %1 : i8
+  %5 = xor %0, %1 : i8
+  %6 = not %0 : i8
+  %7 = and_r %0 : i1
+  %8 = or_r %0 : i1
+  %9 = xor_r %0 : i1
+  output "and3" %3
+  output "or" %4
+  output "xor" %5
+  output "not" %6
+  output "andr" %7
+  output "orr" %8
+  output "xorr" %9
+}
+```
+
+```expect
+step 0: a=f0 b=3c c=ff -> and3=30 or=fc xor=cc not=0f andr=0 orr=1 xorr=0
+step 1: a=ff b=00 c=0f -> and3=00 or=ff xor=ff not=00 andr=1 orr=1 xorr=0
+step 2: a=07 b=01 c=03 -> and3=01 or=07 xor=06 not=f8 andr=0 orr=1 xorr=1
+step 3: a=00 b=ff c=aa -> and3=00 or=ff xor=ff not=ff andr=0 orr=0 xorr=0
+```
+
+A `dontcare` operand: a defined 0 decides an `and`, a defined 1 decides an `or`, and a `xor` stays free.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = dontcare : i8
+  %2 = and %0, %1 : i8
+  %3 = or %0, %1 : i8
+  %4 = xor %0, %1 : i8
+  output "and" %2
+  output "or" %3
+  output "xor" %4
+}
+```
+
+```expect
+step 0: a=0f -> and=0x or=xf xor=xx
+step 1: a=00 -> and=00 or=xx xor=xx
+step 2: a=ff -> and=xx or=ff xor=xx
+```
+
+Comparison, all ten predicates:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2 = icmp eq %0, %1 : i1
+  %3 = icmp ne %0, %1 : i1
+  %4 = icmp ult %0, %1 : i1
+  %5 = icmp ule %0, %1 : i1
+  %6 = icmp ugt %0, %1 : i1
+  %7 = icmp uge %0, %1 : i1
+  %8 = icmp slt %0, %1 : i1
+  %9 = icmp sle %0, %1 : i1
+  %10 = icmp sgt %0, %1 : i1
+  %11 = icmp sge %0, %1 : i1
+  output "eq" %2
+  output "ne" %3
+  output "ult" %4
+  output "ule" %5
+  output "ugt" %6
+  output "uge" %7
+  output "slt" %8
+  output "sle" %9
+  output "sgt" %10
+  output "sge" %11
+}
+```
+
+```expect
+step 0: a=fe b=01 -> eq=0 ne=1 ult=0 ule=0 ugt=1 uge=1 slt=1 sle=1 sgt=0 sge=0
+step 1: a=05 b=05 -> eq=1 ne=0 ult=0 ule=1 ugt=0 uge=1 slt=0 sle=1 sgt=0 sge=1
+step 2: a=01 b=80 -> eq=0 ne=1 ult=1 ule=1 ugt=0 uge=0 slt=0 sle=0 sgt=1 sge=1
+```
+
+Shifts, with an amount at and above the width:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2 = shl %0, %1 : i8
+  %3 = shru %0, %1 : i8
+  %4 = shrs %0, %1 : i8
+  output "shl" %2
+  output "shru" %3
+  output "shrs" %4
+}
+```
+
+```expect
+step 0: a=96 b=02 -> shl=58 shru=25 shrs=e5
+step 1: a=96 b=08 -> shl=00 shru=00 shrs=ff
+step 2: a=16 b=ff -> shl=00 shru=00 shrs=00
+step 3: a=97 b=07 -> shl=80 shru=01 shrs=ff
+```
+
+Slice, concatenation, replication and extension:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = slice %0, 2 : i4
+  %2 = concat %1, %0, %1 : i16
+  %3 = replicate %1, 3 : i12
+  %4 = zext %1 : i8
+  %5 = sext %1 : i8
+  output "s" %1
+  output "cat" %2
+  output "rep" %3
+  output "z" %4
+  output "sx" %5
+}
+```
+
+```expect
+step 0: a=a5 -> s=9 cat=9a59 rep=999 z=09 sx=f9
+step 1: a=3c -> s=f cat=f3cf rep=fff z=0f sx=ff
+step 2: a=00 -> s=0 cat=0000 rep=000 z=00 sx=00
+```
+
+Selection with `mux`, also with a free select (the bits on which both inputs agree stay defined):
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "s" : i1
+  %1 = input "a" : i8
+  %2 = input "b" : i8
+  %3 = dontcare : i1
+  %4 = mux %0, %1, %2 : i8
+  %5 = mux %3, %1, %2 : i8
+  output "y" %4
+  output "z" %5
+}
+```
+
+```expect
+step 0: s=1 a=f0 b=ff -> y=f0 z=fx
+step 1: s=0 a=f0 b=ff -> y=ff z=fx
+step 2: s=1 a=12 b=12 -> y=12 z=12
+```
+
+`onehot_mux`: bit `i` of the select picks data value `i`; a select that is not one-hot gives a free result.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "sel" : i3
+  %1 = input "a" : i8
+  %2 = input "b" : i8
+  %3 = input "c" : i8
+  %4 = onehot_mux %0, %1, %2, %3 : i8
+  output "y" %4
+}
+```
+
+```expect
+step 0: sel=1 a=11 b=22 c=33 -> y=11
+step 1: sel=2 a=11 b=22 c=33 -> y=22
+step 2: sel=4 a=11 b=22 c=33 -> y=33
+step 3: sel=0 a=11 b=22 c=33 -> y=xx
+step 4: sel=3 a=11 b=22 c=33 -> y=xx
+step 5: sel=7 a=11 b=22 c=33 -> y=xx
+```
+
+`tristate`:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "en" : i1
+  %1 = input "d" : i8
+  %2 = tristate %0, %1 : i8
+  output "y" %2
+}
+```
+
+```expect
+step 0: en=1 d=5a -> y=5a
+step 1: en=0 d=5a -> y=xx
+```
+
+A register without reset: the output is the state before the edge.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i8
+  %2 = reg "q[7:0]" %0, %1 : i8
+  output "q" %2
+}
+```
+
+```expect
+step 0: d=11 -> q=xx
+step 1: d=22 -> q=11
+step 2: d=33 -> q=22
+```
+
+A register with an enable:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i8
+  %2 = input "en" : i1
+  %3 = reg "q[7:0]" %0, %1 en %2 : i8
+  output "q" %3
+}
+```
+
+```expect
+step 0: d=aa en=1 -> q=xx
+step 1: d=bb en=0 -> q=aa
+step 2: d=cc en=0 -> q=aa
+step 3: d=dd en=1 -> q=aa
+step 4: d=00 en=0 -> q=dd
+```
+
+A register with a synchronous reset to a value that is an input:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "rst" : i1
+  %3 = input "v" : i4
+  %4 = reg "q[3:0]" %0, %1 rst sync %2, %3 : i4
+  output "q" %4
+}
+```
+
+```expect
+step 0: d=1 rst=1 v=a -> q=x
+step 1: d=2 rst=0 v=b -> q=a
+step 2: d=3 rst=0 v=b -> q=2
+```
+
+A register with an enable and a synchronous reset: the reset wins, and it takes effect in the next step.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "en" : i1
+  %3 = input "rst" : i1
+  %4 = const 0x5 : i4
+  %5 = reg "q[3:0]" %0, %1 en %2 rst sync %3, %4 : i4
+  output "q" %5
+}
+```
+
+```expect
+step 0: d=3 en=0 rst=1 -> q=x
+step 1: d=7 en=1 rst=0 -> q=5
+step 2: d=9 en=0 rst=0 -> q=7
+step 3: d=1 en=1 rst=1 -> q=7
+step 4: d=0 en=0 rst=0 -> q=5
+```
+
+A register with an asynchronous reset: the output shows the reset value in the step in which the reset is 1.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "rst" : i1
+  %3 = const 0xc : i4
+  %4 = reg "q[3:0]" %0, %1 rst async %2, %3 : i4
+  output "q" %4
+}
+```
+
+```expect
+step 0: d=1 rst=0 -> q=x
+step 1: d=2 rst=1 -> q=c
+step 2: d=3 rst=0 -> q=c
+step 3: d=4 rst=0 -> q=3
+```
+
+An asynchronous reset with an enable:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "en" : i1
+  %3 = input "rst" : i1
+  %4 = const 0x5 : i4
+  %5 = reg "q[3:0]" %0, %1 en %2 rst async %3, %4 : i4
+  output "q" %5
+}
+```
+
+```expect
+step 0: d=3 en=0 rst=1 -> q=5
+step 1: d=7 en=1 rst=0 -> q=5
+step 2: d=9 en=0 rst=0 -> q=7
+step 3: d=1 en=1 rst=1 -> q=5
+step 4: d=0 en=0 rst=0 -> q=5
+```
+
+A latch, transparent while the enable is 1:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "en" : i1
+  %1 = input "d" : i4
+  %2 = latch "q[3:0]" %0, %1 : i4
+  output "q" %2
+}
+```
+
+```expect
+step 0: en=0 d=3 -> q=x
+step 1: en=1 d=5 -> q=5
+step 2: en=0 d=9 -> q=5
+step 3: en=1 d=a -> q=a
+```
+
+A clock gate that drives a register: the register takes its edge in a step only if `en` or `te` is 1 in that step.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "en" : i1
+  %2 = input "te" : i1
+  %3 = input "d" : i4
+  %4 = clock_gate "icg" %0, %1, %2 : i1
+  %5 = reg "q[3:0]" %4, %3 : i4
+  output "q" %5
+}
+```
+
+```expect
+step 0: en=1 te=0 d=3 -> q=x
+step 1: en=0 te=0 d=5 -> q=3
+step 2: en=0 te=1 d=7 -> q=3
+step 3: en=0 te=0 d=9 -> q=7
+```
+
+An instance of a module. Each instance has its own state.
+
+```sc.word
+sc.word 1
+module "adder" {
+  %0 = input "x" : i8
+  %1 = input "y" : i8
+  %2 = add %0, %1 : i8
+  %3 = sub %0, %1 : i8
+  output "sum" %2
+  output "diff" %3
+}
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "b" : i8
+  %2, %3 = inst "adder" "u0" (%0, %1) : i8, i8
+  output "s" %2
+  output "d" %3
+}
+```
+
+```expect
+step 0: a=0a b=03 -> s=0d d=07
+step 1: a=00 b=01 -> s=01 d=ff
+```
+
+```sc.word
+sc.word 1
+module "stage" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = reg "q[3:0]" %0, %1 : i4
+  output "q" %2
+}
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = inst "stage" "s0" (%0, %1) : i4
+  %3 = inst "stage" "s1" (%0, %2) : i4
+  output "q" %3
+}
+```
+
+```expect
+step 0: d=1 -> q=x
+step 1: d=2 -> q=x
+step 2: d=3 -> q=1
+step 3: d=4 -> q=2
+```
+
+An instance of a library cell: the text gives no function, so the results are free.
+
+```sc.word
+sc.word 1
+library "AND2_X1" {
+  %0 = input "A" : i1
+  %1 = input "B" : i1
+  %2 = output "Y" %0, %1 : i1
+}
+library "DFF_X1" {
+  %0 = input "D" : i1
+  %1 = input "CK" : i1
+  %2 = output "Q" : i1
+}
+module "top" {
+  %0 = input "a" : i1
+  %1 = input "b" : i1
+  %2 = input "clk" : i1
+  %3 = inst "AND2_X1" "u0" (%0, %1) : i1
+  %4 = inst "DFF_X1" "u1" (%3, %2) : i1
+  output "y" %3
+  output "q" %4
+}
+```
+
+```expect
+step 0: a=1 b=1 -> y=x q=x
+step 1: a=0 b=0 -> y=x q=x
+```
+
+Names of registers: a comma list, the first item most significant. The register holds the one-bit member `valid` of `ents[0]` above the five low bits of its member `tag`.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i6
+  %2 = reg "ents[0].valid,ents[0].tag[4:0]" %0, %1 : i6
+  output "q" %2
+}
+```
+
+```expect
+step 0: d=2b -> q=xx
+step 1: d=00 -> q=2b
+```
+
+Names with generate blocks: a named loop, and an unnamed if generate.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "e" : i1
+  %3 = reg "g[0].c[3:0]" %0, %1 : i4
+  %4 = reg "g[1].c[3:0]" %0, %3 : i4
+  %5 = reg "genblk3.f" %0, %2 : i1
+  output "a" %3
+  output "b" %4
+  output "f" %5
+}
+```
+
+```expect
+step 0: d=1 e=1 -> a=x b=x f=x
+step 1: d=2 e=0 -> a=1 b=x f=1
+step 2: d=3 e=1 -> a=2 b=1 f=0
+step 3: d=4 e=0 -> a=3 b=2 f=1
+```
+
+Names with escapes. In the text form the string `"a\\,b[1:0]"` is the name `a\,b[1:0]`: one item, a vector of the escaped identifier `a,b`.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i2
+  %2 = reg "a\\,b[1:0]" %0, %1 : i2
+  output "q" %2
+}
+```
+
+```expect
+step 0: d=1 -> q=x
+step 1: d=2 -> q=1
+```
+
+## Construct table
+
+One row per construct. The id is stable. A reader keeps an inventory with one row per id: supported, or refused with a code.
+
+| Id | Construct | Section |
+|---|---|---|
+| `hdr` | the header `sc.word 1` | Role and version |
+| `hdr.version` | a version other than 1 is refused | Role and version |
+| `lex.string` | strings and their escapes | Lexical rules |
+| `lex.hex` | hex constants | Lexical rules |
+| `lex.dec` | decimal numbers | Lexical rules |
+| `lex.value` | value names `%name` | Lexical rules |
+| `layout` | the canonical spaces and lines | Lexical rules |
+| `region` | `dp_region` lines and `#k` tags | Grammar |
+| `loc` | the `loc` clause of a line | Grammar |
+| `module` | `module "name" { ... }` | Grammar |
+| `library` | `library "cell" { ... }` | Instances |
+| `type` | the type `iN` | Values, widths and signedness |
+| `op.input` | `input` | Ops |
+| `op.output` | `output` of a module | Ops |
+| `op.output.lib` | `output` of a library | Ops |
+| `op.const` | `const` | Ops |
+| `op.dontcare` | `dontcare` | Ops |
+| `op.add` | `add` | Ops |
+| `op.sub` | `sub` | Ops |
+| `op.mul` | `mul` | Ops |
+| `op.neg` | `neg` | Ops |
+| `op.divu` | `divu` | Ops |
+| `op.modu` | `modu` | Ops |
+| `op.divs` | `divs` | Ops |
+| `op.mods` | `mods` | Ops |
+| `op.and` | `and` | Ops |
+| `op.or` | `or` | Ops |
+| `op.xor` | `xor` | Ops |
+| `op.not` | `not` | Ops |
+| `op.and_r` | `and_r` | Ops |
+| `op.or_r` | `or_r` | Ops |
+| `op.xor_r` | `xor_r` | Ops |
+| `op.icmp.eq` | `icmp eq` | Ops |
+| `op.icmp.ne` | `icmp ne` | Ops |
+| `op.icmp.ult` | `icmp ult` | Ops |
+| `op.icmp.ule` | `icmp ule` | Ops |
+| `op.icmp.ugt` | `icmp ugt` | Ops |
+| `op.icmp.uge` | `icmp uge` | Ops |
+| `op.icmp.slt` | `icmp slt` | Ops |
+| `op.icmp.sle` | `icmp sle` | Ops |
+| `op.icmp.sgt` | `icmp sgt` | Ops |
+| `op.icmp.sge` | `icmp sge` | Ops |
+| `op.shl` | `shl` | Ops |
+| `op.shru` | `shru` | Ops |
+| `op.shrs` | `shrs` | Ops |
+| `op.slice` | `slice` | Ops |
+| `op.concat` | `concat` | Ops |
+| `op.replicate` | `replicate` | Ops |
+| `op.zext` | `zext` | Ops |
+| `op.sext` | `sext` | Ops |
+| `op.mux` | `mux` | Ops |
+| `op.onehot_mux` | `onehot_mux` | Ops |
+| `op.tristate` | `tristate` | Ops |
+| `reg.plain` | `reg` with clock and data | State |
+| `reg.en` | `reg` with an enable | State |
+| `reg.sync` | `reg` with a synchronous reset | State |
+| `reg.async` | `reg` with an asynchronous reset | State |
+| `reg.en.sync` | `reg` with an enable and a synchronous reset | State |
+| `reg.en.async` | `reg` with an enable and an asynchronous reset | State |
+| `latch` | `latch` | State |
+| `clock_gate` | `clock_gate` | State |
+| `clock.multi` | state outside the single clock rule | State |
+| `inst.module` | `inst` of a module | Instances |
+| `inst.library` | `inst` of a library module | Instances |
+| `name.item` | one item of a register name | Names of registers |
+| `name.list` | a comma list of items | Names of registers |
+| `name.path` | pieces joined by `.` | Names of registers |
+| `name.index` | a selector `[i]` | Names of registers |
+| `name.range` | a selector `[i:j]`, either direction | Names of registers |
+| `name.dims` | several selectors on the last piece | Names of registers |
+| `name.escape` | a backslash in a name | Names of registers |
+| `name.genblk` | generate block pieces | Names of registers |
