@@ -14,6 +14,10 @@ impl Clock for FakeClock {
     fn now(&self) -> Duration {
         Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
+
+    fn retained_bytes(&self) -> Option<usize> {
+        Some(0)
+    }
 }
 
 #[allow(
@@ -470,4 +474,112 @@ fn worker_destroys_view_after_shutdown_and_external_release() {
         catalog.acquire_latest(ClientId(2)).unwrap_err().kind,
         ErrorKind::Unavailable
     );
+}
+
+#[test]
+fn unknown_clock_retention_refuses_catalog_startup() {
+    struct UnknownClock;
+    impl Clock for UnknownClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    let config = ViewConfig {
+        handoff_slots: 1,
+        anchors: 1,
+        poll_interval: Duration::from_millis(1),
+    };
+    match ViewCatalog::new(&Limits::default(), config, Arc::new(UnknownClock)) {
+        Err(error) => {
+            assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+            assert!(error.message.contains("clock"));
+        }
+        Ok(_) => panic!("unaccountable clock accepted"),
+    }
+}
+
+#[test]
+fn oversized_clock_retention_refuses_catalog_startup() {
+    struct LargeClock(Vec<u8>);
+    impl Clock for LargeClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn retained_bytes(&self) -> Option<usize> {
+            Some(self.0.capacity())
+        }
+    }
+    let limits = Limits {
+        view_bytes: 16_384,
+        ..Limits::default()
+    };
+    let config = ViewConfig {
+        handoff_slots: 1,
+        anchors: 1,
+        poll_interval: Duration::from_millis(1),
+    };
+    match ViewCatalog::new(&limits, config, Arc::new(LargeClock(vec![0; 100_000]))) {
+        Err(error) => {
+            assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+            assert!(error.message.contains("clock"));
+        }
+        Ok(_) => panic!("oversized clock accepted"),
+    }
+}
+
+#[test]
+fn clock_charge_includes_arc_alignment_padding() {
+    #[repr(align(4096))]
+    struct AlignedClock(u8);
+    impl Clock for AlignedClock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(u64::from(self.0))
+        }
+        fn retained_bytes(&self) -> Option<usize> {
+            Some(0)
+        }
+    }
+    let limits = Limits {
+        view_bytes: 6_000,
+        ..Limits::default()
+    };
+    let config = ViewConfig {
+        handoff_slots: 1,
+        anchors: 1,
+        poll_interval: Duration::from_millis(1),
+    };
+    match ViewCatalog::new(&limits, config, Arc::new(AlignedClock(0))) {
+        Err(error) => assert_eq!(error.kind, ErrorKind::ResourceExhausted),
+        Ok(_) => panic!("aligned clock Arc exceeds the budget"),
+    }
+}
+
+#[test]
+fn overflowing_clock_bound_refuses_catalog_startup() {
+    struct OverflowClock;
+    impl Clock for OverflowClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn retained_bytes(&self) -> Option<usize> {
+            Some(usize::MAX)
+        }
+    }
+    let config = ViewConfig {
+        handoff_slots: 1,
+        anchors: 1,
+        poll_interval: Duration::from_millis(1),
+    };
+    let clock = Arc::new(OverflowClock);
+    let weak = Arc::downgrade(&clock);
+    match ViewCatalog::new(&Limits::default(), config, clock.clone()) {
+        Err(error) => {
+            assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+            assert!(error.message.contains("clock") && error.message.contains("overflow"));
+        }
+        Ok(_) => panic!("overflowing clock accepted"),
+    }
+    assert_eq!(Arc::strong_count(&clock), 1);
+    drop(clock);
+    assert!(weak.upgrade().is_none());
 }

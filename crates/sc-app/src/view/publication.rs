@@ -17,6 +17,15 @@ use sc_view::{
 /// A monotonic clock shared by all catalog operations.
 pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> Duration;
+
+    /// Upper bound on requested layouts owned by the clock, excluding its outer Arc.
+    ///
+    /// The bound covers all reachable owned allocations, including shared backing and
+    /// capacity, for the clock's entire lifetime. Interior mutation may not grow the
+    /// retained graph beyond it. Return `None` when that bound is unavailable.
+    fn retained_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 /// Process-local monotonic clock.
 pub struct SystemClock(Instant);
@@ -32,6 +41,10 @@ impl Default for SystemClock {
 impl Clock for SystemClock {
     fn now(&self) -> Duration {
         self.0.elapsed()
+    }
+
+    fn retained_bytes(&self) -> Option<usize> {
+        Some(0)
     }
 }
 
@@ -334,6 +347,19 @@ impl ViewCatalog {
         })?;
         let synchronization = synchronization_bytes(config.handoff_slots)
             .ok_or_else(|| error(ErrorKind::Unavailable, "unverified synchronization layout"))?;
+        let clock_owned = clock.retained_bytes().ok_or_else(|| {
+            error(
+                ErrorKind::ResourceExhausted,
+                "clock retained size unavailable",
+            )
+        })?;
+        let clock_layout = Layout::new::<[usize; 2]>()
+            .extend(Layout::for_value(clock.as_ref()))
+            .map(|(layout, _)| layout.pad_to_align().size())
+            .map_err(|_| error(ErrorKind::ResourceExhausted, "clock retained size overflow"))?;
+        let clock_charge = clock_layout
+            .checked_add(clock_owned)
+            .ok_or_else(|| error(ErrorKind::ResourceExhausted, "clock retained size overflow"))?;
         let bookkeeping = config
             .handoff_slots
             .checked_mul(std::mem::size_of::<Mutex<Option<Candidate>>>())
@@ -341,6 +367,7 @@ impl ViewCatalog {
             .and_then(|v| v.checked_add(lease_limit.checked_mul(std::mem::size_of::<Entry>())?))
             .and_then(|v| v.checked_add(arc_layout::<Shared>()?))
             .and_then(|v| v.checked_add(synchronization))
+            .and_then(|v| v.checked_add(clock_charge))
             .ok_or_else(|| {
                 error(
                     ErrorKind::InvalidParams,
@@ -350,7 +377,7 @@ impl ViewCatalog {
         if bookkeeping > budget {
             return Err(error(
                 ErrorKind::ResourceExhausted,
-                "publication bookkeeping exceeds view_bytes",
+                "publication bookkeeping or clock exceeds view_bytes",
             ));
         }
         let mut slots = Vec::new();
