@@ -11,8 +11,8 @@
 //! the stand-in is: movable cells start at random positions of the core; 20 sweeps move each
 //! cell to the mean of the centres of its nets (nets of up to 100 pins, fixed cells stay);
 //! then x and y are each spread to a uniform distribution by rank. Nets keep their locality
-//! and the design fills the core. It is a stand-in until the pinned design (#16) and a placer
-//! exist.
+//! and the design fills the core. The measurement on a placed pinned design is
+//! `cargo xtask bench steiner-pd`.
 
 #![allow(
     clippy::cast_precision_loss,

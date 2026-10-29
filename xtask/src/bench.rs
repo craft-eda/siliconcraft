@@ -170,6 +170,18 @@ pub enum Suite {
         #[arg(long)]
         change_log: bool,
     },
+    /// The trade-off of `timing.pd_degree` and `timing.pd_alpha` on a placed design: wirelength
+    /// and Elmore delay of Prim-Dijkstra trees against FLUTE trees, and the time to build them.
+    /// Needs the netlist of `bench ref-synth --design ibex-small` for that design; run in a
+    /// release build.
+    SteinerPd {
+        /// A design: `ibex-small` or `synth-<n>k`; repeatable. `ibex-small` when none is given.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// Runs of each time measurement; the best counts.
+        #[arg(long, default_value_t = 5)]
+        repeat: usize,
+    },
     /// The PULP benchmark suite as a corpus (`bench/corpus/pulp.toml`, `SC_PULP_BENCH`):
     /// generate or check the manifest, and run the elaboration targets. Results are tracking
     /// only and go to `bench/results/corpus/pulp/`.
@@ -625,6 +637,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 change_log: *change_log,
             };
             return crate::timing::bench::run(root, &o, &crate::ALLOC);
+        }
+        Suite::SteinerPd { designs, repeat } => {
+            return crate::timing::steiner::run(root, designs, *repeat);
         }
         Suite::TimingCorrelate { designs, set } => {
             return crate::timing::run(root, designs, set);

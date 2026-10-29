@@ -14,10 +14,10 @@ sc_api::knobs! {
         /// reference timer on the pinned designs.
         delay_calc: String = "estimate", one_of("estimate", "correlate"), proposed, experimental, semantic;
         /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
-        /// Provisional: set from a stand-in placement with our own decision rule, see the design page.
+        /// Proposed: placed Ibex and a stand-in placement do not separate 11 from nearby values, see the design page.
         pd_degree: i64 = 11, range(2, i64::MAX), proposed, experimental, semantic;
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
-        /// Provisional, like `pd_degree`.
+        /// Proposed: the references put the best value between 0 and 0.45, see the design page.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
         /// What the driver of a net sees: `lumped` the total capacitance, `ceff` the effective
         /// capacitance of the pi model of the net.
@@ -116,7 +116,7 @@ mod tests {
         let (d, a) = (get("timing.pd_degree"), get("timing.pd_alpha"));
         assert_eq!(d.default, KnobValue::Int(11));
         assert_eq!(a.default, KnobValue::Float(0.45));
-        // Not `measured` until a real placement and an approved rule back them.
+        // Not `measured`: the placed-Ibex data do not separate the values, see the design page.
         assert_eq!(d.provenance, Provenance::Proposed);
         assert_eq!(a.provenance, Provenance::Proposed);
         assert_eq!(d.class, KnobClass::Semantic);

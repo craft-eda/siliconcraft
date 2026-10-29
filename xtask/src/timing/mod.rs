@@ -38,6 +38,7 @@ pub mod design;
 pub mod extract;
 pub mod stages;
 pub mod stats;
+pub mod steiner;
 pub mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
