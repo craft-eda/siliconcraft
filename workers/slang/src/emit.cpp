@@ -245,9 +245,6 @@ struct Mod {
     std::vector<const SubroutineSymbol*> subQueue;
     size_t subDone = 0;
     std::unordered_map<const Expression*, bool> constMemo;
-    // The interface instances declared in the module, with their full names, in order.
-    std::vector<std::pair<const InstanceSymbol*, std::string>> ifaceInsts;
-    std::unordered_map<const InstanceSymbol*, std::string> ifaceName;
 };
 
 // One instance shape: the representative body and its place in the table.
