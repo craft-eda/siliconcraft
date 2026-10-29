@@ -22,9 +22,10 @@ pub fn assert_canonical(examples: &[&str], round: impl Fn(&str) -> String) {
 }
 
 /// Asserts the spans of the diagnostics of a failed read of a text of `len` bytes: there is
-/// at least one diagnostic; every span names `file`, has `start <= end` and `end <= len`; and
-/// a diagnostic whose code is in `located` (the codes of the reader itself, not of a
-/// verifier) has a span and no other kind of location.
+/// at least one diagnostic, and a diagnostic whose code is in `located` (the codes of the
+/// reader itself) has only spans, each naming `file` with `start <= end <= len`. Other
+/// diagnostics are a verifier's: their spans point at the source file of an op, not at the
+/// text, so they are not held to `file` and `len`.
 ///
 /// # Panics
 /// Panics when one of these fails.
@@ -34,6 +35,9 @@ pub fn check_spans(diags: &[Diagnostic], file: &str, len: usize, located: &[&str
         let reader = located.contains(&d.code().as_str());
         if reader {
             assert!(!d.locations.is_empty(), "no location: {}", d.message);
+        }
+        if !reader {
+            continue;
         }
         for l in &d.locations {
             match l {
@@ -47,7 +51,7 @@ pub fn check_spans(diags: &[Diagnostic], file: &str, len: usize, located: &[&str
                     assert!(*end as usize <= len, "span past the end ({len}) in {l:?}");
                 }
                 Location::Object { .. } => {
-                    assert!(!reader, "a reader must not point at an object: {l:?}");
+                    panic!("a reader must not point at an object: {l:?}");
                 }
             }
         }

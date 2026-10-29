@@ -1018,3 +1018,21 @@ fn sequential_ops_carry_their_names_in_the_text() {
     let d = read(&bad).unwrap_err();
     assert_eq!(d[0].code().as_str(), "WRD0201");
 }
+
+/// A verifier diagnostic points at the source span of the op (`top.sv`), not at the text, so
+/// the fuzz entry must not hold it to the file name of the text.
+#[test]
+fn verifier_spans_name_the_source_file_not_the_text() {
+    let text = module(
+        "  %0 = input \"a\" : i8\n  %1 = input \"b\" : i4\n  %2 = add %0, %1 : i8 loc \"top.sv\" 3..9\n",
+    );
+    let d = fails(&text);
+    assert!(
+        d.iter().any(|d| d.locations.iter().any(|l| matches!(
+            l,
+            Location::Span { file, .. } if file == "top.sv"
+        ))),
+        "{d:?}"
+    );
+    crate::fuzz::text(text.as_bytes());
+}

@@ -365,8 +365,10 @@ mod harness {
             }));
             assert!(msg.contains(want), "{msg}");
         }
-        let r = std::panic::catch_unwind(|| check_spans(&diag(0, 1), "other", 3, &[]));
+        let r = std::panic::catch_unwind(|| check_spans(&diag(0, 1), "other", 3, &["TST0001"]));
         assert!(r.is_err());
+        // A diagnostic of another code is a verifier's and may point at another file.
+        check_spans(&diag(0, 99), "other", 3, &["TST0002"]);
     }
 
     #[test]
