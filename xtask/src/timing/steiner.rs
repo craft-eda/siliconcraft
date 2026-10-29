@@ -182,7 +182,11 @@ pub fn quality(p: &Placed, r: &Reference, lut: &Lut, degree: usize, alpha: f64) 
             max_new = max_new.max(*a);
             max_ref = max_ref.max(*b);
         }
-        worst += if max_ref > 0.0 { max_new / max_ref } else { 1.0 };
+        worst += if max_ref > 0.0 {
+            max_new / max_ref
+        } else {
+            1.0
+        };
     }
     Quality {
         changed,
