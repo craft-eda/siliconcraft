@@ -196,14 +196,12 @@ fn finish(
     // writes `word.golden`; the later sign-off checks a netlist against it.
     let golden = ir.golden();
     let mut t = ctx.db.begin();
-    for set in [
-        t.set_extension(Arc::new(ir)),
-        t.set_extension(Arc::new(golden)),
-    ] {
-        if let Err(e) = set {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
+    let set = t
+        .set_extension(Arc::new(ir))
+        .and_then(|()| t.set_extension(Arc::new(golden)));
+    if let Err(e) = set {
+        drop(t);
+        return Err(Diagnostic::from(e));
     }
     let _ = t.commit("synth.elaborate");
     for d in diags {
@@ -317,14 +315,144 @@ mod tests {
         assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_none());
     }
 
-    /// Strips the comments of a source line so a mention in prose does not count.
-    fn code_of(line: &str) -> &str {
-        line.split("//").next().unwrap_or("")
+    /// The code of a source text: comments and the contents of string and char literals become
+    /// spaces, so prose and messages do not count. Newlines stay.
+    fn code_of(src: &str) -> String {
+        let c: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        let blank = |ch: char| if ch == '\n' { '\n' } else { ' ' };
+        let mut i = 0;
+        while i < c.len() {
+            let next = c.get(i + 1).copied();
+            if c[i] == '/' && next == Some('/') {
+                while i < c.len() && c[i] != '\n' {
+                    out.push(' ');
+                    i += 1;
+                }
+            } else if c[i] == '/' && next == Some('*') {
+                let mut depth = 0;
+                while i < c.len() {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        out.push_str("  ");
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        out.push(blank(c[i]));
+                        i += 1;
+                    }
+                }
+            } else if c[i] == '"' || (c[i] == 'r' && matches!(next, Some('"' | '#'))) {
+                // A string, possibly raw with `#` marks.
+                let raw = c[i] == 'r';
+                let mut j = i + usize::from(raw);
+                let mut hashes = 0;
+                while raw && c.get(j) == Some(&'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if c.get(j) != Some(&'"') {
+                    out.push(c[i]);
+                    i += 1;
+                    continue;
+                }
+                out.extend(std::iter::repeat_n(' ', j + 1 - i));
+                j += 1;
+                while j < c.len() {
+                    let closes = c[j] == '"' && (0..hashes).all(|k| c.get(j + 1 + k) == Some(&'#'));
+                    if closes {
+                        out.extend(std::iter::repeat_n(' ', 1 + hashes));
+                        j += 1 + hashes;
+                        break;
+                    }
+                    if !raw && c[j] == '\\' && j + 1 < c.len() {
+                        out.push(' ');
+                        out.push(blank(c[j + 1]));
+                        j += 2;
+                    } else {
+                        out.push(blank(c[j]));
+                        j += 1;
+                    }
+                }
+                i = j;
+            } else if c[i] == '\'' {
+                // A char literal (`'x'`, `'\n'`); a lifetime has no closing quote.
+                let end = if next == Some('\\') {
+                    (i + 3..(i + 12).min(c.len())).find(|&k| c[k] == '\'')
+                } else {
+                    Some(i + 2).filter(|&k| c.get(k) == Some(&'\''))
+                };
+                if let Some(e) = end {
+                    out.extend(std::iter::repeat_n(' ', e + 1 - i));
+                    i = e + 1;
+                } else {
+                    out.push('\'');
+                    i += 1;
+                }
+            } else {
+                out.push(c[i]);
+                i += 1;
+            }
+        }
+        out
     }
 
-    /// The files under `crates/*/src` whose shipped code sets `word.golden`, found from the text
-    /// of the sources, in sorted order.
-    fn golden_writers(root: &std::path::Path) -> Vec<String> {
+    /// `code` without the items marked `#[cfg(test)]`: from the attribute to the end of the
+    /// brace-matched body, or to the `;` of an item without a body.
+    fn without_test_items(code: &str) -> String {
+        const ATTR: &str = "#[cfg(test)]";
+        let mut out = String::new();
+        let mut rest = code;
+        while let Some(at) = rest.find(ATTR) {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + ATTR.len()..];
+            let Some(stop) = after.find(['{', ';']) else {
+                return out;
+            };
+            let mut end = stop + 1;
+            if after.as_bytes()[stop] == b'{' {
+                let mut depth = 1;
+                for (k, ch) in after[end..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end += k + 1;
+                        break;
+                    }
+                }
+            }
+            rest = &after[end.min(after.len())..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Whether `path` is a file of tests: under a `tests` directory, `tests.rs` or `*_tests.rs`.
+    fn is_test_file(path: &std::path::Path) -> bool {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        name == "tests.rs"
+            || name.ends_with("_tests.rs")
+            || path.components().any(|c| c.as_os_str() == "tests")
+    }
+
+    /// The files under `crates/*/src` whose shipped code makes or names the frozen copy of the
+    /// Word IR (`.golden()`, `Role::Golden` or `WORD_GOLDEN`), in sorted order. Such a use can
+    /// be a write however it is split over lines or wrapped in a helper, so every use counts.
+    /// The checkpoint loader of `sc-word` is outside it, and so is the entry that lists the
+    /// definition in the section registry of `sc-app`.
+    fn golden_users(root: &std::path::Path) -> Vec<String> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             let mut entries: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
@@ -334,11 +462,7 @@ mod tests {
             for p in entries {
                 if p.is_dir() {
                     walk(&p, out);
-                } else if p.extension().is_some_and(|e| e == "rs")
-                    && !p
-                        .file_stem()
-                        .is_some_and(|n| n.to_string_lossy().ends_with("tests"))
-                {
+                } else if p.extension().is_some_and(|e| e == "rs") && !is_test_file(&p) {
                     out.push(p);
                 }
             }
@@ -356,17 +480,17 @@ mod tests {
         }
         let mut hits = Vec::new();
         for f in files {
+            let rel = f.strip_prefix(root).unwrap().display().to_string();
+            if rel.starts_with("crates/sc-word/src/") {
+                continue;
+            }
             let text = std::fs::read_to_string(&f).unwrap();
-            // Files of tests (`tests.rs`) and test modules build their own values; only the code that ships counts. A write of
-            // the golden is a `set_extension` call that names it, by its key or by a value made
-            // with `golden()`.
-            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
-            let writes = shipped
-                .lines()
-                .map(code_of)
-                .any(|l| l.contains("set_extension") && l.to_ascii_lowercase().contains("golden"));
-            if writes {
-                hits.push(f.strip_prefix(root).unwrap().display().to_string());
+            let code = without_test_items(&code_of(&text)).replace("&sc_word::WORD_GOLDEN,", "");
+            if [".golden()", "Role::Golden", "WORD_GOLDEN"]
+                .iter()
+                .any(|t| code.contains(t))
+            {
+                hits.push(rel);
             }
         }
         hits
@@ -375,7 +499,18 @@ mod tests {
     #[test]
     fn only_elaborate_writes_golden() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let hits = golden_writers(&root);
-        assert_eq!(hits, ["crates/sc-app/src/synth/elaborate.rs"]);
+        assert_eq!(
+            golden_users(&root),
+            ["crates/sc-app/src/synth/elaborate.rs"]
+        );
+    }
+
+    #[test]
+    fn the_golden_scan_reads_code_only() {
+        let src = "// WORD_GOLDEN\nlet a = \".golden()\"; let b = '\"'; /* Role::Golden */\n\
+                   #[cfg(test)]\nmod t { fn f() { x.golden(); } }\nfn g() { y.golden() }\n";
+        let code = without_test_items(&code_of(src));
+        assert_eq!(code.matches(".golden()").count(), 1, "{code}");
+        assert!(!code.contains("WORD_GOLDEN") && !code.contains("Role::Golden"));
     }
 }
