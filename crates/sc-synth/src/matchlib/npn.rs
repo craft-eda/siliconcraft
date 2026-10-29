@@ -138,9 +138,10 @@ pub fn canonical(f: u64, k: u8) -> (u64, Transform) {
 }
 
 /// The canonical form of `f` and every transform that gives it, in the order of the search:
-/// the first is the one [`canonical`] returns. Each transform is visited once, so the list has no repeats. The transforms differ by the symmetries of `f`
-/// (a swap of two inputs that leaves `f` as it is, the negation of an input together with the
-/// output for an XOR, and so on), so a function without symmetry has one transform.
+/// the first is the one [`canonical`] returns. Each transform is visited once, so the list has
+/// no repeats. The transforms differ by the symmetries of `f` (a swap of two
+/// inputs that leaves `f` as it is, the negation of an input together with the output for an
+/// XOR, and so on), so a function without symmetry has one transform.
 ///
 /// # Panics
 /// Never for `k <= 6`; a larger `k` is clamped.

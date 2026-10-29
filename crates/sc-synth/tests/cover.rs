@@ -143,23 +143,6 @@ fn comb(name: &str, area: f64, k: u8, bits: u64) -> Master {
     master(name, area, pins)
 }
 
-fn tie(name: &str, area: f64) -> Master {
-    let c = |v: u64| {
-        Some(Function::TruthTable {
-            vars: Vec::new(),
-            bits: v,
-        })
-    };
-    master(
-        name,
-        area,
-        vec![
-            pin("HI", PinDirection::Output, c(1)),
-            pin("LO", PinDirection::Output, c(0)),
-        ],
-    )
-}
-
 fn libset(mut masters: Vec<Master>) -> LibSet {
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     let members = (0..masters.len())
@@ -282,11 +265,7 @@ fn signal(
             Some(Function::TruthTable { vars, bits }) => (vars.clone(), *bits),
             f => panic!("cell {} has no table: {f:?}", m.name),
         };
-        if vars.is_empty() {
-            // A tie cell: the root says which output it is.
-            assert_eq!(g.inputs.len(), 0);
-            if l.is_compl() { Lit::TRUE } else { Lit::FALSE }
-        } else {
+        {
             let mut pins: Vec<u16> = vars
                 .iter()
                 .map(|v| match v {
@@ -319,6 +298,9 @@ fn signal(
             }
             sum.unwrap()
         }
+    } else if l.node().raw() == 0 {
+        // A constant stays a constant.
+        l
     } else if !l.is_compl() && src.contains_key(&l.node().raw()) {
         src[&l.node().raw()]
     } else {
@@ -330,6 +312,10 @@ fn signal(
 
 /// Whether the rebuilt cover and the module are equal at every output, by `check_comb`.
 fn equivalent(ir: &BitIr, m: BModuleId, cover: &Cover, libs: &LibSet) -> bool {
+    // The area of the cover is the area of its cells, and nothing else: no tie cell.
+    let area = |c: LibCellId| libs.master(c).area_um2.unwrap();
+    let sum: f64 = cover.gates.iter().map(|g| area(g.cell)).sum();
+    assert!((sum - cover.area).abs() < 1e-6, "{sum} {}", cover.area);
     let re = rebuild(ir, m, cover, libs);
     let (a, b) = (comb_cut(ir, m), comb_cut(&re.ir, re.m));
     let key_a = |p: &CutPoint| {
@@ -692,12 +678,11 @@ fn input_phase_is_priced_and_the_inverter_is_shared() {
 }
 
 #[test]
-fn constants_and_wires_need_no_logic_cell() {
+fn constants_and_wires_need_no_cell() {
     let libs = libset(vec![
         comb("inv_1", 3.0, 1, INV),
         comb("and2_1", 6.0, 2, AND2),
         comb("xor2_1", 9.0, 2, XOR2),
-        tie("conb_1", 2.0),
     ]);
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
     // o0 = a & a (a wire), o1 = a & !a (0), o2 = a ^ !a (1), o3 = a ^ a (0), o4 = a & !a again.
@@ -711,13 +696,16 @@ fn constants_and_wires_need_no_logic_cell() {
         ]
     });
     let c = run(&ir, m, &lib);
-    // One tie cell per value, shared by the users of that value, no other cell. The cell has
-    // both outputs, so it is one instance and costs 2 once.
-    assert_eq!(names(&libs, &c), ["conb_1", "conb_1"], "{:?}", c.gates);
-    assert_eq!(c.gates[0].root, Lit::FALSE);
-    assert_eq!(c.gates[1].root, Lit::TRUE);
-    assert!(c.gates.iter().all(|g| g.inputs.is_empty()));
-    assert_eq!(c.area, 2.0);
+    // The library has no tie cell and the cover needs none: a constant is a constant.
+    assert_eq!(c.gates.len(), 0, "{:?}", c.gates);
+    assert_eq!(c.area, 0.0);
+    // The outputs o1 to o4 read the constants 0, 1, 0, 0.
+    let outs: Vec<Lit> = comb_cut(&ir, m)
+        .outputs
+        .iter()
+        .map(|o| c.driver(o.1))
+        .collect();
+    assert_eq!(outs[1..], [Lit::FALSE, Lit::TRUE, Lit::FALSE, Lit::FALSE]);
     // The wire: the node `a & a` is connected to the input.
     let a = ir
         .nodes_of(m)
@@ -850,21 +838,6 @@ fn no_cover_is_syn0401() {
     for want in ["module `top`", "usable or not", "0x6 of 2 inputs"] {
         assert!(e.message.contains(want), "{want}: {}", e.message);
     }
-    // A constant with no tie cell in the library.
-    let (ir, m) = small(|ir, m, [a, _, _]| vec![ir.and(m, a, a.not(), None).unwrap()]);
-    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
-    let e = cover(&ir, m, &cuts, &lib).unwrap_err();
-    assert_eq!(e.code(), SYN0401);
-    assert!(e.message.contains("a constant"), "{}", e.message);
-    // The same constant with only a flagged tie cell: SYN0405 names it.
-    let mut t = tie("conb_1", 4.0);
-    t.dont_use = true;
-    let libs = libset(vec![comb("inv_1", 3.0, 1, INV), t]);
-    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
-    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
-    let e = cover(&ir, m, &cuts, &lib).unwrap_err();
-    assert_eq!(e.code(), SYN0405);
-    assert!(e.message.contains("`conb_1`"), "{}", e.message);
 }
 
 #[test]
@@ -881,35 +854,6 @@ fn a_dead_node_that_no_cell_covers_is_not_an_error() {
     });
     let c = run(&ir, m, &lib);
     assert_eq!(names(&libs, &c), ["and2_1"]);
-}
-
-#[test]
-fn a_dearer_tie_is_replaced_by_an_inverter() {
-    // The tie cells cost 4 (constant 0) and 9 (constant 1), an inverter 3: the constant 1 is
-    // the tie of 0 and an inverter, which is dearer than neither.
-    let single = |name: &str, area: f64, v: u64| {
-        let f = Function::TruthTable {
-            vars: Vec::new(),
-            bits: v,
-        };
-        master(name, area, vec![pin("O", PinDirection::Output, Some(f))])
-    };
-    let libs = libset(vec![
-        comb("inv_1", 3.0, 1, INV),
-        single("tie_lo", 4.0, 0),
-        single("tie_hi", 9.0, 1),
-    ]);
-    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
-    let (ir, m) = small(|ir, m, [a, _, _]| {
-        vec![
-            ir.and(m, a, a.not(), None).unwrap(),
-            ir.xor(m, a, a.not(), None).unwrap(),
-        ]
-    });
-    let c = run(&ir, m, &lib);
-    assert_eq!(names(&libs, &c), ["tie_lo", "inv_1"]);
-    assert_eq!(c.area, 7.0);
-    assert!(equivalent(&ir, m, &c, &libs));
 }
 
 #[test]
@@ -1173,38 +1117,12 @@ fn a_cell_with_an_unused_signal_input_is_not_a_candidate() {
 }
 
 #[test]
-fn a_two_output_tie_is_one_cell() {
-    // sky130 conb_1 has a constant 1 and a constant 0 output.
-    let sky = sky130();
-    let lib = sky_lib();
-    let (ir, m) = small(|ir, m, [a, _, _]| {
-        vec![
-            ir.and(m, a, a.not(), None).unwrap(),
-            ir.xor(m, a, a.not(), None).unwrap(),
-        ]
-    });
-    let c = run(&ir, m, lib);
-    let conb = sky.master(lib.tie(false).unwrap().0);
-    assert_eq!(lib.tie(false).unwrap().0, lib.tie(true).unwrap().0);
-    assert_eq!(c.gates.len(), 2);
-    assert_eq!(c.gates[0].root, Lit::FALSE);
-    assert_eq!(c.gates[1].root, Lit::TRUE);
-    assert_eq!(c.gates[0].cell, c.gates[1].cell);
-    assert_eq!(c.area, conb.area_um2.unwrap(), "one cell, counted once");
-    assert!(equivalent(&ir, m, &c, sky));
-    // One constant alone costs the same cell.
-    let (ir, m) = small(|ir, m, [a, _, _]| vec![ir.and(m, a, a.not(), None).unwrap()]);
-    let c = run(&ir, m, lib);
-    assert_eq!(c.area, conb.area_um2.unwrap());
-}
-
-#[test]
 fn matches_all_at_five_and_six_inputs_is_fast_and_right() {
     let parity =
         |k: u32| (0..1u64 << k).fold(0u64, |t, r| t | u64::from(r.count_ones() % 2 == 1) << r);
     let and = |k: u32| 1u64 << ((1u64 << k) - 1);
     let libs = libset(vec![
-        comb("inv_1", 3.0, 1, INV),
+        comb("inv_1", 5.0, 1, INV),
         comb("xor5_1", 9.0, 5, parity(5)),
         comb("xor6_1", 9.0, 6, parity(6)),
         comb("and5_1", 9.0, 5, and(5)),

@@ -20,7 +20,8 @@
 //! Three kinds of cut need no cell, and a cut is reduced to the leaves its function depends on
 //! before it is matched:
 //!
-//! - a constant is a tie cell, shared by every user of the same value;
+//! - a constant stays a constant: a consumer reads `Lit::FALSE` or `Lit::TRUE` as it would an
+//!   RTL constant, and the tie cells come later from `synth.insert_ties`;
 //! - a function of one leaf is a wire to that leaf, or to its complement (an inverter, shared
 //!   with the other users of that phase);
 //! - a node whose cuts all match no cell makes the cover fail: `SYN0405` when only cells that
@@ -46,8 +47,7 @@ use crate::matchlib::{Excluded, Match, MatchLib};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gate {
     /// The literal that the output of the cell carries: `Lit::new(n, false)` is the node `n`,
-    /// `Lit::new(n, true)` its complement. A tie cell has the constant: `Lit::FALSE` for the
-    /// output tied to 0, `Lit::TRUE` for 1.
+    /// `Lit::new(n, true)` its complement.
     pub root: Lit,
     /// The cell.
     pub cell: LibCellId,
@@ -58,6 +58,10 @@ pub struct Gate {
 }
 
 /// The cover of one module.
+///
+/// A constant is no cell: a consumer that reads `Lit::FALSE` or `Lit::TRUE`, directly or
+/// through [`Cover::driver`], is driven by the constant, and the tie cells are placed by
+/// `synth.insert_ties` after mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
     /// The cells, ascending by `root`. A root appears once.
@@ -66,7 +70,7 @@ pub struct Cover {
     /// literal of the signal it is connected to. Ascending by the first literal. See
     /// [`Cover::driver`].
     pub wires: Vec<(Lit, Lit)>,
-    /// The total cell area in square microns.
+    /// The total cell area in square microns: the cells of `gates`.
     pub area: f64,
     /// The area of the cover after each pass: the area-flow pass first, then each exact pass.
     pub passes: Vec<f64>,
@@ -165,8 +169,6 @@ enum Imp {
     None,
     /// The node is a source and the phase is its signal.
     Source,
-    /// A tie cell (node 0).
-    Tie,
     /// An inverter on the other phase.
     Inv,
     /// Candidate `i` of the node.
@@ -197,21 +199,11 @@ fn reduce(c: &Cut) -> (Vec<NodeId>, u64) {
     (keep.iter().map(|&i| c.leaves()[i]).collect(), t)
 }
 
-/// The tie area of each value, `None` when no usable tie cell has it.
-fn tie_areas(lib: &MatchLib) -> [Option<(LibCellId, f64)>; 2] {
-    [false, true].map(|v| {
-        let (cell, _) = lib.tie(v)?;
-        let area = lib.ties().iter().find(|t| t.cell == cell)?.area;
-        Some((cell, area))
-    })
-}
-
 // ---- the state --------------------------------------------------------------------------------
 
 struct State {
     inv_cell: LibCellId,
     inv_area: f64,
-    ties: [Option<(LibCellId, f64)>; 2],
     /// Logic nodes, fanins first.
     order: Vec<u32>,
     logic: Vec<bool>,
@@ -231,7 +223,6 @@ impl State {
         let mut st = State {
             inv_cell,
             inv_area,
-            ties: tie_areas(lib),
             order: Vec::new(),
             logic: vec![false; n_nodes],
             cands: vec![Vec::new(); n_nodes],
@@ -291,12 +282,8 @@ impl State {
     }
 
     fn flow(&mut self, est: &[f64]) {
-        // The constant: a tie cell of either value.
-        let ties = self.ties;
-        self.settle(
-            0,
-            [0, 1].map(|v| ties[v].map_or((INF, Imp::None), |(_, a)| (a, Imp::Tie))),
-        );
+        // A constant is free in both values.
+        self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
         for n in 0..self.cands.len() {
             if n != 0 && !self.is_logic(n) {
                 self.settle(n, [(0.0, Imp::Source), (INF, Imp::None)]);
@@ -353,7 +340,7 @@ impl State {
     /// The (node, phase) pairs that implementation `imp` of phase `p` of node `n` uses.
     fn children(&self, n: usize, p: usize, imp: Imp) -> Vec<(usize, usize)> {
         match imp {
-            Imp::None | Imp::Source | Imp::Tie => Vec::new(),
+            Imp::None | Imp::Source => Vec::new(),
             Imp::Inv => vec![(n, 1 - p)],
             Imp::Cand(i) => {
                 let c = &self.cands[n][i as usize];
@@ -387,7 +374,7 @@ impl State {
                     continue;
                 }
             }
-            total += self.own_of(n, p, self.imp[n][p]);
+            total += self.own_of(n, self.imp[n][p]);
             stack.extend(self.children(n, p, self.imp[n][p]));
         }
         total
@@ -406,21 +393,8 @@ impl State {
         let mut a = 0.0;
         for n in 0..self.refs.len() {
             for p in 0..2 {
-                if self.refs[n][p] == 0 {
-                    continue;
-                }
-                let second_tie = n == 0
-                    && p == 1
-                    && self.tie_shared()
-                    && self.refs[0][0] > 0
-                    && self.imp[0][0] == Imp::Tie;
-                if self.imp[n][p] == Imp::Tie {
-                    // Counted here, not by `own_of`, which prices the second one at zero.
-                    if !second_tie {
-                        a += self.ties[p].map_or(0.0, |t| t.1);
-                    }
-                } else {
-                    a += self.own_of(n, p, self.imp[n][p]);
+                if self.refs[n][p] > 0 {
+                    a += self.own_of(n, self.imp[n][p]);
                 }
             }
         }
@@ -448,11 +422,8 @@ impl State {
         }
         // The inverter of the other phase, unless that phase is itself the inverter: at most
         // one phase of a node is an inverter, so no inverter reads an inverter.
-        if self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
+        if n != 0 && self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
             v.push(Imp::Inv);
-        }
-        if n == 0 && self.ties[p].is_some() {
-            v.push(Imp::Tie);
         }
         if !self.is_logic(n) && n != 0 && p == 0 {
             v.push(Imp::Source);
@@ -461,9 +432,8 @@ impl State {
     }
 
     fn exact(&mut self) {
-        let mut nodes: Vec<usize> = vec![0];
-        nodes.extend(self.order.iter().map(|&n| n as usize));
-        for n in nodes {
+        for oi in 0..self.order.len() {
+            let n = self.order[oi] as usize;
             for p in 0..2 {
                 if self.refs[n][p] == 0 {
                     continue;
@@ -490,7 +460,7 @@ impl State {
     /// Stops using the children of `imp` and returns the area that frees, with the cell of `imp`
     /// itself.
     fn release(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
-        let own = self.own_of(n, p, imp);
+        let own = self.own_of(n, imp);
         let kids = self.children(n, p, imp);
         own + kids
             .into_iter()
@@ -501,7 +471,7 @@ impl State {
     /// The area that implementing (`n`, `p`) by `imp` would add, leaving the uses as they are.
     fn trial(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
         let kids = self.children(n, p, imp);
-        let mut a = self.own_of(n, p, imp);
+        let mut a = self.own_of(n, imp);
         for &(c, q) in &kids {
             a += self.bump(c, q, true);
         }
@@ -512,27 +482,12 @@ impl State {
     }
 
     /// The area of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
-    /// A tie cell with both outputs is one cell for both constants: the constant that comes
-    /// second costs nothing.
-    fn own_of(&self, n: usize, p: usize, imp: Imp) -> f64 {
+    fn own_of(&self, n: usize, imp: Imp) -> f64 {
         match imp {
             Imp::None | Imp::Source => 0.0,
-            Imp::Tie => {
-                let other = n == 0 && self.refs[0][1 - p] > 0 && self.imp[0][1 - p] == Imp::Tie;
-                if self.tie_shared() && other {
-                    0.0
-                } else {
-                    self.ties[p].map_or(0.0, |t| t.1)
-                }
-            }
             Imp::Inv => self.inv_area,
             Imp::Cand(i) => self.cands[n][i as usize].area,
         }
-    }
-
-    /// Whether one tie cell gives both constants.
-    fn tie_shared(&self) -> bool {
-        matches!(self.ties, [Some(a), Some(b)] if a.0 == b.0)
     }
 
     // ---- the result ----
@@ -550,10 +505,6 @@ impl State {
         Lit::new(NodeId::new(n as u32), p == 1)
     }
 
-    #[allow(
-        clippy::expect_used,
-        reason = "a tie is chosen only when its value has a cell"
-    )]
     fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>) {
         let mut gates = Vec::new();
         let mut wires = Vec::new();
@@ -565,11 +516,6 @@ impl State {
                 let root = Lit::new(NodeId::new(n as u32), p == 1);
                 match self.imp[n][p] {
                     Imp::None | Imp::Source => {}
-                    Imp::Tie => gates.push(Gate {
-                        root,
-                        cell: self.ties[p].expect("a chosen tie has a cell").0,
-                        inputs: Vec::new(),
-                    }),
                     Imp::Inv => gates.push(Gate {
                         root,
                         cell: self.inv_cell,
@@ -614,7 +560,7 @@ impl State {
             if std::mem::replace(&mut seen[x], true) || !failed(x) {
                 continue;
             }
-            if x == 0 || self.cands[x].is_empty() {
+            if self.cands[x].is_empty() {
                 culprit = Some(culprit.map_or(x, |c| c.min(x)));
             }
             stack.extend(
@@ -634,14 +580,7 @@ impl State {
         let module = ir.module_name(m);
         let mut cells: BTreeMap<LibCellId, &Excluded> = BTreeMap::new();
         let what;
-        if n == 0 {
-            what = "a constant (no usable tie cell)".to_owned();
-            for v in [false, true] {
-                for e in lib.excluded_ties(v) {
-                    cells.insert(e.cell, e);
-                }
-            }
-        } else {
+        {
             let mut smallest: Option<(usize, u64)> = None;
             for c in cuts.mappable(NodeId::new(n as u32)) {
                 let (leaves, tt) = reduce(c);

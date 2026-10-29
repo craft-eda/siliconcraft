@@ -121,9 +121,6 @@ pub struct MatchLib {
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
     /// The cells of the classes that are not usable, by class.
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
-    /// The cells that are tie cells in all but usability: the cells with a constant 0 output,
-    /// then those with a constant 1 output.
-    excluded_ties: [Vec<Excluded>; 2],
 }
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
@@ -199,7 +196,6 @@ struct Found {
     ties: Vec<TieCell>,
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
-    excluded_ties: [Vec<Excluded>; 2],
 }
 
 /// The pins of the variables of a function, if every variable is a pin.
@@ -230,20 +226,6 @@ impl Found {
             name: m.name.clone(),
             reason: why,
         };
-        let tie_class = matches!(
-            m.class,
-            MasterClass::Core | MasterClass::CoreTieHigh | MasterClass::CoreTieLow
-        );
-        let (low, high) = (tie_output(m, false), tie_output(m, true));
-        if tie_class && (low.is_some() || high.is_some()) {
-            if low.is_some() {
-                self.excluded_ties[0].push(entry.clone());
-            }
-            if high.is_some() {
-                self.excluded_ties[1].push(entry);
-            }
-            return;
-        }
         if m.class != MasterClass::Core || has_tri_state_output(m) {
             return;
         }
@@ -367,7 +349,6 @@ impl MatchLib {
             },
             var_pins: f.var_pins,
             excluded: f.excluded,
-            excluded_ties: f.excluded_ties,
         })
     }
 
@@ -430,12 +411,6 @@ impl MatchLib {
         }
         let (canon, _) = canonical(tt & mask(k), k);
         self.excluded.get(&(k, canon)).map_or(&[], Vec::as_slice)
-    }
-
-    /// The tie cells for `value` that are not usable, by `LibCellId`.
-    #[must_use]
-    pub fn excluded_ties(&self, value: bool) -> &[Excluded] {
-        &self.excluded_ties[usize::from(value)]
     }
 
     /// The pin of `Master::pins` that feeds each variable of the function of a usable

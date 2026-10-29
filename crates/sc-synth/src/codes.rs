@@ -235,7 +235,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0401,
         summary: "no cell of the libraries covers a node",
-        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs, or the constant when a tie cell is missing. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead. Severity: error.",
+        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead. Severity: error.",
     },
     CodeInfo {
         code: SYN0405,
