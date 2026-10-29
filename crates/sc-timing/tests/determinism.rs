@@ -455,3 +455,136 @@ fn exception_tags_deterministic_1_8_16() {
     }
     assert!(run(&snap, 8, 3) == one, "a grain of 3 differs");
 }
+
+/// One driver and `sinks` sinks on one net, all placed at random, each sink with an output port.
+fn big_fanout(sinks: usize) -> Snapshot {
+    use sc_core::geom::Rect;
+    let libs = common::sky130().clone();
+    let inv = libs.cell("sky130_fd_sc_hd__inv_1").unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let mut rng = Rng(2000);
+    let mut ports = Vec::new();
+    let n_in = t.add_net("n_in", top).unwrap();
+    let p = t.add_port(top, "in0", None, PortDir::Input).unwrap();
+    t.connect_port(p, Some(n_in)).unwrap();
+    ports.push(p);
+    let big = t.add_net("big", top).unwrap();
+    let spot = |rng: &mut Rng| Point {
+        x: i32::try_from(rng.below(2_000_000)).unwrap(),
+        y: i32::try_from(rng.below(2_000_000)).unwrap(),
+    };
+    let drv = t.add_inst("drv", top, MasterRef::LibCell(inv)).unwrap();
+    for (p, n) in [("A", n_in), ("Y", big)] {
+        let pin = t.add_pin(drv, p).unwrap();
+        t.connect(pin, Some(n)).unwrap();
+    }
+    t.place(drv, spot(&mut rng), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    for i in 0..sinks {
+        let out = t.add_net(&format!("n_out{i}"), top).unwrap();
+        let s = t
+            .add_inst(&format!("s{i}"), top, MasterRef::LibCell(inv))
+            .unwrap();
+        for (p, n) in [("A", big), ("Y", out)] {
+            let pin = t.add_pin(s, p).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+        }
+        t.place(s, spot(&mut rng), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let p = t
+            .add_port(top, &format!("out{i}"), None, PortDir::Output)
+            .unwrap();
+        t.connect_port(p, Some(out)).unwrap();
+        ports.push(p);
+    }
+    for p in ports {
+        let pin = t.add_io_pin(p).unwrap();
+        t.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        t.place_io_pin(pin, spot(&mut rng), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name vclk -period 5000\n\
+               set_input_delay 100 -clock vclk [get_ports in0]\n\
+               set_input_transition 30 [get_ports in0]\n\
+               set_output_delay 150 -clock vclk [get_ports out*]\n\
+               set_load 10 [get_ports out*]\n";
+    t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
+        .unwrap();
+    let _ = t.commit("netlist");
+    db.snapshot()
+}
+
+/// A net of 2000 sinks through the Steiner wire model, with the Elmore sink delay (`lumped`)
+/// and with the effective capacitance (`ceff`): every sink has finite arrivals and a finite
+/// slack, the wire adds a delay to every sink, the two models give other values, and all values
+/// are the same bits at 1, 8 and 16 threads.
+#[test]
+fn a_net_of_2000_sinks_is_timed_with_finite_values_at_1_8_16() {
+    let snap = big_fanout(2000);
+    let mut by_model = Vec::new();
+    for net_model in ["lumped", "ceff"] {
+        let knobs = TimingKnobs {
+            delay_calc: "correlate".to_owned(),
+            net_model: net_model.to_owned(),
+            wire: "steiner".to_owned(),
+            ..TimingKnobs::default()
+        };
+        let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
+        t.update_full(&Job::new(None)).unwrap();
+        let drv = t.vertex("drv/Y").unwrap();
+        let drv_late = t.arrival(drv, SC).unwrap()[0].1[El::Late.idx()];
+        let mut wire_delays = Vec::new();
+        for i in 0..2000 {
+            let v = t.vertex(&format!("s{i}/A")).unwrap();
+            for (_, a) in t.arrival(v, SC).unwrap() {
+                for el in El::ALL {
+                    assert!(
+                        a[el.idx()].iter().all(|x| x.is_finite()),
+                        "{net_model}: s{i}/A {el:?} {a:?}"
+                    );
+                }
+            }
+            let a = t.arrival(v, SC).unwrap()[0].1[El::Late.idx()];
+            // The wire of the tree is not free.
+            assert!(
+                a[0] > drv_late[0] && a[1] > drv_late[1],
+                "{net_model}: s{i}/A {a:?} against {drv_late:?}"
+            );
+            wire_delays.push((a[0] - drv_late[0]).to_bits());
+            let out = t.vertex(&format!("out{i}")).unwrap();
+            let s = t.slack(out, SC, El::Late).unwrap().unwrap();
+            assert!(s.iter().all(|x| x.is_finite()), "{net_model}: out{i} {s:?}");
+        }
+        // Sinks at 2000 places do not all see one delay.
+        wire_delays.sort_unstable();
+        wire_delays.dedup();
+        assert!(
+            wire_delays.len() > 1000,
+            "{net_model}: {}",
+            wire_delays.len()
+        );
+        let one = run_at(1, || everything(&snap, &knobs)).unwrap();
+        for threads in [8, 16] {
+            let again = run_at(threads, || everything(&snap, &knobs)).unwrap();
+            assert!(
+                again == one,
+                "{net_model}: {threads} threads differ from 1 thread"
+            );
+        }
+        by_model.push(one);
+    }
+    assert!(
+        by_model[0] != by_model[1],
+        "lumped and ceff give one answer"
+    );
+}
