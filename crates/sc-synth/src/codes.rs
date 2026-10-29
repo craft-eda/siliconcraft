@@ -53,6 +53,8 @@ pub const SYN0205: Code = Code::warning("SYN0205");
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price a logic optimisation job with.
 pub const SYN0207: Code = Code::error("SYN0207");
+/// A divide or remainder by the constant 0 was lowered to 0.
+pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).
@@ -137,7 +139,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0101,
         summary: "op has no lowering to the Bit IR",
-        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op. It lowers constants, `dontcare`, bitwise ops, reductions, `not`, slices, `concat`, `replicate`, extensions, `mux`, `onehot_mux`, registers, latches, clock gates, instances and tri-state drivers on ports. It also lowers `add` of two operands, `sub`, `neg`, `icmp` and the shifts. It does not lower `add` of more than two operands, `mul`, `divu`, `divs`, `modu` and `mods`. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
+        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op or for this `icmp` predicate. Every op kind and predicate of a Word IR that passes its verifier has a rule, so the code reports an IR that the verifier would have refused. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0102,
@@ -178,6 +180,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0112,
         summary: "a port of a library module is wider than one bit",
         explanation: "A module of the Word IR stands for a library cell, and one of its ports is wider than one bit. A pin of a cell is one bit, and a fixed cell of the Bit IR binds one literal to each pin. The Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0113,
+        summary: "divide by the constant 0 lowered to 0",
+        explanation: "A `divu`, `divs`, `modu` or `mods` has the constant 0 as divisor. The Word IR leaves every bit of the result open, and the lowering takes 0 for each bit. The note is raised once per module and counts the bits. The self-check does not compare the open bits. A divisor that is not constant is not reported: no gate is made for zero. Severity: note.",
     },
     CodeInfo {
         code: SYN0109,

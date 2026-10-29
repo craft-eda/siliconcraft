@@ -778,3 +778,39 @@ title = "slang: AST serializer and --ast-json driver options"
 edition = "v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05, MIT"
 url = "https://github.com/MikePopoloski/slang/tree/42710c788ce76cd08ce2080773e0b8286c428a05"
 uncited = true
+
+[baughwooley73]
+authors = ["Charles R. Baugh", "Bruce A. Wooley"]
+title = "A Two's Complement Parallel Array Multiplication Algorithm"
+venue = "IEEE Transactions on Computers"
+volume = "C-22(12)"
+pages = "1045-1047"
+year = 1973
+
+[dadda65]
+authors = ["L. Dadda"]
+title = "Some Schemes for Parallel Multipliers"
+venue = "Alta Frequenza"
+volume = "34"
+pages = "349-356"
+year = 1965
+
+[bernstein86]
+authors = ["Robert Bernstein"]
+title = "Multiplication by Integer Constants"
+venue = "Software: Practice and Experience"
+volume = "16(7)"
+pages = "641-652"
+year = 1986
+
+[reitwiesner60]
+authors = ["George W. Reitwiesner"]
+title = "Binary Arithmetic"
+pages = "231-308"
+
+[avizienis61]
+authors = ["Algirdas Avizienis"]
+title = "Signed-Digit Number Representations for Fast Parallel Arithmetic"
+venue = "IRE Transactions on Electronic Computers"
+pages = "389-400"
+year = 1961

@@ -120,8 +120,12 @@ fn word_design(with_add: bool) -> WordIr {
     let qv = ValueId::new(ir.op_results(q).start);
     output(&mut ir, m, "q", qv);
     if with_add {
-        // An add of three operands has no lowering.
-        let s = nary(&mut ir, m, OpKind::Add, &[a, b, a]);
+        // A tri-state driver that feeds logic has no lowering.
+        let en = ir
+            .add_op(m, OpSpec::Tristate { en: sel, data: a }, None, None)
+            .unwrap();
+        let en = ValueId::new(ir.op_results(en).start);
+        let s = nary(&mut ir, m, OpKind::Not, &[en]);
         output(&mut ir, m, "s", s);
     }
     ir
@@ -243,11 +247,11 @@ fn an_error_leaves_the_design_as_it_was() {
     let mut c = ctx(&reg, true, Some(word_design(true)));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN0101");
+    assert_eq!(e.code().as_str(), "SYN0105");
     assert!(
         e.message.contains("module top")
-            && e.message.contains("word.add")
-            && e.message.contains("with 3 operands"),
+            && e.message.contains("the tri-state driver")
+            && e.message.contains("feeds word.not"),
         "{}",
         e.message
     );

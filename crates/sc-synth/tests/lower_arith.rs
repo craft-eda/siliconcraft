@@ -942,26 +942,3 @@ fn wide_adder_with_a_wrong_carry_is_found() {
         report.outputs
     );
 }
-
-// ---- the ops that stay SYN0101 -----------------------------------------------------------------
-
-#[test]
-fn add_of_three_operands_is_syn0101() {
-    let mut ir = WordIr::new();
-    let m = ir.add_module("top").unwrap();
-    let a = input(&mut ir, m, "a", 4);
-    let b = input(&mut ir, m, "b", 4);
-    let c = input(&mut ir, m, "c", 4);
-    let s = nary(&mut ir, m, OpKind::Add, &[a, b, c]);
-    output(&mut ir, m, "s", s);
-    let e = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap_err();
-    assert_eq!(e.len(), 1, "{e:#?}");
-    assert_eq!(e[0].code().as_str(), "SYN0101");
-    assert!(
-        e[0].message.contains("module top")
-            && e[0].message.contains("word.add")
-            && e[0].message.contains("with 3 operands"),
-        "{}",
-        e[0].message
-    );
-}

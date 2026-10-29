@@ -15,8 +15,8 @@
 //!
 //! Every node of an op carries the datapath region tag of the op. The module `logic`,
 //! `bits`, `select`, `state`, `hier`, `tristate`, `arith` (`add` of two operands, `sub`, `neg`),
-//! `cmp` and `shift` hold the rules by op family; multiply, divide, remainder and `add` of more
-//! than two operands are `SYN0101`.
+//! `cmp`, `shift`, `mul` (`mul`, `add` of more than two operands and the counter tree) and
+//! `div` (divide and remainder) hold the rules by op family.
 //!
 //! [`check::self_check`] compares the result with the reference evaluator on random patterns.
 
@@ -24,8 +24,10 @@ mod arith;
 mod bits;
 pub mod check;
 mod cmp;
+mod div;
 mod hier;
 mod logic;
+mod mul;
 mod select;
 mod shift;
 mod state;
@@ -39,7 +41,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{SYN0101, SYN0102, SYN0107};
+use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113};
 use crate::knobs::DatapathKnobs;
 use crate::matchlib::MatchLib;
 
@@ -104,6 +106,8 @@ pub(crate) struct ModState {
     pub(crate) b: BModuleId,
     /// The bits of `dontcare` that were lowered to 0.
     pub(crate) dontcare_bits: u64,
+    /// The bits of divides by the constant 0 that were lowered to 0.
+    pub(crate) div_zero_bits: u64,
     /// The placeholders of values that an op read before it was lowered.
     holders: BTreeMap<ValueId, Vec<Lit>>,
     /// The placeholders whose value exists, with the literal that replaces each. They are
@@ -288,6 +292,7 @@ impl<'a> Lowerer<'a> {
             w: wm,
             b,
             dontcare_bits: 0,
+            div_zero_bits: 0,
             holders: BTreeMap::new(),
             pending: Vec::new(),
             late: Vec::new(),
@@ -327,6 +332,16 @@ impl<'a> Lowerer<'a> {
                     "module {}: {} bits of dontcare were lowered to 0",
                     self.word.module_name(wm),
                     md.dontcare_bits
+                ),
+            ));
+        }
+        if md.div_zero_bits > 0 {
+            self.diags.push(Diagnostic::new(
+                SYN0113,
+                format!(
+                    "module {}: {} bits of a divide by the constant 0 were lowered to 0",
+                    self.word.module_name(wm),
+                    md.div_zero_bits
                 ),
             ));
         }
@@ -478,7 +493,12 @@ impl<'a> Lowerer<'a> {
             | OpKind::OrR
             | OpKind::XorR => one(self.lower_logic(md, op, kind)),
             OpKind::Add if self.word.op_args(op).len() == 2 => one(self.lower_addsub(md, op, kind)),
+            OpKind::Add => one(self.lower_add_n(md, op)),
             OpKind::Sub | OpKind::Neg => one(self.lower_addsub(md, op, kind)),
+            OpKind::Mul => one(self.lower_mul(md, op)),
+            OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
+                one(self.lower_div(md, op, kind))
+            }
             OpKind::Icmp => one(self.lower_icmp(md, op)),
             OpKind::Shl | OpKind::ShrU | OpKind::ShrS => one(self.lower_shift(md, op, kind)),
             OpKind::Mux => one(self.lower_mux(md, op)),

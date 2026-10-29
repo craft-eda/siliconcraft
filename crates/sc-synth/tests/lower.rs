@@ -1218,47 +1218,6 @@ fn region_tags_carried() {
 }
 
 #[test]
-fn unlowered_op_is_syn0101() {
-    let mut ir = WordIr::new();
-    let m = ir.add_module("top").unwrap();
-    let a = input(&mut ir, m, "a", 4);
-    let b = input(&mut ir, m, "b", 4);
-    let c = input(&mut ir, m, "c", 4);
-    let kinds = [
-        OpKind::Mul,
-        OpKind::DivU,
-        OpKind::DivS,
-        OpKind::ModU,
-        OpKind::ModS,
-    ];
-    for (i, k) in kinds.iter().enumerate() {
-        let v = nary(&mut ir, m, *k, &[a, b]);
-        output(&mut ir, m, &format!("o{i}"), v);
-    }
-    let v = nary(&mut ir, m, OpKind::Add, &[a, b, c]);
-    output(&mut ir, m, "sum3", v);
-    let e = lower_err(&ir);
-    assert_eq!(e.len(), 6, "{e:#?}");
-    assert!(e.iter().all(|d| d.code().as_str() == "SYN0101"));
-    assert_eq!(e[0].severity(), Severity::Error);
-    let names: Vec<&str> = kinds.iter().map(|k| k.name()).chain(["word.add"]).collect();
-    for (d, name) in e.iter().zip(names) {
-        let operands = if name == "word.add" {
-            "with 3 operands"
-        } else {
-            "with 2 operands"
-        };
-        assert!(
-            d.message.contains("module top")
-                && d.message.contains(name)
-                && d.message.contains(operands),
-            "{} / {name}",
-            d.message
-        );
-    }
-}
-
-#[test]
 fn comb_cycle_is_syn0107() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
