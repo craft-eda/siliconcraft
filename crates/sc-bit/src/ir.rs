@@ -1418,6 +1418,78 @@ impl BitIr {
         Ok(count)
     }
 
+    /// Resolves placeholders in one pass over all slots. Each pair is a placeholder and the
+    /// literal that takes its place: the placeholder is an `and` node of two constant 1
+    /// literals (made by `and(TRUE, TRUE)`), every use of it, complemented or not, becomes a
+    /// use of the literal, and the placeholder is killed. A literal that is itself a
+    /// placeholder of the list is followed. Unlike [`BitIr::replace_uses`], the slots of the
+    /// row that defines the literal are replaced too, so a register can read its own output.
+    /// Returns the number of uses replaced. Nothing changes on an error.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing placeholder, `BIT0101` when a placeholder
+    /// is not an `and` of two constant 1 literals, is listed twice, when a literal is not
+    /// valid in the module of its placeholder, or when the literals form a cycle of
+    /// placeholders.
+    pub fn resolve_placeholders(&mut self, pairs: &[(NodeId, Lit)]) -> Result<u32, Diagnostic> {
+        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+        for (holder, new) in pairs {
+            self.check_node(*holder)?;
+            let h = holder.raw();
+            let is_holder = *self.nodes.kind.get(h) == NodeKind::And
+                && *self.nodes.fanin.get(h) == [Lit::TRUE.raw(); 2];
+            if h == 0 || !is_holder {
+                return Err(bit0101(format!("{holder} is not a placeholder")));
+            }
+            self.check_lit(BModuleId::new(*self.nodes.module.get(h)), *new)?;
+            if map.insert(h, new.raw()).is_some() {
+                return Err(bit0101(format!("{holder} is listed twice")));
+            }
+        }
+        // Follow a literal that is a placeholder itself, at most once per entry.
+        let mut resolved: BTreeMap<u32, u32> = BTreeMap::new();
+        for (&h, &raw) in &map {
+            let mut cur = raw;
+            for _ in 0..=map.len() {
+                match map.get(&(cur >> 1)) {
+                    Some(&next) => cur = next ^ (cur & 1),
+                    None => break,
+                }
+            }
+            if map.contains_key(&(cur >> 1)) {
+                return Err(bit0101(format!(
+                    "{} is in a cycle of placeholders",
+                    NodeId::new(h)
+                )));
+            }
+            resolved.insert(h, cur);
+        }
+        let hits: Vec<Slot> = self
+            .slots()
+            .filter(|&s| {
+                let v = self.read(s);
+                v != NONE && resolved.contains_key(&(v >> 1))
+            })
+            .collect();
+        let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        let mut rows = Vec::new();
+        for s in hits {
+            let u = self.read(s);
+            let new = resolved[&(u >> 1)];
+            self.write_raw(s, new ^ (u & 1));
+            if let Slot::Fanin(i, _) = s {
+                rows.push(i);
+            }
+        }
+        for i in rows {
+            self.sort_fanin(i);
+        }
+        for &h in resolved.keys() {
+            self.nodes.alive.set(h, false);
+        }
+        Ok(count)
+    }
+
     /// The row that defines the output node `n`, if any.
     fn owner_of(&self, n: u32) -> Option<Owner> {
         let first = self.nodes.fanin.get(n)[0];

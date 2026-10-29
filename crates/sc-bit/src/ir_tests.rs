@@ -853,3 +853,59 @@ fn seq_names_are_stored() {
     assert_eq!(ir.str(ir.seq_name(l)), "hold[3]");
     assert_eq!(ir.str(ir.seq_name(g)), "icg");
 }
+
+#[test]
+fn resolve_placeholders_reaches_the_defining_row() {
+    // A flop whose enable is its own complement: the placeholder of the enable is replaced by
+    // `!q`, a literal of the row that reads it. `replace_uses` would skip that row.
+    let (mut ir, m, [clk, d, _]) = base();
+    let holder = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: Some(holder),
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, q) = ir.dff(m, spec, "q", None).unwrap();
+    // A gate that reads the complemented placeholder.
+    let g = ir.and(m, holder.not(), d, None).unwrap();
+    ir.add_output(m, "g", 0, g).unwrap();
+    let n = ir
+        .resolve_placeholders(&[(holder.node(), q.not())])
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(ir.seq_info(seq).en, Some(q.not()));
+    assert!(!ir.is_alive(holder.node()));
+    // `!holder` became `q`; the fanins stay sorted.
+    let [x, y] = ir.fanins(g.node());
+    assert!(x <= y && (x == q || y == q));
+}
+
+#[test]
+fn resolve_placeholders_refuses_what_is_not_a_placeholder() {
+    let (mut ir, m, [a, b, _]) = base();
+    let gate = ir.and(m, a, b, None).unwrap();
+    let e = ir.resolve_placeholders(&[(gate.node(), a)]).unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    assert!(e.message.contains("not a placeholder"), "{}", e.message);
+    let h = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let e = ir
+        .resolve_placeholders(&[(h.node(), a), (h.node(), b)])
+        .unwrap_err();
+    assert!(e.message.contains("listed twice"), "{}", e.message);
+    // Two placeholders that point at each other.
+    let h2 = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let e = ir
+        .resolve_placeholders(&[(h.node(), h2), (h2.node(), h)])
+        .unwrap_err();
+    assert!(e.message.contains("cycle"), "{}", e.message);
+    // Nothing changed.
+    assert!(ir.is_alive(h.node()) && ir.is_alive(h2.node()));
+    // A chain resolves to the end of it.
+    let n = ir.and(m, h, a, None).unwrap();
+    ir.resolve_placeholders(&[(h.node(), h2.not()), (h2.node(), b)])
+        .unwrap();
+    let [x, y] = ir.fanins(n.node());
+    assert!([x, y].contains(&b.not()) && [x, y].contains(&a));
+}

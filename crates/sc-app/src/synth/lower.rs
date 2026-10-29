@@ -175,7 +175,8 @@ command = "synth.lower"
         .with_see_also(&["synth.elaborate", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
-            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0303", "SYN0304",
+            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0112",
+            "SYN0303", "SYN0304",
             "CHK0001",
         ])
         .with_undoable(true)

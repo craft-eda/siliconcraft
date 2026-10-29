@@ -102,6 +102,9 @@ pub(crate) struct ModState {
     pub(crate) dontcare_bits: u64,
     /// The placeholders of values that an op read before it was lowered.
     holders: BTreeMap<ValueId, Vec<Lit>>,
+    /// The placeholders whose value exists, with the literal that replaces each. They are
+    /// resolved in one pass at the end of the module.
+    pending: Vec<(sc_bit::NodeId, Lit)>,
     /// The data inputs that are set at the end.
     pub(crate) late: Vec<state::Late>,
     /// The tri-state bits of the values that have some.
@@ -142,15 +145,14 @@ pub(crate) struct Lowerer<'a> {
 /// # Errors
 /// All the diagnostics, notes included, when any is an error: `SYN0101` for an op that has no
 /// lowering, `SYN0103` and `SYN0105` for tri-state drivers, `SYN0106` for an instance of a
-/// module with a tri-state port, `SYN0107` for ops that cannot be ordered, `SYN0108` for a
+/// module with a tri-state port, `SYN0107` for ops that cannot be ordered, `SYN0108`, `SYN0111` and `SYN0112` for a
 /// library module that does not match the library, and the builder errors of the Bit IR.
 pub fn lower(
     word: &WordIr,
     libs: &LibSet,
     lib: &MatchLib,
-    opts: &LowerOpts,
+    _opts: &LowerOpts,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let _ = opts;
     let mut l = Lowerer::new(word, libs, lib);
     for m in l.module_order() {
         l.lower_module(m);
@@ -260,15 +262,12 @@ impl<'a> Lowerer<'a> {
     /// Records the literals of `v` and replaces its placeholders.
     fn set(&mut self, md: &mut ModState, v: ValueId, lits: Vec<Lit>) {
         if let Some(holder) = md.holders.remove(&v) {
-            for (old, new) in holder.iter().zip(&lits) {
-                let step = self
-                    .bit
-                    .replace_uses(*old, *new)
-                    .and_then(|_| self.bit.kill_node(old.node()));
-                if let Err(e) = step {
-                    self.error(e);
-                }
-            }
+            md.pending.extend(
+                holder
+                    .iter()
+                    .zip(&lits)
+                    .map(|(old, new)| (old.node(), *new)),
+            );
         }
         if let Some(slot) = self.vals.get_mut(v.index()) {
             *slot = Some(lits);
@@ -285,6 +284,7 @@ impl<'a> Lowerer<'a> {
             b,
             dontcare_bits: 0,
             holders: BTreeMap::new(),
+            pending: Vec::new(),
             late: Vec::new(),
             tri: BTreeMap::new(),
             tri_ops: Vec::new(),
@@ -305,6 +305,10 @@ impl<'a> Lowerer<'a> {
             .collect();
         self.lower_body(&mut md, &body);
         self.set_data(&mut md);
+        let pending = std::mem::take(&mut md.pending);
+        if let Err(e) = self.bit.resolve_placeholders(&pending) {
+            self.error(e);
+        }
         for op in &ops {
             if self.word.op_kind(*op) == OpKind::Output {
                 self.lower_output(&mut md, *op);

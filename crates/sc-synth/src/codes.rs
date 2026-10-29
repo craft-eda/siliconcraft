@@ -29,12 +29,16 @@ pub const SYN0105: Code = Code::error("SYN0105");
 pub const SYN0106: Code = Code::error("SYN0106");
 /// The ops of a module cannot be ordered.
 pub const SYN0107: Code = Code::error("SYN0107");
-/// A library module does not match the loaded library.
+/// A library module names a cell that the loaded library does not have.
 pub const SYN0108: Code = Code::error("SYN0108");
 /// The design has no Word IR to lower.
 pub const SYN0109: Code = Code::error("SYN0109");
 /// The design has no library set to lower with.
 pub const SYN0110: Code = Code::error("SYN0110");
+/// A library module has a port that the cell has no pin for.
+pub const SYN0111: Code = Code::error("SYN0111");
+/// A port of a library module is wider than one bit.
+pub const SYN0112: Code = Code::error("SYN0112");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).
@@ -107,7 +111,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0102,
         summary: "dontcare lowered to 0",
-        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. A later pass may not change the bit, and the self-check compares the care bits only. Severity: note.",
+        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
     },
     CodeInfo {
         code: SYN0103,
@@ -131,8 +135,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0108,
-        summary: "a library module does not match the loaded library",
-        explanation: "A module of the Word IR stands for a library cell, and the loaded library set has no cell of that name, or the cell has no pin of the name of a port of the module, or a port is wider than one bit. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+        summary: "a library module names a cell that the library does not have",
+        explanation: "A module of the Word IR stands for a library cell, and the loaded library set has no cell of that name. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance and the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0111,
+        summary: "a library module has a port that the cell has no pin for",
+        explanation: "A module of the Word IR stands for a library cell, and a port of the module has the name of no pin of the cell in the loaded library set. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0112,
+        summary: "a port of a library module is wider than one bit",
+        explanation: "A module of the Word IR stands for a library cell, and one of its ports is wider than one bit. A pin of a cell is one bit, and a fixed cell of the Bit IR binds one literal to each pin. The Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
     },
     CodeInfo {
         code: SYN0109,

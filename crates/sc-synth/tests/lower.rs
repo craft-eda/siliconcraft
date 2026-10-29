@@ -941,10 +941,10 @@ fn library_cell_instance_is_fixed_cell() {
 
 #[test]
 fn library_module_that_does_not_match_is_syn0108() {
-    let build_with = |cell_name: &str, port: &str| {
+    let build_with = |cell_name: &str, port: &str, width: u32| {
         let mut ir = WordIr::new();
         let cell = ir.add_library_module(cell_name).unwrap();
-        let c_clk = input(&mut ir, cell, port, 1);
+        let c_clk = input(&mut ir, cell, port, width);
         ir.add_op(
             cell,
             OpSpec::LibraryOutput {
@@ -957,7 +957,7 @@ fn library_module_that_does_not_match_is_syn0108() {
         )
         .unwrap();
         let top = ir.add_module("top").unwrap();
-        let clk = input(&mut ir, top, "clk", 1);
+        let clk = input(&mut ir, top, "clk", width);
         let u = ir
             .add_op(
                 top,
@@ -973,8 +973,9 @@ fn library_module_that_does_not_match_is_syn0108() {
         output_of(&mut ir, top, "y", u);
         ir
     };
-    let e = lower_err(&build_with(DLCLKP, "BOGUS"));
-    assert_eq!(codes(&e), ["SYN0108"]);
+    // One code for each condition: no pin, no cell, a port wider than one bit.
+    let e = lower_err(&build_with(DLCLKP, "BOGUS", 1));
+    assert_eq!(codes(&e), ["SYN0111"]);
     assert!(
         e[0].message.contains("icg")
             && e[0].message.contains("\"BOGUS\"")
@@ -982,9 +983,20 @@ fn library_module_that_does_not_match_is_syn0108() {
         "{}",
         e[0].message
     );
-    let e = lower_err(&build_with("no_such_cell", "CLK"));
+    let e = lower_err(&build_with("no_such_cell", "CLK", 1));
     assert_eq!(codes(&e), ["SYN0108"]);
-    assert!(e[0].message.contains("no such cell"), "{}", e[0].message);
+    assert!(
+        e[0].message.contains("no such cell") && e[0].message.contains("no_such_cell"),
+        "{}",
+        e[0].message
+    );
+    let e = lower_err(&build_with(DLCLKP, "CLK", 2));
+    assert_eq!(codes(&e), ["SYN0112"]);
+    assert!(
+        e[0].message.contains("\"CLK\"") && e[0].message.contains("one bit"),
+        "{}",
+        e[0].message
+    );
 }
 
 // ---- tri-state --------------------------------------------------------------------------------
@@ -1362,6 +1374,206 @@ fn lower_is_deterministic() {
     assert_eq!(names, ["leaf", "top"]);
 }
 
+// ---- state that reads its own output ----------------------------------------------------------
+
+#[test]
+fn register_enabled_by_its_own_complement() {
+    // q <= !q while !q: the enable and the data are the complement of the output.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let zero = konst(&mut ir, m, 1, 0);
+    let e = input(&mut ir, m, "e", 1);
+    let q = reg(&mut ir, m, "q", clk, zero, Some(e), None);
+    let nq = nary(&mut ir, m, OpKind::Not, &[q]);
+    let op = ir.value_op(q);
+    ir.set_arg(op, 1, nq).unwrap();
+    ir.set_arg(op, 2, nq).unwrap();
+    output(&mut ir, m, "q", q);
+    let l = lowered(&ir);
+    let qlit = l.map.get(q).unwrap()[0];
+    let info = dff_info(&l.bit, qlit);
+    assert_eq!(info.en, Some(qlit.not()));
+    assert_eq!(info.data, qlit.not());
+    // No placeholder is left.
+    let top = module(&l.bit, "top");
+    assert_eq!(l.bit.nodes_of(top).len(), 3);
+}
+
+#[test]
+fn clock_gate_enabled_by_its_own_output() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let te = input(&mut ir, m, "te", 1);
+    let cg = ir
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "cg",
+                clk,
+                en,
+                te,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let g = value(&ir, cg);
+    ir.set_arg(cg, 1, g).unwrap();
+    output(&mut ir, m, "g", g);
+    let l = lowered(&ir);
+    let glit = l.map.get(g).unwrap()[0];
+    assert_eq!(dff_info(&l.bit, glit).en, Some(glit));
+}
+
+#[test]
+fn instance_that_reads_its_own_output() {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let clk = input(&mut ir, leaf, "clk", 1);
+    let x = input(&mut ir, leaf, "x", 1);
+    let r = reg(&mut ir, leaf, "r", clk, x, None, None);
+    output(&mut ir, leaf, "y", r);
+    let top = ir.add_module("top").unwrap();
+    let tclk = input(&mut ir, top, "clk", 1);
+    let t = input(&mut ir, top, "t", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[tclk, t],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let y = value(&ir, u);
+    ir.set_arg(u, 1, y).unwrap();
+    output(&mut ir, top, "y", y);
+    let l = lowered(&ir);
+    let tb = module(&l.bit, "top");
+    let inst = l.bit.insts_of(tb)[0];
+    assert_eq!(l.bit.inst_inputs(inst)[1], l.map.get(y).unwrap()[0]);
+}
+
+// ---- the self-check compares the outputs of the cut -------------------------------------------
+
+#[test]
+fn self_check_finds_a_wrong_port_bit_order() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 2);
+    output(&mut ir, m, "y", a);
+    let mut l = lowered(&ir);
+    // Bit 0 of the port reads bit 1 of `a`. No Word IR value changes: only the port is wrong.
+    let a0 = l.map.get(a).unwrap()[0];
+    let a1 = l.map.get(a).unwrap()[1];
+    l.bit.replace_uses(a0, a1).unwrap();
+    let found = self_check(&ir, &l, 4, 7).unwrap();
+    assert_eq!(codes(&found), ["CHK0001"]);
+    assert!(
+        found[0].message.contains("synth.lower") && found[0].message.contains("output port y[0]"),
+        "{}",
+        found[0].message
+    );
+}
+
+/// A register `q` with an asynchronous reset `rst = a & b` to 0, and an enable `e`.
+fn reset_design() -> (WordIr, ValueId, [ValueId; 3]) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let a = input(&mut ir, m, "a", 1);
+    let b = input(&mut ir, m, "b", 1);
+    let e = input(&mut ir, m, "e", 1);
+    let f = input(&mut ir, m, "f", 1);
+    let d = input(&mut ir, m, "d", 1);
+    let rst = nary(&mut ir, m, OpKind::And, &[a, b]);
+    let zero = konst(&mut ir, m, 1, 0);
+    let q = reg(
+        &mut ir,
+        m,
+        "q",
+        clk,
+        d,
+        Some(e),
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: zero,
+        }),
+    );
+    output(&mut ir, m, "q", q);
+    (ir, q, [rst, e, f])
+}
+
+#[test]
+fn self_check_finds_a_swapped_reset_polarity() {
+    let (ir, q, [rst, _, _]) = reset_design();
+    let mut l = lowered(&ir);
+    let top = module(&l.bit, "top");
+    // Every use of the reset reads its complement now.
+    let g = l.map.get(rst).unwrap()[0];
+    let flipped = l.bit.xor(top, g, Lit::TRUE, None).unwrap();
+    l.bit.replace_uses(g, flipped).unwrap();
+    let info = dff_info(&l.bit, l.map.get(q).unwrap()[0]);
+    assert_eq!(info.async_ctrl.map(|c| c.0), Some(flipped));
+    let found = self_check(&ir, &l, 4, 7).unwrap();
+    assert_eq!(codes(&found), ["CHK0001"]);
+    assert!(
+        found[0].message.contains("next state of q bit 0"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn self_check_finds_a_wrong_enable() {
+    let (ir, q, [_, e, f]) = reset_design();
+    let mut l = lowered(&ir);
+    let (e_lit, f_lit) = (l.map.get(e).unwrap()[0], l.map.get(f).unwrap()[0]);
+    l.bit.replace_uses(e_lit, f_lit).unwrap();
+    let info = dff_info(&l.bit, l.map.get(q).unwrap()[0]);
+    assert_eq!(info.en, Some(f_lit));
+    let found = self_check(&ir, &l, 4, 7).unwrap();
+    assert_eq!(codes(&found), ["CHK0001"]);
+    assert!(
+        found[0].message.contains("next state of q bit 0"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn wide_one_hot_select_is_exercised() {
+    // A 16-way select that is a free input: random patterns are one-hot once in 4096.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let sel = input(&mut ir, m, "sel", 16);
+    let d: Vec<ValueId> = (0..16)
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 1))
+        .collect();
+    let op = ir
+        .add_op(m, OpSpec::OnehotMux { sel, data: &d }, None, None)
+        .unwrap();
+    output_of(&mut ir, m, "y", op);
+    let mut l = lowered(&ir);
+    // One data bit is read in place of another: only a one-hot select shows it.
+    let (d3, d4) = (l.map.get(d[3]).unwrap()[0], l.map.get(d[4]).unwrap()[0]);
+    l.bit.replace_uses(d3, d4).unwrap();
+    let found = self_check(&ir, &l, 1, 7).unwrap();
+    // The value and the port both differ.
+    assert_eq!(codes(&found), ["CHK0001", "CHK0001"]);
+    assert!(
+        found.iter().any(|d| d.message.contains("output port y[0]")),
+        "{found:?}"
+    );
+}
+
 // ---- the self-check can fail ------------------------------------------------------------------
 
 #[test]
@@ -1378,7 +1590,8 @@ fn self_check_finds_a_wrong_lowering() {
     let a0 = l.map.get(a).unwrap()[0];
     l.bit.set_fanin(and, 0, a0.not()).unwrap();
     let found = self_check(&ir, &l, 4, 7).unwrap();
-    assert_eq!(codes(&found), ["CHK0001"]);
+    // The value and the port that it drives both differ.
+    assert_eq!(codes(&found), ["CHK0001", "CHK0001"]);
     assert!(
         found[0].message.contains("synth.lower")
             && found[0].message.contains("module top")

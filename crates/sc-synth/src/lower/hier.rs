@@ -5,12 +5,12 @@
 //! gives one literal per output bit. A library module is a cell of the loaded library: the
 //! instance is a fixed cell whose pins are named by their index in the master.
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_bit::Lit;
 use sc_db::library::Master;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId};
 
-use crate::codes::{SYN0106, SYN0108};
+use crate::codes::{SYN0106, SYN0108, SYN0111, SYN0112};
 
 use super::{Lowerer, ModState, R};
 
@@ -58,19 +58,19 @@ impl Lowerer<'_> {
     }
 
     /// The pin index in `master` of the library port `port`, or why there is none.
-    fn cell_pin(&self, master: &Master, port: OpId) -> Result<u16, String> {
+    fn cell_pin(&self, master: &Master, port: OpId) -> Result<u16, (Code, String)> {
         let pname = self.word.str(StrId::new(self.word.op_attr(port)[0]));
         let results = self.word.op_results(port);
         let one_bit = results.len() == 1 && self.word.value_width(ValueId::new(results.start)) == 1;
         if !one_bit {
-            return Err(format!("the port {pname:?} is not one bit wide"));
+            return Err((SYN0112, format!("the port {pname:?} is not one bit wide")));
         }
         master
             .pins
             .iter()
             .position(|p| p.name == pname)
             .and_then(|i| u16::try_from(i).ok())
-            .ok_or_else(|| format!("the cell has no pin {pname:?}"))
+            .ok_or_else(|| (SYN0111, format!("the cell has no pin {pname:?}")))
     }
 
     /// An instance of a library module: a fixed cell.
@@ -83,14 +83,17 @@ impl Lowerer<'_> {
     ) -> R<Vec<Vec<Lit>>> {
         let dp = self.word.op_dp_region(op);
         let cell_name = self.word.module_name(callee).to_owned();
-        let bad = |what: String| {
+        let bad = |code, what: String| {
             Diagnostic::new(
-                SYN0108,
+                code,
                 format!("instance {name:?} of library cell {cell_name:?}: {what}"),
             )
         };
         let Some(cell) = self.libs.cell(&cell_name) else {
-            return Err(bad("the loaded library set has no such cell".to_owned()));
+            return Err(bad(
+                SYN0108,
+                "the loaded library set has no such cell".to_owned(),
+            ));
         };
         let master = self.libs.master(cell);
         let mut in_pins = Vec::new();
@@ -101,7 +104,10 @@ impl Lowerer<'_> {
                 OpKind::Output => &mut out_pins,
                 _ => continue,
             };
-            list.push(self.cell_pin(master, *port).map_err(bad)?);
+            list.push(
+                self.cell_pin(master, *port)
+                    .map_err(|(code, what)| bad(code, what))?,
+            );
         }
         let args = self.word.op_args(op);
         let mut inputs = Vec::with_capacity(in_pins.len());

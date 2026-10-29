@@ -26,6 +26,13 @@ impl Patterns {
         }
     }
 
+    /// Patterns from `rows`, input after input, `words` words each. `None` when `rows` does
+    /// not hold a whole number of inputs of `words` words, or `words` is 0.
+    #[must_use]
+    pub fn from_rows(words: u32, rows: Vec<u64>) -> Option<Patterns> {
+        (words > 0 && rows.len().is_multiple_of(words as usize)).then_some(Patterns { words, rows })
+    }
+
     /// The number of inputs (rows).
     #[must_use]
     pub fn inputs(&self) -> u32 {
@@ -98,6 +105,15 @@ mod tests {
         // before each output; its first two outputs are these.
         assert_eq!(mix(GOLDEN), 0xE220_A839_7B1D_CDAF);
         assert_eq!(mix(GOLDEN.wrapping_mul(2)), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    #[test]
+    fn rows_are_taken_as_given() {
+        let p = Patterns::from_rows(2, vec![1, 2, 3, 4]).unwrap();
+        assert_eq!((p.inputs(), p.words()), (2, 2));
+        assert_eq!(p.row(1), [3, 4]);
+        assert!(Patterns::from_rows(2, vec![1, 2, 3]).is_none());
+        assert!(Patterns::from_rows(0, vec![]).is_none());
     }
 
     #[test]
