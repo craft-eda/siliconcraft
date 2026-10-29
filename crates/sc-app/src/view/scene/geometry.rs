@@ -201,6 +201,40 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    fn io_pins(&mut self) -> Result<(), ViewError> {
+        let d = self.design;
+        for pin in 0..d.io_pins.len() {
+            charge(self.job, 1)?;
+            if !*d.io_pins.alive.get(pin) {
+                continue;
+            }
+            if *d.io_pins.status.get(pin) == PlaceStatus::Unplaced {
+                self.availability.omit(LayerKind::Pins, UNPLACED);
+                continue;
+            }
+            let shape = *d.io_pins.shape.get(pin);
+            if shape.lo.x == shape.hi.x || shape.lo.y == shape.hi.y {
+                self.availability.omit(LayerKind::Pins, MISSING_SHAPES);
+                continue;
+            }
+            let rect = oriented(
+                shape,
+                Point::default(),
+                *d.io_pins.at.get(pin),
+                *d.io_pins.orient.get(pin),
+            )?;
+            self.add(
+                LayerKind::Pins,
+                Some(ObjectId {
+                    kind: ObjectKind::IoPin,
+                    raw: pin,
+                }),
+                rect,
+                0,
+            )?;
+        }
+        Ok(())
+    }
     fn rows(&mut self) -> Result<(), ViewError> {
         let d = self.design;
         for row in 0..d.rows.len() {
@@ -404,6 +438,7 @@ pub(super) fn enumerate(
     p.rows()?;
     p.instances()?;
     p.pins()?;
+    p.io_pins()?;
     for id in 0..d.blockages.len() {
         charge(job, 1)?;
         if *d.blockages.alive.get(id) {

@@ -435,6 +435,279 @@ fn tiles_use_instance_and_pin_geometry_for_all_orientations() {
     assert_eq!(row.coordinates, [0, 20, 20, 30]);
 }
 
+#[allow(clippy::unwrap_used, reason = "known-valid physical I/O fixture")]
+fn physical_io() -> Db {
+    use sc_core::geom::Orient;
+    use sc_db::{PlaceStatus, PortDir};
+    let mut db = Db::new();
+    db.configure_view_accounting(100_000);
+    let mut tx = db.begin();
+    let top = tx.add_module("top");
+    tx.set_top(Some(top)).unwrap();
+    let port = tx.add_port(top, "external", None, PortDir::Input).unwrap();
+    for (i, orient) in [
+        Orient::N,
+        Orient::S,
+        Orient::E,
+        Orient::W,
+        Orient::FN,
+        Orient::FS,
+        Orient::FE,
+        Orient::FW,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pin = tx.add_io_pin(port).unwrap();
+        tx.set_io_pin_shape(pin, None, rect(-2, -1, 4, 3)).unwrap();
+        tx.place_io_pin(
+            pin,
+            Point {
+                x: 20 + i32::try_from(i).unwrap() * 20,
+                y: 20,
+            },
+            orient,
+            if i % 2 == 0 {
+                PlaceStatus::Placed
+            } else {
+                PlaceStatus::Fixed
+            },
+        )
+        .unwrap();
+    }
+    let _ = tx.commit("physical I/O");
+    db
+}
+
+#[test]
+fn physical_io_tiles_keep_ids_and_oriented_offsets_through_clipping() {
+    use sc_view::{ObjectId, ObjectKind};
+    let db = physical_io();
+    let before = db.snapshot();
+    let limits = Limits::default();
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+    let job = Job::new(None);
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
+    let mut query = TileQuery {
+        lease: lease.id,
+        key: lease.key,
+        rect: rect(0, 0, 200, 40),
+        lod: 3,
+        layers: vec![LayerKind::Pins],
+        max_records: 100,
+    };
+    let reply = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(reply.tile.records.len(), 8);
+    assert_eq!(reply.metadata.data.unavailable_layers, []);
+    for (i, expected) in [
+        [18, 19, 24, 23],
+        [36, 17, 42, 21],
+        [59, 16, 63, 22],
+        [77, 18, 81, 24],
+        [96, 19, 102, 23],
+        [118, 17, 124, 21],
+        [137, 16, 141, 22],
+        [159, 18, 163, 24],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = &reply.tile.records[i];
+        assert_eq!(record.layer, LayerKind::Pins);
+        assert_eq!(
+            record.object,
+            Some(ObjectId {
+                kind: ObjectKind::IoPin,
+                raw: u32::try_from(i).unwrap(),
+            })
+        );
+        assert_eq!(record.coordinates, expected);
+        assert_eq!(record.value, RecordValue::Rectangle);
+    }
+    assert!(!reply.metadata.truncated);
+    query.rect = rect(20, 20, 22, 22);
+    let clipped = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(clipped.tile.records.len(), 1);
+    assert_eq!(clipped.tile.records[0].object, reply.tile.records[0].object);
+    assert_eq!(clipped.tile.records[0].coordinates, [20, 20, 22, 22]);
+    query.rect = rect(24, 0, 36, 40);
+    let touching = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(touching.tile.records, []);
+    assert_eq!(touching.metadata.data.unavailable_layers, []);
+    query.rect = rect(0, 30, 200, 40);
+    let offscreen = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(offscreen.tile.records, []);
+    query.rect = rect(0, 0, 200, 40);
+    query.layers = vec![LayerKind::Instances];
+    let hidden = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(hidden.tile.records, []);
+    assert_eq!(db.snapshot().epoch, before.epoch);
+    assert!(db.snapshot().design.content_eq(&before.design));
+}
+
+#[test]
+fn physical_io_tiles_report_exact_omissions_and_ignore_deleted_shapes() {
+    use sc_core::{geom::Orient, id::PortId};
+    use sc_db::{PlaceStatus, PortDir};
+    // Missing omission branches, or treating a deleted shape as live, breaks this test.
+    for (case, expected_reason) in [
+        (0, ""),
+        (1, "unplaced objects have no geometry"),
+        (2, "pin shapes are unavailable"),
+        (3, "pin shapes are unavailable"),
+    ] {
+        for partial in [false, true] {
+            let mut db = if partial { physical_io() } else { Db::new() };
+            db.configure_view_accounting(100_000);
+            let mut tx = db.begin();
+            let port = if partial {
+                PortId::new(0)
+            } else {
+                let top = tx.add_module("top");
+                tx.set_top(Some(top)).unwrap();
+                tx.add_port(top, "external", None, PortDir::Input).unwrap()
+            };
+            let pin = tx.add_io_pin(port).unwrap();
+            if case <= 1 {
+                tx.set_io_pin_shape(pin, None, rect(-2, -1, 4, 3)).unwrap();
+            } else if case == 3 {
+                tx.set_io_pin_shape(pin, None, rect(1, 2, 1, 5)).unwrap();
+            }
+            if case != 1 {
+                tx.place_io_pin(pin, Point { x: 20, y: 20 }, Orient::N, PlaceStatus::Fixed)
+                    .unwrap();
+            }
+            if case == 0 {
+                tx.delete_io_pin(pin).unwrap();
+            }
+            let _ = tx.commit("physical I/O omissions");
+            let before = db.snapshot();
+            let limits = Limits::default();
+            let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+            let job = Job::new(None);
+            let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
+            if !partial {
+                // Each pass visits both the design and its omitted or deleted I/O row.
+                assert_eq!(job.progress().done, 4);
+            }
+            let query = TileQuery {
+                lease: lease.id,
+                key: lease.key,
+                rect: rect(0, 0, 200, 40),
+                lod: 3,
+                layers: vec![LayerKind::Pins],
+                max_records: 100,
+            };
+            let reply = index.tile(&catalog, &query, &limits, &job).unwrap();
+            assert_eq!(reply.tile.records.len(), if partial { 8 } else { 0 });
+            assert!(
+                reply
+                    .tile
+                    .records
+                    .iter()
+                    .all(|r| r.object.unwrap().raw < pin.raw())
+            );
+            let omissions = &reply.metadata.data.unavailable_layers;
+            if expected_reason.is_empty() {
+                assert_eq!(omissions, &[]);
+            } else {
+                assert_eq!(omissions.len(), 1);
+                assert_eq!(omissions[0].layer, LayerKind::Pins);
+                assert_eq!(omissions[0].reason, expected_reason);
+                assert_eq!(omissions[0].partial, partial);
+            }
+            assert!(!reply.metadata.truncated);
+            assert_eq!(db.snapshot().epoch, before.epoch);
+            assert!(db.snapshot().design.content_eq(&before.design));
+        }
+    }
+}
+
+#[test]
+fn physical_io_tiles_charge_visits_and_release_failed_build_credit() {
+    let db = physical_io();
+    let before = db.snapshot();
+    let limits = Limits::default();
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+    let budget = catalog.budget();
+    let baseline = budget.available_bytes();
+    // First pass and second-pass insertion must both charge physical I/O work.
+    for work in [1, 10, 30] {
+        let error = SceneIndex::build(
+            &catalog,
+            lease.id,
+            lease.key,
+            &limits,
+            &Job::new(Some(work)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "view query work exhausted");
+        assert_eq!(budget.available_bytes(), baseline);
+    }
+    let cancelled = Job::new(None);
+    cancelled.cancel();
+    let error = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &cancelled).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.message, "view query cancelled");
+    assert_eq!(budget.available_bytes(), baseline);
+    let held = budget.reserve(baseline).unwrap();
+    let error =
+        SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "view byte budget exhausted");
+    drop(held);
+    assert_eq!(budget.available_bytes(), baseline);
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap();
+    let indexed = budget.available_bytes();
+    let query = TileQuery {
+        lease: lease.id,
+        key: lease.key,
+        rect: rect(0, 0, 200, 40),
+        lod: 3,
+        layers: vec![LayerKind::Pins],
+        max_records: 100,
+    };
+    let error = index
+        .tile(&catalog, &query, &limits, &cancelled)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.message, "view query cancelled");
+    assert_eq!(budget.available_bytes(), indexed);
+    drop(index);
+    assert_eq!(budget.available_bytes(), baseline);
+    assert_eq!(db.snapshot().epoch, before.epoch);
+    assert!(db.snapshot().design.content_eq(&before.design));
+}
+
+#[test]
+fn physical_io_tiles_refuse_transformed_coordinate_overflow() {
+    use sc_core::{geom::Orient, id::IoPinId};
+    use sc_db::PlaceStatus;
+    let mut db = physical_io();
+    let mut tx = db.begin();
+    tx.place_io_pin(
+        IoPinId::new(0),
+        Point { x: i32::MAX, y: 0 },
+        Orient::N,
+        PlaceStatus::Fixed,
+    )
+    .unwrap();
+    let _ = tx.commit("physical I/O coordinate limit");
+    let before = db.snapshot();
+    let limits = Limits::default();
+    let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+    let budget = catalog.budget();
+    let baseline = budget.available_bytes();
+    let error =
+        SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "scene coordinate exceeds signed DBU range");
+    assert_eq!(budget.available_bytes(), baseline);
+    assert_eq!(db.snapshot().epoch, before.epoch);
+    assert!(db.snapshot().design.content_eq(&before.design));
+}
+
 #[test]
 fn missing_core_is_reported_without_hiding_the_die() {
     let mut db = Db::new();
