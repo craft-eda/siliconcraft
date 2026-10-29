@@ -197,57 +197,67 @@ mod tests {
         Ok(())
     }
 
-    /// The diagnostics that the driver makes errors in the default compat mode and the worker
-    /// leaves as warnings: (slang code, driver option), read from `CompatSettings.cpp` and
-    /// `scripts/diagnostics.txt` of slang 12.1. `Redefinition` and `RedefinitionDifferentType`
-    /// are errors in the worker too and are not listed.
-    const WNO_ERROR: [(&str, &str); 39] = [
-        ("BadProceduralForce", "bad-procedural-force"),
-        ("BareAssociativePattern", "nonstandard-bare-assoc-pattern"),
-        ("CannotIndexScalar", "cannot-index-scalar"),
-        ("ClockVarTargetAssign", "clockvar-target-assign"),
-        ("ConcatWithStringInt", "string-int-concat"),
-        ("CrossIdentInBinsof", "cross-ident-in-binsof"),
-        ("DigitsLeadingUnderscore", "literal-leading-underscore"),
-        ("DPIPureTask", "dpi-pure-task"),
-        ("DuplicateDefinition", "duplicate-definition"),
-        ("DynamicNotProcedural", "dynamic-non-procedural"),
-        ("ForeachCallExpr", "foreach-call-expr"),
-        ("FormatEmptyArg", "format-empty-arg"),
-        ("FormatTooManyArgs", "format-too-many-args"),
-        (
-            "ImplicitNamedPortTypeMismatch",
-            "implicit-port-type-mismatch",
-        ),
-        ("IndexOOB", "index-oob"),
-        ("InitializerRequired", "initializer-required"),
-        ("MemberImplNotFound", "member-impl-not-found"),
-        ("MisplacedTrailingSeparator", "misplaced-trailing-separator"),
-        ("MixedVarAssigns", "mixed-var-assigns"),
-        ("MultipleAlwaysAssigns", "multiple-always-assigns"),
-        ("MultipleContAssigns", "multiple-cont-assigns"),
-        ("NonstandardConstraintBlock", "nonstandard-constraint-block"),
-        (
-            "NonstandardHierarchicalCross",
-            "nonstandard-hierarchical-cross",
-        ),
-        ("NonstandardInside", "nonstandard-inside"),
-        ("NonstandardStringConcat", "nonstandard-string-concat"),
-        ("PackageImportInClass", "package-import-in-class"),
-        ("ParameterDoesNotExist", "undefined-param-override"),
-        ("QualifiersOnOutOfBlock", "qualifiers-on-out-of-block"),
-        ("RangeOOB", "range-oob"),
-        ("RangeSelectReversed", "range-select-reversed"),
-        ("RangeWidthOOB", "range-width-oob"),
-        ("RefArgAutomaticFunc", "ref-arg-automatic"),
-        ("RefArgForkJoin", "ref-arg-in-fork-join"),
-        ("SolveBeforeDisallowed", "nested-solve-before"),
-        ("SpecifyPathConditionExpr", "specify-condition-expr"),
-        ("SplitDistWeightOp", "split-distweight-op"),
-        ("StringConstraintExpr", "string-in-constraint"),
-        ("UnknownSystemName", "unknown-sys-name"),
-        ("VirtualArgNameMismatch", "virtual-arg-name-mismatch"),
+    /// The slang commit that `WNO_ERROR` was read from. A new pin fails `check_pin` until the
+    /// table is read again from `CompatSettings.cpp` and `scripts/diagnostics.txt`.
+    const TABLE_COMMIT: &str = "42710c788ce76cd08ce2080773e0b8286c428a05";
+
+    /// The driver options of the diagnostics that the driver makes errors in the default
+    /// compat mode and the worker leaves as warnings. The table was copied by hand from
+    /// `CompatSettings.cpp` and `scripts/diagnostics.txt` of slang 12.1 (`TABLE_COMMIT`).
+    /// `Redefinition` and `RedefinitionDifferentType` are errors in the worker too and are
+    /// not listed.
+    const WNO_ERROR: [&str; 39] = [
+        "bad-procedural-force",
+        "nonstandard-bare-assoc-pattern",
+        "cannot-index-scalar",
+        "clockvar-target-assign",
+        "string-int-concat",
+        "cross-ident-in-binsof",
+        "literal-leading-underscore",
+        "dpi-pure-task",
+        "duplicate-definition",
+        "dynamic-non-procedural",
+        "foreach-call-expr",
+        "format-empty-arg",
+        "format-too-many-args",
+        "implicit-port-type-mismatch",
+        "index-oob",
+        "initializer-required",
+        "member-impl-not-found",
+        "misplaced-trailing-separator",
+        "mixed-var-assigns",
+        "multiple-always-assigns",
+        "multiple-cont-assigns",
+        "nonstandard-constraint-block",
+        "nonstandard-hierarchical-cross",
+        "nonstandard-inside",
+        "nonstandard-string-concat",
+        "package-import-in-class",
+        "undefined-param-override",
+        "qualifiers-on-out-of-block",
+        "range-oob",
+        "range-select-reversed",
+        "range-width-oob",
+        "ref-arg-automatic",
+        "ref-arg-in-fork-join",
+        "nested-solve-before",
+        "specify-condition-expr",
+        "split-distweight-op",
+        "string-in-constraint",
+        "unknown-sys-name",
+        "virtual-arg-name-mismatch",
     ];
+
+    /// Fails unless the slang pin of `nix/slang.nix` is the commit of `WNO_ERROR`.
+    fn check_pin(slang_nix: &str) -> Result<(), String> {
+        if slang_nix.contains(&format!("rev = \"{TABLE_COMMIT}\"")) {
+            Ok(())
+        } else {
+            Err(format!(
+                "nix/slang.nix does not pin slang {TABLE_COMMIT}: read WNO_ERROR again for the new pin"
+            ))
+        }
+    }
 
     /// The cells of `page` that are exactly one code span, in the first column of a table row.
     fn first_cells(page: &str) -> Vec<String> {
@@ -293,7 +303,9 @@ mod tests {
         let rows: std::collections::BTreeSet<&str> = cells
             .iter()
             .map(String::as_str)
-            .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'))
+            .filter(|c| {
+                !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            })
             .collect();
         for m in &members {
             if !rows.contains(m.as_str()) {
@@ -343,8 +355,8 @@ mod tests {
             }
         }
 
-        // The severity options against the list read from the slang source.
-        let mut want: Vec<&str> = WNO_ERROR.iter().map(|(_, o)| *o).collect();
+        // The severity options against the table above.
+        let mut want: Vec<&str> = WNO_ERROR.to_vec();
         want.sort_unstable();
         let mut have = wno_error_names(page);
         have.sort_unstable();
@@ -364,6 +376,9 @@ mod tests {
         let page = page();
 
         if let Err(e) = check_rows(&request, &main, &page) {
+            panic!("{e}");
+        }
+        if let Err(e) = check_pin(&read("nix/slang.nix")) {
             panic!("{e}");
         }
         // The default flag of `CompilationOptions` that the worker keeps: nothing may replace
@@ -406,6 +421,18 @@ mod tests {
         );
         let e = check_rows(&request, &main, &no_row).unwrap_err();
         assert!(e.contains("xilinx"), "{e}");
+        // A new slang pin, and a stale row with digits or capitals in its name.
+        let nix = read("nix/slang.nix");
+        assert_eq!(check_pin(&nix), Ok(()));
+        let bumped = nix.replace(TABLE_COMMIT, "0000000000000000000000000000000000000000");
+        assert!(
+            check_pin(&bumped)
+                .unwrap_err()
+                .contains("read WNO_ERROR again")
+        );
+        let digits = page.replace("| `top` |", "| `top` |\n| `Max2` |");
+        let e = check_rows(&request, &main, &digits).unwrap_err();
+        assert!(e.contains("Max2"), "{e}");
         // A deleted and an altered -Wno-error option.
         let deleted = page.replace("`index-oob`, ", "");
         let e = check_rows(&request, &main, &deleted).unwrap_err();
