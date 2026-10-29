@@ -374,6 +374,12 @@ fn run(ir: &BitIr, m: BModuleId, lib: &MatchLib) -> Cover {
 /// Six inputs, two flops, `gates` AND and XOR gates over everything made so far, the last
 /// gates as outputs and random data inputs of the flops.
 fn random_circuit(seed: u64, gates: usize) -> (BitIr, BModuleId) {
+    random_circuit_with(seed, gates, false)
+}
+
+/// As `random_circuit`; with `degenerate` a gate sometimes reads one node twice, which makes a
+/// wire (`x & x`), a constant (`x & !x`, `x ^ x`) or the complement of a wire.
+fn random_circuit_with(seed: u64, gates: usize, degenerate: bool) -> (BitIr, BModuleId) {
     let mut rng = Rng(seed);
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -395,7 +401,11 @@ fn random_circuit(seed: u64, gates: usize) -> (BitIr, BModuleId) {
     for _ in 0..gates {
         let a = pool[rng.below(pool.len())];
         let mut b = pool[rng.below(pool.len())];
-        while b.node() == a.node() {
+        let same = degenerate && rng.below(5) == 0;
+        if same {
+            b = a;
+        }
+        while !same && b.node() == a.node() {
             b = pool[rng.below(pool.len())];
         }
         let a = if rng.next() & 1 == 1 { a.not() } else { a };
@@ -499,6 +509,15 @@ fn cover_is_equivalent() {
         gates += c.gates.len();
     }
     assert!(gates > 1000, "{gates}");
+    // Wires, constants and their complements feeding gates and inverters.
+    let mut wires = 0;
+    for seed in 0..100 {
+        let (ir, m) = random_circuit_with(seed, 30, true);
+        let c = run(&ir, m, lib);
+        assert!(equivalent(&ir, m, &c, libs), "degenerate seed {seed}");
+        wires += c.wires.len();
+    }
+    assert!(wires > 20, "{wires}");
     let (ir, m) = lowered_adder(16);
     let c = run(&ir, m, lib);
     assert!(equivalent(&ir, m, &c, libs), "the lowered 16-bit adder");
@@ -692,12 +711,13 @@ fn constants_and_wires_need_no_logic_cell() {
         ]
     });
     let c = run(&ir, m, &lib);
-    // One tie cell per value, shared by the users of that value; no other cell.
+    // One tie cell per value, shared by the users of that value, no other cell. The cell has
+    // both outputs, so it is one instance and costs 2 once.
     assert_eq!(names(&libs, &c), ["conb_1", "conb_1"], "{:?}", c.gates);
     assert_eq!(c.gates[0].root, Lit::FALSE);
     assert_eq!(c.gates[1].root, Lit::TRUE);
     assert!(c.gates.iter().all(|g| g.inputs.is_empty()));
-    assert_eq!(c.area, 4.0);
+    assert_eq!(c.area, 2.0);
     // The wire: the node `a & a` is connected to the input.
     let a = ir
         .nodes_of(m)
@@ -865,8 +885,20 @@ fn a_dead_node_that_no_cell_covers_is_not_an_error() {
 
 #[test]
 fn a_dearer_tie_is_replaced_by_an_inverter() {
-    // The tie cell costs 4, an inverter 3: the constant 1 is the tie of 0 and an inverter.
-    let libs = libset(vec![comb("inv_1", 3.0, 1, INV), tie("conb_1", 4.0)]);
+    // The tie cells cost 4 (constant 0) and 9 (constant 1), an inverter 3: the constant 1 is
+    // the tie of 0 and an inverter, which is dearer than neither.
+    let single = |name: &str, area: f64, v: u64| {
+        let f = Function::TruthTable {
+            vars: Vec::new(),
+            bits: v,
+        };
+        master(name, area, vec![pin("O", PinDirection::Output, Some(f))])
+    };
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        single("tie_lo", 4.0, 0),
+        single("tie_hi", 9.0, 1),
+    ]);
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
     let (ir, m) = small(|ir, m, [a, _, _]| {
         vec![
@@ -875,7 +907,7 @@ fn a_dearer_tie_is_replaced_by_an_inverter() {
         ]
     });
     let c = run(&ir, m, &lib);
-    assert_eq!(names(&libs, &c), ["inv_1", "conb_1"]);
+    assert_eq!(names(&libs, &c), ["tie_lo", "inv_1"]);
     assert_eq!(c.area, 7.0);
     assert!(equivalent(&ir, m, &c, &libs));
 }
@@ -991,4 +1023,242 @@ fn measure() {
             println!("  {k:5} {n}");
         }
     }
+}
+
+#[test]
+fn a_wire_feeds_a_gate_and_an_inverter() {
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("and2_1", 6.0, 2, AND2),
+        comb("nand2_1", 4.0, 2, NAND2),
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    // w = a & a is a wire; o0 = w & b reads it through the wire, o1 = !w & c needs its
+    // complement, an inverter on a.
+    let (ir, m) = small(|ir, m, [a, b, c]| {
+        let w = ir.and(m, a, a, None).unwrap();
+        vec![
+            ir.and(m, w, b, None).unwrap(),
+            ir.and(m, w.not(), c, None).unwrap(),
+        ]
+    });
+    let cv = run(&ir, m, &lib);
+    assert_ne!(cv.wires.len(), 0);
+    assert!(equivalent(&ir, m, &cv, &libs));
+    // The gates read the input, never the wire node.
+    let a = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::Input)
+        .unwrap();
+    let w = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::And)
+        .unwrap();
+    for g in &cv.gates {
+        assert!(g.inputs.iter().all(|l| l.node() != w), "{g:?}");
+        assert_ne!(g.root.node(), w);
+    }
+    assert!(
+        cv.gates
+            .iter()
+            .any(|g| g.inputs.contains(&Lit::new(a, true)))
+    );
+}
+
+/// A module `top` with `o = (a ^ b) & c` and the XOR node.
+fn xor_below_and() -> (BitIr, BModuleId, sc_bit::NodeId) {
+    let (ir, m) = small(|ir, m, [a, b, c]| {
+        let x = ir.xor(m, a, b, None).unwrap();
+        vec![ir.and(m, x, c, None).unwrap()]
+    });
+    let x = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::Xor)
+        .unwrap();
+    (ir, m, x)
+}
+
+#[test]
+fn the_culprit_below_the_demand_is_named() {
+    let (ir, m, x) = xor_below_and();
+    // No XOR cell at all: SYN0401 names the XOR node, not the AND that is demanded.
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("and2_1", 6.0, 2, AND2),
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let e = cover(&ir, m, &cuts, &lib).unwrap_err();
+    assert_eq!(e.code(), SYN0401);
+    assert!(
+        e.message.contains(&format!("node {},", x.raw())),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("0x6 of 2 inputs"), "{}", e.message);
+    // A flagged XOR: SYN0405 names the node and the cell.
+    let mut flagged = comb("xor2_1", 9.0, 2, XOR2);
+    flagged.dont_use = true;
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("and2_1", 6.0, 2, AND2),
+        flagged,
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let e = cover(&ir, m, &cuts, &lib).unwrap_err();
+    assert_eq!(e.code(), SYN0405);
+    assert!(
+        e.message.contains(&format!("node {},", x.raw())),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("`xor2_1`"), "{}", e.message);
+}
+
+#[test]
+fn a_cell_with_variables_out_of_pin_order_gets_its_inputs_by_pin() {
+    // Pins A, B, C; the function is v0 & (v1 | v2) with v0 = C, v1 = A, v2 = B.
+    let bits = (0..8u64).fold(0, |t, r| t | u64::from(r & 1 == 1 && r >> 1 & 3 != 0) << r);
+    let mut cell = comb("x_1", 5.0, 3, bits);
+    let out = cell.pins.last_mut().unwrap();
+    out.function = Some(Function::TruthTable {
+        vars: vec![FnVar::Pin(2), FnVar::Pin(0), FnVar::Pin(1)],
+        bits,
+    });
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("and2_1", 6.0, 2, AND2),
+        comb("or2_1", 6.0, 2, OR2),
+        cell,
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    // o = c & (a | b): pin C is the third input of the gate.
+    let (ir, m) = small(|ir, m, [a, b, c]| {
+        let or = ir.and(m, a.not(), b.not(), None).unwrap().not();
+        vec![ir.and(m, c, or, None).unwrap()]
+    });
+    let cv = run(&ir, m, &lib);
+    assert_eq!(names(&libs, &cv), ["x_1"]);
+    let c_lit = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|n| ir.node_kind(*n) == sc_bit::NodeKind::Input)
+        .nth(2)
+        .map(|n| Lit::new(n, false))
+        .unwrap();
+    assert_eq!(cv.gates[0].inputs.len(), 3);
+    assert_eq!(cv.gates[0].inputs[2], c_lit, "pin C is the third input");
+    assert!(equivalent(&ir, m, &cv, &libs));
+}
+
+#[test]
+fn a_cell_with_an_unused_signal_input_is_not_a_candidate() {
+    // Pins A, B, C; the function uses A and B only: C would float.
+    let mut cell = comb("and2c_1", 1.0, 2, AND2);
+    cell.pins.insert(2, pin("C", PinDirection::Input, None));
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("and2_1", 6.0, 2, AND2),
+        cell,
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    assert_eq!(lib.estimate().and2_um2, Some(6.0));
+    let (ir, m) = small(|ir, m, [a, b, _]| vec![ir.and(m, a, b, None).unwrap()]);
+    let cv = run(&ir, m, &lib);
+    assert_eq!(names(&libs, &cv), ["and2_1"]);
+}
+
+#[test]
+fn a_two_output_tie_is_one_cell() {
+    // sky130 conb_1 has a constant 1 and a constant 0 output.
+    let sky = sky130();
+    let lib = sky_lib();
+    let (ir, m) = small(|ir, m, [a, _, _]| {
+        vec![
+            ir.and(m, a, a.not(), None).unwrap(),
+            ir.xor(m, a, a.not(), None).unwrap(),
+        ]
+    });
+    let c = run(&ir, m, lib);
+    let conb = sky.master(lib.tie(false).unwrap().0);
+    assert_eq!(lib.tie(false).unwrap().0, lib.tie(true).unwrap().0);
+    assert_eq!(c.gates.len(), 2);
+    assert_eq!(c.gates[0].root, Lit::FALSE);
+    assert_eq!(c.gates[1].root, Lit::TRUE);
+    assert_eq!(c.gates[0].cell, c.gates[1].cell);
+    assert_eq!(c.area, conb.area_um2.unwrap(), "one cell, counted once");
+    assert!(equivalent(&ir, m, &c, sky));
+    // One constant alone costs the same cell.
+    let (ir, m) = small(|ir, m, [a, _, _]| vec![ir.and(m, a, a.not(), None).unwrap()]);
+    let c = run(&ir, m, lib);
+    assert_eq!(c.area, conb.area_um2.unwrap());
+}
+
+#[test]
+fn matches_all_at_five_and_six_inputs_is_fast_and_right() {
+    let parity =
+        |k: u32| (0..1u64 << k).fold(0u64, |t, r| t | u64::from(r.count_ones() % 2 == 1) << r);
+    let and = |k: u32| 1u64 << ((1u64 << k) - 1);
+    let libs = libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("xor5_1", 9.0, 5, parity(5)),
+        comb("xor6_1", 9.0, 6, parity(6)),
+        comb("and5_1", 9.0, 5, and(5)),
+        comb("and6_1", 9.0, 6, and(6)),
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let start = std::time::Instant::now();
+    for (k, f, name) in [
+        (5u8, parity(5), "xor5_1"),
+        (6, parity(6), "xor6_1"),
+        (5, and(5), "and5_1"),
+        (6, and(6), "and6_1"),
+    ] {
+        let all = lib.matches_all(f, k);
+        let mine: Vec<_> = all
+            .iter()
+            .filter(|m| libs.master(m.cell).name == name)
+            .collect();
+        assert!(!mine.is_empty(), "{name}");
+        // Parity: input negations and the output negation cancel in pairs, so half of the
+        // 2^(k+1) combinations are wirings.
+        if name.starts_with("xor") {
+            assert_eq!(mine.len(), 1usize << k, "{name}");
+        }
+        for m in &mine {
+            let bits = match &libs.master(m.cell).pins.last().unwrap().function {
+                Some(Function::TruthTable { bits, .. }) => *bits,
+                _ => panic!(),
+            };
+            for r in 0..1usize << k {
+                let z = (0..usize::from(k)).fold(0usize, |z, i| {
+                    z | ((r >> m.perm[i] & 1) ^ (usize::from(m.in_neg) >> i & 1)) << i
+                });
+                assert_eq!(u64::from(((bits >> z & 1) == 1) ^ m.out_neg), f >> r & 1);
+            }
+        }
+        let mut keys: Vec<_> = mine
+            .iter()
+            .map(|m| {
+                let mut w: Vec<(u8, bool)> = (0..usize::from(k))
+                    .map(|i| (m.perm[i], m.in_neg >> i & 1 == 1))
+                    .collect();
+                w.sort_unstable();
+                (m.out_neg, w)
+            })
+            .collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "no repeated wiring");
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
 }

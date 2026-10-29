@@ -126,7 +126,8 @@ pub struct MatchLib {
     excluded_ties: [Vec<Excluded>; 2],
 }
 
-/// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs.
+/// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
+/// of its signal input pins a variable of the function.
 fn comb_function(m: &Master) -> Option<(u8, u64)> {
     // The supply pins are `inout` pins with the use power or ground; any other `inout` pin
     // makes the cell not a plain gate.
@@ -150,6 +151,15 @@ fn comb_function(m: &Master) -> Option<(u8, u64)> {
     let k = u8::try_from(vars.len())
         .ok()
         .filter(|k| (1..=6).contains(k))?;
+    // A signal input that the function does not use would float in a netlist.
+    let signal_inputs = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+        .count();
+    if signal_inputs != vars.len() {
+        return None;
+    }
     let mut seen = BTreeSet::new();
     for v in vars {
         let FnVar::Pin(p) = v else {
@@ -449,10 +459,12 @@ impl MatchLib {
         if !(1..=6).contains(&k) {
             return Vec::new();
         }
-        let (canon, targets) = canonical_all(tt & mask(k), k);
+        let (canon, _) = canonical(tt & mask(k), k);
         let Some(class) = self.classes.get(&(k, canon)) else {
             return Vec::new();
         };
+        // The search for every transform costs as much as the one above; only a hit needs it.
+        let (_, targets) = canonical_all(tt & mask(k), k);
         let kk = usize::from(k);
         let mut out = Vec::new();
         for m in class {

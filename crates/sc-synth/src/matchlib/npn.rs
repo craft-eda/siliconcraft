@@ -138,7 +138,7 @@ pub fn canonical(f: u64, k: u8) -> (u64, Transform) {
 }
 
 /// The canonical form of `f` and every transform that gives it, in the order of the search:
-/// the first is the one [`canonical`] returns. The transforms differ by the symmetries of `f`
+/// the first is the one [`canonical`] returns. Each transform is visited once, so the list has no repeats. The transforms differ by the symmetries of `f`
 /// (a swap of two inputs that leaves `f` as it is, the negation of an input together with the
 /// output for an XOR, and so on), so a function without symmetry has one transform.
 ///
@@ -155,7 +155,7 @@ fn search(f: u64, k: u8, all: bool) -> (u64, Vec<Transform>) {
     let m = mask(k);
     let mut t = f & m;
     let mut cur = Transform::identity();
-    let mut best = (t, vec![cur]);
+    let mut best = (u64::MAX, Vec::<Transform>::new());
     let mut consider = |t: u64, cur: &Transform| {
         for out in [false, true] {
             let v = if out { !t & m } else { t };
@@ -165,7 +165,7 @@ fn search(f: u64, k: u8, all: bool) -> (u64, Vec<Transform>) {
             };
             if v < best.0 {
                 best = (v, vec![tr]);
-            } else if all && v == best.0 && !best.1.contains(&tr) {
+            } else if all && v == best.0 {
                 best.1.push(tr);
             }
         }

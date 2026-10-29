@@ -109,7 +109,7 @@ pub fn cover_passes(
 ) -> Result<Cover, Diagnostic> {
     let mut st = State::new(ir, m, cuts, lib);
     let demands: Vec<Lit> = comb_cut(ir, m).outputs.iter().map(|o| o.1).collect();
-    st.flow(&st.estimate(ir, m, &demands));
+    st.flow(&st.estimate(ir, &demands));
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[d.node().raw() as usize][usize::from(d.is_compl())])
@@ -136,8 +136,8 @@ pub fn cover_passes(
 /// How a candidate implements a phase of a node.
 #[derive(Clone, Copy, Debug)]
 enum Kind {
-    /// A library cell. It gives the node when `native` is false and its complement when true.
-    Gate { cell: LibCellId, native: bool },
+    /// A library cell. It gives the node when `out_neg` is false and its complement when true.
+    Gate { cell: LibCellId, out_neg: bool },
     /// A wire to `leaf`, complemented when `flip`. A constant is a wire to node 0.
     Alias { leaf: u32, flip: bool },
 }
@@ -257,7 +257,7 @@ impl State {
 
     /// The estimated number of uses of each node: the fanins of the logic nodes and the
     /// demands, at least one.
-    fn estimate(&self, ir: &BitIr, _m: BModuleId, demands: &[Lit]) -> Vec<f64> {
+    fn estimate(&self, ir: &BitIr, demands: &[Lit]) -> Vec<f64> {
         let mut uses = vec![0u32; self.cands.len()];
         for &n in &self.order {
             for f in ir.fanins(NodeId::new(n)) {
@@ -318,13 +318,13 @@ impl State {
                     Some(s)
                 };
                 match c.kind {
-                    Kind::Gate { native, .. } => {
+                    Kind::Gate { out_neg, .. } => {
                         let lits: Vec<(Lit, usize)> = c
                             .inputs()
                             .iter()
                             .map(|l| (*l, usize::from(l.is_compl())))
                             .collect();
-                        let p = usize::from(native);
+                        let p = usize::from(out_neg);
                         if let Some(s) = spread(&lits) {
                             let cost = c.area + s;
                             if cost < direct[p].0 {
@@ -349,15 +349,6 @@ impl State {
     }
 
     // ---- reference counting ----
-
-    fn own_area(&self, n: usize, p: usize) -> f64 {
-        match self.imp[n][p] {
-            Imp::None | Imp::Source => 0.0,
-            Imp::Tie => self.ties[p].map_or(0.0, |t| t.1),
-            Imp::Inv => self.inv_area,
-            Imp::Cand(i) => self.cands[n][i as usize].area,
-        }
-    }
 
     /// The (node, phase) pairs that implementation `imp` of phase `p` of node `n` uses.
     fn children(&self, n: usize, p: usize, imp: Imp) -> Vec<(usize, usize)> {
@@ -396,7 +387,7 @@ impl State {
                     continue;
                 }
             }
-            total += self.own_area(n, p);
+            total += self.own_of(n, p, self.imp[n][p]);
             stack.extend(self.children(n, p, self.imp[n][p]));
         }
         total
@@ -415,8 +406,21 @@ impl State {
         let mut a = 0.0;
         for n in 0..self.refs.len() {
             for p in 0..2 {
-                if self.refs[n][p] > 0 {
-                    a += self.own_area(n, p);
+                if self.refs[n][p] == 0 {
+                    continue;
+                }
+                let second_tie = n == 0
+                    && p == 1
+                    && self.tie_shared()
+                    && self.refs[0][0] > 0
+                    && self.imp[0][0] == Imp::Tie;
+                if self.imp[n][p] == Imp::Tie {
+                    // Counted here, not by `own_of`, which prices the second one at zero.
+                    if !second_tie {
+                        a += self.ties[p].map_or(0.0, |t| t.1);
+                    }
+                } else {
+                    a += self.own_of(n, p, self.imp[n][p]);
                 }
             }
         }
@@ -430,8 +434,8 @@ impl State {
         let mut v = Vec::new();
         for (ci, c) in self.cands[n].iter().enumerate() {
             let valid = match c.kind {
-                Kind::Gate { native, .. } => {
-                    usize::from(native) == p
+                Kind::Gate { out_neg, .. } => {
+                    usize::from(out_neg) == p
                         && c.inputs()
                             .iter()
                             .all(|l| self.ok[l.node().raw() as usize][usize::from(l.is_compl())])
@@ -442,16 +446,13 @@ impl State {
                 v.push(Imp::Cand(ci as u32));
             }
         }
-        // Never an inverter on an inverter: at most one phase of a node is the inverter.
-        if n != 0 && self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
+        // The inverter of the other phase, unless that phase is itself the inverter: at most
+        // one phase of a node is an inverter, so no inverter reads an inverter.
+        if self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
             v.push(Imp::Inv);
         }
         if n == 0 && self.ties[p].is_some() {
             v.push(Imp::Tie);
-        }
-        // The source, and the node 0 with a tie of the other value only: the inverter.
-        if n == 0 && self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
-            v.push(Imp::Inv);
         }
         if !self.is_logic(n) && n != 0 && p == 0 {
             v.push(Imp::Source);
@@ -510,13 +511,28 @@ impl State {
         a
     }
 
+    /// The area of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
+    /// A tie cell with both outputs is one cell for both constants: the constant that comes
+    /// second costs nothing.
     fn own_of(&self, n: usize, p: usize, imp: Imp) -> f64 {
         match imp {
             Imp::None | Imp::Source => 0.0,
-            Imp::Tie => self.ties[p].map_or(0.0, |t| t.1),
+            Imp::Tie => {
+                let other = n == 0 && self.refs[0][1 - p] > 0 && self.imp[0][1 - p] == Imp::Tie;
+                if self.tie_shared() && other {
+                    0.0
+                } else {
+                    self.ties[p].map_or(0.0, |t| t.1)
+                }
+            }
             Imp::Inv => self.inv_area,
             Imp::Cand(i) => self.cands[n][i as usize].area,
         }
+    }
+
+    /// Whether one tie cell gives both constants.
+    fn tie_shared(&self) -> bool {
+        matches!(self.ties, [Some(a), Some(b)] if a.0 == b.0)
     }
 
     // ---- the result ----
@@ -534,6 +550,10 @@ impl State {
         Lit::new(NodeId::new(n as u32), p == 1)
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "a tie is chosen only when its value has a cell"
+    )]
     fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>) {
         let mut gates = Vec::new();
         let mut wires = Vec::new();
@@ -545,15 +565,11 @@ impl State {
                 let root = Lit::new(NodeId::new(n as u32), p == 1);
                 match self.imp[n][p] {
                     Imp::None | Imp::Source => {}
-                    Imp::Tie => {
-                        if let Some((cell, _)) = self.ties[p] {
-                            gates.push(Gate {
-                                root,
-                                cell,
-                                inputs: Vec::new(),
-                            });
-                        }
-                    }
+                    Imp::Tie => gates.push(Gate {
+                        root,
+                        cell: self.ties[p].expect("a chosen tie has a cell").0,
+                        inputs: Vec::new(),
+                    }),
                     Imp::Inv => gates.push(Gate {
                         root,
                         cell: self.inv_cell,
@@ -743,12 +759,12 @@ fn candidates(
                     .entry((k as u8, tt))
                     .or_insert_with(|| lib.matches_all(tt, k as u8));
                 for mt in found.iter() {
-                    let Some(pins) = lib.var_pins(mt.cell) else {
+                    // Every matched cell is a combinational cell of `k` variables, each a pin.
+                    let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
+                    debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
+                    let Some(pins) = pins else {
                         continue;
                     };
-                    if pins.len() != k {
-                        continue;
-                    }
                     let mut vars: Vec<usize> = (0..k).collect();
                     vars.sort_by_key(|&i| pins[i]);
                     let mut ins = [Lit::FALSE; 6];
@@ -766,7 +782,7 @@ fn candidates(
                     out.push(Cand {
                         kind: Kind::Gate {
                             cell: mt.cell,
-                            native: mt.out_neg,
+                            out_neg: mt.out_neg,
                         },
                         area: mt.area,
                         len: k as u8,
