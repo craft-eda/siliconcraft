@@ -116,6 +116,7 @@ fn kids(e: &Expr) -> Option<Vec<u32>> {
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Member { base: a, .. } => vec![*a],
         Expr::Binary { op, a, b, .. } => match op {
             BinOp::Pow | BinOp::Ceq | BinOp::Cne | BinOp::Weq | BinOp::Wne => return None,
@@ -334,6 +335,29 @@ fn fold(cx: &Cx<'_>, i: u32, args: &[KConst]) -> R<Option<KConst>> {
                 from.width
             };
             resized(&args[0], to, from.signed, t.signed)
+        }
+        Expr::Reorder { block, .. } => {
+            // Blocks of `block` bits from the right, written in reverse order (IEEE 1800-2023
+            // 11.4.14.2): the right-most block becomes the most significant one.
+            let a = args[0];
+            let (n, block) = (a.width, *block);
+            if block == 0 || block >= n {
+                return Ok(Some(a));
+            }
+            let mut v = 0u128;
+            let mut low = 0;
+            while low < n {
+                let w = block.min(n - low);
+                let part = a.bits >> low
+                    & if w >= WIDE {
+                        u128::MAX
+                    } else {
+                        (1u128 << w) - 1
+                    };
+                v = if w >= WIDE { 0 } else { v << w } | part;
+                low += w;
+            }
+            k(v)
         }
         Expr::Member { lo, .. } => {
             if *lo >= WIDE {

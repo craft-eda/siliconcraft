@@ -503,6 +503,8 @@ attribute	net:wor	type	wor	no
 attribute	pattern:if	statement	if matches	no
 attribute	port:multi	hierarchy	port with several internal ports	no
 attribute	port:no symbol	hierarchy	port without an internal symbol	no
+attribute	stream:narrow	expression	stream target narrower than its source	no
+attribute	stream:select	expression	stream operand cut inside a part select	no
 attribute	stream:unpacked	expression	stream of an unpacked value	no
 attribute	stream:with	expression	stream with clause	no
 attribute	type:associative array	type	associative array	no

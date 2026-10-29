@@ -503,6 +503,8 @@
 {"attribute", "pattern:if", "statement", "if matches", false},
 {"attribute", "port:multi", "hierarchy", "port with several internal ports", false},
 {"attribute", "port:no symbol", "hierarchy", "port without an internal symbol", false},
+{"attribute", "stream:narrow", "expression", "stream target narrower than its source", false},
+{"attribute", "stream:select", "expression", "stream operand cut inside a part select", false},
 {"attribute", "stream:unpacked", "expression", "stream of an unpacked value", false},
 {"attribute", "stream:with", "expression", "stream with clause", false},
 {"attribute", "type:associative array", "type", "associative array", false},

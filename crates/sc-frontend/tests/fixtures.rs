@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 131] = [
+const CASES: [&str; 137] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -114,10 +114,16 @@ const CASES: [&str; 131] = [
     "static_subroutines",
     "static_three_contexts",
     "static_two_calls",
+    "stream_narrow",
     "stream_nested",
     "stream_operands",
     "stream_oracle",
+    "stream_oracle_b",
+    "stream_oracle_c",
     "stream_pack",
+    "stream_ports",
+    "stream_select",
+    "stream_select_asc",
     "stream_stream",
     "stream_unpack",
     "stream_unpacked",

@@ -2350,3 +2350,52 @@ fn reorder_reads_its_operand_once() {
     assert_eq!(b.count(OpKind::Slice), 4);
     assert_eq!(b.count(OpKind::Concat), 1);
 }
+
+#[test]
+fn a_reorder_of_a_known_value_is_a_known_value() {
+    use super::super::eval::OPTS;
+    use super::super::{Cx, name::Layouts};
+    use crate::fold::Fold;
+    use std::cell::Cell;
+    for (n, block) in [(6u32, 4u32), (8, 1), (10, 3), (16, 8), (9, 20)] {
+        let idx = Cell::new(0);
+        let ex = one_out(&[], (n, false, false), |m, _, ty| {
+            let cty = m.bits(n, false, false);
+            let c = m.konst(cty, &format!("{:x}", 0x2b5u128 & ((1u128 << n) - 1)));
+            let r = m.expr(Expr::Reorder {
+                a: c,
+                block,
+                ty,
+                span: span(),
+            });
+            idx.set(r);
+            r
+        });
+        let md = &ex.modules[0];
+        let mut ir = sc_word::WordIr::new();
+        let wm = ir.add_module("t").unwrap();
+        let mut fold = Fold::default();
+        let mut diags = Vec::new();
+        let layouts = Layouts::new(&ex);
+        let cx = Cx {
+            ex: &ex,
+            md,
+            ir: &mut ir,
+            m: wm,
+            fold: &mut fold,
+            diags: &mut diags,
+            opts: &OPTS,
+            layouts: &layouts,
+            known: std::collections::BTreeMap::new(),
+        };
+        let k = super::super::expr::support::kval(&cx, idx.get())
+            .unwrap()
+            .expect("a known value");
+        let v = 0x2b5u128 & ((1 << n) - 1);
+        assert_eq!(
+            (k.width, k.bits),
+            (n, streamed(v, n, block)),
+            "n={n} block={block}"
+        );
+    }
+}

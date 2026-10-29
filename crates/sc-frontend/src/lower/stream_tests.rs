@@ -260,46 +260,152 @@ fn a_stream_on_both_sides() {
     }
 }
 
-/// The inputs of `stream_oracle` that carry the constants of its localparams.
-const ORACLE_INPUTS: [(&str, u128); 10] = [
-    ("i16", 0xa5c3),
-    ("i13", 0x1b2d),
-    ("i10", 0x2b5),
-    ("i24", 0x9e_3c71),
-    ("i7", 0x5a),
-    ("a8", 0xd2),
-    ("b4", 0x6),
-    ("c1", 1),
-    ("x4", 0xb),
-    ("y5", 0x13),
+/// The inputs of `stream_oracle` and its copies, which carry the constants of their localparams.
+const ORACLE_SETS: [(&str, [u128; 10]); 3] = [
+    (
+        "stream_oracle",
+        [
+            0xa5c3, 0x1b2d, 0x2b5, 0x9e_3c71, 0x5a, 0xd2, 0x6, 1, 0xb, 0x13,
+        ],
+    ),
+    (
+        "stream_oracle_b",
+        [
+            0x0f35, 0x0aaa, 0x0a1, 0x12_3456, 0x01, 0x80, 0x9, 0, 0x1, 0x0a,
+        ],
+    ),
+    (
+        "stream_oracle_c",
+        [
+            0xfffe, 0x1555, 0x3fe, 0xfe_dcba, 0x7f, 0x01, 0xf, 1, 0x8, 0x1f,
+        ],
+    ),
+];
+const ORACLE_NAMES: [&str; 10] = [
+    "i16", "i13", "i10", "i24", "i7", "a8", "b4", "c1", "x4", "y5",
 ];
 
 #[test]
 fn the_frontend_agrees_with_the_constant_evaluation_of_slang() {
-    let b = built("stream_oracle");
-    let o = run(&b, &ORACLE_INPUTS);
-    let mut pairs = 0;
-    for (name, want) in &o {
-        let Some(rest) = name.strip_prefix("ref_") else {
-            continue;
-        };
-        let got = o[&format!("dut_{rest}")];
-        assert_eq!(
-            *want, got,
-            "{rest}: slang folds {want:#x}, the frontend gives {got:#x}"
-        );
-        pairs += 1;
+    for (case, vals) in ORACLE_SETS {
+        let b = built(case);
+        let ins: Vec<(&str, u128)> = ORACLE_NAMES.iter().copied().zip(vals).collect();
+        let o = run(&b, &ins);
+        let [i16_, i13, i10, i24, i7, a8, b4, c1, x4, y5] = vals;
+        let mut pairs = 0;
+        for (name, want) in &o {
+            let Some(rest) = name.strip_prefix("ref_") else {
+                continue;
+            };
+            let got = o[&format!("dut_{rest}")];
+            assert_eq!(
+                *want, got,
+                "{case} {rest}: slang folds {want:#x}, the frontend gives {got:#x}"
+            );
+            pairs += 1;
+        }
+        assert_eq!(pairs, 19, "{case}");
+        // Both are also the model of the standard, so a stream that was not reordered, or one
+        // that was reordered in the same wrong way by both, is caught.
+        let abc = a8 << 5 | b4 << 1 | c1;
+        let rev2 = |g: u128| streamed(g, 2, 1);
+        let g_un = unstreamed(i10, 10, 4);
+        let want: [(&str, u128); 19] = [
+            ("16_1", streamed(i16_, 16, 1)),
+            ("16_3", streamed(i16_, 16, 3)),
+            ("16_4", streamed(i16_, 16, 4)),
+            ("16_8", streamed(i16_, 16, 8)),
+            ("13_4", streamed(i13, 13, 4)),
+            ("13_5", streamed(i13, 13, 5)),
+            ("10_3", streamed(i10, 10, 3)),
+            ("24_8", streamed(i24, 24, 8)),
+            ("7_2", streamed(i7, 7, 2)),
+            ("m4", streamed(abc, 13, 4)),
+            ("m3", streamed(abc, 13, 3)),
+            ("n2", streamed(streamed(x4, 4, 1), 4, 2)),
+            ("n3", streamed(streamed(i7, 7, 2) << 5 | y5, 12, 3)),
+            ("u16_1", unstreamed(i16_, 16, 1)),
+            ("u16_4", unstreamed(i16_, 16, 4)),
+            ("u10_4", g_un),
+            ("u13_5", unstreamed(i13, 13, 5)),
+            ("um3", unstreamed(i10, 10, 3)),
+            ("un", rev2(g_un >> 8) << 8 | g_un & 0xff),
+        ];
+        for (name, w) in want {
+            assert_eq!(o[&format!("ref_{name}")], w, "{case} {name} (slang)");
+            assert_eq!(o[&format!("dut_{name}")], w, "{case} {name} (frontend)");
+        }
     }
-    assert_eq!(pairs, 19);
-    // The constants are not trivial: slang's values differ from the plain inputs, so a stream
-    // that was not reordered would be caught, and they are the values of the model.
-    assert_eq!(o["ref_16_8"], 0xc3a5);
-    assert_eq!(o["ref_16_4"], streamed(0xa5c3, 16, 4));
-    assert_eq!(o["ref_13_5"], streamed(0x1b2d, 13, 5));
-    assert_eq!(o["ref_10_3"], streamed(0x2b5, 10, 3));
-    assert_eq!(o["ref_u10_4"], unstreamed(0x2b5, 10, 4));
-    assert_eq!(o["ref_u13_5"], unstreamed(0x1b2d, 13, 5));
-    assert_eq!(o["ref_n2"], streamed(streamed(0xb, 4, 1), 4, 2));
-    assert_ne!(o["ref_16_8"], 0xa5c3);
-    assert_ne!(o["ref_u10_4"], 0x2b5);
+}
+
+#[test]
+fn streams_at_ports_and_arguments() {
+    let b = built("stream_ports");
+    let (va, vb) = (values(16), values(8));
+    for (i, a) in va.into_iter().enumerate() {
+        let bb = vb[i % vb.len()];
+        let o = run(&b, &[("a", a), ("b", bb)]);
+        // An output port or argument that a stream receives unpacks the value of the port.
+        assert_eq!(o["y_left"], unstreamed(bb, 8, 4), "b={bb:#x}");
+        assert_eq!(o["y_right"], bb);
+        let g = unstreamed(bb, 8, 3);
+        assert_eq!(o["p"], g >> 4, "b={bb:#x}");
+        assert_eq!(o["q"], g & 0xf, "b={bb:#x}");
+        assert_eq!(o["z"], unstreamed(bb, 8, 2), "b={bb:#x}");
+        // An input port or argument that a stream feeds is the pack, widened on the right.
+        assert_eq!(o["in_left"], streamed(a, 16, 4), "a={a:#x}");
+        assert_eq!(o["in_wide"], streamed(bb, 8, 4) << 8, "b={bb:#x}");
+        assert_eq!(o["in_fn"], streamed(a, 16, 8), "a={a:#x}");
+        // A stream in an expression, after a cast.
+        assert_eq!(o["plus"], (streamed(a, 16, 8) + 1) & 0xffff, "a={a:#x}");
+        assert_eq!(o["shifted"], streamed(a, 16, 1) >> 3, "a={a:#x}");
+    }
+    // By hand: b = 8'hB4 = 1011_0100, `.o({<<4{y_left}})` swaps the nibbles: y_left = 8'h4B.
+    let o = run(&b, &[("a", 0), ("b", 0xb4)]);
+    assert_eq!(o["y_left"], 0x4b);
+}
+
+#[test]
+fn a_stream_target_with_computed_selects() {
+    let b = built("stream_select");
+    for a in 0..1024u128 {
+        for s in 0..8u128 {
+            for k in 0..4u128 {
+                let o = run(&b, &[("a", a), ("s", s), ("k", k)]);
+                let low4 = a & 0xf;
+                // `{<<{w[s+:4]}} = a[3:0]`: the window holds the bit reverse.
+                assert_eq!(o["w"], unstreamed(low4, 4, 1) << s, "a={a:#x} s={s}");
+                // `{>>{w_whole[s+:4]}} = a[3:0]`: the window holds a[3:0].
+                assert_eq!(o["w_whole"], low4 << s, "a={a:#x} s={s}");
+                // `{<<{w_down[s-:4]}} = a[7:4]` for a window inside the vector: bits s-3 to s.
+                if s >= 3 {
+                    let hi4 = a >> 4 & 0xf;
+                    assert_eq!(
+                        o["w_down"],
+                        unstreamed(hi4, 4, 1) << (s - 3),
+                        "a={a:#x} s={s}"
+                    );
+                }
+                // Two selects in one stream, cut in 2-bit blocks; the windows do not overlap
+                // for s up to 5.
+                if s <= 5 {
+                    let g = unstreamed(a & 0xff, 8, 2);
+                    assert_eq!(
+                        o["w_four"],
+                        (g >> 4) << s | (g & 0xf) << 9,
+                        "a={a:#x} s={s}"
+                    );
+                }
+                // An element with a computed index: only element k gets the bit reverse.
+                for e in 0..4u128 {
+                    let want = if e == k {
+                        unstreamed(a & 0xff, 8, 1)
+                    } else {
+                        0
+                    };
+                    assert_eq!(o[&format!("m[{e}]")], want, "a={a:#x} k={k} m[{e}]");
+                }
+            }
+        }
+    }
 }

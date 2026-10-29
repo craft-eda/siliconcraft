@@ -203,7 +203,12 @@ walk is explicit and linear.
   operand bits in the order of the stream that is unpacked (each run the operand itself or a
   `member` of it), and the right side is the source, or a `member` of the source that keeps its
   most significant bits when the source is wider than the stream (11.4.14.3). The type of such
-  an assignment has the width of the stream. A `with` clause (`stream with clause`), and an
+  an assignment has the width of the stream. A stream connected to an output port or passed as
+  an output argument is the same target, with the port or argument as the source, and must be
+  as wide as the port (`stream target narrower than its source` otherwise). An operand of a
+  target that is a part select with a computed start and is cut by the slice size is one `part`
+  per run, with the start moved (`stream operand cut inside a part select` for a form that is
+  not). A `with` clause (`stream with clause`), and an
   operand, source or target that is an unpacked array, structure or union (`stream of an
   unpacked value`) are construct records, and so is a value of a type outside the schema.
 - A replication with the count 0 inside a concatenation has the size 0 and is left out of the

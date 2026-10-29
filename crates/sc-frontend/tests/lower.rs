@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 131] = [
+const RECORDED: [&str; 137] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -122,10 +122,16 @@ const RECORDED: [&str; 131] = [
     "static_subroutines",
     "static_three_contexts",
     "static_two_calls",
+    "stream_narrow",
     "stream_nested",
     "stream_operands",
     "stream_oracle",
+    "stream_oracle_b",
+    "stream_oracle_c",
     "stream_pack",
+    "stream_ports",
+    "stream_select",
+    "stream_select_asc",
     "stream_stream",
     "stream_unpack",
     "stream_unpacked",
@@ -159,7 +165,7 @@ const RECORDED: [&str; 131] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 57] = [
+const NO_GOLDEN: [(&str, &str); 59] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -209,6 +215,8 @@ const NO_GOLDEN: [(&str, &str); 57] = [
     ("static_read_first", "RTL0258"),
     ("static_result_path", "RTL0258"),
     ("static_two_calls", "RTL0258"),
+    ("stream_narrow", "RTL0302"),
+    ("stream_select_asc", "RTL0302"),
     ("stream_unpacked", "RTL0302"),
     ("stream_with", "RTL0302"),
     (

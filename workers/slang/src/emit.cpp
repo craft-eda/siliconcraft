@@ -126,6 +126,8 @@ const char* const kAttributes[] = {
     "inside:tolerance",
     "port:multi",
     "port:no symbol",
+    "stream:narrow",
+    "stream:select",
     "stream:unpacked",
     "stream:with",
     "pattern:if",
@@ -443,6 +445,8 @@ private:
     uint32_t streamTarget(const StreamingConcatenationExpression& s);
     uint32_t emitStreamConv(const ConversionExpression& c, const Expression& e);
     uint32_t exprLhs(const Expression& e);
+    uint32_t lvalueArg(const AssignmentExpression& a);
+    std::optional<uint32_t> partRun(const Expression& op, uint32_t lo, uint32_t width);
     uint32_t assignRhs(const Expression& left, const Expression& right);
     std::string simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
                            uint32_t ty, const Sp& sp);
@@ -1531,7 +1535,7 @@ uint32_t Emitter::emitUnary(const UnaryExpression& u, const Expression& e) {
 
 uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
-    if (a.isLValueArg()) return expr(a.left());
+    if (a.isLValueArg()) return lvalueArg(a);
     if (a.timingControl) {
         const TimingControl& t = *a.timingControl;
         uint32_t use = intraUse(t, spanOf(t.sourceRange));
@@ -1769,7 +1773,9 @@ uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
         while (q + run < n && owner[q + run].first == l && owner[q + run].second == k0 + run) run++;
         const Expression& op = *leaves[l].e;
         uint32_t w = static_cast<uint32_t>(leaves[l].from.size());
-        uint32_t base = expr(op);
+        bool partSel = run != w && op.kind == ExpressionKind::RangeSelect &&
+                       op.as<RangeSelectExpression>().getSelectionKind() != RangeSelectionKind::Simple;
+        uint32_t base = partSel ? 0 : expr(op);
         if (run == w) {
             pieces.push_back(base);
         } else {
@@ -1777,6 +1783,18 @@ uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
             uint32_t width = static_cast<uint32_t>(run);
             uint32_t lo = w - static_cast<uint32_t>(k0 + run);
             uint32_t ty = bitsType(width, false, op.type->isFourState());
+            if (partSel) {
+                // A part select with a computed start cut in runs: one part select per run,
+                // since a bit range of a part select is not lowered.
+                if (auto pr = partRun(op, lo, width)) {
+                    pieces.push_back(*pr);
+                } else {
+                    pieces.push_back(pushUnsup(useAttr("stream:select", spanOf(op.sourceRange)),
+                                               ty, spanOf(op.sourceRange)));
+                }
+                q += run;
+                continue;
+            }
             pieces.push_back(push({Node::Plain,
                                    simpleExpr("member", [&](JsonWriter& jw) {
                                        jw.key("base");
@@ -1851,6 +1869,92 @@ uint32_t Emitter::emitStreamConv(const ConversionExpression& c, const Expression
                      jw.u64(cur);
                  }, *ty, sp),
                  *ty});
+}
+
+// One run of a stream target that is a part select `v[s +: w]` or `v[s -: w]` with a computed
+// start: the part select of the `width` bits that are `lo` bits above the lowest bit of the
+// window, written as `v[s + delta +: width]` (a bit range of a part select is not lowered).
+// Only a vector of single bits with a descending range and a start of at most 62 bits.
+std::optional<uint32_t> Emitter::partRun(const Expression& op, uint32_t lo, uint32_t width) {
+    auto& s = op.as<RangeSelectExpression>();
+    Sp sp = spanOf(op.sourceRange);
+    const Type& vt = s.value().type->getCanonicalType();
+    if (!vt.isIntegral() || !s.left().type->isIntegral()) return std::nullopt;
+    ConstantRange range = vt.getFixedRange();
+    const Type* et = vt.getArrayElementType();
+    if (range.left < range.right || (et && et->isIntegral() && et->getBitWidth() != 1))
+        return std::nullopt;
+    auto w = evalInt(s.right());
+    uint64_t startW = s.left().type->getBitWidth();
+    if (!w || *w < 1 || startW > 62) return std::nullopt;
+    bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+    int64_t delta = up ? static_cast<int64_t>(lo) : static_cast<int64_t>(lo) - *w + 1;
+    uint32_t sw = static_cast<uint32_t>(startW) + 2;
+    uint32_t wide = bitsType(sw, true, s.left().type->isFourState());
+    auto ty = typeOf(*op.type);
+    if (!ty) return std::nullopt;
+    uint32_t base = expr(s.value());
+    uint32_t start = expr(s.left());
+    uint32_t ext = push({Node::Plain,
+                         simpleExpr("conv", [&](JsonWriter& jw) {
+                             jw.key("kind");
+                             jw.str("resize");
+                             jw.key("a");
+                             jw.u64(start);
+                         }, wide, sp),
+                         wide});
+    uint64_t mask = (uint64_t{1} << sw) - 1;
+    uint32_t off = pushConst(SVInt(sw, static_cast<uint64_t>(delta) & mask, true), wide, sp);
+    uint32_t sum = push({Node::Plain,
+                         simpleExpr("binary", [&](JsonWriter& jw) {
+                             jw.key("op");
+                             jw.str("add");
+                             jw.key("a");
+                             jw.u64(ext);
+                             jw.key("b");
+                             jw.u64(off);
+                         }, wide, sp),
+                         wide});
+    uint32_t pty = bitsType(width, false, op.type->isFourState());
+    return push({Node::Plain,
+                 simpleExpr("part", [&](JsonWriter& jw) {
+                     jw.key("base");
+                     jw.u64(base);
+                     jw.key("start");
+                     jw.u64(sum);
+                     jw.key("width");
+                     jw.u64(width);
+                     jw.key("dir");
+                     jw.str("up");
+                     jw.key("left");
+                     jw.i64(range.left);
+                     jw.key("right");
+                     jw.i64(range.right);
+                     jw.key("elem");
+                     jw.u64(1);
+                 }, pty, sp),
+                 pty});
+}
+
+// An output port connection or an output argument whose target is a streaming concatenation:
+// the port value (or the value of the argument) is the stream that is unpacked, so the target is
+// the unpack of the stream (11.4.14.3). A port wider than the stream would drop its right-most
+// bits, which a connection cannot do, so that is a record.
+uint32_t Emitter::lvalueArg(const AssignmentExpression& a) {
+    if (a.left().kind != ExpressionKind::Streaming) return expr(a.left());
+    auto& ls = a.left().as<StreamingConcatenationExpression>();
+    Sp sp = spanOf(a.left().sourceRange);
+    uint64_t n = ls.getBitstreamWidth();
+    const Type& rt = a.right().type->getCanonicalType();
+    if (!rt.isIntegral()) {
+        std::optional<uint32_t> use;
+        if (!typeOf(rt) && !rt.isError()) use = useTypeAttr(rt, sp);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    if (rt.getBitWidth() > n)
+        return pushUnsup(useAttr("stream:narrow", sp), placeholderType(), sp);
+    return exprLhs(a.left());
 }
 
 // The left side of an assignment.

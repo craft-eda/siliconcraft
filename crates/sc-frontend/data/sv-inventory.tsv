@@ -809,6 +809,8 @@ increment or assignment used as a value	expression	1800-2023	1800-2023 11.3.6
 unpacked concatenation	expression	1800-2023	1800-2023 10.10	
 cast of an unpacked value	expression	1800-2023	1800-2023 6.24.3	
 stream of an unpacked value	expression	1800-2023	1800-2023 11.4.14.1	
+stream target narrower than its source	expression	1800-2023	1800-2023 11.4.14.3	
+stream operand cut inside a part select	expression	1800-2023	1800-2023 11.4.14.2	
 tolerance range in inside	expression	1800-2023	1800-2023 11.4.13	
 unpacked parameter array	declaration	1800-2023	1800-2023 6.20.2	
 real type in an aggregate	type	1800-2023	1800-2023 6.12	
