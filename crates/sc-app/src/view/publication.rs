@@ -178,7 +178,7 @@ fn arc_layout<T>() -> Option<usize> {
 
 // The pinned Rust implementation uses one boxed pthread value per primitive on Apple;
 // Linux uses inline futex primitives. Refuse other compiler/target combinations.
-fn synchronization_bytes(slots: usize) -> Option<usize> {
+pub(super) fn synchronization_bytes(slots: usize) -> Option<usize> {
     if !sc_db::accounting::supported_layout() {
         return None;
     }
@@ -360,6 +360,12 @@ impl Drop for ViewReservation {
 }
 
 impl ViewCatalog {
+    pub(super) fn matches_policy(&self, limits: &Limits) -> bool {
+        usize::try_from(limits.view_bytes).ok() == Some(self.shared.budget)
+            && usize::try_from(limits.lease_global).ok() == Some(self.shared.lease_limit)
+            && limits.lease_per_client == 1
+            && Duration::from_millis(limits.lease_idle_ms) == self.shared.idle
+    }
     /// Returns the same byte budget used by publication.
     #[must_use]
     pub fn budget(&self) -> ViewBudget {

@@ -7,6 +7,8 @@ pub mod properties;
 mod scene;
 pub mod search;
 mod selection;
+#[cfg(unix)]
+pub mod server;
 pub use scene::{SceneIndex, TileData, TileOutput};
 
 mod publication;

@@ -570,3 +570,15 @@ url = "https://algs4.cs.princeton.edu/15uf/"
 [rust-slice-sort]
 title = "slice - Rust"
 url = "https://doc.rust-lang.org/std/primitive.slice.html#method.sort_unstable_by"
+
+[getrandom-043]
+title = "getrandom 0.4.3"
+url = "https://docs.rs/crate/getrandom/0.4.3"
+
+[getrandom-project]
+title = "getrandom: system's random number generator"
+url = "https://github.com/rust-random/getrandom"
+
+[rust-unixstream]
+title = "UnixStream in std::os::unix::net"
+url = "https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html"

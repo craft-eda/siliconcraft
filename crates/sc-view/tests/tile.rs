@@ -121,3 +121,56 @@ fn canonical_record_bytes_round_trip_and_reserved_mutations_fail() {
         assert!(error.message.contains("reserved"));
     }
 }
+#[test]
+fn checked_tile_encoding_cancels_during_records_and_canonical_validation() {
+    use sc_view::{
+        SessionId, ViewKey,
+        error::ViewError,
+        request::LayerKind,
+        tile::{RecordValue, Tile, TileRecord, encode_tile, encode_tile_checked},
+    };
+    let tile = Tile {
+        key: ViewKey {
+            session: SessionId([0; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 0,
+            revision: 0,
+        },
+        tile_id: 1,
+        lod: 2,
+        records: vec![
+            TileRecord {
+                layer: LayerKind::Instances,
+                object: None,
+                coordinates: [0, 0, 1, 1],
+                value: RecordValue::Rectangle
+            };
+            16
+        ],
+        label_pool: vec![],
+    };
+    let expected = encode_tile(&tile, &Limits::default()).unwrap();
+    assert_eq!(
+        encode_tile_checked(&tile, &Limits::default(), || Ok(())).unwrap(),
+        expected
+    );
+    for stop in [4, 20] {
+        let mut checks = 0;
+        let e = encode_tile_checked(&tile, &Limits::default(), || {
+            checks += 1;
+            if checks == stop {
+                Err(ViewError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled inside tile codec",
+                ))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Cancelled);
+        assert_eq!(e.message, "cancelled inside tile codec");
+        assert_eq!(checks, stop);
+    }
+}

@@ -89,6 +89,14 @@ pub struct Tile {
 /// # Errors
 /// Rejects malformed, noncanonical, or oversized tiles.
 pub fn decode_tile(bytes: &[u8], limits: &Limits) -> Result<Tile, ViewError> {
+    decode_checked(bytes, limits, &mut || Ok(()))
+}
+fn decode_checked(
+    bytes: &[u8],
+    limits: &Limits,
+    check: &mut impl FnMut() -> Result<(), ViewError>,
+) -> Result<Tile, ViewError> {
+    check()?;
     if bytes.len() < 64 {
         return Err(invalid("truncated tile header"));
     }
@@ -126,21 +134,38 @@ pub fn decode_tile(bytes: &[u8], limits: &Limits) -> Result<Tile, ViewError> {
         revision: u64_at(bytes, 36),
     };
     let pool = &bytes[records_end..];
-    let labels = validate_pool(pool, limits)?;
-    let records = decode_records(&bytes[64..records_end], &labels)?;
+    let labels = validate_pool(pool, limits, check)?;
+    let records = decode_records(&bytes[64..records_end], &labels, check)?;
+    let mut label_pool = Vec::new();
+    label_pool
+        .try_reserve_exact(pool.len())
+        .map_err(|_| exhausted("cannot allocate decoded tile labels"))?;
+    for chunk in pool.chunks(
+        usize::try_from(limits.query_check_visits)
+            .unwrap_or(usize::MAX)
+            .max(1),
+    ) {
+        check()?;
+        label_pool.extend_from_slice(chunk);
+    }
     Ok(Tile {
         key,
         tile_id: u64_at(bytes, 44),
         lod: bytes[52],
         records,
-        label_pool: pool.to_vec(),
+        label_pool,
     })
 }
 
-fn validate_pool(pool: &[u8], limits: &Limits) -> Result<Vec<usize>, ViewError> {
+fn validate_pool(
+    pool: &[u8],
+    limits: &Limits,
+    check: &mut impl FnMut() -> Result<(), ViewError>,
+) -> Result<Vec<usize>, ViewError> {
     let mut labels = Vec::new();
     let mut pos = 0;
     while pos < pool.len() {
+        check()?;
         if pool.len() - pos < 2 {
             return Err(invalid("truncated label length"));
         }
@@ -164,9 +189,14 @@ fn validate_pool(pool: &[u8], limits: &Limits) -> Result<Vec<usize>, ViewError> 
     Ok(labels)
 }
 
-fn decode_records(bytes: &[u8], labels: &[usize]) -> Result<Vec<TileRecord>, ViewError> {
+fn decode_records(
+    bytes: &[u8],
+    labels: &[usize],
+    check: &mut impl FnMut() -> Result<(), ViewError>,
+) -> Result<Vec<TileRecord>, ViewError> {
     let mut records = Vec::new();
     for record in bytes.as_chunks::<32>().0 {
+        check()?;
         if record[5..8] != [0; 3] {
             return Err(invalid("nonzero record reserved bytes"));
         }
@@ -228,6 +258,20 @@ fn decode_records(bytes: &[u8], labels: &[usize]) -> Result<Vec<TileRecord>, Vie
 /// # Errors
 /// Rejects malformed, noncanonical, or oversized tiles.
 pub fn encode_tile(tile: &Tile, limits: &Limits) -> Result<Vec<u8>, ViewError> {
+    encode_tile_checked(tile, limits, || Ok(()))
+}
+
+/// Encode the same canonical tile while checking cancellation during records,
+/// label copies and the canonical validation pass. No alternate layout is used.
+///
+/// # Errors
+/// Returns malformed or oversized tile errors, or the caller's cooperative error.
+pub fn encode_tile_checked(
+    tile: &Tile,
+    limits: &Limits,
+    mut check: impl FnMut() -> Result<(), ViewError>,
+) -> Result<Vec<u8>, ViewError> {
+    check()?;
     if tile.records.len() as u64 > limits.tile_records {
         return Err(exhausted("tile record count exceeds limit"));
     }
@@ -245,6 +289,8 @@ pub fn encode_tile(tile: &Tile, limits: &Limits) -> Result<Vec<u8>, ViewError> {
         return Err(exhausted("tile payload exceeds frame limit"));
     }
     let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| exhausted("cannot allocate encoded tile"))?;
     out.extend_from_slice(&tile.key.session.0);
     out.extend_from_slice(&tile.key.design.to_le_bytes());
     out.extend_from_slice(&tile.key.generation.to_le_bytes());
@@ -263,6 +309,7 @@ pub fn encode_tile(tile: &Tile, limits: &Limits) -> Result<Vec<u8>, ViewError> {
             .to_le_bytes(),
     );
     for record in &tile.records {
+        check()?;
         let (kind, flags, aux) = match record.value {
             RecordValue::Rectangle => (1, 0, 0),
             RecordValue::LogicalSegment => (2, 1, 0),
@@ -279,7 +326,14 @@ pub fn encode_tile(tile: &Tile, limits: &Limits) -> Result<Vec<u8>, ViewError> {
         }
         out.extend_from_slice(&aux.to_le_bytes());
     }
-    out.extend_from_slice(&tile.label_pool);
-    decode_tile(&out, limits)?;
+    for chunk in tile.label_pool.chunks(
+        usize::try_from(limits.query_check_visits)
+            .unwrap_or(usize::MAX)
+            .max(1),
+    ) {
+        check()?;
+        out.extend_from_slice(chunk);
+    }
+    decode_checked(&out, limits, &mut check)?;
     Ok(out)
 }

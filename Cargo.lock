@@ -3740,6 +3740,7 @@ version = "0.0.0"
 dependencies = [
  "ariadne",
  "blake3",
+ "getrandom 0.4.3",
  "libc",
  "parquet",
  "rayon",

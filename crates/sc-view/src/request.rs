@@ -140,8 +140,34 @@ pub struct TileQuery {
     #[serde(deserialize_with = "strict_rect")]
     pub rect: CoreRect,
     pub lod: u8,
+    #[serde(deserialize_with = "bounded_layers")]
     pub layers: Vec<LayerKind>,
     pub max_records: u32,
+}
+fn bounded_layers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<LayerKind>, D::Error> {
+    struct Layers;
+    impl<'de> serde::de::Visitor<'de> for Layers {
+        type Value = Vec<LayerKind>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("at most nine unique layers")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut layers = Vec::with_capacity(9);
+            while let Some(layer) = seq.next_element()? {
+                if layers.len() == 9 || layers.contains(&layer) {
+                    return Err(serde::de::Error::custom(
+                        "layers must be unique and contain at most nine entries",
+                    ));
+                }
+                layers.push(layer);
+            }
+            Ok(layers)
+        }
+    }
+    d.deserialize_seq(Layers)
 }
 impl Validate for TileQuery {
     fn validate(&self, limits: &Limits) -> Result<(), ViewError> {

@@ -6,6 +6,8 @@ use crate::{
 
 const HEADER: usize = 24;
 const HARD_MAX: usize = 8_388_608;
+/// Fixed storage needed to inspect and admit a frame before allocating payload.
+pub const HEADER_BYTES: usize = HEADER;
 fn err(kind: ErrorKind, message: &str) -> ViewError {
     ViewError::new(kind, message)
 }
@@ -22,6 +24,80 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
+/// Validated raw boundary, independent of directional JSON-RPC validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameHeader {
+    pub kind: FrameKind,
+    pub request_id: u64,
+    pub payload_bytes: usize,
+}
+impl FrameHeader {
+    /// Inspect an entire fixed header without allocating payload storage.
+    ///
+    /// # Errors
+    /// Rejects unknown framing, reserved bits and oversized advertised lengths.
+    pub fn decode(bytes: &[u8; HEADER], limits: &Limits) -> Result<Self, ViewError> {
+        if &bytes[..4] != b"SCVW" {
+            return Err(err(ErrorKind::InvalidRequest, "invalid frame magic"));
+        }
+        if bytes[4..8] != [1, 0, 0, 0] {
+            return Err(err(
+                ErrorKind::IncompatibleProtocol,
+                "unsupported protocol version",
+            ));
+        }
+        let kind = match bytes[8] {
+            1 => FrameKind::Json,
+            2 => FrameKind::Tile,
+            _ => return Err(err(ErrorKind::InvalidRequest, "unknown frame kind")),
+        };
+        if bytes[9..12] != [0; 3] {
+            return Err(err(
+                ErrorKind::InvalidRequest,
+                "nonzero frame flags or reserved bits",
+            ));
+        }
+        let payload_bytes =
+            u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        let request_id = u64::from_le_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+        ]);
+        let header = Self {
+            kind,
+            request_id,
+            payload_bytes,
+        };
+        header.encode(limits)?;
+        Ok(header)
+    }
+    /// Encode a validated boundary without copying or parsing the payload.
+    ///
+    /// # Errors
+    /// Rejects lengths exceeding the configured and protocol bounds.
+    pub fn encode(self, limits: &Limits) -> Result<[u8; HEADER], ViewError> {
+        if self.payload_bytes as u64 > limits.frame_bytes.min(HARD_MAX as u64) {
+            return Err(err(
+                ErrorKind::ResourceExhausted,
+                "frame payload exceeds limit",
+            ));
+        }
+        if self.kind == FrameKind::Json && self.payload_bytes as u64 > limits.json_bytes {
+            return Err(err(
+                ErrorKind::ResourceExhausted,
+                "JSON payload exceeds limit",
+            ));
+        }
+        let mut out = [0; HEADER];
+        out[..8].copy_from_slice(b"SCVW\x01\0\0\0");
+        out[8] = if self.kind == FrameKind::Json { 1 } else { 2 };
+        let payload_bytes = u32::try_from(self.payload_bytes)
+            .map_err(|_| err(ErrorKind::ResourceExhausted, "frame payload exceeds limit"))?;
+        out[12..16].copy_from_slice(&payload_bytes.to_le_bytes());
+        out[16..24].copy_from_slice(&self.request_id.to_le_bytes());
+        Ok(out)
+    }
+}
+
 fn validate_json(payload: &[u8], id: u64) -> Result<(), ViewError> {
     let value: serde_json::Value = serde_json::from_slice(payload)
         .map_err(|_| err(ErrorKind::Parse, "invalid JSON payload"))?;
@@ -30,6 +106,26 @@ fn validate_json(payload: &[u8], id: u64) -> Result<(), ViewError> {
         .ok_or_else(|| err(ErrorKind::InvalidRequest, "JSON payload must be an object"))?;
     match obj.get("id") {
         None if id == 0 => Ok(()),
+        Some(serde_json::Value::Null)
+            if id == 0
+                && obj.get("jsonrpc").and_then(serde_json::Value::as_str) == Some("2.0")
+                && !obj.contains_key("result")
+                && obj
+                    .get("error")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|error| {
+                        error
+                            .get("code")
+                            .and_then(serde_json::Value::as_i64)
+                            .is_some()
+                            && error
+                                .get("message")
+                                .and_then(serde_json::Value::as_str)
+                                .is_some()
+                    }) =>
+        {
+            Ok(())
+        }
         Some(serde_json::Value::String(s)) if id != 0 && *s == id.to_string() => Ok(()),
         _ => Err(err(
             ErrorKind::InvalidRequest,
