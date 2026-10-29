@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 102] = [
+const CASES: [&str; 105] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -30,11 +30,13 @@ const CASES: [&str; 102] = [
     "ff_sync_reset",
     "functions",
     "gen_names",
+    "hier_ref_block",
     "hier_ref_down",
     "hier_ref_ignored",
     "hier_ref_interface",
     "hier_ref_local",
     "hier_ref_up",
+    "hier_ref_write",
     "hier_uniquify",
     "ignored_blocks",
     "include_abs",
@@ -101,6 +103,7 @@ const CASES: [&str; 102] = [
     "synthesis_define",
     "too_many_errors",
     "translate_off_ifdef",
+    "translate_off_ifdef_col0",
     "translate_off_modules",
     "translate_off_nested",
     "translate_off_regions",
@@ -120,10 +123,11 @@ const CASES: [&str; 102] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 28] = [
+const ERROR_CASES: [&str; 29] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
+    "hier_ref_write",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -1196,7 +1200,11 @@ fn the_synthesis_define_selects_the_ifdef_branch() {
 /// the active branch is, whichever branch that is.
 #[test]
 fn an_inactive_branch_adds_no_skipped_region() {
-    for case in ["translate_off_ifdef", "opt_translate_off_ifdef_nosyn"] {
+    for case in [
+        "translate_off_ifdef",
+        "opt_translate_off_ifdef_nosyn",
+        "translate_off_ifdef_col0",
+    ] {
         let (_, msg) = diag(case, "TranslateOffApplied").expect("the note");
         assert!(msg.contains(": 1 region skipped"), "{case}: {msg}");
         assert!(diag(case, "UnclosedTranslateOff").is_none(), "{case}");
@@ -1242,4 +1250,25 @@ fn paths_inside_the_module_are_local_names() {
             .iter()
             .all(|d| d.severity != DiagSeverity::Error)
     );
+}
+
+/// A write through a hierarchical name into another instance is the same error as a read.
+#[test]
+fn a_hierarchical_write_is_the_same_error() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let (sev, msg) = diag("hier_ref_write", "HierarchicalReference").expect("the error");
+    assert_eq!(sev, DiagSeverity::Error);
+    assert!(msg.contains("`u.x`"), "{msg}");
+}
+
+/// A path into a named block of a procedure of the same module is a local name.
+#[test]
+fn a_path_into_a_named_block_is_a_local_name() {
+    assert!(diag("hier_ref_block", "HierarchicalReference").is_none());
+    let vars: Vec<_> = fixture("hier_ref_block").modules[0]
+        .vars
+        .iter()
+        .map(|v| v.name.clone())
+        .collect();
+    assert_eq!(vars, ["a", "y", "blk.v"]);
 }

@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 102] = [
+const RECORDED: [&str; 105] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -38,11 +38,13 @@ const RECORDED: [&str; 102] = [
     "ff_sync_reset",
     "functions",
     "gen_names",
+    "hier_ref_block",
     "hier_ref_down",
     "hier_ref_ignored",
     "hier_ref_interface",
     "hier_ref_local",
     "hier_ref_up",
+    "hier_ref_write",
     "hier_uniquify",
     "ignored_blocks",
     "include_abs",
@@ -109,6 +111,7 @@ const RECORDED: [&str; 102] = [
     "synthesis_define",
     "too_many_errors",
     "translate_off_ifdef",
+    "translate_off_ifdef_col0",
     "translate_off_modules",
     "translate_off_nested",
     "translate_off_regions",
@@ -130,7 +133,7 @@ const RECORDED: [&str; 102] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 47] = [
+const NO_GOLDEN: [(&str, &str); 48] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -138,6 +141,7 @@ const NO_GOLDEN: [(&str, &str); 47] = [
     ("hier_ref_down", "exchange:HierarchicalReference"),
     ("hier_ref_interface", "RTL0302"),
     ("hier_ref_up", "exchange:HierarchicalReference"),
+    ("hier_ref_write", "exchange:HierarchicalReference"),
     ("include_abs", "exchange:IncludeOutsideBundle"),
     ("include_abs_here", "exchange:IncludeOutsideBundle"),
     ("include_abs_nope", "exchange:IncludeOutsideBundle"),
