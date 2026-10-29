@@ -9,7 +9,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - the simulator (`sim.rs`): `simulate`, `Values`, and the topological order the encoder and sweep share;
 - the encoder (`cnf.rs`): `Encoder`, lazy Tseitin encoding of cones;
 - the sweep (`sweep.rs`): `check_comb`, `CheckOpts`, `CheckReport`, `OutStatus`;
-- the knob set `CheckKnobs` (`knobs.rs`, namespace `check`), not registered: the first command that reads it registers it;
+- the knob set `CheckKnobs` (`knobs.rs`, namespace `check`), registered by `sc-app` and read by `synth.lower`;
 - the codes (`codes.rs`), prefix `CHK`, in `CODES`.
 
 - Depends on `sc-api`, `sc-bit`, `sc-kernel` and `sc-sat`. `sc-app` depends on it for the code registry only.

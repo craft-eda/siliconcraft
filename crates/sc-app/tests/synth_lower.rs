@@ -1,0 +1,299 @@
+//! `synth.lower`: the contract, the knobs, what the command commits and how it fails (needs
+//! `SC_SKY130_HD`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+use std::sync::{Arc, OnceLock};
+
+use sc_api::command::CommandKind;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::{BuildId, Registry};
+use sc_bit::{BIT, BitIr, NodeKind};
+use sc_db::{Db, LibSet, LoadedLib};
+use sc_kernel::{Ctx, Job};
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
+use serde_json::{Value, json};
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+fn file(path: &std::path::Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Nary { kind, args }, None, None)
+        .unwrap();
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn output(ir: &mut WordIr, m: WModuleId, name: &str, value: ValueId) {
+    ir.add_op(m, OpSpec::Output { name, value }, None, None)
+        .unwrap();
+}
+
+/// `q <= sel ? a & b : (dontcare ^ b)`, with a clock; one flop per bit of two bits.
+fn word_design(with_add: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let sel = input(&mut ir, m, "sel", 1);
+    let a = input(&mut ir, m, "a", 2);
+    let b = input(&mut ir, m, "b", 2);
+    let dc = ir
+        .add_op(m, OpSpec::DontCare { width: 2 }, None, None)
+        .unwrap();
+    let dc = ValueId::new(ir.op_results(dc).start);
+    let and = nary(&mut ir, m, OpKind::And, &[a, b]);
+    let xor = nary(&mut ir, m, OpKind::Xor, &[dc, b]);
+    let mx = ir
+        .add_op(
+            m,
+            OpSpec::Mux {
+                sel,
+                t: and,
+                f: xor,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let d = ValueId::new(ir.op_results(mx).start);
+    let q = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[1:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let qv = ValueId::new(ir.op_results(q).start);
+    output(&mut ir, m, "q", qv);
+    if with_add {
+        let s = nary(&mut ir, m, OpKind::Add, &[a, b]);
+        output(&mut ir, m, "s", s);
+    }
+    ir
+}
+
+/// A context with default knobs, the library set if `libs`, and the Word IR if given.
+fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    if libs {
+        t.set_libs(sky130().clone()).unwrap();
+    }
+    if let Some(w) = word {
+        t.set_extension(Arc::new(w)).unwrap();
+    }
+    let _ = t.commit("setup");
+    c
+}
+
+fn call(reg: &Registry, ctx: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
+    reg.command("synth.lower").unwrap().run_json(ctx, params)
+}
+
+fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
+    ctx.env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect()
+}
+
+fn bit_of(ctx: &Ctx) -> Option<BitIr> {
+    ctx.db.snapshot().design.ext::<BitIr>(&BIT).cloned()
+}
+
+#[test]
+fn contract_and_knobs() {
+    let reg = registry();
+    let m = reg.command("synth.lower").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "synth.lower")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.provides, [Fact::Bit]);
+    assert_eq!(m.invalidates, [Fact::Netlist]);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert_eq!(m.knobs, ["synth", "datapath", "check"]);
+    // The knobs the command reads are registered, with the defaults of the spec.
+    let knob = |n: &str| reg.knob(n).unwrap().default.clone();
+    assert_eq!(knob("check.sim_words"), KnobValue::Int(16));
+    assert_eq!(knob("synth.self_check"), KnobValue::Bool(true));
+    assert_eq!(
+        knob("datapath.default_adder"),
+        KnobValue::Str("brent_kung".into())
+    );
+    assert!(reg.knob("datapath.default_multiplier").is_some());
+}
+
+#[test]
+fn lower_commits_the_bit_ir() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c, json!({})).unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(out["flops"], 2);
+    assert_eq!(out["latches"], 0);
+    assert_eq!(out["cells"], 0);
+    let bit = bit_of(&c).unwrap();
+    let top = bit.modules()[0];
+    assert_eq!(bit.module_name(top), "top");
+    let flops = bit
+        .nodes_of(top)
+        .into_iter()
+        .filter(|n| bit.node_kind(*n) == NodeKind::Dff)
+        .count();
+    assert_eq!(flops, 2);
+    assert_ne!(c.db.snapshot().epoch, before);
+    // The note about the `dontcare` is emitted once, and the metrics are recorded.
+    let notes = emitted(&mut c);
+    let dc: Vec<_> = notes
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0102")
+        .collect();
+    assert_eq!(dc.len(), 1, "{notes:?}");
+    assert!(dc[0].message.contains("2 bits"), "{}", dc[0].message);
+    // One undo removes the Bit IR.
+    c.db.undo().unwrap();
+    assert!(bit_of(&c).is_none());
+}
+
+#[test]
+fn missing_inputs_are_syn0109_and_syn0110() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, None);
+    let e = call(&reg, &mut c, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0109");
+    assert!(e.message.contains("synth.elaborate"), "{}", e.message);
+    let mut c = ctx(&reg, false, Some(word_design(false)));
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0110");
+    assert!(e.message.contains("lib.load"), "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn an_error_leaves_the_design_as_it_was() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(true)));
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0101");
+    assert!(
+        e.message.contains("module top") && e.message.contains("word.add"),
+        "{}",
+        e.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(bit_of(&c).is_none());
+}
+
+#[test]
+fn self_check_off_is_syn0005() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    c.env
+        .knobs
+        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+    call(&reg, &mut c, json!({})).unwrap();
+    let notes = emitted(&mut c);
+    let off: Vec<_> = notes
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0005")
+        .collect();
+    assert_eq!(off.len(), 1, "{notes:?}");
+    assert!(off[0].message.contains("synth.lower"), "{}", off[0].message);
+}
+
+#[test]
+fn sim_words_set_the_work_of_the_self_check() {
+    let reg = registry();
+    // The budget fits one word of patterns and not 65536 words.
+    let run = |words: i64| {
+        let mut c = ctx(&reg, true, Some(word_design(false)));
+        c.env.job = Job::new(Some(100_000));
+        c.env
+            .knobs
+            .insert("check.sim_words".to_owned(), KnobValue::Int(words));
+        let before = c.db.snapshot().epoch;
+        let r = call(&reg, &mut c, json!({}));
+        (r, c.db.snapshot().epoch == before)
+    };
+    let (ok, unchanged) = run(1);
+    ok.unwrap();
+    assert!(!unchanged);
+    let (err, unchanged) = run(65_536);
+    assert_eq!(err.unwrap_err().code().as_str(), "KRN0002");
+    assert!(unchanged);
+}
+
+#[test]
+fn params_reject_unknown_fields() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    assert!(call(&reg, &mut c, json!({"top": "x"})).is_err());
+}

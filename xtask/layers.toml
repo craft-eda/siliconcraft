@@ -34,6 +34,7 @@
 "sc-word" = ["sc-db"]
 "sc-bit" = ["sc-db"]
 "sc-check" = ["sc-sat"]
+"sc-synth" = ["sc-sat", "sc-check"]
 "sc-worker" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-worker"]
 "sc-libbuild" = ["sc-io"]

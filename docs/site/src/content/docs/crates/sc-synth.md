@@ -9,10 +9,11 @@ Layer 3. It may use any crate of a lower layer.
 
 - the pass runner: every pass runs through it,
 - the Word IR side of the runner: a subject and a refinement check,
+- the lowering of the Word IR to the Bit IR (`lower`) and its self-check,
 - the knob sets of the synthesis commands,
 - the codes (prefix `SYN`).
 
-It depends on `sc-api`, `sc-db`, `sc-kernel` and `sc-word`.
+It depends on `sc-api`, `sc-bit`, `sc-check`, `sc-db`, `sc-kernel` and `sc-word`. The lowering is on [Bit lowering](/design/frontend-and-synthesis/bit-lowering/).
 
 ## The pass runner
 

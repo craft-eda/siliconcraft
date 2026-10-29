@@ -3952,6 +3952,8 @@ name = "sc-synth"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-bit",
+ "sc-check",
  "sc-core",
  "sc-db",
  "sc-io",

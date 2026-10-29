@@ -17,6 +17,24 @@ pub const SYN0004: Code = Code::error("SYN0004");
 pub const SYN0005: Code = Code::note("SYN0005");
 /// The input of a pass fails the IR verifier.
 pub const SYN0006: Code = Code::error("SYN0006");
+/// An op has no lowering to the Bit IR.
+pub const SYN0101: Code = Code::error("SYN0101");
+/// A `dontcare` was lowered to 0.
+pub const SYN0102: Code = Code::note("SYN0102");
+/// No usable cell drives a tri-state port.
+pub const SYN0103: Code = Code::error("SYN0103");
+/// A tri-state driver does not drive a port.
+pub const SYN0105: Code = Code::error("SYN0105");
+/// An instantiated module has a tri-state port.
+pub const SYN0106: Code = Code::error("SYN0106");
+/// The ops of a module cannot be ordered.
+pub const SYN0107: Code = Code::error("SYN0107");
+/// A library module does not match the loaded library.
+pub const SYN0108: Code = Code::error("SYN0108");
+/// The design has no Word IR to lower.
+pub const SYN0109: Code = Code::error("SYN0109");
+/// The design has no library set to lower with.
+pub const SYN0110: Code = Code::error("SYN0110");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).
@@ -80,6 +98,51 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A synthesis pass was given an IR that fails the IR verifier, so the pass \
                       did not run. The verifier diagnostics are reported first. An earlier step \
                       left a bad IR. The IR is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0101,
+        summary: "op has no lowering to the Bit IR",
+        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op. It lowers constants, `dontcare`, bitwise ops, reductions, `not`, slices, `concat`, `replicate`, extensions, `mux`, `onehot_mux`, registers, latches, clock gates, instances and tri-state drivers on ports. It does not lower `add`, `sub`, `neg`, `mul`, the divide and remainder ops, `icmp` and the shifts. The message names the module, the op and its kind. The command fails and the design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0102,
+        summary: "dontcare lowered to 0",
+        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. A later pass may not change the bit, and the self-check compares the care bits only. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0103,
+        summary: "no usable tri-state cell",
+        explanation: "A module drives an output port with a tri-state driver, and no usable cell of the loaded libraries has a three-state output. The port node of the Bit IR binds the smallest usable tri-state cell. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. The message names the module and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0105,
+        summary: "tri-state driver does not drive a port",
+        explanation: "A `tristate` op feeds something other than an output port of its own module, directly or through `concat` only: it feeds a logic op, a register, an instance or nothing. The Bit IR holds a tri-state driver only as a port node. Lowering of tri-state nets inside a module is not available. The message names the module and the tri-state op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0106,
+        summary: "an instantiated module has a tri-state port",
+        explanation: "A module has an output port driven by a tri-state driver, and another module instantiates it. The Bit IR does not instantiate a module with a tri-state port, because the port node has no value to hand to the parent. The message names the module that instantiates, the instance and the callee. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0107,
+        summary: "the ops of a module cannot be ordered",
+        explanation: "The lowering orders the ops of a module so that each op comes after the ops it reads, and a register, latch, clock gate or instance may read a value that depends on its own result. The ops that remain have a combinational loop, which the Word IR verifier refuses, so the Word IR was edited after it was verified. The message names the module and the first op that remains. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0108,
+        summary: "a library module does not match the loaded library",
+        explanation: "A module of the Word IR stands for a library cell, and the loaded library set has no cell of that name, or the cell has no pin of the name of a port of the module, or a port is wider than one bit. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0109,
+        summary: "the design has no Word IR",
+        explanation: "`synth.lower` lowers the Word IR of the design, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0110,
+        summary: "the design has no library set",
+        explanation: "`synth.lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,

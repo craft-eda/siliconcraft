@@ -1,5 +1,4 @@
-//! The knobs of the self-checks. No command reads them yet, so the app does not register
-//! them.
+//! The knobs of the self-checks. The app registers them; `synth.lower` reads `sim_words`.
 
 sc_api::knobs! {
     /// Knobs of the simulation and SAT self-checks.
