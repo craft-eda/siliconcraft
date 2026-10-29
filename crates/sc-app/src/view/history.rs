@@ -37,7 +37,10 @@ pub fn page<'a>(
     limit: usize,
     limits: &Limits,
 ) -> Result<HistoryPage<'a>, ViewError> {
-    if limit == 0 || u64::try_from(limit).unwrap_or(u64::MAX) > limits.page_server_max.min(1024) {
+    if limit == 0 {
+        return Err(ViewError::new(ErrorKind::InvalidParams, "limit must be positive"));
+    }
+    if u64::try_from(limit).unwrap_or(u64::MAX) > limits.page_server_max.min(1024) {
         return Err(ViewError::new(
             ErrorKind::InvalidParams,
             "limit exceeds the configured or protocol limit",
@@ -72,7 +75,10 @@ mod tests {
             page_server_max: 3,
             ..Limits::default()
         };
-        for limit in [0, 4, usize::MAX] {
+        let zero = page(db.history_state(), 0, 0, &limits).unwrap_err();
+        assert_eq!(zero.kind, ErrorKind::InvalidParams);
+        assert_eq!(zero.message, "limit must be positive");
+        for limit in [4, usize::MAX] {
             let error = page(db.history_state(), 0, limit, &limits).unwrap_err();
             assert_eq!(error.kind, ErrorKind::InvalidParams);
             assert_eq!(
