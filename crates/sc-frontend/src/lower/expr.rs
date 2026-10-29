@@ -176,6 +176,7 @@ fn span_of(e: &Expr) -> &Span {
         | Expr::Concat { span, .. }
         | Expr::Repl { span, .. }
         | Expr::Conv { span, .. }
+        | Expr::Reorder { span, .. }
         | Expr::Index { span, .. }
         | Expr::Range { span, .. }
         | Expr::Part { span, .. }
@@ -200,6 +201,7 @@ fn span_mut(e: &mut Expr) -> &mut Span {
         | Expr::Concat { span, .. }
         | Expr::Repl { span, .. }
         | Expr::Conv { span, .. }
+        | Expr::Reorder { span, .. }
         | Expr::Index { span, .. }
         | Expr::Range { span, .. }
         | Expr::Part { span, .. }
@@ -220,6 +222,7 @@ fn slots(e: &mut Expr) -> Vec<&mut u32> {
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Range { base: a, .. }
         | Expr::Member { base: a, .. }
         | Expr::Field { base: a, .. } => vec![a],
@@ -322,6 +325,25 @@ pub(super) fn mux(
     span: &Span,
 ) -> R<ValueId> {
     emit(cx, OpSpec::Mux { sel, t, f }, span)
+}
+
+/// The stream `a` reordered in blocks of `block` bits (IEEE 1800-2023 11.4.14.2, page 292): the
+/// blocks are cut from the right, the left-most one may be shorter, and they are written in
+/// reverse order, each with its bits in order. Block 0, the right-most, becomes the most
+/// significant block of the result.
+fn reorder(cx: &mut Cx<'_>, a: ValueId, block: u32, span: &Span) -> R<ValueId> {
+    let n = width(cx, a);
+    if block == 0 || block >= n {
+        return Ok(a);
+    }
+    let mut parts = Vec::new();
+    let mut low = 0;
+    while low < n {
+        let w = block.min(n - low);
+        parts.push(slice(cx, a, low, w, span)?);
+        low += w;
+    }
+    concat(cx, &parts, span)
 }
 
 pub(super) fn concat(cx: &mut Cx<'_>, parts: &[ValueId], span: &Span) -> R<ValueId> {
@@ -1504,7 +1526,9 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
             Some(c) => Plan::Leaf(emit_words(cx, &c.v, &c.x, &c.z, c.width, span)?),
             None => Plan::Kids(vec![*a]),
         },
-        Expr::Unary { a, .. } | Expr::Repl { a, .. } => Plan::Kids(vec![*a]),
+        Expr::Unary { a, .. } | Expr::Repl { a, .. } | Expr::Reorder { a, .. } => {
+            Plan::Kids(vec![*a])
+        }
         Expr::Binary { op, a, b, span, .. } => bin_plan(cx, *op, *a, *b, span)?,
         // A constant condition without x or z bits takes one operand and the other is not
         // lowered, so a read in the operand that is never selected makes no path (IEEE
@@ -1788,6 +1812,7 @@ fn build(
                 )
             }
         }
+        Expr::Reorder { block, .. } => reorder(cx, args[0], *block, span),
         Expr::Conv { kind, a, ty, .. } => {
             let from = ty_of(cx, *a)?;
             let to = ty_info(cx, *ty, span)?;

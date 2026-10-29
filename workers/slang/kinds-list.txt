@@ -502,6 +502,8 @@ attribute	net:wor
 attribute	pattern:if
 attribute	port:multi
 attribute	port:no symbol
+attribute	stream:unpacked
+attribute	stream:with
 attribute	type:associative array
 attribute	type:chandle
 attribute	type:class

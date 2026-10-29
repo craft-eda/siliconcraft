@@ -30,7 +30,7 @@ use crate::codes::{
     EXCHANGE_VERSION, FIELD_INIT, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT,
     INST_CALLEE, INST_CONN_NAMES, INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT,
     LOCAL_UNDECLARED, MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT,
-    SHARED_NODE, SLICE_SELECT, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
+    REORDER_BLOCK, SHARED_NODE, SLICE_SELECT, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
 use crate::lower::Layouts;
 
@@ -307,6 +307,7 @@ fn walk_expr<E>(site: &Site, own: u32, e: &Expr, f: Visit<'_, E>) -> Result<(), 
         }
         Expr::Unary { a, ty, span, .. }
         | Expr::Conv { a, ty, span, .. }
+        | Expr::Reorder { a, ty, span, .. }
         | Expr::Repl { a, ty, span, .. } => {
             f(site, op("a", *a))?;
             f(site, r(Tab::Type, "ty", *ty))?;
@@ -911,6 +912,7 @@ pub(crate) fn expr_ty(e: &Expr) -> u32 {
         | Expr::Concat { ty, .. }
         | Expr::Repl { ty, .. }
         | Expr::Conv { ty, .. }
+        | Expr::Reorder { ty, .. }
         | Expr::Index { ty, .. }
         | Expr::Range { ty, .. }
         | Expr::Part { ty, .. }
@@ -1000,6 +1002,24 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
                     &format!(
                         "a width-preserving conversion has operand width {wa} and result width {wr}"
                     ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Reorder { a, block, ty, .. } => {
+            let wa = operand_width(ex, module, site, &w, "a", *a)?;
+            let wr = result_width(ex, site, &w, *ty)?;
+            if wa != wr {
+                return Err(width_err(
+                    site,
+                    &format!("a reorder has operand width {wa} and result width {wr}"),
+                ));
+            }
+            if *block == 0 {
+                return Err(rule_err(
+                    REORDER_BLOCK,
+                    site,
+                    "a reorder has a block of 0 bits",
                 ));
             }
             Ok(())

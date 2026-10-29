@@ -2250,3 +2250,103 @@ fn inside_extends_to_the_common_width_and_sign_of_the_set() {
         assert_eq!(run(&b, &[("a", a)], Dc::Zero), 0, "a={a}");
     }
 }
+
+/// The reordered stream by the words of IEEE 1800-2023 11.4.14.2 (page 292), on the bit string
+/// of `v` in `n` bits, left-most bit first: the stream is sliced into blocks of `block` bits
+/// starting with the right-most bit, the last (left-most) block keeps the bits that remain,
+/// and the blocks are streamed right to left, each with its bits in order.
+fn streamed(v: u128, n: u32, block: u32) -> u128 {
+    let bits: Vec<bool> = (0..n).rev().map(|i| v >> i & 1 == 1).collect();
+    let mut blocks: Vec<Vec<bool>> = Vec::new();
+    let mut end = bits.len();
+    while end > 0 {
+        let start = end.saturating_sub(block as usize);
+        blocks.push(bits[start..end].to_vec());
+        end = start;
+    }
+    blocks
+        .concat()
+        .iter()
+        .fold(0, |acc, b| acc << 1 | u128::from(*b))
+}
+
+fn reorder_of(n: u32, block: u32) -> Built {
+    lower_ok(&one_out(
+        &[("a", (n, false, false))],
+        (n, false, false),
+        |m, v, ty| {
+            let a = m.refv(v[0]);
+            m.expr(Expr::Reorder {
+                a,
+                block,
+                ty,
+                span: span(),
+            })
+        },
+    ))
+}
+
+#[test]
+fn reorder_cuts_blocks_from_the_right_and_reverses_them() {
+    // The examples of the standard (page 292).
+    let b = reorder_of(6, 4);
+    assert_eq!(run(&b, &[("a", 0b11_0101)], Dc::Zero), 0b01_0111);
+    let b = reorder_of(8, 1);
+    assert_eq!(run(&b, &[("a", 0b0011_0101)], Dc::Zero), 0b1010_1100);
+    // int j = {"A", "B", "C", "D"}: `{<< byte {j}}` is "D" "C" "B" "A" and `{<< 16 {j}}` is
+    // "C" "D" "A" "B".
+    let j = 0x4142_4344;
+    assert_eq!(run(&reorder_of(32, 8), &[("a", j)], Dc::Zero), 0x4443_4241);
+    assert_eq!(run(&reorder_of(32, 16), &[("a", j)], Dc::Zero), 0x4344_4142);
+    // `{<< 2 {{<< {4'b1101}}}}` is 4'b1110: the inner stream is 4'b1011.
+    assert_eq!(run(&reorder_of(4, 1), &[("a", 0b1101)], Dc::Zero), 0b1011);
+    assert_eq!(run(&reorder_of(4, 2), &[("a", 0b1011)], Dc::Zero), 0b1110);
+    // Every block size, also one that does not divide the width and one that is not below it,
+    // against the words of the standard, exhaustively up to 9 bits.
+    for n in 1..=9u32 {
+        for block in 1..=n + 1 {
+            let b = reorder_of(n, block);
+            for a in 0..1u128 << n {
+                assert_eq!(
+                    run(&b, &[("a", a)], Dc::Zero),
+                    streamed(a, n, block),
+                    "n={n} block={block} a={a:#b}"
+                );
+            }
+        }
+    }
+    // Wide values, on a few patterns.
+    for (n, block) in [(24, 8), (31, 5), (64, 4), (100, 7), (128, 8), (127, 3)] {
+        let b = reorder_of(n, block);
+        for a in [
+            1u128,
+            0xdead_beef_u128,
+            0x0123_4567_89ab_cdef_0f1e_2d3c_4b5a_6978,
+            u128::MAX >> (128 - n),
+        ] {
+            let a = a & (u128::MAX >> (128 - n));
+            assert_eq!(
+                run(&b, &[("a", a)], Dc::Zero),
+                streamed(a, n, block),
+                "n={n} block={block}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_block_of_the_width_or_more_is_no_reorder() {
+    for block in [8, 9, 100] {
+        let b = reorder_of(8, block);
+        assert_eq!(b.count(OpKind::Slice), 0, "block {block}");
+        assert_eq!(b.count(OpKind::Concat), 0, "block {block}");
+    }
+}
+
+#[test]
+fn reorder_reads_its_operand_once() {
+    let b = reorder_of(16, 4);
+    assert_eq!(b.reads, [(0, 0, 16)]);
+    assert_eq!(b.count(OpKind::Slice), 4);
+    assert_eq!(b.count(OpKind::Concat), 1);
+}

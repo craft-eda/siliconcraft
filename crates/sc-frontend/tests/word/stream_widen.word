@@ -1,0 +1,32 @@
+sc.word 1
+module "stream_widen" {
+  %0 = input "a" : i16 loc "stream_widen.sv" 267..268
+  %1 = input "two" : i16 loc "stream_widen.sv" 301..304
+  %2 = slice %0, 0 : i4 loc "stream_widen.sv" 585..593
+  %3 = slice %0, 4 : i4 loc "stream_widen.sv" 585..593
+  %4 = slice %0, 8 : i4 loc "stream_widen.sv" 585..593
+  %5 = slice %0, 12 : i4 loc "stream_widen.sv" 585..593
+  %6 = concat %2, %3, %4, %5 : i16 loc "stream_widen.sv" 585..593
+  %7 = const 0x0 : i4 loc "stream_widen.sv" 585..593
+  %8 = concat %6, %7 : i20 loc "stream_widen.sv" 585..593
+  %9 = const 0x0 : i4 loc "stream_widen.sv" 619..626
+  %10 = concat %0, %9 : i20 loc "stream_widen.sv" 619..626
+  %11 = const 0x0 : i4 loc "stream_widen.sv" 652..659
+  %12 = concat %0, %11 : i20 loc "stream_widen.sv" 652..659
+  %13 = const 0x0 : i4 loc "stream_widen.sv" 685..692
+  %14 = concat %0, %13 : i20 loc "stream_widen.sv" 685..692
+  %15 = slice %1, 0 : i8 loc "stream_widen.sv" 718..728
+  %16 = slice %1, 8 : i8 loc "stream_widen.sv" 718..728
+  %17 = concat %15, %16 : i16 loc "stream_widen.sv" 718..728
+  %18 = const 0x0 : i8 loc "stream_widen.sv" 718..728
+  %19 = concat %17, %18 : i24 loc "stream_widen.sv" 718..728
+  %20 = slice %0, 0 : i8 loc "stream_widen.sv" 762..770
+  %21 = slice %0, 8 : i8 loc "stream_widen.sv" 762..770
+  %22 = concat %20, %21 : i16 loc "stream_widen.sv" 762..770
+  output "pad_left" %8 loc "stream_widen.sv" 337..345
+  output "pad_right" %10 loc "stream_widen.sv" 378..387
+  output "pad_signed" %12 loc "stream_widen.sv" 420..430
+  output "pad_two" %14 loc "stream_widen.sv" 463..470
+  output "pad_two_from" %19 loc "stream_widen.sv" 503..515
+  output "cast_type" %22 loc "stream_widen.sv" 548..557
+}

@@ -43,6 +43,8 @@ mod seqname;
 mod split;
 mod state;
 mod stmt;
+#[cfg(test)]
+mod stream_tests;
 mod temp;
 mod tristate;
 

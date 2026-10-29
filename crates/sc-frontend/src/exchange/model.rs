@@ -611,6 +611,20 @@ pub enum Expr {
         /// Where it appears.
         span: Span,
     },
+    /// The reordering of a stream (IEEE 1800-2023 11.4.14.2, page 292): `a` is cut into blocks
+    /// of `block` bits from the right, the last (left-most) block may be shorter, and the
+    /// blocks are written in reverse order, each keeping the order of its bits. The result has
+    /// the width of `a`.
+    Reorder {
+        /// The stream.
+        a: u32,
+        /// The number of bits of a block, at least 1.
+        block: u32,
+        /// The result type.
+        ty: u32,
+        /// Where it appears.
+        span: Span,
+    },
     /// A conversion, implicit or explicit; the result type is `ty`.
     Conv {
         /// The kind of conversion.

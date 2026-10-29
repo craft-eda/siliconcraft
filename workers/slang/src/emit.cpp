@@ -126,6 +126,8 @@ const char* const kAttributes[] = {
     "inside:tolerance",
     "port:multi",
     "port:no symbol",
+    "stream:unpacked",
+    "stream:with",
     "pattern:if",
     "net:interconnect",
     "net:nettype",
@@ -434,6 +436,14 @@ private:
     uint32_t emitNamed(const ValueExpressionBase& v, const Expression& e);
     std::optional<uint32_t> constTable(const ConstantValue& cv, const Type& t, const Sp& sp);
     uint32_t emitConversion(const ConversionExpression& c, const Expression& e);
+    // ---- streaming concatenation (IEEE 1800-2023 11.4.14)
+    std::optional<uint32_t> streamBad(const StreamingConcatenationExpression& s, const Sp& sp);
+    static bool streamFour(const StreamingConcatenationExpression& s);
+    uint32_t streamValue(const StreamingConcatenationExpression& s);
+    uint32_t streamTarget(const StreamingConcatenationExpression& s);
+    uint32_t emitStreamConv(const ConversionExpression& c, const Expression& e);
+    uint32_t exprLhs(const Expression& e);
+    uint32_t assignRhs(const Expression& left, const Expression& right);
     std::string simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
                            uint32_t ty, const Sp& sp);
 
@@ -530,6 +540,8 @@ private:
     std::vector<uint32_t> tops_;
     Mod m_;
     int poison_ = -1;
+    // Set by `exprLhs` for the streaming concatenation that is the target of an assignment.
+    bool lhsStream_ = false;
     // The expression that is the whole of a statement; its value is not used.
     const Expression* stmtRoot_ = nullptr;
     std::optional<ASTContext> ctx_;
@@ -1292,7 +1304,14 @@ uint32_t Emitter::exprInner(const Expression& e) {
                      }, *ty, sp),
                      *ty});
     }
-    case ExpressionKind::Streaming: return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    case ExpressionKind::Streaming: {
+        // The target of an assignment is read with `exprLhs`; any other streaming concatenation
+        // is the packed stream of its operands.
+        bool lhs = lhsStream_;
+        lhsStream_ = false;
+        auto& st = e.as<StreamingConcatenationExpression>();
+        return lhs ? streamTarget(st) : streamValue(st);
+    }
     case ExpressionKind::ElementSelect:
     case ExpressionKind::RangeSelect: return emitSelect(e);
     case ExpressionKind::MemberAccess: return emitMember(e.as<MemberAccessExpression>(), e);
@@ -1520,7 +1539,17 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
             t.kind != TimingControlKind::OneStepDelay)
             return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
     }
-    auto ty = typeOf(*e.type);
+    // A streaming concatenation as the target has no type; the assignment has the width of the
+    // stream.
+    std::optional<uint32_t> ty;
+    if (a.left().kind == ExpressionKind::Streaming) {
+        auto& ls = a.left().as<StreamingConcatenationExpression>();
+        uint64_t n = ls.getBitstreamWidth();
+        ty = bitsType(n >= 1 && n <= UINT32_MAX ? static_cast<uint32_t>(n) : 1, false,
+                      streamFour(ls));
+    } else {
+        ty = typeOf(*e.type);
+    }
     if (ty && &e != stmtRoot_) return pushUnsup(useAttr("increment:value", sp), *ty, sp);
     if (!ty) {
         // The sides name the type, or the symbol that has it.
@@ -1536,7 +1565,7 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
         m_.exprs.resize(mark);
         return unsupExpr(e, "ExpressionKind", "Assignment");
     }
-    uint32_t lhs = expr(a.left());
+    uint32_t lhs = exprLhs(a.left());
     const Expression* rhsE = &a.right();
     std::optional<BinaryOperator> op = a.op;
     if (op) {
@@ -1546,7 +1575,7 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
         while (r->kind == ExpressionKind::Conversion) r = &r->as<ConversionExpression>().operand();
         if (r->kind == ExpressionKind::BinaryOp) rhsE = &r->as<BinaryExpression>().right();
     }
-    uint32_t rhs = expr(*rhsE);
+    uint32_t rhs = assignRhs(a.left(), *rhsE);
     bool nb = a.isNonBlocking();
     const char* opn = op ? binaryName(*op) : nullptr;
     return push({Node::Plain,
@@ -1566,8 +1595,10 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
 
 uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
-    if (c.conversionKind == ConversionKind::StreamingConcat)
-        return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    if (c.conversionKind == ConversionKind::StreamingConcat ||
+        (c.conversionKind == ConversionKind::BitstreamCast &&
+         c.operand().kind == ExpressionKind::Streaming))
+        return emitStreamConv(c, e);
     auto ty = typeOf(*e.type);
     auto from = typeOf(*c.operand().type);
     // A value whose type is outside the schema names that type, on either side.
@@ -1586,6 +1617,289 @@ uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression
                      w.u64(a);
                  }, *ty, sp),
                  *ty});
+}
+
+// ---------------------------------------------------------------------------------------
+// Streaming concatenation (IEEE 1800-2023 11.4.14, pages 290 to 293)
+//
+// The generic stream is the `concat` of the operands, the first one in the most significant
+// bits (11.4.14.1). `<<` with a slice size below the width reorders it: the blocks are cut from
+// the right, the last (left-most) one may be shorter, and they are written in reverse order
+// (11.4.14.2); that is the node `reorder`. `>>` and a slice size of at least the width leave the
+// stream as it is. The operands must be packed; a `with` clause, an unpacked value and a
+// dynamically sized value are records.
+
+// The record of the first form of `s` that has no node, or nothing.
+std::optional<uint32_t> Emitter::streamBad(const StreamingConcatenationExpression& s, const Sp& sp) {
+    for (auto& st : s.streams()) {
+        if (st.withExpr) return useAttr("stream:with", sp);
+        const Expression& op = *st.operand;
+        if (op.kind == ExpressionKind::Streaming) {
+            if (auto r = streamBad(op.as<StreamingConcatenationExpression>(), sp)) return r;
+            continue;
+        }
+        const Type& t = op.type->getCanonicalType();
+        if (t.isIntegral()) continue;
+        // A queue, a dynamic array, a string or a class names itself; any other value that is
+        // not packed is an unpacked array, structure or union.
+        if (!typeOf(t)) {
+            if (auto u = useTypeAttr(t, sp)) return u;
+        }
+        return useAttr("stream:unpacked", sp);
+    }
+    return std::nullopt;
+}
+
+// Whether the stream holds any 4-state bit (11.4.14: the result is then a 4-state stream).
+bool Emitter::streamFour(const StreamingConcatenationExpression& s) {
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        if (op.kind == ExpressionKind::Streaming) {
+            if (streamFour(op.as<StreamingConcatenationExpression>())) return true;
+        } else if (op.type->isFourState()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The packed stream of `s`, as a source or as an operand of another stream.
+uint32_t Emitter::streamValue(const StreamingConcatenationExpression& s) {
+    Sp sp = spanOf(s.sourceRange);
+    if (auto use = streamBad(s, sp)) return pushUnsup(*use, placeholderType(), sp);
+    uint64_t n = s.getBitstreamWidth();
+    if (n == 0 || n > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a streaming concatenation of no bits or of too many bits", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    uint32_t ty = bitsType(static_cast<uint32_t>(n), false, streamFour(s));
+    std::vector<uint32_t> items;
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        items.push_back(op.kind == ExpressionKind::Streaming
+                            ? streamValue(op.as<StreamingConcatenationExpression>())
+                            : expr(op));
+    }
+    uint32_t cat = push({Node::Plain,
+                         simpleExpr("concat", [&](JsonWriter& w) {
+                             w.key("items");
+                             w.beginArray();
+                             for (auto i : items) w.u64(i);
+                             w.endArray();
+                         }, ty, sp),
+                         ty});
+    uint64_t block = s.getSliceSize();
+    if (block == 0 || block >= n) return cat;
+    return push({Node::Plain,
+                 simpleExpr("reorder", [&](JsonWriter& w) {
+                     w.key("a");
+                     w.u64(cat);
+                     w.key("block");
+                     w.u64(block);
+                 }, ty, sp),
+                 ty});
+}
+
+namespace {
+
+// Where bit `j` (counted from the left) of a generic stream of `n` bits goes in the reordered
+// stream, for blocks of `block` bits cut from the right (11.4.14.2).
+uint64_t reorderedIndex(uint64_t j, uint64_t n, uint64_t block) {
+    if (block == 0 || block >= n) return j;
+    uint64_t r = n - 1 - j;
+    uint64_t b = r / block;
+    uint64_t t = r % block;
+    uint64_t last = (n - 1) / block;
+    uint64_t size = b == last ? n - last * block : block;
+    return b * block + (size - 1 - t);
+}
+
+// One operand of a target: the expression and, for each of its bits counted from the left, the
+// position in the stream that is unpacked (also counted from the left) that feeds it.
+struct StreamLeaf {
+    const Expression* e;
+    std::vector<uint64_t> from;
+};
+
+void collectLeaves(const StreamingConcatenationExpression& s, const std::vector<uint64_t>& out,
+                   std::vector<StreamLeaf>& leaves) {
+    uint64_t n = out.size();
+    uint64_t block = s.getSliceSize();
+    uint64_t off = 0;
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        bool nested = op.kind == ExpressionKind::Streaming;
+        uint64_t w = nested ? op.as<StreamingConcatenationExpression>().getBitstreamWidth()
+                            : op.type->getBitstreamWidth();
+        std::vector<uint64_t> from(w);
+        for (uint64_t k = 0; k < w; k++) from[k] = out[reorderedIndex(off + k, n, block)];
+        if (nested) collectLeaves(op.as<StreamingConcatenationExpression>(), from, leaves);
+        else leaves.push_back({&op, std::move(from)});
+        off += w;
+    }
+}
+
+}  // namespace
+
+// The target of an unpack (11.4.14.3): the stream that is unpacked is the reordered stream, so
+// the operand bits are written from the positions that `reorderedIndex` gives. The target is
+// the concatenation of runs of operand bits, in the order of the unpacked stream: each run is
+// the whole operand or a bit range of it, and an operand is written once per run.
+uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
+    Sp sp = spanOf(s.sourceRange);
+    if (auto use = streamBad(s, sp)) return pushUnsup(*use, placeholderType(), sp);
+    uint64_t n = s.getBitstreamWidth();
+    if (n == 0 || n > (1u << 22)) {
+        addError("UnsupportedByWorker", "a streaming target of no bits or of more than 4194304 bits", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    std::vector<uint64_t> identity(n);
+    for (uint64_t q = 0; q < n; q++) identity[q] = q;
+    std::vector<StreamLeaf> leaves;
+    collectLeaves(s, identity, leaves);
+    // The operand and the bit of it that each position of the unpacked stream feeds.
+    std::vector<std::pair<uint32_t, uint32_t>> owner(n);
+    for (size_t l = 0; l < leaves.size(); l++)
+        for (uint64_t k = 0; k < leaves[l].from.size(); k++)
+            owner[leaves[l].from[k]] = {static_cast<uint32_t>(l), static_cast<uint32_t>(k)};
+    std::vector<uint32_t> pieces;
+    for (uint64_t q = 0; q < n;) {
+        auto [l, k0] = owner[q];
+        uint64_t run = 1;
+        while (q + run < n && owner[q + run].first == l && owner[q + run].second == k0 + run) run++;
+        const Expression& op = *leaves[l].e;
+        uint32_t w = static_cast<uint32_t>(leaves[l].from.size());
+        uint32_t base = expr(op);
+        if (run == w) {
+            pieces.push_back(base);
+        } else {
+            // Bit `k` counted from the left is bit `w - 1 - k` of the operand.
+            uint32_t width = static_cast<uint32_t>(run);
+            uint32_t lo = w - static_cast<uint32_t>(k0 + run);
+            uint32_t ty = bitsType(width, false, op.type->isFourState());
+            pieces.push_back(push({Node::Plain,
+                                   simpleExpr("member", [&](JsonWriter& jw) {
+                                       jw.key("base");
+                                       jw.u64(base);
+                                       jw.key("lo");
+                                       jw.u64(lo);
+                                       jw.key("width");
+                                       jw.u64(width);
+                                   }, ty, spanOf(op.sourceRange)),
+                                   ty}));
+        }
+        q += run;
+    }
+    if (pieces.size() == 1) return pieces[0];
+    uint32_t ty = bitsType(static_cast<uint32_t>(n), false, streamFour(s));
+    return push({Node::Plain,
+                 simpleExpr("concat", [&](JsonWriter& w) {
+                     w.key("items");
+                     w.beginArray();
+                     for (auto i : pieces) w.u64(i);
+                     w.endArray();
+                 }, ty, sp),
+                 ty});
+}
+
+// A streaming concatenation that is the source of an assignment or the operand of a cast: the
+// stream, widened with zero bits on the right to the width of the target (11.4.14), and
+// converted to the type of the target.
+uint32_t Emitter::emitStreamConv(const ConversionExpression& c, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    auto& s = c.operand().as<StreamingConcatenationExpression>();
+    const Type& tt = e.type->getCanonicalType();
+    if (!tt.isIntegral()) {
+        std::optional<uint32_t> use;
+        if (!typeOf(tt)) use = useTypeAttr(tt, sp);
+        if (!use && tt.isError()) return errorPlaceholder(e);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    uint32_t sv = streamValue(s);
+    if (m_.exprs[sv].kind == Node::Unsup) return sv;
+    uint64_t n = s.getBitstreamWidth();
+    uint64_t w = tt.getBitWidth();
+    if (n > w || w > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a stream wider than its target", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    uint32_t cur = sv;
+    uint32_t curTy = m_.exprs[sv].ty;
+    if (n < w) {
+        uint32_t pad = static_cast<uint32_t>(w - n);
+        uint32_t zero = pushConst(SVInt(pad, 0, false), bitsType(pad, false, false), sp);
+        curTy = bitsType(static_cast<uint32_t>(w), false, streamFour(s));
+        cur = push({Node::Plain,
+                    simpleExpr("concat", [&](JsonWriter& jw) {
+                        jw.key("items");
+                        jw.beginArray();
+                        jw.u64(sv);
+                        jw.u64(zero);
+                        jw.endArray();
+                    }, curTy, sp),
+                    curTy});
+    }
+    auto ty = typeOf(*e.type);
+    if (!ty) return unsupExpr(e, "ExpressionKind", "Conversion");
+    if (*ty == curTy) return cur;
+    return push({Node::Plain,
+                 simpleExpr("conv", [&](JsonWriter& jw) {
+                     jw.key("kind");
+                     jw.str("keep");
+                     jw.key("a");
+                     jw.u64(cur);
+                 }, *ty, sp),
+                 *ty});
+}
+
+// The left side of an assignment.
+uint32_t Emitter::exprLhs(const Expression& e) {
+    lhsStream_ = e.kind == ExpressionKind::Streaming;
+    uint32_t r = expr(e);
+    lhsStream_ = false;
+    return r;
+}
+
+// The right side of an assignment. A streaming target unpacks the most significant bits of the
+// source that it needs (11.4.14.3): a wider source gives up its right-most bits.
+uint32_t Emitter::assignRhs(const Expression& left, const Expression& right) {
+    if (left.kind != ExpressionKind::Streaming) return expr(right);
+    Sp sp = spanOf(right.sourceRange);
+    bool stream = right.kind == ExpressionKind::Streaming;
+    if (!stream && !right.type->isIntegral()) {
+        const Type& t = right.type->getCanonicalType();
+        std::optional<uint32_t> use;
+        if (!typeOf(t) && !t.isError()) use = useTypeAttr(t, sp);
+        if (!use && t.isError()) return errorPlaceholder(right);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    uint32_t r = expr(right);
+    if (m_.exprs[r].kind == Node::Unsup) return r;
+    uint64_t n = left.as<StreamingConcatenationExpression>().getBitstreamWidth();
+    uint64_t wr = stream ? right.as<StreamingConcatenationExpression>().getBitstreamWidth()
+                         : right.type->getBitWidth();
+    if (wr == n) return r;
+    if (wr < n || wr > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a source with fewer bits than the streaming target", sp);
+        return r;
+    }
+    uint32_t width = static_cast<uint32_t>(n);
+    uint32_t lo = static_cast<uint32_t>(wr - n);
+    bool four = stream ? streamFour(right.as<StreamingConcatenationExpression>())
+                       : right.type->isFourState();
+    uint32_t ty = bitsType(width, false, four);
+    return push({Node::Plain,
+                 simpleExpr("member", [&](JsonWriter& jw) {
+                     jw.key("base");
+                     jw.u64(r);
+                     jw.key("lo");
+                     jw.u64(lo);
+                     jw.key("width");
+                     jw.u64(width);
+                 }, ty, sp),
+                 ty});
 }
 
 uint32_t Emitter::emitSelect(const Expression& e) {
@@ -3167,8 +3481,8 @@ void Emitter::emitMember(const Symbol& s, const std::string&) {
         if (a.kind != ExpressionKind::Assignment) return;
         auto& as = a.as<AssignmentExpression>();
         poison_ = -1;
-        uint32_t lhs = expr(as.left());
-        uint32_t rhs = expr(as.right());
+        uint32_t lhs = exprLhs(as.left());
+        uint32_t rhs = assignRhs(as.left(), as.right());
         poison_ = -1;
         JsonWriter w;
         w.beginObject();

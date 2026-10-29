@@ -91,7 +91,7 @@ tests/chapter-11/simple/11.4.11--simple_cond_op-sim.sv	ok
 tests/chapter-11/simple/11.4.12--simple_concat_op-sim.sv	ok
 tests/chapter-11/simple/11.4.12.1--simple_repl_op-sim.sv	ok
 tests/chapter-11/simple/11.4.13--simple_set_member-sim.sv	ok
-tests/chapter-11/simple/11.4.14.3--simple_unpack_stream-sim.sv	RTL0302
+tests/chapter-11/simple/11.4.14.3--simple_unpack_stream-sim.sv	ok
 tests/chapter-11/simple/11.5.1--simple_idx_neg_part_select-sim.sv	ok
 tests/chapter-11/simple/11.5.1--simple_idx_pos_part_select-sim.sv	ok
 tests/chapter-11/simple/11.5.1--simple_idx_select-sim.sv	ok

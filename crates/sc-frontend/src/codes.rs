@@ -87,6 +87,8 @@ pub const FIELD_INIT: Code = Code::error("RTL0132");
 pub const CASE_RANGE_KIND: Code = Code::error("RTL0133");
 /// A `range` expression on an unpacked array does not match its base.
 pub const SLICE_SELECT: Code = Code::error("RTL0134");
+/// A `reorder` expression has a block of 0 bits.
+pub const REORDER_BLOCK: Code = Code::error("RTL0135");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::error("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -994,6 +996,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "exchange slice of an unpacked array does not match its base",
         explanation: "A `range` expression of the slang exchange has an unpacked array as its base, and its result is not an unpacked array of the element type of the base whose `left` equals `msb` and whose `right` equals `lsb`, so it has `|msb - lsb| + 1` elements, and that goes the way the base dimension goes (IEEE 1800-2023 7.4.5, page 156: a slice name of an unpacked array is an unpacked array; 7.6, page 160: elements correspond left to right). The message gives the numbers. Severity: error.",
     },
+    CodeInfo {
+        code: REORDER_BLOCK,
+        summary: "exchange reorder has a block of 0 bits",
+        explanation: "A `reorder` expression of the slang exchange has `block` 0. A stream is cut into blocks of `block` bits (IEEE 1800-2023 11.4.14.2, page 292), and the slice size of a streaming operator is at least 1. The message names the expression. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1145,6 +1152,7 @@ mod tests {
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),
             (SLICE_SELECT, "error"),
+            (REORDER_BLOCK, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

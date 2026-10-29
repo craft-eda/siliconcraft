@@ -58,7 +58,7 @@ ExpressionKind	RealLiteral	expression	real literal	no
 ExpressionKind	ReplicatedAssignmentPattern	expression	array literal	yes
 ExpressionKind	Replication	expression	replication	yes
 ExpressionKind	SimpleAssignmentPattern	expression	array assignment pattern	yes
-ExpressionKind	Streaming	expression	streaming concatenation	no
+ExpressionKind	Streaming	expression	streaming concatenation	yes
 ExpressionKind	StringLiteral	expression	string literal	no
 ExpressionKind	StructuredAssignmentPattern	expression	structure assignment pattern	yes
 ExpressionKind	TaggedUnion	expression	tagged union expression	no
@@ -503,6 +503,8 @@ attribute	net:wor	type	wor	no
 attribute	pattern:if	statement	if matches	no
 attribute	port:multi	hierarchy	port with several internal ports	no
 attribute	port:no symbol	hierarchy	port without an internal symbol	no
+attribute	stream:unpacked	expression	stream of an unpacked value	no
+attribute	stream:with	expression	stream with clause	no
 attribute	type:associative array	type	associative array	no
 attribute	type:chandle	type	chandle	no
 attribute	type:class	type	class type	no

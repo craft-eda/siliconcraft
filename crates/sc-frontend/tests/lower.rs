@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 122] = [
+const RECORDED: [&str; 131] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -122,6 +122,15 @@ const RECORDED: [&str; 122] = [
     "static_subroutines",
     "static_three_contexts",
     "static_two_calls",
+    "stream_nested",
+    "stream_operands",
+    "stream_oracle",
+    "stream_pack",
+    "stream_stream",
+    "stream_unpack",
+    "stream_unpacked",
+    "stream_widen",
+    "stream_with",
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
@@ -150,7 +159,7 @@ const RECORDED: [&str; 122] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 55] = [
+const NO_GOLDEN: [(&str, &str); 57] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -200,6 +209,8 @@ const NO_GOLDEN: [(&str, &str); 55] = [
     ("static_read_first", "RTL0258"),
     ("static_result_path", "RTL0258"),
     ("static_two_calls", "RTL0258"),
+    ("stream_unpacked", "RTL0302"),
+    ("stream_with", "RTL0302"),
     (
         "struct_init_unsupported",
         "exchange:ConstEvalNonConstVariable",
@@ -477,6 +488,42 @@ fn recorded_unsupported_mix_gives_rtl0302_and_rtl0301() {
         "{got:?}"
     );
     assert!(has("RTL0301", Severity::Note, "ignored `"), "{got:?}");
+}
+
+/// The messages of the errors of lowering `case`.
+fn error_messages(case: &str) -> Vec<(String, String)> {
+    lower(&recorded(case), &LowerOptions::defaults(), None)
+        .unwrap_err()
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_stream_form_outside_the_exchange_is_an_error_with_its_own_construct() {
+    // A `with` clause: the record is the clause, not the streaming concatenation.
+    let got = error_messages("stream_with");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0]
+            .1
+            .starts_with("`stream with clause` in `expression` is not supported (1 time)"),
+        "{got:?}"
+    );
+    // An unpacked array and an unpacked structure as operands, and an unpacked array as the
+    // target of a stream source: three uses of one record, not a record of the supported row.
+    let got = error_messages("stream_unpacked");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0].1.starts_with(
+            "`stream of an unpacked value` in `expression` is not supported (3 times)"
+        ),
+        "{got:?}"
+    );
+    assert!(!got[0].1.contains("`streaming concatenation`"), "{got:?}");
 }
 
 #[test]

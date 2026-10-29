@@ -97,7 +97,7 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216, a struct type has at least one field, and the `init` of a field is well formed and fits the field. | `RTL0112`, `RTL0124`, `RTL0132` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123`, `RTL0134` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123`, `RTL0134`, `RTL0135` |
 | 8 | Statements follow the rules below. | `RTL0128` to `RTL0130`, `RTL0133` |
 | 9 | Every module is a top module or reachable from one. | `RTL0109` |
 
@@ -121,6 +121,7 @@ only when no earlier rule has failed.
 | `range` | A packed base: the base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result (`RTL0116`). An unpacked array base, a slice (IEEE 1800-2023 7.4.5, page 156): the result is an array type of the element type of the base, with `left` equal to `msb`, `right` equal to `lsb` and so `|msb - lsb| + 1` elements (`RTL0134`). The geometry of the dimension (bounds and element storage) is read from the array type of the base, not from `left`, `right` and `elem`, as for `index`. | `RTL0116`, `RTL0134` |
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
+| `reorder` | The operand `a` and the result are packed and have one width (`RTL0106`), and `block` is at least 1 (`RTL0135`). The result is `a` cut into blocks of `block` bits from the right, the left-most block keeping the bits that remain, with the blocks written in reverse order and the bits of each in order (IEEE 1800-2023 11.4.14.2, page 292). A block of the width or more changes nothing, and the worker does not send it. | `RTL0106`, `RTL0135` |
 | `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result width differs from the operand width; a conversion that keeps the width is written `keep`. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
 | `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array; its element geometry (bounds and element storage) is read from the array type, not from `left`, `right` and `elem`. Any other base is an error. | `RTL0120` |
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
@@ -193,6 +194,18 @@ walk is explicit and linear.
 - A port with no internal symbol (an explicit port `.p()`) and a port that joins several
   internal ports (`.p({a, b})`) are construct records. The port is left out of the ports of
   the module and of the connections of every instance, so the two sides agree.
+- A streaming concatenation of packed operands (IEEE 1800-2023 11.4.14, pages 290 to 293) is a
+  `concat` of the operands, the first one in the most significant bits, and, for `<<` with a
+  slice size below its width, a `reorder` of that `concat`; a nested stream is an operand with
+  its own `reorder`. As the source of an assignment or the operand of a cast it is widened with
+  a constant of zero bits on the right (a `concat`) to the width of its target and converted to
+  the type of the target. As the target of an assignment it is the `concat` of the runs of
+  operand bits in the order of the stream that is unpacked (each run the operand itself or a
+  `member` of it), and the right side is the source, or a `member` of the source that keeps its
+  most significant bits when the source is wider than the stream (11.4.14.3). The type of such
+  an assignment has the width of the stream. A `with` clause (`stream with clause`), and an
+  operand, source or target that is an unpacked array, structure or union (`stream of an
+  unpacked value`) are construct records, and so is a value of a type outside the schema.
 - A replication with the count 0 inside a concatenation has the size 0 and is left out of the
   items (IEEE Std 1800-2023 11.4.12.1, page 287).
 - A pattern `'{...}` of a packed structure or array is a `concat` of its elements, the first

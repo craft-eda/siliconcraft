@@ -354,6 +354,13 @@ fn every_kind() -> Exchange {
         span: sp,
     });
     let a = t.r0();
+    t.e(Expr::Reorder {
+        a,
+        block: 3,
+        ty: T8,
+        span: sp,
+    });
+    let a = t.r0();
     t.e(Expr::Conv {
         kind: ConvKind::Resize,
         a,
@@ -1410,6 +1417,33 @@ fn hostile_exchanges() {
         &cast(ConvKind::Resize, I8),
         &codes::WIDTH_RULE,
         "a size conversion has operand width 8 and result width 8; a conversion that keeps the width is written as `keep`",
+    );
+    // A reorder keeps the width and cuts blocks of at least one bit (IEEE 1800-2023 11.4.14.2).
+    let reorder = |block: u32, ty: u32| {
+        mutated(|e| {
+            let a = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Reorder {
+                    a,
+                    block,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&reorder(1, I8)).is_ok());
+    assert!(read(&reorder(3, I8)).is_ok());
+    rule(
+        &reorder(0, I8),
+        &codes::REORDER_BLOCK,
+        "a reorder has a block of 0 bits",
+    );
+    rule(
+        &reorder(4, I4),
+        &codes::WIDTH_RULE,
+        "a reorder has operand width 8 and result width 4",
     );
     // A local variable's initialiser is in its `local` statement, not in the variable.
     let local = |kind: VarKind, init: Option<u32>| {

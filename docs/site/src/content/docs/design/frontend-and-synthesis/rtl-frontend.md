@@ -80,7 +80,7 @@ The pinned designs give (modules, ops, registers, latches; lowering time, best o
 | `ibex-small-icg` (library clock gate) | 30, one of them the library cell | 11627 | 112 | 0 | 29 ms |
 | `cdc-fifo-gray` | 8 | 976 | 8 | 0 | 0.7 ms |
 
-Result at the pins: 464 sv-tests, 296 `ok`, 132 `RTL0302` (26 constructs, all `Error` rows of the construct table: `queue` 29 tests, `string` 29, `dynamic array` 27, `associative array` 19, `tagged union` 10, built-in method calls 8, string literals 7, `real` 5, and the rest 4 or fewer), 30 `RTL0401` (slang errors, 29 of them tests marked `:should_fail_because:`, among them the redeclaration `reg v; wire v;`, which the worker reports as the error `Redefinition`), one each of `RTL0405` (an include outside the bundle) and `RTL0218` (`always #5`), 2 `RTL0201` (z constants in `casex` and `casez` net initialisers) and 2 `RTL0202` (multiple drivers, marked should-fail). Each error is the documented behaviour.
+Result at the pins: 464 sv-tests, 297 `ok`, 131 `RTL0302` (25 constructs, all `Error` rows of the construct table: `queue` 29 tests, `string` 29, `dynamic array` 27, `associative array` 19, `tagged union` 10, built-in method calls 8, string literals 7, `real` 5, and the rest 4 or fewer), 30 `RTL0401` (slang errors, 29 of them tests marked `:should_fail_because:`, among them the redeclaration `reg v; wire v;`, which the worker reports as the error `Redefinition`), one each of `RTL0405` (an include outside the bundle) and `RTL0218` (`always #5`), 2 `RTL0201` (z constants in `casex` and `casez` net initialisers) and 2 `RTL0202` (multiple drivers, marked should-fail). Each error is the documented behaviour.
 
 ## Limits measured on the corpus
 

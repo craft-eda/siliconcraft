@@ -967,6 +967,7 @@ pub(crate) fn expr_kids(cx: &Cx<'_>, e: &Expr) -> Vec<u32> {
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Range { base: a, .. }
         | Expr::Member { base: a, .. }
         | Expr::Field { base: a, .. } => vec![*a],
