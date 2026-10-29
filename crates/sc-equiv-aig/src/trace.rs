@@ -5,6 +5,9 @@
 //! line with a dot. The evaluation is two-valued; a trace gives every free value, so there is
 //! nothing to guess. A line that holds an `x` (a value that does not matter) is refused: the
 //! checker needs a full trace.
+//!
+//! Lines that start with `c` before the first line are comments, as in the simulator of the
+//! format authors. After the final dot only white space is accepted.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -56,6 +59,11 @@ pub enum TraceFormatError {
     },
     /// The final line `.` is missing.
     MissingTerminator,
+    /// A line that holds more than white space follows the final dot.
+    TrailingText {
+        /// The line number.
+        line: usize,
+    },
 }
 
 impl fmt::Display for TraceFormatError {
@@ -83,6 +91,9 @@ impl fmt::Display for TraceFormatError {
                 "line {line}: {found} input values, the first step has {expected}"
             ),
             TraceFormatError::MissingTerminator => write!(f, "the final line . is missing"),
+            TraceFormatError::TrailingText { line } => {
+                write!(f, "line {line}: text after the final line .")
+            }
         }
     }
 }
@@ -107,7 +118,11 @@ pub fn read_trace(text: &str) -> Result<Trace, TraceFormatError> {
 ///
 /// Returns the first violation of the format.
 pub fn read_witness(text: &str) -> Result<Witness, TraceFormatError> {
-    let mut lines = text.lines().enumerate().map(|(i, l)| (i + 1, l.trim_end()));
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.trim_end()))
+        .skip_while(|(_, l)| l.starts_with('c'));
     let (_, first) = lines.next().ok_or(TraceFormatError::Empty)?;
     if first != "1" {
         return Err(TraceFormatError::NotAWitness {
@@ -151,6 +166,9 @@ pub fn read_witness(text: &str) -> Result<Witness, TraceFormatError> {
             });
         }
         steps.push(v);
+    }
+    if let Some((n, _)) = lines.find(|(_, l)| !l.trim().is_empty()) {
+        return Err(TraceFormatError::TrailingText { line: n });
     }
     Ok((bads, Trace { init, steps }))
 }
@@ -204,6 +222,13 @@ pub enum ShapeError {
         /// Number of values.
         found: usize,
     },
+    /// `init` gives a latch with a reset value another value than its reset.
+    InitContradictsReset {
+        /// The latch, in creation order.
+        latch: usize,
+        /// The reset value of the latch.
+        reset: bool,
+    },
 }
 
 impl fmt::Display for ShapeError {
@@ -223,6 +248,12 @@ impl fmt::Display for ShapeError {
                 f,
                 "step {step} has {found} input values, the graph {expected} inputs"
             ),
+            ShapeError::InitContradictsReset { latch, reset } => write!(
+                f,
+                "latch {latch} resets to {}, the trace starts it at {}",
+                u8::from(*reset),
+                u8::from(!*reset)
+            ),
         }
     }
 }
@@ -230,7 +261,9 @@ impl fmt::Display for ShapeError {
 impl std::error::Error for ShapeError {}
 
 impl Trace {
-    /// Checks that the trace has one value per latch and one per input and step.
+    /// Checks that the trace has one value per latch and one per input and step, and that a
+    /// latch with a reset value starts at it (the simulator of the format authors refuses
+    /// such a witness too).
     ///
     /// # Errors
     ///
@@ -241,6 +274,16 @@ impl Trace {
                 expected: aig.latches().len(),
                 found: self.init.len(),
             });
+        }
+        for (latch, (l, &value)) in aig.latches().iter().zip(&self.init).enumerate() {
+            let reset = match l.init {
+                Init::Zero => false,
+                Init::One => true,
+                Init::Free => continue,
+            };
+            if value != reset {
+                return Err(ShapeError::InitContradictsReset { latch, reset });
+            }
         }
         for (step, v) in self.steps.iter().enumerate() {
             if v.len() != aig.num_inputs() {
@@ -255,11 +298,17 @@ impl Trace {
     }
 }
 
-/// The value of every variable of a graph in each step of a trace.
+/// The value of every variable of a graph in each step of a trace, one bit per variable and
+/// step.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Evaluation {
-    /// Per step, the value of variable `v` at index `v`; variable 0 is false.
-    values: Vec<Vec<bool>>,
+    /// Words per step.
+    words: usize,
+    /// Number of variables of the graph; variable 0 is false.
+    num_vars: u32,
+    steps: usize,
+    /// The bits of step `t` start at word `t * words`; variable `v` is bit `v`.
+    bits: Vec<u64>,
     bads: Vec<Lit>,
 }
 
@@ -267,19 +316,25 @@ impl Evaluation {
     /// The number of steps.
     #[must_use]
     pub fn num_steps(&self) -> usize {
-        self.values.len()
+        self.steps
     }
 
-    /// The value of `lit` in `step`. A step or variable that does not exist reads as false.
+    fn bit(&self, step: usize, var: u32) -> bool {
+        self.bits[step * self.words + (var / 64) as usize] >> (var % 64) & 1 == 1
+    }
+
+    /// The value of `lit` in `step`, or `None` when the step or the variable does not exist.
+    #[must_use]
+    pub fn get(&self, step: usize, lit: Lit) -> Option<bool> {
+        (step < self.steps && lit.var() <= self.num_vars)
+            .then(|| self.bit(step, lit.var()) ^ lit.is_negated())
+    }
+
+    /// The value of `lit` in `step`. A step or variable that does not exist reads as a false
+    /// variable, so a negated literal of it reads true; use [`Evaluation::get`] to tell.
     #[must_use]
     pub fn value(&self, step: usize, lit: Lit) -> bool {
-        let v = self
-            .values
-            .get(step)
-            .and_then(|s| s.get(lit.var() as usize))
-            .copied()
-            .unwrap_or(false);
-        v ^ lit.is_negated()
+        self.get(step, lit).unwrap_or(lit.is_negated())
     }
 
     /// Whether bad property `index` (in creation order) holds in `step`. A property or step
@@ -288,7 +343,7 @@ impl Evaluation {
     pub fn bad_at(&self, index: usize, step: usize) -> bool {
         self.bads
             .get(index)
-            .is_some_and(|&lit| step < self.values.len() && self.value(step, lit))
+            .is_some_and(|&lit| self.get(step, lit) == Some(true))
     }
 }
 
@@ -298,20 +353,22 @@ impl Evaluation {
 /// [`Trace::check_shape`] first to refuse such a trace.
 #[must_use]
 pub fn eval(aig: &Aig, trace: &Trace) -> Evaluation {
-    let size = aig.num_vars() as usize + 1;
-    let mut values: Vec<Vec<bool>> = Vec::with_capacity(trace.steps.len());
+    let num_vars = aig.num_vars();
+    let words = num_vars as usize / 64 + 1;
+    let mut e = Evaluation {
+        words,
+        num_vars,
+        steps: trace.steps.len(),
+        bits: vec![0u64; words * trace.steps.len()],
+        bads: aig.bads().iter().map(|(_, l)| *l).collect(),
+    };
     for (t, inputs) in trace.steps.iter().enumerate() {
-        let mut cur = vec![false; size];
-        for var in 1..=aig.num_vars() {
+        for var in 1..=num_vars {
             let value = match aig.node(var) {
                 Some(Node::Input(i)) => inputs.get(i).copied().unwrap_or(false),
                 Some(Node::Latch(id)) => match aig.latch(id) {
                     None => false,
-                    Some(l) if t > 0 => {
-                        let prev = &values[t - 1];
-                        prev.get(l.next.var() as usize).copied().unwrap_or(false)
-                            ^ l.next.is_negated()
-                    }
+                    Some(l) if t > 0 => e.bit(t - 1, l.next.var()) ^ l.next.is_negated(),
                     Some(l) => match l.init {
                         Init::Zero => false,
                         Init::One => true,
@@ -319,18 +376,32 @@ pub fn eval(aig: &Aig, trace: &Trace) -> Evaluation {
                     },
                 },
                 Some(Node::And(a, b)) => {
-                    (cur[a.var() as usize] ^ a.is_negated())
-                        && (cur[b.var() as usize] ^ b.is_negated())
+                    (e.bit(t, a.var()) ^ a.is_negated()) && (e.bit(t, b.var()) ^ b.is_negated())
                 }
                 None => false,
             };
-            cur[var as usize] = value;
+            if value {
+                e.bits[t * words + (var / 64) as usize] |= 1 << (var % 64);
+            }
         }
-        values.push(cur);
     }
-    Evaluation {
-        values,
-        bads: aig.bads().iter().map(|(_, l)| *l).collect(),
+    e
+}
+
+/// Reads `data` as a witness and checks that writing the result and reading it again gives the
+/// same witness. For the fuzz targets: it never panics on any bytes.
+///
+/// # Panics
+///
+/// Panics when the round trip of an accepted witness differs (a bug).
+#[cfg(feature = "testing")]
+pub fn fuzz_one(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    if let Ok((bads, trace)) = read_witness(&text) {
+        let mut out = Vec::new();
+        write_trace(&trace, &bads, &mut out).unwrap_or_else(|e| panic!("{e}"));
+        let again = read_witness(&String::from_utf8_lossy(&out));
+        assert_eq!(again, Ok((bads, trace)));
     }
 }
 
@@ -437,28 +508,151 @@ mod tests {
 
     #[test]
     fn free_latch_takes_trace_init() {
+        // The free latch follows two latches with a reset and toggles, so a wrong index or a
+        // wrong next-state rule changes the values.
         let mut b = Aig::builder();
-        let f = b.latch("f", Init::Free);
         let z = b.latch("z", Init::Zero);
         let o = b.latch("o", Init::One);
-        let (lf, lz, lo) = (b.latch_lit(f), b.latch_lit(z), b.latch_lit(o));
-        b.set_next(f, lf);
+        let f = b.latch("f", Init::Free);
+        let (lz, lo, lf) = (b.latch_lit(z), b.latch_lit(o), b.latch_lit(f));
         b.set_next(z, lz);
         b.set_next(o, lo);
+        b.set_next(f, !lf);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         for fv in [false, true] {
             let t = Trace {
-                // The values of the latches with a reset are ignored.
-                init: vec![fv, true, false],
-                steps: vec![vec![]; 2],
+                init: vec![false, true, fv],
+                steps: vec![vec![]; 3],
             };
+            assert_eq!(t.check_shape(&aig), Ok(()));
             let e = eval(&aig, &t);
-            for s in 0..2 {
-                assert_eq!(e.value(s, lf), fv);
+            let got: Vec<bool> = (0..3).map(|s| e.value(s, lf)).collect();
+            assert_eq!(got, [fv, !fv, fv]);
+            for s in 0..3 {
                 assert!(!e.value(s, lz));
                 assert!(e.value(s, lo));
             }
         }
+    }
+
+    #[test]
+    fn init_that_contradicts_a_reset_is_refused() {
+        let (aig, _) = counter();
+        let t = Trace {
+            init: vec![false, true],
+            steps: vec![],
+        };
+        let e = t.check_shape(&aig).err();
+        assert_eq!(
+            e.clone(),
+            Some(ShapeError::InitContradictsReset {
+                latch: 1,
+                reset: false
+            })
+        );
+        assert_eq!(
+            e.map(|e| e.to_string()),
+            Some("latch 1 resets to 0, the trace starts it at 1".to_owned())
+        );
+        let mut b = Aig::builder();
+        let o = b.latch("o", Init::One);
+        let lo = b.latch_lit(o);
+        b.set_next(o, lo);
+        let one = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let t = Trace {
+            init: vec![false],
+            steps: vec![],
+        };
+        assert_eq!(
+            t.check_shape(&one),
+            Err(ShapeError::InitContradictsReset {
+                latch: 0,
+                reset: true
+            })
+        );
+    }
+
+    #[test]
+    fn comments_before_and_text_after_the_dot() {
+        let t = Trace {
+            init: vec![true],
+            steps: vec![vec![false]],
+        };
+        assert_eq!(
+            read_trace("c made by\nc a tool\n1\nb0\n1\n0\n.\n"),
+            Ok(t.clone())
+        );
+        // The line numbers count the comment lines.
+        assert_eq!(
+            read_trace("c x\n1\nb0\n1x\n.\n"),
+            Err(TraceFormatError::BadValue {
+                line: 4,
+                found: 'x'
+            })
+        );
+        assert_eq!(read_trace("1\nb0\n1\n0\n.\n \n\n"), Ok(t));
+        assert_eq!(
+            read_trace("1\nb0\n1\n0\n.\nc more\n"),
+            Err(TraceFormatError::TrailingText { line: 6 })
+        );
+        assert_eq!(
+            read_trace("1\nb0\n1\n0\n.\n1\nb0\n"),
+            Err(TraceFormatError::TrailingText { line: 6 })
+        );
+        assert_eq!(
+            TraceFormatError::TrailingText { line: 6 }.to_string(),
+            "line 6: text after the final line ."
+        );
+    }
+
+    #[test]
+    fn bitset_holds_more_than_64_variables() {
+        let mut b = Aig::builder();
+        let ins: Vec<Lit> = (0..130).map(|i| b.input(format!("i{i}"))).collect();
+        let g = b.and(ins[0], ins[129]);
+        b.bad("p", g);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut hot: Vec<bool> = (0..130usize).map(|i| i.is_multiple_of(3)).collect();
+        hot[129] = true;
+        let hot_at = |i: usize| i.is_multiple_of(3) || i == 129;
+        let t = Trace {
+            init: vec![],
+            steps: vec![hot.clone(), vec![false; 130], hot],
+        };
+        let e = eval(&aig, &t);
+        let got: Vec<bool> = (0..3).map(|s| e.bad_at(0, s)).collect();
+        assert_eq!(got, [true, false, true]);
+        assert_eq!(e.get(0, ins[129]), Some(true));
+        assert_eq!(e.get(1, ins[129]), Some(false));
+        assert_eq!(e.get(3, ins[0]), None);
+        for (i, &l) in ins.iter().enumerate() {
+            assert_eq!(e.get(0, l), Some(hot_at(i)), "input {i}");
+            assert_eq!(e.get(1, l), Some(false), "input {i}");
+        }
+    }
+
+    #[test]
+    fn missing_step_or_variable_reads_as_a_false_variable() {
+        let (aig, [l0, _]) = counter();
+        let e = eval(
+            &aig,
+            &Trace {
+                init: vec![false, false],
+                steps: vec![vec![]],
+            },
+        );
+        assert_eq!(e.get(5, l0), None);
+        assert!(!e.value(5, l0));
+        assert!(e.value(5, !l0));
+    }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn fuzz_one_accepts_any_bytes() {
+        fuzz_one(b"1\nb0\n01\n10\n.\n");
+        fuzz_one(b"c\n1\nb3 b4\n\n\n\n.\n");
+        fuzz_one(&[0xff, 0x00, b'1', b'\n']);
+        fuzz_one(b"");
     }
 
     #[test]

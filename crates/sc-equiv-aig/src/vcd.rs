@@ -16,12 +16,23 @@ pub const VERSION: &str = "sc-equiv-aig";
 ///
 /// # Errors
 ///
-/// Returns the error of `w`.
+/// Returns the error of `w`, or `InvalidInput` for a literal that is not in the evaluated
+/// graph (a variable past its last one) or a signal that is too wide.
 pub fn write_vcd(
     eval: &Evaluation,
     signals: &[(String, Vec<Lit>)],
     w: impl Write,
 ) -> io::Result<()> {
+    for (name, lits) in signals {
+        if let Some(l) = lits.iter().find(|&&l| eval.get(0, l).is_none())
+            && eval.num_steps() > 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("signal {name:?} holds the literal {l:?}, which is not in the graph"),
+            ));
+        }
+    }
     let mut vcd = ::vcd::Writer::new(w);
     vcd.version(VERSION)?;
     vcd.timescale(1, ::vcd::TimescaleUnit::NS)?;
@@ -77,6 +88,7 @@ pub fn write_vcd(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aig::Aig;
     use crate::testutil::counter;
     use crate::trace::{Trace, eval};
 
@@ -102,6 +114,28 @@ mod tests {
         let a = run();
         assert_eq!(a, run());
         assert!(!a.contains("$date"), "{a}");
+    }
+
+    #[test]
+    fn literal_outside_the_graph_is_refused() {
+        let (aig, [l0, _]) = counter();
+        let e = eval(
+            &aig,
+            &Trace {
+                init: vec![false, false],
+                steps: vec![vec![]; 2],
+            },
+        );
+        let mut b = Aig::builder();
+        let mut far = l0;
+        for i in 0..9 {
+            far = b.input(format!("i{i}"));
+        }
+        let signals = vec![("far".to_owned(), vec![far])];
+        let err = write_vcd(&e, &signals, Vec::new()).err();
+        let err = err.unwrap_or_else(|| panic!("accepted"));
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("\"far\""), "{err}");
     }
 
     #[test]

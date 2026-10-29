@@ -33,20 +33,19 @@ pub enum Form {
 /// end the symbol line) or for a graph with more variables than the format codes in 32 bits.
 pub fn write(aig: &Aig, mut w: impl Write, form: Form) -> io::Result<()> {
     let ordered = ordered(aig)?;
-    let mut bytes = Vec::new();
     match form {
         Form::Ascii => {
-            let mut out = DeferredWriter::from_write(&mut bytes);
+            let mut out = DeferredWriter::from_write(&mut w);
             ascii::Writer::<u32>::new(&mut out).write_ordered_aig(&ordered);
             out.flush()?;
         }
         Form::Binary => {
-            let mut writer = binary::Writer::<u32>::new(DeferredWriter::from_write(&mut bytes));
+            let mut writer = binary::Writer::<u32>::new(DeferredWriter::from_write(&mut w));
             writer.write_ordered_aig(&ordered);
             writer.writer.flush()?;
         }
     }
-    w.write_all(&bytes)
+    Ok(())
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -246,6 +245,31 @@ mod tests {
         let (aig, _) = counter();
         let want = "aag 5 0 2 1 3 1\n2 3\n4 10\n4\n6\n6 4 2\n8 5 3\n10 9 7\nl0 q0\nl1 q1\no0 hi\nb0 three\nc\nsc-equiv-aig\n";
         assert_eq!(String::from_utf8_lossy(&bytes(&aig, Form::Ascii)), want);
+    }
+
+    #[test]
+    fn binary_matches_hand_derived_bytes() {
+        // Header, latch next states (reset 0 is not written), output, bad, then the gates
+        // 6 = 6 4 2, 8 = 5 3, 10 = 9 7 as the deltas lhs - rhs0 and rhs0 - rhs1, then the
+        // symbols and the comment.
+        let (aig, _) = counter();
+        let mut want = b"aig 5 0 2 1 3 1\n3\n10\n4\n6\n".to_vec();
+        want.extend([2, 2, 3, 2, 1, 2]);
+        want.extend(b"l0 q0\nl1 q1\no0 hi\nb0 three\nc\nsc-equiv-aig\n");
+        assert_eq!(bytes(&aig, Form::Binary), want);
+    }
+
+    #[test]
+    fn binary_delta_above_127_takes_two_bytes() {
+        // 70 inputs, the gate 142 = 4 2: delta 138 is 0x8a 0x01, delta 2 is 0x02.
+        let mut b = Aig::builder();
+        let ins: Vec<Lit> = (0..70).map(|_| b.input("")).collect();
+        b.and(ins[0], ins[1]);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut want = b"aig 71 70 0 0 1\n".to_vec();
+        want.extend([0x8a, 0x01, 0x02]);
+        want.extend(b"c\nsc-equiv-aig\n");
+        assert_eq!(bytes(&aig, Form::Binary), want);
     }
 
     #[test]
