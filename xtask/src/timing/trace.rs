@@ -17,15 +17,6 @@
 //! seed, and the pin of the query is the end of a random walk from that instance along the
 //! fan-out cone to a pin of a register (or the last pin before a net with no sink), so the
 //! query always asks about something the edit can change.
-#![allow(
-    clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "measurement code: short names for the pieces of a netlist, counts and times as f64"
-)]
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -100,16 +91,15 @@ pub struct Trace {
 impl Trace {
     /// The JSON lines of the trace, one `\n` after each step.
     ///
-    /// # Panics
-    /// Never: a step has only strings and integers.
-    #[must_use]
-    pub fn to_jsonl(&self) -> String {
+    /// # Errors
+    /// A step that does not serialise (not possible for the strings and integers of a step).
+    pub fn to_jsonl(&self) -> Result<String> {
         let mut out = String::new();
-        for s in &self.steps {
-            let line = serde_json::to_string(s).unwrap_or_default();
+        for (i, s) in self.steps.iter().enumerate() {
+            let line = serde_json::to_string(s).with_context(|| format!("trace step {}", i + 1))?;
             let _ = writeln!(out, "{line}");
         }
-        out
+        Ok(out)
     }
 
     /// Reads the JSON lines of a trace. Blank lines are skipped.
@@ -153,6 +143,10 @@ fn name_of(d: &Design, inst: u32) -> String {
 /// A design without library set, without a resizable instance, with instances outside the top
 /// module (the names must be flat), or whose library lacks the buffers.
 #[allow(clippy::too_many_lines, reason = "one pass over the step kinds")]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "d the design, r a random number, q a query pin, x and y a position"
+)]
 pub fn generate(d: &Design, seed: u64, steps: usize) -> Result<Trace> {
     let libs = d.libs.as_ref().context("the design has no library set")?;
     let top = d.top.context("the design has no top module")?;
@@ -367,7 +361,7 @@ mod tests {
     #[test]
     fn trace_round_trips() {
         let t = sample();
-        let text = t.to_jsonl();
+        let text = t.to_jsonl().unwrap();
         assert_eq!(text.lines().count(), 4);
         assert!(text.starts_with(
             "{\"edit\":{\"resize\":{\"inst\":\"g17\",\"to\":\"sky130_fd_sc_hd__nand2_2\"}},\"query\":{\"slack\":\"f9/D\"}}\n"
@@ -383,20 +377,34 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "a, b and c are the traces compared"
+    )]
     fn trace_gen_is_deterministic() {
         let libs = sky130().unwrap();
         let db = synthetic(&libs, 3000, 7).unwrap();
         let snap = db.snapshot();
-        let a = generate(&snap.design, 20_261_025, 200).unwrap().to_jsonl();
-        let b = generate(&snap.design, 20_261_025, 200).unwrap().to_jsonl();
+        let a = generate(&snap.design, 20_261_025, 200)
+            .unwrap()
+            .to_jsonl()
+            .unwrap();
+        let b = generate(&snap.design, 20_261_025, 200)
+            .unwrap()
+            .to_jsonl()
+            .unwrap();
         assert_eq!(a, b, "the same seed gives the same bytes");
-        let other = generate(&snap.design, 20_261_026, 200).unwrap().to_jsonl();
+        let other = generate(&snap.design, 20_261_026, 200)
+            .unwrap()
+            .to_jsonl()
+            .unwrap();
         assert_ne!(a, other, "another seed gives another trace");
         // The design is the same for the same seed.
         let again = synthetic(&libs, 3000, 7).unwrap();
         let c = generate(&again.snapshot().design, 20_261_025, 200)
             .unwrap()
-            .to_jsonl();
+            .to_jsonl()
+            .unwrap();
         assert_eq!(a, c);
         // The mix has every kind of edit and every query names a pin of the design.
         let t = Trace::parse(&a).unwrap();

@@ -14,7 +14,7 @@ The speed of the timer is measured through its Rust API by `cargo xtask bench ti
 | `Timer::evaluate` (median) | at most 10 us |
 | Memory per pin per scenario, the database excluded | at most 320 bytes |
 
-The memory budget is 320 bytes, raised from 300. `timing.f32` is not registered: it would be registered only if f32 value arrays were measured faster with acceptable error, and the timer stores f64 values.
+The memory budget is 320 bytes. `timing.f32` is not registered: it would be registered only if f32 value arrays were measured faster with acceptable error, and the timer stores f64 values.
 
 ### Designs
 
@@ -23,7 +23,7 @@ The memory budget is 320 bytes, raised from 300. `timing.f32` is not registered:
 
 ### Method
 
-- A release build (`cargo run --release -p xtask -- bench timing`); a debug build refuses to run. 16 threads (`--threads`), delay mode `estimate` with Steiner wires unless the line says otherwise, `timing.grain` at its default.
+- A release build: `cargo xtask bench timing` runs `cargo run --release -p xtask -- bench timing` with the same arguments when it was built with debug assertions, and ends with its exit code. 16 threads (`--threads`), delay mode `estimate` with Steiner wires unless the line says otherwise, `timing.grain` at its default.
 - Each time is the best of `--repeat` runs: a full update is timed on one timer repeatedly; a trace replay is undone and run again, and the best of the medians counts. The load average is read before and after each design and printed with its numbers. The machine is shared and its load was between 15 and 80 on 16 cores during the runs below, so a time is an upper bound on what a quiet machine gives, and two runs of one setting differ by a factor of up to 4 (the full update of the 200 000 cell netlist took 1.0 s and 3.8 s at grain 4 in two runs).
 - Bytes per pin are the live bytes of the counting allocator of `sc-alloc-probe` (`Live`) after a first timer built and updated in full (the FLUTE tables are static and are loaded by that first timer) minus before, divided by the pins and ports of the design.
 - After each replay the incremental timer must give the worst slack and the total negative slack of a fresh timer bit for bit, or the command fails.
@@ -57,7 +57,7 @@ Measured at 16 threads, `--repeat` 5 (`ibex-small`, 1000 steps, load average 21.
 | `Timer::evaluate`, median | 2962 us | no | 1540 us | no |
 | Bytes per pin | 333.4 | no | 406.0 | no |
 
-The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only. The benchmark job of the continuous integration does not exist, so no job runs it.
+The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only, and only for the generated trace of the default seed at 16 threads with the default knobs; any other run (a trace file, another seed, `--set`, `--sweep`, other threads) prints that the reference was not checked. The benchmark job of the continuous integration does not exist, so no job runs it.
 
 ### Profile of the misses
 
@@ -83,24 +83,24 @@ The default stays 4, `measured` on the weight updates of timing-driven placement
 
 ### `timing.level_spare` and `timing.overflow_rebuild`
 
-`ibex-small`, 400 steps (80 buffer insertions, 20 removals), best of 3.
+`ibex-small`, 1000 steps (200 buffer insertions, about 50 removals), best of 3 replays, each setting run in two opposite orders. A median cannot show a rebuild that a few steps pay for, so the table gives the total time of the replay (commits, syncs and queries of all steps; the mean per step is the total divided by 1000) and the number of syncs that built the timer again. Load average 17 to 99.
 
-| `level_spare` | resize (us) | insert (us) | remove (us) | syncs that rebuilt |
-| --- | --- | --- | --- | --- |
-| 0 | 2268 | 8544 | 10041 | 2 |
-| 0.0625 | 2344 | 8944 | 10206 | 2 |
-| 0.125 | 2363 | 8998 | 10380 | 2 |
-| 0.25 | 2268 | 8682 | 10072 | 2 |
+| `level_spare` | total, ascending run (ms) | total, descending run (ms) | syncs that rebuilt |
+| --- | --- | --- | --- |
+| 0 | 8279 | 7879 | 3 |
+| 0.0625 | 13252 | 8460 | 3 |
+| 0.125 | 6811 | 7784 | 3 |
+| 0.25 | 8863 | 7515 | 3 |
 
-| `overflow_rebuild` | resize (us) | insert (us) | remove (us) | syncs that rebuilt |
-| --- | --- | --- | --- | --- |
-| 0.001 | 2277 | 8873 | 10514 | 8 |
-| 0.005 | 2430 | 9304 | 10924 | 3 |
-| 0.01 | 2493 | 9161 | 10620 | 2 |
-| 0.05 | 2476 | 9526 | 10716 | 0 |
-| 0.2 | 3069 | 11846 | 16639 | 0 |
+| `overflow_rebuild` | total, ascending run (ms) | total, descending run (ms) | syncs that rebuilt |
+| --- | --- | --- | --- |
+| 0.001 | 12512 | 9485 | 17 |
+| 0.005 | 8606 | 9884 | 4 |
+| 0.01 | 8304 | 16441 | 3 |
+| 0.05 | 6822 | 13429 | 0 |
+| 0.2 | 6769 | 6195 | 0 |
 
-The step times do not tell the spare fraction apart between 0 and 0.25 (the same rebuilds, times within the load noise), and the rebuild count falls with the bound while the step times stay equal up to 0.05. Both defaults stay `proposed`: the trace does not separate the values, and the cost of a rebuild at a million cells (1.3 s plus a full update) is not measured against the saving.
+The totals do not tell the spare fraction apart: the two runs of one setting differ by up to 60 percent, more than the settings differ, and the rebuilds are the same. `level_spare` stays `proposed`. The totals separate the bound only in the best of the two runs, which falls with the rebuilds (9.5 s at 0.001 with 17 rebuilds, 8.6 s, 8.3 s, 6.8 s and 6.2 s at 0.2 with none); a rebuild costs about the 0.2 s that a new timer and full update take on this design. The trace carries under one percent of overflow (about 770 vertices of 110 000), so it never reaches 0.05 and cannot show what carrying a larger overflow costs the passes. `overflow_rebuild` stays `proposed` for that reason.
 
 ### `timing.cone_limit`
 
@@ -114,22 +114,25 @@ The step times do not tell the spare fraction apart between 0 and 0.25 (the same
 | 10000 | 3 (1.2 %) | 2583 | 0 | 1623 |
 | 50000 | | | 0 | 1972 |
 
-No cone disagreed with its commit on the endpoints it reached (762 compared on `ibex-small`, 765 on the 200 000 cell netlist, 3065 in the 1000 step trace). The median does not follow the limit on `ibex-small`; on the 200 000 cell netlist the runs were at a load of 36 to 83 and the medians rise with it. The default is 10 000: the share of truncated answers is 1.2 percent on a real design and a cone of that many vertices bounds the worst case at tens of milliseconds.
+No cone disagreed with its commit on the endpoints it reached (762 compared on `ibex-small`, 765 on the 200 000 cell netlist, 3065 in the 1000 step trace). The median does not follow the limit on `ibex-small`; on the 200 000 cell netlist the runs were at a load of 36 to 83 and the medians rise with it. The default is 10 000: the share of truncated answers is 1.2 percent on a real design.
 
 ### `CHANGE_LOG_LEN`
 
-`ibex-small`, load average 52.9, a fresh timer and full update 0.317 s. Batches of resizes and moves, one commit each, are synced and read in full (the best of two); a batch is as many epochs as the timer is behind.
+`ibex-small`, load average 51.0, a fresh timer and full update 0.216 s. Batches of resizes and moves, one commit each, are synced and read in full (the best of two); a batch is as many epochs as the timer is behind.
 
 | epochs behind | incremental (s) | against a new timer |
 | --- | --- | --- |
-| 1 | 0.0013 | 0.00 |
-| 4 | 0.0071 | 0.02 |
-| 16 | 0.0643 | 0.20 |
-| 64 | 0.1743 | 0.55 |
-| 256 | 0.2543 | 0.80 |
-| 1024 | 0.4011 | 1.27 |
+| 1 | 0.0015 | 0.01 |
+| 4 | 0.0080 | 0.04 |
+| 16 | 0.0917 | 0.42 |
+| 64 | 0.0830 | 0.38 |
+| 128 | 0.1121 | 0.52 |
+| 256 | 0.1356 | 0.63 |
+| 384 | 0.1568 | 0.73 |
+| 512 | 0.2270 | 1.05 |
+| 768 | 0.2019 | 0.94 |
 
-A timer more than about 600 epochs behind does better to build again, so the log keeps 1024 epochs (`CHANGE_LOG_LEN`), at most as many as the undo limit. A reader further back gets `None` and rebuilds.
+The incremental update costs as much as a new timer at about 512 epochs, so the log keeps 512 epochs (`CHANGE_LOG_LEN`), at most as many as the undo limit. A reader further back gets `None` and rebuilds, which costs about the same.
 
 ### `timing.f32`
 

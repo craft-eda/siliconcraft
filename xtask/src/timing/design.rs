@@ -6,15 +6,6 @@
 //! `DEPTH` levels. A gate reads nets of the level before it (a few from lower levels), at
 //! indices near its own, so connected cells are near each other on a raster that covers the
 //! die at every level. The sizes follow `cells`; the seed fixes every choice.
-#![allow(
-    clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "measurement code: short names for the pieces of a netlist, counts and times as f64"
-)]
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -105,6 +96,12 @@ impl Rng {
 }
 
 /// The position of cell `k` of `n` on a raster that covers the die of `side` dbu.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "positions of a raster inside a die of a few mm"
+)]
 fn raster(k: usize, n: usize, side: i32) -> Point {
     let cols = ((n as f64).sqrt().ceil() as usize).max(1);
     let rows = n.div_ceil(cols).max(1);
@@ -123,6 +120,11 @@ fn raster(k: usize, n: usize, side: i32) -> Point {
 /// # Errors
 /// A library without the cells of the generator.
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::similar_names,
+    reason = "the die side from the cell count; level0 and levels are the nets by level"
+)]
 pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     let gate_ids: Vec<_> = GATES
         .iter()

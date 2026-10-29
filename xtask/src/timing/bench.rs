@@ -21,15 +21,6 @@
 //! fails, so does a target missed that is not listed as a known miss there. `--set` and
 //! `--sweep` change a knob for a measurement and skip the reference. `--change-log` measures
 //! how far back a reader of the change log asks before a rebuild is cheaper.
-#![allow(
-    clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "measurement code: short names for the pieces of a netlist, counts and times as f64"
-)]
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -182,6 +173,10 @@ pub struct Metrics {
     pub resize_slack_us: f64,
     /// Microseconds, median over all steps.
     pub step_us: f64,
+    /// Milliseconds the whole lazy replay takes (commits, syncs and queries of every step).
+    pub total_ms: f64,
+    /// Microseconds per step, the mean of the replay.
+    pub mean_us: f64,
     /// Microseconds, median of the steps of each kind: resize, move, insert, remove.
     pub kind_us: [f64; 4],
     /// Microseconds of the sync alone, median over the steps that resize.
@@ -311,7 +306,12 @@ fn resize_move(e: &Edit, res: &Resolved, libs: &LibSet) -> Option<Move> {
     })
 }
 
-/// Commits `e` as one change of the database.
+/// Commits `e` as one change of the database. An edit that changes nothing (a buffer that is
+/// not there, a pin on no net) still commits an empty group, which an undo takes back.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "e the edit, t the transaction, p a pin, c a cell, n a net"
+)]
 fn apply(
     db: &mut Db,
     e: &Edit,
@@ -427,14 +427,13 @@ impl Sample {
 /// What a replay gave.
 struct Replay {
     samples: Vec<Sample>,
-    commits: usize,
     rebuilds: u64,
     topology: u64,
     work: [u64; 3],
 }
 
 /// Replays `trace` with a lazy slack query after each edit; the timer is up to date at the
-/// start. The design keeps the edits (`commits` of them): undo them with [`undo`].
+/// start. The design keeps the edits: take them back with [`undo_to`].
 fn replay(
     db: &mut Db,
     t: &mut Timer,
@@ -447,12 +446,10 @@ fn replay(
     let mut bufs = HashMap::new();
     let before = t.incr_stats();
     let mut samples = Vec::with_capacity(trace.steps.len());
-    let mut commits = 0;
     for s in &trace.steps {
         let c0 = now();
         apply(db, &s.edit, res, libs, &mut bufs)?;
         let commit_us = us(c0);
-        commits += 1;
         let s0 = now();
         let rebuilds = t.incr_stats().rebuilds;
         t.sync(db, job)
@@ -479,7 +476,6 @@ fn replay(
     let after = t.incr_stats();
     Ok(Replay {
         samples,
-        commits,
         rebuilds: after.rebuilds - before.rebuilds,
         topology: after.topology - before.topology,
         work: [
@@ -490,9 +486,10 @@ fn replay(
     })
 }
 
-/// Takes back `n` commits and brings the timer to the design again.
-fn undo(db: &mut Db, t: &mut Timer, n: usize, job: &Job) -> Result<()> {
-    for _ in 0..n {
+/// Takes back every group committed after the history had `base` groups, never one before,
+/// and brings the timer to the design again.
+fn undo_to(db: &mut Db, t: &mut Timer, base: usize, job: &Job) -> Result<()> {
+    while db.history().len() > base {
         db.undo().map_err(|e| anyhow::anyhow!("undo: {e:?}"))?;
     }
     t.sync(db, job)
@@ -531,7 +528,9 @@ pub fn knobs(set: &[String]) -> Result<TimingKnobs> {
             KnobValue::Float(_) => KnobValue::Float(value.parse()?),
             KnobValue::Bool(_) => KnobValue::Bool(value.parse()?),
             KnobValue::Str(_) => KnobValue::Str(value.to_owned()),
-            KnobValue::Map(_) => bail!("`{name}` is a table"),
+            KnobValue::Map(_) | KnobValue::List(_) => {
+                bail!("`{name}` is not a number, flag or word")
+            }
         };
         d.check(&v).map_err(|e| anyhow::anyhow!("{name}: {e:?}"))?;
         kv.insert(name.to_owned(), v);
@@ -563,6 +562,11 @@ fn wire_knobs(set: &[String]) -> Result<WireKnobs> {
 /// # Errors
 /// A failure of the timer or of an edit of the trace.
 #[allow(clippy::too_many_lines, reason = "one measurement after the other")]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    reason = "t is a timer, f a fresh one, m the metrics; counts and times become f64"
+)]
 pub fn measure(
     name: &str,
     db: &mut Db,
@@ -655,6 +659,7 @@ pub fn measure(
     let mut t = t.context("repeat must be at least 1")?;
     // The lazy replay, undone and run again `repeat` times.
     let res = resolve_design(db, trace)?;
+    let base = db.history().len();
     let mut lazy: Vec<Vec<Sample>> = Vec::new();
     for _ in 0..repeat {
         t.update(&job)
@@ -663,7 +668,6 @@ pub fn measure(
         m.rebuilds = r.rebuilds;
         m.topology = r.topology;
         m.work = r.work.map(|x| x as f64 / trace.steps.len().max(1) as f64);
-        let n = r.commits;
         lazy.push(r.samples);
         // The incremental timer must equal a fresh one after the whole trace.
         let a = t
@@ -678,7 +682,7 @@ pub fn measure(
             bail!("{name}: the incremental timer gives {a:?} after the trace, a fresh one {b:?}");
         }
         drop(f);
-        undo(db, &mut t, n, &job)?;
+        undo_to(db, &mut t, base, &job)?;
     }
     let ok = |s: &&Sample| s.kind == 0;
     m.resize_slack_us = best(
@@ -689,6 +693,11 @@ pub fn measure(
         lazy.iter()
             .map(|r| med(r.iter().filter(ok).map(|s| s.sync_us))),
     );
+    m.total_ms = best(
+        lazy.iter()
+            .map(|r| r.iter().map(Sample::total).sum::<f64>() / 1000.0),
+    );
+    m.mean_us = m.total_ms * 1000.0 / m.steps.max(1) as f64;
     m.step_us = best(lazy.iter().map(|r| med(r.iter().map(Sample::total))));
     for k in 0..4 {
         m.kind_us[k] = best(
@@ -704,7 +713,6 @@ pub fn measure(
         let mut bufs = HashMap::new();
         let mut times = Vec::new();
         let mut counts = [0_u64; 3];
-        let mut commits = 0;
         for s in &trace.steps {
             if let Some(mv) = resize_move(&s.edit, &res, libs) {
                 t.update(&job)
@@ -722,7 +730,6 @@ pub fn measure(
                 }
             }
             apply(db, &s.edit, &res, libs, &mut bufs)?;
-            commits += 1;
             t.sync(db, &job)
                 .map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
             t.update(&job)
@@ -732,23 +739,21 @@ pub fn measure(
         m.cone = [c.evaluated, c.disagreed, c.truncated];
         m.evaluated = counts;
         ev.push(med(times.into_iter()));
-        undo(db, &mut t, commits, &job)?;
+        undo_to(db, &mut t, base, &job)?;
     }
     m.evaluate_us = best(ev);
     // A full update after each of the first steps: build, update, one query.
     let mut full = Vec::new();
     let mut bufs = HashMap::new();
-    let mut commits = 0;
     for s in trace.steps.iter().take(FULL_STEPS) {
         apply(db, &s.edit, &res, libs, &mut bufs)?;
-        commits += 1;
         let f0 = now();
         let mut f = new(&est, db)?;
         upd(&mut f)?;
         full.push(secs(f0));
     }
     m.full_step_s = med(full.into_iter());
-    undo(db, &mut t, commits, &job)?;
+    undo_to(db, &mut t, base, &job)?;
     m.load[1] = load_average();
     Ok(m)
 }
@@ -858,9 +863,16 @@ pub fn report(m: &Metrics, t: &Targets) -> String {
     }
     let _ = writeln!(
         s,
-        "  steps (median, us): all {:.1}, resize {:.1}, move {:.1}, insert {:.1}, remove {:.1}; \
+        "  lazy replay: total {:.1} ms, mean {:.1} us per step\n  steps (median, us): all {:.1}, resize {:.1}, move {:.1}, insert {:.1}, remove {:.1}; \
          resize sync alone {:.1}",
-        m.step_us, m.kind_us[0], m.kind_us[1], m.kind_us[2], m.kind_us[3], m.resize_sync_us
+        m.total_ms,
+        m.mean_us,
+        m.step_us,
+        m.kind_us[0],
+        m.kind_us[1],
+        m.kind_us[2],
+        m.kind_us[3],
+        m.resize_sync_us
     );
     let _ = writeln!(
         s,
@@ -940,15 +952,44 @@ pub struct Opts {
     pub change_log: bool,
 }
 
+/// Why the numbers of a run cannot be compared with the pinned ones, if they cannot: the pinned
+/// numbers are of the generated trace of the default seed at 16 threads with the default knobs.
+fn reference_skipped(o: &Opts) -> Option<&'static str> {
+    if o.trace != "gen" {
+        Some("the trace is a file")
+    } else if o.seed != SEED {
+        Some("the seed is not the default")
+    } else if !o.set.is_empty() || o.sweep.is_some() {
+        Some("a knob is changed")
+    } else if o.threads != 16 {
+        Some("the threads are not 16")
+    } else {
+        None
+    }
+}
+
+/// Runs the same command line in a release build and ends this process with its exit code: the
+/// measurements need optimisation, and `cargo xtask` builds a debug build.
+fn rerun_release(root: &Path) -> Result<()> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    eprintln!("bench timing: building and running the release build");
+    let status = std::process::Command::new(cargo)
+        .current_dir(root)
+        .args(["run", "--quiet", "--release", "--package", "xtask", "--"])
+        .args(&args)
+        .status()
+        .context("cannot run cargo")?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
 /// Runs the command.
 ///
 /// # Errors
 /// A failure to build a design or measure it, or a number beyond the reference.
 pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Result<()> {
     if cfg!(debug_assertions) {
-        bail!(
-            "`bench timing` measures a release build; run `cargo run --release -p xtask -- bench timing`"
-        );
+        return rerun_release(root);
     }
     let reference = load_reference(root)?;
     let libs = sky130()?;
@@ -988,7 +1029,7 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
             )?
         };
         if let Some(p) = &o.write_trace {
-            std::fs::write(p, trace.to_jsonl())?;
+            std::fs::write(p, trace.to_jsonl()?)?;
         }
         if o.change_log {
             run_at(o.threads, || {
@@ -1024,8 +1065,9 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
                 pins.push_str(&pin_block(&m));
                 pins.push('\n');
             }
-            if o.set.is_empty() && o.sweep.is_none() && o.threads == 16 {
-                bad.extend(check(&m, &reference));
+            match reference_skipped(o) {
+                None => bad.extend(check(&m, &reference)),
+                Some(why) => println!("  reference not checked: {why}"),
             }
         }
     }
@@ -1073,7 +1115,7 @@ fn change_log(name: &str, db: &mut Db, libs: &LibSet, trace: &Trace, set: &[Stri
         .steps
         .iter()
         .filter(|s| matches!(s.edit, Edit::Resize { .. } | Edit::Move { .. }));
-    for b in [1_usize, 4, 16, 64, 256, 1024] {
+    for b in [1_usize, 4, 16, 64, 128, 256, 384, 512, 768, 1024] {
         let mut bufs = HashMap::new();
         let r0 = t.incr_stats().rebuilds;
         let mut times = Vec::new();
@@ -1104,6 +1146,8 @@ fn change_log(name: &str, db: &mut Db, libs: &LibSet, trace: &Trace, set: &[Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timing::design::{sky130, synthetic};
+    use crate::timing::trace::generate;
 
     fn root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -1212,6 +1256,77 @@ mod tests {
             ..at_pins()
         };
         assert_ne!(check(&m, &r), Vec::<String>::new());
+    }
+
+    #[test]
+    fn undo_to_takes_back_the_trace_and_never_the_setup() {
+        use super::super::trace::{Query, Step};
+        let libs = sky130().unwrap();
+        let mut db = synthetic(&libs, 400, 3).unwrap();
+        let orig = db.snapshot().design;
+        let base = db.history().len();
+        assert!(base >= 1, "the netlist is a group of the history");
+        let mut steps = generate(&orig, 5, 30).unwrap().steps;
+        // A step that changes nothing: a buffer that is not there. It still commits a group.
+        let q = steps[0].query.clone();
+        steps.insert(
+            0,
+            Step {
+                edit: Edit::RemoveBuffer {
+                    inst: "nobuf".into(),
+                },
+                query: q,
+            },
+        );
+        let Query::Slack(_) = &steps[0].query;
+        let trace = Trace { steps };
+        let res = resolve_design(&db, &trace).unwrap();
+        let job = Job::new(None);
+        let k = knobs(&[]).unwrap();
+        let (mut t, _) = Timer::from_db(&db, &k, &WireKnobs::default(), &job).unwrap();
+        t.update(&job).unwrap();
+        let mut bufs = HashMap::new();
+        for s in &trace.steps {
+            apply(&mut db, &s.edit, &res, &libs, &mut bufs).unwrap();
+        }
+        assert!(!db.snapshot().design.content_eq(&orig));
+        assert_eq!(db.history().len(), base + trace.steps.len());
+        undo_to(&mut db, &mut t, base, &job).unwrap();
+        assert!(db.snapshot().design.content_eq(&orig));
+        assert_eq!(db.history().len(), base);
+        // Asked again, it takes back nothing: the setup stays.
+        undo_to(&mut db, &mut t, base, &job).unwrap();
+        assert_eq!(db.history().len(), base);
+        assert!(db.snapshot().design.content_eq(&orig));
+    }
+
+    #[test]
+    fn the_reference_is_checked_only_for_the_pinned_run() {
+        let mut o = Opts {
+            designs: vec![],
+            trace: "gen".into(),
+            seed: SEED,
+            steps: None,
+            repeat: 3,
+            set: vec![],
+            sweep: None,
+            write_trace: None,
+            threads: 16,
+            pin: false,
+            change_log: false,
+        };
+        assert_eq!(reference_skipped(&o), None);
+        o.trace = "t.jsonl".into();
+        assert!(reference_skipped(&o).unwrap().contains("file"));
+        o.trace = "gen".into();
+        o.seed = SEED + 1;
+        assert!(reference_skipped(&o).unwrap().contains("seed"));
+        o.seed = SEED;
+        o.set = vec!["timing.grain=1".into()];
+        assert!(reference_skipped(&o).unwrap().contains("knob"));
+        o.set.clear();
+        o.threads = 4;
+        assert!(reference_skipped(&o).unwrap().contains("threads"));
     }
 
     #[test]
