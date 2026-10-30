@@ -129,6 +129,34 @@ fn not_a_gate(m: &Master) -> String {
     "its function reads a state variable or a pin that is not an input".to_owned()
 }
 
+/// The constant outputs of a tie cell as pin index and value: a cell without signal or clock
+/// input, not sequential, with at least one signal output, every one of them a constant truth
+/// table without variables and not three-state (the cells `synth.insert_ties` places).
+fn tie_outputs(m: &Master) -> Option<Vec<(usize, bool)>> {
+    let has_input = m.pins.iter().any(|p| {
+        matches!(p.direction, PinDirection::Input | PinDirection::Inout)
+            && matches!(p.use_, PinUse::Signal | PinUse::Clock)
+    });
+    if has_input || m.seq.is_some() {
+        return None;
+    }
+    let mut outs = Vec::new();
+    for (k, p) in m.pins.iter().enumerate() {
+        if p.direction != PinDirection::Output || p.use_ != PinUse::Signal {
+            continue;
+        }
+        match &p.function {
+            Some(Function::TruthTable { vars, bits })
+                if vars.is_empty() && p.three_state.is_none() =>
+            {
+                outs.push((k, bits & 1 == 1));
+            }
+            _ => return None,
+        }
+    }
+    (!outs.is_empty()).then_some(outs)
+}
+
 /// A flop, latch or clock gate cell as the import reads it.
 enum SeqShape {
     Flop(FlopShape),
@@ -756,6 +784,19 @@ impl Imp<'_> {
                             nets,
                             q: qph,
                         });
+                    } else if !is_seq
+                        && !rtl
+                        && let Some(outs) = tie_outputs(master)
+                    {
+                        // A tie cell of `synth.insert_ties` is a constant: its nets are the
+                        // constants of the Bit IR, which has no tie cells.
+                        for (k, value) in outs {
+                            if let Some(net) = nets[k] {
+                                let what = format!("instance {iname} pin {}", master.pins[k].name);
+                                let lit = if value { Lit::TRUE } else { Lit::FALSE };
+                                self.set_driver(&mut sc, net, Some(lit), what)?;
+                            }
+                        }
                     } else if let Some(shape) = tri {
                         check_pins(&sc, &iname, master, &nets, shape.out)?;
                         if let Some(net) = nets[usize::from(shape.out)] {

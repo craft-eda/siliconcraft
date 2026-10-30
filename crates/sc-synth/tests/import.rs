@@ -1476,3 +1476,40 @@ fn the_supply_pins_of_a_cell_kept_as_it_is_may_be_connected() {
     let snap = db.snapshot();
     check(&ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
 }
+
+/// A tie cell is a constant: `synth.check` reads the netlist after `synth.insert_ties`.
+fn tie_design(pin: &str) -> (BitIr, Hand) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    ir.add_output(m, "z", 0, a).unwrap();
+    ir.add_output(m, "y", 0, Lit::FALSE).unwrap();
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        let z = net(t, m, "z");
+        let y = net(t, m, "y");
+        port(t, m, "a", PortDir::Input, Some(a));
+        port(t, m, "z", PortDir::Output, Some(z));
+        port(t, m, "y", PortDir::Output, Some(y));
+        inst(t, m, "g0", "buf_1", &[("A", Some(a)), ("X", Some(z))]);
+        inst(t, m, "tie_lo_0", "conb_1", &[(pin, Some(y))]);
+    });
+    (ir, h)
+}
+
+#[test]
+fn a_tie_cell_is_a_constant_net() {
+    let (ir, h) = tie_design("LO");
+    let snap = h.db.snapshot();
+    check(&ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
+    // The wrong constant is a difference, not a cut input without a partner.
+    let (ir, h) = tie_design("HI");
+    let snap = h.db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "a tie to 1 passed as 0");
+    assert!(
+        errs.iter().all(|d| !d.message.contains("has no partner")),
+        "{errs:#?}"
+    );
+}
