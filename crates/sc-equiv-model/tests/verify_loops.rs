@@ -1414,3 +1414,50 @@ fn an_edge_limit_of_zero_stops_the_first_edge() {
         d[0].message
     );
 }
+
+#[test]
+fn a_callee_with_an_approximate_summary_marks_its_hubs() {
+    // top -> w -> zrep. The summary of `zrep` is past its bound; the one of `w` fits but holds
+    // the approximation, so a cycle through `w` is undecided too, with the cause named.
+    let width = 3000;
+    let wrapper = {
+        let mut b = B::new("w");
+        let zin = b.input("z", 1);
+        let pin = b.input("a", 1);
+        let o = b.sig(width);
+        let bout = b.sig(1);
+        b.inst(
+            "inner",
+            InstTarget::Module(ModuleId(2)),
+            &[
+                ("z", Dir::In, zin),
+                ("o", Dir::Out, o),
+                ("a", Dir::In, pin),
+                ("b", Dir::Out, bout),
+            ],
+        );
+        b.port("o", Dir::Out, o);
+        b.port("b", Dir::Out, bout);
+        b.0
+    };
+    let top = {
+        let mut b = B::new("top");
+        let loopback = b.sig(1);
+        let o = zrep_inst(&mut b, "u", width, 1, loopback, loopback);
+        b.port("o", Dir::Out, o);
+        model(vec![b.0, wrapper, zrep_callee(width)])
+    };
+    let limits = Limits {
+        summary_words: 100_000,
+        ..Limits::default()
+    };
+    let d = verify_with(&top, limits).0.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0321);
+    assert_eq!(
+        d[0].message,
+        "module `top`: the loop check passed its bound (the summary of module `zrep` needs more \
+         than 100000 words) and gave up on the cycle through bits sig 0[0]"
+    );
+    assert_eq!(verify(&top), Ok(()));
+}
