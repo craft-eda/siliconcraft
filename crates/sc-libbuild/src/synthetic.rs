@@ -527,16 +527,30 @@ mod tests {
         assert!(!m.contains("use "), "{m}");
     }
 
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "a test measures the time")]
-    fn scale_advice_for_100k_inexact_values_is_fast() {
+    /// The conversion steps (`sc_core::units::work`) that `n` inexact values cost.
+    fn advice_steps(n: u32) -> u64 {
         let dbu = DbuPerMicron::new(1).unwrap();
         let mut ctx = Ctx::new();
-        let start = std::time::Instant::now();
-        for i in 0..100_000_u32 {
+        let before = sc_core::units::work::steps();
+        for i in 0..n {
             conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut ctx);
         }
-        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+        sc_core::units::work::steps() - before
+    }
+
+    #[test]
+    fn scale_advice_work_is_linear_in_the_number_of_values() {
+        let small = advice_steps(1_000);
+        let large = advice_steps(100_000);
+        println!("steps: 1000 values {small}, 100000 values {large}");
+        // A per-value cost that does not depend on the count: 100x the values cost 100x the steps.
+        assert_eq!(
+            large,
+            small * 100,
+            "{small} steps for 1000, {large} for 100000"
+        );
+        // And a small constant per value: a search over scales would cost thousands.
+        assert!(large <= 100_000 * 16, "{large} steps for 100000 values");
     }
 
     #[test]

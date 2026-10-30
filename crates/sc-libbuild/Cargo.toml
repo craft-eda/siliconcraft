@@ -24,5 +24,7 @@ testing = ["sc-io/testing"]
 
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
+# `work::steps` counts the unit conversion work, for a test that bounds it without a clock.
+sc-core = { path = "../sc-core", features = ["work-count"] }
 rayon = "1.12.0"
 proptest = "1.12.0"
