@@ -101,7 +101,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 |---|---|
 | `WRD0101` | The widths of operands and result obey the table of the ops below. |
 | `WRD0102` | The operand count obeys the rule above. |
-| `WRD0104` | There is no combinational cycle: the bit graph of [Combinational cycles](#combinational-cycles) has no cycle. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
+| `WRD0104` | There is no combinational cycle by the rule of [Combinational cycles](#combinational-cycles): a word graph without instances has no cycle, and a cycle through instances needs a cycle of bits. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
 | `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
 | `WRD0107` | A region tag names a declared region, the ops of one region are in one module, and in a working IR (not a golden copy) the region is not dissolved. |
@@ -250,7 +250,13 @@ A **library module** (`library "cell" { ... }`) stands for a cell of a cell libr
 
 ## Combinational cycles
 
-A module has a combinational cycle when its **bit graph** has a cycle (`WRD0104`). The bit graph has one node for every bit of every value of the module. For every result bit of every op it has an edge from each operand bit that the result bit reads, by the table below. The graph does not look at values: a `mux` with a constant select reads both data operands. A reader must report `WRD0104` for a module whose bit graph has a cycle and must not report it for a module whose bit graph has none, also when a vector as a whole depends on itself. `W` is the width of the first operand, `R` the width of the result, `j` a result bit.
+A module has a combinational cycle (`WRD0104`) in exactly these cases, and a reader must report `WRD0104` in them and in no other.
+
+1. **Without instances.** Take the **word graph** of the module with every `inst` removed: one node for each value and an edge from each operand of an op to its result, except the operands of `reg` and `latch` and the `en` and `te` operands of `clock_gate`. If this graph has a cycle, the module has a combinational cycle, also when no bit depends on itself: `%1 = slice %2, 0 : i4` with `%2 = concat %1, %0 : i8` is a cycle. A reader orders the ops of a module by value.
+2. **Through instances.** Otherwise, a cycle of the word graph that passes an `inst` (a result of an `inst` read by its own arguments, through ops and other instances) is a combinational cycle only if the **bit graph** has a cycle. The bit graph has one node for every bit of every value of the module and, for every result bit of every op, an edge from each operand bit that the result bit reads, by the table below. The graph does not look at values: a `mux` with a constant select reads both data operands.
+3. **Bounds.** The reference reader builds the bit graph only for the values on a cycle of the word graph, and stops, and reports the cycle of the word graph, when one bit graph has more than 2^27 nodes or when a summary of a callee (the bits of the inputs that each output bit reads, see below) needs more than 2^26 words of 8 bytes. The nodes are one per bit of those values, one per bit for each chain of an op of the rule `prefix` or of a variable `shift`, one extra node for each other op that reads all bits (`all`, the select of `onehot_mux`, the amount of a `shift`, `clock_gate`), and one for each class of an instance (the input bits that reach the same output bits); the words are the live bit sets of the summary and its lists of classes, two numbers to a word. A reader with other bounds may report a cycle for a module that the reference accepts, and must not accept a module that the reference reports for a bit cycle.
+
+`W` is the width of the first operand, `R` the width of the result, `j` a result bit.
 
 | Op | Rule | Result bit `j` reads |
 |---|---|---|

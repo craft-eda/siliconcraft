@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Ctx;
-use super::bit_tests::{add, nary, ring, run_cycles, slice, val};
+use super::bit_tests::{add, callee, nary, ring, run_cycles, slice, val};
 use super::bitcycle::{LAST_SIZE, Memo, rule_of};
 use crate::{Bits, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
@@ -1067,4 +1067,273 @@ fn the_graph_does_not_grow_with_the_callee_or_the_number_of_instances() {
         assert!(nodes < 40 * n + 40, "{nodes} nodes for {n} instances");
         assert!(edges < 80 * n + 80, "{edges} edges for {n} instances");
     }
+}
+
+// ----- limits and fallbacks -----
+
+use super::bitcycle::{Limits, TEST_LIMITS};
+
+/// Runs `f` with the limits of the search set, and resets them after.
+fn with_limits<T>(nodes: usize, summary_words: usize, f: impl FnOnce() -> T) -> T {
+    TEST_LIMITS.with(|l| {
+        l.set(Limits {
+            nodes,
+            summary_words,
+        })
+    });
+    let out = f();
+    TEST_LIMITS.with(|l| l.set(Limits::DEFAULT));
+    out
+}
+
+/// A callee that adds its input to itself (bit `j` of the result reads bits `0..=j`), in a
+/// parent that feeds result bit 0 to the top input bit: no bit reads itself.
+fn prefix_ring(w: u32) -> Vec<String> {
+    let mut ir = WordIr::new();
+    let c = ir.add_module("c").unwrap();
+    let x = add(
+        &mut ir,
+        c,
+        OpSpec::Input {
+            name: "x",
+            width: w,
+        },
+    );
+    let y = nary(&mut ir, c, OpKind::Add, &[x, x]);
+    add(
+        &mut ir,
+        c,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+    );
+    ring_of(&mut ir, c, &[w], (0, 0, w - 1))
+}
+
+/// A callee with `y = a ^ b` on `w` bits, in a parent that feeds result bit 0 to the top bit of
+/// `a`: no bit reads itself.
+fn xor_ring(w: u32) -> Vec<String> {
+    let mut ir = WordIr::new();
+    let c = ir.add_module("c").unwrap();
+    let a = add(
+        &mut ir,
+        c,
+        OpSpec::Input {
+            name: "a",
+            width: w,
+        },
+    );
+    let b = add(
+        &mut ir,
+        c,
+        OpSpec::Input {
+            name: "b",
+            width: w,
+        },
+    );
+    let y = nary(&mut ir, c, OpKind::Xor, &[a, b]);
+    add(
+        &mut ir,
+        c,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+    );
+    ring_of(&mut ir, c, &[w, w], (0, 0, w - 1))
+}
+
+#[test]
+fn a_cap_on_the_graph_keeps_the_word_cycle() {
+    let ring = || {
+        let mut ir = WordIr::new();
+        let c = callee(&mut ir, "c", false);
+        ring(&mut ir, c, 2);
+        run_cycles(&ir).0
+    };
+    assert_eq!(ring(), Vec::<String>::new(), "no cap, no loop of bits");
+    let capped = with_limits(4, 1 << 20, ring);
+    assert_eq!(capped.len(), 1, "{capped:?}");
+}
+
+#[test]
+fn a_cap_on_a_summary_keeps_the_word_cycle() {
+    assert_eq!(
+        prefix_ring(200),
+        Vec::<String>::new(),
+        "no cap, no loop of bits"
+    );
+    // The classes of the summary hold about 200 * 200 / 2 numbers, 10000 words.
+    let capped = with_limits(1 << 20, 1000, || prefix_ring(200));
+    assert_eq!(capped.len(), 1, "{capped:?}");
+    // A limit above the classes lets the search finish.
+    let wide = with_limits(1 << 20, 20_000, || prefix_ring(200));
+    assert_eq!(wide, Vec::<String>::new());
+}
+
+#[test]
+fn the_classes_of_a_bitwise_op_hold_a_few_numbers_per_bit() {
+    // `y = a ^ b` on 4096 bits: a[j] and b[j] reach output bit j only, so there are 4096
+    // classes of two input bits and one output bit. A bit set per class would hold
+    // 4096 * 64 words.
+    let w = 4096u32;
+    let mut ir = WordIr::new();
+    let m = ir.add_module("t").unwrap();
+    let a = add(
+        &mut ir,
+        m,
+        OpSpec::Input {
+            name: "a",
+            width: w,
+        },
+    );
+    let b = add(
+        &mut ir,
+        m,
+        OpSpec::Input {
+            name: "b",
+            width: w,
+        },
+    );
+    let y = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+    add(
+        &mut ir,
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+    );
+    let ctx = Ctx::new(&ir);
+    let mut memo = Memo::new(ctx.mods);
+    memo.ensure(&ctx, m.raw());
+    let entries = memo.get(m.raw()).unwrap().entries();
+    assert_eq!(
+        entries,
+        3 * w as usize,
+        "one output bit and two input bits per class"
+    );
+}
+
+#[test]
+fn a_cap_on_the_live_sets_keeps_the_word_cycle() {
+    // 8192 input bits, each with a set of 64 words, are alive together.
+    assert_eq!(
+        with_limits(1 << 20, 600_000, || xor_ring(4096)),
+        Vec::<String>::new()
+    );
+    let over = with_limits(1 << 20, 100_000, || xor_ring(4096));
+    assert_eq!(over.len(), 1, "{over:?}");
+}
+
+#[test]
+fn a_recursive_hierarchy_does_not_start_the_search_by_bit() {
+    let mut ir = WordIr::new();
+    let c = ir.add_module("c").unwrap();
+    let x = add(
+        &mut ir,
+        c,
+        OpSpec::Input {
+            name: "x",
+            width: 1,
+        },
+    );
+    add(
+        &mut ir,
+        c,
+        OpSpec::Output {
+            name: "y",
+            value: x,
+        },
+    );
+    let b = ir.add_module("b").unwrap();
+    let bx = add(
+        &mut ir,
+        b,
+        OpSpec::Input {
+            name: "x",
+            width: 1,
+        },
+    );
+    let call = ir
+        .add_op(
+            b,
+            OpSpec::Inst {
+                callee: c,
+                name: "u",
+                args: &[bx],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let r = val(&ir, call);
+    add(
+        &mut ir,
+        b,
+        OpSpec::Output {
+            name: "y",
+            value: r,
+        },
+    );
+    // c calls b: b and c call each other.
+    ir.add_op(
+        c,
+        OpSpec::Inst {
+            callee: b,
+            name: "v",
+            args: &[x],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    // The recursion is WRD0114 and the word summary of `b` does not exist, so the word graph
+    // of the parent has no cycle through it and the search by bit never starts. It must not
+    // panic or hang.
+    let msgs = ring_of(&mut ir, b, &[1], (0, 0, 0));
+    assert_eq!(msgs, Vec::<String>::new());
+}
+
+// ----- a constant amount of 2^32 or more -----
+
+/// A callee `y = x <op> k` for a 40-bit `x` and the constant `k = 2^35`, and a parent that
+/// feeds bit `out` of the result to bit `bit` of `x`.
+fn huge_shift(kind: OpKind, out: u32, bit: u32) -> usize {
+    let mut ir = WordIr::new();
+    let c = ir.add_module("c").unwrap();
+    let x = add(
+        &mut ir,
+        c,
+        OpSpec::Input {
+            name: "x",
+            width: 40,
+        },
+    );
+    let k = Bits::from_u64(40, 1 << 35).unwrap();
+    let amount = add(&mut ir, c, OpSpec::Const(&k));
+    let y = nary(&mut ir, c, kind, &[x, amount]);
+    add(
+        &mut ir,
+        c,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+    );
+    ring_of(&mut ir, c, &[40], (out, 0, bit)).len()
+}
+
+#[test]
+fn a_constant_amount_of_2_pow_32_or_more_shifts_every_bit_out() {
+    // shl and shru read nothing: no feed closes a loop, where an amount that is not known
+    // would let bit 0 of a shl read bit 0.
+    assert_eq!(huge_shift(OpKind::Shl, 0, 0), 0);
+    assert_eq!(huge_shift(OpKind::Shl, 39, 0), 0);
+    assert_eq!(huge_shift(OpKind::ShrU, 0, 39), 0);
+    // shrs reads the sign bit: every result bit reads bit 39, and no other.
+    assert_eq!(huge_shift(OpKind::ShrS, 0, 39), 1);
+    assert_eq!(huge_shift(OpKind::ShrS, 0, 0), 0);
+    assert_eq!(huge_shift(OpKind::ShrS, 39, 38), 0);
 }

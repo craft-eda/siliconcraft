@@ -1036,3 +1036,18 @@ fn verifier_spans_name_the_source_file_not_the_text() {
     );
     crate::fuzz::text(text.as_bytes());
 }
+
+#[test]
+fn a_word_cycle_without_an_instance_is_wrd0104_also_when_no_bit_loops() {
+    // %1 is the low nibble of %2 and %2 is {%1, %0}: bit by bit %1 is %0, but the word graph
+    // of the module has a cycle and no instance is on it.
+    let text = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i4\n  %1 = slice %2, 0 : i4\n  %2 = concat %1, %0 : i8\n  output \"y\" %2\n}\n";
+    let d = fails(text);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "WRD0104");
+    assert!(
+        d[0].message.contains("combinational cycle in m"),
+        "{}",
+        d[0].message
+    );
+}

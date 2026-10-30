@@ -42,8 +42,30 @@ use crate::op::OpKind;
 /// The most nodes of one bit graph (2^27, proposed); above it the word cycle stands.
 pub const MAX_NODES: usize = 1 << 27;
 
-/// The most `u64` words of the live sets of one summary (2^26, proposed, 512 MiB).
+/// The most `u64` words of one summary (2^26, proposed, 512 MiB), for the live sets of the
+/// dataflow and, separately, for the numbers of the classes (two to a word).
 pub const MAX_SUMMARY_WORDS: usize = 1 << 26;
+
+/// The bounds of the search. Above one of them the word cycle stands.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Limits {
+    pub nodes: usize,
+    pub summary_words: usize,
+}
+
+impl Limits {
+    pub(super) const DEFAULT: Limits = Limits {
+        nodes: MAX_NODES,
+        summary_words: MAX_SUMMARY_WORDS,
+    };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The limits that tests give to the next `Memo`.
+    pub(super) static TEST_LIMITS: std::cell::Cell<Limits> =
+        const { std::cell::Cell::new(Limits::DEFAULT) };
+}
 
 /// Which operand bits a result bit reads. The names are those of the format page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -410,6 +432,12 @@ pub(super) struct Summary {
 }
 
 impl Summary {
+    /// The numbers in the classes, for tests.
+    #[cfg(test)]
+    pub(super) fn entries(&self) -> usize {
+        self.classes.iter().map(|(i, o)| i.len() + o.len()).sum()
+    }
+
     /// The pairs (input bit, output bit) of the summary, for tests.
     #[cfg(test)]
     pub(super) fn pairs(&self) -> std::collections::BTreeSet<(u32, u32)> {
@@ -438,6 +466,7 @@ enum Made {
 pub(super) struct Memo {
     sums: Vec<Made>,
     visiting: Vec<bool>,
+    limits: Limits,
 }
 
 impl Memo {
@@ -446,6 +475,10 @@ impl Memo {
         Memo {
             sums: (0..n).map(|_| Made::No).collect(),
             visiting: vec![false; n],
+            #[cfg(test)]
+            limits: TEST_LIMITS.with(std::cell::Cell::get),
+            #[cfg(not(test))]
+            limits: Limits::DEFAULT,
         }
     }
 
@@ -531,8 +564,10 @@ fn const_amount(ctx: &Ctx<'_>, v: u32) -> Option<u32> {
     if end > u64::from(ctx.ir.consts_words.len()) || count == 0 {
         return None;
     }
+    // A value of 2^32 or more is a constant too: it is above every width, so it shifts all
+    // bits out. It saturates.
     if (start + 1..start + count).any(|i| *ctx.ir.consts_words.get(i) != 0) {
-        return None;
+        return Some(u32::MAX);
     }
     Some(*ctx.ir.consts_words.get(start))
 }
@@ -573,7 +608,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     fn node(&mut self, owner: u32) -> u32 {
         let id = self.nodes;
-        if id >= MAX_NODES {
+        if id >= self.memo.limits.nodes {
             self.ok = false;
             return 0;
         }
@@ -585,7 +620,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn edge(&mut self, from: u32, to: u32) {
-        if self.edges.len() >= MAX_NODES * 2 {
+        if self.edges.len() >= self.memo.limits.nodes.saturating_mul(2) {
             self.ok = false;
             return;
         }
@@ -603,7 +638,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 }
                 let width = *self.ctx.ir.values_width.get(v);
                 let base = self.nodes as u32;
-                if self.nodes + width as usize > MAX_NODES {
+                if self.nodes + width as usize > self.memo.limits.nodes {
                     self.ok = false;
                     return Scope { library, slots };
                 }
@@ -987,29 +1022,42 @@ fn summarize(ctx: &Ctx<'_>, memo: &Memo, m: u32) -> Option<Summary> {
     let total_out = at as usize;
     let words = total_out.div_ceil(64).max(1);
     let g = Csr::new(b.nodes, &b.edges);
-    let mut by_set: BTreeMap<Vec<u64>, Vec<u32>> = BTreeMap::new();
-    let ok = reach(&g, &roots, &outs, words, MAX_SUMMARY_WORDS, |k, set| {
-        if set.iter().any(|w| *w != 0) {
-            by_set.entry(set.to_vec()).or_default().push(k as u32);
+    let limit = memo.limits.summary_words;
+    // The classes: the output bits of an input bit as a sorted list, and the input bits that
+    // have the same list. The numbers of the keys and of the classes (two to a word) are
+    // counted against the limit, as the live sets are.
+    let mut by_set: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+    let mut kept_entries = 0usize;
+    let mut over = false;
+    let ok = reach(&g, &roots, &outs, words, limit, |k, set| {
+        if over || set.iter().all(|w| *w == 0) {
+            return;
         }
+        let mut bits = Vec::new();
+        for (w, &word) in set.iter().enumerate() {
+            let mut word = word;
+            while word != 0 {
+                bits.push(w as u32 * 64 + word.trailing_zeros());
+                word &= word - 1;
+            }
+        }
+        // The key is new, or the input bit joins a class.
+        let cost = if by_set.contains_key(&bits) {
+            1
+        } else {
+            bits.len() + 1
+        };
+        kept_entries += cost;
+        if kept_entries.div_ceil(2) > limit {
+            over = true;
+            return;
+        }
+        by_set.entry(bits).or_default().push(k as u32);
     });
-    if !ok {
+    if !ok || over {
         return None;
     }
-    let classes = by_set
-        .into_iter()
-        .map(|(set, ins)| {
-            let mut bits = Vec::new();
-            for (w, &word) in set.iter().enumerate() {
-                let mut word = word;
-                while word != 0 {
-                    bits.push(w as u32 * 64 + word.trailing_zeros());
-                    word &= word - 1;
-                }
-            }
-            (ins, bits)
-        })
-        .collect();
+    let classes = by_set.into_iter().map(|(bits, ins)| (ins, bits)).collect();
     Some(Summary {
         in_w,
         out_w,
