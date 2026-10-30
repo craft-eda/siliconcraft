@@ -23,6 +23,7 @@ For `T` targets, depth `D` and an AIG of `V` variables:
 
 | Part | Cost |
 |---|---|
+| Questions | Each asks for the OR of the open targets in the frame: a clause of `\|open\|` literals and `O(\|open\|)` work besides the SAT call; the open targets are kept in a vector pruned in place. `O((D + 1 + T) * T)` in the worst case. |
 | SAT calls | At most `(D + 1) + T`: one per frame without a hit, one per group of hits. Not `T * (D + 1)`. |
 | Clauses | Each frame adds the cones of the targets and inputs that are not encoded yet: three clauses per gate, none for latches. `O(D * V)` in all. |
 | Model copy | Every SAT answer copies the model, `O(variables)`. The traces read only the inputs. |
@@ -31,8 +32,8 @@ For `T` targets, depth `D` and an AIG of `V` variables:
 ### What bounds a run
 
 - The conflict limit bounds each SAT call and is deterministic. A call that uses it gives `Stopped(Conflicts)`.
-- The time limit bounds the whole run. It is checked at the start of every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. The result is `Stopped(Time)` for every target still open.
-- Cancelling the caller's job gives `Stopped(Cancelled)` in the same way.
+- The time limit bounds the whole run. It is checked before every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. The result is `Stopped(Time)` for every target still open.
+- Cancelling the caller's job gives `Stopped(Cancelled)` in the same way. Only cancellation is honoured: the work is not charged to the job. If the watcher thread cannot be started, no run starts and every target is `Stopped(Cancelled)`.
 - `budget.rounds` does not apply.
 
 The traces do not depend on the time limit except through where a run is stopped.

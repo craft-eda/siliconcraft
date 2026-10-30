@@ -19,6 +19,10 @@
 //! target holds in no earlier frame.
 //!
 //! Cost, for `T` targets, depth `D` and an AIG of `V` variables:
+//! - Questions: each asks for the OR of the open targets in the frame, a clause of `|open|`
+//!   literals, and costs `O(|open|)` besides the SAT call; the open targets are kept in a vector
+//!   pruned in place. In all `O((D + 1 + T) * T)` in the worst case, and `O(T)` per frame when
+//!   few targets are open.
 //! - SAT calls: at most `(D + 1) + T`, one per frame that has no hit plus one per group of hits.
 //!   Not `T * (D + 1)`: the targets share the frames, the clauses and what the solver learned.
 //! - Clauses: frame `k` adds the cones, not yet encoded, of the targets and of the inputs in
@@ -29,7 +33,7 @@
 //!   every frame, `8 * V * D` bytes, plus the clauses.
 //!
 //! What bounds a run. The conflict limit bounds each SAT call and is deterministic. The time
-//! limit bounds the whole run: it is checked at the start of every frame, and a watcher thread
+//! limit bounds the whole run: it is checked before every SAT question, and a watcher thread
 //! cancels the solver at the deadline, so a call in progress stops too. The caller's [`Job`]
 //! ([`bmc_with_job`], [`covers_with_job`]) cancels the run in the same way. The results do not
 //! depend on the time except through where a run is stopped: the same AIG, targets, depth and
@@ -76,7 +80,7 @@ impl Watch {
         clippy::disallowed_methods,
         reason = "the time limit only decides where a run is stopped, never a result; the watcher thread only cancels and is joined on drop"
     )]
-    fn start(time: Duration, caller: &Job) -> Watch {
+    fn start(time: Duration, caller: &Job) -> Option<Watch> {
         let now = Instant::now();
         let deadline = now
             .checked_add(time)
@@ -85,32 +89,35 @@ impl Watch {
         let timed_out = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<()>();
         let (j, t, c) = (job.clone(), Arc::clone(&timed_out), caller.clone());
-        let thread = thread::spawn(move || {
-            loop {
-                let now = Instant::now();
-                if now >= deadline {
-                    t.store(true, Ordering::Relaxed);
-                    j.cancel();
-                    return;
+        let spawned = thread::Builder::new()
+            .name("bmc-watch".into())
+            .spawn(move || {
+                loop {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        t.store(true, Ordering::Relaxed);
+                        j.cancel();
+                        return;
+                    }
+                    if c.is_cancelled() {
+                        j.cancel();
+                        return;
+                    }
+                    let wait = (deadline - now).min(Duration::from_millis(5));
+                    if rx.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
                 }
-                if c.is_cancelled() {
-                    j.cancel();
-                    return;
-                }
-                let wait = (deadline - now).min(Duration::from_millis(5));
-                if rx.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
-                    return;
-                }
-            }
-        });
-        Watch {
+            });
+        let thread = spawned.ok()?;
+        Some(Watch {
             job,
             caller: caller.clone(),
             deadline,
             timed_out,
             done: Some(tx),
             thread: Some(thread),
-        }
+        })
     }
 
     /// Why the run must stop now, if it must.
@@ -213,13 +220,14 @@ impl<'a> Unroll<'a> {
                 .map(|r| r.unwrap_or(BmcResult::Stopped(why)))
                 .collect()
         };
+        // The targets still open, in target order, pruned in place when a target is hit.
+        let mut open: Vec<usize> = (0..targets.len()).collect();
         for k in 0..=max_depth {
             let frame = k as usize;
             self.declare(frame);
             loop {
-                let open: Vec<usize> = (0..targets.len()).filter(|&i| out[i].is_none()).collect();
                 if open.is_empty() {
-                    return stopped(out, SearchStop::Cancelled);
+                    return out.into_iter().flatten().collect();
                 }
                 if let Some(why) = watch.stop() {
                     return stopped(out, why);
@@ -244,12 +252,14 @@ impl<'a> Unroll<'a> {
                     Ok(SatResult::Unsat(_)) => break,
                     Ok(SatResult::Sat(m)) => {
                         let trace = self.trace(&m, frame);
-                        for &i in &open {
+                        open.retain(|&i| {
                             let l = self.cnf.lit(frame, bads[i]);
-                            if m.lit_value(l) {
+                            let hit = m.lit_value(l);
+                            if hit {
                                 out[i] = Some(BmcResult::Trace(trace.clone()));
                             }
-                        }
+                            !hit
+                        });
                     }
                 }
             }
@@ -267,7 +277,10 @@ fn search(
     budget: &SearchBudget,
     caller: &Job,
 ) -> Vec<BmcResult> {
-    let watch = Watch::start(budget.time, caller);
+    // Without a watcher a running solver call could not be stopped: no run starts.
+    let Some(watch) = Watch::start(budget.time, caller) else {
+        return vec![BmcResult::Stopped(SearchStop::Cancelled); targets.len()];
+    };
     Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch)
 }
 
@@ -284,7 +297,8 @@ pub fn bmc(aig: &Aig, target: u32, max_depth: u32, budget: &SearchBudget) -> Bmc
     bmc_with_job(aig, target, max_depth, budget, &Job::new(None))
 }
 
-/// [`bmc`] that also stops with `Stopped(Cancelled)` when `job` is cancelled.
+/// [`bmc`] that also stops with `Stopped(Cancelled)` when `job` is cancelled. Only cancellation
+/// is honoured: the work is not charged to `job` and its budget does not apply.
 ///
 /// # Panics
 ///
@@ -314,7 +328,8 @@ pub fn covers(cover: &Aig, max_depth: u32, budget: &SearchBudget) -> Vec<(u32, B
     covers_with_job(cover, max_depth, budget, &Job::new(None))
 }
 
-/// [`covers`] that also stops with `Stopped(Cancelled)` when `job` is cancelled.
+/// [`covers`] that also stops with `Stopped(Cancelled)` when `job` is cancelled. Only
+/// cancellation is honoured: the work is not charged to `job` and its budget does not apply.
 #[must_use]
 pub fn covers_with_job(
     cover: &Aig,
@@ -508,6 +523,18 @@ mod tests {
         let d = !b.and(!d1, !d2);
         b.bad("differ", d);
         b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A guard, not a mutation target: the same inputs give the same results.
+    #[test]
+    fn runs_are_deterministic() {
+        for aig in [shifter(), design()] {
+            let a = covers(&aig, 6, &BUDGET);
+            assert_eq!(a, covers(&aig, 6, &BUDGET));
+            for t in 0..u32::try_from(aig.bads().len()).unwrap() {
+                assert_eq!(bmc(&aig, t, 6, &BUDGET), bmc(&aig, t, 6, &BUDGET));
+            }
+        }
     }
 
     #[test]
