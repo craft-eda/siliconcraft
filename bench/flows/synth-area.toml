@@ -13,6 +13,11 @@ command = "synth.lower"
 params = {}
 
 [[step]]
+path = "sweep"
+command = "synth.remove_unread"
+params = {}
+
+[[step]]
 path = "opt"
 command = "synth.logic_opt"
 params = {}

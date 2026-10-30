@@ -328,7 +328,7 @@ impl Ours {
     }
 
     /// Synthesises `rtl.sv` of the folder `dir` (top `top`) into `dir/netlist.v`: elaboration,
-    /// lowering, logic optimisation, mapping, ties and `synth.check`.
+    /// lowering, removal of unread registers, logic optimisation, mapping, ties and `synth.check`.
     pub(crate) fn synthesise(&self, dir: &Path, top: &str) -> Result<()> {
         let steps = [
             (
@@ -347,6 +347,7 @@ impl Ours {
                 serde_json::json!({"top": [top]}),
             ),
             ("lower", "synth.lower", serde_json::json!({})),
+            ("sweep", "synth.remove_unread", serde_json::json!({})),
             ("opt", "synth.logic_opt", serde_json::json!({})),
             ("map", "synth.map", serde_json::json!({})),
             ("ties", "synth.insert_ties", serde_json::json!({})),
@@ -702,7 +703,8 @@ mod tests {
         // The steps run in this order.
         let order: Vec<&str> = flow.steps.iter().map(|s| s.command.as_str()).collect();
         let pos = |c: &str| order.iter().position(|x| *x == c).unwrap();
-        assert!(pos("synth.lower") < pos("synth.logic_opt"));
+        assert!(pos("synth.lower") < pos("synth.remove_unread"));
+        assert!(pos("synth.remove_unread") < pos("synth.logic_opt"));
         assert!(pos("io.read_sdc") < pos("synth.map"));
         assert!(pos("synth.map") < pos("synth.insert_ties"));
         assert!(pos("synth.insert_ties") < pos("synth.check"));

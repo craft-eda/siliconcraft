@@ -1,4 +1,4 @@
-//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`.
+//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`.
 
 use crate::registry::Registry;
 
@@ -7,6 +7,7 @@ mod elaborate;
 mod logic_opt;
 mod lower;
 mod map;
+mod remove_unread;
 mod rtl;
 mod tie;
 
@@ -16,6 +17,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     elaborate::add(reg);
     check::add(reg);
     lower::add(reg);
+    remove_unread::add(reg);
     logic_opt::add(reg);
     map::add(reg);
     tie::add(reg);

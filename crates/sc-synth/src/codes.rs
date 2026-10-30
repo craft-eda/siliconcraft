@@ -1,7 +1,8 @@
 //! The diagnostic codes of this crate.
 //!
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
-//! `SYN03xx` library and `dont_use`, `SYN04xx` mapping and `SYN05xx` netlist, import and check.
+//! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
+//! `SYN06xx` the removal of unread registers.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -147,6 +148,18 @@ pub const SYN0531: Code = Code::error("SYN0531");
 pub const SYN0532: Code = Code::error("SYN0532");
 /// The frozen Word IR has no module for the top of the netlist.
 pub const SYN0533: Code = Code::error("SYN0533");
+/// Register bits that nothing reads were removed from a module.
+pub const SYN0601: Code = Code::note("SYN0601");
+/// The design has no Bit IR to remove unread registers from.
+pub const SYN0602: Code = Code::error("SYN0602");
+/// The nodes that a pass removed cannot be removed from the input together.
+pub const SYN0603: Code = Code::error("SYN0603");
+/// A pass that removes nodes changed the number of nodes.
+pub const SYN0604: Code = Code::error("SYN0604");
+/// A pass that removes nodes made a dead node live again.
+pub const SYN0605: Code = Code::error("SYN0605");
+/// A pass that removes nodes changed more than which nodes are live.
+pub const SYN0606: Code = Code::error("SYN0606");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -506,7 +519,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0530,
         summary: "a register has no partner in the check against the frozen Word IR",
-        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. No pass up to the netlist adds, removes or renames a register, so this is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
+        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. The only registers a pass may remove are the ones that nothing reads (`synth.remove_unread`); such a register of the Word IR side is not paired and is not reported, because the check proves on the lowered Word IR that nothing reads it. `synth.remove_unread` must run before `synth.logic_opt`. Any other register without a partner is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
     },
     CodeInfo {
         code: SYN0531,
@@ -522,5 +535,35 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0533,
         summary: "the frozen Word IR has no module for the top of the netlist",
         explanation: "`synth.check` compares the modules of the netlist with the modules of the frozen Word IR of the same name, starting at the top of the netlist. The frozen Word IR has no module with the name of that top, so nothing would be compared and the check would pass without checking. The message names the top. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0601,
+        summary: "register bits that nothing reads were removed",
+        explanation: "`synth.remove_unread` removed flops, latches and clock gates of a module that no output port bit, instance input, cell input or tri-state port node reads, directly or through other unread registers, together with the AND and XOR gates that fed only them. The message names the module and gives the number of register bits and of gates; the payload has the same counts. One note for each module that lost a register bit. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0602,
+        summary: "the design has no Bit IR to remove unread registers from",
+        explanation: "`synth.remove_unread` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0603,
+        summary: "the nodes a pass removed cannot be removed from the input together",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) pairs the input and the result by node ID. The nodes that are live in the input and dead in the result must be removable together from a copy of the input, and a live row outside the set still reads one of them (or the set has a node that cannot be removed, such as an input or a cell output). The result would change what a remaining cut point reads. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0604,
+        summary: "a pass that removes nodes changed the number of nodes",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR pairs the input and the result by node ID, and the two have a different number of nodes, so they cannot be paired. A pass of this kind only marks nodes dead and never adds a row. The message gives both numbers. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0605,
+        summary: "a pass that removes nodes made a dead node live again",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR pairs the input and the result by node ID, and a node that is dead in the input is live in the result. A pass of this kind only kills nodes. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0606,
+        summary: "a pass that removes nodes changed more than which nodes are live",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live. The pass is a bug and the design is as it was. Severity: error.",
     },
 ];

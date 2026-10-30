@@ -615,7 +615,7 @@ fn kill_node_refuses_nodes_defined_by_other_rows() {
     let (_, io) = ir.inst(m, leaf, "u", &[c]).unwrap();
     for l in [a, outs[0], io[0]] {
         let e = ir.kill_node(l.node()).unwrap_err();
-        assert_eq!(code(&e), "BIT0001");
+        assert_eq!(code(&e), "BIT0005");
         assert!(
             e.message.contains("kill_cell") || e.message.contains("input"),
             "{}",

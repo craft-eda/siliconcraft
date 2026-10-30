@@ -56,6 +56,12 @@ fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueI
 /// `q <= sel ? (a & b) : (a ^ b)` on `clk` with an enable and an asynchronous reset to 0, and
 /// `y = a ^ b`. With `extra`, one more register `r` that holds `en`.
 fn design_ir(extra: bool) -> WordIr {
+    design_ir_x(u8::from(extra))
+}
+
+/// `design_ir` with `extra` 0 (nothing more), 1 (the register `r`, which nothing reads), 2 (`r`
+/// read by the output `r_o`) 3 (`r` and `s`, `s` reads `r`, nothing reads `s`) or 4 (no register, `r_o` is `en`).
+fn design_ir_x(extra: u8) -> WordIr {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -105,7 +111,10 @@ fn design_ir(extra: bool) -> WordIr {
     let q = value(&ir, q);
     output(&mut ir, m, "q", q);
     output(&mut ir, m, "y", xor);
-    if extra {
+    if extra == 4 {
+        output(&mut ir, m, "r_o", en);
+    }
+    if (1..=3).contains(&extra) {
         let r = ir
             .add_op(
                 m,
@@ -120,7 +129,27 @@ fn design_ir(extra: bool) -> WordIr {
                 None,
             )
             .unwrap();
-        let _ = value(&ir, r);
+        let r = value(&ir, r);
+        if extra == 2 {
+            output(&mut ir, m, "r_o", r);
+        }
+        if extra == 3 {
+            let s = ir
+                .add_op(
+                    m,
+                    OpSpec::Reg {
+                        name: "s",
+                        clk,
+                        d: r,
+                        en: None,
+                        reset: None,
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            let _ = value(&ir, s);
+        }
     }
     ir
 }
@@ -217,15 +246,53 @@ fn a_register_only_the_netlist_has_is_syn0530() {
 
 #[test]
 fn a_register_only_the_word_ir_has_is_syn0530() {
-    let db = mapped(&design_ir(false));
+    // `r` is read by an output, so the netlist cannot have dropped it.
+    let db = mapped(&design_ir_x(4));
     let snap = db.snapshot();
-    let errs = check(&design_ir(true), &snap.design, 200_000).unwrap_err();
+    let errs = check(&design_ir_x(2), &snap.design, 200_000).unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(*errs[0].code(), SYN0530);
     assert_eq!(
         errs[0].message,
         "synth.check: module top: register `r` of the Word IR has no partner in the netlist"
     );
+}
+
+#[test]
+fn a_word_ir_register_that_nothing_reads_needs_no_partner() {
+    let db = mapped(&design_ir(false));
+    let snap = db.snapshot();
+    let c = check(&design_ir_x(1), &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.registers, 4);
+    assert_eq!(c.unread, 1);
+    // The same outputs as without the register: nothing of it is compared.
+    assert_eq!(c.outputs, 4 + 4 + 3 * 4);
+}
+
+#[test]
+fn registers_that_only_other_unread_registers_read_need_no_partner() {
+    let db = mapped(&design_ir(false));
+    let snap = db.snapshot();
+    let c = check(&design_ir_x(3), &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.unread, 2);
+}
+
+#[test]
+fn an_unread_register_that_the_netlist_keeps_is_paired_as_before() {
+    let ir = design_ir_x(1);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (5, 0));
+}
+
+#[test]
+fn only_the_unread_registers_without_a_partner_are_left_out() {
+    // The netlist keeps `r` but not `s`, which reads it: `s` is left out, `r` is paired.
+    let db = mapped(&design_ir_x(1));
+    let snap = db.snapshot();
+    let c = check(&design_ir_x(3), &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (5, 1));
 }
 
 #[test]
@@ -621,4 +688,112 @@ fn modules_and_instances_the_netlist_lacks_are_chk0101() {
             && t.contains("of the first circuit has no partner in the second")),
         "{m:#?}"
     );
+}
+
+fn reg(ir: &mut WordIr, m: WModuleId, name: &str, clk: ValueId, d: ValueId) -> ValueId {
+    let op = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name,
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    value(ir, op)
+}
+
+/// `leaf` outputs `y = en` and has the registers named in `leaf_regs`; each one's data is the
+/// register before it, the first one's is `en`. `top` instantiates it as `u`, outputs `y`, and
+/// has the register `t` (data `en`) when `top_reg`. Nothing reads any register.
+fn cancel_ir(leaf_regs: &[&str], top_reg: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let clk = input(&mut ir, leaf, "clk", 1);
+    let en = input(&mut ir, leaf, "en", 1);
+    let mut d = en;
+    for name in leaf_regs {
+        d = reg(&mut ir, leaf, name, clk, d);
+    }
+    output(&mut ir, leaf, "y", en);
+    let top = ir.add_module("top").unwrap();
+    let tclk = input(&mut ir, top, "clk", 1);
+    let ten = input(&mut ir, top, "en", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[tclk, ten],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let y = ir.op_results(u).next().map(ValueId::new).unwrap();
+    output(&mut ir, top, "y", y);
+    if top_reg {
+        reg(&mut ir, top, "t", tclk, ten);
+    }
+    ir
+}
+
+#[test]
+fn a_module_whose_unread_set_cannot_go_together_does_not_hold_back_the_others() {
+    // Word IR: leaf has `r` and `s` (`s` reads `r`), top has `t`; nothing reads any of them.
+    // The netlist has `s` and no `r` and no `t`. In `leaf`, `r` has no partner and `s`, which
+    // stays, reads it, so the module drops nothing and `r` is `SYN0530`; `t` in `top` is
+    // dropped without a word.
+    let golden = cancel_ir(&["r", "s"], true);
+    let db = mapped(&cancel_ir(&["s"], false));
+    let snap = db.snapshot();
+    let errs = check(&golden, &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(*errs[0].code(), SYN0530);
+    assert_eq!(
+        errs[0].message,
+        "synth.check: module leaf: register `r` of the Word IR has no partner in the netlist"
+    );
+}
+
+/// `y = x`; the register `b` (data `x & y_in`) and, with `with_a`, the register `a` (data
+/// `x`). Nothing reads either.
+fn kept_ir(with_a: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let x = input(&mut ir, m, "x", 1);
+    let z = input(&mut ir, m, "z", 1);
+    if with_a {
+        reg(&mut ir, m, "a", clk, x);
+    }
+    let g = nary(&mut ir, m, OpKind::And, &[x, z]);
+    reg(&mut ir, m, "b", clk, g);
+    output(&mut ir, m, "y", x);
+    ir
+}
+
+#[test]
+fn a_gate_that_only_a_kept_unread_register_reads_stays_with_it() {
+    // The Word IR has the unread `a` and `b`; the netlist keeps `b` and drops `a`. The gate
+    // `x & z` is read by `b` only, and `b` stays: it must not keep the module from dropping `a`.
+    let db = mapped(&kept_ir(false));
+    let snap = db.snapshot();
+    let c = check(&kept_ir(true), &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (1, 1));
+}
+
+#[test]
+fn unread_registers_are_dropped_in_every_module() {
+    let golden = cancel_ir(&["r"], true);
+    let db = mapped(&cancel_ir(&[], false));
+    let snap = db.snapshot();
+    let c = check(&golden, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
 }

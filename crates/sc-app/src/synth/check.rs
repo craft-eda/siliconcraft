@@ -39,6 +39,9 @@ pub struct Checking {
     /// The number of outputs compared: ports, register pins, and the pins of cells and
     /// instances.
     pub outputs: u64,
+    /// The register bits of the frozen Word IR that the netlist lacks and that nothing reads
+    /// (`synth.remove_unread` removed them). They are not paired.
+    pub unread_registers: u64,
 }
 
 struct CheckCmd;
@@ -58,7 +61,7 @@ impl Command<Ctx> for CheckCmd {
         )
         .with_description(
             "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts. Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
-            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
+            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`, except a register of the Word IR that the netlist lacks and that nothing reads (`synth.remove_unread` removes those): it is shown unread on the lowered Word IR, left out of the pairing and counted in `unread_registers`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
             This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
         )
         .with_examples(const { &[
@@ -183,12 +186,14 @@ command = "synth.check"
             modules: checked.modules,
             registers: checked.registers,
             outputs: checked.outputs,
+            unread_registers: checked.unread,
         };
         #[allow(clippy::cast_precision_loss, reason = "the counts stay far below 2^52")]
         let counts = [
             ("modules", f64::from(out.modules)),
             ("registers", out.registers as f64),
             ("outputs", out.outputs as f64),
+            ("unread_registers", out.unread_registers as f64),
         ];
         for (name, v) in counts {
             ctx.env

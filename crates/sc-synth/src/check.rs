@@ -3,8 +3,9 @@
 //! [`check_golden`] lowers the frozen copy of the Word IR (`word.golden`) with the lowering of
 //! `synth.lower`, reads the netlist back as a Bit IR ([`crate::import()`]) and compares the two
 //! with `sc_check::check_comb`, paired by `sc_bit::name_key`, registers as cut points. A
-//! register that only one side has is `SYN0530`: no pass up to the netlist changes registers,
-//! so this is a bug.
+//! register that only one side has is `SYN0530`, except a register of the Word IR side that
+//! nothing reads, which `synth.remove_unread` may have removed: it is proved unobservable on the
+//! lowered Word IR and left out of the comparison (`Checked::unread` counts them).
 //!
 //! This is a check of our own work, never the sign-off verdict: sign-off is the external
 //! checker (`cargo xtask bench sec`). An output the solver does not decide is not a pass.
@@ -29,6 +30,8 @@ pub struct Checked {
     pub registers: u64,
     /// The outputs compared: ports, register pins, and the pins of cells and instances.
     pub outputs: u64,
+    /// The register bits of the frozen Word IR that the netlist lacks and that nothing reads.
+    pub unread: u64,
     /// The nodes of the Bit IR lowered from the Word IR.
     pub nodes: u32,
 }
@@ -55,6 +58,7 @@ pub fn check_golden(
         modules: c.modules,
         registers: c.registers,
         outputs: c.outputs,
+        unread: c.unread,
         nodes: lowered.bit.node_count(),
     })
 }

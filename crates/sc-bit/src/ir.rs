@@ -13,7 +13,8 @@ use sc_db::Column;
 use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
-    BIT0001, BIT0002, BIT0003, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111, BIT0112,
+    BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111,
+    BIT0112,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -1648,10 +1649,10 @@ impl BitIr {
     /// checked here.
     ///
     /// # Errors
-    /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0001`
+    /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0005`
     /// for an `input`, `cell_out` or `inst_out` node (an input belongs to its port; remove a
-    /// cell with [`BitIr::kill_cell`] and an instance with [`BitIr::kill_inst`]) and when a
-    /// live row still reads the node.
+    /// cell with [`BitIr::kill_cell`] and an instance with [`BitIr::kill_inst`]) and `BIT0001`
+    /// when a live row still reads the node.
     pub fn kill_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
         if node.raw() >= self.nodes.alive.len() {
             return Err(Diagnostic::new(DB0002, format!("{node} is out of range")));
@@ -1665,13 +1666,13 @@ impl BitIr {
         self.check_node(node)?;
         let Some(owner) = self.owner_of(node.raw()) else {
             return Err(Diagnostic::new(
-                BIT0001,
+                BIT0005,
                 format!("{node} is an input node of its port and cannot be removed"),
             ));
         };
         if matches!(owner, Owner::Cell(_) | Owner::Inst(_)) {
             return Err(Diagnostic::new(
-                BIT0001,
+                BIT0005,
                 format!("{node} is an output of a cell or instance; use kill_cell or kill_inst"),
             ));
         }
@@ -1682,6 +1683,181 @@ impl BitIr {
             return Err(Diagnostic::new(BIT0001, format!("{node} still has users")));
         }
         self.nodes.alive.set(node.raw(), false);
+        Ok(())
+    }
+
+    /// The live `and`, `xor`, `dff`, `latch` and `clock_gate` nodes that nothing reads, in ID
+    /// order: the nodes that no output port bit, tri-state port node, cell input or instance
+    /// input reaches through the operands, clocks, enables, data and controls of live rows.
+    /// A register read only by itself or by other unread registers is unread. An output of
+    /// an instance or a cell, and every port, count as read, so nothing leaves a module
+    /// boundary. One pass over the live rows, linear in the size of the value.
+    ///
+    /// [`BitIr::kill_nodes`] removes the whole list.
+    ///
+    /// # Errors
+    /// `BIT0101` when a live row holds a literal of a node that does not exist (a value that
+    /// the verifier refuses).
+    pub fn unread_nodes(&self) -> Result<Vec<NodeId>, Diagnostic> {
+        self.unread_nodes_with_roots(&[])
+    }
+
+    /// As [`BitIr::unread_nodes`], with the nodes `roots` counted as read too, and so
+    /// everything they read.
+    ///
+    /// # Errors
+    /// `BIT0101` as for [`BitIr::unread_nodes`], and for a root that is not a node of this
+    /// value.
+    pub fn unread_nodes_with_roots(&self, roots: &[NodeId]) -> Result<Vec<NodeId>, Diagnostic> {
+        /// Marks the node of `v`; false when the literal names no node.
+        fn mark(v: u32, live: &mut [bool], stack: &mut Vec<u32>) -> bool {
+            if v == NONE {
+                return true;
+            }
+            let k = v >> 1;
+            match live.get_mut(k as usize) {
+                None => false,
+                Some(l) => {
+                    if !*l {
+                        *l = true;
+                        stack.push(k);
+                    }
+                    true
+                }
+            }
+        }
+        let mut valid = true;
+        let mut live = vec![false; self.nodes.alive.len() as usize];
+        let mut stack: Vec<u32> = Vec::new();
+        for r in roots {
+            valid &= mark(r.raw() << 1, &mut live, &mut stack);
+        }
+        for s in self.slots() {
+            if matches!(
+                s,
+                Slot::CellPin(_)
+                    | Slot::InstPin(_)
+                    | Slot::PortDriver(_)
+                    | Slot::TriEn(_)
+                    | Slot::TriData(_)
+            ) {
+                valid &= mark(self.read(s), &mut live, &mut stack);
+            }
+        }
+        while let Some(n) = stack.pop() {
+            let fanin = *self.nodes.fanin.get(n);
+            match self.nodes.kind.get(n) {
+                NodeKind::And | NodeKind::Xor => {
+                    valid &= mark(fanin[0], &mut live, &mut stack);
+                    valid &= mark(fanin[1], &mut live, &mut stack);
+                }
+                NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
+                    let row = fanin[0];
+                    let [c0, c1] = *self.seqs.ctrl.get(row);
+                    for v in [
+                        c0,
+                        c1,
+                        *self.seqs.data.get(row),
+                        *self.seqs.async_.get(row),
+                        *self.seqs.sync.get(row),
+                    ] {
+                        valid &= mark(v, &mut live, &mut stack);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !valid {
+            return Err(bit0101(
+                "a live row holds a literal of a node that does not exist".to_owned(),
+            ));
+        }
+        Ok((0..self.nodes.alive.len())
+            .filter(|&i| {
+                *self.nodes.alive.get(i)
+                    && !live[i as usize]
+                    && matches!(
+                        self.nodes.kind.get(i),
+                        NodeKind::And
+                            | NodeKind::Xor
+                            | NodeKind::Dff
+                            | NodeKind::Latch
+                            | NodeKind::ClockGate
+                    )
+            })
+            .map(NodeId::new)
+            .collect())
+    }
+
+    /// Marks a set of `and`, `xor`, `dff`, `latch` and `clock_gate` nodes dead together, in one
+    /// pass over the live rows. The rows of the set do not count as users of each other, so a
+    /// register that only feeds itself or another register of the set (a cycle of registers
+    /// included) can be removed, which [`BitIr::kill_node`] one at a time cannot do.
+    ///
+    /// Nothing is changed when an error is returned.
+    ///
+    /// # Errors
+    /// `DB0002` for a missing node, `DB0001` for a dead one, `BIT0003` for node 0, `BIT0004`
+    /// for a node listed twice, `BIT0005` for an `input`, `cell_out` or `inst_out` node,
+    /// `BIT0001` when a live row outside the set still reads a node of the set, `BIT0101` when
+    /// a live row holds a literal of a node that does not exist.
+    pub fn kill_nodes(&mut self, nodes: &[NodeId]) -> Result<(), Diagnostic> {
+        let mut in_set = vec![false; self.nodes.alive.len() as usize];
+        for &node in nodes {
+            if node.raw() >= self.nodes.alive.len() {
+                return Err(Diagnostic::new(DB0002, format!("{node} is out of range")));
+            }
+            if node.raw() == 0 {
+                return Err(Diagnostic::new(
+                    BIT0003,
+                    "node 0 is the constant and cannot be removed",
+                ));
+            }
+            self.check_node(node)?;
+            if !matches!(
+                self.nodes.kind.get(node.raw()),
+                NodeKind::And
+                    | NodeKind::Xor
+                    | NodeKind::Dff
+                    | NodeKind::Latch
+                    | NodeKind::ClockGate
+            ) {
+                return Err(Diagnostic::new(
+                    BIT0005,
+                    format!("{node} is not an and, xor or sequential node and cannot be removed"),
+                ));
+            }
+            if std::mem::replace(&mut in_set[node.raw() as usize], true) {
+                return Err(Diagnostic::new(BIT0004, format!("{node} is listed twice")));
+            }
+        }
+        let owned = |s: Slot| match s {
+            Slot::Fanin(i, _) => in_set[i as usize],
+            Slot::SeqCtrl(i, _) | Slot::SeqData(i) | Slot::SeqAsync(i) | Slot::SeqSync(i) => {
+                in_set[*self.seqs.node.get(i) as usize]
+            }
+            _ => false,
+        };
+        for s in self.slots() {
+            let v = self.read(s);
+            if v == NONE {
+                continue;
+            }
+            let Some(&hit) = in_set.get((v >> 1) as usize) else {
+                return Err(bit0101(
+                    "a live row holds a literal of a node that does not exist".to_owned(),
+                ));
+            };
+            if hit && !owned(s) {
+                return Err(Diagnostic::new(
+                    BIT0001,
+                    format!("{} still has users", NodeId::new(v >> 1)),
+                ));
+            }
+        }
+        for &node in nodes {
+            self.nodes.alive.set(node.raw(), false);
+        }
         Ok(())
     }
 

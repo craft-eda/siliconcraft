@@ -8,6 +8,10 @@ pub const BIT0001: Code = Code::error("BIT0001");
 pub const BIT0002: Code = Code::error("BIT0002");
 /// Node 0, the constant, cannot be removed.
 pub const BIT0003: Code = Code::error("BIT0003");
+/// A node is listed twice in a removal.
+pub const BIT0004: Code = Code::error("BIT0004");
+/// A node of this kind cannot be removed.
+pub const BIT0005: Code = Code::error("BIT0005");
 /// A fanin is not valid.
 pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
@@ -121,6 +125,21 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0003,
         summary: "constant node cannot be removed",
         explanation: "Node 0 is the constant 0 and every module may use it. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0004,
+        summary: "node listed twice in a removal",
+        explanation: "`BitIr::kill_nodes` takes a set of nodes, and a node appears twice in the \
+                      list. The list is a set: list each node once. Nothing is changed. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0005,
+        summary: "node kind cannot be removed",
+        explanation: "`BitIr::kill_nodes` removes `and`, `xor`, `dff`, `latch` and `clock_gate` \
+                      nodes. The list has an `input`, `cell_out` or `inst_out` node: an input \
+                      belongs to its port, and the outputs of a cell or an instance go with \
+                      `kill_cell` and `kill_inst`. `BitIr::kill_node` refuses the same nodes. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0101,

@@ -161,7 +161,12 @@ fn flow(reg: &Registry, rig: &Rig) -> Ctx {
         json!({"top": ["ff_async_reset"], "parameters": []}),
     )
     .unwrap();
-    for id in ["synth.lower", "synth.logic_opt", "synth.map"] {
+    for id in [
+        "synth.lower",
+        "synth.remove_unread",
+        "synth.logic_opt",
+        "synth.map",
+    ] {
         call(reg, &mut c, id, json!({})).unwrap();
     }
     let _ = emitted(&mut c);
@@ -198,6 +203,7 @@ fn check_passes_after_flow() {
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(out["modules"], 1, "{out}");
     assert_eq!(out["registers"], 16, "{out}");
+    assert_eq!(out["unread_registers"], 0, "{out}");
     assert_eq!(out["outputs"], 64, "{out}");
     assert_eq!(c.db.snapshot().epoch, before, "a query changes nothing");
     assert!(emitted(&mut c).is_empty());

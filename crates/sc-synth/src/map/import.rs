@@ -1508,6 +1508,9 @@ pub(crate) struct Compared {
     pub registers: u64,
     /// The outputs of the cuts paired (ports, register pins, cell and instance pins).
     pub outputs: u64,
+    /// The register bits of the Word IR that the netlist lacks and nothing reads
+    /// ([`drop_unread`]); always 0 for [`Pass::Map`].
+    pub unread: u64,
 }
 
 /// The register names (`<name>` of the key `<name>#Q`) of a cut.
@@ -1518,6 +1521,88 @@ fn register_names(cut: &Cut, key: &dyn Fn(&CutPoint) -> Option<String>) -> BTree
         .filter_map(|(p, _)| key(p))
         .filter_map(|k| k.strip_suffix("#Q").map(str::to_owned))
         .collect()
+}
+
+/// Removes from `gold` the registers that the netlist `imp` lacks and that nothing reads in
+/// `gold`, with the gates that nothing reads, and gives the number of register bits removed.
+///
+/// `synth.remove_unread` removes the registers that nothing reads, so the Word IR side has
+/// registers without a partner. They are not paired; they are proved unobservable instead: the
+/// walk is `BitIr::unread_nodes` on the Bit IR lowered from the frozen Word IR, and
+/// `BitIr::kill_nodes` checks by its own scan that no live row outside the set reads one of
+/// them. Everything else is compared as before: a register of the Word IR side that is read
+/// and has no partner is still `SYN0530`, and so is one that nothing reads when the netlist
+/// keeps another unread register that reads it (the set of that module cannot be removed
+/// together, so that module removes nothing and the others are not affected).
+fn drop_unread(gold: &mut BitIr, imp: &BitIr, by_name: &BTreeMap<String, BModuleId>) -> u64 {
+    // The register names of the netlist, by module.
+    let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+    for i in 0..imp.node_count() {
+        let n = sc_bit::NodeId::new(i);
+        if !imp.is_alive(n) || !imp.node_kind(n).is_seq() {
+            continue;
+        }
+        let (Some(m), Some(seq)) = (imp.node_module(n), imp.seq_of(n)) else {
+            continue;
+        };
+        present
+            .entry(m.raw())
+            .or_default()
+            .insert(imp.str(imp.seq_name(seq)));
+    }
+    // The registers of the netlist are read, whatever reads them there: a register that the
+    // netlist keeps is a root, and what it reads stays.
+    let mut kept = Vec::new();
+    for i in 0..gold.node_count() {
+        let n = sc_bit::NodeId::new(i);
+        if !gold.is_alive(n) {
+            continue;
+        }
+        let (Some(m), Some(seq)) = (gold.node_module(n), gold.seq_of(n)) else {
+            continue;
+        };
+        let Some(im) = by_name.get(gold.module_name(m)) else {
+            continue;
+        };
+        if present
+            .get(&im.raw())
+            .is_some_and(|p| p.contains(gold.str(gold.seq_name(seq))))
+        {
+            kept.push(n);
+        }
+    }
+    let Ok(unread) = gold.unread_nodes_with_roots(&kept) else {
+        return 0;
+    };
+    // The victims by module of the Word IR side: (register bits, nodes).
+    let mut by_module: BTreeMap<u32, (u64, Vec<sc_bit::NodeId>)> = BTreeMap::new();
+    for n in unread {
+        let Some(m) = gold.node_module(n) else {
+            continue;
+        };
+        if !by_name.contains_key(gold.module_name(m)) {
+            continue;
+        }
+        let e = by_module.entry(m.raw()).or_default();
+        if gold.seq_of(n).is_some() {
+            e.0 += 1;
+        }
+        e.1.push(n);
+    }
+    by_module.retain(|_, (registers, _)| *registers > 0);
+    let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
+    if gold.kill_nodes(&all).is_ok() {
+        return by_module.values().map(|(r, _)| *r).sum();
+    }
+    // One module whose set cannot go together keeps its registers (they are `SYN0530`); the
+    // other modules are not affected.
+    let mut registers = 0;
+    for (r, nodes) in by_module.values() {
+        if gold.kill_nodes(nodes).is_ok() {
+            registers += r;
+        }
+    }
+    registers
 }
 
 /// `SYN0530` when a register of the Word IR cut `cg` has no partner in the netlist cut `ci`, or
@@ -1643,6 +1728,10 @@ fn compare_module(
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
 /// is `SYN0530`, and outputs that are not decided are reported together: a `CHK0002` warning
 /// for each and the error `SYN0531`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one comparison for both passes, in the order of its steps"
+)]
 pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
@@ -1685,6 +1774,7 @@ pub(crate) fn compare_netlist(
     let mut gold = gold.clone();
     let mut failures: Vec<Diagnostic> = Vec::new();
     if pass == Pass::Check {
+        done.unread = drop_unread(&mut gold, &imp, &by_name);
         // A frozen Word IR without the module of the top compares nothing.
         let top_name = imp.module_name(imp_top).to_owned();
         if !gold

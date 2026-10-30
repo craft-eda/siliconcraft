@@ -371,6 +371,15 @@ note = "`synth.logic_opt`: one recipe in the pinned ABC worker, run per job, eac
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Removal of registers that nothing reads"
+need = "Delete flops, latches and clock gates whose output reaches no port, instance input, cell input or tri-state pin, with the logic that feeds only them."
+reference = "Yosys opt_clean"
+status = "in-progress"
+issues = [640]
+note = "`synth.remove_unread`: backward reachability on the Bit IR after `synth.lower`, one pass per design, with a self-check by node ID and a note for each module with the bits removed. Local to a module: an output port bit and an instance input count as read, so a register that is unread only after flattening stays. `synth.check` leaves the removed registers out of the pairing after showing on the lowered Word IR that nothing reads them."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Constant and equivalent register detection, sequential sweeping"
 need = "Remove registers proven constant or equal; find constant, equal and opposite registers by simulation and then SAT, and merge them"
 reference = "Yosys opt_dff, ABC scorr"

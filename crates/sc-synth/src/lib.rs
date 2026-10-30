@@ -3,6 +3,7 @@
 //! - [`runner::run_pass`]: verify the input, run a [`runner::Pass`], verify the result,
 //!   self-check it against the input through a [`runner::Refinement`], record metrics and
 //!   charge the job.
+//! - [`sweep`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
@@ -22,6 +23,7 @@ pub mod lower;
 pub mod map;
 pub mod matchlib;
 pub mod runner;
+pub mod sweep;
 pub mod word;
 
 pub use check::{Checked, check_golden};
@@ -39,4 +41,5 @@ pub use matchlib::{
     usable,
 };
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
+pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use word::{WordRefinement, WordSubject};
