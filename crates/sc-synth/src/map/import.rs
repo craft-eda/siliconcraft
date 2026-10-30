@@ -50,7 +50,7 @@ use super::seq::{
 };
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
-    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531,
+    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
 };
 use crate::matchlib::{SeqCell, comb_function, comb_pins, q_pin_of};
 
@@ -1329,6 +1329,7 @@ fn port_text3(p: &(String, u32, BitPortDir)) -> String {
 /// as it is and the module of each instance. Names that have no partner are left to the
 /// pairing of the cut points.
 fn compare_structure(
+    pass: Pass,
     gold: &BitIr,
     gm: BModuleId,
     imp: &BitIr,
@@ -1336,6 +1337,7 @@ fn compare_structure(
     libs: &LibSet,
 ) -> Res<()> {
     let module = gold.module_name(gm);
+    let (pname, side) = (pass.name(), pass.side());
     let (gp, ip) = (port_list(gold, gm), port_list(imp, im));
     if gp != ip {
         let at = gp
@@ -1348,7 +1350,7 @@ fn compare_structure(
         return Err(Diagnostic::new(
             SYN0528,
             format!(
-                "synth.map: module {module}: the Bit IR has {} ports and the netlist {}; port {at} is {} in the Bit IR and {} in the netlist",
+                "{pname}: module {module}: the {side} has {} ports and the netlist {}; port {at} is {} in the {side} and {} in the netlist",
                 gp.len(),
                 ip.len(),
                 show(&gp),
@@ -1371,7 +1373,7 @@ fn compare_structure(
             return Err(Diagnostic::new(
                 SYN0526,
                 format!(
-                    "synth.map: module {module}: cell {name} is {} in the Bit IR and {} in the netlist",
+                    "{pname}: module {module}: cell {name} is {} in the {side} and {} in the netlist",
                     libs.master(*cell).name,
                     libs.master(*other).name
                 ),
@@ -1397,7 +1399,7 @@ fn compare_structure(
             return Err(Diagnostic::new(
                 SYN0527,
                 format!(
-                    "synth.map: module {module}: instance {name} is of module {callee} in the Bit IR and of module {other} in the netlist"
+                    "{pname}: module {module}: instance {name} is of module {callee} in the {side} and of module {other} in the netlist"
                 ),
             ));
         }
@@ -1447,6 +1449,14 @@ impl Pass {
         match self {
             Pass::Map => "synth.map",
             Pass::Check => "synth.check",
+        }
+    }
+
+    /// What the netlist is compared with.
+    fn side(self) -> &'static str {
+        match self {
+            Pass::Map => "Bit IR",
+            Pass::Check => "Word IR",
         }
     }
 }
@@ -1530,6 +1540,68 @@ fn classify(
     errors
 }
 
+/// What one module comparison needs.
+struct Side<'a> {
+    pass: Pass,
+    libs: &'a LibSet,
+    opts: &'a CheckOpts,
+    job: &'a Job,
+}
+
+/// Compares module `gm` of `gold` with its partner `im` in the netlist (none: `CHK0101`).
+/// Undecided outputs of [`Pass::Check`] go to `undecided`.
+fn compare_module(
+    ctx: &mut Side<'_>,
+    (gold, gm): (&mut BitIr, BModuleId),
+    (imp, im): (&mut BitIr, Option<BModuleId>),
+    done: &mut Compared,
+    undecided: &mut Vec<Diagnostic>,
+) -> Result<(), Vec<Diagnostic>> {
+    let pass = ctx.pass;
+    let pname = pass.name();
+    let name = gold.module_name(gm).to_owned();
+    let Some(im) = im else {
+        return Err(vec![Diagnostic::new(
+            CHK0101,
+            format!(
+                "{pname}: module {name} of the {} is not in the netlist",
+                pass.side()
+            ),
+        )]);
+    };
+    if pass == Pass::Check {
+        compare_structure(pass, gold, gm, imp, im, ctx.libs).map_err(|e| vec![e])?;
+    }
+    let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
+    let ci = folded_cut(imp, im).map_err(|e| vec![e])?;
+    let kg = sc_bit::name_key(gold, gm);
+    let ki = sc_bit::name_key(imp, im);
+    if pass == Pass::Check {
+        done.registers += pair_registers(&name, &cg, &kg, &ci, &ki)? as u64;
+    }
+    let pairs = sc_check::pair(&cg, &ci, &kg, &ki).map_err(|mut e| {
+        e.message = format!("{pname}: module {name}: {}", e.message);
+        vec![e]
+    })?;
+    done.modules += 1;
+    done.outputs += pairs.outputs.len() as u64;
+    let rep = check_comb(
+        (gold, gm),
+        (imp, im),
+        &pairs,
+        ctx.opts,
+        &mut BatSolver::new(),
+        ctx.job,
+    )
+    .map_err(|e| vec![e])?;
+    let errors = classify(rep.diagnostics(&kg), pass, &name, undecided);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
 /// is `SYN0530`, and outputs that are not decided are reported together: a `CHK0002` warning
 /// for each and the error `SYN0531`.
@@ -1560,7 +1632,7 @@ pub(crate) fn compare_netlist(
         )]);
     };
     let hints = Hints::new(gold);
-    let (mut imp, _) = import_one(design, top, false, Some(&hints)).map_err(|e| vec![e])?;
+    let (mut imp, imp_top) = import_one(design, top, false, Some(&hints)).map_err(|e| vec![e])?;
     let Some(libs) = design.libs.as_deref() else {
         return Err(vec![Diagnostic::new(
             SYN0507,
@@ -1573,63 +1645,74 @@ pub(crate) fn compare_netlist(
         .map(|m| (imp.module_name(m).to_owned(), m))
         .collect();
     let mut gold = gold.clone();
-    // What a name does not decide, in every module, before any cut point is paired.
-    for gm in gold.modules() {
-        if let Some(&im) = by_name.get(gold.module_name(gm)) {
-            compare_structure(&gold, gm, &imp, im, libs).map_err(|e| vec![e])?;
+    let mut failures: Vec<Diagnostic> = Vec::new();
+    if pass == Pass::Check {
+        // A frozen Word IR without the module of the top compares nothing.
+        let top_name = imp.module_name(imp_top).to_owned();
+        if !gold
+            .modules()
+            .iter()
+            .any(|&m| gold.module_name(m) == top_name)
+        {
+            return Err(vec![Diagnostic::new(
+                SYN0533,
+                format!(
+                    "{pname}: the frozen Word IR has no module {top_name}, the top of the netlist, so nothing is compared"
+                ),
+            )]);
+        }
+        for m in imp.modules() {
+            let n = imp.module_name(m);
+            if !gold.modules().iter().any(|&g| gold.module_name(g) == n) {
+                failures.push(Diagnostic::new(
+                    CHK0101,
+                    format!("{pname}: module {n} of the netlist is not in the Word IR"),
+                ));
+            }
+        }
+    } else {
+        // What a name does not decide, in every module, before any cut point is paired.
+        for gm in gold.modules() {
+            if let Some(&im) = by_name.get(gold.module_name(gm)) {
+                compare_structure(pass, &gold, gm, &imp, im, libs).map_err(|e| vec![e])?;
+            }
         }
     }
     for gm in gold.modules() {
         let name = gold.module_name(gm).to_owned();
-        let Some(&im) = by_name.get(&name) else {
-            return Err(vec![Diagnostic::new(
-                CHK0101,
-                format!(
-                    "{pname}: module {name} of the {} is not in the netlist",
-                    if pass == Pass::Map {
-                        "Bit IR"
-                    } else {
-                        "Word IR"
-                    }
-                ),
-            )]);
-        };
-        let cg = folded_cut(&mut gold, gm).map_err(|e| vec![e])?;
-        let ci = folded_cut(&mut imp, im).map_err(|e| vec![e])?;
-        let kg = sc_bit::name_key(&gold, gm);
-        let ki = sc_bit::name_key(&imp, im);
-        if pass == Pass::Check {
-            done.registers += pair_registers(&name, &cg, &kg, &ci, &ki)? as u64;
-        }
-        let pairs = sc_check::pair(&cg, &ci, &kg, &ki).map_err(|mut e| {
-            e.message = format!("{pname}: module {name}: {}", e.message);
-            vec![e]
-        })?;
-        done.modules += 1;
-        done.outputs += pairs.outputs.len() as u64;
-        let rep = check_comb(
-            (&gold, gm),
-            (&imp, im),
-            &pairs,
+        let im = by_name.get(&name).copied();
+        let mut ctx = Side {
+            pass,
+            libs,
             opts,
-            &mut BatSolver::new(),
             job,
-        )
-        .map_err(|e| vec![e])?;
-        let errors = classify(rep.diagnostics(&kg), pass, &name, &mut undecided);
-        if !errors.is_empty() {
-            return Err(errors);
+        };
+        match compare_module(
+            &mut ctx,
+            (&mut gold, gm),
+            (&mut imp, im),
+            &mut done,
+            &mut undecided,
+        ) {
+            Ok(()) => {}
+            Err(e) if pass == Pass::Map => return Err(e),
+            Err(e) => failures.extend(e),
         }
     }
-    if !undecided.is_empty() {
+    if !undecided.is_empty() || !failures.is_empty() {
+        // The warnings first, then every failure, then the error for the undecided outputs.
         let n = undecided.len();
-        undecided.push(Diagnostic::new(
-            SYN0531,
-            format!(
-                "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `sat.inproc_conflicts`"
-            ),
-        ));
-        return Err(undecided);
+        let mut all = undecided;
+        all.extend(failures);
+        if n > 0 {
+            all.push(Diagnostic::new(
+                SYN0531,
+                format!(
+                    "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `sat.inproc_conflicts`"
+                ),
+            ));
+        }
+        return Err(all);
     }
     Ok(done)
 }

@@ -291,3 +291,62 @@ fn an_undecided_output_fails_the_query() {
     assert!(warnings.iter().all(|d| d.code().as_str() == "CHK0002"));
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
+
+#[test]
+fn a_golden_that_fails_the_verifier_is_syn0006() {
+    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+    let reg = registry();
+    // A combinational loop: an `and` that reads its own result.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "a",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let a = ValueId::new(ir.op_results(a).start);
+    let and = ir
+        .add_op(
+            m,
+            OpSpec::Nary {
+                kind: OpKind::And,
+                args: &[a, a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let v = ValueId::new(ir.op_results(and).start);
+    ir.set_arg(and, 1, v).unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: v,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let mut c = ctx(&reg, None, true);
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(ir.golden())).unwrap();
+    let _ = t.commit("golden");
+    let epoch = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0006", "{e:?}");
+    assert_eq!(
+        e.message,
+        "the frozen Word IR of synth.check fails the verifier with 1 errors"
+    );
+    let diags = emitted(&mut c);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].code().as_str().starts_with("WRD"), "{diags:?}");
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}

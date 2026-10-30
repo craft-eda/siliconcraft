@@ -4,14 +4,14 @@
 //! a Bit IR and compares the two on the snapshot. It changes nothing.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_check::{CheckKnobs, CheckOpts};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0110, SYN0532};
+use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
 use sc_synth::{DatapathKnobs, DontUse, MatchLib, check_golden};
-use sc_word::{WORD_GOLDEN, WordIr};
+use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +58,7 @@ impl Command<Ctx> for CheckCmd {
         )
         .with_description(
             "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts. Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
-            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`.\n\n\
+            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
             This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
         )
         .with_examples(const { &[
@@ -104,9 +104,9 @@ command = "synth.check"
         ]})
         .with_see_also(&["synth.map", "synth.elaborate", "synth.lower"])
         .with_diagnostics(&[
-            "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
+            "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
-            "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "CHK0001", "CHK0002",
+            "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104",
         ])
         .with_facts(
@@ -139,6 +139,22 @@ command = "synth.check"
                 "the design holds no library set: run `lib.load` first",
             ));
         };
+        let report = verify(golden, &design.dp_regions, &VerifyOptions::structural(0));
+        let bad: Vec<Diagnostic> = report
+            .diags
+            .into_iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
+        if !bad.is_empty() {
+            let n = bad.len();
+            for d in bad {
+                ctx.env.emit(d);
+            }
+            return Err(Diagnostic::new(
+                SYN0006,
+                format!("the frozen Word IR of synth.check fails the verifier with {n} errors"),
+            ));
+        }
         let lib = match MatchLib::new(libs, &dont_use) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),

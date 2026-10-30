@@ -145,6 +145,8 @@ pub const SYN0530: Code = Code::error("SYN0530");
 pub const SYN0531: Code = Code::error("SYN0531");
 /// The design holds no frozen Word IR.
 pub const SYN0532: Code = Code::error("SYN0532");
+/// The frozen Word IR has no module for the top of the netlist.
+pub const SYN0533: Code = Code::error("SYN0533");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -515,5 +517,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0532,
         summary: "the design holds no frozen Word IR",
         explanation: "`synth.check` compares the netlist with the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0533,
+        summary: "the frozen Word IR has no module for the top of the netlist",
+        explanation: "`synth.check` compares the modules of the netlist with the modules of the frozen Word IR of the same name, starting at the top of the netlist. The frozen Word IR has no module with the name of that top, so nothing would be compared and the check would pass without checking. The message names the top. Severity: error.",
     },
 ];

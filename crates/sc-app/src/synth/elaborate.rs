@@ -452,7 +452,7 @@ mod tests {
     /// be a write however it is split over lines or wrapped in a helper, so every use counts.
     /// The checkpoint loader of `sc-word` is outside it, and so is the entry that lists the
     /// definition in the section registry of `sc-app`.
-    fn golden_users(root: &std::path::Path) -> Vec<String> {
+    fn golden_users(root: &std::path::Path, tokens: &[&str]) -> Vec<String> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             let mut entries: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
@@ -486,27 +486,47 @@ mod tests {
             }
             let text = std::fs::read_to_string(&f).unwrap();
             let code = without_test_items(&code_of(&text)).replace("&sc_word::WORD_GOLDEN,", "");
-            if [".golden()", "Role::Golden", "WORD_GOLDEN"]
-                .iter()
-                .any(|t| code.contains(t))
-            {
+            if tokens.iter().any(|t| code.contains(t)) {
                 hits.push(rel);
             }
         }
         hits
     }
 
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Only `synth.elaborate` makes the frozen copy.
     #[test]
     fn only_elaborate_writes_golden() {
-        // `synth.check` reads the frozen copy and never makes it; it is the one other user.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(
-            golden_users(&root),
-            [
-                "crates/sc-app/src/synth/check.rs",
-                "crates/sc-app/src/synth/elaborate.rs"
-            ]
+            golden_users(&root(), &[".golden()", "Role::Golden"]),
+            ["crates/sc-app/src/synth/elaborate.rs"]
         );
+    }
+
+    /// Only `synth.check` names the extension in shipped code (`synth.elaborate` makes the golden
+    /// value with `.golden()`), and it only reads it: it never opens a transaction, sets an extension or makes a golden value.
+    #[test]
+    fn only_check_reads_golden_and_never_writes_it() {
+        assert_eq!(
+            golden_users(&root(), &["WORD_GOLDEN"]),
+            ["crates/sc-app/src/synth/check.rs"]
+        );
+        let text =
+            std::fs::read_to_string(root().join("crates/sc-app/src/synth/check.rs")).unwrap();
+        let code = without_test_items(&code_of(&text));
+        for banned in [
+            "set_extension",
+            ".begin()",
+            "commit(",
+            ".golden()",
+            "Role::Golden",
+            "Txn",
+        ] {
+            assert!(!code.contains(banned), "synth.check uses {banned}");
+        }
     }
 
     #[test]
