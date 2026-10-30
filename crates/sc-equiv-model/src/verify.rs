@@ -19,7 +19,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     EQV0301, EQV0302, EQV0303, EQV0304, EQV0305, EQV0306, EQV0307, EQV0308, EQV0309, EQV0310,
-    EQV0312, EQV0314,
+    EQV0312, EQV0321,
 };
 use crate::ir::{
     Bit4, Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
@@ -704,7 +704,7 @@ fn check_drivers(module: &Module, diags: &mut Vec<Diagnostic>) {
 
 /// The bounds of the bit-level loop check. The defaults are those of the reference reader (see
 /// the format page, "Combinational cycles"): past a bound the check stops and gives
-/// `EQV0314` for the cycle of the word graph.
+/// `EQV0321` for the cycle of the word graph.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Limits {
     /// The most nodes of one bit graph.
@@ -1724,7 +1724,7 @@ fn check_loops(
             for comp in &plan.through {
                 let sigs: Vec<String> = comp.iter().map(|s| sig_label(module, SigId(*s))).collect();
                 diags.push(diag(
-                    EQV0314,
+                    EQV0321,
                     module,
                     format!(
                         "the loop check passed its bound ({why}) and gave up on the cycle \

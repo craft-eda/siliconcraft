@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::codes::{EQV0303, EQV0314};
+use sc_equiv_model::codes::{EQV0303, EQV0321};
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Latch, Level, Model,
     Module, ModuleId, Node, Op, Port, RegName, SelectForm, Sig, SigId,
@@ -410,7 +410,7 @@ fn past_the_node_bound_the_check_gives_up_with_eqv0314() {
     };
     let d = verify_with(&m, limits).0.unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), &EQV0314);
+    assert_eq!(d[0].code(), &EQV0321);
     assert_eq!(
         d[0].message,
         "module `top`: the loop check passed its bound (a bit graph of more than 1 nodes) and \
@@ -427,7 +427,7 @@ fn past_the_summary_bound_the_check_gives_up_with_eqv0314() {
     };
     let d = verify_with(&m, limits).0.unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), &EQV0314);
+    assert_eq!(d[0].code(), &EQV0321);
     assert_eq!(
         d[0].message,
         "module `top`: the loop check passed its bound (the summary of module `up` needs more \
@@ -446,7 +446,7 @@ fn a_nested_callee_that_overflowed_stops_the_check_of_every_caller() {
     };
     let d = verify_with(&m, limits).0.unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), &EQV0314);
+    assert_eq!(d[0].code(), &EQV0321);
     assert_eq!(
         d[0].message,
         "module `top`: the loop check passed its bound (the summary of module `up` needs more \
@@ -460,7 +460,7 @@ fn a_nested_callee_that_overflowed_stops_the_check_of_every_caller() {
 fn eqv0314_is_an_error_with_its_one_meaning() {
     let info = sc_equiv_model::codes::CODES
         .iter()
-        .find(|c| c.code == EQV0314)
+        .find(|c| c.code == EQV0321)
         .unwrap();
     assert!(info.explanation.ends_with("Severity: error."));
     assert_eq!(info.explanation.matches("Severity:").count(), 1);
@@ -630,7 +630,7 @@ fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
     };
     let d = verify_with(&top, limits).0.unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), &EQV0314);
+    assert_eq!(d[0].code(), &EQV0321);
     assert_eq!(
         d[0].message,
         "module `top`: the loop check passed its bound (the summary of module `konst` needs \

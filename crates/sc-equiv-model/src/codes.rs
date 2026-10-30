@@ -33,7 +33,7 @@ pub const EQV0312: Code = Code::error("EQV0312");
 pub const EQV0313: Code = Code::error("EQV0313");
 
 /// The loop check passed a bound before it could decide a cycle through an instance.
-pub const EQV0314: Code = Code::error("EQV0314");
+pub const EQV0321: Code = Code::error("EQV0321");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -159,7 +159,7 @@ pub const CODES: &[CodeInfo] = &[
                       disjoint or reset the selector so that it is never x. Severity: error.",
     },
     CodeInfo {
-        code: EQV0314,
+        code: EQV0321,
         summary: "loop check bound exceeded",
         explanation: "A signal of a module depends on itself through an instance at word \
                       level, and the check for a cycle of bits passed a bound before it could \
