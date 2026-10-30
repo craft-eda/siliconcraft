@@ -422,6 +422,8 @@ struct Env {
     sec: crate::sec::Config,
     /// The folder of the work files.
     work: PathBuf,
+    /// Our own flow, when it is the flow under test.
+    ours: Option<crate::synth_area::Ours>,
 }
 
 /// The time limit of one check in the fuzz run: generated modules are small, so a check that
@@ -433,7 +435,7 @@ const FUZZ_PER_OUTPUT_S: u64 = 20;
 const MINIMISE_CALLS: usize = 80;
 
 impl Env {
-    fn new(root: &Path) -> Result<Env> {
+    fn new(root: &Path, flow: Flow) -> Result<Env> {
         let hd = PathBuf::from(
             std::env::var_os("SC_SKY130_HD")
                 .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?,
@@ -452,7 +454,11 @@ impl Env {
         let mut sec = crate::sec::load_config(&text)?;
         sec.timeout_s = FUZZ_TIMEOUT_S;
         sec.per_output_s = FUZZ_PER_OUTPUT_S;
+        let ours = (flow == Flow::Ours)
+            .then(|| crate::synth_area::Ours::new(root, &cfg, "sky130_hd"))
+            .transpose()?;
         Ok(Env {
+            ours,
             root: root.to_path_buf(),
             yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
             ric3: crate::reference::binary("rIC3", "SC_RIC3", "bin/ric3")?,
@@ -475,16 +481,21 @@ impl Env {
         let netlist = dir.join("netlist.v");
         // A module whose logic is all dead gives a netlist without cells, so the area report of
         // `synthesise` is not used.
-        if let Err(e) = ref_synth::run_script(
-            &self.root,
-            &self.yosys,
-            &self.cfg,
-            "fz",
-            ref_synth::SCRIPT,
-            &self.hd,
-            dir,
-            &netlist,
-        ) {
+        let synthesised = match &self.ours {
+            Some(o) => o.synthesise(dir, "fz"),
+            None => ref_synth::run_script(
+                &self.root,
+                &self.yosys,
+                &self.cfg,
+                "fz",
+                ref_synth::SCRIPT,
+                &self.hd,
+                dir,
+                &netlist,
+            )
+            .map(|_| ()),
+        };
+        if let Err(e) = synthesised {
             let why = format!("{e:#}");
             std::fs::write(dir.join("flow.log"), &why)?;
             return Ok(Result3::FlowFailed(first_line(&why)));
@@ -655,10 +666,7 @@ fn save(env: &Env, case: &Case, result: &Result3, from: &Path, out: &Path) -> Re
     reason = "the time budget of a fuzz run is wall time"
 )]
 pub fn run(root: &Path, seconds: u32, seed: u64, flow: Flow) -> Result<()> {
-    if flow == Flow::Ours {
-        bail!("the own synthesis flow is not wired into the fuzzer yet; use --flow reference");
-    }
-    let env = Env::new(root)?;
+    let env = Env::new(root, flow)?;
     let out = root.join(".scratch/experiments/fuzz-synth");
     std::fs::create_dir_all(&out)?;
     // The log and the kept RTL of the cases that are not passes belong to this run.

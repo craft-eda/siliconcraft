@@ -1,0 +1,90 @@
+# The flow of `cargo xtask bench synth-area` for one pinned design, after the three steps that
+# the command writes from the frontend entry of the design (`lib.load`, `rtl.read` and
+# `synth.elaborate`). It runs in a folder where `in/design.sdc` is the constraint file of the
+# design, and writes into `out/`. `synth.dont_use` is set on the command line from the
+# `dont_use` list of the library entry of `bench/reference/synth.toml`.
+#
+# Our own netlist, then the same timing report as the reference row (no wires, both delay modes),
+# then a placement that must be legal. Area is only reported: no step has a delay target.
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+params = {}
+
+[[step]]
+path = "opt"
+command = "synth.logic_opt"
+params = {}
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["in/design.sdc"] }
+
+[[step]]
+path = "map"
+command = "synth.map"
+params = {}
+
+[[step]]
+path = "ties"
+command = "synth.insert_ties"
+params = {}
+
+[[step]]
+path = "check"
+command = "synth.check"
+params = {}
+
+[[step]]
+path = "verilog"
+command = "io.write_verilog"
+params = { out = "out/netlist.v" }
+
+# The timer and the placement take one instance of each module. The netlist above keeps the
+# modules of the design as they are.
+[[step]]
+path = "uniquify"
+command = "design.uniquify"
+params = {}
+
+[[step]]
+path = "correlate"
+command = "timing.report"
+params = { out_dir = "out/correlate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
+
+[[step]]
+path = "estimate"
+command = "timing.report"
+params = { out_dir = "out/estimate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
+
+# Utilisation, aspect ratio and margin are our choice, as in `timing-correlate.toml`.
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 5.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "detailed"
+command = "place.detailed"
+params = {}
+
+[[step]]
+path = "legal"
+command = "place.check"
+params = { require = "legal" }

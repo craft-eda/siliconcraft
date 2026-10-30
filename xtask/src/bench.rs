@@ -109,6 +109,18 @@ pub enum Suite {
         #[arg(long, conflicts_with_all = ["design", "netlist", "timeout", "negative_control"])]
         model_check: bool,
     },
+    /// Our synthesis flow on the pinned designs (`bench/flows/synth-area.toml`): lowering, logic
+    /// optimisation, mapping, ties and the check against the frozen Word IR, our netlist, the
+    /// timing report in both delay modes and a legal placement, run twice (the netlists must be
+    /// byte-identical). The netlist is then checked against the RTL by the sign-off (`bench sec`,
+    /// rIC3). Prints area, cells, flops and timing counts, and exits non-zero unless every
+    /// output of every design is proved. Area is reported, not gated. Needs `nix develop .#synth`
+    /// with `SC_YOSYS` and `SC_RIC3`.
+    SynthArea {
+        /// A pinned design of `bench/designs.toml`; repeatable.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+    },
     /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -608,6 +620,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sec_timeout,
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::Sec { .. } => return sec(root, suite),
+        Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::Timing {

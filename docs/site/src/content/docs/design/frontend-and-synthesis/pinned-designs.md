@@ -54,6 +54,33 @@ The two tools count endpoints differently: each tool counts endpoints by its own
 
 On the FIFO both timers read the full SDC, so no path between the two asynchronous clocks is timed. In `correlate` mode `sc` matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps (-7.4193 against -7.4192 ns, the rounding of the sum), with the same 108 timed endpoints. The 8 endpoints `sc` does not time are the first flops of the synchronisers, which only the other clock reaches (`TIM0510`); the recovery and removal pins of the resets are listed as not checked (`TIM0509`). `estimate` has no violation on the FIFO and is 0.42 ns more optimistic than OpenSTA on the worst setup slack. On Ibex `correlate` also matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps; per endpoint the two agree within 0.0042 ps on both designs (see [Timing correlation references](/design/timing/timing-correlation/)). `estimate` has no violation on Ibex and is 2.2 ns more optimistic than OpenSTA on the worst setup slack, from the gain clamp of the fitted model on unbuffered high-fanout nets: estimate mode clamps the gain to the fit range, so a driver outside it (an unsized, overloaded gate) is optimistic; optimisation is what brings such drivers back in range.
 
+### Our synthesis flow
+
+`cargo xtask bench synth-area --design ibex-small --design cdc-fifo-gray` (`nix develop .#synth`) runs our own flow on the `frontend` entry of each design: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `synth.check`, `io.write_verilog`, `design.uniquify`, `timing.report` (`timing.wire = none`, both delay modes), `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require = legal`), from `bench/flows/synth-area.toml`. `synth.dont_use` is the `dont_use` list of the library entry of `bench/reference/synth.toml`. The flow runs twice and the netlists must be byte-identical (they are). The netlist is then checked against the RTL by the sign-off (rIC3, [Equivalence](/design/frontend-and-synthesis/equivalence/)), and the command exits non-zero unless the placement is legal and every output is proved. Area has no gate and the flow has no delay target.
+
+| Design | Cells | Flip-flops | Clock gates | Area (um^2) | Reference area (um^2) | Flow time (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ibex-small` | 16949 | 1894 | 1 | 127633.660800 | 123990.166400 | 117 |
+| `cdc-fifo-gray` | 412 | 92 | 0 | 4046.380800 | 4638.198400 | 0.8 |
+
+Timing of our netlist, no wires, same columns as the table above (`sc` only):
+
+| Design | Mode | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex-small` | `sc` correlate | -13.9821 | -19181.7912 | 1992 | 0.3096 | 2522 | 2353 / 2353 |
+| `ibex-small` | `sc` estimate | 5.0063 | 0.0000 | 0 | 0.3126 | 2522 | 2353 / 2353 |
+| `cdc-fifo-gray` | `sc` correlate | -1.1485 | -22.8862 | 77 | 0.3312 | 116 | 108 / 108 |
+| `cdc-fifo-gray` | `sc` estimate | 0.2395 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
+
+The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 57 flip-flops fewer than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
+
+| Design | Outputs | Proved | Differs | Vacuous | Undecided | `place.check` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | not run: `FLP0006` |
+| `ibex-small` | 428 | 117 | 3 | 0 | 308 | not run: `FLP0006` |
+
+`cdc-fifo-gray` is proved in 30 s. On `ibex-small` the sign-off finds a difference in `crash_dump_o[61]`, `double_fault_seen_o` and `core_sleep_o`, and decides nothing for 308 outputs within the 600 s limit. `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
+
 ### Equivalence
 
 The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [Equivalence](/design/frontend-and-synthesis/equivalence/)): sequential equivalence from reset, gold flops without reset at x, reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO). The time limit is 600 s per design.

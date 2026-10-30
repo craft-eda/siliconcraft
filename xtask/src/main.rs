@@ -36,6 +36,7 @@ mod slang_settings;
 mod spef_roundtrip;
 mod sram;
 mod stats;
+mod synth_area;
 mod timing;
 mod trailers;
 

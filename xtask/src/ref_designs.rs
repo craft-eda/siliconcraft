@@ -941,6 +941,43 @@ fn signoff(
     negative_control_result(name, &control.row)
 }
 
+/// The sign-off of the netlist `netlist` of the pinned design `name`, run in the folder `work`:
+/// rIC3 on the RTL of the design against the netlist.
+///
+/// # Errors
+/// A missing tool or input, or a check that cannot start.
+pub(crate) fn signoff_report(
+    root: &Path,
+    name: &str,
+    netlist: &Path,
+    work: &Path,
+) -> Result<crate::sec::Report> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set")?;
+    let st = SecTools {
+        yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
+        ric3: crate::reference::binary("rIC3", "SC_RIC3", "bin/ric3")?,
+        hd,
+    };
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(root.join(CONFIG))
+            .with_context(|| format!("cannot read {CONFIG}"))?,
+    )
+    .with_context(|| format!("bad {CONFIG}"))?;
+    let listed = pinned_designs(root)?;
+    let sec_cfg = load_sec_config(root)?;
+    let ctx = SecCtx {
+        root,
+        cfg: &cfg,
+        listed: &listed,
+        sec: &sec_cfg,
+        tools: &st,
+    };
+    let job = sec_job(&ctx, name, netlist, work)?;
+    crate::sec::run(&job)
+}
+
 /// `cargo xtask bench sec --design NAME`.
 pub fn sec_command(
     root: &Path,

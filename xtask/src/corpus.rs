@@ -140,7 +140,7 @@ pub(crate) struct Entry {
 }
 
 /// The logical name of the root whose environment variable is `var`.
-fn root_name(var: &str) -> Option<&'static str> {
+pub(crate) fn root_name(var: &str) -> Option<&'static str> {
     ROOTS.iter().find(|(v, _)| *v == var).map(|(_, n)| *n)
 }
 
@@ -224,16 +224,16 @@ pub(crate) fn host_path(root: &Path, bench: &Path, entry: &str) -> PathBuf {
 }
 
 /// A design of a manifest, ready to run.
-struct Planned {
-    id: String,
-    tags: Vec<String>,
-    job: Job,
+pub(crate) struct Planned {
+    pub(crate) id: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) job: Job,
     /// The sources from `BENCH/`, which stand in for files of the design.
-    stand_ins: Vec<String>,
+    pub(crate) stand_ins: Vec<String>,
 }
 
 /// The jobs of the designs of `m`.
-fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Planned> {
+pub(crate) fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Planned> {
     let roots = vec![
         format!("{name}={}", root.display()),
         format!("BENCH={}", bench.display()),
@@ -370,7 +370,7 @@ fn summarize(ir: &WordIr) -> Summary {
 }
 
 /// The `[[step]]` text of one step.
-fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
+pub(crate) fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
     let params = toml::Value::try_from(params).context("step parameters")?;
     Ok(format!(
         "[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n"
