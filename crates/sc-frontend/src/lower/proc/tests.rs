@@ -2276,6 +2276,368 @@ fn guarded_inner_loop_in_a_guarded_outer_loop() {
     }
 }
 
+// ----- loop bounds that are selects of a struct -----
+
+/// The types of `struct_module`.
+struct StTys {
+    t4: u32,
+    t8: u32,
+    t130: u32,
+    /// `{P: 8 bits, N: 8 bits}`.
+    st: u32,
+    /// `{N: 8 bits}`.
+    inner: u32,
+    /// `{X: 8 bits, I: inner}`.
+    outer: u32,
+    /// `inner[0:1]`.
+    arr: u32,
+    /// `{W: 130 bits}`.
+    wide: u32,
+}
+
+/// A module with the inputs `a` (4 bits), `en` (1 bit) and `s` (a `st`), the output `y` (4
+/// bits) and one `always_comb` procedure, whose body `f` makes from the variables `[a, en, s, y]`.
+fn struct_module(f: impl FnOnce(&mut ModBuilder<'_>, &StTys, &[u32]) -> u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8, t130) = (
+        b.bits(1, false, false),
+        b.bits(4, false, false),
+        b.bits(8, false, false),
+        b.bits(130, false, false),
+    );
+    let st = b.struct_type(&[("P", t8), ("N", t8)]);
+    let inner = b.struct_type(&[("N", t8)]);
+    let outer = b.struct_type(&[("X", t8), ("I", inner)]);
+    let arr = b.array(inner, 0, 1);
+    let wide = b.struct_type(&[("W", t130)]);
+    let tys = StTys {
+        t4,
+        t8,
+        t130,
+        st,
+        inner,
+        outer,
+        arr,
+        wide,
+    };
+    let mut m = b.module("t");
+    let a = m.input("a", t4);
+    let en = m.input("en", t1);
+    let s = m.input("s", st);
+    let y = m.output("y", t4);
+    let body = f(&mut m, &tys, &[a, en, s, y]);
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+fn fld(m: &mut ModBuilder<'_>, base: u32, index: u32, ty: u32) -> u32 {
+    m.expr(Expr::Field {
+        base,
+        index,
+        ty,
+        span: span(),
+    })
+}
+
+fn pat(m: &mut ModBuilder<'_>, items: &[u32], ty: u32) -> u32 {
+    m.expr(Expr::Pattern {
+        items: items.to_vec(),
+        ty,
+        span: span(),
+    })
+}
+
+fn set(m: &mut ModBuilder<'_>, lhs: u32, rhs: u32) -> u32 {
+    m.stmt_assign(lhs, rhs, false)
+}
+
+/// `y = 0; for (i = 0; i < bound; i++) y = y + 1;` over the `w`-bit `i`.
+fn count_to(m: &mut ModBuilder<'_>, y: u32, i: u32, w: u32, bound: u32) -> u32 {
+    let z4 = kw(m, 4, "0");
+    let s0 = asg(m, y, z4);
+    let zero = kw(m, w, "0");
+    let init = asg(m, i, zero);
+    let ri = rd(m, i);
+    let cond = m.binary(BinOp::Lt, ri, bound);
+    let step = inc(m, i, w);
+    let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+    let sum = m.binary(BinOp::Add, ry, one);
+    let body = asg(m, y, sum);
+    let lp = m.stmt(Stmt::For {
+        init: vec![init],
+        cond: Some(cond),
+        step: vec![step],
+        body,
+        span: span(),
+    });
+    m.stmt_block(&[s0, lp])
+}
+
+/// A constant `st` with `P = 3` and `N = n`.
+fn st_const(m: &mut ModBuilder<'_>, t: &StTys, n: &str) -> u32 {
+    let (p, n) = (kw(m, 8, "3"), kw(m, 8, n));
+    pat(m, &[p, n], t.st)
+}
+
+/// `y = f(arg)` for the function `f(c) = count of i < c.N`.
+fn struct_arg_call(arg: impl FnOnce(&mut ModBuilder<'_>, &StTys, &[u32]) -> u32) -> Exchange {
+    struct_module(|m, t, v| {
+        let y = v[3];
+        let c = m.var("c", VarKind::Local, t.st);
+        let r = local_var(m, "r", 4);
+        let i = local_var(m, "i", 8);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, r, i, 8, bound);
+        let f = m.sub("f", Some(r), &[(PortDir::In, c)], count);
+        let a = arg(m, t, v);
+        let call = m.expr(Expr::Call {
+            sub: f,
+            args: vec![a],
+            ty: t.t4,
+            span: span(),
+        });
+        asg(m, y, call)
+    })
+}
+
+#[test]
+fn a_field_of_a_constant_struct_argument_bounds_a_loop() {
+    for n in ["0", "1", "5", "9"] {
+        let ex = struct_arg_call(|m, t, _| st_const(m, t, n));
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_field_of_a_struct_argument_that_is_a_variable_stays_rtl0210() {
+    let ex = struct_arg_call(|m, _, v| rd(m, v[2]));
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+    assert_eq!(
+        d.message,
+        "the condition of this `for` loop is not a constant after constant propagation"
+    );
+}
+
+#[test]
+fn a_field_assigned_on_one_branch_only_stays_rtl0210() {
+    // st c; c.P = 3; if (en) c.N = 5; the loop bound is c.N.
+    let build = |both: bool| {
+        struct_module(|m, t, v| {
+            let (en, y) = (v[1], v[3]);
+            let c = m.var("c", VarKind::Local, t.st);
+            let i = local_var(m, "i", 8);
+            let rc = rd(m, c);
+            let p = fld(m, rc, 0, t.t8);
+            let k3 = kw(m, 8, "3");
+            let s0 = set(m, p, k3);
+            let (rc, k5) = (rd(m, c), kw(m, 8, "5"));
+            let n = fld(m, rc, 1, t.t8);
+            let s1 = set(m, n, k5);
+            let ren = rd(m, en);
+            let branch = if both {
+                m.stmt_block(&[s1])
+            } else {
+                m.stmt_if(ren, s1, None)
+            };
+            let rc = rd(m, c);
+            let bound = fld(m, rc, 1, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, branch, count])
+        })
+    };
+    // Written on every path: a constant.
+    let l = lowered(&build(true));
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(run(&l, &[])["y"], 5);
+    // Written when `en`: not a constant.
+    let d = one_error(&build(false));
+    assert_eq!(d.code(), RTL0210);
+}
+
+#[test]
+fn a_field_next_to_a_written_field_is_read_through_the_slice() {
+    // c = '{P: 3, N: 5}; c.P = a; the loop bound c.N: the write splits the value of c, and the
+    // part that holds N is a slice of the constant at bit 8.
+    let ex = struct_module(|m, t, v| {
+        let (a, y) = (v[0], v[3]);
+        let c = m.var("c", VarKind::Local, t.st);
+        let i = local_var(m, "i", 8);
+        let (k3, k5) = (kw(m, 8, "3"), kw(m, 8, "5"));
+        let init = pat(m, &[k3, k5], t.st);
+        let rc = rd(m, c);
+        let s0 = set(m, rc, init);
+        let (rc, ra) = (rd(m, c), rd(m, a));
+        let p = fld(m, rc, 0, t.t8);
+        let wide = widen(m, ra, t.t8);
+        let s1 = set(m, p, wide);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, y, i, 8, bound);
+        m.stmt_block(&[s0, s1, count])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        assert_eq!(run(&l, &[("a", a)])["y"], 5, "a={a}");
+    }
+}
+
+#[test]
+fn a_field_written_from_a_narrower_constant_is_a_constant() {
+    // c.P = 3; c.N = 4'd6 (extended to 8 bits); the loop bound is c.N.
+    let ex = struct_module(|m, t, v| {
+        let y = v[3];
+        let c = m.var("c", VarKind::Local, t.st);
+        let i = local_var(m, "i", 8);
+        let rc = rd(m, c);
+        let p = fld(m, rc, 0, t.t8);
+        let k3 = kw(m, 8, "3");
+        let s0 = set(m, p, k3);
+        let (rc, k6) = (rd(m, c), kw(m, 4, "6"));
+        let n = fld(m, rc, 1, t.t8);
+        let wide = widen(m, k6, t.t8);
+        let s1 = set(m, n, wide);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, y, i, 8, bound);
+        m.stmt_block(&[s0, s1, count])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert_eq!(run(&l, &[])["y"], 6);
+}
+
+#[test]
+fn a_field_of_a_nested_struct_and_of_an_array_of_structs_bounds_a_loop() {
+    for n in ["0", "2", "7"] {
+        // outer o = '{X: 9, I: '{N: n}}; the bound is o.I.N.
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let o = m.var("o", VarKind::Local, t.outer);
+            let i = local_var(m, "i", 8);
+            let (k9, kn) = (kw(m, 8, "9"), kw(m, 8, n));
+            let inner = pat(m, &[kn], t.inner);
+            let init = pat(m, &[k9, inner], t.outer);
+            let ro = rd(m, o);
+            let s0 = set(m, ro, init);
+            let ro = rd(m, o);
+            let ri = fld(m, ro, 1, t.inner);
+            let bound = fld(m, ri, 0, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, count])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "nested n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "nested n={n}"
+        );
+        // inner[0:1] ar = '{'{N: 1}, '{N: n}}; the bound is ar[1].N.
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let ar = m.var("ar", VarKind::Local, t.arr);
+            let i = local_var(m, "i", 8);
+            let (k1, kn) = (kw(m, 8, "1"), kw(m, 8, n));
+            let e0 = pat(m, &[k1], t.inner);
+            let e1 = pat(m, &[kn], t.inner);
+            let init = pat(m, &[e0, e1], t.arr);
+            let rar = rd(m, ar);
+            let s0 = set(m, rar, init);
+            let t32 = m.bits(32, false, false);
+            let one = m.konst(t32, "1");
+            let rar = rd(m, ar);
+            let el = m.expr(Expr::Index {
+                base: rar,
+                index: one,
+                left: 0,
+                right: 1,
+                elem: 8,
+                ty: t.inner,
+                span: span(),
+            });
+            let bound = fld(m, el, 0, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, count])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "array n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "array n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_repeat_count_that_is_a_field_of_a_constant_struct() {
+    for n in ["0", "3", "8"] {
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let c = m.var("c", VarKind::Local, t.st);
+            let init = st_const(m, t, n);
+            let rc = rd(m, c);
+            let s0 = set(m, rc, init);
+            let z4 = kw(m, 4, "0");
+            let s1 = asg(m, y, z4);
+            let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+            let sum = m.binary(BinOp::Add, ry, one);
+            let body = asg(m, y, sum);
+            let rc = rd(m, c);
+            let count = fld(m, rc, 1, t.t8);
+            let rep = m.stmt(Stmt::Repeat {
+                count,
+                body,
+                span: span(),
+            });
+            m.stmt_block(&[s0, s1, rep])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_field_wider_than_128_bits_is_not_read_as_a_constant() {
+    // wc = '{W: 2**129 + 3}; for (i = 0; i < wc.W; i++): the bound has 130 bits.
+    let ex = struct_module(|m, t, v| {
+        let y = v[3];
+        let wc = m.var("wc", VarKind::Local, t.wide);
+        let i = local_var(m, "i", 130);
+        let big = kw(m, 130, "200000000000000000000000000000003");
+        let init = pat(m, &[big], t.wide);
+        let rwc = rd(m, wc);
+        let s0 = set(m, rwc, init);
+        let rwc = rd(m, wc);
+        let bound = fld(m, rwc, 0, t.t130);
+        let count = count_to(m, y, i, 130, bound);
+        m.stmt_block(&[s0, count])
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+}
+
 #[test]
 fn loop_variable_after_a_conditional_break_is_not_a_constant() {
     // for (i = 0; i < 4; i++) if (a[i]) break; y = i;  The paths that break have other values of

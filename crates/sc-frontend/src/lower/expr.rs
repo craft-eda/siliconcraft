@@ -1288,8 +1288,8 @@ struct Window {
     lo: u64,
 }
 
-/// The variable, lowest bit, width and signedness of a select of at most 128 bits that follows
-/// member, field and constant selects down to a variable.
+/// The variable, lowest bit, width and signedness of a select that follows member, field and
+/// constant selects down to a variable.
 pub(crate) fn static_window(cx: &Cx<'_>, i: u32) -> R<Option<(u32, u32, u32, bool)>> {
     if !matches!(
         node(cx, i)?,
@@ -1303,9 +1303,6 @@ pub(crate) fn static_window(cx: &Cx<'_>, i: u32) -> R<Option<(u32, u32, u32, boo
         return Ok(None);
     }
     let t = ty_of(cx, i)?;
-    if t.width > 128 {
-        return Ok(None);
-    }
     let Some(w) = window(cx, i)? else {
         return Ok(None);
     };

@@ -907,14 +907,15 @@ pub(crate) fn const_slice(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Optio
     let ir = &*cx.ir;
     let (mut cur, mut lo) = (v, lo);
     loop {
+        // The bits must be inside the value: neighbouring bits are never read.
+        if u64::from(lo) + u64::from(width) > u64::from(ir.value_width(cur)) {
+            return None;
+        }
         let op = ir.value_op(cur);
         let args = ir.op_args(op);
         match ir.op_kind(op) {
             OpKind::Const => {
                 let bits = ir.const_bits(op);
-                if u64::from(lo) + u64::from(width) > u64::from(bits.width()) {
-                    return None;
-                }
                 let mut out = 0u128;
                 for j in 0..width {
                     if bits.bit(lo + j) {

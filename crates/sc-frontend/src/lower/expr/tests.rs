@@ -2038,6 +2038,93 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
     );
 }
 
+#[test]
+fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() {
+    use sc_word::{Bits, OpSpec, ValueId, WordIr};
+
+    use super::super::Cx;
+    use super::support::const_slice;
+    use crate::fold::Fold;
+
+    let ex = one_out(&[], (4, false, false), |m, _, ty| m.konst(ty, "3"));
+    let mut ir = WordIr::new();
+    let m = ir.add_module("t").unwrap();
+    let (mut fold, mut diags) = (Fold::default(), Vec::new());
+    let layouts = crate::lower::name::Layouts::new(&ex);
+    let mut cx = Cx {
+        ex: &ex,
+        md: &ex.modules[0],
+        ir: &mut ir,
+        m,
+        fold: &mut fold,
+        diags: &mut diags,
+        opts: &OPTS,
+        layouts: &layouts,
+        known: std::collections::BTreeMap::new(),
+        known_expr: std::collections::BTreeMap::new(),
+    };
+    let add = |cx: &mut Cx<'_>, spec: OpSpec<'_>| -> ValueId {
+        let op = cx.ir.add_op(cx.m, spec, None, None).unwrap();
+        ValueId::new(cx.ir.op_results(op).start)
+    };
+    let c8 = Bits::from_words(8, &[0xa5]).unwrap();
+    let c4f = Bits::from_words(4, &[0xf]).unwrap();
+    let (c4h, c4l) = (
+        Bits::from_words(4, &[0x3]).unwrap(),
+        Bits::from_words(4, &[0x5]).unwrap(),
+    );
+    let k8 = add(&mut cx, OpSpec::Const(&c8));
+    let kf = add(&mut cx, OpSpec::Const(&c4f));
+    let (kh, kl) = (
+        add(&mut cx, OpSpec::Const(&c4h)),
+        add(&mut cx, OpSpec::Const(&c4l)),
+    );
+    // A constant: bits inside it, and no neighbouring bits.
+    assert_eq!(const_slice(&cx, k8, 2, 4), Some(0x9));
+    assert_eq!(const_slice(&cx, k8, 4, 4), Some(0xa));
+    assert_eq!(const_slice(&cx, k8, 6, 4), None);
+    assert_eq!(const_slice(&cx, k8, 8, 1), None);
+    // A slice adds its offset.
+    let s = add(
+        &mut cx,
+        OpSpec::Slice {
+            a: k8,
+            low: 2,
+            width: 4,
+        },
+    );
+    assert_eq!(const_slice(&cx, s, 0, 4), Some(0x9));
+    assert_eq!(const_slice(&cx, s, 1, 3), Some(0x4));
+    assert_eq!(const_slice(&cx, s, 2, 4), None);
+    // A zero extension: the bits of the operand, and no bit above it.
+    let z = add(
+        &mut cx,
+        OpSpec::Ext {
+            kind: OpKind::Zext,
+            a: kf,
+            width: 8,
+        },
+    );
+    assert_eq!(const_slice(&cx, z, 0, 4), Some(0xf));
+    assert_eq!(const_slice(&cx, z, 2, 2), Some(0x3));
+    assert_eq!(const_slice(&cx, z, 2, 4), None);
+    assert_eq!(const_slice(&cx, z, 0, 8), None);
+    // A concatenation: the first operand is the most significant, and a range across two
+    // operands is not read.
+    let cat = add(
+        &mut cx,
+        OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[kh, kl],
+        },
+    );
+    assert_eq!(const_slice(&cx, cat, 0, 4), Some(0x5));
+    assert_eq!(const_slice(&cx, cat, 4, 4), Some(0x3));
+    assert_eq!(const_slice(&cx, cat, 2, 4), None);
+    // A constant of more than 128 bits is not read.
+    assert_eq!(const_slice(&cx, k8, 0, 129), None);
+}
+
 fn keep(m: &mut ModBuilder<'_>, a: u32, ty: u32) -> u32 {
     m.expr(Expr::Conv {
         kind: ConvKind::Keep,
