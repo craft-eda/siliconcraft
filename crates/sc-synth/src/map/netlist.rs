@@ -91,7 +91,7 @@ pub fn reg_name(name: &str) -> String {
 }
 
 /// The name without its trailing selectors, and the selectors.
-fn split_selectors(name: &str) -> (&str, &str) {
+pub(super) fn split_selectors(name: &str) -> (&str, &str) {
     let bytes = name.as_bytes();
     let quoted = |i: usize| bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
     let mut end = name.len();
@@ -109,16 +109,16 @@ fn split_selectors(name: &str) -> (&str, &str) {
 
 /// The pins of a tri-state cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TriShape {
-    data: u16,
-    en: u16,
-    out: u16,
+pub(super) struct TriShape {
+    pub(super) data: u16,
+    pub(super) en: u16,
+    pub(super) out: u16,
     /// The pin is driven by the enable itself; else by its complement.
-    en_high: bool,
+    pub(super) en_high: bool,
 }
 
 /// The data, enable and output pins of a cell with a three-state output, or `None`.
-fn tri_shape(m: &Master) -> Option<TriShape> {
+pub(super) fn tri_shape(m: &Master) -> Option<TriShape> {
     let (out, pin) = m
         .pins
         .iter()

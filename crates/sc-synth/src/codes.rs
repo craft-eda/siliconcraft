@@ -107,6 +107,18 @@ pub const SYN0513: Code = Code::warning("SYN0513");
 pub const SYN0506: Code = Code::error("SYN0506");
 /// The design has no library set to map with.
 pub const SYN0507: Code = Code::error("SYN0507");
+/// A cell of the netlist whose function or sequential data the import cannot read.
+pub const SYN0514: Code = Code::error("SYN0514");
+/// A net of the netlist that is read but has no driver.
+pub const SYN0515: Code = Code::error("SYN0515");
+/// A net of the netlist with more than one driver.
+pub const SYN0516: Code = Code::error("SYN0516");
+/// A combinational loop in the netlist.
+pub const SYN0517: Code = Code::error("SYN0517");
+/// The netlist has no top module.
+pub const SYN0518: Code = Code::error("SYN0518");
+/// A construct of the netlist that the Bit IR cannot hold.
+pub const SYN0519: Code = Code::error("SYN0519");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -382,5 +394,35 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0507,
         summary: "the design has no library set to map with",
         explanation: "`synth.map` chooses cells from the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0514,
+        summary: "the import cannot read a cell",
+        explanation: "The netlist import (the self-check of `synth.map`) turns each library cell into Bit IR from its Liberty data. A cell named like a mapped gate has no output function that is a truth table or an AIG of its own pins, or a cell named like a mapped flop, latch or clock gate has sequential data that the import does not read (a flop without a clock pin, data pin and output, with a second clock condition, with two active asynchronous controls, a latch with a clear, a clock gate that is not latch based on the rising edge). The message names the instance, the cell and the reason. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0515,
+        summary: "a net of the netlist has no driver",
+        explanation: "The netlist import follows each net that a pin or an output port reads to the pin, input port or constant that drives it. A net with none, an input pin of a cell that is not connected, or an output port with no net, cannot be turned into Bit IR. The message names the module and the net, pin or port. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0516,
+        summary: "a net of the netlist has several drivers",
+        explanation: "Two output pins, or an output pin and an input port, drive one net of a module. The Bit IR is strictly 2-state with one driver per signal, so the netlist is not imported. The message names the module, the net and both drivers. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0517,
+        summary: "a combinational loop in the netlist",
+        explanation: "Following the gates of a module from a net back to its sources reaches the net again without passing a flop, a latch, a clock gate, a cell kept as it is or an instance. The netlist is not imported. The message names the module and a net on the loop. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0518,
+        summary: "the netlist has no top module",
+        explanation: "The import starts at the top module of the design, and the design has none: it has no module, or several modules that no other module instantiates, so the top was left unset (`SYN0513`). The import does not guess one. The message names the modules that nothing instantiates. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0519,
+        summary: "the netlist has a construct the Bit IR cannot hold",
+        explanation: "The netlist has an inout port, a negative bit index, a pin that the cell or module lacks, a pin of a cell that is neither input nor output but connected, a module that instantiates itself, a module with a three-state port inside a hierarchy that is kept, a three-state port inside a module that is flattened, or a three-state output that is read as a signal. The message names the module and the construct. The netlist is not imported and the pass that wrote it fails. Severity: error.",
     },
 ];

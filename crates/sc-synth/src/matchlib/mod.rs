@@ -176,7 +176,7 @@ fn comb_function(m: &Master) -> Option<(u8, u64)> {
 
 /// The output pin that carries the stored value: the pin whose function is the first state
 /// variable, or the gated clock output of a clock gate.
-fn q_pin_of(m: &Master, seq: &Sequential) -> Option<u16> {
+pub(crate) fn q_pin_of(m: &Master, seq: &Sequential) -> Option<u16> {
     if let Some(g) = &seq.clock_gate {
         return Some(g.out);
     }

@@ -114,7 +114,7 @@ fn contract_and_knobs() {
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.requires, [Fact::Bit, Fact::Library, Fact::Constraints]);
     assert_eq!(m.provides, [Fact::Netlist]);
-    assert_eq!(m.knobs, ["map", "synth", "hier"]);
+    assert_eq!(m.knobs, ["map", "synth", "hier", "check", "sat"]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.cancellable);
@@ -217,16 +217,38 @@ fn a_missing_flop_is_syn0404_and_changes_nothing() {
     assert_eq!(live_modules(&c), 0);
 }
 
-#[test]
-fn several_roots_warn_and_leave_the_top_unset() {
-    let reg = registry();
+fn two_roots() -> BitIr {
     let mut ir = BitIr::new();
     for name in ["alpha", "beta"] {
         let m = ir.add_module(name);
         let a = ir.add_input(m, "a", 0).unwrap();
         ir.add_output(m, "y", 0, a.not()).unwrap();
     }
-    let mut c = ctx(&reg, true, Some(ir));
+    ir
+}
+
+#[test]
+fn several_roots_leave_no_top_to_check_and_fail_with_syn0518() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0518");
+    assert_eq!(
+        err.message,
+        "the design has no top: 2 modules are not instantiated (alpha, beta)"
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+}
+
+#[test]
+fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    c.env
+        .knobs
+        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 2);
     assert_eq!(c.db.snapshot().design.top, None);
@@ -238,10 +260,14 @@ fn several_roots_warn_and_leave_the_top_unset() {
         .into_iter()
         .map(|(_, _, d)| d)
         .collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0].code().as_str(), "SYN0513");
+    let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0005", "SYN0513"], "{notes:?}");
     assert_eq!(
         notes[0].message,
+        "pass synth.map was not compared with its input"
+    );
+    assert_eq!(
+        notes[1].message,
         "2 modules are not instantiated (alpha, beta), so the netlist has no top"
     );
 }

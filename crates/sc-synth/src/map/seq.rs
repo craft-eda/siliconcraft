@@ -119,9 +119,9 @@ impl SeqMap {
 
 /// A one-pin condition: the pin is active at the level `high`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Level {
-    pin: u16,
-    high: bool,
+pub(crate) struct Level {
+    pub(crate) pin: u16,
+    pub(crate) high: bool,
 }
 
 /// The pin that is the only variable of `f`, and the level at which `f` is true.
@@ -147,7 +147,7 @@ fn level_of(f: &Function) -> Option<Level> {
 
 /// How a flop loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Load {
+pub(crate) enum Load {
     /// `d` at every active edge.
     Plain { d: u16 },
     /// `d` at an active edge while the enable pin is at `en.high`, else the stored value.
@@ -195,17 +195,17 @@ fn load_of(f: &Function) -> Option<Load> {
 }
 
 #[derive(Clone, Debug)]
-struct FlopShape {
-    cell: LibCellId,
-    area: f64,
-    q: u16,
-    clk: Level,
-    load: Load,
-    clear: Option<Level>,
-    preset: Option<Level>,
+pub(crate) struct FlopShape {
+    pub(crate) cell: LibCellId,
+    pub(crate) area: f64,
+    pub(crate) q: u16,
+    pub(crate) clk: Level,
+    pub(crate) load: Load,
+    pub(crate) clear: Option<Level>,
+    pub(crate) preset: Option<Level>,
 }
 
-fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
+pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
     let s = &c.seq;
     // A second clock condition (a two-stage flip-flop) is not read: no guess of one edge.
     if s.clocked_on_also.is_some() {
@@ -229,15 +229,15 @@ fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
 }
 
 #[derive(Clone, Debug)]
-struct LatchShape {
-    cell: LibCellId,
-    area: f64,
-    q: u16,
-    gate: Level,
-    d: u16,
+pub(crate) struct LatchShape {
+    pub(crate) cell: LibCellId,
+    pub(crate) area: f64,
+    pub(crate) q: u16,
+    pub(crate) gate: Level,
+    pub(crate) d: u16,
 }
 
-fn latch_shape(c: &SeqCell) -> Option<LatchShape> {
+pub(crate) fn latch_shape(c: &SeqCell) -> Option<LatchShape> {
     let s = &c.seq;
     if s.clear.is_some() || s.preset.is_some() {
         return None;
@@ -255,13 +255,13 @@ fn latch_shape(c: &SeqCell) -> Option<LatchShape> {
 }
 
 #[derive(Clone, Debug)]
-struct GateShape {
-    cell: LibCellId,
-    area: f64,
-    cg: ClockGate,
+pub(crate) struct GateShape {
+    pub(crate) cell: LibCellId,
+    pub(crate) area: f64,
+    pub(crate) cg: ClockGate,
 }
 
-fn gate_shape(c: &SeqCell) -> Option<GateShape> {
+pub(crate) fn gate_shape(c: &SeqCell) -> Option<GateShape> {
     let cg = c.seq.clock_gate?;
     (cg.latch_based && cg.edge == GateEdge::Rising).then_some(GateShape {
         cell: c.cell,

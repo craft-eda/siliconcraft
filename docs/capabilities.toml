@@ -385,7 +385,7 @@ need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"
 status = "in-progress"
 issues = [68, 102]
-note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept. Area only: no delay model yet."
+note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept, then read back as a Bit IR from the Liberty data of its cells and compared with the Bit IR it came from (a self-check, not sign-off). Area only: no delay model yet."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
