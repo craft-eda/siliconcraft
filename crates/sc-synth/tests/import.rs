@@ -21,14 +21,16 @@ use sc_db::{Db, Design, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{
-    CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0521, SYN0522, SYN0526,
-    SYN0527, SYN0528, SYN0529,
+    CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
+    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529,
 };
 use sc_synth::{MapOpts, check_netlist, import, map_design};
 
 mod common;
 
-use common::fixture::{cell, libs, match_lib, new_db, pin_index};
+use common::fixture::{
+    cell, libs, libs_with_an_inout_pin, match_lib, new_db, new_db_with, pin_index,
+};
 
 fn failed<T>(r: Result<T, Vec<Diagnostic>>, what: &str) -> Vec<Diagnostic> {
     match r {
@@ -663,7 +665,10 @@ struct Hand {
 
 impl Hand {
     fn new(f: impl FnOnce(&mut Txn<'_>)) -> Hand {
-        let mut db = new_db();
+        Hand::with_db(new_db(), f)
+    }
+
+    fn with_db(mut db: Db, f: impl FnOnce(&mut Txn<'_>)) -> Hand {
         let mut t = db.begin();
         f(&mut t);
         let _ = t.commit("hand");
@@ -1339,4 +1344,135 @@ fn ports_declared_in_any_order_keep_their_positions() {
     let (_, out) = ir.inst(top, leaf, "u", &[x[0], x[1], x[2]]).unwrap();
     ir.add_output(top, "o", 0, out[0]).unwrap();
     ok(&ir);
+}
+
+// ---- the constructs the Bit IR cannot hold ---------------------------------------------------------
+
+#[test]
+fn a_negative_port_bit_is_syn0520() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let p = t.add_port(m, "a", Some(-3), PortDir::Input).unwrap();
+        t.connect_port(p, None).unwrap();
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0520),
+        "module top: port a[-3] has a negative bit index"
+    );
+}
+
+#[test]
+fn a_three_state_output_read_as_a_signal_is_syn0523() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        let en = net(t, m, "en");
+        let z = net(t, m, "z");
+        let y = net(t, m, "y");
+        port(t, m, "a", PortDir::Input, Some(a));
+        port(t, m, "en", PortDir::Input, Some(en));
+        port(t, m, "y", PortDir::Output, Some(y));
+        inst(
+            t,
+            m,
+            "z_tri",
+            "ebufn_1",
+            &[("A", Some(a)), ("TE_B", Some(en)), ("Z", Some(z))],
+        );
+        inst(t, m, "g0", "inv_1", &[("A", Some(z)), ("Y", Some(y))]);
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0523),
+        "module top: net z is driven by a three-state cell and read as a signal"
+    );
+}
+
+#[test]
+fn a_three_state_port_in_a_flattened_module_is_syn0524() {
+    let h = Hand::new(|t| {
+        let child = t.add_module("child");
+        let a = net(t, child, "a");
+        let en = net(t, child, "en");
+        let z = net(t, child, "z");
+        port(t, child, "a", PortDir::Input, Some(a));
+        port(t, child, "en", PortDir::Input, Some(en));
+        port(t, child, "z", PortDir::Output, Some(z));
+        inst(
+            t,
+            child,
+            "z_tri",
+            "ebufn_1",
+            &[("A", Some(a)), ("TE_B", Some(en)), ("Z", Some(z))],
+        );
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let ta = net(t, top, "a");
+        let ten = net(t, top, "en");
+        let ty = net(t, top, "y");
+        port(t, top, "a", PortDir::Input, Some(ta));
+        port(t, top, "en", PortDir::Input, Some(ten));
+        port(t, top, "y", PortDir::Output, Some(ty));
+        let u = t.add_inst("u", top, MasterRef::Module(child)).unwrap();
+        for (name, n) in [("a", ta), ("en", ten), ("z", ty)] {
+            let p = t.add_pin_bit(u, name, None).unwrap();
+            t.connect(p, Some(n)).unwrap();
+        }
+    });
+    // Kept, the hierarchy cannot be instantiated either (the Bit IR refuses an instance of a
+    // module with a three-state port); flattened, the port cannot be inlined.
+    assert_eq!(
+        expect(h.import(true), &SYN0524),
+        "module child: port z is driven by a three-state cell, and the module is flattened into its parent"
+    );
+}
+
+#[test]
+fn a_connected_signal_inout_pin_is_syn0525() {
+    let h = Hand::with_db(new_db_with(libs_with_an_inout_pin()), |t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        let b = net(t, m, "b");
+        let x = net(t, m, "x");
+        port(t, m, "a", PortDir::Input, Some(a));
+        port(t, m, "b", PortDir::Input, Some(b));
+        port(t, m, "x", PortDir::Output, Some(x));
+        inst(
+            t,
+            m,
+            "u_and",
+            "and2_1",
+            &[("A", Some(a)), ("B", Some(b)), ("X", Some(x))],
+        );
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0525),
+        "module top: pin B of instance u_and (cell sky130_fd_sc_hd__and2_1) is neither an input nor an output"
+    );
+}
+
+#[test]
+fn the_supply_pins_of_a_cell_kept_as_it_is_may_be_connected() {
+    // The same cell, with `VPWR`, `VGND`, `VPB` and `VNB` on nets of the module.
+    let ir = rtl_names();
+    let mut db = mapped(&ir);
+    {
+        let mut t = db.begin();
+        let d = t.design();
+        let g0 = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g0")
+            .map_or_else(|| panic!("no g0"), sc_core::id::InstId::new);
+        let top = module_id(d, "top");
+        let vdd = net(&mut t, top, "vdd");
+        let vss = net(&mut t, top, "vss");
+        for (pin, n) in [("VPWR", vdd), ("VPB", vdd), ("VGND", vss), ("VNB", vss)] {
+            let p = t.add_pin(g0, pin).unwrap();
+            t.connect(p, Some(n)).unwrap();
+        }
+        let _ = t.commit("supply");
+    }
+    let snap = db.snapshot();
+    check(&ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
 }

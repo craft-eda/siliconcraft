@@ -806,6 +806,9 @@ impl Imp<'_> {
                                     // Pins are numbered by the master; `u16` holds them.
                                     outs.push((u16::try_from(k).unwrap_or(u16::MAX), ph));
                                 }
+                                // The supply pins of a cell can be connected; they carry no signal.
+                                PinDirection::Inout | PinDirection::Internal
+                                    if matches!(p.use_, PinUse::Power | PinUse::Ground) => {}
                                 PinDirection::Inout | PinDirection::Internal => {
                                     return Err(Diagnostic::new(
                                         SYN0525,
@@ -1048,8 +1051,8 @@ impl Imp<'_> {
     }
 
     /// The literal of a net: a constant, a known source, or the logic of the gate that drives
-    /// it, built with an explicit stack. The stack never holds more nets than the module has
-    /// gates (plus the net asked for), so a loop that the `open` set misses ends in an error.
+    /// it, built with an explicit stack; `open` holds the nets on the stack, so a net that is
+    /// read by the logic that drives it is `SYN0517`.
     fn lit_of(&mut self, sc: &mut Scope, net: NetId) -> Res<Lit> {
         if let Some(v) = self.d.nets.constant_of(net) {
             return Ok(if v { Lit::TRUE } else { Lit::FALSE });
@@ -1064,16 +1067,6 @@ impl Imp<'_> {
                 stack.pop();
                 open.remove(&n.raw());
                 continue;
-            }
-            if stack.len() > sc.gates.len() + 1 {
-                return Err(Diagnostic::new(
-                    SYN0517,
-                    format!(
-                        "module {}: the cone of net {} is deeper than the module has gates",
-                        sc.module,
-                        self.net_text(net)
-                    ),
-                ));
             }
             let Some(&gi) = sc.gate_of.get(&n.raw()) else {
                 return Err(if sc.tri_of.contains_key(&n.raw()) {

@@ -240,6 +240,21 @@ fn several_roots_leave_no_top_to_check_and_fail_with_syn0518() {
     );
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(live_modules(&c), 0);
+    // The warning of the mapping is not lost with the netlist.
+    let notes: Vec<Diagnostic> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0513"], "{notes:?}");
+    assert_eq!(
+        notes[0].message,
+        "2 modules are not instantiated (alpha, beta), so the netlist has no top"
+    );
 }
 
 #[test]
