@@ -547,7 +547,7 @@ private:
     std::string emitModule(uint32_t index);
     void emitMember(const Symbol& s, const std::string& prefix);
     void emitProc(const ProceduralBlockSymbol& p);
-    void emitInstance(const InstanceSymbol& inst);
+    void emitInstance(const InstanceSymbol& inst, const std::string& prefix);
     void expandArray(const InstanceArraySymbol& a, const std::string& name, const std::string& esc,
                      const std::string& prefix,
                      const std::function<void(const Symbol&, const std::string&)>& f);
@@ -555,7 +555,7 @@ private:
     // escaped as in the name of a variable.
     std::unordered_map<const Symbol*, std::string> instName_;
     std::unordered_map<const Symbol*, std::string> instEsc_;
-    void emitLibraryCell(const UninstantiatedDefSymbol& u);
+    void emitLibraryCell(const UninstantiatedDefSymbol& u, const std::string& prefix);
     // A port of the module as the body lists it: an ordinary port, or an interface port that
     // is flattened into the signals of its modport.
     struct PortEntry {
@@ -3446,7 +3446,7 @@ void Emitter::emitProc(const ProceduralBlockSymbol& p) {
     m_.procs.push_back(w.take());
 }
 
-void Emitter::emitInstance(const InstanceSymbol& inst) {
+void Emitter::emitInstance(const InstanceSymbol& inst, const std::string& prefix) {
     Sp sp = spanOfSym(inst);
     auto it = shapeIdx_.find(shapeKey(inst.body));
     if (it == shapeIdx_.end()) return;
@@ -3488,7 +3488,9 @@ void Emitter::emitInstance(const InstanceSymbol& inst) {
     w.key("name");
     {
         auto n = instName_.find(&inst);
-        w.str(n == instName_.end() ? std::string(inst.name) : n->second);
+        // The name is unique in the module: the path of the generate blocks leads it, as it
+        // leads the name of a variable.
+        w.str(prefix + (n == instName_.end() ? std::string(inst.name) : n->second));
     }
     w.key("module");
     w.u64(it->second);
@@ -3579,7 +3581,7 @@ void Emitter::emitInterfaceInstance(const InstanceSymbol& inst) {
     });
 }
 
-void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
+void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u, const std::string& prefix) {
     Sp sp = spanOfSym(u);
     if (u.isChecker()) {
         addConstruct("verification", "checker instantiation", sp);
@@ -3632,7 +3634,7 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
     JsonWriter w;
     w.beginObject();
     w.key("name");
-    w.str(u.name);
+    w.str(prefix + std::string(u.name));
     w.key("module");
     w.null();
     w.key("library_cell");
@@ -3653,10 +3655,10 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
     m_.insts.push_back(w.take());
 }
 
-void Emitter::emitMember(const Symbol& s, const std::string&) {
+void Emitter::emitMember(const Symbol& s, const std::string& prefix) {
     Sp sp = spanOfSym(s);
     switch (s.kind) {
-    case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>()); return;
+    case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>(), prefix); return;
     case SymbolKind::Variable:
     case SymbolKind::Net:  // registered before
     case SymbolKind::MultiPort: return;  // a record of the module, not of the member
@@ -3700,7 +3702,7 @@ void Emitter::emitMember(const Symbol& s, const std::string&) {
     case SymbolKind::Instance: {
         auto& i = s.as<InstanceSymbol>();
         if (i.isModule()) {
-            emitInstance(i);
+            emitInstance(i, prefix);
         } else if (i.isInterface()) {
             emitInterfaceInstance(i);
         } else {

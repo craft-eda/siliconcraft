@@ -1,0 +1,21 @@
+sc.word 1
+module "gen_instances_leaf" {
+  %0 = input "a" : i1 loc "gen_instances.sv" 234..235
+  %1 = not %0 : i1 loc "gen_instances.sv" 272..274
+  output "y" %1 loc "gen_instances.sv" 254..255
+}
+module "gen_instances" {
+  %0 = input "a" : i5 loc "gen_instances.sv" 333..334
+  %1 = slice %0, 0 : i1 loc "gen_instances.sv" 436..440
+  %2 = inst "gen_instances_leaf" "g[0].u" (%1) : i1 loc "gen_instances.sv" 430..452
+  %3 = slice %0, 1 : i1 loc "gen_instances.sv" 436..440
+  %4 = inst "gen_instances_leaf" "g[1].u" (%3) : i1 loc "gen_instances.sv" 430..452
+  %5 = slice %0, 2 : i1 loc "gen_instances.sv" 528..534
+  %6 = inst "gen_instances_leaf" "genblk2[0].u" (%5) : i1 loc "gen_instances.sv" 522..548
+  %7 = slice %0, 3 : i1 loc "gen_instances.sv" 528..534
+  %8 = inst "gen_instances_leaf" "genblk2[1].u" (%7) : i1 loc "gen_instances.sv" 522..548
+  %9 = slice %0, 4 : i1 loc "gen_instances.sv" 607..611
+  %10 = inst "gen_instances_leaf" "cond.u" (%9) : i1 loc "gen_instances.sv" 601..623
+  %11 = concat %10, %8, %6, %4, %2 : i5 loc "gen_instances.sv" 359..360
+  output "y" %11 loc "gen_instances.sv" 359..360
+}

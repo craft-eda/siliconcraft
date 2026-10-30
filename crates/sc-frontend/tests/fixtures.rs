@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 171] = [
+const CASES: [&str; 172] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -44,6 +44,7 @@ const CASES: [&str; 171] = [
     "ff_reset_var_signal",
     "ff_sync_reset",
     "functions",
+    "gen_instances",
     "gen_names",
     "hier_ref_block",
     "hier_ref_down",
@@ -1045,6 +1046,22 @@ fn generate_names_are_unique() {
         "blk.c",
         "blk\\.c",
     ] {
+        assert!(names.contains(&want), "{want} in {names:?}");
+    }
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), names.len());
+}
+
+/// Instance names in generate blocks lead with the path of the blocks, so they are unique in
+/// the module like the names of variables.
+#[test]
+fn generate_instance_names_are_unique() {
+    let ex = fixture("gen_instances");
+    let top = ex.modules.last().expect("modules");
+    let names: Vec<&str> = top.insts.iter().map(|i| i.name.as_str()).collect();
+    for want in ["g[0].u", "g[1].u", "genblk2[0].u", "genblk2[1].u", "cond.u"] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
     let mut sorted = names.clone();
