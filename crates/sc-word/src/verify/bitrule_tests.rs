@@ -1079,7 +1079,7 @@ fn with_limits<T>(nodes: usize, summary_words: usize, f: impl FnOnce() -> T) -> 
         l.set(Limits {
             nodes,
             summary_words,
-        })
+        });
     });
     let out = f();
     TEST_LIMITS.with(|l| l.set(Limits::DEFAULT));
