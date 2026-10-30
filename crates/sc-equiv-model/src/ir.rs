@@ -467,7 +467,8 @@ pub struct CellTarget {
     /// For each output port, by the text of its name, the input ports that it reads
     /// combinationally. A registered output lists none. `None` means the library gives no
     /// dependencies; an output that the map does not name is taken to read every input as well.
-    /// A listed name that the instance does not bind reads nothing.
+    /// An output whose list names an input that the instance does not bind is taken to read
+    /// every input too: the names may not match, and a wrong match must not hide a loop.
     pub deps: Option<BTreeMap<String, Vec<String>>>,
 }
 

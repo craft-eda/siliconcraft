@@ -32,6 +32,9 @@ pub const EQV0312: Code = Code::error("EQV0312");
 /// A select with overlapping wildcard labels tests too many possibly-x selector bits.
 pub const EQV0313: Code = Code::error("EQV0313");
 
+/// The loop check passed a bound before it could decide a cycle through an instance.
+pub const EQV0314: Code = Code::error("EQV0314");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -154,5 +157,17 @@ pub const CODES: &[CodeInfo] = &[
                       possibly-x selector bits. The message names the module node, the number \
                       of labels in the group, the number of bits and the limit. Make the labels \
                       disjoint or reset the selector so that it is never x. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0314,
+        summary: "loop check bound exceeded",
+        explanation: "A signal of a module depends on itself through an instance at word \
+                      level, and the check for a cycle of bits passed a bound before it could \
+                      decide: a bit graph of more than 2^27 nodes, or the summary of a callee \
+                      (the output bits that each input bit reaches) of more than 2^26 words of \
+                      8 bytes. The model may or may not have a loop; the check cannot say. The \
+                      message names the module, the bound that was passed and the signals of \
+                      the cycle. Split the module or the callee, or cut the cycle with a \
+                      register. Severity: error.",
     },
 ];
