@@ -3,7 +3,7 @@
 Layer 6 native workstation shell, local checkpoint sessions, bounded net inspection and explicit sample panels.
 
 - Empty startup, explicit samples and local checkpoint inspection have separate content paths.
-- The session worker owns server processes, private temporary run directories, readiness, bounded stderr and reaping. Never perform that work or join a worker on the UI thread.
+- The session worker owns server processes, private temporary run directories, readiness, bounded stderr and reaping. Never perform that work or join a worker during the active UI event loop. An outer lifetime guard drains all owned server and proxy workers after the loop returns, including error and unwind paths.
 - Use the reviewed sc-view client and sc-render scene; no checkpoint parser or database queries belong here.
 - A full ObjectRef drives connected selection. Accept replies by connection/display identity and current viewport, page or selection request. Names never reconstruct identity.
 - Retain one coherent scene while opening or staging another. Failed opens and disconnects never substitute sample data.

@@ -66,6 +66,38 @@ types, rustix nonblocking descriptors and the repository's tempfile dependency
 meet this boundary without another process framework [@rustix-115]. Reconsider
 the owner policy if measured checkpoint load times need another explicit limit.
 
+The native executable and review helper enclose the event loop in
+`with_local_shutdown`. Its `SessionWorkers` tracker registers every open before
+the UI retains it, including openings that fail or are replaced. Dropping UI
+state only signals shutdown. After the event loop returns or unwinds, the outer
+guard signals every registered owner, releases its bookkeeping lock, then joins
+the workers. Closing admission and taking registered workers share the same lock
+as pre-spawn registration. A tracker cloned beyond the event loop refuses new
+sessions before starting a worker, including while the drain is waiting.
+Each server owner drains its client proxy on the owner worker before
+reaping the server and removing its directory. Finished owners are discarded
+during registration, so repeated opens do not retain completed ownership records.
+Worker panics and reaping failures are reported on stderr without replacing the
+original event-loop error or panic.
+
+Embeddings that open local checkpoints must keep the app inside
+`with_local_shutdown` and pass its tracker to `with_startup`,
+`new_local_for_review` or `Session::open_tracked`. Untracked `Session::open` keeps
+the nonblocking drop contract and requires the embedding to provide its own
+completion boundary. No worker joins while the native loop is active. Standard
+`JoinHandle` gives unique completion ownership and waits for thread termination;
+dropping it alone detaches the worker [@rust-join-handle]. This uses the existing
+standard library rather than adding a lifecycle framework or dependency.
+Reconsider the boundary if another host needs a different event-loop lifetime.
+
+The shutdown regressions gate a real child before reaping and require post-loop
+return to wait. A separate parent-process test checks exact owned child PIDs and
+private directories after success, error and assertion unwind, including retired
+owners. Client tests separately gate proxy reaping, check nonblocking drop and
+report worker panic after cleanup. Repeated failed-open tests bound retained
+completion records. The opt-in real-source ownership test uses the same outer
+guard for both successful return and assertion unwind.
+
 Hello and one acquired lease establish the inspection identity. A Die-only
 LOD 2 tile over the full i32 domain supplies exact fit-design bounds, or explicit
 unavailability. A missing die never triggers a fit of the returned scene envelope,

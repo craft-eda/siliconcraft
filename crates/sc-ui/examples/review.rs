@@ -99,7 +99,6 @@ struct Review {
     probe: Option<probe::LocalProbe>,
     input_frame: usize,
     ready_frames: usize,
-    shutdown: Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>>,
     outline_check: Option<pixels::OutlineCheck>,
     capture_metadata: Option<serde_json::Value>,
 }
@@ -253,9 +252,6 @@ impl eframe::App for Review {
             && self.capture.is_none()
         {
             if let Some(local) = self.app.local_for_review() {
-                if let Ok(mut shutdown) = self.shutdown.lock() {
-                    shutdown.push(local.shutdown_observer());
-                }
                 if self.probe.is_some() {
                     self.outline_check =
                         pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok();
@@ -474,70 +470,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let local = checkpoint.is_some();
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let result = Arc::clone(&outcome);
-    let shutdown = Arc::new(Mutex::new(Vec::new()));
-    let shutdown_check = Arc::clone(&shutdown);
     let mut options = sc_ui::native_options();
     options.persistence_path = None;
     options.persist_window = false;
     options.viewport = options
         .viewport
         .with_inner_size([f32::from(width), f32::from(height)]);
-    eframe::run_native(
-        "SiliconCraft Review",
-        options,
-        Box::new(move |cc| {
-            // No saved settings are read or written by the capture wrapper.
-            Ok(Box::new(Review {
-                app: if let Some(checkpoint) = checkpoint {
-                    sc_ui::Workstation::new_local_for_review(cc, checkpoint, executable)
-                } else if empty {
-                    sc_ui::Workstation::new_empty_for_review(cc)
-                } else if let Some(saved) = saved.as_deref() {
-                    sc_ui::Workstation::new_for_review_with_settings(cc, saved)
-                } else {
-                    sc_ui::Workstation::new_for_review(cc)
-                },
-                path,
-                panel,
-                brightness,
-                system_theme,
-                frames: 0,
-                inputs,
-                started: Instant::now(),
-                capture: None,
-                outcome,
-                local,
-                probe: verify.then(|| probe::LocalProbe::new(verify_net)),
-                input_frame: 0,
-                ready_frames: 0,
-                shutdown,
-                outline_check: None,
-                capture_metadata: None,
-            }))
-        }),
-    )?;
+    sc_ui::with_local_shutdown(|workers| {
+        eframe::run_native(
+            "SiliconCraft Review",
+            options,
+            Box::new(move |cc| {
+                // No saved settings are read or written by the capture wrapper.
+                Ok(Box::new(Review {
+                    app: if let Some(checkpoint) = checkpoint {
+                        sc_ui::Workstation::new_local_for_review(
+                            cc, checkpoint, executable, workers,
+                        )
+                    } else if empty {
+                        sc_ui::Workstation::new_empty_for_review(cc)
+                    } else if let Some(saved) = saved.as_deref() {
+                        sc_ui::Workstation::new_for_review_with_settings(cc, saved)
+                    } else {
+                        sc_ui::Workstation::new_for_review(cc)
+                    },
+                    path,
+                    panel,
+                    brightness,
+                    system_theme,
+                    frames: 0,
+                    inputs,
+                    started: Instant::now(),
+                    capture: None,
+                    outcome,
+                    local,
+                    probe: verify.then(|| probe::LocalProbe::new(verify_net)),
+                    input_frame: 0,
+                    ready_frames: 0,
+                    outline_check: None,
+                    capture_metadata: None,
+                }))
+            }),
+        )
+    })?;
     let result = result
         .lock()
         .map_err(|_| "Screenshot completion lock poisoned")?
         .take()
         .ok_or("Window closed before screenshot completed")?;
     result?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if shutdown_check
-            .lock()
-            .map_err(|_| "Shutdown observer lock poisoned")?
-            .iter()
-            .all(|done| done.load(std::sync::atomic::Ordering::Acquire))
-        {
-            break;
-        }
-        if Instant::now() > deadline {
-            return Err(
-                "Managed checkpoint server did not finish background reaping and cleanup".into(),
-            );
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
     Ok(())
 }

@@ -600,6 +600,10 @@ url = "https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html"
 title = "File in std::fs"
 url = "https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock"
 
+[rust-join-handle]
+title = "JoinHandle in std::thread"
+url = "https://doc.rust-lang.org/std/thread/struct.JoinHandle.html"
+
 [rustix-115]
 title = "rustix 1.1.5"
 url = "https://docs.rs/crate/rustix/1.1.5"

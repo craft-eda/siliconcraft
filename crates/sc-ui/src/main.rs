@@ -7,10 +7,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let options = sc_ui::native_options();
-    eframe::run_native(
-        "SiliconCraft",
-        options,
-        Box::new(move |cc| Ok(Box::new(sc_ui::Workstation::with_startup(cc, startup)))),
-    )?;
+    sc_ui::with_local_shutdown(|workers| {
+        eframe::run_native(
+            "SiliconCraft",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(sc_ui::Workstation::with_startup(
+                    cc, startup, workers,
+                )))
+            }),
+        )
+    })?;
     Ok(())
 }

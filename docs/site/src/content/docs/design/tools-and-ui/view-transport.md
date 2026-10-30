@@ -25,6 +25,14 @@ The bootstrap hello has a five-second socket read/write timeout and the wire lib
 
 `Client::connect_local` takes an explicit executable, run directory and resolved limits. It schedules one Unix transport worker. That worker starts the literal argv `executable`, `rpc-proxy`, `--`, `run`; stderr is inherited separately from protocol stdout. `submit`, `cancel`, `poll`, `begin_view`, `accept` and client drop perform no filesystem, process or descriptor I/O and never wait for replies or worker joins. The worker uses nonblocking pipes, descriptor polling and the existing incremental frame decoder. Its idle polling interval is the explicit `refresh_ms`, capped by `query_soft_deadline_ms`. Dropping the client requests shutdown; the worker closes pipes, terminates and reaps its child.
 
+`Client::take_shutdown` transfers the worker's unique completion handle once,
+without I/O or waiting. Its owner calls `ClientShutdown::finish` on a background
+owner thread or after its event loop, including on unwind. `finish` signals stop
+and joins the worker; it reports a worker panic, and reaping errors go to stderr.
+Client and handle drop remain nonblocking. The native server owner retains this
+handle so completion of that server owner also includes proxy cleanup. Standard
+`JoinHandle` supplies this ownership without another dependency [@rust-join-handle].
+
 The first typed response is hello with request ID one. Ordinary queries are refused until the caller polls a successful handshake. Resolved caller limits are restricted by the server's advertised limits. `submit` and `prefetch` borrow requests. The caller keeps its string, vector and opaque JSON map backing; the client retains only prepaid framed bytes and a fixed-size response expectation. Serialization storage and temporary overlap are admitted before allocation. Object-valued command parameters keep their exact wire representation. Requests have canonical JSON-RPC envelopes and increasing nonzero decimal-string IDs. Ordinary queue insertion and ID allocation share a short lock acquired only with `try_lock` on the caller. Cancellation immediately records local suppression in an atomic flag; one reserved control request uses its own byte allowance and is serialized after every older ordinary request.
 
 Response decoding selects the expected typed family from the outstanding request. It rejects duplicate or unknown envelope fields, malformed or unknown IDs, unexpected success families and key mismatches. A tile reply owns both its validated metadata and binary geometry. Neither half becomes displayable or cacheable alone. The decoder checks matching request, full key, tile ID, level of detail, requested layers and record limit. EOF between the halves is a parse error. Typed errors retain their code, kind, message, session, key and retry data, including a null-ID failure before hello.

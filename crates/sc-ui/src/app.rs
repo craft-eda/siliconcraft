@@ -177,6 +177,7 @@ pub struct Workstation {
     toolbar: toolbar::State,
     local: Option<crate::session::Session>,
     opening: Option<crate::session::Session>,
+    workers: crate::SessionWorkers,
     executable: Option<std::path::PathBuf>,
     open_path: String,
     open_dialog: bool,
@@ -209,8 +210,13 @@ impl Workstation {
 
     /// Start with explicit local paths. Process and file work runs on the session worker.
     #[must_use]
-    pub fn with_startup(cc: &eframe::CreationContext<'_>, startup: crate::Startup) -> Self {
+    pub fn with_startup(
+        cc: &eframe::CreationContext<'_>,
+        startup: crate::Startup,
+        workers: crate::SessionWorkers,
+    ) -> Self {
         let mut app = Self::new(cc);
+        app.workers = workers;
         app.executable = startup.executable;
         if let Some(path) = startup.checkpoint {
             app.open_checkpoint(path);
@@ -227,7 +233,7 @@ impl Workstation {
     pub fn open_checkpoint(&mut self, path: std::path::PathBuf) {
         self.open_error = None;
         self.opening = None;
-        match crate::session::Session::open(path, self.executable.clone()) {
+        match crate::session::Session::open_tracked(path, self.executable.clone(), &self.workers) {
             Ok(session) => self.opening = Some(session),
             Err(error) => self.open_error = Some(error),
         }
@@ -238,8 +244,10 @@ impl Workstation {
         cc: &eframe::CreationContext<'_>,
         checkpoint: std::path::PathBuf,
         executable: Option<std::path::PathBuf>,
+        workers: crate::SessionWorkers,
     ) -> Self {
         let mut app = Self::initialize(cc, None);
+        app.workers = workers;
         app.executable = executable;
         app.open_checkpoint(checkpoint);
         app
@@ -307,6 +315,7 @@ impl Workstation {
             toolbar: toolbar::State::default(),
             local: None,
             opening: None,
+            workers: crate::SessionWorkers::default(),
             executable: None,
             open_path: String::new(),
             open_dialog: false,

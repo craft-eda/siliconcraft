@@ -104,7 +104,7 @@ mod tests {
         assert!(command.get_current_dir().is_none());
     }
 }
-mod managed;
+pub(crate) mod managed;
 #[cfg(test)]
 mod net_ownership_tests;
 use crate::inspection::{Browse, Inspection};
@@ -478,6 +478,16 @@ pub struct Session {
     pub disconnected: bool,
 }
 impl Session {
+    /// Open a session registered for cleanup after its enclosing event loop.
+    /// # Errors
+    /// Reports policy and worker startup errors, or an ended enclosing lifetime.
+    pub fn open_tracked(
+        checkpoint: PathBuf,
+        executable: Option<PathBuf>,
+        workers: &crate::SessionWorkers,
+    ) -> Result<Self, String> {
+        Self::open_with_workers(checkpoint, executable, Some(workers))
+    }
     /// Observe background server reaping and directory cleanup without joining.
     #[must_use]
     pub fn shutdown_observer(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
@@ -487,10 +497,22 @@ impl Session {
     /// # Errors
     /// Reports invalid policy limits or failure to start the owner thread.
     pub fn open(checkpoint: PathBuf, executable: Option<PathBuf>) -> Result<Self, String> {
+        Self::open_with_workers(checkpoint, executable, None)
+    }
+    fn open_with_workers(
+        checkpoint: PathBuf,
+        executable: Option<PathBuf>,
+        workers: Option<&crate::SessionWorkers>,
+    ) -> Result<Self, String> {
         let policy = LimitConfig::default()
             .resolve()
             .map_err(|e| e.to_string())?;
-        let managed = Managed::start(checkpoint.clone(), executable, policy.limits.clone())?;
+        let start = || Managed::start(checkpoint.clone(), executable, policy.limits.clone());
+        let managed = if let Some(workers) = workers {
+            workers.start(start)?
+        } else {
+            start()?
+        };
         Ok(Self {
             managed,
             client: None,

@@ -14,7 +14,7 @@ Layer 2. Owns bounded wire types, local byte relay, process transport and the as
 - Wire structs reject unknown fields; request validation reports typed `InvalidParams` errors.
 - JSON command payloads are validated by the registry downstream.
 - Missing configuration policy values produce one explicit note. Query limits are required.
-- Client callers never perform process, filesystem or descriptor I/O, wait for replies, or join workers. One Unix worker owns spawn, partial I/O and child reaping.
+- Ordinary client calls and drop never perform process, filesystem or descriptor I/O, wait for replies, or join workers. One Unix worker owns spawn, partial I/O and child reaping. An explicit completion handle may be joined only by a background owner or after its UI event loop has returned.
 - Client responses use the expected request family. Tile metadata and binary geometry escape only as one correlated pair. Reply handles preserve byte credit through actual last-owner drop.
 - Releasing a completed response removes only that request's cache ownership. Pending guards and caller-held reply credit remain unchanged.
 - Client submission borrows requests. Only prepaid framed bytes and fixed-size expectations enter queues; caller-owned String, Vec and opaque JSON map backing never enter retained client state.

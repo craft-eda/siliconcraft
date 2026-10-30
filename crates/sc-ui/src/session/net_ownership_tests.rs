@@ -30,11 +30,19 @@ fn wait_net(session: &mut Session) -> RequestId {
     reason = "one real session checks ownership across continuation and selection transitions"
 )]
 fn real_checkpoint_net_cache_ownership_follows_ui_continuation_endpoint_and_selection() {
+    crate::with_local_shutdown(|workers| real_checkpoint_ownership(&workers));
+}
+#[allow(
+    clippy::too_many_lines,
+    reason = "real source ownership transitions share one session"
+)]
+fn real_checkpoint_ownership(workers: &crate::SessionWorkers) {
     let checkpoint = std::env::var_os("SC_UI_OWNERSHIP_CHECKPOINT")
         .expect("explicit source checkpoint is required");
     let executable =
         std::env::var_os("SC_UI_OWNERSHIP_SC").expect("explicit matching service is required");
-    let mut session = Session::open(checkpoint.into(), Some(executable.into())).unwrap();
+    let mut session =
+        Session::open_tracked(checkpoint.into(), Some(executable.into()), workers).unwrap();
     wait_for(&mut session, Session::ready);
     session.limits.page_client_request = 2;
     session.browse(Browse::Search("clk".into()));

@@ -20,7 +20,8 @@ pub enum ManagedEvent {
     Failed(String),
 }
 pub struct Managed {
-    stop: Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) worker: Option<std::thread::JoinHandle<()>>,
     events: Receiver<ManagedEvent>,
     pub finished: Arc<AtomicBool>,
 }
@@ -35,7 +36,7 @@ impl Managed {
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
         let (tx, events) = mpsc::sync_channel(2);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("checkpoint-owner".into())
             .spawn(move || {
                 let result = run(&checkpoint, executable, &limits, &worker_stop, &tx);
@@ -49,6 +50,7 @@ impl Managed {
             stop,
             events,
             finished,
+            worker: Some(worker),
         })
     }
     pub fn poll(&self) -> Option<ManagedEvent> {
@@ -67,7 +69,19 @@ struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Err(error) = self.0.wait() {
+            eprintln!("Cannot reap checkpoint server: {error}");
+        }
+    }
+}
+struct Proxy(Option<sc_view::client::ClientShutdown>);
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.0.take()
+            && let Err(error) = shutdown.finish()
+        {
+            eprintln!("Cannot finish checkpoint proxy cleanup: {error}");
+        }
     }
 }
 fn run(
@@ -112,6 +126,8 @@ fn run(
     let started = Instant::now();
     let mut output = Vec::new();
     let mut connected = false;
+    // Declared after the server so unwind drains the proxy before the server.
+    let mut proxy = Proxy(None);
     loop {
         let mut bytes = [0_u8; 4096];
         for _ in 0..16 {
@@ -146,7 +162,7 @@ fn run(
             return Ok(());
         }
         if !connected && directory.path().join("session.json").is_file() {
-            let client = Client::connect_local(
+            let mut client = Client::connect_local(
                 LocalTarget {
                     executable: executable.clone(),
                     run: directory.path().to_owned(),
@@ -154,6 +170,7 @@ fn run(
                 limits.clone(),
             )
             .map_err(|e| e.to_string())?;
+            proxy.0 = client.take_shutdown();
             tx.try_send(ManagedEvent::Started(Box::new(client)))
                 .map_err(|_| "Checkpoint owner was closed".to_string())?;
             connected = true;
@@ -171,6 +188,253 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+    fn process_owner(root: &std::path::Path) -> (Managed, u32, PathBuf) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let (tx, events) = mpsc::sync_channel(2);
+        let (started_tx, started) = mpsc::sync_channel(1);
+        let root = root.to_owned();
+        let worker = std::thread::spawn(move || {
+            let directory = tempfile::tempdir_in(root).unwrap();
+            let process = Process(
+                std::process::Command::new("/bin/sleep")
+                    .arg("60")
+                    .spawn()
+                    .unwrap(),
+            );
+            started_tx
+                .send((process.0.id(), directory.path().to_owned()))
+                .unwrap();
+            while !worker_stop.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            drop(process);
+            drop(directory);
+            worker_finished.store(true, Ordering::Release);
+            drop(tx);
+        });
+        let (pid, directory) = started.recv_timeout(Duration::from_secs(2)).unwrap();
+        (
+            Managed {
+                stop,
+                worker: Some(worker),
+                events,
+                finished,
+            },
+            pid,
+            directory,
+        )
+    }
+    #[test]
+    fn native_exit_fixture() {
+        let Some(root) = std::env::var_os("SC_UI_SHUTDOWN_EXIT_FIXTURE") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let mode = std::env::var("SC_UI_SHUTDOWN_EXIT_MODE").unwrap();
+        let result = crate::with_local_shutdown(|workers| {
+            let mut records = String::new();
+            let mut retained = Vec::new();
+            for index in 0..3 {
+                let (owner, pid, directory) = process_owner(&root);
+                writeln!(records, "{pid} {}", directory.display()).unwrap();
+                let owner = workers.start(|| Ok(owner)).unwrap();
+                if index == 0 {
+                    drop(owner);
+                } else {
+                    retained.push(owner);
+                }
+            }
+            std::fs::write(root.join("children"), records).unwrap();
+            assert!(mode != "unwind", "original native loop panic");
+            if mode == "error" {
+                Err("original native loop error")
+            } else {
+                Ok(())
+            }
+        });
+        if mode == "error" {
+            assert_eq!(result, Err("original native loop error"));
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+    }
+    #[test]
+    fn native_process_exit_reaps_current_opening_and_retired_children_on_success_error_and_unwind()
+    {
+        for mode in ["success", "error", "unwind"] {
+            let root = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::managed::tests::native_exit_fixture",
+                    "--nocapture",
+                ])
+                .env("SC_UI_SHUTDOWN_EXIT_FIXTURE", root.path())
+                .env("SC_UI_SHUTDOWN_EXIT_MODE", mode)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                mode != "unwind",
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if mode == "unwind" {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("original native loop panic")
+                );
+            }
+            let records = std::fs::read_to_string(root.path().join("children")).unwrap();
+            let mut leaked = Vec::new();
+            for record in records.lines() {
+                let (pid, directory) = record.split_once(' ').unwrap();
+                let alive = std::process::Command::new("/bin/kill")
+                    .args(["-0", pid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success();
+                if alive {
+                    // Exact child from this fixture only. Leave no orphan on regression.
+                    let _ = std::process::Command::new("/bin/kill")
+                        .args(["-KILL", pid])
+                        .status();
+                }
+                if alive || std::path::Path::new(directory).exists() {
+                    leaked.push(record.to_owned());
+                }
+            }
+            assert!(
+                leaked.is_empty(),
+                "{mode} process exit left owned children or run directories: {leaked:?}"
+            );
+        }
+    }
+    #[test]
+    fn post_loop_signals_every_worker_before_joining_any() {
+        let mut owners = Vec::new();
+        let mut completed = Vec::new();
+        crate::with_local_shutdown(|workers| {
+            let stop_a = Arc::new(AtomicBool::new(false));
+            let stop_b = Arc::new(AtomicBool::new(false));
+            for stop in [&stop_a, &stop_b] {
+                let (tx, events) = mpsc::sync_channel(2);
+                let a = stop_a.clone();
+                let b = stop_b.clone();
+                let (done_tx, done) = mpsc::sync_channel(1);
+                completed.push(done);
+                let worker = std::thread::spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !(a.load(Ordering::Acquire) && b.load(Ordering::Acquire)) {
+                        assert!(
+                            Instant::now() < deadline,
+                            "drain joined before signalling all owners"
+                        );
+                        std::thread::yield_now();
+                    }
+                    done_tx.send(()).unwrap();
+                    drop(tx);
+                });
+                let owner = Managed {
+                    stop: stop.clone(),
+                    events,
+                    finished: Arc::new(AtomicBool::new(false)),
+                    worker: Some(worker),
+                };
+                let owner = workers.start(|| Ok(owner)).unwrap();
+                // Keep both stops clear, as with app state retained by a loop error.
+                owners.push(owner);
+            }
+        });
+        for done in completed {
+            done.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        drop(owners);
+    }
+    #[test]
+    fn post_loop_return_waits_for_owned_process_cleanup() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let (events_tx, events) = mpsc::sync_channel(2);
+        let (stopped_tx, stopped) = mpsc::sync_channel(1);
+        let (release_tx, release) = mpsc::sync_channel(1);
+        let (reaped_tx, reaped) = mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let process = Process(
+                std::process::Command::new("/bin/sleep")
+                    .arg("60")
+                    .spawn()
+                    .unwrap(),
+            );
+            while !worker_stop.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            stopped_tx.send(()).unwrap();
+            release.recv().unwrap();
+            drop(process);
+            reaped_tx.send(()).unwrap();
+            worker_finished.store(true, Ordering::Release);
+            drop(events_tx);
+        });
+        let (returned_tx, returned) = mpsc::sync_channel(1);
+        let (tracker_tx, tracker) = mpsc::sync_channel(1);
+        let main = std::thread::spawn(move || {
+            // The native loop drops its app, then main may return.
+            crate::with_local_shutdown(|workers| {
+                let owner = Managed {
+                    stop,
+                    events,
+                    finished,
+                    worker: Some(worker),
+                };
+                let owner = workers.start(|| Ok(owner)).unwrap();
+                tracker_tx.send(workers).unwrap();
+                drop(owner);
+            });
+            returned_tx.send(()).unwrap();
+        });
+        stopped.recv_timeout(Duration::from_secs(2)).unwrap();
+        let workers = tracker.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Stop was observed after app drop; wait until the outer drain has closed
+        // admission, while its join is still held at the cleanup gate.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let admission_closed = loop {
+            match workers.start(|| Err("admission still open".into())) {
+                Err(error) if error == "Local session lifetime has ended" => break true,
+                _ if Instant::now() >= deadline => break false,
+                _ => (),
+            }
+            std::thread::yield_now();
+        };
+        let mut spawn_called = false;
+        let closed_error = workers
+            .start(|| {
+                spawn_called = true;
+                Err("spawn admitted during drain".into())
+            })
+            .err();
+        let returned_before_cleanup = returned.recv_timeout(Duration::from_millis(100)).is_ok();
+        release_tx.send(()).unwrap();
+        main.join().unwrap();
+        reaped.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(admission_closed, "drain did not close admission");
+        assert!(!spawn_called, "drain admitted a new spawn");
+        assert_eq!(
+            closed_error.as_deref(),
+            Some("Local session lifetime has ended")
+        );
+        assert!(
+            !returned_before_cleanup,
+            "main returned while its owned child was gated before reaping"
+        );
+    }
     #[test]
     fn closing_the_owner_signals_without_waiting_and_worker_reaps_child() {
         let stop = Arc::new(AtomicBool::new(false));
@@ -199,6 +463,7 @@ mod tests {
             stop,
             events,
             finished: Arc::new(AtomicBool::new(false)),
+            worker: None,
         };
         let before = Instant::now();
         drop(owner);

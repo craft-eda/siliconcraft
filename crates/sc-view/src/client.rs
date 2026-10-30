@@ -136,6 +136,7 @@ pub(super) struct Shared {
 static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 /// Caller state performs bounded bookkeeping and nonblocking queue operations only.
 pub struct Client {
+    worker: Option<std::thread::JoinHandle<()>>,
     events: Receiver<ClientEvent>,
     shared: Arc<Shared>,
     budget: Arc<Budget>,
@@ -148,7 +149,34 @@ pub struct Client {
     ready: bool,
     closed: bool,
 }
+/// Explicit completion handle for an owned local proxy worker.
+/// Dropping this handle does not wait. Call `finish` only outside an active UI loop.
+pub struct ClientShutdown {
+    shared: Arc<Shared>,
+    worker: std::thread::JoinHandle<()>,
+}
+impl ClientShutdown {
+    /// Request shutdown and wait until the worker has reaped its child.
+    /// # Errors
+    /// Reports a worker panic. Child cleanup failures are reported on stderr.
+    pub fn finish(self) -> Result<(), String> {
+        self.shared.stop.store(true, Ordering::Release);
+        self.worker
+            .join()
+            .map_err(|_| "local client worker panicked".to_string())
+    }
+}
 impl Client {
+    /// Transfer completion ownership without waiting or doing I/O.
+    /// The owner must call `finish` outside the active UI loop, even on unwind.
+    /// Returns `None` if completion ownership has already been transferred.
+    #[must_use]
+    pub fn take_shutdown(&mut self) -> Option<ClientShutdown> {
+        self.worker.take().map(|worker| ClientShutdown {
+            shared: self.shared.clone(),
+            worker,
+        })
+    }
     /// Schedules spawn and handshake on one worker. Initial hello uses request 1.
     /// # Errors
     /// Rejects invalid limits, empty target paths, or a worker startup failure.
@@ -189,7 +217,7 @@ impl Client {
         let worker_shared = shared.clone();
         let worker_limits = limits.clone();
         let worker_budget = budget.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("view-local-client".into())
             .spawn(move || {
                 worker::run(
@@ -208,6 +236,7 @@ impl Client {
                 )
             })?;
         Ok(Self {
+            worker: Some(worker),
             events,
             shared,
             budget,
@@ -577,7 +606,7 @@ mod tests {
             idle_ms: 60000,
         }
     }
-    fn fixture(limits: Limits) -> (Client, std::sync::mpsc::SyncSender<ClientEvent>) {
+    pub(super) fn fixture(limits: Limits) -> (Client, std::sync::mpsc::SyncSender<ClientEvent>) {
         let budget = Budget::new(limits.cache_bytes);
         let terminal = Arc::new(
             budget
@@ -601,6 +630,7 @@ mod tests {
         });
         (
             Client {
+                worker: None,
                 events,
                 shared,
                 budget,
@@ -1142,6 +1172,7 @@ mod worker_tests {
         });
         (
             Client {
+                worker: None,
                 events,
                 shared,
                 budget,

@@ -33,7 +33,88 @@ struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Err(error) = self.0.wait() {
+            eprintln!("Cannot reap local rpc-proxy: {error}");
+        }
+    }
+}
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    #[test]
+    fn client_drop_is_nonblocking_and_completion_waits_until_proxy_is_reaped() {
+        let (mut client, _events) = crate::client::tests::fixture(Limits::default());
+        let shared = client.shared.clone();
+        let (started_tx, started) = std::sync::mpsc::sync_channel(1);
+        let (stopped_tx, stopped) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release) = std::sync::mpsc::sync_channel(1);
+        let (reaped_tx, reaped) = std::sync::mpsc::sync_channel(1);
+        client.worker = Some(std::thread::spawn(move || {
+            let process = Process(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            started_tx.send(process.0.id()).unwrap();
+            while !shared.stop.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            stopped_tx.send(()).unwrap();
+            release.recv().unwrap();
+            drop(process);
+            reaped_tx.send(()).unwrap();
+        }));
+        let pid = started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let shutdown = client.take_shutdown().unwrap();
+        assert!(
+            client.take_shutdown().is_none(),
+            "completion ownership was duplicated"
+        );
+        let before = Instant::now();
+        drop(client);
+        assert!(
+            before.elapsed() < Duration::from_millis(50),
+            "client drop waited on its worker"
+        );
+        stopped.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (finished_tx, finished) = std::sync::mpsc::sync_channel(1);
+        let owner = std::thread::spawn(move || {
+            shutdown.finish().unwrap();
+            finished_tx.send(()).unwrap();
+        });
+        let early = finished.recv_timeout(Duration::from_millis(100)).is_ok();
+        release_tx.send(()).unwrap();
+        owner.join().unwrap();
+        reaped.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!early, "completion returned before proxy reaping");
+        assert!(
+            !Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success(),
+            "owned proxy child survives completion"
+        );
+    }
+    #[test]
+    fn completion_preserves_worker_panic_after_owned_proxy_cleanup() {
+        let (mut client, _events) = crate::client::tests::fixture(Limits::default());
+        let (started_tx, started) = std::sync::mpsc::sync_channel(1);
+        client.worker = Some(std::thread::spawn(move || {
+            let process = Process(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            started_tx.send(process.0.id()).unwrap();
+            panic!("proxy worker panic");
+        }));
+        let pid = started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            client.take_shutdown().unwrap().finish(),
+            Err("local client worker panicked".into())
+        );
+        assert!(
+            !Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 }
 #[derive(Clone, Copy)]
