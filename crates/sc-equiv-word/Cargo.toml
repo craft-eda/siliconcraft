@@ -8,15 +8,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `fuzz_one` and fakes for the fuzz crate and other tests.
-testing = []
-
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-equiv-model = { path = "../sc-equiv-model" }
-
-[dev-dependencies]
-proptest = "1.12.0"
-sc-alloc-probe = { path = "../sc-alloc-probe" }
-sc-equiv-word = { path = ".", features = ["testing"] }

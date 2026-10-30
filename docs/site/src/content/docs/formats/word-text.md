@@ -5,7 +5,7 @@ description: The normative grammar and semantics of the Word IR text form (sc.wo
 
 ## Role and version
 
-The text form is the exchange format of the Word IR. `sc_word::print` writes it, `sc_word::parse` reads it, and the equivalence tool reads it with its own reader written from this page. The page is normative: when the page and a reader disagree, the reader is wrong, or the page and the version change together.
+The text form is the exchange format of the Word IR. `sc_word::print` writes it, `sc_word::parse` reads it. The page is normative: when the page and the reader disagree, the reader is wrong, or the page and the version change together.
 
 A text starts with the header `sc.word 1`. The number is the version of the text form. A reader accepts the versions it knows and refuses every other one (`WRD0204` in the reference reader). Any change to the accepted text or to its meaning (a new op, a new form, a changed rule of an op, a changed name rule) changes this page and raises the version in the same commit. Version 1 is the only version.
 

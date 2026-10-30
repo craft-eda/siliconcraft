@@ -658,7 +658,7 @@ fn equiv_codes() -> Vec<CrateCodes> {
         },
         CrateCodes {
             krate: "sc-equiv-word",
-            about: "The equivalence Word IR reader (`EQV0200` to `EQV0299`).",
+            about: "The equivalence Word IR mapping (`EQV0200` to `EQV0299`).",
             codes: &sc_equiv::ALL_CODES[2..3],
         },
         CrateCodes {
