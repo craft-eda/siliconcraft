@@ -551,3 +551,83 @@ fn a_partial_read_of_a_tied_vector_folds() {
         }
     }
 }
+
+/// The scoreboard shape of a core: `always_comb begin w = THEN; if (e) w = ELSE; end`
+/// (`THEN` and `ELSE` constants), `assign v = a & ~w;` and `assign e = v & b;`, so `e` reads
+/// `w` through `v` and `w` reads `e` as the select of a mux.
+fn guarded_write(then_: &str, else_: &str) -> Exchange {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("core");
+    let a = m.input("a", t1);
+    let bb = m.input("b", t1);
+    let y = m.output("y", t1);
+    let w = m.var("w", VarKind::Variable, t1);
+    let v = m.var("v", VarKind::Wire, t1);
+    let e = m.var("e", VarKind::Wire, t1);
+    // An arm `c` reads the input `c`; any other is a constant.
+    let c = m.input("c", t1);
+    let arm = |m: &mut ModBuilder<'_>, s: &str| if s == "c" { m.refv(c) } else { m.konst(t1, s) };
+    let (lw, k) = (m.refv(w), arm(&mut m, then_));
+    let first = m.stmt_assign(lw, k, false);
+    let (lw, k) = (m.refv(w), arm(&mut m, else_));
+    let second = m.stmt_assign(lw, k, false);
+    let re = m.refv(e);
+    let guarded = m.stmt_if(re, second, None);
+    let body = m.stmt_block(&[first, guarded]);
+    m.proc_comb(body);
+    let (ra, rw) = (m.refv(a), m.refv(w));
+    let nw = m.unary(UnaryOp::Not, rw);
+    let and = m.binary(BinOp::And, ra, nw);
+    let lv = m.refv(v);
+    m.assign(lv, and);
+    let (rv, rb) = (m.refv(v), m.refv(bb));
+    let and = m.binary(BinOp::And, rv, rb);
+    let le = m.refv(e);
+    m.assign(le, and);
+    let (ly, re) = (m.refv(y), m.refv(e));
+    m.assign(ly, re);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn a_write_guarded_by_a_loop_net_that_stores_the_same_constant_is_no_loop() {
+    for k in ["0", "1"] {
+        let (ir, text, codes) = lowered(&guarded_write(k, k));
+        assert_eq!(codes, Vec::<String>::new(), "{k}\n{text}");
+        assert_eq!(count(&text, "core", "mux"), 0, "{k}\n{text}");
+        // `w` is the constant `k`: `y = a & !k & b`.
+        let want = |a: u128, b: u128| u128::from(k == "0" && a == 1 && b == 1);
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(
+                outputs(&ir, &[("a", a), ("b", b)]),
+                [("y".to_owned(), want(a, b))],
+                "{k} a {a} b {b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_write_guarded_by_a_loop_net_that_stores_the_same_value_is_no_loop() {
+    let (ir, text, codes) = lowered(&guarded_write("c", "c"));
+    assert_eq!(codes, Vec::<String>::new(), "{text}");
+    assert_eq!(count(&text, "core", "mux"), 0, "{text}");
+    // `w = c`: `y = a & !c & b`.
+    for (a, b, c) in [(1, 1, 0), (1, 1, 1), (0, 1, 0), (1, 0, 0)] {
+        assert_eq!(
+            outputs(&ir, &[("a", a), ("b", b), ("c", c)]),
+            [("y".to_owned(), a & b & (1 - c))],
+            "a {a} b {b} c {c}"
+        );
+    }
+}
+
+#[test]
+fn a_write_guarded_by_a_loop_net_that_stores_another_constant_is_a_loop() {
+    for (t, f) in [("0", "1"), ("1", "0"), ("c", "0"), ("0", "c")] {
+        let (_, text, codes) = lowered(&guarded_write(t, f));
+        assert_eq!(codes, vec!["WRD0104".to_owned()], "{t} {f}\n{text}");
+    }
+}

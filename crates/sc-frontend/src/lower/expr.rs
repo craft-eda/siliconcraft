@@ -339,7 +339,8 @@ fn bits_from(w: u32, f: impl Fn(u32) -> bool) -> Option<Bits> {
 /// The op `kind` on `args` when a constant operand decides it, as its value, so that the
 /// operands it would not read are no operands and add no path: `and` with an all-zero
 /// operand is 0, `or` with an all-ones operand is all ones, a `mux` with a constant select
-/// is the arm it takes, and `not`, `or_r` and `and_r` of a constant are constants. A
+/// is the arm it takes, a `mux` with two equal constant arms is that constant (whatever its
+/// select reads), and `not`, `or_r` and `and_r` of a constant are constants. A
 /// constant is defined, and a defined 0 (1) decides an `and` (`or`) for every value of the
 /// other operands, free values included (Word IR text, table of the bitwise ops), so the
 /// value and its care mask are those of the op. Nothing else is folded: an operand that is
@@ -361,6 +362,13 @@ fn fold_op(
         (OpKind::Mux, [sel, t, f]) => {
             if width(cx, *sel) != 1 || width(cx, *t) != width(cx, *f) {
                 return None;
+            }
+            // Equal constant arms: the result is that constant for every select, a free one
+            // too (the bits on which both arms agree stay defined, `op.mux`).
+            if let (Some(a), Some(b)) = (const_bits(cx, *t), const_bits(cx, *f))
+                && a == b
+            {
+                return Some(Folded::Value(*t));
             }
             let s = const_bits(cx, *sel)?;
             Some(Folded::Value(if s.bit(0) { *t } else { *f }))

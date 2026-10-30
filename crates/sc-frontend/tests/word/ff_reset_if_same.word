@@ -5,11 +5,11 @@ module "ff_reset_if_same" {
   %2 = input "mode" : i1 loc "ff_reset_if_same.sv" 299..303
   %3 = input "sel" : i2 loc "ff_reset_if_same.sv" 328..331
   %4 = input "d" : i8 loc "ff_reset_if_same.sv" 356..357
-  %5 = not %1 : i1 loc "ff_reset_if_same.sv" 419..726
-  %6 = const 0x11 : i8 loc "ff_reset_if_same.sv" 419..726
-  %7 = reg "a_q[7:0]" %0, %4 rst async %5, %6 : i8 loc "ff_reset_if_same.sv" 419..726
-  %8 = const 0x22 : i8 loc "ff_reset_if_same.sv" 419..726
-  %9 = reg "b_q[7:0]" %0, %4 rst async %5, %8 : i8 loc "ff_reset_if_same.sv" 419..726
-  output "a_q" %7 loc "ff_reset_if_same.sv" 382..385
+  %5 = const 0x11 : i8 loc "ff_reset_if_same.sv" 512..517
+  %6 = const 0x22 : i8 loc "ff_reset_if_same.sv" 582..587
+  %7 = not %1 : i1 loc "ff_reset_if_same.sv" 419..726
+  %8 = reg "a_q[7:0]" %0, %4 rst async %7, %5 : i8 loc "ff_reset_if_same.sv" 419..726
+  %9 = reg "b_q[7:0]" %0, %4 rst async %7, %6 : i8 loc "ff_reset_if_same.sv" 419..726
+  output "a_q" %8 loc "ff_reset_if_same.sv" 382..385
   output "b_q" %9 loc "ff_reset_if_same.sv" 410..413
 }
