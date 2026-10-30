@@ -165,7 +165,7 @@ fn note_code(name: &str) -> sc_api::diag::Code {
 
 /// The canonical bytes of the request bundle for `rtl`: the sources and headers, the include
 /// directories, the defines, the unit mode, the tops `top`, the parameter overrides `params`
-/// as (name, value text), the slang options `options` and the fixed limits [`SLANG_LIMITS`].
+/// as (name, value text), the slang options `options` and the fixed limits [`SLANG_LIMITS`](sc_slang::SLANG_LIMITS).
 #[must_use]
 pub fn request(
     rtl: &Rtl,

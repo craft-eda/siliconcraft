@@ -2,6 +2,12 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+// The AIGER codes live in `sc-aiger`; these paths stay as they were.
+pub use sc_aiger::codes::{
+    BIT0201, BIT0202, BIT0203, BIT0204, BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210,
+    BIT0211, BIT0212, BIT0213, BIT0214, BIT0301, BIT0304, BIT0305,
+};
+
 /// A node still has users.
 pub const BIT0001: Code = Code::error("BIT0001");
 /// The node limit is reached.
@@ -261,6 +267,41 @@ pub const CODES: &[CodeInfo] = &[
 #[cfg(test)]
 mod tests {
     use super::CODES;
+
+    /// The AIGER codes keep their paths in `sc-bit`, at the root and in `codes`.
+    #[test]
+    fn aiger_codes_keep_their_sc_bit_paths() {
+        let root = [
+            crate::BIT0201,
+            crate::BIT0202,
+            crate::BIT0203,
+            crate::BIT0204,
+            crate::BIT0205,
+            crate::BIT0206,
+            crate::BIT0207,
+            crate::BIT0208,
+            crate::BIT0209,
+            crate::BIT0210,
+            crate::BIT0211,
+            crate::BIT0212,
+            crate::BIT0213,
+            crate::BIT0214,
+            crate::BIT0301,
+            crate::BIT0304,
+            crate::BIT0305,
+        ];
+        let module = [
+            super::BIT0201,
+            super::BIT0214,
+            super::BIT0301,
+            super::BIT0304,
+            super::BIT0305,
+        ];
+        assert_eq!(root[0].as_str(), "BIT0201");
+        assert_eq!(root[13].as_str(), "BIT0214");
+        assert_eq!(root[16].as_str(), "BIT0305");
+        assert_eq!(module[2].as_str(), "BIT0301");
+    }
 
     #[test]
     fn bit_codes_are_valid() {

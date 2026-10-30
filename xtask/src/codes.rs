@@ -175,6 +175,55 @@ mod tests {
         }
     }
 
+    /// The `BIT` numbers of `sc-aiger`: the reader (0201 to 0214) and the writer codes 0301,
+    /// 0304 and 0305. `sc-bit` has every other `BIT` number.
+    fn is_aiger_bit(n: u32) -> bool {
+        (201..=214).contains(&n) || matches!(n, 301 | 304 | 305)
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed in the `BIT` split, or `None`.
+    fn bit_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let number = code.strip_prefix("BIT")?.parse::<u32>().ok()?;
+        match krate {
+            "sc-aiger" if !is_aiger_bit(number) => Some(format!(
+                "{code} in sc-aiger is not one of BIT0201 to BIT0214, BIT0301, BIT0304, BIT0305"
+            )),
+            "sc-bit" if is_aiger_bit(number) => {
+                Some(format!("{code} in sc-bit belongs to sc-aiger"))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn bit_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                if c.code.as_str().starts_with("BIT") {
+                    seen += 1;
+                }
+                if let Some(why) = bit_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen > 40, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail.
+        assert!(bit_out_of_range("sc-aiger", "BIT0201").is_none());
+        assert!(bit_out_of_range("sc-aiger", "BIT0305").is_none());
+        assert!(bit_out_of_range("sc-aiger", "BIT0302").is_some());
+        assert!(bit_out_of_range("sc-aiger", "BIT0101").is_some());
+        assert!(bit_out_of_range("sc-aiger", "BIT0215").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0214").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0301").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0302").is_none());
+        assert!(bit_out_of_range("sc-bit", "BIT0601").is_none());
+    }
+
     #[test]
     fn equiv_codes_stay_in_their_crate_range() {
         let mut seen = 0;

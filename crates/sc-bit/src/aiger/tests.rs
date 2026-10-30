@@ -1100,10 +1100,10 @@ fn splice_checks_literals_before_reading_them() {
 fn deep_and_chain_converts_without_stack_overflow() {
     fn varint(out: &mut Vec<u8>, mut x: u32) {
         while x >= 0x80 {
-            out.push((x & 0x7f) as u8 | 0x80);
+            out.push(u8::try_from(x & 0x7f).unwrap() | 0x80);
             x >>= 7;
         }
-        out.push(x as u8);
+        out.push(u8::try_from(x).unwrap());
     }
     let n = 1_000_000;
     let mut data = format!("aig {} 1 0 1 {n}\n{}\n", n + 1, 2 * (n + 1)).into_bytes();

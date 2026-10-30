@@ -132,7 +132,7 @@ params = { top = ["mac4"] }
                 "the design holds no RTL sources: run `rtl.read` first",
             ));
         };
-        let options = sc_frontend::knobs::slang_options(&ctx.env.knobs)?;
+        let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
         let wenv = WorkerEnv::of(&ctx.env)?;
         let done = slang::elaborate(&wenv, rtl, &p.top, &params, &options);
         let done = match done {
@@ -223,8 +223,8 @@ mod tests {
     use std::cell::Cell;
 
     use sc_db::Db;
-    use sc_frontend::FrontendKnobs;
     use sc_frontend::exchange::build::ExBuilder;
+    use sc_frontend::{FrontendKnobs, SlangKnobs};
     use sc_kernel::{Ctx, Job};
     use sc_word::{Role, WORD, WORD_GOLDEN, WordIr, WordKnobs};
 
@@ -233,7 +233,11 @@ mod tests {
     /// A context with the knobs of the frontend and the Word IR at their defaults.
     fn ctx() -> Ctx {
         let mut c = Ctx::new(Db::new());
-        for d in FrontendKnobs::defs().into_iter().chain(WordKnobs::defs()) {
+        for d in FrontendKnobs::defs()
+            .into_iter()
+            .chain(SlangKnobs::defs())
+            .chain(WordKnobs::defs())
+        {
             c.env.knobs.insert(d.name, d.default);
         }
         c

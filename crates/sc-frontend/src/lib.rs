@@ -41,3 +41,4 @@ pub mod slang;
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};
 pub use knobs::FrontendKnobs;
+pub use sc_slang::SlangKnobs;

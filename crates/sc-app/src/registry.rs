@@ -13,7 +13,7 @@ use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_check::CheckKnobs;
-use sc_frontend::FrontendKnobs;
+use sc_frontend::{FrontendKnobs, SlangKnobs};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
@@ -118,6 +118,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, SlangKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DpKnobs::defs());

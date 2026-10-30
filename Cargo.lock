@@ -4079,6 +4079,7 @@ dependencies = [
 name = "sc-slang"
 version = "0.0.0"
 dependencies = [
+ "sc-api",
  "sc-worker",
  "schemars",
  "serde",

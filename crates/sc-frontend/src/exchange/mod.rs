@@ -8,7 +8,7 @@
 //! - [`model`]: the types and their field order.
 //! - [`read`](mod@read): parse, canonical check and [`check`](mod@check).
 //! - [`check`](mod@check): index, width and reachability rules.
-//! - [`bundle`]: the request.
+//! - [`mod@bundle`]: the request.
 
 pub use sc_slang::bundle;
 pub mod check;

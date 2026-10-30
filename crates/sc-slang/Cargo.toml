@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sc-api = { path = "../sc-api" }
 sc-worker = { path = "../sc-worker" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
