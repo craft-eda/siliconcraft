@@ -56,6 +56,96 @@ fn rows_visited_grow_linearly_with_the_users_of_a_tie_off() {
         "{small} rows for 500 users, {large} for 2000"
     );
     pops_of_the_worklist_grow_linearly_with_a_chain_of_folded_muxes();
+    steps_of_the_signal_walk_grow_linearly_with_the_registers_of_a_module();
+}
+
+/// `n` copies of `always_comb begin r = d; if (valid) r[1:0] = ~d[1:0]; end`,
+/// `assign stall = (r[3:2] == 2'b01) & x;`, `assign valid = x & ~stall;` and
+/// `assign y = valid;`: each is a cycle set of the bit split whose merge mux asks for the
+/// signal of its data bits.
+fn fields(n: u32) -> Exchange {
+    use sc_frontend::exchange::build::span;
+    use sc_frontend::exchange::model::{Expr, UnaryOp};
+    let mut b = ExBuilder::new();
+    let (t1, t2, t4) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(4, false, false),
+    );
+    let mut m = b.module("g");
+    let d = m.input("d", t4);
+    let x = m.input("x", t1);
+    for i in 0..n {
+        let y = m.output(&format!("y{i}"), t1);
+        let r = m.var(&format!("r{i}"), VarKind::Variable, t4);
+        let stall = m.var(&format!("stall{i}"), VarKind::Wire, t1);
+        let valid = m.var(&format!("valid{i}"), VarKind::Wire, t1);
+        let (lr, rd) = (m.refv(r), m.refv(d));
+        let first = m.stmt_assign(lr, rd, false);
+        let (lr, rd) = (m.refv(r), m.refv(d));
+        let lhs = m.expr(Expr::Member {
+            base: lr,
+            lo: 0,
+            width: 2,
+            ty: t2,
+            span: span(),
+        });
+        let src = m.expr(Expr::Member {
+            base: rd,
+            lo: 0,
+            width: 2,
+            ty: t2,
+            span: span(),
+        });
+        let inv = m.unary(UnaryOp::Not, src);
+        let write = m.stmt_assign(lhs, inv, false);
+        let rv = m.refv(valid);
+        let guarded = m.stmt_if(rv, write, None);
+        let body = m.stmt_block(&[first, guarded]);
+        m.proc_comb(body);
+        let rr = m.refv(r);
+        let hi = m.expr(Expr::Member {
+            base: rr,
+            lo: 2,
+            width: 2,
+            ty: t2,
+            span: span(),
+        });
+        let one = m.konst(t2, "1");
+        let is_one = m.binary(BinOp::Eq, hi, one);
+        let rx = m.refv(x);
+        let both = m.binary(BinOp::And, is_one, rx);
+        let ls = m.refv(stall);
+        m.assign(ls, both);
+        let (rx, rs) = (m.refv(x), m.refv(stall));
+        let ns = m.unary(UnaryOp::Not, rs);
+        let v = m.binary(BinOp::And, rx, ns);
+        let lv = m.refv(valid);
+        m.assign(lv, v);
+        let (ly, rv) = (m.refv(y), m.refv(valid));
+        m.assign(ly, rv);
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+/// The steps of the signal walk that lowering `n` such registers makes.
+fn steps(n: u32) -> u64 {
+    let ex = fields(n);
+    let before = sc_frontend::lower::root_steps();
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap();
+    let steps = sc_frontend::lower::root_steps() - before;
+    drop(l);
+    steps
+}
+
+fn steps_of_the_signal_walk_grow_linearly_with_the_registers_of_a_module() {
+    let (small, large) = (steps(200), steps(800));
+    assert!(small > 0, "nothing was walked");
+    assert!(
+        large <= small * 6,
+        "{small} steps for 200 registers, {large} for 800"
+    );
 }
 
 /// `wire tie; assign tie = 1'b1;` and a chain `d[i] = tie ? d[i-1] : q[i]` of `n` muxes, the

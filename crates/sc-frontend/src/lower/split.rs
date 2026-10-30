@@ -10,8 +10,8 @@
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
 //! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
 //! A bit of a `mux` whose two data bits are the same signal (the same one-bit value, or bits
-//! of one source seen through `slice` and `concat`) is that signal and does not read the
-//! select: the merge of a guarded write muxes a whole register, and the fields that the
+//! of one source seen through `slice`, `concat` and muxes whose two data bits are the same
+//! signal) is that signal and does not read the select: the merge of a guarded write muxes a whole register, and the fields that the
 //! write leaves alone are equal in both arms.
 //! If the bit-level graph still has a cycle, the set is left as it is and
 //! the verifier reports the cycle (`WRD0104`). A set may also hold ops that are not bitwise (an
@@ -179,17 +179,20 @@ struct BitOps {
     /// The bits of a `mux` whose two data bits are the same one-bit value: the bit is that
     /// value and does not read the select.
     same: BTreeSet<(u32, u32)>,
-    /// For the one-bit value of a bit outside the set, the bit it is a copy of: the value and
-    /// bit that remain after `slice` and `concat` are looked through. Two such bits with one
-    /// origin are the same signal.
-    origin: BTreeMap<u32, (u32, u32)>,
-    /// The answers of `root_bit`.
+    /// The answers of `root_bit`, of the whole module: they are about the ops as they are, which
+    /// a split does not change for the bits it asks about.
     roots: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
+/// The steps of `root_bit` since the process started (test builds and the `testing` feature).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) static ROOT_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The signal that bit `j` of `v` is, as a (value, bit) that is not made by a `slice`, a
-/// `concat` or a `mux` whose two data bits are the same signal. `cache` holds the answers.
-/// Walks with an explicit stack.
+/// `concat` or a `mux` whose two data bits are the same signal. `cache` holds the answers, and
+/// a bit is its own signal while its sources are being worked out, so a bit that depends on
+/// itself ends the walk as its own signal (the answer is then a different signal, never a
+/// wrong equal one). Every (value, bit) is expanded once. Walks with an explicit stack.
 fn root_bit(
     ir: &WordIr,
     cache: &mut BTreeMap<(u32, u32), (u32, u32)>,
@@ -221,6 +224,8 @@ fn root_bit(
     // (value, bit, whether its sources are done)
     let mut stack = vec![(v0, j0, false)];
     while let Some((v, j, done)) = stack.pop() {
+        #[cfg(any(test, feature = "testing"))]
+        ROOT_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = (v.raw(), j);
         if !done && cache.contains_key(&key) {
             continue;
@@ -229,6 +234,7 @@ fn root_bit(
         if from.is_empty() {
             cache.insert(key, key);
         } else if !done {
+            cache.insert(key, key);
             stack.push((v, j, true));
             for (a, b) in &from {
                 stack.push((*a, *b, false));
@@ -349,8 +355,6 @@ impl BitOps {
                             self.made(cx, b);
                             b
                         };
-                        let root = root_bit(cx.ir, &mut self.roots, v, j);
-                        self.origin.entry(b.raw()).or_insert(root);
                         self.memo.insert(key, b);
                         continue;
                     }
@@ -407,18 +411,17 @@ impl BitOps {
                 Step::MuxSelect(v, j) => {
                     let args = cx.ir.op_args(cx.ir.value_op(v));
                     let bit = |me: &BitOps, a: ValueId| me.memo.get(&(a.raw(), j)).copied();
-                    let same_bit = |me: &BitOps, t: ValueId, f: ValueId| {
-                        t == f
-                            || me
-                                .origin
-                                .get(&t.raw())
-                                .is_some_and(|o| me.origin.get(&f.raw()) == Some(o))
-                    };
-                    match (bit(self, args[1]), bit(self, args[2])) {
-                        (Some(t), Some(f)) if same_bit(self, t, f) => {
-                            self.same.insert((v.raw(), j));
-                        }
-                        _ => steps.push(Step::Enter(args[0], 0)),
+                    let (t, f) = (bit(self, args[1]), bit(self, args[2]));
+                    // The roots are asked for only here, where a select may be left out.
+                    let same_bit = t.is_some()
+                        && f.is_some()
+                        && (t == f
+                            || root_bit(cx.ir, &mut self.roots, args[1], j)
+                                == root_bit(cx.ir, &mut self.roots, args[2], j));
+                    if same_bit {
+                        self.same.insert((v.raw(), j));
+                    } else {
+                        steps.push(Step::Enter(args[0], 0));
                     }
                 }
                 Step::View(v, j) => {
@@ -584,6 +587,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             }
         }
     }
+    let mut roots: BTreeMap<(u32, u32), (u32, u32)> = BTreeMap::new();
     for set in sets {
         let all_ops: Vec<OpId> = set.iter().map(|i| ops[*i]).collect();
         let (set_ops, opaque_ops): (Vec<OpId>, Vec<OpId>) =
@@ -648,8 +652,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             open_ops: BTreeSet::new(),
             done_ops: BTreeSet::new(),
             same: BTreeSet::new(),
-            origin: BTreeMap::new(),
-            roots: BTreeMap::new(),
+            roots: std::mem::take(&mut roots),
         };
         let mut split = true;
         'values: for v in &needed {
@@ -660,6 +663,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
                 }
             }
         }
+        roots = std::mem::take(&mut bits.roots);
         if !split {
             // The bits depend on themselves: the cycle is real and the verifier reports it.
             cx.ir.kill_ops(&bits.created)?;
@@ -691,4 +695,64 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         cx.ir.kill_ops(&set_ops)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use sc_word::{OpKind, ValueId};
+
+    use super::root_bit;
+    use crate::exchange::build::ExBuilder;
+    use crate::exchange::model::VarKind;
+    use crate::lower::{LowerOptions, lower};
+
+    /// `assign x = s ? x : y;` (two bits) is a loop through the data operand of a mux. The walk
+    /// for the signal of its bits must end, and a bit that depends on itself is its own signal:
+    /// without the mark of a bit whose sources are being worked out the walk never ends (a
+    /// thread that is given 30 seconds, so that it fails the test instead of hanging it).
+    #[test]
+    fn the_signal_walk_ends_on_a_bit_that_depends_on_itself() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("root-bit".to_owned())
+            .spawn(move || {
+                let mut b = ExBuilder::new();
+                let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+                let mut m = b.module("core");
+                let s = m.input("s", t1);
+                let y = m.input("y", t2);
+                let o = m.output("o", t2);
+                let x = m.var("x", VarKind::Wire, t2);
+                let (rs, rx2, ry) = (m.refv(s), m.refv(x), m.refv(y));
+                let c = m.cond(rs, rx2, ry);
+                let lx = m.refv(x);
+                m.assign(lx, c);
+                let (lo, rx3) = (m.refv(o), m.refv(x));
+                m.assign(lo, rx3);
+                m.done();
+                let l = lower(&b.finish(&[0]), &LowerOptions::defaults(), None).unwrap();
+                let module = *l.ir.modules().last().unwrap();
+                let mut found = 0;
+                for op in l.ir.ops_of(module) {
+                    if l.ir.op_kind(op) != OpKind::Mux {
+                        continue;
+                    }
+                    let v = ValueId::new(l.ir.op_results(op).start);
+                    for j in 0..l.ir.value_width(v) {
+                        let mut cache = BTreeMap::new();
+                        // A bit that depends on itself is its own signal.
+                        assert_eq!(root_bit(&l.ir, &mut cache, v, j), (v.raw(), j));
+                        found += 1;
+                    }
+                }
+                let _ = tx.send(found);
+            })
+            .expect("the thread starts");
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(found) => assert_eq!(found, 2),
+            Err(e) => panic!("the signal walk did not end: {e}"),
+        }
+    }
 }

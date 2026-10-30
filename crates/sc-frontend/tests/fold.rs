@@ -721,3 +721,51 @@ fn a_write_guarded_by_a_loop_net_that_stores_another_constant_is_a_loop() {
         assert_eq!(codes, vec!["WRD0104".to_owned()], "{t} {f}\n{text}");
     }
 }
+
+/// `assign x = s ? x : y;` (two bits, a real loop through the data operand of a mux),
+/// `assign z = (z << 1) | x;` (a cycle of width only) and `assign o = z;`.
+fn loop_in_data() -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("core");
+    let s = m.input("s", t1);
+    let y = m.input("y", t2);
+    let o = m.output("o", t2);
+    let x = m.var("x", VarKind::Wire, t2);
+    let z = m.var("z", VarKind::Wire, t2);
+    let (rs, rx, ry) = (m.refv(s), m.refv(x), m.refv(y));
+    let c = m.cond(rs, rx, ry);
+    let lx = m.refv(x);
+    m.assign(lx, c);
+    let rz = m.refv(z);
+    let one = m.konst(t2, "1");
+    let sh = m.binary(BinOp::Shl, rz, one);
+    let rx = m.refv(x);
+    let or = m.binary(BinOp::Or, sh, rx);
+    let lz = m.refv(z);
+    m.assign(lz, or);
+    let (lo, rz) = (m.refv(o), m.refv(z));
+    m.assign(lo, rz);
+    m.done();
+    b.finish(&[0])
+}
+
+/// A bit that depends on itself through the data operand of a mux, a slice and a concat ends
+/// the walk that looks for equal data bits, and the loop stays: the lowering finishes (a
+/// thread that is given 30 seconds, so a walk that does not end fails the test instead of
+/// hanging it) and the verifier reports it.
+#[test]
+fn a_real_loop_through_a_mux_data_operand_ends_and_is_reported() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("data-loop".to_owned())
+        .spawn(move || {
+            let ex = loop_in_data();
+            let _ = tx.send(lowered(&ex).2);
+        })
+        .expect("the thread starts");
+    match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(codes) => assert_eq!(codes, vec!["WRD0104".to_owned()]),
+        Err(e) => panic!("the lowering did not end: {e}"),
+    }
+}

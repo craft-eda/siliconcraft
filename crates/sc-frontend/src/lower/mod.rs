@@ -42,6 +42,12 @@ pub(crate) mod expr;
 pub fn refold_pops() -> u64 {
     expr::REFOLD_POPS.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// The steps of the signal walk of the bit split since the process started.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn root_steps() -> u64 {
+    split::ROOT_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+}
 mod lvalue;
 mod module;
 mod name;
