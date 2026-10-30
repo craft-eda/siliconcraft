@@ -25,5 +25,5 @@ pub use codes::CODES;
 pub use exchange::{BudgetKind, Budgets, Exchange, Outcome, Request, Response, STREAM_LIMIT};
 pub use knobs::WorkerKnobs;
 pub use pin::{WorkerPin, Workers, digest_file};
-pub use proc::{Process, Watch, Watched, Watching, watch};
+pub use proc::{Collector, MEMORY_POLL, Process, Watch, Watched, Watching, capture, watch};
 pub use run::{Limits, WorkerEnv, run};

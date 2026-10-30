@@ -1,25 +1,50 @@
-//! Supervising one child process: its own process group, a wall-clock limit, a memory cap
-//! over the whole group, cancellation, and a kill of the group on every exit path.
+//! Supervising one child process and the tree below it: its own process group, a wall-clock
+//! limit, a memory cap over the tree, cancellation, and a kill of the whole tree.
 //!
 //! [`run()`](crate::run()) uses it for worker jobs; other callers (the equivalence tools)
 //! use it for their own pinned binaries. The wall-clock limit and the memory cap stop a
 //! process and never reach a result; the caller decides what a stop means.
+//!
+//! A tool may start helpers that leave its process group (a limiter that calls `setpgrp`
+//! before it runs the real tool). The tree of a process is therefore found through the
+//! parent links, not through the group: the children of a process are read from
+//! `/proc/<pid>/task/<tid>/children`, and from a scan of `/proc` where the kernel does not
+//! offer that file. Processes of the tree are frozen with `SIGSTOP` before they are killed,
+//! so none can start another process while the tree is being killed. A process whose parent
+//! has already exited is no longer in the tree; the group kill still reaches it if it stayed
+//! in the group. The workspace forbids `unsafe`, so the child cannot be put in a session of
+//! its own (that needs a call between `fork` and `exec`).
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 
-/// How often [`watch`] looks at the process, the job, the clock and the memory.
+/// How often [`watch`] looks at the process, the job and the clock.
 const POLL: Duration = Duration::from_millis(10);
 
-/// Owns a child process. Dropping it kills the child's whole process group and reaps the
-/// child, unless it already ended. This covers early returns and panics.
+/// How often [`watch`] sums the resident sets of the tree. A scan of the tree costs far more
+/// than a look at the process, so it runs on its own, slower clock. A tree can grow by what
+/// it allocates in this time (plus the time of the scan) before the cap stops it.
+pub const MEMORY_POLL: Duration = Duration::from_millis(150);
+
+/// How many rounds of freezing [`Process::kill`] makes to find the processes that were
+/// started while it froze the others.
+const FREEZE_ROUNDS: usize = 8;
+
+/// Owns a child process. Dropping it kills the child's whole tree and process group and reaps
+/// the child, unless it already ended. This covers early returns and panics.
 #[derive(Debug)]
 pub struct Process {
     child: Child,
@@ -29,7 +54,7 @@ pub struct Process {
 impl Process {
     /// Starts `program` in its own process group, in `cwd`, with a cleared environment plus
     /// `LC_ALL=C` and `TZ=UTC`. Standard input is `stdin` or empty; the two output streams
-    /// go to the given files, so a full pipe can never block the caller.
+    /// go to the given files (or pipes that the caller reads, see [`capture`]).
     ///
     /// # Errors
     ///
@@ -38,14 +63,10 @@ impl Process {
         program: &Path,
         args: impl IntoIterator<Item = A>,
         cwd: &Path,
-        stdin: Option<&Path>,
+        stdin: Option<File>,
         stdout: File,
         stderr: File,
     ) -> std::io::Result<Process> {
-        let stdin = match stdin {
-            Some(p) => Stdio::from(File::open(p)?),
-            None => Stdio::null(),
-        };
         let child = Command::new(program)
             .args(args)
             .current_dir(cwd)
@@ -53,7 +74,7 @@ impl Process {
             .env_clear()
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
-            .stdin(stdin)
+            .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
             .spawn()?;
@@ -63,34 +84,70 @@ impl Process {
         })
     }
 
-    /// Sends SIGKILL to the process group (the child and its children) and reaps the child.
-    /// Does nothing once the child has ended.
+    /// Kills the tree below the child and the child's process group, and reaps the child.
+    /// Does nothing once the child has been reaped.
     pub fn kill(&mut self) {
         if self.ended {
             return;
         }
-        self.kill_group();
+        self.kill_tree();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.ended = true;
     }
 
-    fn kill_group(&self) {
-        if let Some(pid) = self.pid() {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    /// Freezes the tree until it is stable, then kills every process in it, then the group.
+    /// The child must not be reaped yet, so its pid cannot belong to anyone else.
+    fn kill_tree(&self) {
+        let Some(pid) = self.pid() else { return };
+        let root = pid.as_raw_nonzero().get();
+        let mut frozen: Vec<i32> = Vec::new();
+        for _ in 0..FREEZE_ROUNDS {
+            let now = process_tree(root);
+            let new: Vec<i32> = now
+                .iter()
+                .copied()
+                .filter(|p| !frozen.contains(p))
+                .collect();
+            if new.is_empty() {
+                break;
+            }
+            for p in &new {
+                signal(*p, Signal::STOP);
+            }
+            frozen.extend(new);
         }
+        for p in &frozen {
+            signal(*p, Signal::KILL);
+        }
+        let _ = rustix::process::kill_process_group(pid, Signal::KILL);
     }
 
-    fn pid(&self) -> Option<rustix::process::Pid> {
-        i32::try_from(self.child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
+    fn pid(&self) -> Option<Pid> {
+        i32::try_from(self.child.id()).ok().and_then(Pid::from_raw)
+    }
+
+    /// True when the child has ended, without reaping it.
+    fn exited(&self) -> bool {
+        let Some(pid) = self.pid() else { return true };
+        // An error (no such child) also means there is nothing left to wait for.
+        rustix::process::waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .map_or(true, |s| s.is_some())
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+fn signal(pid: i32, sig: Signal) {
+    if let Some(p) = Pid::from_raw(pid) {
+        let _ = rustix::process::kill_process(p, sig);
     }
 }
 
@@ -101,8 +158,11 @@ pub struct Watch<'a> {
     pub job: &'a Job,
     /// The longest the process may run (wall-clock time).
     pub wall: Duration,
-    /// The cap on the sum of the resident sets of the process group, in bytes, or `None`.
+    /// The cap on the sum of the resident sets of the process tree, in bytes, or `None`.
     pub memory_bytes: Option<u64>,
+    /// Kill what the child left behind when it exits by itself: its tree and its group.
+    /// The kill comes before the child is reaped, so its pid cannot have been reused.
+    pub kill_leftovers: bool,
 }
 
 /// How a watched process ended.
@@ -110,11 +170,11 @@ pub struct Watch<'a> {
 pub enum Watched {
     /// It ended by itself.
     Exited(ExitStatus),
-    /// The wall-clock limit passed; the group was killed.
+    /// The wall-clock limit passed; the tree was killed.
     TimedOut,
-    /// The group's resident sets passed the cap; the group was killed.
+    /// The resident sets of the tree passed the cap; the tree was killed.
     OverMemory,
-    /// The job was cancelled (the diagnostic is `KRN0003`); the group was killed.
+    /// The job was cancelled (the diagnostic is `KRN0003`); the tree was killed.
     Cancelled(Box<Diagnostic>),
 }
 
@@ -123,18 +183,17 @@ pub enum Watched {
 pub struct Watching {
     /// How the process ended.
     pub ended: Watched,
-    /// The largest sum of resident sets of the group over all polls. `None` when no memory
-    /// cap was given or `/proc` could not be read.
+    /// The largest sum of resident sets of the tree over all samples. `None` when no memory
+    /// cap was given or no sample could be taken.
     pub peak_rss_bytes: Option<u64>,
 }
 
-/// Waits for the process. Kills its group on cancellation, at the wall-clock limit and over
-/// the memory cap. The group is also killed when the process has ended, so no child of it
-/// outlives the call.
+/// Waits for the process. Kills its tree and group on cancellation, at the wall-clock limit
+/// and over the memory cap.
 ///
-/// The memory is the sum of the resident sets of every process whose group is the child's,
-/// read from `/proc` at each poll, so it covers children but not a process that left the
-/// group. A process can pass the cap between two polls.
+/// The memory is the sum of the resident sets of the child and every process below it, read
+/// from `/proc` every [`MEMORY_POLL`]. A process that has lost its parent, or that is slower
+/// to show up than the poll, is not counted.
 ///
 /// # Errors
 ///
@@ -145,12 +204,15 @@ pub struct Watching {
 )]
 pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
     let start = std::time::Instant::now();
+    let mut last_sample: Option<std::time::Instant> = None;
     let mut peak = None::<u64>;
     let ended = loop {
-        if let Some(status) = p.child.try_wait()? {
+        if p.exited() {
+            if w.kill_leftovers {
+                p.kill_tree();
+            }
+            let status = p.child.wait()?;
             p.ended = true;
-            // Children that outlive the leader belong to the group too.
-            p.kill_group();
             break Watched::Exited(status);
         }
         if let Err(cancelled) = w.job.check() {
@@ -162,8 +224,10 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
             break Watched::TimedOut;
         }
         if let (Some(cap), Some(pid)) = (w.memory_bytes, p.pid())
-            && let Some(rss) = group_rss(pid.as_raw_nonzero().get())
+            && last_sample.is_none_or(|t| t.elapsed() >= MEMORY_POLL)
         {
+            last_sample = Some(std::time::Instant::now());
+            let rss = tree_rss(pid.as_raw_nonzero().get());
             peak = Some(peak.map_or(rss, |q| q.max(rss)));
             if rss > cap {
                 p.kill();
@@ -178,40 +242,189 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
     })
 }
 
-/// The sum of the resident sets, in bytes, of the processes in group `pgrp`; `None` when
-/// `/proc` cannot be listed.
-fn group_rss(pgrp: i32) -> Option<u64> {
+/// The sum of the resident sets, in bytes, of `root` and every process below it.
+fn tree_rss(root: i32) -> u64 {
     let page = rustix::param::page_size() as u64;
-    let mut total = 0u64;
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        else {
-            continue;
-        };
-        // A process that ended since the listing has no file: skip it.
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        if let Some((group, pages)) = parse_stat(&stat)
-            && group == pgrp
-        {
-            total = total.saturating_add(pages.saturating_mul(page));
-        }
-    }
-    Some(total)
+    process_tree(root)
+        .into_iter()
+        .filter_map(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            parse_stat(&stat).map(|s| s.rss_pages.saturating_mul(page))
+        })
+        .fold(0, u64::saturating_add)
 }
 
-/// The process group (field 5) and the resident pages (field 24) of a `/proc/<pid>/stat`
-/// line. The command name (field 2) may hold spaces and parentheses, so the fields are
-/// counted after its last `)`.
-fn parse_stat(stat: &str) -> Option<(i32, u64)> {
+/// `root` (while it exists) and every process below it, found through the parent links.
+fn process_tree(root: i32) -> Vec<i32> {
+    if children_file_exists() {
+        let mut out = Vec::new();
+        let mut todo = vec![root];
+        while let Some(pid) = todo.pop() {
+            if out.contains(&pid) {
+                continue;
+            }
+            let Some(kids) = children_of(pid) else {
+                continue;
+            };
+            out.push(pid);
+            todo.extend(kids);
+        }
+        out
+    } else {
+        tree_by_scan(root)
+    }
+}
+
+/// True when the kernel offers `/proc/<pid>/task/<tid>/children`.
+fn children_file_exists() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let me = rustix::process::getpid().as_raw_nonzero().get();
+        Path::new(&format!("/proc/{me}/task/{me}/children")).exists()
+    })
+}
+
+/// The children of `pid`, or `None` when it does not exist (any more).
+fn children_of(pid: i32) -> Option<Vec<i32>> {
+    let mut kids = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task"))
+        .ok()?
+        .flatten()
+    {
+        let Ok(text) = std::fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        kids.extend(
+            text.split_whitespace()
+                .filter_map(|s| s.parse::<i32>().ok()),
+        );
+    }
+    Some(kids)
+}
+
+/// The tree of `root` from a scan of every process, for kernels without the children file.
+fn tree_by_scan(root: i32) -> Vec<i32> {
+    let mut parent_of = Vec::new();
+    if let Ok(dir) = std::fs::read_dir("/proc") {
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            if let Some(s) = parse_stat(&stat) {
+                parent_of.push((pid, s.ppid));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if parent_of.iter().any(|(p, _)| *p == root) {
+        out.push(root);
+    }
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        for (pid, ppid) in &parent_of {
+            if *ppid == parent && !out.contains(pid) {
+                out.push(*pid);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The fields of a `/proc/<pid>/stat` line that this module reads.
+#[derive(Debug, PartialEq, Eq)]
+struct Stat {
+    ppid: i32,
+    pgrp: i32,
+    rss_pages: u64,
+}
+
+/// Parses a `/proc/<pid>/stat` line. The command name (field 2) may hold spaces and
+/// parentheses, so the fields are counted after its last `)`.
+fn parse_stat(stat: &str) -> Option<Stat> {
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
-    // `f[0]` is field 3 (the state).
-    Some((f.get(2)?.parse().ok()?, f.get(21)?.parse().ok()?))
+    // `f[0]` is field 3 (the state): the parent is field 4, the group field 5, rss field 24.
+    Some(Stat {
+        ppid: f.get(1)?.parse().ok()?,
+        pgrp: f.get(2)?.parse().ok()?,
+        rss_pages: f.get(21)?.parse().ok()?,
+    })
+}
+
+/// Keeps the first bytes of a stream that a process writes into a pipe.
+///
+/// A reader thread drains the pipe, so a process that writes without end never blocks and
+/// never fills memory or disk: the thread keeps at most the cap and drops the rest.
+#[derive(Debug)]
+pub struct Collector {
+    thread: JoinHandle<(Vec<u8>, bool)>,
+    stop: Arc<AtomicBool>,
+}
+
+/// A pipe for one output stream: the write end goes to [`Process::spawn`], the
+/// [`Collector`] keeps at most `cap` bytes of what is written.
+///
+/// # Errors
+///
+/// The error of the operating system when the pipe cannot be made.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the thread only drains one pipe and returns its bytes through join; no order between threads matters"
+)]
+pub fn capture(cap: usize) -> std::io::Result<(File, Collector)> {
+    let (reader, writer) = std::io::pipe()?;
+    let read_fd = OwnedFd::from(reader);
+    let flags = rustix::fs::fcntl_getfl(&read_fd)?;
+    rustix::fs::fcntl_setfl(&read_fd, flags | rustix::fs::OFlags::NONBLOCK)?;
+    let mut file = File::from(read_fd);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut truncated = false;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let room = cap.saturating_sub(kept.len());
+                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                    truncated |= n > room;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    // Nothing to read now. After the stop, a writer that is still open
+                    // belongs to a process that escaped; do not wait for it.
+                    if flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => break,
+            }
+        }
+        (kept, truncated)
+    });
+    Ok((
+        File::from(OwnedFd::from(writer)),
+        Collector { thread, stop },
+    ))
+}
+
+impl Collector {
+    /// Waits for the end of the stream (or, once the process has ended, for the data that is
+    /// already in the pipe) and returns the bytes kept and whether more was written.
+    #[must_use]
+    pub fn finish(self) -> (Vec<u8>, bool) {
+        self.stop.store(true, Ordering::Release);
+        self.thread.join().unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -220,9 +433,16 @@ mod tests {
 
     #[test]
     fn stat_with_awkward_name() {
-        // Field 2 is `a) S 1 (b`; pgrp 77 is field 5; rss 1234 is field 24.
+        // Field 2 is `a) S 1 (b`; ppid 41 is field 4; pgrp 77 is field 5; rss 1234 is field 24.
         let line = "42 (a) S 1 (b) S 41 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 100 1234 0";
-        assert_eq!(parse_stat(line), Some((77, 1234)));
+        assert_eq!(
+            parse_stat(line),
+            Some(Stat {
+                ppid: 41,
+                pgrp: 77,
+                rss_pages: 1234
+            })
+        );
     }
 
     #[test]
@@ -231,9 +451,32 @@ mod tests {
     }
 
     #[test]
-    fn own_group_has_resident_memory() {
-        let me = rustix::process::getpgrp().as_raw_nonzero().get();
-        assert!(group_rss(me).unwrap() > 0);
+    fn own_tree_has_resident_memory() {
+        let me = rustix::process::getpid().as_raw_nonzero().get();
+        assert!(tree_rss(me) > 0);
+        assert!(process_tree(me).contains(&me));
+        assert!(tree_by_scan(me).contains(&me));
+    }
+
+    #[test]
+    fn tree_by_scan_and_by_children_agree_on_a_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = start(dir.path(), "sleep 60 & sleep 60");
+        let root = p.child.id().cast_signed();
+        // Wait until the shell has started its child.
+        for _ in 0..400 {
+            if process_tree(root).len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut a = process_tree(root);
+        let mut b = tree_by_scan(root);
+        a.sort_unstable();
+        b.sort_unstable();
+        assert!(a.len() >= 2, "{a:?}");
+        assert_eq!(a, b);
+        p.kill();
     }
 
     use std::os::unix::fs::PermissionsExt;
@@ -242,7 +485,11 @@ mod tests {
     fn start(dir: &Path, script: &str) -> Process {
         let path = std::env::var("PATH").unwrap_or_default();
         let file = dir.join("t.sh");
-        std::fs::write(&file, format!("#!/bin/sh\nPATH='{path}'\n{script}\n")).unwrap();
+        std::fs::write(
+            &file,
+            format!("#!/bin/sh\nexport PATH='{path}'\n{script}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = File::create(dir.join("o")).unwrap();
         let err = File::create(dir.join("e")).unwrap();
@@ -255,21 +502,128 @@ mod tests {
             job,
             wall: Duration::from_secs(60),
             memory_bytes,
+            kill_leftovers: false,
         }
     }
 
+    /// True when the process exists and is not a zombie.
+    fn alive(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    }
+
+    /// Waits for the file to hold a pid.
+    fn read_pid(path: &Path) -> i32 {
+        for _ in 0..1000 {
+            if let Ok(t) = std::fs::read_to_string(path)
+                && let Ok(n) = t.trim().parse()
+            {
+                return n;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no pid in {}", path.display());
+    }
+
+    fn gone(pid: i32) -> bool {
+        for _ in 0..400 {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        false
+    }
+
+    /// The body of a tool that starts the shell commands `helper` in a group of its own
+    /// (bash with job control gives a background job a group, as a limiter that calls
+    /// `setpgrp` does; the real `check` runs its tools this way) and records its pid.
+    fn escaping(dir: &Path, helper: &str) -> String {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let script = dir.join("helper.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nexport PATH='{path}'\n{helper}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "bash -c 'set -m; {} & echo $! > {}; wait'",
+            script.display(),
+            dir.join("helper.pid").display()
+        )
+    }
+
+    fn pgrp_of(pid: i32) -> i32 {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        parse_stat(&s).unwrap().pgrp
+    }
+
     #[test]
-    fn memory_cap_kills_the_group() {
+    fn memory_cap_counts_a_helper_in_another_group_and_kills_it() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();
-        // A shell holding 80 MB, with a child in the same group.
-        let mut p = start(
+        // The leader holds little; the helper, in a group of its own, holds 80 MB.
+        let script = escaping(
             dir.path(),
-            "x=$(head -c 80000000 /dev/zero | tr '\\0' a)\nsleep 60 & sleep 60",
+            "x=$(head -c 80000000 /dev/zero | tr '\\0' a); sleep 120",
         );
+        let mut p = start(dir.path(), &script);
         let w = watch(&mut p, &limits(&job, Some(20_000_000))).unwrap();
         assert!(matches!(w.ended, Watched::OverMemory), "{:?}", w.ended);
         assert!(w.peak_rss_bytes.unwrap() > 20_000_000);
+        let helper = read_pid(&dir.path().join("helper.pid"));
+        assert!(gone(helper), "the helper outlived the memory stop");
+    }
+
+    #[test]
+    fn helper_is_in_another_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = escaping(dir.path(), "sleep 120");
+        let mut p = start(dir.path(), &script);
+        let leader = p.child.id().cast_signed();
+        let helper = read_pid(&dir.path().join("helper.pid"));
+        // The subshell is the helper; wait until it has moved into its own group.
+        for _ in 0..400 {
+            if pgrp_of(helper) != leader {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_ne!(pgrp_of(helper), pgrp_of(leader));
+        p.kill();
+        assert!(gone(helper), "kill left the helper running");
+    }
+
+    #[test]
+    fn wall_limit_kills_a_helper_in_another_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = Job::default();
+        let script = escaping(dir.path(), "sleep 120");
+        let mut p = start(dir.path(), &script);
+        let limit = Watch {
+            wall: Duration::from_millis(300),
+            ..limits(&job, None)
+        };
+        let w = watch(&mut p, &limit).unwrap();
+        assert!(matches!(w.ended, Watched::TimedOut), "{:?}", w.ended);
+        assert!(gone(read_pid(&dir.path().join("helper.pid"))));
+    }
+
+    #[test]
+    fn cancel_kills_a_helper_in_another_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = Job::default();
+        let script = escaping(dir.path(), "sleep 120");
+        let mut p = start(dir.path(), &script);
+        let helper_file = dir.path().join("helper.pid");
+        read_pid(&helper_file);
+        job.cancel();
+        let w = watch(&mut p, &limits(&job, None)).unwrap();
+        match w.ended {
+            Watched::Cancelled(d) => assert_eq!(d.code().as_str(), "KRN0003"),
+            other => panic!("{other:?}"),
+        }
+        assert!(gone(read_pid(&helper_file)));
     }
 
     #[test]
@@ -285,15 +639,32 @@ mod tests {
     }
 
     #[test]
-    fn cancel_is_reported_with_krn0003() {
-        let dir = tempfile::tempdir().unwrap();
-        let job = Job::default();
-        job.cancel();
-        let mut p = start(dir.path(), "sleep 60");
-        let w = watch(&mut p, &limits(&job, None)).unwrap();
-        match w.ended {
-            Watched::Cancelled(d) => assert_eq!(d.code().as_str(), "KRN0003"),
-            other => panic!("{other:?}"),
+    fn leftovers_are_killed_only_when_asked() {
+        for kill_leftovers in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let job = Job::default();
+            // The leader exits and leaves a child in its group.
+            let pid_file = dir.path().join("kid.pid");
+            let mut p = start(
+                dir.path(),
+                &format!("sleep 120 &\necho $! > {}\nexit 0", pid_file.display()),
+            );
+            let w = watch(
+                &mut p,
+                &Watch {
+                    kill_leftovers,
+                    ..limits(&job, None)
+                },
+            )
+            .unwrap();
+            assert!(matches!(w.ended, Watched::Exited(_)));
+            let kid = read_pid(&pid_file);
+            if kill_leftovers {
+                assert!(gone(kid), "the leftover child was not killed");
+            } else {
+                assert!(alive(kid), "the leftover child was killed");
+                signal(kid, Signal::KILL);
+            }
         }
     }
 
@@ -303,11 +674,46 @@ mod tests {
         let job = Job::default();
         let mut p = start(dir.path(), "sleep 60");
         let limit = Watch {
-            job: &job,
             wall: Duration::from_millis(50),
-            memory_bytes: None,
+            ..limits(&job, None)
         };
         let w = watch(&mut p, &limit).unwrap();
         assert!(matches!(w.ended, Watched::TimedOut), "{:?}", w.ended);
+    }
+
+    #[test]
+    fn capture_keeps_the_cap_and_drops_the_rest() {
+        let (w, c) = capture(10).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let err = File::create(dir.path().join("e")).unwrap();
+        let script = dir.path().join("t.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' a\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let job = Job::default();
+        let mut p = Process::spawn(&script, ["x"; 0], dir.path(), None, w, err).unwrap();
+        // No PATH in the script: `head` and `tr` are found by the shell's default path.
+        let r = watch(&mut p, &limits(&job, None)).unwrap();
+        assert!(matches!(r.ended, Watched::Exited(_)));
+        let (kept, truncated) = c.finish();
+        assert_eq!(kept, b"aaaaaaaaaa");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn capture_under_the_cap_is_not_truncated() {
+        let (w, c) = capture(100).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let err = File::create(dir.path().join("e")).unwrap();
+        let script = dir.path().join("t.sh");
+        std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let job = Job::default();
+        let mut p = Process::spawn(&script, ["x"; 0], dir.path(), None, w, err).unwrap();
+        watch(&mut p, &limits(&job, None)).unwrap();
+        assert_eq!(c.finish(), (b"hi\n".to_vec(), false));
     }
 }

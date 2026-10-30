@@ -216,6 +216,8 @@ fn wait(running: &mut Process, env: &WorkerEnv<'_>, name: &str) -> Result<ExitSt
         job: env.job,
         wall: env.limits.hang_guard,
         memory_bytes: None,
+        // Workers keep the behaviour they had: nothing is killed after a normal exit.
+        kill_leftovers: false,
     };
     let io = |e: std::io::Error| {
         Diagnostic::new(
@@ -238,12 +240,11 @@ fn wait(running: &mut Process, env: &WorkerEnv<'_>, name: &str) -> Result<ExitSt
 
 fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Process, Diagnostic> {
     let open = |e: std::io::Error, f: &str| dir_error("job file", &rel_dir(dir).join(f), &e);
+    // A missing input file is a job-directory error, not a start error.
+    let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, "stdin"))?;
     let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, "stdout"))?;
     let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, "stderr"))?;
-    let stdin = dir.join("stdin");
-    // A missing input file is a job-directory error, not a start error.
-    File::open(&stdin).map_err(|e| open(e, "stdin"))?;
-    Process::spawn(pin_path, args, dir, Some(&stdin), stdout, stderr).map_err(|e| {
+    Process::spawn(pin_path, args, dir, Some(stdin), stdout, stderr).map_err(|e| {
         Diagnostic::new(
             codes::CANNOT_START,
             format!(

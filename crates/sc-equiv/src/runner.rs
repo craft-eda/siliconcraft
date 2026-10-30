@@ -8,7 +8,6 @@ use sc_api::diag::Diagnostic;
 
 /// An external tool of this slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Tool {
     /// The pinned slang driver.
     SlangDriver,

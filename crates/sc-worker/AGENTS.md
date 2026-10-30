@@ -16,10 +16,10 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - Budgets are semantic and placed by the exchange. Running out of one is `Outcome::Exhausted`, not an error. This crate never invents a budget.
 - The hang guard is wall-clock time and non-semantic. It fails the step (`WRK0103`) and never reaches a result.
 - Cancellation is polled. A cancelled job kills the process group and returns `KRN0003`.
-- `proc.rs` is the one place that starts and watches a child: `Process` (own process group, killed on drop) and `watch` (wall limit, memory cap over the group by `/proc`, cancellation). `run.rs` and the equivalence `Runner` in `sc-app` both use it; `pin::digest_file` is the shared digest check.
+- `proc.rs` is the one place that starts and watches a child: `Process` (own process group, the tree below it found by parent links and killed frozen-then-`SIGKILL`, also on drop), `watch` (wall limit, memory cap over the tree sampled every `MEMORY_POLL`, cancellation) and `capture` (a pipe whose reader keeps at most a cap). `run.rs` and the equivalence `Runner` in `sc-app` both use it; `pin::digest_file` is the shared digest check. Nothing here may use `unsafe`, so a child cannot be put in a session of its own.
 - Names of workers, tasks, files and outputs use only `A-Za-z0-9._-` and are not `.` or `..`.
 
 ## Recurring mistakes
 
-- Never read a worker's output through a pipe in a thread. Standard input and output are files, so a full pipe cannot block the runner.
+- Never read a worker's output through a pipe in a thread. A worker's standard input and output are files, so a full pipe cannot block the runner. `capture` is for tools whose output has no cap; its reader drops what exceeds the cap.
 - A failure keeps the job directory and carries the tail of standard error. Success removes the directory.
