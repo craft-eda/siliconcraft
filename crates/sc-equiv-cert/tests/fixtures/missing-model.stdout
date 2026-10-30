@@ -1,0 +1,3 @@
+.check-wrapped: safe
+.check_unsat-wrapped: Checking with SAT solver cadical  --quiet --unsat
+.check_unsat-wrapped: Checking proofs with lrat-trim

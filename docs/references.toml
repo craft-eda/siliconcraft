@@ -688,7 +688,6 @@ year = 2021
 pages = "363-386"
 doi = "10.1007/978-3-030-81688-9_17"
 url = "https://cca.informatik.uni-freiburg.de/papers/YuBiereHeljanko-CAV21.pdf"
-uncited = true
 
 [froleyks-cav25]
 authors = ["Nils Froleyks", "Emily Yu", "Mathias Preiner", "Armin Biere", "Keijo Heljanko"]
@@ -705,7 +704,6 @@ authors = ["Nils Froleyks", "Emily Yu"]
 title = "Certifaiger: certify model checking witnesses in AIGER"
 edition = "commit ba86b456c32464929c9457450922cd88b4216afc, MIT"
 url = "https://github.com/Froleyks/certifaiger/tree/ba86b456c32464929c9457450922cd88b4216afc"
-uncited = true
 
 [vaneijk00]
 authors = ["C. A. J. van Eijk"]
@@ -739,7 +737,6 @@ year = 2017
 pages = "220-236"
 doi = "10.1007/978-3-319-63046-5_14"
 url = "https://www.cs.cmu.edu/~mheule/publications/lrat.pdf"
-uncited = true
 
 [lrat-trim23]
 authors = ["Florian Pollitt", "Mathias Fleury", "Armin Biere"]
@@ -749,7 +746,6 @@ year = 2023
 pages = "21:1-21:12"
 doi = "10.4230/LIPIcs.SAT.2023.21"
 url = "https://cca.informatik.uni-freiburg.de/papers/PollittFleuryBiere-SAT23.pdf"
-uncited = true
 
 [lrat-trim-repo]
 authors = ["Armin Biere"]

@@ -1,0 +1,79 @@
+.check-wrapped: safe
+.check_unsat-wrapped: Checking with SAT solver cadical  --quiet --unsat
+.check_unsat-wrapped: Checking proofs with lrat-trim
+.check_unsat-wrapped: size model model.aag 5 lines 30 bytes aag 3 1 1 0 1 1
+.check_unsat-wrapped: size witness base.aag 5 lines 28 bytes aag 3 1 1 1 1
+.check_unsat-wrapped: Checking witness circuit base.aag
+Certify Model Checking Witnesses in AIGER
+10.4.0 
+Reading shared literal mapping
+No shared literals mapping found, using default
+Reading transition literal mapping
+No intervention mapping found, using default
+t_generation: 0.019761326
+
+Checking Base
+Checking Closure
+Checking Consistent
+Checking Decrease
+Checking Inductive
+Checking Reset
+Checking Liveness
+Checking Safety
+.check_unsat-wrapped: size Closure /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Closure.aig 8 lines 244 bytes aig 92 6 0 1 86
+Checking Transition
+.check_unsat-wrapped: size Consistent /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Consistent.aig 8 lines 247 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size Base /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Base.aig 8 lines 241 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size Liveness /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Liveness.aig 8 lines 245 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size Decrease /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Decrease.aig 8 lines 245 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size CNF Closure /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Closure.aig.cnf 34 lines 280 bytes p cnf 19 33
+.check_unsat-wrapped: size CNF Base /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Base.aig.cnf 12 lines 91 bytes p cnf 7 11
+.check_unsat-wrapped: size Inductive /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Inductive.aig 8 lines 246 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size Reset /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Reset.aig 8 lines 241 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size Safety /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Safety.aig 8 lines 242 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size CNF Inductive /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Inductive.aig.cnf 21 lines 171 bytes p cnf 13 20
+.check_unsat-wrapped: size CNF Consistent /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Consistent.aig.cnf 45 lines 389 bytes p cnf 26 44
+.check_unsat-wrapped: size Transition /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Transition.aig 8 lines 246 bytes aig 92 6 0 1 86
+.check_unsat-wrapped: size CNF Reset /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Reset.aig.cnf 15 lines 120 bytes p cnf 9 14
+.check_unsat-wrapped: size CNF Liveness /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Liveness.aig.cnf 30 lines 245 bytes p cnf 17 29
+.check_unsat-wrapped: size CNF Safety /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Safety.aig.cnf 12 lines 86 bytes p cnf 7 11
+.check_unsat-wrapped: size CNF Transition /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Transition.aig.cnf 25 lines 215 bytes p cnf 15 24
+.check_unsat-wrapped: size CNF Decrease /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-efW7vWi6/Decrease.aig.cnf 26 lines 211 bytes p cnf 15 25
+s UNSATISFIABLE
+s UNSATISFIABLE
+s VERIFIED
+s VERIFIED
+t_check-Closure: 0.036807654
+s UNSATISFIABLE
+s UNSATISFIABLE
+s VERIFIED
+t_Closure: 0.138296916
+t_Consistent: 0.045280042
+s VERIFIED
+t_check-Consistent: 0.121293249
+t_Reset: 0.015033922
+s UNSATISFIABLE
+s VERIFIED
+s VERIFIED
+s UNSATISFIABLE
+t_check-Inductive: 0.083205007
+t_check-Reset: 0.150674581
+t_Inductive: 0.060750125
+t_Liveness: 0.089087745
+s UNSATISFIABLE
+s VERIFIED
+t_Transition: 0.159015985
+s SATISFIABLE
+v 1 -2 -3 4 5 6 7 0
+t_check-Decrease: 0.035521694
+t_check-Liveness: 0.029044309
+s UNSATISFIABLE
+t_check-Transition: 0.026408178
+t_Base: 0.055308788
+s VERIFIED
+t_check-Base: 0.047254766
+t_Safety: 0.062004153
+t_check-Safety: 0.032836854
+t_Decrease: 0.114706006
+Error: Base check failed
+.check_unsat-wrapped: t_total: 0.581937934

@@ -1,0 +1,4 @@
+Outputs of the pinned certifaiger 10.4.0 `check` (nix build .#certifaiger), captured once under nix develop .#ref with: env -i TMPDIR=/tmp/t19 <certifaiger>/bin/check <model> <witness> > NAME.stdout 2> NAME.stderr; echo $? > NAME.exit
+accept: model.aag witness.aag. accept-comb: comb-model.aag comb-witness.aag. reject-safety: model.aag forged.aag. reject-transition: model.aag transition.aag. reject-base: model.aag base.aag. reject-inductive: model.aag inductive.aag (fails Base, Safety and Inductive). missing-witness: model.aag no-such-witness.aag. missing-model: no-such-model.aag witness.aag.
+The checks run in parallel, so the order of lines and the time values differ between runs.
+The five .aag files model, witness, forged, comb-model, comb-witness are copies of the pairs of the nix install check.

@@ -11,3 +11,6 @@ pub mod meter;
     reason = "used by the equivalence commands, which come later"
 )]
 pub mod runner;
+
+#[cfg(test)]
+mod cert_real;

@@ -12,6 +12,10 @@ workspace = true
 # Fakes and `fuzz_one` entry points for other crates tests.
 testing = []
 
+[dev-dependencies]
+tempfile = "3.27.0"
+sc-equiv = { path = ".", features = ["testing"] }
+
 [dependencies]
 sc-api = { path = "../sc-api" }
 serde_json = { workspace = true }

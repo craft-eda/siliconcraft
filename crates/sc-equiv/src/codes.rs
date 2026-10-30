@@ -26,6 +26,8 @@ pub const EQV0010: Code = Code::warning("EQV0010");
 pub const EQV0011: Code = Code::warning("EQV0011");
 /// The top has no output bit to compare.
 pub const EQV0012: Code = Code::error("EQV0012");
+/// A file of the run cannot be written.
+pub const EQV0013: Code = Code::error("EQV0013");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -116,6 +118,13 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The top module has no output bit to compare, so there is nothing to \
                       prove. Add an output port or name another top. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0013,
+        summary: "run file not written",
+        explanation: "A file of the run directory, such as the checker log, cannot be \
+                      written. The message names the file and the cause. Check the space \
+                      and the permissions of the run directory. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -144,7 +153,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 13);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -158,6 +167,7 @@ mod tests {
             (EQV0010, Severity::Warning),
             (EQV0011, Severity::Warning),
             (EQV0012, Severity::Error),
+            (EQV0013, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {
