@@ -533,6 +533,62 @@ fn a_wide_pass_through_summary_holds_words_in_proportion_to_its_bits() {
 }
 
 #[test]
+fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
+    // `layers` layers of x = x ^ rotate(x) over `n` bits. Near the outputs the nodes reach
+    // windows of outputs of different sizes, a distinct set for every node and layer; only
+    // the sets of the input bits are the result. If every set stayed alive the summary would
+    // hold several times more words than it does.
+    let (n, layers) = (64u32, 64u32);
+    let net = {
+        let mut b = B::new("net");
+        let mut x = b.input("i", n);
+        for _ in 0..layers {
+            let head = b.sig(n - 1);
+            b.node(
+                Op::Slice {
+                    lo: 1,
+                    width: n - 1,
+                },
+                &[x],
+                head,
+            );
+            let tail = bit(&mut b, x, 0);
+            let rot = cat(&mut b, tail, head);
+            let next = b.sig(n);
+            b.node(Op::Xor, &[x, rot], next);
+            x = next;
+        }
+        b.port("o", Dir::Out, x);
+        let a = b.input("a", 1);
+        let _ = a;
+        let out = konst(&mut b, 1, 0);
+        b.port("b", Dir::Out, out);
+        b.0
+    };
+    let top = {
+        let mut b = B::new("top");
+        let i = b.input("i", n);
+        let o = b.sig(n);
+        let c = b.sig(1);
+        b.inst(
+            "u",
+            InstTarget::Module(ModuleId(1)),
+            &[
+                ("i", Dir::In, i),
+                ("o", Dir::Out, o),
+                ("a", Dir::In, c),
+                ("b", Dir::Out, c),
+            ],
+        );
+        b.port("o", Dir::Out, o);
+        model(vec![b.0, net])
+    };
+    let (r, work) = verify_with(&top, Limits::default());
+    assert_eq!(r, Ok(()));
+    assert!(work.summary_words < 1_000, "{work:?}");
+}
+
+#[test]
 fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
     // The constant adder has no input bits, so it never makes a class; only the sets that it
     // holds while it is built are large.
