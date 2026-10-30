@@ -321,6 +321,7 @@ fn comb_inner(
         zmap.insert(*s, z);
     }
     let mut umap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    let mut dividers = arith::DivCache::default();
     let mut done = 0usize;
     while let Some(Reverse(i)) = queue.pop() {
         let n = &m.nodes[i];
@@ -347,7 +348,9 @@ fn comb_inner(
             OpClass::Logic => {
                 logic::blast(&n.op, &args, width, enc, &rules, aig).map_err(|e| e.at_node(i))?
             }
-            OpClass::Arith => arith::blast(&n.op, &args, width, enc, &rules, aig)?,
+            OpClass::Arith => {
+                arith::blast_shared(&n.op, &args, width, enc, &rules, &mut dividers, aig)?
+            }
             OpClass::Tristate => tristate::blast(&n.op, &args, width, enc, &rules, aig)?,
         };
         values.insert(n.out, bits);

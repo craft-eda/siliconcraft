@@ -25,6 +25,8 @@ pub enum Mutation {
     UniqueViolationKeepsOld,
     /// An arithmetic operator with an x operand gives x only in the low bits.
     ArithXOnlyLowBits,
+    /// An ordering of two equal operands gives x.
+    RelationalEqualIsX,
     /// A shift by an amount with an x bit shifts by 0.
     ShiftXAmountIsZero,
     /// A dynamic slice with an x index reads at index 0.

@@ -866,31 +866,7 @@ fn one_node(
 }
 
 #[test]
-fn comb_dispatches_to_the_stub_of_each_class() {
-    let cases = [(Op::Add, "arith")];
-    for (op, stage) in cases {
-        let (m, inputs) = one_node(
-            op.clone(),
-            &[SigId(0), SigId(1)],
-            &[(SigId(0), 1), (SigId(1), 1)],
-        );
-        let mut aig = AigBuilder::new();
-        let r = blast::comb(
-            &m,
-            Encoding::Dual,
-            &Rules::exact(),
-            &mut aig,
-            &inputs,
-            false,
-        );
-        assert_eq!(
-            r,
-            Err(Refusal::internal(
-                stage,
-                format!("the {stage} blaster does not handle {op:?} yet")
-            ))
-        );
-    }
+fn comb_dispatches_to_the_tristate_stub() {
     let (m, inputs) = one_node(
         Op::Tristate {
             en: SigId(0),
