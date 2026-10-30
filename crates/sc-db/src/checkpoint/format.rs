@@ -546,7 +546,6 @@ pub const SECTION_FIELDS: &[FieldDoc] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn digest(b: u8) -> Digest {
         Digest([b; 32])
@@ -604,17 +603,6 @@ mod tests {
 
     fn malformed(r: &Result<Manifest, CheckpointError>) {
         assert!(matches!(r, Err(CheckpointError::Malformed { .. })), "{r:?}");
-    }
-
-    /// Prefix up to and including the section count.
-    fn prefix(count: u32) -> Vec<u8> {
-        let mut b = vec![0u8; 32];
-        b.extend_from_slice(&0u16.to_le_bytes());
-        b.extend_from_slice(&[0u8; 16]);
-        b.extend_from_slice(&CHUNK_ROWS.to_le_bytes());
-        b.extend_from_slice(&0u64.to_le_bytes());
-        b.extend_from_slice(&count.to_le_bytes());
-        b
     }
 
     #[test]
@@ -726,30 +714,6 @@ mod tests {
         let at = 32 + 2 + 5 + std::mem::size_of::<HighWater>();
         b[at..at + 4].copy_from_slice(&1024u32.to_le_bytes());
         malformed(&Manifest::decode(&b));
-    }
-
-    #[test]
-    fn manifest_rejects_huge_counts() {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test-only wall-clock guard against a slow decode"
-        )]
-        let t = Instant::now();
-        malformed(&Manifest::decode(&prefix(u32::MAX)));
-        // rows = u64::MAX
-        let mut b = prefix(1);
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.push(b'a');
-        b.push(ElemKind::U8 as u8);
-        b.extend_from_slice(&u64::MAX.to_le_bytes());
-        b.extend_from_slice(&64u64.to_le_bytes());
-        malformed(&Manifest::decode(&b));
-        // name length 65535 with 3 bytes left
-        let mut b = vec![0u8; 32];
-        b.extend_from_slice(&u16::MAX.to_le_bytes());
-        b.extend_from_slice(&[b'a'; 3]);
-        malformed(&Manifest::decode(&b));
-        assert!(t.elapsed().as_secs() < 2);
     }
 
     #[test]

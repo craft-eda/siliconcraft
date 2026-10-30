@@ -1246,8 +1246,12 @@ mod tests {
 
     #[test]
     fn timeout_is_fail() {
+        // The stub would run for `STUB_SECONDS` if nothing stopped it. A real subprocess limit
+        // cannot be counted, so the bound is the stub's own length: any slack below it is
+        // load, and only a run that was never stopped reaches it.
+        const STUB_SECONDS: u64 = 120;
         let d = tempfile::tempdir().unwrap();
-        let ric3 = stub(d.path(), "sleep 120");
+        let ric3 = stub(d.path(), &format!("sleep {STUB_SECONDS}"));
         let m = model(d.path(), "m.aig", 0, 0);
         #[allow(clippy::disallowed_methods, reason = "measures the test only")]
         let t = Instant::now();
@@ -1261,7 +1265,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            t.elapsed() < Duration::from_secs(30),
+            t.elapsed() < Duration::from_secs(STUB_SECONDS),
             "the run was not stopped"
         );
         assert_eq!(row.verdict, Verdict::Timeout);

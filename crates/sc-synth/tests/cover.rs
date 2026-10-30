@@ -1162,7 +1162,7 @@ fn a_cell_with_an_unused_signal_input_is_not_a_candidate() {
 }
 
 #[test]
-fn matches_all_at_five_and_six_inputs_is_fast_and_right() {
+fn matches_all_at_five_and_six_inputs_is_right() {
     let parity =
         |k: u32| (0..1u64 << k).fold(0u64, |t, r| t | u64::from(r.count_ones() % 2 == 1) << r);
     let and = |k: u32| 1u64 << ((1u64 << k) - 1);
@@ -1174,7 +1174,6 @@ fn matches_all_at_five_and_six_inputs_is_fast_and_right() {
         comb("and6_1", 9.0, 6, and(6)),
     ]);
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
-    let start = std::time::Instant::now();
     for (k, f, name) in [
         (5u8, parity(5), "xor5_1"),
         (6, parity(6), "xor6_1"),
@@ -1219,9 +1218,4 @@ fn matches_all_at_five_and_six_inputs_is_fast_and_right() {
         keys.dedup();
         assert_eq!(keys.len(), n, "no repeated wiring");
     }
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(30),
-        "{:?}",
-        start.elapsed()
-    );
 }

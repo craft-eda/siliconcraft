@@ -150,6 +150,21 @@ pub fn canonical_all(f: u64, k: u8) -> (u64, Vec<Transform>) {
     search(f, k, true)
 }
 
+/// A per-thread count of the transforms that [`canonical`] and [`canonical_all`] try, so a test
+/// bounds the cost of the search without a clock. Counting exists in test builds only.
+mod work {
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    #[inline]
+    pub(super) fn step() {
+        #[cfg(test)]
+        STEPS.with(|s| s.set(s.get() + 1));
+    }
+}
+
 fn search(f: u64, k: u8, all: bool) -> (u64, Vec<Transform>) {
     let k = k.min(6);
     let kk = usize::from(k);
@@ -158,6 +173,7 @@ fn search(f: u64, k: u8, all: bool) -> (u64, Vec<Transform>) {
     let mut cur = Transform::identity();
     let mut best = (u64::MAX, Vec::<Transform>::new());
     let mut consider = |t: u64, cur: &Transform| {
+        work::step();
         for out in [false, true] {
             let v = if out { !t & m } else { t };
             let tr = Transform {
@@ -242,6 +258,28 @@ pub fn between(from_cell: &Transform, from_target: &Transform, k: u8) -> Transfo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The transforms the search tries for `f`.
+    fn tried(f: u64, k: u8) -> u64 {
+        let before = work::STEPS.with(std::cell::Cell::get);
+        let _ = canonical_all(f, k);
+        work::STEPS.with(std::cell::Cell::get) - before
+    }
+
+    #[test]
+    fn search_tries_each_transform_once() {
+        // k! permutations times 2^k input negations; the output negation is tried inside each.
+        let fact = [1u64, 1, 2, 6, 24, 120, 720];
+        let parity =
+            |k: u32| (0..1u64 << k).fold(0u64, |t, r| t | u64::from(r.count_ones() % 2 == 1) << r);
+        let and = |k: u32| 1u64 << ((1u64 << k) - 1);
+        for k in 1..=6u8 {
+            let want = fact[usize::from(k)] << k;
+            // A function with many symmetries and one with few cost the same.
+            assert_eq!(tried(parity(u32::from(k)), k), want, "parity, k {k}");
+            assert_eq!(tried(and(u32::from(k)), k), want, "and, k {k}");
+        }
+    }
 
     #[test]
     fn swap_sequences_visit_every_permutation_once() {

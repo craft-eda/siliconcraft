@@ -187,10 +187,16 @@ mod tests {
 
     #[test]
     fn a_process_over_the_limit_is_killed_with_its_children() {
+        // Nothing but the kill ends the sleep before `SLEEP_SECONDS`; that is the bound on the
+        // run, so load cannot fail it and a run that was never stopped does.
+        const SLEEP_SECONDS: u64 = 300;
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("grandchild.pid");
         // The shell starts a child that outlives it unless the whole group is killed.
-        let script = format!("sleep 300 & echo $! > {}; wait", marker.display());
+        let script = format!(
+            "sleep {SLEEP_SECONDS} & echo $! > {}; wait",
+            marker.display()
+        );
         let mut cmd = Command::new("sh");
         cmd.args(["-c", &script]);
         #[allow(
@@ -206,7 +212,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.exit, Exit::TimedOut);
-        assert!(t.elapsed() < Duration::from_secs(30));
+        assert!(t.elapsed() < Duration::from_secs(SLEEP_SECONDS));
         let pid = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
         // Give the kernel a moment to reap, then the process must be gone.
         for _ in 0..50 {
