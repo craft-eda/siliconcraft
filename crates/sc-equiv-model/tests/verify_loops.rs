@@ -145,15 +145,15 @@ fn a_bit_cycle_through_an_instance_is_eqv0303_and_names_the_bits() {
 
 #[test]
 fn a_cycle_without_instances_stays_a_word_loop_even_when_no_bit_depends_on_itself() {
-    // %1 = slice %2, 0 : i1 and %2 = concat %1, %0 : i2 is a cycle of the word graph.
+    // low = slice word, 0 : i1 and word = concat low, zero : i2 is a cycle of the word graph.
     let mut b = B::new("top");
-    let c = b.sig(1);
-    let s = b.sig(1);
-    let w = b.sig(2);
-    b.node(Op::Slice { lo: 0, width: 1 }, &[w], s);
-    b.node(Op::Concat, &[s, c], w);
-    b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], c);
-    b.port("w", Dir::Out, w);
+    let zero = b.sig(1);
+    let low = b.sig(1);
+    let word = b.sig(2);
+    b.node(Op::Slice { lo: 0, width: 1 }, &[word], low);
+    b.node(Op::Concat, &[low, zero], word);
+    b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], zero);
+    b.port("word", Dir::Out, word);
     let d = err(&model(vec![b.0]));
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code(), &EQV0303);
@@ -217,7 +217,7 @@ fn the_bit_rules_of_the_ops_decide_a_cycle() {
     let d = err(&model(vec![shifted(false), id]));
     // Bit 0 of the result reads bit 0 and bit 1 reads bits 0 and 1: two loops, one per bit.
     assert_eq!(d.len(), 2, "{d:#?}");
-    assert!(d.iter().all(|x| x.code() == &EQV0303));
+    assert!(d.iter().all(|x| *x.code() == EQV0303));
     assert_eq!(
         d[0].message,
         "module `top`: combinational loop through bits sig 0[0], sig 2[0]"

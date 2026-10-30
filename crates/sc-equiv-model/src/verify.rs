@@ -1163,7 +1163,7 @@ impl<'a> Bits<'a> {
                 self.all_to(&args[..1], out);
                 self.same(&args[1..], out);
             }
-            Op::Select { .. } if args.len() >= 4 && args.len() % 2 == 0 => {
+            Op::Select { .. } if args.len() >= 4 && args.len().is_multiple_of(2) => {
                 let last = args.len() - 1;
                 let mut control = vec![args[0]];
                 let mut values = vec![args[last]];
@@ -1512,7 +1512,6 @@ pub fn verify(m: &Model) -> Result<(), Vec<Diagnostic>> {
 }
 
 /// [`verify`] with the bounds of the bit-level loop check given, and a count of its work.
-#[must_use]
 pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, Work) {
     let mut work = Work::default();
     let mut diags = Vec::new();
