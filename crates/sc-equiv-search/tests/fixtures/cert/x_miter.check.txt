@@ -1,0 +1,81 @@
+.check-wrapped: safe
+.check_unsat-wrapped: Checking with SAT solver cadical  --quiet --unsat
+.check_unsat-wrapped: Checking proofs with lrat-trim
+.check_unsat-wrapped: size model x_miter.model.aag 18 lines 110 bytes aag 7 2 4 0 1 1
+.check_unsat-wrapped: size witness x_miter.witness.aag 37 lines 249 bytes aag 16 2 4 0 10 6
+.check_unsat-wrapped: Checking witness circuit x_miter.witness.aag
+Certify Model Checking Witnesses in AIGER
+10.4.0 
+Reading shared literal mapping
+No shared literals mapping found, using default
+Reading transition literal mapping
+No intervention mapping found, using default
+t_generation: 0.143243052
+
+Checking Base
+Checking Closure
+Checking Decrease
+Checking Consistent
+Checking Inductive
+Checking Liveness
+Checking Reset
+Checking Safety
+Checking Transition
+.check_unsat-wrapped: size Base /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Base.aig 8 lines 578 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Decrease /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Decrease.aig 8 lines 582 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Liveness /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Liveness.aig 8 lines 582 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Transition /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Transition.aig 8 lines 584 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Closure /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Closure.aig 8 lines 581 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Reset /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Reset.aig 8 lines 579 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size Safety /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Safety.aig 8 lines 580 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size CNF Base /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Base.aig.cnf 43 lines 397 bytes p cnf 28 42
+.check_unsat-wrapped: size Consistent /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Consistent.aig 8 lines 584 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size CNF Transition /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Transition.aig.cnf 46 lines 445 bytes p cnf 30 45
+.check_unsat-wrapped: size CNF Liveness /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Liveness.aig.cnf 78 lines 751 bytes p cnf 54 77
+.check_unsat-wrapped: size Inductive /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Inductive.aig 8 lines 583 bytes aig 230 18 0 1 212
+.check_unsat-wrapped: size CNF Decrease /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Decrease.aig.cnf 74 lines 717 bytes p cnf 52 73
+.check_unsat-wrapped: size CNF Closure /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Closure.aig.cnf 100 lines 980 bytes p cnf 72 99
+.check_unsat-wrapped: size CNF Reset /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Reset.aig.cnf 36 lines 347 bytes p cnf 24 35
+.check_unsat-wrapped: size CNF Consistent /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Consistent.aig.cnf 123 lines 1225 bytes p cnf 85 122
+.check_unsat-wrapped: size CNF Inductive /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Inductive.aig.cnf 70 lines 679 bytes p cnf 50 69
+.check_unsat-wrapped: size CNF Safety /tmp/froleyks-certifaiger/.check_unsat-wrapped-norQ1Q6y/Safety.aig.cnf 30 lines 274 bytes p cnf 22 29
+s UNSATISFIABLE
+s UNSATISFIABLE
+s VERIFIED
+s VERIFIED
+s UNSATISFIABLE
+s UNSATISFIABLE
+s VERIFIED
+s VERIFIED
+t_Decrease: 0.023692332
+t_check-Decrease: 0.115776570
+t_Base: 0.103508168
+s UNSATISFIABLE
+s VERIFIED
+t_check-Liveness: 0.220886942
+t_check-Closure: 0.116047809
+t_Liveness: 0.064503319
+t_check-Base: 0.080733813
+t_Closure: 0.091982004
+s UNSATISFIABLE
+t_Transition: 0.148725586
+t_check-Transition: 0.209622501
+s UNSATISFIABLE
+s VERIFIED
+s VERIFIED
+t_Consistent: 0.207779694
+t_Reset: 0.140747578
+t_check-Reset: 0.218055847
+t_check-Consistent: 0.114494397
+s UNSATISFIABLE
+s VERIFIED
+t_check-Inductive: 0.213122766
+s UNSATISFIABLE
+s VERIFIED
+t_Safety: 0.138225843
+t_Inductive: 0.196022024
+t_check-Safety: 0.260137063
+.check_unsat-wrapped: t_total: 1.307988866
+.check_unsat-wrapped: Certificate check passed
+.check-wrapped: valid witness
+exit 0

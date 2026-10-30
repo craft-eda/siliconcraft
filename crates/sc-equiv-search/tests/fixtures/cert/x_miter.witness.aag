@@ -1,0 +1,37 @@
+aag 16 2 4 0 10 6
+2
+4
+6 0 1
+8 14
+10 4
+12 2
+0
+24
+26
+28
+30
+32
+14 5 2
+16 13 8
+18 12 9
+20 19 17
+22 21 7
+24 22 11
+26 7 6
+28 8 6
+30 10 6
+32 12 6
+i0 en
+i1 x
+l0 first
+l1 g
+l2 gx
+l3 i
+b0 never
+b1 lemma0
+b2 reset0
+b3 reset1
+b4 reset2
+b5 reset3
+c
+sc-equiv-aig
