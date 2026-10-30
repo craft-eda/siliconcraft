@@ -1211,6 +1211,15 @@ impl BitIr {
         *self.cells.kind.get(c.raw())
     }
 
+    /// The datapath region tag of a cell, if any. A cell's output nodes carry the same tag.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_dp_region(&self, c: CellId) -> Option<DpRegionId> {
+        *self.cells.dp_region.get(c.raw())
+    }
+
     /// The library cell a cell node is bound to.
     ///
     /// # Panics

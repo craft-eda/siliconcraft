@@ -216,3 +216,32 @@ fn a_missing_flop_is_syn0404_and_changes_nothing() {
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(live_modules(&c), 0);
 }
+
+#[test]
+fn several_roots_warn_and_leave_the_top_unset() {
+    let reg = registry();
+    let mut ir = BitIr::new();
+    for name in ["alpha", "beta"] {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        ir.add_output(m, "y", 0, a.not()).unwrap();
+    }
+    let mut c = ctx(&reg, true, Some(ir));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["modules"], 2);
+    assert_eq!(c.db.snapshot().design.top, None);
+    let notes: Vec<Diagnostic> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].code().as_str(), "SYN0513");
+    assert_eq!(
+        notes[0].message,
+        "2 modules are not instantiated (alpha, beta), so the netlist has no top"
+    );
+}

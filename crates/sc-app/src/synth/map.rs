@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{API0004, Diagnostic};
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, MAX_NODES};
 use sc_kernel::Ctx;
@@ -102,7 +102,7 @@ impl Command<Ctx> for MapCmd {
         .with_description(
             "Maps the Bit IR of the design to the cells of the loaded libraries for minimum area and writes the netlist. Each module of the Bit IR becomes a module of the design with the same name, and the module hierarchy is kept (`hier.mode = keep`).\n\n\
             Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and two exact-area passes choose a cell, a wire or an inverter for each demanded signal. A constant stays a constant net; `synth.insert_ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
-            Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its input port, its element, the output port that reads it, or `n<k>` for gate `k`. A port with one bit that is bit 0 is a scalar port. The module that no other module instantiates is the top, when there is one.\n\n\
+            Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port. The module that no other module instantiates is the top; with several such modules the top stays unset (`SYN0513`).\n\n\
             The command fails on any error and leaves the design as it was. It does not change the Bit IR.",
         )
         .with_examples(const { &[
@@ -146,7 +146,8 @@ command = "synth.map"
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
             "SYN0406", "SYN0407", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
-            "SYN0506", "SYN0507", "BIT0002",
+            "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512", "SYN0513",
+            "API0004", "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -184,9 +185,16 @@ command = "synth.map"
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
         ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
+        let knob = |name: &str, v: i64| {
+            Diagnostic::new(
+                API0004,
+                format!("the knob {name} has the value {v}, which is out of range"),
+            )
+        };
         let opts = MapOpts {
-            cut_size: u8::try_from(map.cut_size).unwrap_or(6),
-            priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
+            cut_size: u8::try_from(map.cut_size).map_err(|_| knob("map.cut_size", map.cut_size))?,
+            priority_cuts: u16::try_from(map.priority_cuts)
+                .map_err(|_| knob("map.priority_cuts", map.priority_cuts))?,
             node_limit: MAX_NODES,
         };
         let mut t = ctx.db.begin();

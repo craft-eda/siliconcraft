@@ -4,6 +4,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
+    clippy::similar_names,
     clippy::many_single_char_names,
     reason = "tests; the fixture is one long design"
 )]
@@ -17,11 +18,18 @@ use sc_core::id::LibCellId;
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_synth::codes::{SYN0501, SYN0502, SYN0504, SYN0505};
+use sc_synth::codes::{
+    SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
+    SYN0513,
+};
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
     map_design, map_seq, reg_name, write,
 };
+
+mod common;
+
+use common::netlist_sim;
 
 // ---- the library -------------------------------------------------------------------------------
 
@@ -157,16 +165,41 @@ fn new_db() -> Db {
     db
 }
 
-/// Maps `ir` into a fresh database.
+/// Maps `ir` into a fresh database, and checks the written netlist and its Verilog read-back
+/// against the Bit IR (`netlist_sim`).
 fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
+    let (work, covers, seq) = pieces(ir);
     let mut db = new_db();
     let mut t = db.begin();
-    let out =
-        map_design(ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap_or_else(|d| {
-            panic!("{d:#?}");
-        });
+    let stats = write(&work, &covers, &seq, libs(), &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
-    (db, out)
+    verify(&db, &work, &seq);
+    let notes = stats.notes.clone();
+    (db, sc_synth::Mapped { stats, notes })
+}
+
+/// The written netlist simulates like the Bit IR; so does the design read back from its
+/// Verilog, and both have the same pins on the same nets.
+fn verify(db: &Db, work: &BitIr, seq: &SeqMap) {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    netlist_sim::check(work, seq, libs(), d).unwrap_or_else(|e| panic!("written netlist: {e}"));
+    let text = verilog_of(d);
+    let (netlist, _) = sc_io::verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let mut back = new_db();
+    let mut t = back.begin();
+    let top = d.top.map(|t| module_name(d, t));
+    sc_io::verilog::load(&[netlist], top.as_deref(), &mut t)
+        .unwrap_or_else(|e| panic!("the Verilog does not load: {e:#?}\n{text}"));
+    let _ = t.commit("read");
+    let read = back.snapshot();
+    netlist_sim::check(work, seq, libs(), &read.design)
+        .unwrap_or_else(|e| panic!("read back: {e}\n{text}"));
+    assert_eq!(
+        netlist_sim::pin_sets(d),
+        netlist_sim::pin_sets(&read.design),
+        "the pins on each net changed through Verilog\n{text}"
+    );
 }
 
 // ---- reading the design back -------------------------------------------------------------------
@@ -282,13 +315,18 @@ fn seq_instance_names() {
     );
     assert_eq!(out.stats.flops, 5);
     assert_eq!(out.stats.latches, 1);
-    // The net of a register is its element name, scalar.
-    let nets: Vec<String> = (0..snap.design.nets.len())
-        .filter(|&i| *snap.design.nets.alive.get(i))
-        .map(|i| net_text(&snap.design, sc_core::id::NetId::new(i)))
-        .collect();
-    for n in ["q[5]", "mem[3][5]", "g[1].c[3]", "r", "lat"] {
-        assert!(nets.contains(&n.to_owned()), "{n} in {nets:?}");
+    // The net of a register is the port that reads it; with no such port it is the element
+    // name as one scalar name.
+    let conn = connections(&snap.design);
+    for (inst, net) in [
+        ("top/q_reg[5]", "qo[0]"),
+        ("top/q_reg[4]", "qo[1]"),
+        ("top/mem_reg[3][5]", "qo[2]"),
+        ("top/g[1].c_reg[3]", "qo[3]"),
+        ("top/lat_reg", "lq"),
+        ("top/r_reg", "r"),
+    ] {
+        assert_eq!(conn[&(inst.to_owned(), "Q".to_owned())], net, "{inst}");
     }
 }
 
@@ -358,7 +396,7 @@ fn hierarchy_and_tri_state() {
     let at = |i: &str, p: &str| conn[&(i.to_owned(), p.to_owned())].clone();
     // The pins of the instance are the ports of the callee.
     assert_eq!(at("top/u_leaf", "x"), "r");
-    assert_eq!(at("top/u_leaf", "y"), "u_leaf_y");
+    assert_eq!(at("top/u_leaf", "y"), "ni");
     // The enable of `ebufn` is the pin TE_B, active low: the enable goes through an inverter.
     let te = at("top/t_tri", "TE_B");
     assert_ne!(te, "en");
@@ -445,11 +483,17 @@ fn map_then_write_verilog_then_read_round_trips() {
     assert_eq!(conn[&("top/u_icg".to_owned(), "GATE".to_owned())], "en");
 }
 
+/// The pass is sequential, so its result must not depend on the pool it runs in: the same
+/// Verilog, statistics and notes in pools of 1, 2, 8 and 16 threads, and the same through
+/// `map_design` as through its pieces.
 #[test]
 fn map_is_deterministic() {
     let ir = design();
     let run = || {
-        let (db, out) = mapped(&ir);
+        let mut db = new_db();
+        let mut t = db.begin();
+        let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+        let _ = t.commit("map");
         (
             verilog_of(&db.snapshot().design),
             out.stats.clone(),
@@ -464,6 +508,8 @@ fn map_is_deterministic() {
         let again = sc_kernel::pool(threads).unwrap().install(run);
         assert_eq!(again, first, "{threads} threads");
     }
+    let (db, _) = mapped(&ir);
+    assert_eq!(verilog_of(&db.snapshot().design), first.0);
 }
 
 // ---- the writer's own checks --------------------------------------------------------------------
@@ -518,13 +564,25 @@ fn a_pin_literal_nothing_drives_is_syn0501() {
 }
 
 #[test]
-fn a_cover_with_a_wrong_input_count_is_syn0504() {
+fn a_cover_with_a_wrong_input_count_is_syn0509() {
     let (work, mut covers, seq) = pieces(&and_design());
-    covers[0].1.gates[0].inputs.pop();
+    let k = covers[0]
+        .1
+        .gates
+        .iter()
+        .position(|g| g.inputs.len() == 2)
+        .unwrap();
+    covers[0].1.gates[k].inputs.pop();
     let mut db = new_db();
     let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
-    assert_eq!(err.code(), SYN0504);
-    assert!(err.message.contains("input pins"), "{}", err.message);
+    assert_eq!(err.code(), SYN0509);
+    assert!(
+        err.message.starts_with(&format!(
+            "module top: gate {k} has 1 inputs, and cell sky130_fd_sc_hd__"
+        )) && err.message.ends_with("has 2 input pins"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -537,13 +595,17 @@ fn a_module_without_a_cover_is_syn0504() {
 }
 
 #[test]
-fn an_element_without_a_binding_is_syn0504() {
+fn an_element_without_a_binding_is_syn0508() {
     let (work, covers, mut seq) = pieces(&design());
     seq.bindings.pop();
     let mut db = new_db();
     let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
-    assert_eq!(err.code(), SYN0504);
-    assert!(err.message.contains("has no binding"), "{}", err.message);
+    assert_eq!(err.code(), SYN0508);
+    assert!(
+        err.message.contains("module top: element") && err.message.contains("has no binding"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -604,5 +666,285 @@ fn the_node_budget_covers_the_whole_pass() {
     assert!(
         (0..d.modules.len()).all(|i| !*d.modules.alive.get(i)),
         "nothing was written"
+    );
+}
+
+// ---- names that clash ----------------------------------------------------------------------------
+
+/// The scalar nets of a module called `name`, by name.
+fn scalar_nets(d: &Design, module: &str, name: &str) -> usize {
+    (0..d.nets.len())
+        .filter(|&i| *d.nets.alive.get(i))
+        .filter(|&i| module_name(d, *d.nets.parent.get(i)) == module)
+        .map(sc_core::id::NetId::new)
+        .filter(|&n| d.name(*d.nets.name.get(n.raw())) == name && d.nets.bit_of(n).is_none())
+        .count()
+}
+
+#[test]
+fn a_scalar_output_named_like_a_gate_net_keeps_its_name() {
+    // The AND feeds a flop, so no port names its net, and the cover would call it `n0`. The
+    // scalar output `n0` is the flop `r`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let and = ir.and(m, a, b, None).unwrap();
+    let q = dff(&mut ir, m, clk, and, "r");
+    ir.add_output(m, "n0", 0, q).unwrap();
+    let (db, _) = mapped(&ir);
+    let snap = db.snapshot();
+    assert_eq!(scalar_nets(&snap.design, "top", "n0"), 1, "one net is n0");
+    assert_eq!(
+        scalar_nets(&snap.design, "top", "n0_"),
+        1,
+        "the gate net moved aside"
+    );
+}
+
+#[test]
+fn a_vector_output_and_a_scalar_net_of_one_name_do_not_meet() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let and = ir.and(m, a, b, None).unwrap();
+    let xor = ir.xor(m, a, b, None).unwrap();
+    let q0 = dff(&mut ir, m, clk, and, "r0");
+    let q1 = dff(&mut ir, m, clk, xor, "r1");
+    ir.add_output(m, "n0", 0, q0).unwrap();
+    ir.add_output(m, "n0", 1, q1).unwrap();
+    let (db, _) = mapped(&ir);
+    assert_eq!(
+        scalar_nets(&db.snapshot().design, "top", "n0"),
+        0,
+        "only the bits n0[0] and n0[1] carry the name"
+    );
+}
+
+#[test]
+fn a_port_named_like_an_instance_or_cell_output_keeps_its_name() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let x = input(&mut ir, leaf, "x", 0);
+    ir.add_output(leaf, "y", 0, x.not()).unwrap();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let en = input(&mut ir, m, "en", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let and = ir.and(m, a, b, None).unwrap();
+    let xor = ir.xor(m, a, b, None).unwrap();
+    let (_, inst_out) = ir.inst(m, leaf, "u", &[a]).unwrap();
+    let icg = cell("dlclkp_1");
+    let (_, gclk) = ir
+        .fixed_cell(
+            m,
+            icg,
+            "u_icg",
+            &[(pin_index(icg, "GATE"), en), (pin_index(icg, "CLK"), clk)],
+            &[pin_index(icg, "GCLK")],
+            None,
+        )
+        .unwrap();
+    // The instance output and the cell output feed flops, so no port names their nets, and
+    // the ports are named like them: `<instance>_<port>` and `<cell>_<pin>`.
+    let f1 = dff(&mut ir, m, clk, inst_out[0], "f1");
+    let f2 = dff(&mut ir, m, gclk[0], a, "f2");
+    ir.add_output(m, "u_y", 0, and).unwrap();
+    ir.add_output(m, "u_icg_GCLK", 0, xor).unwrap();
+    ir.add_output(m, "o1", 0, f1).unwrap();
+    ir.add_output(m, "o2", 0, f2).unwrap();
+    let (db, _) = mapped(&ir);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    for name in ["u_y", "u_y_", "u_icg_GCLK", "u_icg_GCLK_"] {
+        assert_eq!(scalar_nets(d, "top", name), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_signal_that_a_port_reads_is_named_after_the_port() {
+    // `qo` reads the flop `q`: one net, called `qo`, and no `assign` between two names.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let q = dff(&mut ir, m, clk, a, "q");
+    ir.add_output(m, "qo", 0, q).unwrap();
+    let (db, _) = mapped(&ir);
+    let d = &db.snapshot().design;
+    assert_eq!(scalar_nets(d, "top", "qo"), 1);
+    assert_eq!(scalar_nets(d, "top", "q"), 0);
+    assert!(!verilog_of(d).contains("assign"));
+}
+
+// ---- the top --------------------------------------------------------------------------------------
+
+#[test]
+fn several_roots_are_a_warning_and_leave_the_top_unset() {
+    let mut ir = BitIr::new();
+    for name in ["alpha", "beta"] {
+        let m = ir.add_module(name);
+        let a = input(&mut ir, m, "a", 0);
+        ir.add_output(m, "y", 0, a.not()).unwrap();
+    }
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+    let _ = t.commit("map");
+    assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+    let note = &out.notes[0];
+    assert_eq!(note.code(), SYN0513);
+    assert_eq!(
+        note.message,
+        "2 modules are not instantiated (alpha, beta), so the netlist has no top"
+    );
+    assert_eq!(db.snapshot().design.top, None);
+}
+
+#[test]
+fn one_root_is_the_top_without_a_warning() {
+    let (db, out) = mapped(&design());
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let snap = db.snapshot();
+    let top = snap.design.top.unwrap();
+    assert_eq!(module_name(&snap.design, top), "top");
+}
+
+// ---- pins by output index and regions --------------------------------------------------------------
+
+#[test]
+fn a_fixed_cell_with_two_outputs_connects_each_pin() {
+    // `ha_1` has the outputs COUT and SUM; each goes to its own port.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let ha = cell("ha_1");
+    let (_, outs) = ir
+        .fixed_cell(
+            m,
+            ha,
+            "u_ha",
+            &[(pin_index(ha, "A"), a), (pin_index(ha, "B"), b)],
+            &[pin_index(ha, "COUT"), pin_index(ha, "SUM")],
+            None,
+        )
+        .unwrap();
+    ir.add_output(m, "carry", 0, outs[0]).unwrap();
+    ir.add_output(m, "sum", 0, outs[1]).unwrap();
+    let (db, _) = mapped(&ir);
+    let conn = connections(&db.snapshot().design);
+    assert_eq!(conn[&("top/u_ha".to_owned(), "COUT".to_owned())], "carry");
+    assert_eq!(conn[&("top/u_ha".to_owned(), "SUM".to_owned())], "sum");
+}
+
+#[test]
+fn a_fixed_cell_keeps_its_own_region_tag_also_without_outputs() {
+    let mut db = new_db();
+    let mut t = db.begin();
+    let region = t.add_dp_region("dp0");
+    let _ = t.commit("regions");
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let en = input(&mut ir, m, "en", 0);
+    let icg = cell("dlclkp_1");
+    ir.fixed_cell(
+        m,
+        icg,
+        "u_icg",
+        &[(pin_index(icg, "GATE"), en), (pin_index(icg, "CLK"), clk)],
+        &[],
+        Some(region),
+    )
+    .unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut t = db.begin();
+    write(&work, &covers, &seq, libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let inst = (0..d.insts.name.len())
+        .find(|&i| d.name(*d.insts.name.get(i)) == "u_icg")
+        .unwrap();
+    assert_eq!(
+        d.insts.dp_region_of(sc_core::id::InstId::new(inst)),
+        Some(region)
+    );
+}
+
+// ---- one test for each code of the writer ----------------------------------------------------------
+
+#[test]
+fn a_cell_that_is_not_fixed_is_syn0503() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = input(&mut ir, m, "c", 0);
+    let (_, outs) = ir
+        .cell(
+            m,
+            sc_bit::CellKind::FullAdder,
+            cell("fa_1"),
+            &[a, b, c],
+            None,
+        )
+        .unwrap();
+    ir.add_output(m, "s", 0, outs[0]).unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
+    assert_eq!(err.code(), SYN0503);
+    assert_eq!(err.message, "module top: a FullAdder cell has no pin names");
+}
+
+#[test]
+fn a_gate_on_a_sequential_cell_is_syn0510() {
+    let (work, mut covers, seq) = pieces(&and_design());
+    let flop = cell("dfxtp_1");
+    covers[0].1.gates[0].cell = flop;
+    let mut db = new_db();
+    let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
+    assert_eq!(err.code(), SYN0510);
+    assert_eq!(
+        err.message,
+        "module top: gate 0 uses cell sky130_fd_sc_hd__dfxtp_1, which is no combinational cell"
+    );
+}
+
+#[test]
+fn a_pin_index_the_master_lacks_is_syn0511() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    ir.fixed_cell(m, cell("inv_1"), "u", &[(250, a)], &[], None)
+        .unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
+    assert_eq!(err.code(), SYN0511);
+    assert_eq!(
+        err.message,
+        "module top: cell sky130_fd_sc_hd__inv_1 has no pin 250"
+    );
+}
+
+#[test]
+fn a_port_bit_beyond_the_bit_index_is_syn0512() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.add_input(m, "wide", 3_000_000_000).unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    let err = write_into(&work, &covers, &seq, &mut db).unwrap_err();
+    assert_eq!(err.code(), SYN0512);
+    assert_eq!(
+        err.message,
+        "module top: port bit wide[3000000000] does not fit a bit index"
     );
 }

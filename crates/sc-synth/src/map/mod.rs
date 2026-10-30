@@ -45,7 +45,7 @@ impl Default for MapOpts {
 pub struct Mapped {
     /// The counts and areas of the netlist.
     pub stats: NetlistStats,
-    /// The notes of the sequential mapping.
+    /// The notes of the sequential mapping and the warning of the netlist (`SYN0513`).
     pub notes: Vec<Diagnostic>,
 }
 
@@ -80,9 +80,8 @@ pub fn map_design(
         merged.bindings.extend(map.bindings);
     }
     merged.bindings.sort_by_key(|b| b.seq.raw());
-    let stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
-    Ok(Mapped {
-        stats,
-        notes: merged.notes,
-    })
+    let mut stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
+    let mut notes = merged.notes;
+    notes.append(&mut stats.notes);
+    Ok(Mapped { stats, notes })
 }

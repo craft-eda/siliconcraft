@@ -221,21 +221,30 @@ struct Found {
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
 }
 
-/// The pins of the variables of a function, if every variable is a pin.
-fn pins_of(m: &Master) -> Option<Vec<u16>> {
-    let out = m
+/// The output pin of a combinational cell and the pins of the variables of its function in
+/// variable order, if every variable is a pin. This is the one place that reads the pins of a
+/// combinational cell; the netlist writer uses it too.
+pub(crate) fn comb_pins(m: &Master) -> Option<(u16, Vec<u16>)> {
+    let (out, pin) = m
         .pins
         .iter()
-        .find(|p| p.direction == PinDirection::Output)?;
-    let Some(Function::TruthTable { vars, .. }) = &out.function else {
+        .enumerate()
+        .find(|(_, p)| p.direction == PinDirection::Output)?;
+    let Some(Function::TruthTable { vars, .. }) = &pin.function else {
         return None;
     };
-    vars.iter()
+    let vars = vars
+        .iter()
         .map(|v| match v {
             FnVar::Pin(p) => Some(*p),
             FnVar::State(_) => None,
         })
-        .collect()
+        .collect::<Option<Vec<u16>>>()?;
+    Some((u16::try_from(out).ok()?, vars))
+}
+
+fn pins_of(m: &Master) -> Option<Vec<u16>> {
+    comb_pins(m).map(|(_, vars)| vars)
 }
 
 impl Found {

@@ -91,6 +91,18 @@ pub const SYN0503: Code = Code::error("SYN0503");
 pub const SYN0504: Code = Code::error("SYN0504");
 /// The design has a netlist already.
 pub const SYN0505: Code = Code::error("SYN0505");
+/// An element of the Bit IR has no cell binding.
+pub const SYN0508: Code = Code::error("SYN0508");
+/// A gate has another number of inputs than its cell has input pins.
+pub const SYN0509: Code = Code::error("SYN0509");
+/// A gate names a cell that is not a combinational cell.
+pub const SYN0510: Code = Code::error("SYN0510");
+/// A cell or a callee has no pin for what the netlist connects.
+pub const SYN0511: Code = Code::error("SYN0511");
+/// A port bit does not fit a bit index.
+pub const SYN0512: Code = Code::error("SYN0512");
+/// Several modules are not instantiated, so the netlist has no top.
+pub const SYN0513: Code = Code::warning("SYN0513");
 /// The design has no Bit IR to map.
 pub const SYN0506: Code = Code::error("SYN0506");
 /// The design has no library set to map with.
@@ -309,7 +321,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0501,
         summary: "a pin reads a literal that nothing drives",
-        explanation: "The netlist writer connects a pin of a cell, an instance or a port to the net of the literal it reads, and no cell, wire, source or constant of the cover implements that literal. The cover covers every literal that `SeqMap::demands` lists, so this is a fault of the mapping and not of the design. The message names the module, the consumer and the literal. The design is as it was. Severity: error.",
+        explanation: "The netlist writer connects a pin of a cell, an instance or a port to the net of the literal it reads, and no cell, wire, source or constant of the cover implements that literal. The cover covers every literal that `netlist::demands` lists, so this is a fault of the mapping and not of the design. The message names the module, the consumer and the literal. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0502,
@@ -323,13 +335,43 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0504,
-        summary: "the cover or the sequential mapping does not match the Bit IR",
-        explanation: "The netlist writer found a module with no cover, a flop, latch or clock gate with no binding, a gate whose input count differs from the input pins of its cell, a pin index the cell does not have, or a port bit that does not fit a bit index. The passes before it agree on these by construction, so this is a fault of the caller. The message names the module and the object. The design is as it was. Severity: error.",
+        summary: "a module of the Bit IR has no cover",
+        explanation: "The netlist writer got no cover for a module of the Bit IR. Every module is covered before it is written, so this is a fault of the caller. The message names the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0505,
         summary: "the design has a netlist already",
         explanation: "The design holds a module, so the mapped netlist cannot be written next to it. Mapping makes the netlist of the Bit IR and nothing else; it does not merge into a netlist read from a file. Start from a design without a netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0508,
+        summary: "a flop, latch or clock gate has no cell binding",
+        explanation: "The netlist writer found a sequential element of the Bit IR that the sequential mapping gave no cell, so it cannot name the cell or connect its pins. The mapping binds every element or fails, so this is a fault of the caller. The message names the module and the element. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0509,
+        summary: "a gate has another number of inputs than its cell",
+        explanation: "A gate of the cover lists a different number of input literals than the cell has input pins, the pins being the variables of its function. The cover builds each gate from a match of that cell, so this is a fault of the caller. The message names the module, the gate, the cell and both counts. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0510,
+        summary: "a gate uses a cell that is not a combinational cell",
+        explanation: "A gate of the cover names a cell whose first output has no function over its pins only (a flop or latch, for example), so the writer cannot tell the input pins from the state. The cover chooses combinational cells only, so this is a fault of the caller. The message names the module, the gate and the cell. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0511,
+        summary: "a cell or a callee has no pin that the netlist connects",
+        explanation: "The netlist connects a pin by its index in the master of a cell, or an instance output to the port of the callee, and the master or the callee has no such pin or port. A fixed cell of the Bit IR keeps the pin indices the RTL used, so a cell instantiated with a pin that its master lacks ends here. The message names the module, the cell or instance and the index. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0512,
+        summary: "a port bit does not fit a bit index",
+        explanation: "A port of a module is a vector, and one of its bits is above the largest bit index that the design stores (2147483647). The message names the module and the port bit. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0513,
+        summary: "several modules are not instantiated, so the netlist has no top",
+        explanation: "The Bit IR has more than one module that no other module instantiates, as when `synth.elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. The message names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
     },
     CodeInfo {
         code: SYN0506,

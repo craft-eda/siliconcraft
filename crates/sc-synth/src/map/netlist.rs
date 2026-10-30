@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_bit::{
     BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeKind, TriId, TriPin,
 };
@@ -31,7 +31,11 @@ use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::Cover;
 use super::seq::SeqMap;
-use crate::codes::{SYN0501, SYN0502, SYN0503, SYN0504, SYN0505};
+use crate::codes::{
+    SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
+    SYN0513,
+};
+use crate::matchlib::comb_pins;
 
 /// What [`write()`] made.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,6 +62,8 @@ pub struct NetlistStats {
     pub seq_area_um2: f64,
     /// The number of instances of each library cell, by cell name.
     pub by_cell: BTreeMap<String, u32>,
+    /// The notes and warnings of the write (`SYN0513`).
+    pub notes: Vec<Diagnostic>,
 }
 
 impl NetlistStats {
@@ -177,37 +183,27 @@ fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape,
     })
 }
 
-/// The pins of a combinational cell: its input pins in ascending order and its output.
-fn comb_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
-    let (out, pin) = m
-        .pins
-        .iter()
-        .enumerate()
-        .find(|(_, p)| p.direction == PinDirection::Output)?;
-    let Some(Function::TruthTable { vars, .. }) = &pin.function else {
-        return None;
-    };
-    let mut ins: Vec<u16> = vars
-        .iter()
-        .map(|v| match v {
-            FnVar::Pin(p) => Some(*p),
-            FnVar::State(_) => None,
-        })
-        .collect::<Option<_>>()?;
+/// The input pins of a combinational cell in ascending pin order, the order of `Gate::inputs`,
+/// and its output pin.
+fn gate_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
+    let (out, mut ins) = comb_pins(m)?;
     ins.sort_unstable();
-    Some((ins, u16::try_from(out).ok()?))
+    Some((ins, out))
 }
 
 /// Writes the netlist of the Bit IR into the transaction.
 ///
 /// `covers` has the cover of every module and `seq` the bindings of every element, both made
 /// from the same `ir` (see [`demands`] for the literals the cover must implement). The module
-/// that no other module instantiates becomes the top, when there is exactly one.
+/// that no other module instantiates becomes the top; with several such modules the top stays
+/// unset and the write raises `SYN0513`.
 ///
 /// # Errors
 /// `SYN0505` when the design has a module already; `SYN0501` for a literal with no driver;
 /// `SYN0502` for a tri-state cell without pins; `SYN0503` for a cell that is not fixed;
-/// `SYN0504` when the cover or the bindings do not match the Bit IR. The caller drops the
+/// `SYN0504` for a module with no cover; `SYN0508` for an element with no binding; `SYN0509`
+/// and `SYN0510` for a gate that does not fit its cell; `SYN0511` for a pin the cell or callee
+/// lacks; `SYN0512` for a port bit that does not fit a bit index. The caller drops the
 /// transaction on error.
 pub fn write(
     ir: &BitIr,
@@ -266,8 +262,23 @@ pub fn write(
         .filter(|m| !instantiated.contains(&m.raw()))
         .map(|m| ids[&m.raw()])
         .collect();
-    if let [top] = roots.as_slice() {
-        txn.set_top(Some(*top))?;
+    match roots.as_slice() {
+        [top] => txn.set_top(Some(*top))?,
+        [] => {}
+        many => {
+            let names: Vec<String> = many
+                .iter()
+                .map(|m| txn.name(*txn.design().modules.name.get(m.raw())).to_owned())
+                .collect();
+            stats.notes.push(Diagnostic::new(
+                SYN0513,
+                format!(
+                    "{} modules are not instantiated ({}), so the netlist has no top",
+                    names.len(),
+                    names.join(", ")
+                ),
+            ));
+        }
     }
     Ok(stats)
 }
@@ -289,17 +300,24 @@ fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names taken in one module.
+/// The names taken in one module. Net names are compared by their base name: a vector port and
+/// a scalar net of the same name would redeclare one name in Verilog.
 #[derive(Default)]
 struct Names {
-    nets: BTreeSet<(String, Option<i32>)>,
+    nets: BTreeSet<String>,
     insts: BTreeSet<String>,
 }
 
 impl Names {
-    fn net(&mut self, name: &str, bit: Option<i32>) -> String {
+    /// Takes the name of a port; every bit of the port shares it.
+    fn reserve_net(&mut self, name: &str) {
+        self.nets.insert(name.to_owned());
+    }
+
+    /// A net name that no port and no other net has: `_` is added until it is free.
+    fn net(&mut self, name: &str) -> String {
         let mut n = name.to_owned();
-        while !self.nets.insert((n.clone(), bit)) {
+        while !self.nets.insert(n.clone()) {
             n.push('_');
         }
         n
@@ -356,8 +374,8 @@ struct PortRow {
 }
 
 impl Mw<'_> {
-    fn bad(&self, what: &str) -> Diagnostic {
-        Diagnostic::new(SYN0504, format!("module {}: {what}", self.module))
+    fn err(&self, code: Code, what: &str) -> Diagnostic {
+        Diagnostic::new(code, format!("module {}: {what}", self.module))
     }
 
     fn bit_in(
@@ -369,17 +387,21 @@ impl Mw<'_> {
         if scalar.contains(name) {
             return Ok(None);
         }
-        i32::try_from(bit)
-            .map(Some)
-            .map_err(|_| self.bad(&format!("port bit {name}[{bit}] does not fit a bit index")))
+        i32::try_from(bit).map(Some).map_err(|_| {
+            self.err(
+                SYN0512,
+                &format!("port bit {name}[{bit}] does not fit a bit index"),
+            )
+        })
     }
 
     fn run(&mut self, txn: &mut Txn<'_>, stats: &mut NetlistStats) -> Result<(), Diagnostic> {
         self.load_callees()?;
         let rows = self.ports(txn)?;
         self.reserve_names();
-        self.source_nets(txn, &rows)?;
+        self.port_nets(txn, &rows)?;
         self.output_nets(txn, &rows)?;
+        self.source_nets(txn)?;
         self.gate_nets(txn)?;
         self.module_insts(txn, stats)?;
         self.fixed_cells(txn, stats)?;
@@ -449,6 +471,7 @@ impl Mw<'_> {
                 BitPortDir::Out | BitPortDir::TriOut => PortDir::Output,
             };
             let port = txn.add_port(self.dm, &name, bit, dir)?;
+            self.names.reserve_net(&name);
             if bit.is_some() {
                 let e = spans.entry(name.clone()).or_insert((info.bit, info.bit));
                 e.0 = e.0.min(info.bit);
@@ -484,64 +507,89 @@ impl Mw<'_> {
         }
     }
 
-    fn make_net(
+    /// A net for a signal that no port names, under a free name.
+    fn make_net(&mut self, txn: &mut Txn<'_>, name: &str) -> Result<NetId, Diagnostic> {
+        let unique = self.names.net(name);
+        Ok(txn.add_net_bit(&unique, None, self.dm)?)
+    }
+
+    /// The net of a port bit, named after the port (the name is reserved already).
+    fn make_port_net(
         &mut self,
         txn: &mut Txn<'_>,
         name: &str,
         bit: Option<i32>,
     ) -> Result<NetId, Diagnostic> {
-        let unique = self.names.net(name, bit);
-        Ok(txn.add_net_bit(&unique, bit, self.dm)?)
+        Ok(txn.add_net_bit(name, bit, self.dm)?)
     }
 
-    /// The nets of the signals that are not gate outputs: input ports, sequential elements,
-    /// cell and instance outputs, tri-state ports.
-    fn source_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
-        let ir = self.ir;
+    /// The nets of the input ports and of the tri-state ports.
+    fn port_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
         for r in rows.iter().filter(|r| r.dir == BitPortDir::In) {
-            let net = self.make_net(txn, &r.name, r.bit)?;
+            let net = self.make_port_net(txn, &r.name, r.bit)?;
             self.nets.insert(r.driver, net);
             txn.connect_port(r.port, Some(net))?;
         }
-        for n in self.nodes.clone() {
-            let lit = Lit::new(n, false);
-            let name = match ir.node_kind(n) {
-                NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
-                    let Some(seq) = ir.seq_of(n) else { continue };
-                    ir.str(ir.seq_name(seq)).to_owned()
-                }
-                NodeKind::CellOut => {
-                    let [cell, k] = ir.fanins(n).map(Lit::raw);
-                    let cell = CellId::new(cell);
-                    self.check_fixed(cell)?;
-                    let (_, outs) = ir.cell_master_pins(cell);
-                    let master = self.libs.master(ir.cell_libcell(cell));
-                    let pin = outs
-                        .get(k as usize)
-                        .and_then(|&p| master.pins.get(usize::from(p)))
-                        .ok_or_else(|| self.bad(&format!("cell output {k} has no pin")))?;
-                    format!("{}_{}", ir.str(ir.cell_name(cell)), pin.name)
-                }
-                NodeKind::InstOut => {
-                    let [inst, k] = ir.fanins(n).map(Lit::raw);
-                    let inst = BInstId::new(inst);
-                    let (port, bit) = self.callees[&ir.inst_callee(inst).raw()]
-                        .outs
-                        .get(k as usize)
-                        .cloned()
-                        .ok_or_else(|| self.bad(&format!("instance output {k} has no port")))?;
-                    let base = format!("{}_{}", ir.str(ir.inst_name(inst)), port);
-                    bit.map_or(base.clone(), |b| format!("{base}_{b}"))
-                }
-                _ => continue,
-            };
-            let net = self.make_net(txn, &name, None)?;
-            self.nets.insert(lit.raw(), net);
-        }
         for r in rows.iter().filter(|r| r.dir == BitPortDir::TriOut) {
-            let net = self.make_net(txn, &r.name, r.bit)?;
+            let net = self.make_port_net(txn, &r.name, r.bit)?;
             self.tri_nets.insert(r.driver, net);
             txn.connect_port(r.port, Some(net))?;
+        }
+        Ok(())
+    }
+
+    /// The name of the net of a source node (a flop, latch, clock gate, cell output or instance
+    /// output), or `None` for a node that is not a source.
+    fn source_name(&self, n: sc_bit::NodeId) -> Result<Option<String>, Diagnostic> {
+        let ir = self.ir;
+        let name = match ir.node_kind(n) {
+            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
+                let Some(seq) = ir.seq_of(n) else {
+                    return Ok(None);
+                };
+                ir.str(ir.seq_name(seq)).to_owned()
+            }
+            NodeKind::CellOut => {
+                let [cell, k] = ir.fanins(n).map(Lit::raw);
+                let cell = CellId::new(cell);
+                self.check_fixed(cell)?;
+                let (_, outs) = ir.cell_master_pins(cell);
+                let master = self.libs.master(ir.cell_libcell(cell));
+                let pin = outs
+                    .get(k as usize)
+                    .and_then(|&p| master.pins.get(usize::from(p)))
+                    .ok_or_else(|| self.err(SYN0511, &format!("cell output {k} has no pin")))?;
+                format!("{}_{}", ir.str(ir.cell_name(cell)), pin.name)
+            }
+            NodeKind::InstOut => {
+                let [inst, k] = ir.fanins(n).map(Lit::raw);
+                let inst = BInstId::new(inst);
+                let (port, bit) = self.callees[&ir.inst_callee(inst).raw()]
+                    .outs
+                    .get(k as usize)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.err(SYN0511, &format!("instance output {k} has no port"))
+                    })?;
+                let base = format!("{}_{}", ir.str(ir.inst_name(inst)), port);
+                bit.map_or(base.clone(), |b| format!("{base}_{b}"))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(name))
+    }
+
+    /// The nets of the sources that no output port names.
+    fn source_nets(&mut self, txn: &mut Txn<'_>) -> Result<(), Diagnostic> {
+        for n in self.nodes.clone() {
+            let lit = Lit::new(n, false);
+            if self.nets.contains_key(&lit.raw()) {
+                continue;
+            }
+            if let Some(name) = self.source_name(n)? {
+                let net = self.make_net(txn, &name)?;
+                self.nets.insert(lit.raw(), net);
+            }
         }
         Ok(())
     }
@@ -556,14 +604,20 @@ impl Mw<'_> {
         }
     }
 
-    /// The nets of gate outputs that an output port reads, named after the port.
+    /// The nets of the signals that an output port reads, named after the port: the first port
+    /// that reads a signal names it, the others join it by `assign`.
     fn output_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
         for r in rows.iter().filter(|r| r.dir == BitPortDir::Out) {
             let drv = self.cover.driver(Lit::from_raw(r.driver));
-            if self.nets.contains_key(&drv.raw()) || !self.roots.contains(&drv.raw()) {
+            if self.nets.contains_key(&drv.raw()) {
                 continue;
             }
-            let net = self.make_net(txn, &r.name, r.bit)?;
+            let is_signal = self.roots.contains(&drv.raw())
+                || (!drv.is_compl() && self.source_name(drv.node())?.is_some());
+            if !is_signal {
+                continue;
+            }
+            let net = self.make_port_net(txn, &r.name, r.bit)?;
             self.nets.insert(drv.raw(), net);
         }
         Ok(())
@@ -573,7 +627,7 @@ impl Mw<'_> {
         let cover = self.cover;
         for (k, g) in cover.gates.iter().enumerate() {
             if !self.nets.contains_key(&g.root.raw()) {
-                let net = self.make_net(txn, &format!("n{k}"), None)?;
+                let net = self.make_net(txn, &format!("n{k}"))?;
                 self.nets.insert(g.root.raw(), net);
             }
         }
@@ -610,7 +664,7 @@ impl Mw<'_> {
         let pin = master
             .pins
             .get(usize::from(idx))
-            .ok_or_else(|| self.bad(&format!("cell {} has no pin {idx}", master.name)))?;
+            .ok_or_else(|| self.err(SYN0511, &format!("cell {} has no pin {idx}", master.name)))?;
         let p = txn.add_pin(inst, &pin.name)?;
         txn.connect(p, Some(net))?;
         Ok(())
@@ -692,8 +746,7 @@ impl Mw<'_> {
             let name = ir.str(ir.cell_name(c)).to_owned();
             let (in_pins, out_pins) = ir.cell_master_pins(c);
             let outs = self.outs.get(&(true, c.raw())).cloned().unwrap_or_default();
-            let region = outs.first().and_then(|(_, l)| ir.node_dp_region(l.node()));
-            let inst = self.add_cell(txn, &name, true, cell, region, stats)?;
+            let inst = self.add_cell(txn, &name, true, cell, ir.cell_dp_region(c), stats)?;
             let master = self.libs.master(cell);
             stats.fixed_cells += 1;
             for (pin, lit) in in_pins.iter().zip(ir.cell_inputs(c)) {
@@ -701,7 +754,10 @@ impl Mw<'_> {
                 let net = self.net(txn, self.cover.driver(lit), &what)?;
                 self.pin(txn, inst, master, *pin, net)?;
             }
-            for (pin, (_, lit)) in out_pins.iter().zip(outs) {
+            for (k, lit) in outs {
+                let pin = out_pins.get(k as usize).ok_or_else(|| {
+                    self.err(SYN0511, &format!("fixed cell {name} has no output {k}"))
+                })?;
                 if let Some(&net) = self.nets.get(&lit.raw()) {
                     self.pin(txn, inst, master, *pin, net)?;
                 }
@@ -716,7 +772,7 @@ impl Mw<'_> {
             let Some(seq) = ir.seq_of(n) else { continue };
             let name = ir.str(ir.seq_name(seq)).to_owned();
             let Some(b) = self.seq.binding(seq) else {
-                return Err(self.bad(&format!("element {name} has no binding")));
+                return Err(self.err(SYN0508, &format!("element {name} has no binding")));
             };
             let region = ir.node_dp_region(n);
             let inst = self.add_cell(txn, &reg_name(&name), false, b.cell, region, stats)?;
@@ -742,16 +798,25 @@ impl Mw<'_> {
         let cover = self.cover;
         for (k, g) in cover.gates.iter().enumerate() {
             let master = self.libs.master(g.cell);
-            let Some((ins, out)) = comb_pins(master) else {
-                return Err(self.bad(&format!("cell {} is no combinational cell", master.name)));
+            let Some((ins, out)) = gate_pins(master) else {
+                return Err(self.err(
+                    SYN0510,
+                    &format!(
+                        "gate {k} uses cell {}, which is no combinational cell",
+                        master.name
+                    ),
+                ));
             };
             if ins.len() != g.inputs.len() {
-                return Err(self.bad(&format!(
-                    "gate {k} has {} inputs, and cell {} has {} input pins",
-                    g.inputs.len(),
-                    master.name,
-                    ins.len()
-                )));
+                return Err(self.err(
+                    SYN0509,
+                    &format!(
+                        "gate {k} has {} inputs, and cell {} has {} input pins",
+                        g.inputs.len(),
+                        master.name,
+                        ins.len()
+                    ),
+                ));
             }
             let region = self.ir.node_dp_region(g.root.node());
             let inst = self.add_cell(txn, &format!("g{k}"), false, g.cell, region, stats)?;
