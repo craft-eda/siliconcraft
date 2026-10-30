@@ -18,6 +18,7 @@ use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
 use crate::op::{OpKind, Pred};
 
+mod bitcycle;
 mod cycle;
 mod onehot;
 

@@ -128,7 +128,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0104,
         summary: "combinational cycle",
-        explanation: "A loop of ops has no register, latch or clock gate enable on it, so the value has no defined order. The message lists the ops of one cycle in ID order. An instance counts as the input to output paths of its module. Break the loop with a register. Severity: error.",
+        explanation: "A loop of ops has no register, latch or clock gate enable on it, so the value has no defined order. The message lists the ops of one cycle in ID order. The search is by bit: bits of one vector that depend on each other in a line, such as the fields of a struct port, are not a loop, and an instance counts as the bit paths of its module. Break the loop with a register. Severity: error.",
     },
     CodeInfo {
         code: WRD0105,

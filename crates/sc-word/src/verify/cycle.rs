@@ -9,6 +9,7 @@ use crate::codes::{WRD0104, WRD0114};
 use crate::ids::OpId;
 use crate::op::OpKind;
 
+use super::bitcycle::{self, Verdict};
 use super::{Ctx, Obj, Sink};
 
 const WHITE: u8 = 0;
@@ -46,13 +47,34 @@ fn run(
     let mut summaries: Vec<Option<Summary>> = vec![None; ctx.mods as usize];
     for m in order {
         let graph = Graph::build(ctx, m, &summaries);
-        if let Some(cycle) = graph.find_cycle() {
+        let found = graph.find_cycle().map(|cycle| {
             let mut ops: Vec<u32> = cycle
                 .iter()
                 .map(|n| *ctx.ir.values_op.get(graph.vals[*n as usize]))
                 .collect();
             ops.sort_unstable();
             ops.dedup();
+            // The word graph merges the bits of a vector. The cycle stands only if a bit
+            // depends on itself.
+            // Only a cycle that needs an instance is looked at by bit: the evaluator and the
+            // consumers that order the ops need a module without a word cycle once the
+            // instances are cut.
+            let on_cycle = graph.cyclic_values();
+            let verdict = if Graph::build_with(ctx, m, &summaries, true)
+                .find_cycle()
+                .is_some()
+            {
+                Verdict::Unknown
+            } else {
+                bitcycle::refine(ctx, m, &graph.vals, &on_cycle)
+            };
+            match verdict {
+                Verdict::Acyclic => Vec::new(),
+                Verdict::Cycle(bit_ops) => bit_ops,
+                Verdict::Unknown => ops,
+            }
+        });
+        if let Some(ops) = found.filter(|o| !o.is_empty()) {
             let list: Vec<String> = ops.iter().map(|o| OpId::new(*o).to_string()).collect();
             let d = Diagnostic::new(
                 WRD0104,
@@ -146,6 +168,12 @@ struct Graph {
 
 impl Graph {
     fn build(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Graph {
+        Graph::build_with(ctx, m, summaries, false)
+    }
+
+    /// The graph of module `m`; with `cut_inst` an instance has no edges, as when a consumer
+    /// treats it as state.
+    fn build_with(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>], cut_inst: bool) -> Graph {
         let ir = ctx.ir;
         let ops = &ctx.ops_by_module[m as usize];
         let mut vals: Vec<u32> = ops.iter().flat_map(|o| ctx.results_of(*o)).collect();
@@ -169,6 +197,9 @@ impl Graph {
                 };
                 let res = ctx.results_of(o);
                 if kind == OpKind::Inst {
+                    if cut_inst {
+                        continue;
+                    }
                     let callee = ir.ops_attr.get(o)[0];
                     let Some(Some(s)) = summaries.get(callee as usize) else {
                         continue;
@@ -240,6 +271,12 @@ impl Graph {
             offsets,
             targets,
         }
+    }
+
+    /// Whether each value lies on a cycle of the word graph.
+    fn cyclic_values(&self) -> Vec<bool> {
+        let (comp, cyclic) = bitcycle::components(&self.offsets, &self.targets);
+        comp.iter().map(|c| cyclic[*c as usize]).collect()
     }
 
     fn succ(&self, n: u32) -> &[u32] {
@@ -509,3 +546,7 @@ impl Graph {
 #[cfg(test)]
 #[path = "cycle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bitcycle_tests.rs"]
+mod bit_tests;

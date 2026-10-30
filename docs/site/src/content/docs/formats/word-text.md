@@ -101,7 +101,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 |---|---|
 | `WRD0101` | The widths of operands and result obey the table of the ops below. |
 | `WRD0102` | The operand count obeys the rule above. |
-| `WRD0104` | There is no combinational cycle. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
+| `WRD0104` | There is no combinational cycle of bits: a bit of a value does not depend on itself through ops and instances. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
 | `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
 | `WRD0107` | A region tag names a declared region, the ops of one region are in one module, and in a working IR (not a golden copy) the region is not dissolved. |
