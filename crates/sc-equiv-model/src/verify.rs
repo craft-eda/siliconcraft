@@ -1477,6 +1477,46 @@ impl SetTable {
     }
 }
 
+/// For each component the number of edges that read it from other components, and whether it
+/// holds an input bit (its set is part of the result and is kept).
+fn readers(
+    module: &Module,
+    b: &Bits<'_>,
+    g: &Csr,
+    comp_of: &[u32],
+    comps: usize,
+) -> (Vec<u32>, Vec<bool>) {
+    let mut pending = vec![0u32; comps];
+    for (v, &cv) in comp_of.iter().enumerate() {
+        for &w in g.out(v) {
+            let cw = comp_of[w as usize];
+            if cw != cv {
+                pending[cw as usize] += 1;
+            }
+        }
+    }
+    let mut keep = vec![false; comps];
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        for j in 0..b.width(p.sig) {
+            if let Some(node) = b.bit(p.sig, j) {
+                keep[comp_of[node as usize] as usize] = true;
+            }
+        }
+    }
+    (pending, keep)
+}
+
+/// The component of each node.
+fn component_of(nodes: usize, comps: &[Vec<u32>]) -> Vec<u32> {
+    let mut comp_of = vec![0u32; nodes];
+    for (c, comp) in comps.iter().enumerate() {
+        for &v in comp {
+            comp_of[v as usize] = index_u32(c);
+        }
+    }
+    comp_of
+}
+
 /// The summary of a module: which output bits each input bit reaches, in classes.
 ///
 /// Cost: the bit graph (linear in the bits of the module) and, for each strongly connected
@@ -1508,12 +1548,7 @@ fn summarize(
     };
     let g = Csr::new(b.nodes as usize, &b.edges);
     let comps = sccs(&g);
-    let mut comp_of = vec![0u32; g.len()];
-    for (c, comp) in comps.iter().enumerate() {
-        for &v in comp {
-            comp_of[v as usize] = index_u32(c);
-        }
-    }
+    let comp_of = component_of(g.len(), &comps);
     // The output bits, numbered, and the components that hold them.
     let mut out_bits: Vec<(u32, u32)> = Vec::new();
     let mut own: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -1529,25 +1564,7 @@ fn summarize(
             }
         }
     }
-    // The components that read each component, and the components that hold an input bit (their
-    // sets are the result and are kept).
-    let mut pending = vec![0u32; comps.len()];
-    for (v, &cv) in comp_of.iter().enumerate() {
-        for &w in g.out(v) {
-            let cw = comp_of[w as usize];
-            if cw != cv {
-                pending[cw as usize] += 1;
-            }
-        }
-    }
-    let mut keep = vec![false; comps.len()];
-    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
-        for j in 0..b.width(p.sig) {
-            if let Some(node) = b.bit(p.sig, j) {
-                keep[comp_of[node as usize] as usize] = true;
-            }
-        }
-    }
+    let (mut pending, keep) = readers(module, &b, &g, &comp_of, comps.len());
     let mut table = SetTable::new(out_bits.len());
     let mut peak = 0u64;
     let mut reach = vec![0u32; comps.len()];
@@ -1609,6 +1626,28 @@ fn summarize(
             reach[c] = 0;
         }
     }
+    let Some(classes) = classes_of(
+        module, &b, &comp_of, &reach, &table, &out_bits, limits, &mut peak,
+    ) else {
+        return over();
+    };
+    work.summary_words = work.summary_words.max(peak);
+    Summary::Classes(classes)
+}
+
+/// The classes of a summary: the input bits that reach the same set of output bits. `None` when
+/// the live sets and the classes together pass the word bound.
+#[allow(clippy::too_many_arguments, reason = "the pieces of one summary")]
+fn classes_of(
+    module: &Module,
+    b: &Bits<'_>,
+    comp_of: &[u32],
+    reach: &[u32],
+    table: &SetTable,
+    out_bits: &[(u32, u32)],
+    limits: Limits,
+    peak: &mut u64,
+) -> Option<Vec<Class>> {
     let mut groups: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
     for (k, p) in module.ports.iter().enumerate() {
         if p.dir == Dir::In {
@@ -1624,19 +1663,19 @@ fn summarize(
     }
     let mut numbers = 0u64;
     let mut classes = Vec::new();
+    let mut elems: Vec<u32> = Vec::new();
     for (id, ins) in groups {
         elems.clear();
         table.elements(id, &mut elems);
         let outs: Vec<(u32, u32)> = elems.iter().map(|k| out_bits[*k as usize]).collect();
         numbers += (ins.len() + outs.len()) as u64;
-        peak = peak.max(table.live + numbers.div_ceil(2));
+        *peak = (*peak).max(table.live + numbers.div_ceil(2));
         if table.live + numbers.div_ceil(2) > limits.summary_words {
-            return over();
+            return None;
         }
         classes.push(Class { ins, outs });
     }
-    work.summary_words = work.summary_words.max(peak);
-    Summary::Classes(classes)
+    Some(classes)
 }
 
 fn bit_label(module: &Module, s: u32, j: u32) -> String {

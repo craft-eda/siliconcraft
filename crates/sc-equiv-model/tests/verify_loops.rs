@@ -483,35 +483,35 @@ fn a_huge_node_limit_is_clamped_and_changes_nothing() {
 
 // ---- the cost of a summary ---------------------------------------------------------------
 
-/// A callee with a wide path `i -> o` (`o = not i`) and a one-bit pair `a`, `b` where `b` is a
-/// constant, so that a top that feeds `b` back into `a` has a word cycle without a bit cycle.
-fn wide_callee(n: u32) -> Module {
+/// A callee with pin wide path `i -> o` (`o = not i`) and pin one-bit pair `pin`, `b` where `b` is pin
+/// constant, so that pin top that feeds `b` back into `pin` has pin word cycle without pin bit cycle.
+fn wide_callee(width: u32) -> Module {
     let mut b = B::new("wide");
-    let i = b.input("i", n);
-    let o = b.sig(n);
+    let i = b.input("i", width);
+    let o = b.sig(width);
     b.node(Op::Not, &[i], o);
     b.port("o", Dir::Out, o);
-    let a = b.input("a", 1);
-    let _ = a;
+    let pin = b.input("pin", 1);
+    let _ = pin;
     let out = b.sig(1);
     b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], out);
     b.port("b", Dir::Out, out);
     b.0
 }
 
-fn wide_top(n: u32, callee: Module) -> Model {
+fn wide_top(width: u32, callee: Module) -> Model {
     let mut b = B::new("top");
-    let i = b.input("i", n);
-    let o = b.sig(n);
-    let c = b.sig(1);
+    let i = b.input("i", width);
+    let o = b.sig(width);
+    let loopback = b.sig(1);
     b.inst(
         "u",
         InstTarget::Module(ModuleId(1)),
         &[
             ("i", Dir::In, i),
             ("o", Dir::Out, o),
-            ("a", Dir::In, c),
-            ("b", Dir::Out, c),
+            ("pin", Dir::In, loopback),
+            ("b", Dir::Out, loopback),
         ],
     );
     b.port("o", Dir::Out, o);
@@ -534,50 +534,50 @@ fn a_wide_pass_through_summary_holds_words_in_proportion_to_its_bits() {
 
 #[test]
 fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
-    // `layers` layers of x = x ^ rotate(x) over `n` bits. Near the outputs the nodes reach
-    // windows of outputs of different sizes, a distinct set for every node and layer; only
+    // `layers` layers of x = x ^ rotate(x) over `width` bits. Near the outputs the nodes reach
+    // windows of outputs of different sizes, pin distinct set for every node and layer; only
     // the sets of the input bits are the result. If every set stayed alive the summary would
     // hold several times more words than it does.
-    let (n, layers) = (64u32, 64u32);
+    let (width, layers) = (64u32, 64u32);
     let net = {
         let mut b = B::new("net");
-        let mut x = b.input("i", n);
+        let mut x = b.input("i", width);
         for _ in 0..layers {
-            let head = b.sig(n - 1);
+            let head = b.sig(width - 1);
             b.node(
                 Op::Slice {
                     lo: 1,
-                    width: n - 1,
+                    width: width - 1,
                 },
                 &[x],
                 head,
             );
             let tail = bit(&mut b, x, 0);
             let rot = cat(&mut b, tail, head);
-            let next = b.sig(n);
+            let next = b.sig(width);
             b.node(Op::Xor, &[x, rot], next);
             x = next;
         }
         b.port("o", Dir::Out, x);
-        let a = b.input("a", 1);
-        let _ = a;
+        let pin = b.input("pin", 1);
+        let _ = pin;
         let out = konst(&mut b, 1, 0);
         b.port("b", Dir::Out, out);
         b.0
     };
     let top = {
         let mut b = B::new("top");
-        let i = b.input("i", n);
-        let o = b.sig(n);
-        let c = b.sig(1);
+        let i = b.input("i", width);
+        let o = b.sig(width);
+        let loopback = b.sig(1);
         b.inst(
             "u",
             InstTarget::Module(ModuleId(1)),
             &[
                 ("i", Dir::In, i),
                 ("o", Dir::Out, o),
-                ("a", Dir::In, c),
-                ("b", Dir::Out, c),
+                ("pin", Dir::In, loopback),
+                ("b", Dir::Out, loopback),
             ],
         );
         b.port("o", Dir::Out, o);
@@ -592,16 +592,16 @@ fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
 fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
     // The constant adder has no input bits, so it never makes a class; only the sets that it
     // holds while it is built are large.
-    let n = 3000;
+    let width = 3000;
     let konst = {
         let mut b = B::new("konst");
-        let c = b.sig(n);
-        b.node(Op::Const(Bits4::from_u64(n, 5)), &[], c);
-        let sum = b.sig(n);
-        b.node(Op::Add, &[c, c], sum);
+        let loopback = b.sig(width);
+        b.node(Op::Const(Bits4::from_u64(width, 5)), &[], loopback);
+        let sum = b.sig(width);
+        b.node(Op::Add, &[loopback, loopback], sum);
         b.port("o", Dir::Out, sum);
-        let a = b.input("a", 1);
-        let _ = a;
+        let pin = b.input("a", 1);
+        let _ = pin;
         let out = b.sig(1);
         b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], out);
         b.port("b", Dir::Out, out);
@@ -609,12 +609,16 @@ fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
     };
     let top = {
         let mut b = B::new("top");
-        let c = b.sig(1);
-        let o = b.sig(n);
+        let loopback = b.sig(1);
+        let o = b.sig(width);
         b.inst(
             "u",
             InstTarget::Module(ModuleId(1)),
-            &[("o", Dir::Out, o), ("a", Dir::In, c), ("b", Dir::Out, c)],
+            &[
+                ("o", Dir::Out, o),
+                ("a", Dir::In, loopback),
+                ("b", Dir::Out, loopback),
+            ],
         );
         b.port("o", Dir::Out, o);
         model(vec![b.0, konst])
