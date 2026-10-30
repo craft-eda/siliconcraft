@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset, name_key, name_key_in};
-use sc_check::{CheckOpts, SeqPin, comb_cut};
+use sc_check::{CHK0001, CheckOpts, SeqPin, comb_cut};
 use sc_core::id::{ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef, PortDir, Txn};
@@ -1508,8 +1508,10 @@ fn a_tie_cell_is_a_constant_net() {
     let (ir, h) = tie_design("HI");
     let snap = h.db.snapshot();
     let errs = failed(check(&ir, &snap.design), "a tie to 1 passed as 0");
-    assert!(
-        errs.iter().all(|d| !d.message.contains("has no partner")),
-        "{errs:#?}"
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert_eq!(*errs[0].code(), CHK0001, "{errs:#?}");
+    assert_eq!(
+        errs[0].message,
+        "synth.map: module top: output `y[0]` differs; counterexample: a[0]=1"
     );
 }

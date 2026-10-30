@@ -784,10 +784,7 @@ impl Imp<'_> {
                             nets,
                             q: qph,
                         });
-                    } else if !is_seq
-                        && !rtl
-                        && let Some(outs) = tie_outputs(master)
-                    {
+                    } else if !rtl && let Some(outs) = tie_outputs(master) {
                         // A tie cell of `synth.insert_ties` is a constant: its nets are the
                         // constants of the Bit IR, which has no tie cells.
                         for (k, value) in outs {
