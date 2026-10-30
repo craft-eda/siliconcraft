@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 178] = [
+const CASES: [&str; 179] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -26,6 +26,7 @@ const CASES: [&str; 178] = [
     "cond_defined_if",
     "cond_unknown_compound",
     "cond_unknown_if",
+    "cond_unknown_reach",
     "cond_unknown_ternary",
     "const_xz",
     "dpi",
@@ -1258,7 +1259,8 @@ fn warnings(case: &str, name: &str) -> Vec<(String, (u32, u32))> {
 
 /// A condition that reads an unknown parameter is warned (`en && Cfg`); `&&&` joins its
 /// conditions (a known 0 decides, an x operand makes the condition false); an else-if generate
-/// condition that is never evaluated raises nothing; a generate condition that is not a plain
+/// condition that is never evaluated raises nothing, and one after an uninstantiated branch is
+/// evaluated and warned; a generate condition that is not a plain
 /// constant tree is warned; a parameter that reaches a condition through a variable is not.
 #[test]
 fn conditions_that_read_an_unknown_parameter_are_warned_where_they_can_be_seen() {
@@ -1281,6 +1283,11 @@ fn conditions_that_read_an_unknown_parameter_are_warned_where_they_can_be_seen()
             at("if (Cfg &&& 1'b1)", 4, 3),
         ),
         (
+            "the parameter `Cfg` of this generate `if` is 1'bx, an unknown value, so the \
+             condition is false and the else branch is taken (IEEE 1800-2023 27.5)",
+            at("else if (Cfg) begin : g_cfg2", 9, 3),
+        ),
+        (
             "the condition `Cfg inside {1'b1}` of this generate `if` is 1'bx, an unknown value, \
              so the condition is false and the else branch is taken (IEEE 1800-2023 27.5)",
             at("if (Cfg inside", 4, 17),
@@ -1289,6 +1296,59 @@ fn conditions_that_read_an_unknown_parameter_are_warned_where_they_can_be_seen()
     assert_eq!(w.len(), want.len(), "{w:?}");
     for (got, (msg, span)) in w.iter().zip(want) {
         assert_eq!((got.0.as_str(), got.1), (msg, span));
+    }
+}
+
+/// Which unknown constants reach a condition that is not a constant: the unknown part of `==`,
+/// a select of an unknown bit and `&&&` with an unknown parameter are warned, with the part that
+/// reaches the condition named; wildcards (`==?`, `!=?`, `inside`), a known select of an unknown
+/// parameter, `===`, a conjunction that a known 0 decides and a value with a known 1 bit as an
+/// operand of `&&` are quiet.
+#[test]
+fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
+    let src = fs::read_to_string(crate_dir().join("tests/rtl/cond_unknown_reach.sv")).unwrap();
+    let at = |needle: &str, skip: usize, len: usize| {
+        let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
+        (p, p + u32::try_from(len).unwrap())
+    };
+    let tail = ", an unknown value; the condition is not folded, so the unknown bits are \
+                don't-cares in the lowered logic, where IEEE 1800-2023 12.4 takes an unknown \
+                condition as false";
+    let want = [
+        (
+            format!(
+                "the condition `en && (a == Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if (en && (a == Pat))", 4, 16),
+        ),
+        (
+            format!(
+                "the condition `en && Pat[0]` of this `if` reads the value `Pat[0]` = 1'bx{tail}"
+            ),
+            at("if (en && Pat[0])", 4, 12),
+        ),
+        (
+            format!("the condition `Cfg` of this `if` reads the parameter `Cfg` = 1'bx{tail}"),
+            at("if (Cfg &&& en)", 4, 3),
+        ),
+    ];
+    let w = warnings("cond_unknown_reach", "UnknownCondition");
+    assert_eq!(w.len(), want.len(), "{w:?}");
+    for (got, (msg, span)) in w.iter().zip(want) {
+        assert_eq!((got.0.as_str(), got.1), (msg.as_str(), span));
+    }
+    // Quiet: no warning covers these conditions.
+    for quiet in [
+        "a ==? Pat",
+        "a !=? Pat",
+        "a inside {Pat}",
+        "en && Pat[3]",
+        "Cfg === 1'bx",
+        "1'b0 && Cfg",
+        "if (en && Pat)",
+    ] {
+        let p = u32::try_from(src.find(quiet).unwrap()).unwrap();
+        assert!(!w.iter().any(|(_, (s, e))| *s <= p && p < *e), "{quiet}");
     }
 }
 
@@ -1311,11 +1371,40 @@ fn an_unknown_value_converted_to_a_two_state_object_is_warned() {
         ("the assignment to the two-state `q`", at("q = 1'bx", 4)),
         ("the two-state overridden parameter `P`", at(".P(1'bx)", 3)),
     ];
+    let conv = |kind: &str, text: &str, ty: &str, val: &str| {
+        format!(
+            "the {kind} conversion of `{text}` to the two-state type `{ty}` takes the unknown \
+             value {val}; its unknown bits become 0 (IEEE 1800-2023 6.11.2)"
+        )
+    };
+    // Conversions that no declaration or assignment target reports: the returned value of a
+    // function, a port connection, an explicit cast and the argument of a call.
+    let conversions = [
+        (
+            conv("implicit", "1'bx", "bit", "1'bx"),
+            at("return 1'bx", 7),
+        ),
+        (conv("implicit", "1'bx", "bit", "1'bx"), at(".c(1'bx)", 3)),
+        (
+            conv("explicit", "(4'bx)", "int", "4'bxxxx"),
+            at("int'(4'bx)", 5),
+        ),
+        (
+            conv("implicit", "1'bx", "bit", "1'bx"),
+            at("two_state_arg(1'bx", 14),
+        ),
+    ];
     let w = warnings("two_state_x", "UnknownToTwoState");
-    assert_eq!(w.len(), want.len(), "{w:?}");
-    for (got, (subject, span)) in w.iter().zip(want) {
-        assert_eq!(got.0, format!("{subject} {tail}"));
-        assert_eq!(got.1, span, "{subject}");
+    assert_eq!(w.len(), want.len() + conversions.len(), "{w:?}");
+    let mut all: Vec<(String, (u32, u32))> = want
+        .into_iter()
+        .map(|(subject, span)| (format!("{subject} {tail}"), span))
+        .collect();
+    all.extend(conversions);
+    all.sort_by_key(|(_, span)| *span);
+    for (got, (msg, span)) in w.iter().zip(all) {
+        assert_eq!(got.0, msg);
+        assert_eq!(got.1, span);
     }
     // Nothing else reads x into a two-state object: the cases of the conditions raise none.
     for case in [

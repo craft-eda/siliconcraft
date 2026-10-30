@@ -17,11 +17,11 @@
 #include <cstdint>
 #include <functional>
 #include <set>
+#include <type_traits>
 #include <tuple>
 #include <iostream>
 #include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -604,6 +604,8 @@ private:
     void warnTwoStateValue(const Type& target, const Expression& init, const Scope& scope,
                            const std::string& subject);
     void warnTwoStateScope(const Scope& scope);
+    void warnTwoStateConversions(const Expression& e);
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t>> twoStateSeen_;
     void warnTwoStateAssign(const AssignmentExpression& a);
     std::optional<SVInt> evalIn(const Scope& scope, const Expression& e);
     bool twoStateUnitsDone_ = false;
@@ -1051,6 +1053,7 @@ std::string Emitter::simpleExpr(const char* tag, const std::function<void(JsonWr
 }
 
 uint32_t Emitter::exprRoot(const Expression& e, bool asStatement) {
+    warnTwoStateConversions(e);
     poison_ = -1;
     stmtRoot_ = asStatement ? &e : nullptr;
     uint32_t r = expr(e);
@@ -2067,6 +2070,7 @@ uint32_t Emitter::exprLhs(const Expression& e) {
 // The right side of an assignment. A streaming target unpacks the most significant bits of the
 // source that it needs (11.4.14.3): a wider source gives up its right-most bits.
 uint32_t Emitter::assignRhs(const Expression& left, const Expression& right) {
+    warnTwoStateConversions(right);
     if (left.kind != ExpressionKind::Streaming) return expr(right);
     Sp sp = spanOf(right.sourceRange);
     bool stream = right.kind == ExpressionKind::Streaming;
@@ -4036,19 +4040,89 @@ static std::string trimmedText(const Expression& e) {
 }
 
 namespace {
-// The parameters that an expression reads.
-struct ParamReads : ASTVisitor<ParamReads, VisitFlags::Expressions> {
-    std::vector<const NamedValueExpression*> hits;
-    void handle(const NamedValueExpression& n) {
-        if (n.symbol.kind == SymbolKind::Parameter) hits.push_back(&n);
+// The constant parts of an expression that have an x or z bit and reach it. A constant
+// subexpression is judged by its own value (so `P[3]`, `P === 1'bx` and `1'b0 && P` are known
+// values). Where only the truth of a value matters (the condition and the operands of a logical
+// operator) a known 1 bit makes it true. The z and x bits of the right side of a wildcard
+// comparison and of the set of `inside` are wildcards (IEEE 1800-2023 11.4.6, 11.4.13).
+struct UnknownReads : ASTVisitor<UnknownReads, VisitFlags::Expressions> {
+    struct Hit {
+        const Expression* e;
+        SVInt v;
+    };
+    std::function<std::optional<SVInt>(const Expression&)> eval;
+    std::vector<Hit> hits;
+    bool truth = true;
+
+    bool judge(const Expression& e) {
+        auto v = eval(e);
+        if (!v) return false;
+        if (v->hasUnknown() && (!truth || v->reductionOr().isUnknown())) hits.push_back({&e, *v});
+        return true;
     }
-    // The z and x bits of the right side of a wildcard comparison and of the set of `inside`
-    // are wildcards (IEEE 1800-2023 11.4.6, 11.4.13), not unknown values.
-    void handle(const InsideExpression& e) { e.left().visit(*this); }
+    template <typename T>
+    void handle(const T& t) {
+        if constexpr (std::is_base_of_v<Expression, T>) {
+            if (judge(t)) return;
+            bool saved = truth;
+            truth = false;
+            this->visitDefault(t);
+            truth = saved;
+        } else {
+            this->visitDefault(t);
+        }
+    }
+    void handle(const ConversionExpression& e) {
+        if (judge(e)) return;
+        e.operand().visit(*this);
+    }
+    void handle(const UnaryExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = e.op == UnaryOperator::LogicalNot;
+        e.operand().visit(*this);
+        truth = saved;
+    }
+    void handle(const InsideExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = false;
+        e.left().visit(*this);
+        truth = saved;
+    }
     void handle(const BinaryExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = e.op == BinaryOperator::LogicalAnd || e.op == BinaryOperator::LogicalOr ||
+                e.op == BinaryOperator::LogicalImplication ||
+                e.op == BinaryOperator::LogicalEquivalence;
         e.left().visit(*this);
         if (e.op != BinaryOperator::WildcardEquality && e.op != BinaryOperator::WildcardInequality)
             e.right().visit(*this);
+        truth = saved;
+    }
+};
+
+// The conversions to a two-state type of a constant with x or z bits (IEEE 1800-2023 6.11.2).
+struct TwoStateConversions : ASTVisitor<TwoStateConversions, VisitFlags::Expressions> {
+    struct Hit {
+        const ConversionExpression* c;
+        SVInt v;
+    };
+    std::function<std::optional<SVInt>(const Expression&)> eval;
+    std::vector<Hit> hits;
+    void handle(const ConversionExpression& c) {
+        const Type& t = c.type->getCanonicalType();
+        const Expression& o = c.operand();
+        if (t.isIntegral() && !t.isFourState() && o.type->isIntegral() && o.type->isFourState()) {
+            if (auto v = eval(o)) {
+                if (v->hasUnknown()) {
+                    hits.push_back({&c, *v});
+                    return;
+                }
+            }
+        }
+        visitDefault(c);
     }
 };
 } // namespace
@@ -4080,37 +4154,51 @@ void Emitter::warnUnknownConditions(const std::vector<const Expression*>& conds,
         }
         leaves.push_back({c, std::move(v)});
     }
+    bool allConst = true;
+    for (auto& l : leaves) allConst &= l.v.has_value();
     // The truth of a value is the reduction or of its bits: a known 1 bit makes it true, so
-    // only a value with no known 1 bit and an x or z bit is unknown.
-    for (auto& l : leaves) {
-        if (!l.v || !l.v->hasUnknown() || !l.v->reductionOr().isUnknown()) continue;
-        std::string text = trimmedText(*l.e);
-        const Expression* inner = l.e;
-        while (inner->kind == ExpressionKind::Conversion)
-            inner = &inner->as<ConversionExpression>().operand();
-        std::string subject = "the condition `" + text + "`";
-        if (inner->kind == ExpressionKind::NamedValue &&
-            inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
-            subject = "the parameter `" + text + "`";
-        addWarning("UnknownCondition",
-                   subject + " of this " + what + " is " + l.v->toString(LiteralBase::Binary) +
-                       ", an unknown value, so the condition is false and the else branch is "
-                       "taken (IEEE 1800-2023 " + clause + ")",
-                   spanOf(l.e->sourceRange));
+    // only a value with no known 1 bit and an x or z bit is unknown. When every operand is a
+    // constant the condition is decided: the else branch is taken.
+    if (allConst) {
+        for (auto& l : leaves) {
+            if (!l.v->hasUnknown() || !l.v->reductionOr().isUnknown()) continue;
+            std::string text = trimmedText(*l.e);
+            const Expression* inner = l.e;
+            while (inner->kind == ExpressionKind::Conversion)
+                inner = &inner->as<ConversionExpression>().operand();
+            std::string subject = "the condition `" + text + "`";
+            if (inner->kind == ExpressionKind::NamedValue &&
+                inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
+                subject = "the parameter `" + text + "`";
+            addWarning("UnknownCondition",
+                       subject + " of this " + what + " is " + l.v->toString(LiteralBase::Binary) +
+                           ", an unknown value, so the condition is false and the else branch is "
+                           "taken (IEEE 1800-2023 " + clause + ")",
+                       spanOf(l.e->sourceRange));
+            return;
+        }
         return;
     }
-    // A condition that is not a constant but reads a parameter with an unknown value.
+    // Some operand is not a constant: the condition is not decided, the lowering keeps it as
+    // logic and an unknown constant part of it is a don't-care.
     for (auto& l : leaves) {
-        if (l.v) continue;
-        ParamReads pr;
-        l.e->visit(pr);
-        for (auto* n : pr.hits) {
-            auto& val = n->symbol.as<ParameterSymbol>().getValue();
-            if (!val.isInteger() || !val.integer().hasUnknown()) continue;
+        UnknownReads ur;
+        ur.eval = [&](const Expression& e) -> std::optional<SVInt> {
+            if (!e.type->isIntegral() || !constTree(e)) return std::nullopt;
+            return tryEval(e);
+        };
+        l.e->visit(ur);
+        for (auto& h : ur.hits) {
+            const Expression* n = h.e;
+            while (n->kind == ExpressionKind::Conversion &&
+                   n->as<ConversionExpression>().isImplicit())
+                n = &n->as<ConversionExpression>().operand();
+            bool param = n->kind == ExpressionKind::NamedValue &&
+                         n->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter;
             addWarning("UnknownCondition",
-                       "the condition `" + trimmedText(*l.e) + "` of this " + what +
-                           " reads the parameter `" + trimmedText(*n) + "` = " +
-                           val.integer().toString(LiteralBase::Binary) +
+                       "the condition `" + trimmedText(*l.e) + "` of this " + what + " reads the " +
+                           (param ? "parameter `" : "value `") + trimmedText(*n) + "` = " +
+                           h.v.toString(LiteralBase::Binary) +
                            ", an unknown value; the condition is not folded, so the unknown bits "
                            "are don't-cares in the lowered logic, where IEEE 1800-2023 " + clause +
                            " takes an unknown condition as false",
@@ -4154,10 +4242,36 @@ void Emitter::warnTwoStateValue(const Type& target, const Expression& init, cons
     if (!in->type->isIntegral() || !in->type->isFourState() || !constTree(*in)) return;
     auto v = evalIn(scope, *in);
     if (!v || !v->hasUnknown()) return;
+    Sp sp = spanOf(in->sourceRange);
+    twoStateSeen_.emplace(sp.file, sp.start, sp.end);
     addWarning("UnknownToTwoState",
                subject + " takes the unknown value " + v->toString(LiteralBase::Binary) +
                    "; its unknown bits become 0 (IEEE 1800-2023 6.11.2)",
-               spanOf(in->sourceRange));
+               sp);
+}
+
+// A conversion to a two-state type inside an expression: an explicit cast, a port connection,
+// the argument of a call, a returned value. A value that a declaration or an assignment
+// converts is reported there with its object.
+void Emitter::warnTwoStateConversions(const Expression& e) {
+    if (!ctx_) return;
+    TwoStateConversions tc;
+    tc.eval = [&](const Expression& x) -> std::optional<SVInt> {
+        if (!x.type->isIntegral() || !constTree(x)) return std::nullopt;
+        return tryEval(x);
+    };
+    e.visit(tc);
+    for (auto& h : tc.hits) {
+        Sp sp = spanOf(h.c->operand().sourceRange);
+        if (!twoStateSeen_.emplace(sp.file, sp.start, sp.end).second) continue;
+        addWarning("UnknownToTwoState",
+                   "the " + std::string(h.c->isImplicit() ? "implicit" : "explicit") +
+                       " conversion of `" + trimmedText(h.c->operand()) + "` to the two-state type `" +
+                       h.c->type->toString() + "` takes the unknown value " +
+                       h.v.toString(LiteralBase::Binary) +
+                       "; its unknown bits become 0 (IEEE 1800-2023 6.11.2)",
+                   sp);
+    }
 }
 
 void Emitter::warnTwoStateAssign(const AssignmentExpression& a) {

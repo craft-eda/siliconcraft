@@ -14,13 +14,31 @@ module two_state_child #(
   assign y = P ? a : ~a;
 endmodule
 
+module two_state_leaf (
+    input  bit   c,
+    output logic y
+);
+  assign y = c;
+endmodule
+
+function automatic bit two_state_ret(logic k);
+  return 1'bx;
+endfunction
+
+function automatic logic two_state_arg(bit k, logic b);
+  return k ^ b;
+endfunction
+
 module two_state_x #(
     parameter logic Free = 1'bx
 ) (
     input  logic a,
     output logic y_child,
     output logic y_free,
-    output bit   q
+    output bit   q,
+    output logic y_leaf,
+    output logic y_cast,
+    output logic y_fn
 );
   localparam bit L = 1'bX;
   localparam logic F = 1'bX;
@@ -29,4 +47,8 @@ module two_state_x #(
   assign q = 1'bx;
   two_state_child #(.P(1'bx), .Q(1'bx)) u (.a(a), .y(y_child));
   assign y_free = Free & a;
+  two_state_leaf u2 (.c(1'bx), .y(y_leaf));
+  logic [31:0] wide = int'(4'bx);
+  assign y_cast = wide[0];
+  assign y_fn = two_state_ret(a) ^ two_state_arg(1'bx, a);
 endmodule

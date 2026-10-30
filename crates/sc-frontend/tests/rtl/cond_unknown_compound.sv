@@ -8,6 +8,7 @@
 module cond_unknown_compound #(
     parameter logic Cfg = 1'bx,
     parameter logic On = 1'b1,
+    parameter logic Off = 1'b0,
     parameter logic [3:0] Pat = 4'b1z0x
 ) (
     input  logic       en,
@@ -18,6 +19,7 @@ module cond_unknown_compound #(
     output logic [3:0] y_land,
     output logic [3:0] y_var,
     output logic [3:0] y_elif,
+    output logic [3:0] y_elif2,
     output logic [3:0] y_inside,
     output logic [3:0] y_wild
 );
@@ -49,6 +51,14 @@ module cond_unknown_compound #(
     assign y_elif = b;
   end else begin : g_off
     assign y_elif = ~a;
+  end
+
+  if (Off) begin : g_off2
+    assign y_elif2 = a;
+  end else if (Cfg) begin : g_cfg2
+    assign y_elif2 = b;
+  end else begin : g_else2
+    assign y_elif2 = ~a;
   end
 
   always_comb begin

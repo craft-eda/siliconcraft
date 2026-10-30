@@ -1,29 +1,31 @@
 sc.word 1
 module "cond_unknown_compound" {
-  %0 = input "en" : i1 loc "cond_unknown_compound.sv" 773..775
-  %1 = input "a" : i4 loc "cond_unknown_compound.sv" 800..801
-  %2 = input "b" : i4 loc "cond_unknown_compound.sv" 826..827
-  %3 = dontcare : i1 loc "cond_unknown_compound.sv" 1081..1084
-  %4 = and %0, %3 : i1 loc "cond_unknown_compound.sv" 1075..1084
-  %5 = mux %4, %1, %2 : i4 loc "cond_unknown_compound.sv" 1071..1116
-  %6 = dontcare : i1 loc "cond_unknown_compound.sv" 1325..1328
-  %7 = mux %6, %1, %2 : i4 loc "cond_unknown_compound.sv" 1334..1371
-  %8 = const 0xa : i4 loc "cond_unknown_compound.sv" 1573..1582
-  %9 = and %1, %8 : i4 loc "cond_unknown_compound.sv" 1573..1582
-  %10 = const 0x8 : i4 loc "cond_unknown_compound.sv" 1573..1582
-  %11 = icmp eq %9, %10 : i1 loc "cond_unknown_compound.sv" 1573..1582
-  %12 = and %0, %11 : i1 loc "cond_unknown_compound.sv" 1566..1583
-  %13 = const 0xa : i4 loc "cond_unknown_compound.sv" 1588..1602
-  %14 = and %1, %13 : i4 loc "cond_unknown_compound.sv" 1588..1602
-  %15 = const 0x8 : i4 loc "cond_unknown_compound.sv" 1588..1602
-  %16 = icmp eq %14, %15 : i1 loc "cond_unknown_compound.sv" 1588..1602
-  %17 = and %12, %16 : i1 loc "cond_unknown_compound.sv" 1566..1603
-  %18 = mux %17, %1, %2 : i4 loc "cond_unknown_compound.sv" 1562..1637
-  output "y_and" %5 loc "cond_unknown_compound.sv" 852..857
-  output "y_dec" %2 loc "cond_unknown_compound.sv" 882..887
-  output "y_land" %2 loc "cond_unknown_compound.sv" 912..918
-  output "y_var" %7 loc "cond_unknown_compound.sv" 943..948
-  output "y_elif" %1 loc "cond_unknown_compound.sv" 973..979
-  output "y_inside" %2 loc "cond_unknown_compound.sv" 1004..1012
-  output "y_wild" %18 loc "cond_unknown_compound.sv" 1037..1043
+  %0 = input "en" : i1 loc "cond_unknown_compound.sv" 805..807
+  %1 = input "a" : i4 loc "cond_unknown_compound.sv" 832..833
+  %2 = input "b" : i4 loc "cond_unknown_compound.sv" 858..859
+  %3 = not %1 : i4 loc "cond_unknown_compound.sv" 1759..1761
+  %4 = dontcare : i1 loc "cond_unknown_compound.sv" 1145..1148
+  %5 = and %0, %4 : i1 loc "cond_unknown_compound.sv" 1139..1148
+  %6 = mux %5, %1, %2 : i4 loc "cond_unknown_compound.sv" 1135..1180
+  %7 = dontcare : i1 loc "cond_unknown_compound.sv" 1389..1392
+  %8 = mux %7, %1, %2 : i4 loc "cond_unknown_compound.sv" 1398..1435
+  %9 = const 0xa : i4 loc "cond_unknown_compound.sv" 1805..1814
+  %10 = and %1, %9 : i4 loc "cond_unknown_compound.sv" 1805..1814
+  %11 = const 0x8 : i4 loc "cond_unknown_compound.sv" 1805..1814
+  %12 = icmp eq %10, %11 : i1 loc "cond_unknown_compound.sv" 1805..1814
+  %13 = and %0, %12 : i1 loc "cond_unknown_compound.sv" 1798..1815
+  %14 = const 0xa : i4 loc "cond_unknown_compound.sv" 1820..1834
+  %15 = and %1, %14 : i4 loc "cond_unknown_compound.sv" 1820..1834
+  %16 = const 0x8 : i4 loc "cond_unknown_compound.sv" 1820..1834
+  %17 = icmp eq %15, %16 : i1 loc "cond_unknown_compound.sv" 1820..1834
+  %18 = and %13, %17 : i1 loc "cond_unknown_compound.sv" 1798..1835
+  %19 = mux %18, %1, %2 : i4 loc "cond_unknown_compound.sv" 1794..1869
+  output "y_and" %6 loc "cond_unknown_compound.sv" 884..889
+  output "y_dec" %2 loc "cond_unknown_compound.sv" 914..919
+  output "y_land" %2 loc "cond_unknown_compound.sv" 944..950
+  output "y_var" %8 loc "cond_unknown_compound.sv" 975..980
+  output "y_elif" %1 loc "cond_unknown_compound.sv" 1005..1011
+  output "y_elif2" %3 loc "cond_unknown_compound.sv" 1036..1043
+  output "y_inside" %2 loc "cond_unknown_compound.sv" 1068..1076
+  output "y_wild" %19 loc "cond_unknown_compound.sv" 1101..1107
 }
