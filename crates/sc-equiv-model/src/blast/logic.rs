@@ -876,17 +876,7 @@ fn unmasked_reach(
     for (i, (label, _)) in items.iter().enumerate() {
         if label.iter().all(|l| l.x == Lit::FALSE) {
             // A defined label: taken unless an earlier defined label equals it.
-            let mut same = Vec::new();
-            for (earlier, _) in &items[..i] {
-                let bits: Vec<Lit> = earlier
-                    .iter()
-                    .zip(*label)
-                    .map(|(e, l)| same_defined(g, *e, *l))
-                    .collect();
-                same.push(g.and_all(bits));
-            }
-            let shadowed = g.or_all(same);
-            reach.push(g.and(can[i], !shadowed));
+            reach.push(g.and(can[i], first[i]));
             continue;
         }
         // Count the distinct earlier defined labels in S n P_i.
@@ -968,8 +958,7 @@ fn overlap_groups(items: &[(&[XLit], &[XLit])], wild: &[Vec<bool>]) -> Vec<Vec<u
 /// that cannot overlap (a bit that both test has constant, different values) are decided
 /// without enumeration: item `i` is reachable iff it can match, and it covers
 /// `2^m` values of the selector cube `S` when it is defined, for the `m` selector x bits that
-/// it masks. A group
-/// of labels that may overlap enumerates the values of the possibly-x selector bits that it
+/// it masks. A group of labels that may overlap enumerates the values of the possibly-x selector bits that it
 /// tests (up to [`MAX_MASKED_ENUMERATION`]) and counts the values it covers. The default is
 /// reachable iff the covered values, summed over the disjoint groups, are fewer than
 /// `|S| = 2^k`.
