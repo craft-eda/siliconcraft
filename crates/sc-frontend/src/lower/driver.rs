@@ -1436,7 +1436,7 @@ impl Drivers<'_> {
     /// # Errors
     /// `RTL0217` for a chain of placeholders that comes back to itself, and the errors of the
     /// ops.
-    pub(crate) fn resolve(self, cx: &mut Cx<'_>) -> Result<(), Vec<Diagnostic>> {
+    pub(crate) fn resolve(self, cx: &mut Cx<'_>) -> Result<bool, Vec<Diagnostic>> {
         let n = self.phs.len();
         self.merge_notes(cx);
         // One warning per variable with bits that were read and are not driven.
@@ -1516,7 +1516,9 @@ impl Drivers<'_> {
         cx.ir.replace_uses_map(&map).map_err(|e| vec![e])?;
         let ops: Vec<OpId> = self.phs.iter().map(|p| cx.ir.value_op(p.0)).collect();
         cx.ir.kill_ops(&ops).map_err(|e| vec![e])?;
-        Ok(())
+        // A placeholder that became a constant decides the ops that read it.
+        let seeds: Vec<ValueId> = map.values().copied().collect();
+        super::expr::refold(cx, &seeds).map_err(|e| vec![e])
     }
 
     fn undriven_warning(&self, cx: &Cx<'_>, var: u32, u: &Undriven) -> Diagnostic {

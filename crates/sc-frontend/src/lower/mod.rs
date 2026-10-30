@@ -35,6 +35,13 @@ mod driver;
 #[cfg(test)]
 mod eval;
 pub(crate) mod expr;
+
+/// The number of worklist pops of the fold after resolve since the process started.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn refold_pops() -> u64 {
+    expr::REFOLD_POPS.load(std::sync::atomic::Ordering::Relaxed)
+}
 mod lvalue;
 mod module;
 mod name;

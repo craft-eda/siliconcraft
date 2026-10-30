@@ -56,6 +56,8 @@ pub(crate) struct Fold {
     unknown: Option<Slot>,
     /// The largest sizes that the run met.
     peaks: Peaks,
+    /// The ops built as their value instead of an op (`expr::fold_op`).
+    folded: u64,
 }
 
 /// The largest sizes that a lowering met, for measuring the limits of the frontend.
@@ -86,6 +88,16 @@ fn unknown_message(count: u64) -> String {
 }
 
 impl Fold {
+    /// Records an op that was built as its value.
+    pub(crate) fn note_folded(&mut self) {
+        self.folded += 1;
+    }
+
+    /// The ops built as their value so far.
+    pub(crate) fn folded(&self) -> u64 {
+        self.folded
+    }
+
     /// Records the iterations and calls of one procedure run.
     pub(crate) fn peak_run(&mut self, iterations: u64, calls: u64) {
         self.peaks.iterations = self.peaks.iterations.max(iterations);

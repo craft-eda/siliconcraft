@@ -212,6 +212,8 @@ pub const RTL0261: Code = Code::error("RTL0261");
 pub const RTL0262: Code = Code::error("RTL0262");
 /// A slice of an unpacked array that sticks out of its dimension is selected again.
 pub const RTL0263: Code = Code::error("RTL0263");
+/// The replacements of a constant fold form a loop.
+pub const RTL0264: Code = Code::error("RTL0264");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -850,6 +852,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A parameter or localparam of an unpacked array or structure type (a ROM or lookup table such as `localparam logic [7:0] ROM [0:15] = '{...}`) is read with an index that is not constant, and its value has more bits than `frontend.array_warn_bits`. The read is a tree of `mux` ops over the elements (IEEE 1800-2023 6.20.2, 7.4.5), so its size grows with the table. The message gives the bits and the knob. Raise the knob, or shrink the table. Severity: warning.",
     },
     CodeInfo {
+        code: RTL0264,
+        summary: "the replacements of a constant fold come back to themselves",
+        explanation: "The fold that runs after the drivers of a module are resolved replaces an op by a value, and following the replacements of an operand never ends. This is a fault of the tool, not of the design: a replacement is never a value that has one. The message names the value. Report it with the design that raised it. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1134,6 +1141,7 @@ mod tests {
             (RTL0261, "error"),
             (RTL0262, "error"),
             (RTL0263, "error"),
+            (RTL0264, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
