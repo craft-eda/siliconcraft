@@ -17,6 +17,11 @@ use super::packed::{ArcRec, CellRec, PackedLib, PinRec, Six, UNTIMED};
 
 const CANCELLED_MESSAGE: &str = "job cancelled";
 
+#[cfg(test)]
+pub(super) fn inject_reserve_failure(at: Option<usize>) {
+    tests::inject_reserve_failure(at);
+}
+
 /// Allocation-free inspection failure. Rendering a diagnostic is a caller operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackedPlanError {

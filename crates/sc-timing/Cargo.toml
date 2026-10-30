@@ -31,3 +31,7 @@ harness = false
 [[test]]
 name = "source_layout_evidence"
 harness = false
+
+[[test]]
+name = "input_layout_evidence"
+harness = false

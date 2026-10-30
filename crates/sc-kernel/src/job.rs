@@ -33,6 +33,15 @@ struct Inner {
 #[derive(Clone, Debug)]
 pub struct Job(Arc<Inner>);
 
+/// An allocation-free work-charge failure. Rendering diagnostic text is separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobChargeError {
+    /// Cancellation observed before changing the work counter.
+    Cancelled,
+    /// The charged counter exceeds the work budget.
+    Budget,
+}
+
 impl Default for Job {
     /// A job without a budget.
     fn default() -> Self {
@@ -91,7 +100,23 @@ impl Job {
     /// `KRN0003` when the job is cancelled, `KRN0002` when the total exceeds the
     /// budget. The messages carry no counts.
     pub fn charge(&self, units: u64) -> Result<(), Diagnostic> {
-        self.check()?;
+        self.charge_checked(units).map_err(|e| match e {
+            JobChargeError::Cancelled => Diagnostic::new(codes::CANCELLED, "job cancelled"),
+            JobChargeError::Budget => Diagnostic::new(codes::BUDGET, "work budget exhausted"),
+        })
+    }
+
+    /// Adds work units without allocating diagnostic text.
+    ///
+    /// A failed budget charge still increments the shared counter, saturating at
+    /// `u64::MAX`. Cancellation observed at entry leaves that counter unchanged.
+    ///
+    /// # Errors
+    /// Fixed cancellation or budget failure, with the same semantics as [`Self::charge`].
+    pub fn charge_checked(&self, units: u64) -> Result<(), JobChargeError> {
+        if self.is_cancelled() {
+            return Err(JobChargeError::Cancelled);
+        }
         let before = self
             .0
             .done
@@ -100,9 +125,7 @@ impl Job {
             })
             .unwrap_or_else(|d| d);
         match self.0.budget {
-            Some(budget) if before.saturating_add(units) > budget => {
-                Err(Diagnostic::new(codes::BUDGET, "work budget exhausted"))
-            }
+            Some(budget) if before.saturating_add(units) > budget => Err(JobChargeError::Budget),
             _ => Ok(()),
         }
     }
@@ -163,6 +186,108 @@ pub fn guard<T>(f: impl FnOnce() -> Result<T, Diagnostic>) -> Result<T, Diagnost
 mod tests {
     use super::*;
     use sc_api::diag::Diagnostic;
+
+    #[test]
+    fn mixed_charge_apis_share_one_atomic_counter_under_contention() {
+        use rayon::prelude::*;
+        use std::sync::atomic::AtomicUsize;
+        let job = Job::new(Some(128));
+        job.set_total(999);
+        let successes = AtomicUsize::new(0);
+        crate::run_at(8, || {
+            (0..1024).into_par_iter().for_each(|i| {
+                let succeeded = if i % 2 == 0 {
+                    job.charge_checked(1).is_ok()
+                } else {
+                    job.charge(1).is_ok()
+                };
+                if succeeded {
+                    successes.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        })
+        .unwrap();
+        assert_eq!(successes.load(Ordering::Relaxed), 128);
+        assert_eq!(
+            job.progress(),
+            Progress {
+                done: 1024,
+                total: 999
+            }
+        );
+    }
+
+    #[test]
+    fn checked_charge_preserves_atomic_budget_and_cancellation_semantics() {
+        let job = Job::new(Some(10));
+        job.set_total(99);
+        assert_eq!(job.charge_checked(0), Ok(()));
+        assert_eq!(job.charge_checked(6), Ok(()));
+        assert_eq!(job.clone().charge_checked(4), Ok(()));
+        assert_eq!(job.charge_checked(1), Err(JobChargeError::Budget));
+        assert_eq!(job.charge_checked(2), Err(JobChargeError::Budget));
+        assert_eq!(
+            job.progress(),
+            Progress {
+                done: 13,
+                total: 99
+            }
+        );
+        assert_eq!(job.remaining(), Some(0));
+        let child = job.child(Some(2));
+        assert_eq!(child.charge_checked(2), Ok(()));
+        assert_eq!(child.progress(), Progress { done: 2, total: 0 });
+        assert_eq!(job.progress().done, 13);
+        child.cancel();
+        assert_eq!(job.charge_checked(9), Err(JobChargeError::Cancelled));
+        assert_eq!(
+            job.progress(),
+            Progress {
+                done: 13,
+                total: 99
+            }
+        );
+        assert_eq!(child.charge_checked(1), Err(JobChargeError::Cancelled));
+        assert_eq!(child.progress().done, 2);
+        let unlimited = Job::default();
+        assert_eq!(unlimited.charge_checked(u64::MAX), Ok(()));
+        assert_eq!(unlimited.charge_checked(1), Ok(()));
+        assert_eq!(unlimited.progress().done, u64::MAX);
+    }
+
+    #[test]
+    fn checked_charge_matches_legacy_failures_and_counters() {
+        for cancelled in [false, true] {
+            let fixed = Job::new(Some(0));
+            let legacy = Job::new(Some(0));
+            if cancelled {
+                fixed.cancel();
+                legacy.cancel();
+            }
+            assert_eq!(
+                fixed.charge_checked(1),
+                Err(if cancelled {
+                    JobChargeError::Cancelled
+                } else {
+                    JobChargeError::Budget
+                })
+            );
+            let error = legacy.charge(1).unwrap_err();
+            assert_eq!(
+                error.code().as_str(),
+                if cancelled { "KRN0003" } else { "KRN0002" }
+            );
+            assert_eq!(
+                error.message,
+                if cancelled {
+                    "job cancelled"
+                } else {
+                    "work budget exhausted"
+                }
+            );
+            assert_eq!(legacy.progress(), fixed.progress());
+        }
+    }
 
     #[test]
     fn budget_exhausts() {

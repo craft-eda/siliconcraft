@@ -58,7 +58,41 @@ On `aarch64-apple-darwin` with rustc 1.99.0, commit `b940084d7eb6a299eb4bfeb8e34
 
 The first three returned backings contain the prepared arrays and prefixes; the last contains only the complete TIM0101 message. An extension-bearing legacy `Design` clone separately requested 368 heap bytes for its map; equal shared-owner counts before and after a constructor alone do not prove absence of a temporary clone. The admitted path borrows its input, and its operation trace excludes the legacy clone stage. Isolated component windows detect missing prefix, adjacency, map-control and shared/final-error overlap terms without relying on the conservative global surplus. Underreserved nested adjacency gives a named capacity failure before growth. These are allocation-size observations on this target, with no deadline or thread-count timing claim.
 
-The snapshot and all backing reachable through its borrow remain caller owned and are excluded from these new owned allocations. Admission callback storage, runtime state, thread stacks, allocator internals and OS memory follow the [accounting exclusions](/design/platform/snapshot-accounting/). This owner supplies no persistent publication anchor, packed-library identity, complete source or Timer certificate. Ordinary source input and lazy caches remain outside admission. Positive bounded view timing remains unavailable.
+The snapshot and all backing reachable through its borrow remain caller owned and are excluded from these new owned allocations. Admission callback storage, runtime state, thread stacks, allocator internals and OS memory follow the [accounting exclusions](/design/platform/snapshot-accounting/). This prepared owner supplies no persistent publication anchor or complete source or Timer certificate. The paired constructor below admits input separately. Lazy caches remain outside admission. Positive bounded view timing remains unavailable.
+
+### Borrowed paired input construction
+
+`InputBuildPlan::inspect(&PreparedNetlist, &Job)` borrows a successful prepared owner and its separate credit. It derives a private packed-library plan from that exact snapshot's live `LibSet`. It accepts no external packed object, count, digest or identity token. Cell counts cannot establish identity, and supplied library digests can be equal for different in-memory library bodies. Both the plan and `AdmittedInput` retain the receiver borrow, so the prepared arrays and their guard stay live. The paired owner exposes only status, bounds and actual retained capacities. It has no source traits, graph consumer, mutable access or extraction.
+
+Inspection allocates and charges no work. A prepared failure propagates as the same borrowed diagnostic or fixed storage failure. A successful port-only source without a library set refuses with fixed `MissingLibrary`, meaning TIM0108 and `the design has no library set`; it does not substitute an empty library. Rendering any fixed planning error as owned text is a separate allocating caller operation.
+
+For Q raw pin rows plus prepared top ports, R flat nets, C leaf cells and L loaded masters, the named input ledger is:
+
+| Owner | Planned backing |
+|---|---|
+| Output | Q `SrcPinRec`, R `SrcNet`, C Lib-only `SrcCell` records |
+| Nested sinks | At most Q `SrcPin` values across fresh per-net vectors; their headers are counted once in `SrcNet` |
+| Sink preparation | R `usize` counts |
+| Driver scratch | Q `(usize, SrcPin)` weak pairs, R second-driver options, R `u32` driver counts |
+| Repeated sorts | Q touched-net indices, including repeated entries; weak iterator backing can overlap |
+| Name lookup | One fresh L-entry master map, plus every loaded master's full pin-name map layout |
+| Errors | Largest complete shared source or job message, with no owned formatting scratch |
+
+The outer peak is the checked sum of every input term and the complete packed-constructor peak, including packing scratch. One callback admits it before any owned constructor allocation. Packing uses a private nested unit guard only after outer admission and keeps priority over source errors. The full outer credit stays until all packed arrays, notes, input vectors and surviving error text drop. A separate sink-capacity pass counts each attached reachable leaf pin and top port once without inspecting its direction or changing error order, then reserves each sink vector once. Name maps borrow pin-name strings, reserve once and preserve the first duplicate name and the `u16` index filter. All growing writes check inspected and reserved extents. Standard `Vec` and `HashMap` fit this existing serial algorithm; no additional collection or dependency is used [@rust-vec-layout] [@hashbrown-017-layout].
+
+The legacy and admitted paths share the original serial input passes, IDs, lowest weak-driver choice, first raw constant, repeated touched sorts and exact messages. They charge raw pin-row work after leaf pins and flat-net work after cells. `Job::charge_checked` and the ordinary diagnostic-returning `charge` share one atomic saturating counter update; an over-budget charge still increments, while cancellation observed at entry does not. The admitted path reserves one final message fallibly for KRN0002, KRN0003, TIM0104, TIM0106 or the existing invariant text. `sort_unstable` uses no heap allocation [@rust-slice-sort]. Checks surround sorting and name lookup; there is no strict interruption stride inside a sort or long string hash.
+
+On `aarch64-apple-darwin` with rustc 1.99.0, commit `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`, complete paired construction and destruction produced these requested-layout measurements. Every fixture has two flat nets, three pins per loaded master and one constant-table arc per master. The leaf input fanout, weak cell pins, optional strong driver, one disconnected live pin, one dead pin and two top ports determine Q and C. The late error adds one leaf with 3072 UTF-8 pin-name bytes and 3072 instance-name bytes. Snapshot, prepared backing, both job inputs and the source credit are outside each window. All windows are valid and end with zero live bytes; the outer credit observes zero remaining owned payload and the separate source credit still live.
+
+| Fanout / weak / strong / masters / late error | Q / R / C / L | Combined peak bound | Measured peak | Returned backing |
+|---|---|---|---|---|
+| 0 / 0 / no / 1 / no | 4 / 2 / 1 / 1 | 3833 | 2833 | 2393 |
+| 3 / 4 / no / 7 / no | 11 / 2 / 8 / 7 | 9671 | 7411 | 6527 |
+| 57 / 9 / yes / 113 / no | 71 / 2 / 68 / 113 | 145465 | 112273 | 76505 |
+| 897 / 113 / yes / 29 / no | 1015 / 2 / 1012 / 29 | 110197 | 75529 | 68645 |
+| 113 / 9 / yes / 29 / yes | 128 / 2 / 125 / 29 | 58579 | 38105 | 26105 |
+
+The ledger and measurements must be revisited if input record ownership, source numbering, name-map layout, formatting templates, library provenance or the pinned compiler changes. This constructor supplies no graph arrays or scratch, names or lazy caches, source refresh, wire model, Timer lifetime, publication backing or positive service certificate.
 
 ### Arcs and vertices
 

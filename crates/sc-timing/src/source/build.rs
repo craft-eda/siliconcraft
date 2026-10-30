@@ -301,7 +301,7 @@ impl<'a> SourceBuildPlan<'a> {
         Ok(PreparedNetlist {
             outcome,
             guard,
-            _snapshot: self.snapshot,
+            snapshot: self.snapshot,
             bounds: self.bounds,
             retained,
         })
@@ -373,11 +373,18 @@ pub struct PreparedNetlist<'a, G> {
     outcome: Result<FlatNetlist, BuildFailure>,
     #[allow(dead_code, reason = "retains admission until charged payload drops")]
     guard: G,
-    _snapshot: &'a Snapshot,
+    snapshot: &'a Snapshot,
     bounds: SourceBuildBounds,
     retained: usize,
 }
 impl<G> PreparedNetlist<'_, G> {
+    pub(super) fn input_parts(&self) -> Result<(&Design, &FlatNetlist), SourceFailureRef<'_>> {
+        match &self.outcome {
+            Ok(flat) => Ok((&self.snapshot.design, flat)),
+            Err(BuildFailure::Diagnostic(d)) => Err(SourceFailureRef::Diagnostic(d)),
+            Err(BuildFailure::Storage(e)) => Err(SourceFailureRef::Storage(*e)),
+        }
+    }
     /// Borrow success or the charged construction failure, without exposing arrays.
     ///
     /// # Errors
@@ -734,9 +741,9 @@ impl HierarchyStorage<BuildFailure> for Allocation {
     }
 }
 
-struct BoundedWriter<'a> {
-    text: &'a mut String,
-    limit: usize,
+pub(super) struct BoundedWriter<'a> {
+    pub text: &'a mut String,
+    pub limit: usize,
 }
 impl Write for BoundedWriter<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -752,7 +759,7 @@ impl Write for BoundedWriter<'_> {
         Ok(())
     }
 }
-fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePlanError> {
+pub(super) fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePlanError> {
     struct Counter(usize);
     impl Write for Counter {
         fn write_str(&mut self, s: &str) -> fmt::Result {

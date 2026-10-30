@@ -10,6 +10,9 @@ static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
 thread_local! {
     static FAIL: Cell<Option<usize>> = const { Cell::new(None) };
 }
+pub(super) fn inject_reserve_failure(at: Option<usize>) {
+    FAIL.with(|value| value.set(at));
+}
 pub(super) fn fail_reserve() -> bool {
     FAIL.with(|value| match value.get() {
         Some(0) => {

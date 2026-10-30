@@ -16,6 +16,7 @@ use sc_kernel::Job;
 use crate::delay::{ArcModel, PackedLib};
 
 pub mod build;
+pub mod input_build;
 pub mod netlist;
 #[cfg(test)]
 mod netlist_tests;

@@ -26,6 +26,11 @@ pub use packed_build::{
     PackedPlanError, PackedStorageError,
 };
 
+#[cfg(test)]
+pub(crate) fn inject_packed_reserve_failure(at: Option<usize>) {
+    packed_build::inject_reserve_failure(at);
+}
+
 use crate::codes::OUT_OF_FIT_RANGE;
 use crate::types::{El, Rf};
 

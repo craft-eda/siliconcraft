@@ -51,7 +51,7 @@ pub use commit::{CommitKey, Round, commit_round};
 pub use csr::csr_from_pairs;
 pub use ctx::{Ctx, Env};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
-pub use job::{Job, Progress, guard};
+pub use job::{Job, JobChargeError, Progress, guard};
 pub use map::try_map;
 pub use pool::{determinism_check, pool, run_at};
 pub use reduce::{GRAIN, tree_reduce};

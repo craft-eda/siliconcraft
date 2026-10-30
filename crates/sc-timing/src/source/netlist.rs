@@ -23,18 +23,17 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{LibCellId, NetId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
-use sc_db::library::{Master, PinDirection, SeqKind};
+use sc_db::library::{Master, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
 use super::build::{Allocation, BuildFailure, FlatNetlist};
 use super::{
-    CellModel, GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcCell,
-    SrcNet, SrcPin, SrcPinRec, TimingSource,
+    GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, TimingSource,
 };
 use crate::build::checkpoint;
-use crate::codes::{INVARIANT, LOOKUP_BUDGET, MULTI_DRIVER, PIN_NOT_IN_CELL};
+use crate::codes::{INVARIANT, LOOKUP_BUDGET};
 use crate::delay::PackedLib;
 
 const NONE: u32 = u32::MAX;
@@ -393,13 +392,8 @@ impl ObjectIndex for NetlistSource {
 }
 
 impl TimingSource for NetlistSource {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass over pins, then one over ports"
-    )]
     fn input(&self, lib: &PackedLib, job: &Job) -> Result<GraphInput, Diagnostic> {
         job.check()?;
-        let d = &self.d;
         if let Some(libs) = self.libs()
             && libs.cell_count() as usize != lib.cells.len()
         {
@@ -412,182 +406,20 @@ impl TimingSource for NetlistSource {
                 ),
             ));
         }
-        checkpoint(Some(job), "source.input.nets.before")?;
-        let mut nets: Vec<SrcNet> = self
-            .flat
-            .net_root
-            .iter()
-            .map(|&r| SrcNet {
-                name_id: r,
-                driver: None,
-                sinks: Vec::new(),
-                constant: None,
-            })
-            .collect();
-        checkpoint(Some(job), "source.input.nets.after")?;
-        for n in 0..d.nets.len() {
-            checkpoint(Some(job), "source.input.net")?;
-            let f = self.flat.flat_net[n as usize];
-            if f != NONE
-                && nets[f as usize].constant.is_none()
-                && let Some(v) = d.nets.constant_of(NetId::new(n))
-            {
-                nets[f as usize].constant = Some(v);
+        super::input_build::input_walk(
+            super::input_build::SourceView {
+                d: &self.d,
+                flat: &self.flat,
+            },
+            job,
+            &super::input_build::Allocation { bounds: None },
+        )
+        .map_err(|e| match e {
+            super::input_build::BuildFailure::Diagnostic(d) => d,
+            super::input_build::BuildFailure::Storage(_) => {
+                unreachable!("ordinary storage cannot refuse")
             }
-        }
-        // The second driver and the number of drivers of each net, for `TIM0104`, and the pins
-        // that drive only when alone, with their nets.
-        let mut weak: Vec<(usize, SrcPin)> = Vec::new();
-        let mut second: Vec<Option<SrcPin>> = vec![None; nets.len()];
-        let mut drivers = vec![0_u32; nets.len()];
-        let mut attach = |net: Option<NetId>, pin: SrcPin, kind: PinKind| {
-            let Some(n) = net else { return };
-            let f = self.flat.flat_net[n.index()];
-            if f == NONE {
-                return;
-            }
-            let f = f as usize;
-            if kind.drives_if_alone() {
-                weak.push((f, pin));
-            } else if kind.drives() {
-                drivers[f] += 1;
-                match nets[f].driver {
-                    None => nets[f].driver = Some(pin),
-                    Some(_) if second[f].is_none() => second[f] = Some(pin),
-                    Some(_) => {}
-                }
-            } else {
-                nets[f].sinks.push(pin);
-            }
-        };
-
-        let mut pins = Vec::new();
-        let mut by_name: HashMap<LibCellId, HashMap<&str, (u16, PinDirection)>> = HashMap::new();
-        for p in 0..self.flat.pin_base {
-            checkpoint(Some(job), "source.input.pin")?;
-            let Some(cell) = self.leaf_pin(p) else {
-                continue;
-            };
-            let inst = self.flat.cell_inst[cell as usize];
-            let Some((cid, master)) = self.master_of(inst) else {
-                continue;
-            };
-            if let std::collections::hash_map::Entry::Vacant(entry) = by_name.entry(cid) {
-                let mut t = HashMap::new();
-                for (i, mp) in master.pins.iter().enumerate() {
-                    checkpoint(Some(job), "source.input.library_pin")?;
-                    if let Ok(i) = u16::try_from(i) {
-                        t.entry(mp.name.as_str()).or_insert((i, mp.direction));
-                    }
-                }
-                entry.insert(t);
-            }
-            let table = &by_name[&cid];
-            checkpoint(Some(job), "source.input.lookup")?;
-            let port = d.names.get(d.pins.port.get(p).raw());
-            let bad = |why: &str| {
-                Diagnostic::new(
-                    PIN_NOT_IN_CELL,
-                    format!(
-                        "pin `{}/{port}` {why} of cell `{}`",
-                        self.inst_name(inst),
-                        master.name
-                    ),
-                )
-            };
-            let &(lib_pin, dir) = table.get(&**port).ok_or_else(|| bad("is not a pin"))?;
-            let kind = match dir {
-                PinDirection::Input => PinKind::CellIn,
-                PinDirection::Output => PinKind::CellOut,
-                PinDirection::Inout => PinKind::CellInOut,
-                PinDirection::Internal => return Err(bad("is an internal pin")),
-            };
-            let id = SrcPin(p);
-            pins.push(SrcPinRec {
-                id,
-                kind,
-                cell: Some(cell),
-                lib_pin: Some(lib_pin),
-            });
-            attach(*d.pins.net.get(p), id, kind);
-        }
-        job.charge(u64::from(self.flat.pin_base))?;
-        for &p in &self.flat.ports {
-            checkpoint(Some(job), "source.input.port")?;
-            let kind = match *d.ports.dir.get(p) {
-                PortDir::Input => PinKind::InPort,
-                PortDir::Inout => PinKind::InOutPort,
-                PortDir::Output => PinKind::OutPort,
-            };
-            let id = SrcPin(self.flat.pin_base + p);
-            pins.push(SrcPinRec {
-                id,
-                kind,
-                cell: None,
-                lib_pin: None,
-            });
-            attach(d.ports.net_of(PortId::new(p)), id, kind);
-        }
-        // A pin that drives only when alone drives a net that has no other driver, if it is
-        // the lowest of them; otherwise it is a sink.
-        let mut touched = Vec::new();
-        for (f, pin) in weak {
-            checkpoint(Some(job), "source.input.weak")?;
-            if nets[f].driver.is_none() {
-                nets[f].driver = Some(pin);
-            } else {
-                nets[f].sinks.push(pin);
-                touched.push(f);
-            }
-        }
-        for f in touched {
-            checkpoint(Some(job), "source.input.sort.before")?;
-            nets[f].sinks.sort_unstable();
-            checkpoint(Some(job), "source.input.sort.after")?;
-        }
-        let mut multiple = None;
-        for (n, &count) in drivers.iter().enumerate() {
-            checkpoint(Some(job), "source.input.driver")?;
-            if count > 1 {
-                multiple = Some(n);
-                break;
-            }
-        }
-        if let Some(n) = multiple {
-            let (a, b) = (nets[n].driver, second[n]);
-            let (Some(a), Some(b)) = (a, b) else {
-                return Err(Diagnostic::new(
-                    INVARIANT,
-                    "a net counts two drivers but has fewer",
-                ));
-            };
-            let more = if drivers[n] > 2 {
-                format!(" ({} drivers in all)", drivers[n])
-            } else {
-                String::new()
-            };
-            return Err(Diagnostic::new(
-                MULTI_DRIVER,
-                format!(
-                    "net `{}` has more than one driver: `{}` and `{}`{more}",
-                    Names::net(self, nets[n].name_id),
-                    self.pin_name(a),
-                    self.pin_name(b)
-                ),
-            ));
-        }
-        let mut cells = Vec::with_capacity(self.flat.cell_inst.len());
-        for &i in &self.flat.cell_inst {
-            checkpoint(Some(job), "source.input.cell")?;
-            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
-                unreachable!("a cell is an instance of a library cell")
-            };
-            cells.push(SrcCell {
-                model: CellModel::Lib(c),
-            });
-        }
-        job.charge(nets.len() as u64)?;
-        Ok(GraphInput { pins, nets, cells })
+        })
     }
 
     fn objects(&self) -> &dyn ObjectIndex {

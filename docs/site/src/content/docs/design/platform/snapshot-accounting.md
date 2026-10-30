@@ -19,7 +19,7 @@ An extension must explicitly opt in to cached accounting. Its retained allocatio
 
 ## Fresh container layouts
 
-`fresh_vec_layout` checks the requested array layout for a fresh exact reservation. `fresh_hash_map_layout` applies only to an empty standard-library `HashMap` reserved once, with no deletion, shrink, clone or later growth. Admitted packed-library and borrowed prepared-netlist construction use it. It does not cover arbitrary retained map walks. The compiler commit is `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`; supported targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. Other compiler/target identities and Miri refuse before reservation.
+`fresh_vec_layout` checks the requested array layout for a fresh exact reservation. `fresh_hash_map_layout` applies only to an empty standard-library `HashMap` reserved once, with no deletion, shrink, clone or later growth. Admitted packed-library, borrowed prepared-netlist and paired input construction use it. It does not cover arbitrary retained map walks. The compiler commit is `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`; supported targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. Other compiler/target identities and Miri refuse before reservation.
 
 The pinned standard library selects hashbrown 0.17.1 with default features disabled and `rustc-dep-of-std` enabled [@rust-std-hashbrown]. Its map layout selects bucket tiers, pads payload to the control alignment, and appends one control byte per bucket plus one extra control group [@hashbrown-017-layout]. Control groups on the supported targets are 8 or 16 bytes [@hashbrown-017-groups]. The helper takes the maximum requested size and alignment over both source configurations, including their different small-item minimum tiers. This is a conservative union: application target features do not identify the features used to build the installed standard library. Nonempty reservation has a different growth and overlap policy and is outside this helper's contract.
 
@@ -40,4 +40,21 @@ On `aarch64-apple-darwin`, separate processes measured their first main-thread `
 | 896 | 156680 | 17416 | 17416 |
 | 897 | 313352 | 34824 | 34824 |
 
-The layout gate and these measurements must be revisited when the compiler, standard-library dependency/configuration, control-group policy or packed/hierarchy record ownership changes. Requested sizes do not measure allocator rounding, fragmentation or RSS.
+The paired input's concrete outer map is `HashMap<LibCellId, HashMap<&str, (u16, PinDirection)>>`; its inner map borrows pin-name strings. A separate cold main-thread process measured zero heap bytes for first `RandomState` creation. Fresh reserve, insert-to-bound and drop measurements for both concrete layouts are:
+
+| Entries | Master map bytes | Pin-name map bytes |
+|---|---|---|
+| 0 | 0 | 0 |
+| 1, 3 | 236 | 108 |
+| 4, 7 | 464 | 208 |
+| 8, 14 | 920 | 408 |
+| 15, 16, 28 | 1832 | 808 |
+| 29, 56 | 3656 | 1608 |
+| 57, 112 | 7304 | 3208 |
+| 113 | 14600 | 6408 |
+| 896 | 58376 | 25608 |
+| 897 | 116744 | 51208 |
+
+Every probe is valid and ends with zero live bytes. Inserts add no allocation. Concrete input-vector records at the same counts reserve their exact array layouts. These are `aarch64-apple-darwin` measurements on the pinned compiler. The supported Linux implementations have source evidence, not runtime measurements here.
+
+The layout gate and these measurements must be revisited when the compiler, standard-library dependency/configuration, control-group policy or packed/hierarchy/input record ownership changes. Requested sizes do not measure allocator rounding, fragmentation or RSS.
