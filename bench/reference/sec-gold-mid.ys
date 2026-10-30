@@ -1,0 +1,26 @@
+# The gold side of the sign-off equivalence check (`cargo xtask bench sec`), first part: the RTL
+# as the reference, up to the clocking block. Design page:
+# design/frontend-and-synthesis/equivalence. The command fills every {field} and runs the script
+# with the pinned Yosys; sec-gold.ys continues from `{gold_mid}`.
+#
+#  - `write_rtlil {read_il}` writes the RTL as the reader hands it over; the command refuses it
+#    when a variable has any bit driven by a source with an x bit and is read (src/sec/readcheck.rs: `read_slang` drops the
+#    process of a register with an asynchronous reset and a constant false branch).
+#  - `proc; flatten` is the elaborated RTL form, no structural golden form (that one,
+#    bench/reference/golden.ys, exists for kepler-formal's Verilog parser only).
+#  - {clocking} is the clocking block of the design: sec-clock-multi.ys for a design with more
+#    than one clock (`clk2fflogic`, each clock a free input) and sec-clock-sync.ys for one clock
+#    (one step is one cycle). Both sides use the same block.
+#  - The public wires of `{gold_mid}` (names, ranges) are what the command pairs the registers of
+#    the netlist with (`model::register_wires`).
+read_verilog {icg_model}
+{gold_read}
+hierarchy -check -top {top}
+write_rtlil {read_il}
+proc
+flatten
+opt_clean
+memory_nordff
+{clocking}
+opt_clean
+write_rtlil {gold_mid}

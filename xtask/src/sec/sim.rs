@@ -12,13 +12,13 @@ use anyhow::{Context, Result, bail};
 /// A parsed binary AIGER 1.9 model (bad-state properties and constraints, no justice).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Aig {
-    inputs: usize,
+    pub(super) inputs: usize,
     /// Per latch: the next-state literal and the initial value (`0`, `1`, or `None` for free).
-    latches: Vec<(u32, Option<bool>)>,
-    bad: Vec<u32>,
-    constraints: Vec<u32>,
+    pub(super) latches: Vec<(u32, Option<bool>)>,
+    pub(super) bad: Vec<u32>,
+    pub(super) constraints: Vec<u32>,
     /// The AND gates in order: variable `inputs + latches + 1 + i` is `ands[i].0 & ands[i].1`.
-    ands: Vec<(u32, u32)>,
+    pub(super) ands: Vec<(u32, u32)>,
 }
 
 fn varint(bytes: &[u8], pos: &mut usize) -> Result<u32> {
@@ -190,6 +190,22 @@ impl Rng {
 }
 
 impl Aig {
+    /// The bad-state properties of a combinational model for the given inputs (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn eval_comb(&self, inputs: &[bool]) -> Vec<bool> {
+        let mut v = vec![false; 1 + self.inputs + self.latches.len() + self.ands.len()];
+        for (i, &x) in inputs.iter().enumerate() {
+            v[1 + i] = x;
+        }
+        let lit = |v: &[bool], l: u32| v[(l >> 1) as usize] ^ (l & 1 == 1);
+        let base = 1 + self.inputs + self.latches.len();
+        for (i, (a, b)) in self.ands.iter().enumerate() {
+            v[base + i] = lit(&v, *a) & lit(&v, *b);
+        }
+        self.bad.iter().map(|&b| lit(&v, b)).collect()
+    }
+
     /// The number of bad-state properties.
     #[cfg(test)]
     #[must_use]

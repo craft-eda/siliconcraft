@@ -127,6 +127,48 @@ pub fn ric3_portfolio(
     Ok(first)
 }
 
+/// The largest resident set of one process that this process has started and waited for, in MiB.
+#[must_use]
+#[allow(clippy::cast_precision_loss, reason = "a size in KiB, printed rounded")]
+pub fn peak_child_mib() -> f64 {
+    use nix::sys::resource::{UsageWho, getrusage};
+    getrusage(UsageWho::RUSAGE_CHILDREN).map_or(0.0, |u| u.max_rss() as f64 / 1024.0)
+}
+
+/// One run of one rIC3 engine (`kind` without its preprocessing, with `--cex`) on `aig` within
+/// `limit`; `None` when the limit passed. The preprocessing (`frts`, `scorr`) takes ten times as
+/// long as the search on these models. The model of a cone check has no latch and one bad-state property, so one engine
+/// decides it and the portfolio (which starts a worker per engine) is not needed. The result is
+/// what the output says and the output (the witness of a `SAT` is in it).
+///
+/// # Errors
+/// A tool that cannot start.
+pub fn ric3_engine(
+    ric3: &Path,
+    dir: &Path,
+    aig: &Path,
+    tag: &str,
+    limit: Duration,
+) -> Result<Option<(Ric3, String)>> {
+    let mut cmd = Command::new(ric3);
+    cmd.current_dir(dir)
+        .args(["check", "--ui", "false", "--cex"])
+        .arg(aig)
+        .args(["kind", "--preproc", "false"]);
+    let out = run_limited(
+        cmd,
+        &dir.join(format!("ric3-{tag}.out")),
+        &dir.join(format!("ric3-{tag}.err")),
+        limit,
+    )?;
+    let _ = std::fs::remove_file(dir.join(format!("ric3-{tag}.out")));
+    let _ = std::fs::remove_file(dir.join(format!("ric3-{tag}.err")));
+    Ok(match out.exit {
+        Exit::TimedOut => None,
+        Exit::Done(_) => Some((parse_ric3(&out.stdout, &out.stderr), out.stdout)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;

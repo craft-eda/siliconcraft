@@ -56,11 +56,16 @@ load_ff = 10.0
 # defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a
 # run, not a way to pass. `per_output_s` bounds one rIC3 run for a single output (these runs
 # list the failing outputs after the run for all outputs has failed), `jobs` is the number of
-# such runs at the same time.
+# such runs at the same time. The outputs are first proved by a register correspondence (src/sec/induct.rs):
+# `cone_jobs` combinational checks at the same time, `cone_group` goals in one check (a check that
+# fails is split), `cone_s` seconds for one check.
 [sec]
 timeout_s = 600
 per_output_s = 120
 jobs = 2
+cone_jobs = 12
+cone_group = 8
+cone_s = 30
 
 # A design lists its sources (relative to the workspace root, or to the nix input named by
 # `root`; `BENCH/` is `bench/frontend`) or names an entry of a frontend corpus manifest.

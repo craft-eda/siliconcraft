@@ -1,25 +1,21 @@
-# The gate side of the sign-off equivalence check (`cargo xtask bench sec`): the netlist with the
-# cell functions of the Liberty file. Design page: design/frontend-and-synthesis/equivalence.
-# The command fills every {field} and runs the script with the pinned Yosys.
+# The gate side of the sign-off equivalence check (`cargo xtask bench sec`), second part: the flat
+# netlist of sec-gate-flat.ys with the register wires that the command added. Design page:
+# design/frontend-and-synthesis/equivalence. The command fills every {field} and runs the script
+# with the pinned Yosys.
 #
-#  - `read_liberty -ignore_miss_func` turns the `function`, `ff` and `latch` groups of the
-#    library into logic. It skips the clock gate cells (their `statetable` is not read), so the
-#    hand-written model of the clock gate is read after it.
+#  - `{flat_il}` is `gate-flat.il` of sec-gate-flat.ys with, for each register of the RTL whose
+#    bits the netlist keeps in flops named `<register>_reg[<bit>]`, a wire of the name, range and
+#    bit order of the RTL register, wired to the Q nets of those flops (`model::register_wires`).
 #  - Every flop and latch without reset starts at a free value (`formalff -ff2anyinit`,
 #    `{gate_init}`), independent of the other side. The classification run starts them at 0
 #    (`setundef -zero -init`).
 #  - The netlist is not x-propagated: it has no x.
-#  - The Q nets of its flops and latches that carry a name of the RTL ({probe_select}) are made
-#    outputs, to be paired with the registers of gold (see sec-gold.ys). `gate_outputs` lists
-#    the outputs of the netlist before that. A bit of such a wire that nothing drives stays a free
-#    value (`setundef -undriven -anyseq`), never 0: a probe must not change the model.
-read_liberty -ignore_miss_func {lib}
-read_verilog -overwrite {icg_model}
-read_verilog {netlist}
-hierarchy -check -top {top}
-proc
-flatten
-opt_clean
+#  - The Q nets of its flops and latches that carry a name of the RTL ({probe_select}) and the
+#    register wires are made outputs, to be paired with the registers of gold (see sec-gold.ys).
+#    `gate_outputs` lists the outputs of the netlist before that. A bit of such a wire that
+#    nothing drives stays a free value (`setundef -undriven -anyseq`), never 0: a probe must not
+#    change the model.
+read_rtlil {flat_il}
 {clocking}
 {gate_init}
 chformal -assume -remove

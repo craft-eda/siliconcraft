@@ -1,0 +1,19 @@
+# The gate side of the sign-off equivalence check (`cargo xtask bench sec`), first part: the
+# netlist with the cell functions of the Liberty file, flat. Design page:
+# design/frontend-and-synthesis/equivalence. The command fills every {field} and runs the script
+# with the pinned Yosys.
+#
+#  - `read_liberty -ignore_miss_func` turns the `function`, `ff` and `latch` groups of the
+#    library into logic. It skips the clock gate cells (their `statetable` is not read), so the
+#    hand-written model of the clock gate is read after it.
+#  - The flat form keeps the instance names: the Q net of a flop named `<path>.<name>_reg[<bit>]`
+#    is the wire `<path>.<name>_reg[<bit>]`.Q. The command reads these names (the synthesis names
+#    a flop after the register bit it holds) and adds the register wires that sec-gate.ys reads.
+read_liberty -ignore_miss_func {lib}
+read_verilog -overwrite {icg_model}
+read_verilog {netlist}
+hierarchy -check -top {top}
+proc
+flatten
+opt_clean
+write_rtlil {flat_il}

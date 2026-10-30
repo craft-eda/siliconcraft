@@ -36,6 +36,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 mod clockcheck;
+mod induct;
 mod model;
 mod model_check;
 mod proc;
@@ -54,7 +55,9 @@ use verdict::Ric3;
 const CLOCK_MULTI: &str = include_str!("../../bench/reference/sec-clock-multi.ys");
 const CLOCK_SYNC: &str = include_str!("../../bench/reference/sec-clock-sync.ys");
 const GOLD: &str = include_str!("../../bench/reference/sec-gold.ys");
+const GOLD_MID: &str = include_str!("../../bench/reference/sec-gold-mid.ys");
 const GATE: &str = include_str!("../../bench/reference/sec-gate.ys");
+const GATE_FLAT: &str = include_str!("../../bench/reference/sec-gate-flat.ys");
 const TOP: &str = include_str!("../../bench/reference/sec-top.ys");
 
 /// Random simulation that drops state pairs: steps per run, runs and the seed.
@@ -72,6 +75,12 @@ pub struct Config {
     pub per_output_s: u64,
     /// The number of single output runs at the same time.
     pub jobs: usize,
+    /// The number of cone checks at the same time (`induct.rs`).
+    pub cone_jobs: usize,
+    /// The goals (outputs or state pairs) in one cone check; a group that fails is split.
+    pub cone_group: usize,
+    /// The time limit of one cone check, in seconds.
+    pub cone_s: u64,
 }
 
 /// Reads `[sec]` from the text of `bench/reference/synth.toml`.
@@ -84,7 +93,13 @@ pub fn load_config(text: &str) -> Result<Config> {
         sec: Config,
     }
     let f: File = toml::from_str(text).context("bad [sec] table")?;
-    if f.sec.jobs == 0 || f.sec.timeout_s == 0 || f.sec.per_output_s == 0 {
+    if f.sec.jobs == 0
+        || f.sec.timeout_s == 0
+        || f.sec.per_output_s == 0
+        || f.sec.cone_jobs == 0
+        || f.sec.cone_group == 0
+        || f.sec.cone_s == 0
+    {
         bail!("[sec] values must be positive");
     }
     Ok(f.sec)
@@ -132,13 +147,20 @@ pub struct Report {
     /// Why the run was refused, when it was.
     pub reason: Option<String>,
     pub seconds: f64,
+    /// The largest resident set of one process that the run started, in MiB.
+    pub peak_child_mib: f64,
 }
 
 impl Report {
     /// Prints the row, the reason per failing output (outputs of one port with the same result
     /// are one line) and the time.
     pub fn print(&self) {
-        println!("  {} ({:.1} s)", self.row.line(), self.seconds);
+        println!(
+            "  {} ({:.1} s, peak {:.0} MiB in one tool process)",
+            self.row.line(),
+            self.seconds,
+            self.peak_child_mib
+        );
         if let Some(r) = &self.reason {
             println!("  refused: {r}");
         }
@@ -239,6 +261,9 @@ struct Model {
     n_proof: usize,
     /// The output bit of each bad-state property, in property order.
     prop_output: Vec<usize>,
+    /// The ports of the state pairs that are cut points of the decomposition (wires that both
+    /// sides carry under the same name), not registers: the whole-model run leaves them out.
+    cuts: BTreeSet<String>,
 }
 
 impl Model {
@@ -316,6 +341,37 @@ fn yosys_run(
     }
 }
 
+/// A Yosys script to run: the text, the name of its files and the folder it runs in.
+type Script<'a> = Option<(String, &'a str, &'a Path)>;
+
+/// Runs up to two independent Yosys scripts at the same time. The inner `Err` is the refusal of
+/// the first script that failed.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "only the external runs overlap; the result does not depend on the order"
+)]
+fn yosys_both(
+    job: &Job,
+    a: &Script<'_>,
+    b: &Script<'_>,
+    clock: Clock,
+) -> Result<Result<(), String>> {
+    let run = |s: &Script<'_>| -> Result<Result<(), String>> {
+        match s {
+            Some((text, name, dir)) => yosys_run(job, text, name, dir, clock),
+            None => Ok(Ok(())),
+        }
+    };
+    let (ra, rb) = std::thread::scope(|sc| {
+        let h = sc.spawn(|| run(a));
+        let rb = run(b);
+        (h.join(), rb)
+    });
+    let ra = ra.map_err(|_| anyhow::anyhow!("a Yosys run panicked"))??;
+    let rb = rb?;
+    Ok(ra.and(rb))
+}
+
 /// The names in a `select -list o:*` file (`module/name` per line), without the module.
 fn listed_names(path: &Path) -> Result<Vec<String>> {
     Ok(std::fs::read_to_string(path)
@@ -374,23 +430,133 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
             &[("edge_map", path(&edge)), ("pre_il", path(pre_il))],
         )
     };
-    if !gold_il.exists() {
-        let script = model::fill(
-            GOLD,
-            &[
-                ("icg_model", path(&icg)),
-                ("gold_read", job.gold_read.clone()),
-                ("read_il", path(&gold_read_il)),
-                ("top", job.top.clone()),
-                ("clocking", clocking(&gold_pre)?),
-                ("gold_il", path(&gold_il)),
-                ("gold_outputs", path(&gold_outputs)),
-                ("probe_select", model::select_args(&names, &["_d", "_x"])),
-            ],
+    // The flat netlist and the RTL up to the clocking block, which are independent. The flops of
+    // the netlist that are named after register bits and the public wires of the RTL give the
+    // pairing of the registers.
+    let flat_il = job.work.join("gate-flat.il");
+    let gold_mid = job.work.join("gold-mid.il");
+    let flat_script: Script<'_> = if flat_il.exists() {
+        None
+    } else {
+        Some((
+            model::fill(
+                GATE_FLAT,
+                &[
+                    ("lib", path(&job.liberty)),
+                    ("icg_model", path(&icg)),
+                    ("netlist", path(&job.netlist)),
+                    ("top", job.top.clone()),
+                    ("flat_il", path(&flat_il)),
+                ],
+            )?,
+            "gate-flat",
+            &job.work,
+        ))
+    };
+    let mid_script: Script<'_> = if gold_mid.exists() {
+        None
+    } else {
+        Some((
+            model::fill(
+                GOLD_MID,
+                &[
+                    ("icg_model", path(&icg)),
+                    ("gold_read", job.gold_read.clone()),
+                    ("read_il", path(&gold_read_il)),
+                    ("top", job.top.clone()),
+                    ("clocking", clocking(&gold_pre)?),
+                    ("gold_mid", path(&gold_mid)),
+                ],
+            )?,
+            "gold-mid",
+            &job.work,
+        ))
+    };
+    if let Err(e) = yosys_both(job, &flat_script, &mid_script, clock)? {
+        return Ok(Err(e));
+    }
+    let flat_text = std::fs::read_to_string(&flat_il)
+        .with_context(|| format!("cannot read {}", flat_il.display()))?;
+    // The register wires of the netlist: the registers of the RTL that its flops hold.
+    let gold_mid_text = std::fs::read_to_string(&gold_mid)
+        .with_context(|| format!("cannot read {}", gold_mid.display()))?;
+    let wires = model::register_wires(
+        &flat_text,
+        &job.top,
+        &model::wire_shapes(&gold_mid_text, &job.top),
+    );
+    if matches!(init, Init::Free) {
+        println!(
+            "  registers: {} registers of the RTL are held in flops named after them ({} flop bits), {} flop names have no register of the RTL; {} more wires have the same name and range on both sides",
+            wires.names.len(),
+            wires.bits,
+            wires.unpaired,
+            wires.shared.len()
+        );
+    }
+    let mut probes = names.clone();
+    probes.extend(wires.names.iter().cloned());
+    // The cut points serve the decomposition, which a negative control skips: its model stays small
+    // so that the whole-model run has the time to find the difference.
+    let cuts: Vec<String> = if job.control {
+        Vec::new()
+    } else {
+        wires.shared.clone()
+    };
+    probes.extend(cuts.iter().cloned());
+    probes.sort();
+    probes.dedup();
+    let paired_il = job.work.join("gate-paired.il");
+    if !paired_il.exists() {
+        std::fs::write(
+            &paired_il,
+            model::insert_in_module(&flat_text, &job.top, &wires.rtlil),
         )?;
-        if let Err(e) = yosys_run(job, &script, "gold", &job.work, clock)? {
-            return Ok(Err(e));
-        }
+    }
+    let gate_il = dir.join("gate.il");
+    let gate_pre = dir.join("gate-clock.il");
+    let gate_outputs = dir.join("gate_outputs.txt");
+    // The x-propagated RTL and the clocked netlist, which are independent again.
+    let gold_script: Script<'_> = if gold_il.exists() {
+        None
+    } else {
+        Some((
+            model::fill(
+                GOLD,
+                &[
+                    ("gold_mid", path(&gold_mid)),
+                    ("top", job.top.clone()),
+                    ("gold_il", path(&gold_il)),
+                    ("gold_outputs", path(&gold_outputs)),
+                    ("probe_select", model::select_args(&probes, &["_d", "_x"])),
+                ],
+            )?,
+            "gold",
+            &job.work,
+        ))
+    };
+    let gate_script: Script<'_> = if gate_il.exists() {
+        None
+    } else {
+        Some((
+            model::fill(
+                GATE,
+                &[
+                    ("flat_il", path(&paired_il)),
+                    ("top", job.top.clone()),
+                    ("clocking", clocking(&gate_pre)?),
+                    ("gate_init", init.command().to_owned()),
+                    ("gate_il", path(&gate_il)),
+                    ("gate_outputs", path(&gate_outputs)),
+                    ("probe_select", model::select_args(&probes, &[""])),
+                ],
+            )?,
+            "gate",
+            &dir,
+        ))
+    };
+    if let Err(e) = yosys_both(job, &gold_script, &gate_script, clock)? {
+        return Ok(Err(e));
     }
     let unread = readcheck::x_driven_reads(
         &std::fs::read_to_string(&gold_read_il)
@@ -404,28 +570,6 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
         && let Some(why) = single_clock_refusal(job, "RTL", &gold_pre)?
     {
         return Ok(Err(why));
-    }
-    let gate_il = dir.join("gate.il");
-    let gate_pre = dir.join("gate-clock.il");
-    let gate_outputs = dir.join("gate_outputs.txt");
-    let script = model::fill(
-        GATE,
-        &[
-            ("lib", path(&job.liberty)),
-            ("icg_model", path(&icg)),
-            ("netlist", path(&job.netlist)),
-            ("top", job.top.clone()),
-            ("clocking", clocking(&gate_pre)?),
-            ("gate_init", init.command().to_owned()),
-            ("gate_il", path(&gate_il)),
-            ("gate_outputs", path(&gate_outputs)),
-            ("probe_select", model::select_args(&names, &[""])),
-        ],
-    )?;
-    if !gate_il.exists()
-        && let Err(e) = yosys_run(job, &script, "gate", &dir, clock)?
-    {
-        return Ok(Err(e));
     }
     if !job.multiclock
         && let Some(why) = single_clock_refusal(job, "netlist", &gate_pre)?
@@ -524,6 +668,7 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
         n_outputs,
         n_proof,
         prop_output: labels,
+        cuts: cuts.into_iter().collect(),
     }))
 }
 
@@ -674,6 +819,7 @@ fn without_props(model: &Model, props: &[usize], tag: &str) -> Result<Model> {
         n_outputs: model.n_outputs,
         n_proof: model.n_proof,
         prop_output,
+        cuts: model.cuts.clone(),
     })
 }
 
@@ -696,18 +842,24 @@ fn props_from(model: &Model, from: usize) -> Vec<usize> {
         .collect()
 }
 
-/// The names of at most eight state pairs, for the messages.
+/// The registers of the state pairs `props`, with the number of bits of each, for the messages
+/// (at most twelve registers).
 fn pair_names(model: &Model, props: &[usize]) -> String {
-    let mut names: Vec<String> = props
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for &p in props {
+        let port = model.bits[model.prop_output[p]].port.as_str();
+        match counts.last_mut() {
+            Some((last, n)) if *last == port => *n += 1,
+            _ => counts.push((port, 1)),
+        }
+    }
+    let mut names: Vec<String> = counts
         .iter()
-        .take(8)
-        .map(|&p| {
-            let b = &model.bits[model.prop_output[p]];
-            format!("{}[{}]", b.port, b.bit)
-        })
+        .take(12)
+        .map(|(port, n)| format!("{port} ({n})"))
         .collect();
-    if props.len() > 8 {
-        names.push("...".to_owned());
+    if counts.len() > 12 {
+        names.push(format!("... {} registers", counts.len()));
     }
     names.join(", ")
 }
@@ -1036,6 +1188,7 @@ fn refused(job: &Job, why: String, start: Instant) -> Report {
         failing: Vec::new(),
         reason: Some(why),
         seconds: start.elapsed().as_secs_f64(),
+        peak_child_mib: proc::peak_child_mib(),
     }
 }
 
@@ -1113,8 +1266,31 @@ pub fn run(job: &Job) -> Result<Report> {
             |m| split(&m, "z").map(|(proof, _)| Ok(proof)),
         )
     };
-    let (mut row, mut failing, reason) =
-        check(&job.name, &resets, free, &zero, &checker, job.control)?;
+    // The decomposed proof first: outputs it proves leave the whole-model run.
+    // A negative control wants the difference and the decomposition only proves, so it skips it.
+    let proved = if job.control {
+        BTreeSet::new()
+    } else {
+        decompose(job, &free, &resets, clock)?
+    };
+    let (mut row, mut failing, reason) = if proved.len() == free.n_outputs {
+        (SecRow::tally(&job.name, &[], false), Vec::new(), None)
+    } else {
+        let done = left_to_the_decomposition(&free, &proved);
+        let rest = without_props(&free, &done, "rest")?;
+        let (row, failing, reason) = check(&job.name, &resets, rest, &zero, &checker, job.control)?;
+        // An output the decomposition proved has no property in the model of the run.
+        let failing = failing
+            .into_iter()
+            .filter(|(b, _)| {
+                !free.bits[..free.n_outputs]
+                    .iter()
+                    .position(|x| x == b)
+                    .is_some_and(|i| proved.contains(&i))
+            })
+            .collect();
+        (row, failing, reason)
+    };
     if reason.is_none() {
         (row, failing) = settle(&job.name, &vac, &resets, &checker, &failing)?;
     }
@@ -1123,7 +1299,130 @@ pub fn run(job: &Job) -> Result<Report> {
         failing,
         reason,
         seconds: start.elapsed().as_secs_f64(),
+        peak_child_mib: proc::peak_child_mib(),
     })
+}
+
+/// The properties that the whole-model run does not get: the outputs that the decomposition
+/// proved and the cut points (they make the model larger and are no registers of the design).
+fn left_to_the_decomposition(model: &Model, proved: &BTreeSet<usize>) -> Vec<usize> {
+    (0..model.prop_output.len())
+        .filter(|&p| {
+            let o = model.prop_output[p];
+            proved.contains(&o)
+                || (o >= model.n_outputs && model.cuts.contains(&model.bits[o].port))
+        })
+        .collect()
+}
+
+/// The outputs (bit indices) that the register correspondence proves (`induct.rs`). The state
+/// pairs that random simulation refutes are not candidates.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall time is printed, not stored"
+)]
+fn decompose(
+    job: &Job,
+    free: &Model,
+    resets: &[model::Reset],
+    clock: Clock,
+) -> Result<BTreeSet<usize>> {
+    let begin = Instant::now();
+    let aig = sim::parse(&std::fs::read(&free.aig)?)?;
+    let mut candidates = pair_props(free, 0..free.prop_output.len());
+    let n0 = candidates.len();
+    let held = held_inputs(&free.aig, resets);
+    let refuted = aig.refuted(SIM_CYCLES, SIM_ROUNDS, SIM_SEED, &held);
+    let by_sim: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&p| refuted.get(p).copied().unwrap_or(false))
+        .collect();
+    let sim_set: BTreeSet<usize> = by_sim.iter().copied().collect();
+    candidates.retain(|p| !sim_set.contains(p));
+    let sim_dropped = n0 - candidates.len();
+    if !by_sim.is_empty() {
+        println!(
+            "  simulation refutes {} candidate pairs: {}",
+            by_sim.len(),
+            pair_names(free, &by_sim)
+        );
+    }
+    let dir = job.work.join("cones");
+    std::fs::create_dir_all(&dir)?;
+    // The decomposition may use two fifths of the time; the whole-model run gets the rest.
+    let cone_clock = Clock::new(clock.remaining() * 2 / 5);
+    let solve = induct::ric3_solver(
+        &job.ric3,
+        dir,
+        Duration::from_secs(job.config.cone_s),
+        cone_clock,
+    );
+    let expired = || cone_clock.remaining().is_zero();
+    let d = induct::decompose(
+        free,
+        &aig,
+        &candidates,
+        &solve,
+        induct::Settings {
+            jobs: job.config.cone_jobs,
+            group: job.config.cone_group,
+            expired: &expired,
+        },
+    );
+    let s = &d.stats;
+    println!(
+        "  decomposition: {} registers; {} candidate pairs, {} dropped by simulation, {} by the base, {} by the cone closure, {} by the step ({} rounds), {} kept",
+        s.latches,
+        s.pairs + sim_dropped,
+        sim_dropped,
+        s.pairs_base_dropped,
+        s.pairs_closure_dropped,
+        s.pairs_step_dropped,
+        s.rounds,
+        s.pairs_kept
+    );
+    println!(
+        "  decomposition: {} of {} outputs proved ({} fail the base, {} read registers that no kept pair covers, {} fail the step); {} cone checks ({} cached, {} without result) ({:.1} s)",
+        d.proved.len(),
+        s.outputs,
+        s.outputs_base_failed,
+        s.outputs_uncovered,
+        s.outputs_step_failed,
+        s.checks,
+        s.cached,
+        s.unknown,
+        begin.elapsed().as_secs_f64()
+    );
+    if !s.uncovered.is_empty() {
+        let map = std::fs::read_to_string(free.aig.with_extension("aim")).unwrap_or_default();
+        let names: std::collections::BTreeMap<usize, &str> = map
+            .lines()
+            .filter_map(|l| {
+                let mut t = l.split_whitespace();
+                (t.next()? == "latch").then_some(())?;
+                let idx = t.next()?.parse().ok()?;
+                t.next()?;
+                Some((idx, t.next()?))
+            })
+            .collect();
+        let list: Vec<String> = s
+            .uncovered
+            .iter()
+            .take(12)
+            .map(|(j, n)| {
+                format!(
+                    "{} ({n})",
+                    names.get(j).copied().unwrap_or("register of the RTL side")
+                )
+            })
+            .collect();
+        println!(
+            "  registers read by goals left out and covered by no pair (latch, goals): {}",
+            list.join(", ")
+        );
+    }
+    Ok(d.proved)
 }
 
 #[cfg(test)]
@@ -1198,6 +1497,7 @@ mod tests {
             n_outputs: no,
             n_proof: no + np,
             prop_output: props.iter().map(|p| p.0).collect(),
+            cuts: BTreeSet::new(),
         }
     }
 
@@ -1281,6 +1581,7 @@ mod tests {
             failing,
             reason: None,
             seconds: 0.0,
+            peak_child_mib: 0.0,
         };
         assert!(report.finish().unwrap_err().to_string().contains("timeout"));
     }
@@ -1318,6 +1619,7 @@ mod tests {
             failing,
             reason: None,
             seconds: 0.0,
+            peak_child_mib: 0.0,
         };
         assert!(
             report.finish().is_err(),
@@ -1597,6 +1899,9 @@ mod tests {
                 timeout_s: 1,
                 per_output_s: 1,
                 jobs: 1,
+                cone_jobs: 1,
+                cone_group: 4,
+                cone_s: 60,
             },
             multiclock,
             control: false,
@@ -1655,13 +1960,36 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_model_run_keeps_the_registers_and_the_unproved_outputs() {
+        let d = tempfile::tempdir().unwrap();
+        // Outputs 0 and 1, pairs r0 (a register) and r1 (a cut point).
+        let mut m = model_with(d.path(), "m.aig", 2, 2, &[(0, 0), (1, 0), (2, 0), (3, 0)]);
+        m.cuts.insert("r1".to_owned());
+        let proved = BTreeSet::from([0]);
+        assert_eq!(left_to_the_decomposition(&m, &proved), [0, 3]);
+    }
+
+    #[test]
     fn the_config_is_read_and_checked() {
-        let c = load_config("[other]\nx = 1\n[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 2\n")
-            .unwrap();
+        const CONE: &str = "cone_jobs = 3\ncone_group = 8\ncone_s = 9\n";
+        let c = load_config(&format!(
+            "[other]\nx = 1\n[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 2\n{CONE}"
+        ))
+        .unwrap();
         assert_eq!((c.timeout_s, c.per_output_s, c.jobs), (10, 5, 2));
-        assert!(load_config("[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 0\n").is_err());
+        assert_eq!((c.cone_jobs, c.cone_group, c.cone_s), (3, 8, 9));
+        assert!(load_config("[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 1\n").is_err());
         assert!(
-            load_config("[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 1\nextra = 1\n").is_err()
+            load_config(&format!(
+                "[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 0\n{CONE}"
+            ))
+            .is_err()
+        );
+        assert!(
+            load_config(&format!(
+                "[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 1\nextra = 1\n{CONE}"
+            ))
+            .is_err()
         );
         assert!(load_config("[x]\n").is_err());
     }

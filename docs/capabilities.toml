@@ -482,7 +482,7 @@ need = "Independent formal check"
 reference = "none"
 status = "in-progress"
 issues = [194, 522]
-note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`; cdc-fifo-gray is proved, ibex-small is not within the time limit; kepler-formal is a column that decides nothing"
+note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`; cdc-fifo-gray is proved, ibex-small has 168 of 428 outputs proved and 260 without a result within the time limit; kepler-formal is a column that decides nothing"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

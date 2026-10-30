@@ -715,7 +715,6 @@ year = 2000
 volume = "19(7)"
 pages = "814-819"
 doi = "10.1109/43.851997"
-uncited = true
 
 [houdini01]
 authors = ["Cormac Flanagan", "K. Rustan M. Leino"]
@@ -725,7 +724,6 @@ year = 2001
 pages = "500-517"
 doi = "10.1007/3-540-45251-6_29"
 url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
-uncited = true
 
 [lrat17]
 authors = [

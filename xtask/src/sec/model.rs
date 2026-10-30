@@ -113,6 +113,322 @@ pub fn wire_ranges(text: &str, module: &str) -> BTreeMap<String, (i64, bool)> {
     ranges
 }
 
+/// The declared shape of a public wire in an RTLIL text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireShape {
+    pub width: usize,
+    /// The index of the lowest bit.
+    pub offset: i64,
+    /// The range is ascending.
+    pub upto: bool,
+    /// The wire is a port of its module.
+    pub port: bool,
+}
+
+impl WireShape {
+    /// The same width, lowest index and direction of the range.
+    fn same_range(&self, other: &WireShape) -> bool {
+        (self.width, self.offset, self.upto) == (other.width, other.offset, other.upto)
+    }
+}
+
+/// The shape of every public wire of `module` in an RTLIL text.
+#[must_use]
+pub fn wire_shapes(text: &str, module: &str) -> BTreeMap<String, WireShape> {
+    let mut shapes = BTreeMap::new();
+    let mut current = "";
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("module ") {
+            current = rest.trim().trim_start_matches('\\');
+            continue;
+        }
+        if current != module || !t.starts_with("wire ") {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().skip(1).collect();
+        let Some(name) = words.last().filter(|n| n.starts_with('\\')) else {
+            continue;
+        };
+        let num = |key: &str| {
+            words
+                .windows(2)
+                .find(|w| w[0] == key)
+                .and_then(|w| w[1].parse::<i64>().ok())
+        };
+        shapes.insert(
+            name.trim_start_matches('\\').to_owned(),
+            WireShape {
+                width: num("width")
+                    .and_then(|w| usize::try_from(w).ok())
+                    .unwrap_or(1),
+                offset: num("offset").unwrap_or(0),
+                upto: words.contains(&"upto"),
+                port: words
+                    .iter()
+                    .any(|w| ["input", "output", "inout"].contains(w)),
+            },
+        );
+    }
+    shapes
+}
+
+/// The root of the class of `n` in a union-find over wire names.
+fn alias_root(parent: &mut BTreeMap<String, String>, n: &str) -> String {
+    let mut root = n.to_owned();
+    while let Some(p) = parent.get(&root) {
+        if *p == root {
+            break;
+        }
+        root = p.clone();
+    }
+    parent.entry(root.clone()).or_insert_with(|| root.clone());
+    root
+}
+
+/// The part of a flat wire name after its last `.`: the name of a pin inside a cell instance.
+fn last_part(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+/// The wires of `module` that are the same net as a port of the module: the wires that a
+/// module level `connect` joins, directly or through other wires, to a port. Making such a wire
+/// an output gives the net a second driver.
+fn port_aliased(
+    text: &str,
+    module: &str,
+    shapes: &BTreeMap<String, WireShape>,
+) -> BTreeSet<String> {
+    let mut parent: BTreeMap<String, String> = BTreeMap::new();
+    let mut current = "";
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("module ") {
+            current = rest.trim().trim_start_matches('\\');
+            continue;
+        }
+        if current != module {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("  connect ") else {
+            continue;
+        };
+        let names: Vec<&str> = rest
+            .split_whitespace()
+            .filter_map(|t| t.strip_prefix('\\'))
+            .collect();
+        if let Some((first, others)) = names.split_first() {
+            let a = alias_root(&mut parent, first);
+            for o in others {
+                let b = alias_root(&mut parent, o);
+                if a != b {
+                    parent.insert(b, a.clone());
+                }
+            }
+        }
+    }
+    let port_roots: BTreeSet<String> = shapes
+        .iter()
+        .filter(|(_, sh)| sh.port)
+        .map(|(n, _)| alias_root(&mut parent, n))
+        .collect();
+    let names: Vec<String> = parent.keys().cloned().collect();
+    names
+        .into_iter()
+        .filter(|n| {
+            let r = alias_root(&mut parent, n);
+            port_roots.contains(&r)
+        })
+        .collect()
+}
+
+/// The flops of a flat netlist that the synthesis named after a register bit: the register name
+/// (with its path), the indices of the bit (none for one bit; the array index first, then the
+/// bit) and the wire of the Q net, and the number of Q wires that name a register bit that cannot
+/// be read (more than two indices).
+fn flop_bits(have: &BTreeMap<String, WireShape>) -> (Vec<(String, Vec<i64>, String)>, usize) {
+    let mut bits = Vec::new();
+    let mut unpaired = 0;
+    'flops: for q in have.keys().filter(|n| last_part(n) == "Q") {
+        let mut stem = &q[..q.len() - 2];
+        let mut idx: Vec<i64> = Vec::new();
+        while let Some((rest, i)) = stem.strip_suffix(']').and_then(|b| b.rsplit_once('[')) {
+            let Ok(i) = i.parse::<i64>() else {
+                if stem.contains("_reg") {
+                    unpaired += 1;
+                }
+                continue 'flops;
+            };
+            idx.insert(0, i);
+            stem = rest;
+        }
+        // Not a register flop (a cell of a library module, a clock gate).
+        let Some(elem) = stem.strip_suffix("_reg") else {
+            continue;
+        };
+        if idx.len() > 2 {
+            unpaired += 1;
+            continue;
+        }
+        bits.push((elem.to_owned(), idx, q.clone()));
+    }
+    (bits, unpaired)
+}
+
+/// The registers of the RTL that the flops of a flat netlist hold, named by the synthesis after
+/// the register bit: the Q net of the flop `<register>_reg[<bit>]` (or `<register>_reg` for one
+/// bit) is the wire `<register>_reg[<bit>].Q` of the flat netlist `flat`. A register whose name is
+/// a public wire of the RTL side (`gold`, shapes from `wire_shapes`) with a range that holds the
+/// bit gets a wire of its name, range and bit order in the gate (`rtlil` is the text to add to
+/// the module). A register of the netlist that the RTL does not have under that name, a bit
+/// outside the range, a name with more than one index and a name that the netlist already
+/// uses are not paired, and a bit of the RTL register that no flop holds stays undriven.
+///
+/// The name of a clash ends in `_`: when the RTL has no register of the name, the name without
+/// that `_` is tried.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegisterWires {
+    /// The names of the added wires, sorted.
+    pub names: Vec<String>,
+    pub rtlil: String,
+    /// The flop bits that are wired to a register bit.
+    pub bits: usize,
+    /// Wires that both sides have under the same name and range, and that are no port: cut
+    /// points between the two designs (sorted).
+    pub shared: Vec<String>,
+    /// The flop Q wires that name a register the RTL does not have, or cannot be read.
+    pub unpaired: usize,
+}
+
+#[must_use]
+pub fn register_wires(
+    flat: &str,
+    module: &str,
+    gold: &BTreeMap<String, WireShape>,
+) -> RegisterWires {
+    let have = wire_shapes(flat, module);
+    let aliased = port_aliased(flat, module, &have);
+    let (bits, mut unpaired) = flop_bits(&have);
+    // register name -> (declared bit, q wire)
+    let mut regs: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    // register name -> (array index, bit, q wire), for a register of an unpacked array
+    let mut arrays: BTreeMap<String, Vec<(i64, i64, String)>> = BTreeMap::new();
+    for (elem, idx, q) in bits {
+        let by_name = |n: &str| gold.get(n).map(|_| n.to_owned());
+        let name = by_name(&elem).or_else(|| elem.strip_suffix('_').and_then(by_name));
+        match (name, idx.as_slice()) {
+            (Some(n), []) if !have.contains_key(&n) => {
+                let decl = gold[&n].offset;
+                regs.entry(n).or_default().push((decl, q));
+            }
+            (Some(n), [bit]) if !have.contains_key(&n) => {
+                regs.entry(n).or_default().push((*bit, q));
+            }
+            (Some(n), [e, bit]) if !have.contains_key(&n) => {
+                arrays.entry(n).or_default().push((*e, *bit, q));
+            }
+            _ => unpaired += 1,
+        }
+    }
+    // An unpacked array is one wire of the RTL side with element `e` in the bits from
+    // `e * element_width` on, `element_width` being the width divided by the number of elements
+    // (the greatest index, plus one). A guess: a wrong guess is a pair that does not hold, which
+    // the command finds and drops.
+    for (name, flops) in arrays {
+        let width = gold[&name].width;
+        let n_elems =
+            usize::try_from(flops.iter().map(|f| f.0).max().unwrap_or(0) + 1).unwrap_or(1);
+        if flops.iter().any(|f| f.0 < 0) || !width.is_multiple_of(n_elems) {
+            unpaired += flops.len();
+            continue;
+        }
+        let elem_w = i64::try_from(width / n_elems).unwrap_or(1);
+        for (e, bit, q) in flops {
+            if bit < 0 || bit >= elem_w {
+                unpaired += 1;
+                continue;
+            }
+            regs.entry(name.clone())
+                .or_default()
+                .push((gold[&name].offset + e * elem_w + bit, q));
+        }
+    }
+    let mut out = RegisterWires {
+        unpaired,
+        ..RegisterWires::default()
+    };
+    for (name, bits) in regs {
+        let shape = gold[&name];
+        let mut conns = String::new();
+        for (decl, q) in &bits {
+            let pos = if shape.upto {
+                shape.offset + i64::try_from(shape.width).unwrap_or(0) - 1 - decl
+            } else {
+                decl - shape.offset
+            };
+            let Ok(pos) = usize::try_from(pos) else {
+                out.unpaired += 1;
+                continue;
+            };
+            if pos >= shape.width {
+                out.unpaired += 1;
+                continue;
+            }
+            let _ = writeln!(conns, "  connect \\{name} [{pos}] \\{q}");
+            out.bits += 1;
+        }
+        if conns.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out.rtlil,
+            "  wire width {}{}{} \\{name}",
+            shape.width,
+            if shape.offset == 0 {
+                String::new()
+            } else {
+                format!(" offset {}", shape.offset)
+            },
+            if shape.upto { " upto" } else { "" },
+        );
+        out.rtlil.push_str(&conns);
+        out.names.push(name);
+    }
+    // Wires that carry the same name on both sides (the ports of the modules that the netlist
+    // keeps, nets that the synthesis did not rename): candidates for the same equality, which
+    // cut the proof at the module boundaries.
+    out.shared = have
+        .iter()
+        .filter(|(n, shape)| {
+            !shape.port
+                && !aliased.contains(*n)
+                && !n.contains('$')
+                && !["Q", "D", "IQ"].contains(&last_part(n))
+                && gold.get(*n).is_some_and(|g| !g.port && g.same_range(shape))
+        })
+        .map(|(n, _)| n.clone())
+        .collect();
+    out
+}
+
+/// `text` with `add` written inside `module`, before its closing `end`.
+#[must_use]
+pub fn insert_in_module(text: &str, module: &str, add: &str) -> String {
+    let mut out = String::with_capacity(text.len() + add.len());
+    let mut current = "";
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_end();
+        if let Some(rest) = t.strip_prefix("module ") {
+            current = rest.trim().trim_start_matches('\\');
+        } else if t == "end" && current == module && !done {
+            out.push_str(add);
+            done = true;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The wires that both texts declare with a different range. A state pair compares bit `i` of
 /// the vectors of the two sides, so it means the same register bit only when the declared index
 /// of bit `i` is the same on both sides; a wire in this list is not paired.
@@ -890,6 +1206,76 @@ endmodule\n";
         );
         assert_eq!(select_args(&names, &[""]), "w:a.b_q w:r?3? w:c");
         assert_eq!(select_args(&[], &["_d"]), "w:sc_no_such_wire");
+    }
+
+    #[test]
+    fn registers_are_wired_from_the_names_of_their_flops() {
+        let flat = "module \\top\n  wire \\a.q_reg[1].Q\n  wire \\a.q_reg[3].Q\n  wire \\a.r_reg.Q\n  \
+                    wire \\a.m_reg[0][1].Q\n  wire \\a.s__reg[5].Q\n  wire \\a.gone_reg[0].Q\n  \
+                    wire \\a.taken_reg[0].Q\n  wire \\a.taken\n  wire \\a.c_reg.IQ\nend\n";
+        let gold = wire_shapes(
+            "module \\top\n  wire width 4 \\a.q\n  wire \\a.r\n  wire width 2 offset 4 \\a.s\n  \
+             wire width 2 \\a.m\n  wire \\a.taken\nend\n",
+            "top",
+        );
+        let w = register_wires(flat, "top", &gold);
+        assert_eq!(w.names, ["a.m", "a.q", "a.r", "a.s"]);
+        assert_eq!(w.bits, 5);
+        // `gone` is not in the RTL, `taken` is a wire of the netlist already.
+        assert_eq!(w.unpaired, 2);
+        assert!(
+            w.rtlil
+                .contains("wire width 4 \\a.q\n  connect \\a.q [1] \\a.q_reg[1].Q\n")
+        );
+        assert!(w.rtlil.contains("connect \\a.q [3] \\a.q_reg[3].Q"));
+        assert!(
+            w.rtlil
+                .contains("wire width 2 offset 4 \\a.s\n  connect \\a.s [1] \\a.s__reg[5].Q")
+        );
+        assert!(
+            w.rtlil
+                .contains("wire width 1 \\a.r\n  connect \\a.r [0] \\a.r_reg.Q")
+        );
+        let text = insert_in_module(flat, "top", &w.rtlil);
+        assert!(text.trim_end().ends_with("end"));
+        assert!(text.find("connect \\a.q [1]").unwrap() > text.find("a.c_reg.IQ").unwrap());
+    }
+
+    #[test]
+    fn wires_with_the_same_name_and_range_on_both_sides_are_cut_points_except_ports() {
+        let flat = "module \\top\n  wire width 3 \\u.same\n  wire width 3 \\u.range\n  \
+                    wire width 2 \\u.only_gate\n  wire input 1 \\clk\n  wire output 2 \\q\n  \
+                    wire width 2 \\u.f_reg.Q\n  wire \\$auto$1\nend\n";
+        let gold = wire_shapes(
+            "module \\top\n  wire width 3 \\u.same\n  wire width 4 \\u.range\n  \
+             wire input 1 \\clk\n  wire output 2 \\q\n  wire width 2 \\u.f_reg.Q\nend\n",
+            "top",
+        );
+        let w = register_wires(flat, "top", &gold);
+        assert_eq!(w.shared, ["u.same"]);
+    }
+
+    #[test]
+    fn a_wire_that_is_the_net_of_a_port_is_not_a_cut_point() {
+        let flat = "module \\top\n  wire width 3 \\u.ok\n  wire width 3 \\u.in_alias\n  \
+                    wire width 3 \\u.in_alias2\n  wire width 3 input 1 \\in\n  \
+                    connect \\u.in_alias \\in\n  connect \\u.in_alias2 \\u.in_alias\nend\n";
+        let gold = wire_shapes(
+            "module \\top\n  wire width 3 \\u.ok\n  wire width 3 \\u.in_alias\n  \
+             wire width 3 \\u.in_alias2\nend\n",
+            "top",
+        );
+        let w = register_wires(flat, "top", &gold);
+        assert_eq!(w.shared, ["u.ok"]);
+    }
+
+    #[test]
+    fn a_descending_bit_of_an_ascending_register_is_placed_from_the_top() {
+        let flat = "module \\top\n  wire \\q_reg[0].Q\nend\n";
+        let gold = wire_shapes("module \\top\n  wire upto width 4 \\q\nend\n", "top");
+        let w = register_wires(flat, "top", &gold);
+        assert!(w.rtlil.contains("upto \\q"));
+        assert!(w.rtlil.contains("connect \\q [3] \\q_reg[0].Q"));
     }
 
     #[test]

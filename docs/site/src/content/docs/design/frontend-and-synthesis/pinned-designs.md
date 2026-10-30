@@ -77,9 +77,9 @@ The clock reaches the flops through the library clock gate of Ibex (2353 timed s
 | Design | Outputs | Proved | Differs | Vacuous | Undecided | `place.check` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | not run: `FLP0006` |
-| `ibex-small` | 428 | 117 | 16 | 0 | 295 | not run: `FLP0006` |
+| `ibex-small` | 428 | 168 | 0 | 0 | 260 | not run: `FLP0006` |
 
-`cdc-fifo-gray` is proved in 30 s. On `ibex-small` the sign-off finds a difference in `crash_dump_o[60]`, `crash_dump_o[147..=159]`, `double_fault_seen_o` and `core_sleep_o`, and decides nothing for 295 outputs within the 600 s limit. The set of outputs found to differ depends on how many single output runs finish within the limit (an earlier run on a more loaded host found `crash_dump_o[61]`, `double_fault_seen_o` and `core_sleep_o`). `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
+`cdc-fifo-gray` is proved in 2.3 s. On `ibex-small` the sign-off proves 168 outputs and decides nothing for 260 within the 600 s limit; no output differs. `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
 
 ### Equivalence
 
@@ -87,10 +87,10 @@ The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [E
 
 | Design | Outputs | Proved | Differs | Vacuous | Undecided | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | proved, 1.7 s |
-| `ibex-small` | 428 | 0 | 0 | 0 | 428 | timeout |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | proved, 2.3 s |
+| `ibex-small` | 428 | 168 | 0 | 0 | 260 | timeout |
 
-`cdc-fifo-gray` passes. `ibex-small` fails: no output has a result within the limit. No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for both designs.
+`cdc-fifo-gray` passes. `ibex-small` fails: 260 outputs have no result within the limit. No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for `cdc-fifo-gray` (6.2 s). For `ibex-small` it is not found within the limit at a load average of 220 (model building took 237 s of the 600 s), and the check does not claim it.
 
 kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
 
