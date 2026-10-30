@@ -79,8 +79,8 @@ The checker is the code of its authors at a pinned revision, built from nix inpu
 `sc_equiv_cert::certifaiger::judge` is a pure function of the accept pattern, the exit status and the two output streams. It reads the output of the pinned build only:
 
 - Accepted: exit status 0, the lines `safe` and `Certificate check passed`, a last line `valid witness`, exactly the nine checks above each with a solver result and a verified proof, nine `UNSATISFIABLE` and nine `VERIFIED` lines, no `SATISFIABLE` line and no failure line.
-- Rejected: exit status 1 and a failure line of the script (`Error: <check> check failed` or `Error: <check> proof check failed`). The checks named are the ones that failed. A forged witness fails with `Safety check failed`.
-- Refused: exit status 1 and the line the script prints when certifaiger itself fails (`certifaiger failed with exit code`), with the message of certifaiger (`Error reading witness ...`). A witness that cannot be read or is not a circuit the format allows is a rejection of the certificate.
+- Rejected: exit status 1 and a failure line of the script (`Error: <check> check failed` or `Error: <check> proof check failed`). The script prints the first form for every solver exit other than 20, a crash or a kill included, so the run also needs at least as many `s SATISFIABLE` lines as failed checks; otherwise it is not recognised. The checks named are the ones that failed. A forged witness fails with `Safety check failed`.
+- Refused: exit status 1, the line the script prints when certifaiger itself fails ending in `exit code 1`, and one of three messages of certifaiger about the witness: `Error reading witness '<file>': <why>`, `Error: witness '<file>' is not reencoded` and `Unmapped witness resets not stratified`. A witness that cannot be read or is not a circuit the format allows is a rejection of the certificate. The same failure about the model, a crash (exit code 134), a kill (137) and a write error (`Error writing`) are failures of the run, not a rejection: they are not recognised. File names in messages are reduced to their base names.
 - Bad exit: an exit status other than 0 and 1, or a signal.
 - Not recognised: everything else, including a normal exit without the accept pattern, a missing input file (`missing file <name>`) and an accept line that lacks one of its companions. It is never an accept.
 
@@ -95,7 +95,7 @@ The checker is the code of its authors at a pinned revision, built from nix inpu
 | Stopped at the time or memory limit | `EQV0010` |
 | Log or temporary directory cannot be written | `EQV0013` |
 | Output not recognised, or a stream cut at its cap | `EQV0014` |
-| Stopped by a cancellation | `EQV0015` |
+| Stopped by a cancellation | `EQV0015` (a cancelled job may also show the meter's `KRN0003` error for the same cancellation) |
 | Tool unavailable or digest differs | `EQV0008` (from the runner) |
 
 ## Temporary files and output

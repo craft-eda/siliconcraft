@@ -12,7 +12,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 ## Invariants
 
 - A worker is a pinned binary. Its blake3 digest is checked once per `Workers` set, before its first start (`WRK0003`).
-- The worker starts with a cleared environment plus `LC_ALL=C` and `TZ=UTC` (`Process::spawn_env` adds variables for the equivalence tools), in its own process group and in the job directory.
+- The worker starts with a cleared environment plus `LC_ALL=C` and `TZ=UTC` (`Process::spawn_env` adds variables for the equivalence tools and drops any entry named `LC_ALL` or `TZ`), in its own process group and in the job directory.
 - Budgets are semantic and placed by the exchange. Running out of one is `Outcome::Exhausted`, not an error. This crate never invents a budget.
 - The hang guard is wall-clock time and non-semantic. It fails the step (`WRK0103`) and never reaches a result.
 - Cancellation is polled. A cancelled job freezes and kills the process tree (the processes seen at a sample, through pidfds) and the process group, and returns `KRN0003`.

@@ -215,9 +215,23 @@ fn a_large_witness_dump_does_not_hide_the_failure() {
 
 #[test]
 fn each_stream_has_its_own_cap_and_the_message_names_it() {
+    // (a) One line over the line cap in a small output: not the total cap.
     let mut res = result("accept");
-    res.stdout.extend(std::iter::repeat_n(b'x', 5 << 20));
+    res.stdout.extend(std::iter::repeat_n(b'x', 70 << 10));
     res.stdout.push(b'\n');
+    assert!(res.stdout.len() < 4 << 20);
+    let r = run(res);
+    assert!(r.log.contains("standard output was cut"), "{}", r.log);
+    let e = r.err();
+    assert_eq!(e.code().as_str(), "EQV0014");
+    assert!(e.message.contains("standard output"), "{}", e.message);
+
+    // (b) More than the total cap in short lines: not the line cap.
+    let mut res = result("accept");
+    let line = format!("{}\n", "x".repeat(99));
+    while res.stdout.len() <= 5 << 20 {
+        res.stdout.extend_from_slice(line.as_bytes());
+    }
     let r = run(res);
     assert!(r.log.contains("standard output was cut"), "{}", r.log);
     let e = r.err();
@@ -317,4 +331,40 @@ fn unwritable_log_is_eqv0013() {
     assert_eq!(e.code().as_str(), "EQV0013");
     assert!(e.message.contains("checker.log"), "{}", e.message);
     assert!(!dir.path().join("checker-tmp").exists());
+}
+
+/// A runner whose captured standard output cannot be read: a directory sits at its path.
+struct Unreadable;
+
+impl Runner for Unreadable {
+    fn identify(&self, _: Tool) -> Result<ToolIdentity, Diagnostic> {
+        unreachable!()
+    }
+
+    fn run(&self, inv: &Invocation, _: &Limits) -> Result<ProcessResult, Diagnostic> {
+        if let Capture::File(p) = &inv.stdout {
+            std::fs::create_dir(p).unwrap();
+        }
+        Ok(result("accept"))
+    }
+}
+
+#[test]
+fn unreadable_captured_output_is_not_recognised_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("checker.log");
+    let m = dir.path().join("m.aig");
+    let e = check(&Unreadable, &m, &m, &log, &LIMITS).unwrap_err();
+    assert_eq!(e.code().as_str(), "EQV0014");
+    assert!(
+        e.message
+            .contains("cannot read the captured standard output"),
+        "{}",
+        e.message
+    );
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.starts_with("outcome: not recognised: cannot read"),
+        "{text}"
+    );
 }

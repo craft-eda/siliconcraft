@@ -77,7 +77,8 @@ impl Process {
     }
 
     /// Like [`Process::spawn`], with the variables of `env` set in addition to `LC_ALL=C` and
-    /// `TZ=UTC`. A variable of `env` with one of those names replaces it.
+    /// `TZ=UTC`. An entry of `env` named `LC_ALL` or `TZ` is dropped (a debug build panics), so
+    /// the two fixed variables always have their fixed values.
     ///
     /// # Errors
     ///
@@ -91,6 +92,10 @@ impl Process {
         stdout: File,
         stderr: File,
     ) -> std::io::Result<Process> {
+        debug_assert!(
+            env.iter().all(|(k, _)| k != "LC_ALL" && k != "TZ"),
+            "LC_ALL and TZ are fixed"
+        );
         let child = Command::new(program)
             .args(args)
             .current_dir(cwd)
@@ -98,7 +103,11 @@ impl Process {
             .env_clear()
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(
+                env.iter()
+                    .filter(|(k, _)| k != "LC_ALL" && k != "TZ")
+                    .map(|(k, v)| (k, v)),
+            )
             .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -542,6 +551,26 @@ mod tests {
         assert!(a.len() >= 2, "{a:?}");
         assert_eq!(a, b);
         p.kill();
+    }
+
+    /// The two fixed variables cannot be replaced through `spawn_env`.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "LC_ALL and TZ are fixed")]
+    fn spawn_env_refuses_the_fixed_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("o")).unwrap();
+        let err = File::create(dir.path().join("e")).unwrap();
+        let env = [(OsString::from("TZ"), OsString::from("X"))];
+        let _ = Process::spawn_env(
+            Path::new("/bin/true"),
+            ["x"; 0],
+            &env,
+            dir.path(),
+            None,
+            out,
+            err,
+        );
     }
 
     use std::os::unix::fs::PermissionsExt;

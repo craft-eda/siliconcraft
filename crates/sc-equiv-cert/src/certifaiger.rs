@@ -234,10 +234,11 @@ struct Scan {
     sat_failed: BTreeSet<Obligation>,
     proof_failed: BTreeSet<Obligation>,
     other_errors: Vec<String>,
-    /// `certifaiger failed with exit code N`: the tool refused the witness.
+    /// The script line `certifaiger failed with exit code N)`: the tool exited non-zero.
     refusal: Option<String>,
-    /// The line `Error reading witness ...` that comes with it.
-    read_error: Option<String>,
+    /// Why certifaiger exited, from its own message: whether it is about the witness (as
+    /// opposed to the model) and the message with file names reduced to base names.
+    reason: Option<(bool, String)>,
     safe: bool,
     passed: bool,
     valid_last: bool,
@@ -257,6 +258,11 @@ impl Scan {
             self.sat_failed.insert(Obligation::from_name(n));
         } else if text.starts_with("certifaiger failed with exit code") {
             self.refusal = Some(text.trim_end_matches(')').to_owned());
+        } else if text.starts_with("Error writing ") {
+            self.other_errors.push(format!(
+                "Error writing {}",
+                base(text.trim_start_matches("Error writing "))
+            ));
         } else if let Some(p) = text.strip_prefix("missing file ") {
             self.other_errors.push(format!("missing file {}", base(p)));
         } else {
@@ -264,9 +270,42 @@ impl Scan {
         }
     }
 
+    /// Reads a message of certifaiger itself. Returns true if `line` is one.
+    fn certifaiger_message(&mut self, line: &str) -> bool {
+        let line = line.trim_end();
+        let found = if let Some(rest) = line.strip_prefix("Error reading ") {
+            // `Error reading witness '<path>': <why>`
+            let (kind, rest) = rest.split_once(" '").unwrap_or(("?", rest));
+            rest.split_once("': ").map(|(p, why)| {
+                (
+                    kind == "witness",
+                    format!("Error reading {kind} '{}': {why}", base(p)),
+                )
+            })
+        } else if let Some(rest) = line.strip_prefix("Error: ") {
+            // `Error: witness '<path>' is not reencoded`
+            let (kind, rest) = rest.split_once(" '").unwrap_or(("?", rest));
+            rest.strip_suffix("' is not reencoded").map(|p| {
+                (
+                    kind == "witness",
+                    format!("Error: {kind} '{}' is not reencoded", base(p)),
+                )
+            })
+        } else if line == "Unmapped witness resets not stratified" {
+            Some((true, line.to_owned()))
+        } else {
+            None
+        };
+        if let Some(f) = found {
+            self.reason.get_or_insert(f);
+            true
+        } else {
+            false
+        }
+    }
+
     fn stdout_line(&mut self, line: &str) {
-        if line.starts_with("Error reading ") {
-            self.read_error.get_or_insert_with(|| line.to_owned());
+        if self.certifaiger_message(line) {
         } else if let Some(t) = error_text(line) {
             self.error(t);
         } else if let Some(n) = line.strip_prefix("Checking ").filter(|n| is_name(n)) {
@@ -317,10 +356,11 @@ pub fn judge(expect: &Expect, exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -
         .find(|l| !l.is_empty())
         .is_some_and(|l| tagged(l, "valid witness"));
     for line in err.lines() {
-        if line.starts_with("Error reading ") {
-            scan.read_error.get_or_insert_with(|| line.to_owned());
+        if scan.certifaiger_message(line) {
         } else if let Some(t) = error_text(line) {
             scan.error(t);
+        } else if line.starts_with("Error writing ") {
+            scan.error(line);
         }
     }
 
@@ -385,15 +425,16 @@ fn decide(
         return unknown(format!("the checker reported an error: {first}"));
     }
     if let Some(refusal) = &scan.refusal {
-        return if code == expect.fail_exit {
-            CertOutcome::Refused(match &scan.read_error {
-                Some(r) => format!("{r}; {refusal}"),
-                None => refusal.clone(),
-            })
-        } else {
-            unknown(format!(
-                "the checker refused the witness but the exit status is {code}"
-            ))
+        // Only the three messages about the witness, with exit status 1 on both the script
+        // and certifaiger, are a refusal of the certificate. A model that cannot be read, a
+        // crash (134), a kill (137) and a write error are failures of the run.
+        let exit_1 = refusal.ends_with("exit code 1");
+        return match &scan.reason {
+            Some((true, why)) if code == expect.fail_exit && exit_1 => {
+                CertOutcome::Refused(format!("{why}; {refusal}"))
+            }
+            Some((_, why)) => unknown(format!("the checker failed: {why}; {refusal}")),
+            None => unknown(format!("the checker failed: {refusal}")),
         };
     }
     let failed: BTreeSet<Obligation> = scan
@@ -403,6 +444,15 @@ fn decide(
         .cloned()
         .collect();
     if !failed.is_empty() {
+        // `Error: X check failed` is printed for every solver exit other than 20: a crash or
+        // a kill looks the same. A failed check needs the SAT answer of the solver.
+        if scan.sat < scan.sat_failed.len() {
+            return unknown(format!(
+                "{} checks failed but the solver answered SATISFIABLE {} times",
+                scan.sat_failed.len(),
+                scan.sat
+            ));
+        }
         return if code == expect.fail_exit {
             CertOutcome::Rejected {
                 failed: failed.into_iter().collect(),

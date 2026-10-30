@@ -215,7 +215,101 @@ fn a_witness_the_checker_cannot_read_is_refused_with_its_message() {
     // The same output with another exit status is not a refusal.
     let (_, o, e) = fx("refuse-cyclic");
     let r = run(Some(0), &o, &e);
-    assert!(unknown_text(&r).contains("refused the witness but the exit status is 0"));
+    assert!(unknown_text(&r).contains("the checker failed: Error reading witness 'cyclic.aag'"));
+}
+
+const REFUSAL_1: &str = ".check_unsat-wrapped: Error: certifaiger failed with exit code 1)\n";
+
+#[test]
+fn only_a_witness_the_checker_refuses_is_a_rejection() {
+    let refused = |err: &str| run(Some(1), "", err).outcome;
+    // The three messages about the witness, with the script line.
+    for (msg, needle) in [
+        (
+            "Error reading witness 'w.aag': bad\n",
+            "Error reading witness 'w.aag': bad",
+        ),
+        (
+            "Error: witness 'w.aag' is not reencoded\n",
+            "witness 'w.aag' is not reencoded",
+        ),
+        (
+            "Unmapped witness resets not stratified\n",
+            "Unmapped witness resets not stratified",
+        ),
+    ] {
+        match refused(&format!("{msg}{REFUSAL_1}")) {
+            CertOutcome::Refused(m) => assert!(m.contains(needle), "{m}"),
+            other => panic!("{msg}: {other:?}"),
+        }
+    }
+    // The model cannot be read, or is not reencoded: our input, not the certificate.
+    for msg in [
+        "Error reading model 'm.aag': bad\n",
+        "Error: model 'm.aag' is not reencoded\n",
+    ] {
+        match refused(&format!("{msg}{REFUSAL_1}")) {
+            CertOutcome::Unknown(m) => assert!(m.contains("model 'm.aag'"), "{m}"),
+            other => panic!("{msg}: {other:?}"),
+        }
+    }
+    // A crash and a kill of certifaiger.
+    for code in ["134", "137"] {
+        let line = format!(
+            "Error reading witness 'w.aag': x\n.check_unsat-wrapped: Error: certifaiger failed with exit code {code})\n"
+        );
+        match refused(&line) {
+            CertOutcome::Unknown(m) => assert!(m.contains(&format!("exit code {code}")), "{m}"),
+            other => panic!("{code}: {other:?}"),
+        }
+        // Also without any message of certifaiger.
+        let only =
+            format!(".check_unsat-wrapped: Error: certifaiger failed with exit code {code})\n");
+        assert!(matches!(refused(&only), CertOutcome::Unknown(_)));
+    }
+    // A full disk.
+    match refused(&format!("Error writing /tmp/x/check.aig\n{REFUSAL_1}")) {
+        CertOutcome::Unknown(m) => assert!(m.contains("Error writing check.aig"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // The refusal line alone.
+    assert!(matches!(refused(REFUSAL_1), CertOutcome::Unknown(_)));
+}
+
+#[test]
+fn messages_name_files_by_base_name() {
+    let err = format!("Error reading witness '/home/u/run/equiv/w.aig': bad line\n{REFUSAL_1}");
+    match run(Some(1), "", &err).outcome {
+        CertOutcome::Refused(m) => {
+            assert!(m.contains("'w.aig': bad line"), "{m}");
+            assert!(!m.contains('/'), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let err = format!("Error: witness '/a/b/w.aig' is not reencoded\n{REFUSAL_1}");
+    match run(Some(1), "", &err).outcome {
+        CertOutcome::Refused(m) => assert!(!m.contains('/'), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_check_without_the_sat_answer_is_not_a_rejection() {
+    // A solver that was killed or crashed makes the script print the same failure line.
+    let (e, out, err) = fx("reject-safety");
+    assert_eq!(
+        run(e, &out, &err).outcome,
+        CertOutcome::Rejected {
+            failed: vec![Obligation::Safety]
+        }
+    );
+    let without = out.replace("s SATISFIABLE", "s UNKNOWN");
+    let r = run(e, &without, &err);
+    assert!(
+        unknown_text(&r).contains("1 checks failed but the solver answered SATISFIABLE 0 times"),
+        "{:?}",
+        r.outcome
+    );
 }
 
 #[test]

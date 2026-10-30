@@ -157,9 +157,12 @@ pub fn check(
 
     // Truncation is decided before the output is judged and before the log is written.
     let (stdout, out_cut) = read_stdout(&stdout_file).map_err(|e| {
-        let d = io_diag("read the output of the checker in", &stdout_file, &e);
-        early(format!("outcome: not recognised: {}\n", d.message));
-        d
+        let why = format!("cannot read the captured standard output: {e}");
+        early(format!("outcome: not recognised: {why}\n"));
+        Diagnostic::new(
+            EQV0014,
+            format!("the certificate checker output is not recognised: {why}"),
+        )
     })?;
     let cut = if out_cut {
         Some(format!(
