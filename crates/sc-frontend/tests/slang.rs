@@ -225,7 +225,11 @@ fn the_notes_of_the_options_have_their_own_codes() {
 /// stays a slang warning (`RTL0402`).
 #[test]
 fn the_unknown_condition_warning_has_its_own_code() {
-    for (name, code) in [("UnknownCondition", "RTL0422"), ("IntBoolConv", "RTL0402")] {
+    for (name, code) in [
+        ("UnknownCondition", "RTL0422"),
+        ("UnknownToTwoState", "RTL0423"),
+        ("IntBoolConv", "RTL0402"),
+    ] {
         let mut ex = good_exchange();
         ex.diags.push(SlangDiag {
             severity: DiagSeverity::Warning,

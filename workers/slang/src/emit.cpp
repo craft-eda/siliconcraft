@@ -597,8 +597,16 @@ private:
     void addWarning(const char* name, std::string msg, const Sp& sp);
     // The warning `UnknownCondition` for a condition of an `if` that is x or z (IEEE 1800-2023
     // 12.4, 27.5), once for each place and text.
-    void warnUnknownCondition(const Expression& cond, const char* what);
+    void warnUnknownConditions(const std::vector<const Expression*>& conds, const char* what,
+                               bool generate);
     void warnGenerateConditions(const Scope& scope);
+    // The warning `UnknownToTwoState` (IEEE 1800-2023 6.11.2).
+    void warnTwoStateValue(const Type& target, const Expression& init, const Scope& scope,
+                           const std::string& subject);
+    void warnTwoStateScope(const Scope& scope);
+    void warnTwoStateAssign(const AssignmentExpression& a);
+    std::optional<SVInt> evalIn(const Scope& scope, const Expression& e);
+    bool twoStateUnitsDone_ = false;
     std::string diagsJson();
 
     Compilation& comp_;
@@ -1615,9 +1623,12 @@ uint32_t Emitter::emitUnary(const UnaryExpression& u, const Expression& e) {
                  *ty});
 }
 
+static std::string trimmedText(const Expression& e);
+
 uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
     if (a.isLValueArg()) return lvalueArg(a);
+    warnTwoStateAssign(a);
     if (a.timingControl) {
         const TimingControl& t = *a.timingControl;
         uint32_t use = intraUse(t, spanOf(t.sourceRange));
@@ -2572,7 +2583,11 @@ uint32_t Emitter::stmt(const Statement& s) {
         auto& c = s.as<ConditionalStatement>();
         for (auto& cond : c.conditions)
             if (cond.pattern) return unsupStmt(useAttr("pattern:if", sp), sp);
-        for (auto& cond : c.conditions) warnUnknownCondition(*cond.expr, "`if`");
+        {
+            std::vector<const Expression*> conds;
+            for (auto& cond : c.conditions) conds.push_back(cond.expr);
+            warnUnknownConditions(conds, "`if`", false);
+        }
         uint32_t cnd = exprRoot(*c.conditions[0].expr);
         uint32_t one = bitsType(1, false, false);
         for (size_t i = 1; i < c.conditions.size(); i++) {
@@ -3692,6 +3707,7 @@ void Emitter::emitMember(const Symbol& s, const std::string& prefix) {
         strength("drive1", s1);
         if (a.kind != ExpressionKind::Assignment) return;
         auto& as = a.as<AssignmentExpression>();
+        warnTwoStateAssign(as);
         poison_ = -1;
         uint32_t lhs = exprLhs(as.left());
         uint32_t rhs = assignRhs(as.left(), as.right());
@@ -3760,6 +3776,12 @@ std::string Emitter::emitModule(uint32_t index) {
         declared.push_back(&s);
     };
     warnGenerateConditions(body);
+    warnTwoStateScope(body);
+    if (!twoStateUnitsDone_) {
+        twoStateUnitsDone_ = true;
+        for (auto* p : comp_.getPackages()) warnTwoStateScope(*p);
+        for (auto* u : comp_.getCompilationUnits()) warnTwoStateScope(*u);
+    }
     walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
         if (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) {
             declare(s, prefix + escName(s.name));
@@ -4005,41 +4027,165 @@ void Emitter::addWarning(const char* name, std::string msg, const Sp& sp) {
     diags_.push_back(std::move(x));
 }
 
-void Emitter::warnUnknownCondition(const Expression& cond, const char* what) {
-    if (!cond.type->isIntegral() || !constTree(cond)) return;
-    auto v = tryEval(cond);
+static std::string trimmedText(const Expression& e) {
+    std::string text;
+    if (e.syntax) text = e.syntax->toString();
+    auto b = text.find_first_not_of(" \t\r\n");
+    auto t = text.find_last_not_of(" \t\r\n");
+    return b == std::string::npos ? std::string() : text.substr(b, t - b + 1);
+}
+
+namespace {
+// The parameters that an expression reads.
+struct ParamReads : ASTVisitor<ParamReads, VisitFlags::Expressions> {
+    std::vector<const NamedValueExpression*> hits;
+    void handle(const NamedValueExpression& n) {
+        if (n.symbol.kind == SymbolKind::Parameter) hits.push_back(&n);
+    }
+    // The z and x bits of the right side of a wildcard comparison and of the set of `inside`
+    // are wildcards (IEEE 1800-2023 11.4.6, 11.4.13), not unknown values.
+    void handle(const InsideExpression& e) { e.left().visit(*this); }
+    void handle(const BinaryExpression& e) {
+        e.left().visit(*this);
+        if (e.op != BinaryOperator::WildcardEquality && e.op != BinaryOperator::WildcardInequality)
+            e.right().visit(*this);
+    }
+};
+} // namespace
+
+std::optional<SVInt> Emitter::evalIn(const Scope& scope, const Expression& e) {
+    if (!e.type->isIntegral()) return std::nullopt;
+    ASTContext c(scope, LookupLocation::max);
+    EvalContext ec(c);
+    ConstantValue cv = e.eval(ec);
+    if (!cv.isInteger()) return std::nullopt;
+    return cv.integer();
+}
+
+void Emitter::warnUnknownConditions(const std::vector<const Expression*>& conds, const char* what,
+                                    bool generate) {
+    const char* clause = generate ? "27.5" : "12.4";
+    struct Leaf {
+        const Expression* e;
+        std::optional<SVInt> v;
+    };
+    std::vector<Leaf> leaves;
+    for (auto* c : conds) {
+        std::optional<SVInt> v;
+        if (c->type->isIntegral() && (generate || constTree(*c))) v = tryEval(*c);
+        // The conditions of `&&&` join as a logical and: a known 0 decides it.
+        if (v) {
+            auto r = v->reductionOr();
+            if (!r.isUnknown() && !bool(r)) return;
+        }
+        leaves.push_back({c, std::move(v)});
+    }
     // The truth of a value is the reduction or of its bits: a known 1 bit makes it true, so
     // only a value with no known 1 bit and an x or z bit is unknown.
-    if (!v || !v->hasUnknown() || !v->reductionOr().isUnknown()) return;
-    std::string text;
-    if (cond.syntax) text = cond.syntax->toString();
-    auto b = text.find_first_not_of(" \t\r\n");
-    auto e = text.find_last_not_of(" \t\r\n");
-    text = b == std::string::npos ? std::string() : text.substr(b, e - b + 1);
-    const Expression* inner = &cond;
-    while (inner->kind == ExpressionKind::Conversion) inner = &inner->as<ConversionExpression>().operand();
-    std::string subject = "the condition `" + text + "`";
-    if (inner->kind == ExpressionKind::NamedValue &&
-        inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
-        subject = "the parameter `" + text + "`";
-    addWarning("UnknownCondition",
-               subject + " of this " + what + " is " + v->toString(LiteralBase::Binary) +
-                   ", an unknown value, so the condition is false and the else branch is taken "
-                   "(IEEE 1800-2023 " + (std::string(what) == "`if`" ? "12.4" : "27.5") + ")",
-               spanOf(cond.sourceRange));
+    for (auto& l : leaves) {
+        if (!l.v || !l.v->hasUnknown() || !l.v->reductionOr().isUnknown()) continue;
+        std::string text = trimmedText(*l.e);
+        const Expression* inner = l.e;
+        while (inner->kind == ExpressionKind::Conversion)
+            inner = &inner->as<ConversionExpression>().operand();
+        std::string subject = "the condition `" + text + "`";
+        if (inner->kind == ExpressionKind::NamedValue &&
+            inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
+            subject = "the parameter `" + text + "`";
+        addWarning("UnknownCondition",
+                   subject + " of this " + what + " is " + l.v->toString(LiteralBase::Binary) +
+                       ", an unknown value, so the condition is false and the else branch is "
+                       "taken (IEEE 1800-2023 " + clause + ")",
+                   spanOf(l.e->sourceRange));
+        return;
+    }
+    // A condition that is not a constant but reads a parameter with an unknown value.
+    for (auto& l : leaves) {
+        if (l.v) continue;
+        ParamReads pr;
+        l.e->visit(pr);
+        for (auto* n : pr.hits) {
+            auto& val = n->symbol.as<ParameterSymbol>().getValue();
+            if (!val.isInteger() || !val.integer().hasUnknown()) continue;
+            addWarning("UnknownCondition",
+                       "the condition `" + trimmedText(*l.e) + "` of this " + what +
+                           " reads the parameter `" + trimmedText(*n) + "` = " +
+                           val.integer().toString(LiteralBase::Binary) +
+                           ", an unknown value; the condition is not folded, so the unknown bits "
+                           "are don't-cares in the lowered logic, where IEEE 1800-2023 " + clause +
+                           " takes an unknown condition as false",
+                       spanOf(l.e->sourceRange));
+        }
+    }
 }
 
 void Emitter::warnGenerateConditions(const Scope& scope) {
+    // The branches of one construct share a construct index. A condition after a branch that
+    // is instantiated (`else if`) is never evaluated.
+    std::set<uint32_t> decided;
     for (auto& m : scope.members()) {
         if (m.kind == SymbolKind::GenerateBlock) {
             auto& g = m.as<GenerateBlockSymbol>();
-            if (g.branchKind == GenerateBranchKind::IfTrue && g.conditionExpression)
-                warnUnknownCondition(*g.conditionExpression, "generate `if`");
+            if (g.branchKind == GenerateBranchKind::IfTrue && g.conditionExpression &&
+                !decided.count(g.constructIndex))
+                warnUnknownConditions({g.conditionExpression}, "generate `if`", true);
             // A branch that is not taken has no members, and one that is taken is walked.
-            if (!g.isUninstantiated) warnGenerateConditions(g);
+            if (!g.isUninstantiated) {
+                decided.insert(g.constructIndex);
+                warnGenerateConditions(g);
+            }
         } else if (m.kind == SymbolKind::GenerateBlockArray) {
             for (auto* g : m.as<GenerateBlockArraySymbol>().entries)
                 if (!g->isUninstantiated) warnGenerateConditions(*g);
+        }
+    }
+}
+
+// IEEE 1800-2023 6.11.2: a value with x or z bits that is converted to a two-state type has
+// 0 for those bits. `init` is the value that the object takes; the conversions around it are
+// looked through.
+void Emitter::warnTwoStateValue(const Type& target, const Expression& init, const Scope& scope,
+                                const std::string& subject) {
+    const Type& t = target.getCanonicalType();
+    if (!t.isIntegral() || t.isFourState()) return;
+    const Expression* in = &init;
+    while (in->kind == ExpressionKind::Conversion)
+        in = &in->as<ConversionExpression>().operand();
+    if (!in->type->isIntegral() || !in->type->isFourState() || !constTree(*in)) return;
+    auto v = evalIn(scope, *in);
+    if (!v || !v->hasUnknown()) return;
+    addWarning("UnknownToTwoState",
+               subject + " takes the unknown value " + v->toString(LiteralBase::Binary) +
+                   "; its unknown bits become 0 (IEEE 1800-2023 6.11.2)",
+               spanOf(in->sourceRange));
+}
+
+void Emitter::warnTwoStateAssign(const AssignmentExpression& a) {
+    if (a.isCompound() || !ctx_) return;
+    warnTwoStateValue(*a.left().type, a.right(), *ctx_->scope,
+                      "the assignment to the two-state `" + trimmedText(a.left()) + "`");
+}
+
+void Emitter::warnTwoStateScope(const Scope& scope) {
+    for (auto& m : scope.members()) {
+        if (m.kind == SymbolKind::Parameter) {
+            auto& p = m.as<ParameterSymbol>();
+            if (auto* i = p.getInitializer())
+                warnTwoStateValue(p.getType(), *i, scope,
+                                  std::string("the two-state ") +
+                                      (p.isOverridden() ? "overridden parameter `" : "parameter `") +
+                                      std::string(p.name) + "`");
+        } else if (m.kind == SymbolKind::Variable) {
+            auto& v = m.as<VariableSymbol>();
+            if (auto* i = v.getInitializer())
+                warnTwoStateValue(v.getType(), *i, scope,
+                                  "the two-state variable `" + std::string(v.name) + "`");
+        } else if (m.kind == SymbolKind::GenerateBlock) {
+            auto& g = m.as<GenerateBlockSymbol>();
+            if (!g.isUninstantiated) warnTwoStateScope(g);
+        } else if (m.kind == SymbolKind::GenerateBlockArray) {
+            for (auto* g : m.as<GenerateBlockArraySymbol>().entries)
+                if (!g->isUninstantiated) warnTwoStateScope(*g);
         }
     }
 }

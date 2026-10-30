@@ -246,10 +246,12 @@ and `UnsupportedByWorker` (a node that has no form in the exchange and no row). 
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.
 
-The worker adds one warning of its own, `UnknownCondition`: the condition of an `if` statement or of a
-generate `if` is a constant with no known 1 bit and an x or z bit (the parameter or the expression, its
-value and the kind of `if` are in the message, the span is the condition). The exchange holds only the
-branch that is taken, which is the `else` branch (IEEE 1800-2023 12.4, 27.5).
+The worker adds two warnings of its own. `UnknownCondition`: the condition of an `if` statement or of a
+generate `if` is a constant with no known 1 bit and an x or z bit, or a condition that is not a constant
+reads a parameter with x or z bits (the parameter or the expression, its value and the kind of `if` are
+in the message, the span is the condition); the exchange holds only the branch that is taken, which is
+the `else` branch (IEEE 1800-2023 12.4, 27.5). `UnknownToTwoState`: a value with x or z bits becomes a
+two-state parameter, variable or assignment target and its unknown bits are 0 (IEEE 1800-2023 6.11.2).
 
 # Request
 

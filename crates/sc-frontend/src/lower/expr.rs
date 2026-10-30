@@ -1105,16 +1105,53 @@ pub(crate) fn z_const(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(true)
 }
 
-/// The truth of expression `e` when it is a constant with an x or z bit, as a condition: true
-/// when a bit is a known 1, else false (IEEE 1800-2023 12.4: an x or z condition takes the
-/// `else` branch; 27.5 for a generate `if`). `None` for any other expression.
+/// The truth of expression `e` as a condition when it is constants joined by `&&` (the
+/// conditions of `&&&`) and one of them has an x or z bit: a known 1 bit makes a constant
+/// true, a constant with no known 1 bit and an x or z bit is x, and the conjunction is false
+/// when a constant is 0, else x (false as a condition) when one is x (IEEE 1800-2023 12.4,
+/// 11.4.7). `None` when an operand is not a constant or no operand has an x or z bit.
 pub(crate) fn unknown_cond(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
-    Ok(cval(cx, e)?.filter(CVal::has_xz).map(|c| {
-        c.v.iter()
-            .zip(&c.x)
-            .zip(&c.z)
-            .any(|((v, x), z)| v & !x & !z != 0)
-    }))
+    let mut stack = vec![e];
+    let mut leaves = Vec::new();
+    while let Some(cur) = stack.pop() {
+        match node(cx, cur)? {
+            Expr::Binary {
+                op: BinOp::Land,
+                a,
+                b,
+                ..
+            } => {
+                stack.push(*b);
+                stack.push(*a);
+            }
+            _ => leaves.push(cur),
+        }
+    }
+    let (mut any_xz, mut false_leaf, mut x_leaf) = (false, false, false);
+    for l in leaves {
+        let Some(c) = cval(cx, l)? else {
+            return Ok(None);
+        };
+        let known_one =
+            c.v.iter()
+                .zip(&c.x)
+                .zip(&c.z)
+                .any(|((v, x), z)| v & !x & !z != 0);
+        any_xz |= c.has_xz();
+        if known_one {
+            continue;
+        }
+        if c.has_xz() {
+            x_leaf = true;
+        } else {
+            false_leaf = true;
+        }
+    }
+    Ok(if any_xz {
+        Some(!false_leaf && !x_leaf)
+    } else {
+        None
+    })
 }
 
 fn has_xz(cx: &Cx<'_>, e: u32) -> R<bool> {

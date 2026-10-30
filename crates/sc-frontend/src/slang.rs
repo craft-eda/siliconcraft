@@ -9,7 +9,7 @@ use crate::codes::{
     CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, COND_UNKNOWN, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
     IFACE_IN_IFACE, IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
     SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, SYNTHESIS_DEFINE_APPLIED,
-    TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, USE_BEFORE_DECLARE, WORKER_CANNOT,
+    TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, UNKNOWN_TWO_STATE, USE_BEFORE_DECLARE, WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, SlangOptions, bundle};
@@ -153,6 +153,7 @@ fn error_code(name: &str) -> sc_api::diag::Code {
 fn warning_code(name: &str) -> sc_api::diag::Code {
     match name {
         "UnknownCondition" => COND_UNKNOWN,
+        "UnknownToTwoState" => UNKNOWN_TWO_STATE,
         _ => SLANG_WARNING,
     }
 }

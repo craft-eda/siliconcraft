@@ -1,0 +1,16 @@
+sc.word 1
+module "two_state_child" {
+  %0 = input "a" : i1 loc "two_state_x.sv" 342..343
+  %1 = not %0 : i1 loc "two_state_x.sv" 388..390
+  output "y" %1 loc "two_state_x.sv" 362..363
+}
+module "two_state_x" {
+  %0 = input "a" : i1 loc "two_state_x.sv" 478..479
+  %1 = const 0x0 : i1 loc "two_state_x.sv" 657..661
+  %2 = dontcare : i1 loc "two_state_x.sv" 745..749
+  %3 = and %2, %0 : i1 loc "two_state_x.sv" 745..753
+  %4 = inst "two_state_child" "u" (%0) : i1 loc "two_state_x.sv" 703..725
+  output "y_child" %4 loc "two_state_x.sv" 498..505
+  output "y_free" %3 loc "two_state_x.sv" 524..530
+  output "q" %1 loc "two_state_x.sv" 549..550
+}

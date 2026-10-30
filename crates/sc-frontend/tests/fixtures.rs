@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 176] = [
+const CASES: [&str; 178] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -24,6 +24,7 @@ const CASES: [&str; 176] = [
     "cond_const_arms",
     "cond_dead_arm",
     "cond_defined_if",
+    "cond_unknown_compound",
     "cond_unknown_if",
     "cond_unknown_ternary",
     "const_xz",
@@ -182,6 +183,7 @@ const CASES: [&str; 176] = [
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
+    "two_state_x",
     "type_param_nested",
     "type_param_structs",
     "type_param_widths",
@@ -1238,6 +1240,90 @@ fn an_unknown_if_condition_is_warned_at_the_condition() {
     }
     for case in ["cond_unknown_ternary", "cond_defined_if"] {
         assert!(diag(case, "UnknownCondition").is_none(), "{case}");
+    }
+}
+
+/// The messages of the warnings that the worker raises under `name`, with their spans, in order.
+fn warnings(case: &str, name: &str) -> Vec<(String, (u32, u32))> {
+    fixture(case)
+        .diags
+        .into_iter()
+        .filter(|d| d.name == name)
+        .map(|d| {
+            let s = d.span.expect("span");
+            (d.msg, (s.start, s.end))
+        })
+        .collect()
+}
+
+/// A condition that reads an unknown parameter is warned (`en && Cfg`); `&&&` joins its
+/// conditions (a known 0 decides, an x operand makes the condition false); an else-if generate
+/// condition that is never evaluated raises nothing; a generate condition that is not a plain
+/// constant tree is warned; a parameter that reaches a condition through a variable is not.
+#[test]
+fn conditions_that_read_an_unknown_parameter_are_warned_where_they_can_be_seen() {
+    let src = fs::read_to_string(crate_dir().join("tests/rtl/cond_unknown_compound.sv")).unwrap();
+    let at = |needle: &str, skip: usize, len: usize| {
+        let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
+        (p, p + u32::try_from(len).unwrap())
+    };
+    let w = warnings("cond_unknown_compound", "UnknownCondition");
+    let want = [
+        (
+            "the condition `en && Cfg` of this `if` reads the parameter `Cfg` = 1'bx, an unknown \
+             value; the condition is not folded, so the unknown bits are don't-cares in the \
+             lowered logic, where IEEE 1800-2023 12.4 takes an unknown condition as false",
+            at("if (en && Cfg)", 4, 9),
+        ),
+        (
+            "the parameter `Cfg` of this `if` is 1'bx, an unknown value, so the condition is \
+             false and the else branch is taken (IEEE 1800-2023 12.4)",
+            at("if (Cfg &&& 1'b1)", 4, 3),
+        ),
+        (
+            "the condition `Cfg inside {1'b1}` of this generate `if` is 1'bx, an unknown value, \
+             so the condition is false and the else branch is taken (IEEE 1800-2023 27.5)",
+            at("if (Cfg inside", 4, 17),
+        ),
+    ];
+    assert_eq!(w.len(), want.len(), "{w:?}");
+    for (got, (msg, span)) in w.iter().zip(want) {
+        assert_eq!((got.0.as_str(), got.1), (msg, span));
+    }
+}
+
+/// A value with x or z bits that becomes a two-state object is warned with the object, the
+/// value and the place of the value: a parameter of a package, a local parameter, a variable
+/// with an initial value, an assignment and a parameter that an instance overrides. A
+/// four-state parameter or variable raises nothing.
+#[test]
+fn an_unknown_value_converted_to_a_two_state_object_is_warned() {
+    let src = fs::read_to_string(crate_dir().join("tests/rtl/two_state_x.sv")).unwrap();
+    let at = |needle: &str, skip: usize| {
+        let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
+        (p, p + 4)
+    };
+    let tail = "takes the unknown value 1'bx; its unknown bits become 0 (IEEE 1800-2023 6.11.2)";
+    let want = [
+        ("the two-state parameter `K`", at("K = 1'bX", 4)),
+        ("the two-state parameter `L`", at("L = 1'bX", 4)),
+        ("the two-state variable `v`", at("v = 1'bx", 4)),
+        ("the assignment to the two-state `q`", at("q = 1'bx", 4)),
+        ("the two-state overridden parameter `P`", at(".P(1'bx)", 3)),
+    ];
+    let w = warnings("two_state_x", "UnknownToTwoState");
+    assert_eq!(w.len(), want.len(), "{w:?}");
+    for (got, (subject, span)) in w.iter().zip(want) {
+        assert_eq!(got.0, format!("{subject} {tail}"));
+        assert_eq!(got.1, span, "{subject}");
+    }
+    // Nothing else reads x into a two-state object: the cases of the conditions raise none.
+    for case in [
+        "cond_unknown_if",
+        "cond_unknown_compound",
+        "cond_defined_if",
+    ] {
+        assert!(warnings(case, "UnknownToTwoState").is_empty(), "{case}");
     }
 }
 

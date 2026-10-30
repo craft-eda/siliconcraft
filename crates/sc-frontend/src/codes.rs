@@ -268,6 +268,8 @@ pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
 pub const IFACE_IN_IFACE: Code = Code::error("RTL0421");
 /// The condition of an `if` or a generate `if` is x or z.
 pub const COND_UNKNOWN: Code = Code::warning("RTL0422");
+/// A value with x or z bits is converted to a two-state type.
+pub const UNKNOWN_TWO_STATE: Code = Code::warning("RTL0423");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1002,7 +1004,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: COND_UNKNOWN,
         summary: "condition of an if is x or z",
-        explanation: "The condition of an `if` statement or of a generate `if` is a constant whose truth value is unknown: it has no bit that is 1 and at least one x or z bit, as a parameter set to `1'bx` has. IEEE 1800-2023 evaluates such a condition as false, so the `else` branch is taken (12.4 for a statement, 27.5 for a generate construct, which uses its constant expression the same way), and the frontend does the same. The configuration of the design is then chosen by an unknown value, which is rarely meant. The message names the parameter or the condition expression, its value and the kind of `if`; the location is the condition. A conditional expression `c ? a : b` with an unknown condition is another rule (11.4.11 merges the two operands) and raises nothing here. Give the parameter a defined value. Severity: warning.",
+        explanation: "The condition of an `if` statement or of a generate `if` is a constant whose truth value is unknown (it has no bit that is 1 and at least one x or z bit, as a parameter set to `1'bx` has), or a condition that is not a constant reads a parameter with such a value. In the first case IEEE 1800-2023 evaluates the condition as false, so the `else` branch is taken (12.4 for a statement, 27.5 for a generate construct, which uses its constant expression the same way), and the frontend does the same; the conditions of `&&&` are joined by a logical and first, so a condition that another one decides (`1'b0 &&& P`) raises nothing. In the second case (`en && P`) the frontend does not fold the condition, so the unknown bits are don't-cares in the lowered logic, not the false of the standard. The configuration of the design is then chosen by an unknown value, which is rarely meant. The message names the parameter or the condition expression, its value and the kind of `if`; the location is the condition. A conditional expression `c ? a : b` with an unknown condition is another rule (11.4.11 merges the two operands) and raises nothing. Give the parameter a defined value. Severity: warning.",
+    },
+    CodeInfo {
+        code: UNKNOWN_TWO_STATE,
+        summary: "unknown value converted to a two-state type",
+        explanation: "A parameter, a variable or an assignment target of a two-state type (`bit`, `int`, `byte`, `shortint`, `longint`) takes a constant value with x or z bits, as in `localparam bit P = 1'bx;`. IEEE 1800-2023 6.11.2 converts the unknown bits to 0, so the object is defined and a later condition on it is not unknown. The message names the object, the original value and what it is (a parameter, an overridden parameter, a variable or an assignment); the location is the value. The worker raises it for the declaration of a parameter or variable in a module, package or compilation unit (an override of a parameter included) and for an assignment; a local variable of a procedure that is declared with an initial value is not checked. A parameter or variable of a four-state type (`logic`, `reg`, `integer`) keeps the unknown value and raises nothing here. Declare the object four-state, or give it a defined value. Severity: warning.",
     },
     CodeInfo {
         code: DUP_VAR_NAME,
@@ -1179,6 +1186,7 @@ mod tests {
             (IFACE_OF_IFACE, "error"),
             (IFACE_IN_IFACE, "error"),
             (COND_UNKNOWN, "warning"),
+            (UNKNOWN_TWO_STATE, "warning"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),
