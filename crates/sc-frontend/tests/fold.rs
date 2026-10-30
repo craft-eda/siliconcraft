@@ -639,7 +639,11 @@ fn a_write_guarded_by_a_loop_net_that_stores_the_same_value_is_no_loop() {
 fn merged_field(hi_too: bool) -> Exchange {
     use sc_frontend::exchange::model::Expr;
     let mut b = ExBuilder::new();
-    let (t1, t2, t4) = (b.bits(1, false, false), b.bits(2, false, false), b.bits(4, false, false));
+    let (t1, t2, t4) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(4, false, false),
+    );
     let mut m = b.module("core");
     let d = m.input("d", t4);
     let x = m.input("x", t1);
@@ -648,7 +652,13 @@ fn merged_field(hi_too: bool) -> Exchange {
     let stall = m.var("stall", VarKind::Wire, t1);
     let valid = m.var("valid", VarKind::Wire, t1);
     let member = |m: &mut ModBuilder<'_>, base: u32, lo: u32, width: u32, ty: u32| {
-        m.expr(Expr::Member { base, lo, width, ty, span: span() })
+        m.expr(Expr::Member {
+            base,
+            lo,
+            width,
+            ty,
+            span: span(),
+        })
     };
     let (lr, rd) = (m.refv(r), m.refv(d));
     let first = m.stmt_assign(lr, rd, false);

@@ -247,7 +247,10 @@ fn root_bit(
             cache.insert(key, root);
         }
     }
-    cache.get(&(v0.raw(), j0)).copied().unwrap_or((v0.raw(), j0))
+    cache
+        .get(&(v0.raw(), j0))
+        .copied()
+        .unwrap_or((v0.raw(), j0))
 }
 
 type Span3 = Option<(String, u32, u32)>;
