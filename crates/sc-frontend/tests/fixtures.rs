@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 170] = [
+const CASES: [&str; 171] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -94,6 +94,7 @@ const CASES: [&str; 170] = [
     "library_cell",
     "library_params",
     "loop_dynamic_bound",
+    "loop_struct_bound",
     "loop_unbounded",
     "loops",
     "ops_arith",

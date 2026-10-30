@@ -144,6 +144,7 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(i) => match node(cx, i)? {
+                _ if cx.known_expr.contains_key(&i) => vals.push(cx.known_expr[&i]),
                 Expr::Const { .. } => match cval(cx, i)?.as_ref().and_then(from_cval) {
                     Some(k) => vals.push(k),
                     None => return Ok(None),
@@ -273,10 +274,10 @@ fn reads_known(cx: &Cx<'_>, e: u32) -> R<bool> {
     let mut todo = vec![e];
     while let Some(i) = todo.pop() {
         let n = node(cx, i)?;
-        if let Expr::Ref { var, .. } = n {
-            if cx.known.contains_key(var) {
-                return Ok(true);
-            }
+        if let Expr::Ref { var, .. } = n
+            && cx.known.contains_key(var)
+        {
+            return Ok(true);
         }
         todo.extend(expr_kids(cx, n));
     }
@@ -894,6 +895,65 @@ pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
         }
     }
     vals.get(&v).copied()
+}
+
+/// Bits `lo` to `lo + width` (at most 128) of value `v` when they come from one constant of any
+/// width: the value is looked through slices, extensions and the parts of a concatenation. The
+/// constant struct that a subroutine takes as an argument is such a value.
+pub(crate) fn const_slice(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Option<u128> {
+    if width > WIDE {
+        return None;
+    }
+    let ir = &*cx.ir;
+    let (mut cur, mut lo) = (v, lo);
+    loop {
+        let op = ir.value_op(cur);
+        let args = ir.op_args(op);
+        match ir.op_kind(op) {
+            OpKind::Const => {
+                let bits = ir.const_bits(op);
+                if u64::from(lo) + u64::from(width) > u64::from(bits.width()) {
+                    return None;
+                }
+                let mut out = 0u128;
+                for j in 0..width {
+                    if bits.bit(lo + j) {
+                        out |= 1u128 << j;
+                    }
+                }
+                return Some(out);
+            }
+            OpKind::Slice => {
+                lo += ir.op_attr(op)[0];
+                cur = *args.first()?;
+            }
+            OpKind::Zext => {
+                let a = *args.first()?;
+                if u64::from(lo) + u64::from(width) > u64::from(ir.value_width(a)) {
+                    return None;
+                }
+                cur = a;
+            }
+            OpKind::Concat => {
+                // The first operand is the most significant.
+                let mut at = 0u32;
+                let mut found = None;
+                for a in args.iter().rev() {
+                    let w = ir.value_width(*a);
+                    if lo >= at && u64::from(lo) + u64::from(width) <= u64::from(at) + u64::from(w)
+                    {
+                        found = Some((*a, lo - at));
+                        break;
+                    }
+                    at += w;
+                }
+                let (a, l) = found?;
+                cur = a;
+                lo = l;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// A constant of `width` bits, wrapped.

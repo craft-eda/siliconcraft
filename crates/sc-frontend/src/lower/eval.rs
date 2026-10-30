@@ -163,6 +163,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             opts: &OPTS,
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(

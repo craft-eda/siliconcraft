@@ -319,6 +319,7 @@ impl Run<'_> {
             opts: self.opts,
             layouts: self.layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let folded_before = cx.fold.folded();
         let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();

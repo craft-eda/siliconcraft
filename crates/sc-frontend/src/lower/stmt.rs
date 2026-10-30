@@ -37,11 +37,12 @@ use super::Cx;
 use super::Reads;
 use super::expr::expr;
 use super::expr::support::{
-    LoopBound, case_hit, case_range_hit, compound, const_cone, const_of, const_value, covers_all,
-    emit_op, expr_kids, expr_node, expr_span, four_state_sel, kval, loop_bound, packed_type,
-    slice_value, static_hit, static_range_hit, sx, truth_value, value_width,
+    KConst, LoopBound, case_hit, case_range_hit, compound, const_cone, const_of, const_slice,
+    const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel, kval,
+    loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
+    value_width,
 };
-use super::expr::{BitSel, Extent, Level};
+use super::expr::{BitSel, Extent, Level, static_window};
 use super::lvalue::{Target, targets};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
@@ -327,12 +328,12 @@ impl Env<'_> {
 
 impl Reads for Env<'_> {
     fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
-        if self.subst && lo == 0 {
-            if let Some(k) = cx.known.get(&var).copied() {
-                if k.width == width {
-                    return const_value(cx, k.width, k.bits, span);
-                }
-            }
+        if self.subst
+            && lo == 0
+            && let Some(k) = cx.known.get(&var).copied()
+            && k.width == width
+        {
+            return const_value(cx, k.width, k.bits, span);
         }
         let hi = lo + width;
         let st = self.st;
@@ -651,6 +652,7 @@ impl<'e> Exec<'e> {
     /// lowering.
     fn set_known(&self, cx: &mut Cx<'_>, roots: &[u32]) -> R<()> {
         cx.known.clear();
+        cx.known_expr.clear();
         if self.st.ctl.is_empty() {
             return Ok(());
         }
@@ -660,6 +662,38 @@ impl<'e> Exec<'e> {
                     cx.known.insert(var, *k);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The selects of `roots` that read bits of a variable and are known constants on the live
+    /// paths, for [`kval`]: a field of a struct that was passed to a subroutine as a constant
+    /// is one, though the struct is wider than a known variable may be. Only bits that every
+    /// path assigned count.
+    fn set_known_fields(&self, cx: &mut Cx<'_>, roots: &[u32]) -> R<()> {
+        let mut stack: Vec<u32> = roots.to_vec();
+        while let Some(i) = stack.pop() {
+            let e = expr_node(cx, i)?;
+            if let Some((var, lo, width, signed)) = static_window(cx, i)? {
+                let segs = self.st.cur.overlap(var, lo, lo + width);
+                if let [sg] = segs.as_slice()
+                    && sg.lo <= lo
+                    && sg.hi >= lo + width
+                    && sg.asg == Cond::Always
+                    && let Some(bits) = const_slice(cx, sg.value, lo - sg.lo, width)
+                {
+                    cx.known_expr.insert(
+                        i,
+                        KConst {
+                            width,
+                            signed,
+                            bits,
+                        },
+                    );
+                }
+                continue;
+            }
+            stack.extend(expr_kids(cx, e));
         }
         Ok(())
     }
@@ -1630,8 +1664,10 @@ impl<'e> Exec<'e> {
                     return Ok(());
                 };
                 self.set_known(cx, &[roots[0]])?;
+                self.set_known_fields(cx, &[roots[0]])?;
                 let k = kval(cx, roots[0]);
                 cx.known.clear();
+                cx.known_expr.clear();
                 let Some(k) = k? else {
                     return Err(error(
                         cx,
@@ -1950,8 +1986,8 @@ impl<'e> Exec<'e> {
 
     /// The truth of the condition `e` of a loop as ops that are not a constant. With `subst`
     /// (a bounded loop) the known constants stand for the reads of their variables: the value
-    /// only matters on the live paths, where the constants hold, because the result is ANDed
-    /// with `live`.
+    /// only matters on the live paths, where the constants hold, because the result is
+    /// combined with `live` by `and`.
     fn lowered_cond(&mut self, cx: &mut Cx<'_>, e: u32, subst: bool) -> R<Cond> {
         self.set_known(cx, &[e])?;
         let v = {
@@ -1974,12 +2010,14 @@ impl<'e> Exec<'e> {
     /// nothing, also not to the loop variables). A loop with no static bound is `RTL0210`.
     fn loop_condition(&mut self, cx: &mut Cx<'_>, e: u32) -> R<bool> {
         self.set_known(cx, &[e])?;
+        self.set_known_fields(cx, &[e])?;
         let known = kval(cx, e);
         let bound = match &known {
             Ok(None) => loop_bound(cx, e),
             _ => Ok(LoopBound::Bounded),
         };
         cx.known.clear();
+        cx.known_expr.clear();
         if let Some(k) = known? {
             return Ok(k.bits != 0);
         }

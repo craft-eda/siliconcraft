@@ -111,6 +111,9 @@ pub(crate) struct Cx<'a> {
     /// their values: loop variables and other variables that statements have set to a constant.
     /// Empty outside a procedure. A select with an index made of them is a constant window.
     pub known: BTreeMap<u32, KnownVal>,
+    /// Selects of a variable (a field of a struct argument) that are known constants for the
+    /// expression that is being evaluated, by expression index.
+    pub known_expr: BTreeMap<u32, expr::support::KConst>,
 }
 
 /// How the lowering of an expression reads a variable.

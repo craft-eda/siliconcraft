@@ -2010,6 +2010,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         opts: &OPTS,
         layouts: &layouts,
         known: std::collections::BTreeMap::new(),
+        known_expr: std::collections::BTreeMap::new(),
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);
@@ -2387,6 +2388,7 @@ fn a_reorder_of_a_known_value_is_a_known_value() {
             opts: &OPTS,
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let k = super::super::expr::support::kval(&cx, idx.get())
             .unwrap()
@@ -2448,6 +2450,7 @@ fn composed_offsets_do_not_wrap_at_the_widest_terms() {
             opts: &OPTS,
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let step = |off| Step { off, len: 8 };
         let steps = [

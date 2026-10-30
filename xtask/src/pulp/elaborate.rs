@@ -159,7 +159,7 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
                     Location::Span { file, start, end } => {
                         let _ = write!(places, " [{file}:{start}..{end}]");
                     }
-                    other => {
+                    other @ Location::Object { .. } => {
                         let _ = write!(places, " [{other:?}]");
                     }
                 }
