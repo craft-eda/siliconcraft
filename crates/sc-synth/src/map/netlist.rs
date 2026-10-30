@@ -349,10 +349,24 @@ struct Mw<'a> {
     module: String,
 }
 
-/// The port bits of a callee as the instance pins name them.
+/// Puts the bits of each vector from its highest to its lowest bit, the vectors in the order of
+/// their first bit: the order of the port rows of a module (`Mw::ports`).
+fn msb_first(bits: &mut [(String, Option<i32>, usize)]) {
+    let mut first: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, (name, _, _)) in bits.iter().enumerate() {
+        first.entry(name.clone()).or_insert(k);
+    }
+    bits.sort_by_key(|(name, bit, _)| (first[name], std::cmp::Reverse(*bit)));
+}
+
+/// The port bits of a callee as the instance pins name them, each with its place among the input
+/// or output bits of the callee in the Bit IR (`k`). The bits of a vector go from its highest to
+/// its lowest bit, the order of the port rows of the callee, which is what the pins of an
+/// instance must follow (the Verilog writer reads a run of pins of one port as the bits of a
+/// concatenation, most significant first).
 struct Callee {
-    ins: Vec<(String, Option<i32>)>,
-    outs: Vec<(String, Option<i32>)>,
+    ins: Vec<(String, Option<i32>, usize)>,
+    outs: Vec<(String, Option<i32>, usize)>,
 }
 
 /// A port bit as the design stores it.
@@ -425,11 +439,13 @@ impl Mw<'_> {
                 let name = self.ir.str(info.name).to_owned();
                 let bit = self.bit_in(&scalar, &name, info.bit)?;
                 match info.dir {
-                    BitPortDir::In => c.ins.push((name, bit)),
-                    BitPortDir::Out => c.outs.push((name, bit)),
+                    BitPortDir::In => c.ins.push((name, bit, c.ins.len())),
+                    BitPortDir::Out => c.outs.push((name, bit, c.outs.len())),
                     BitPortDir::TriOut => {}
                 }
             }
+            msb_first(&mut c.ins);
+            msb_first(&mut c.outs);
             self.callees.insert(callee.raw(), c);
         }
         Ok(())
@@ -557,8 +573,9 @@ impl Mw<'_> {
                 let inst = BInstId::new(inst);
                 let (port, bit) = self.callees[&ir.inst_callee(inst).raw()]
                     .outs
-                    .get(k as usize)
-                    .cloned()
+                    .iter()
+                    .find(|(_, _, j)| *j == k as usize)
+                    .map(|(name, bit, _)| (name.clone(), *bit))
                     .ok_or_else(|| {
                         self.err(SYN0511, &format!("instance output {k} has no port"))
                     })?;
@@ -704,17 +721,21 @@ impl Mw<'_> {
             let region = outs.first().and_then(|(_, l)| ir.node_dp_region(l.node()));
             txn.set_inst_dp_region(inst, region)?;
             let ports = &self.callees[&callee.raw()];
-            for ((pname, bit), lit) in ports.ins.iter().zip(ir.inst_inputs(i)) {
+            let inputs = ir.inst_inputs(i);
+            for (pname, bit, k) in &ports.ins {
                 let what = format!("instance {name} pin {}", port_text(pname, *bit));
+                let lit = inputs.get(*k).copied().ok_or_else(|| {
+                    self.err(SYN0511, &format!("instance {name} has no input {k}"))
+                })?;
                 let net = self.net(txn, self.cover.driver(lit), &what)?;
                 let p = txn.add_pin_bit(inst, pname, *bit)?;
                 txn.connect(p, Some(net))?;
             }
-            for (k, (pname, bit)) in ports.outs.iter().enumerate() {
+            for (pname, bit, k) in &ports.outs {
                 let p = txn.add_pin_bit(inst, pname, *bit)?;
                 let net = outs
                     .iter()
-                    .find(|(j, _)| *j as usize == k)
+                    .find(|(j, _)| *j as usize == *k)
                     .and_then(|(_, l)| self.nets.get(&l.raw()));
                 if let Some(&net) = net {
                     txn.connect(p, Some(net))?;

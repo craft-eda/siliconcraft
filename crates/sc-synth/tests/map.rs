@@ -483,6 +483,51 @@ fn map_then_write_verilog_then_read_round_trips() {
     assert_eq!(conn[&("top/u_icg".to_owned(), "GATE".to_owned())], "en");
 }
 
+/// A module `top` that instantiates `leaf` with a 4-bit input `x` and a 4-bit output `y`, both
+/// declared from bit 0 up, where every bit of `y` is another function of `x`, so a connection
+/// that swaps bits changes the function.
+fn vector_instance_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let x: Vec<Lit> = (0..4).map(|i| input(&mut ir, leaf, "x", i)).collect();
+    let y = [
+        x[0],
+        x[1].not(),
+        x[2],
+        ir.and(leaf, x[3], x[0], None).unwrap(),
+    ];
+    for (i, lit) in (0u32..).zip(y) {
+        ir.add_output(leaf, "y", i, lit).unwrap();
+    }
+    let m = ir.add_module("top");
+    let a: Vec<Lit> = (0..4).map(|i| input(&mut ir, m, "a", i)).collect();
+    let (_, outs) = ir.inst(m, leaf, "u_leaf", &a).unwrap();
+    for (i, lit) in (0u32..).zip(outs) {
+        ir.add_output(m, "o", i, lit).unwrap();
+    }
+    ir
+}
+
+/// The bits of a vector port of an instance reach the Verilog most significant first, like the
+/// bus row of the port, whatever order the bits have in the Bit IR: the connection of `x` is the
+/// whole net `a`, not `{a[0], a[1], a[2], a[3]}`.
+#[test]
+fn vector_pins_of_an_instance_are_written_most_significant_first() {
+    let (db, _) = mapped(&vector_instance_design());
+    let text = verilog_of(&db.snapshot().design);
+    assert!(text.contains(".x(a)"), "{text}");
+    assert!(text.contains(".y(o)"), "{text}");
+    let conn = connections(&db.snapshot().design);
+    for i in 0..4 {
+        for (pin, net) in [("x", "a"), ("y", "o")] {
+            assert_eq!(
+                conn[&("top/u_leaf".to_owned(), format!("{pin}[{i}]"))],
+                format!("{net}[{i}]")
+            );
+        }
+    }
+}
+
 /// Two output ports reading one flop: the first names the net, the second joins it.
 fn two_ports_one_flop() -> BitIr {
     let mut ir = BitIr::new();
