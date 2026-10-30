@@ -464,6 +464,14 @@ pub struct AdmittedInput<'a, G> {
     retained: usize,
 }
 impl<G> AdmittedInput<'_, G> {
+    /// Borrow the exact successful input while retaining the whole paired owner.
+    pub(crate) fn graph_input(&self) -> Result<&GraphInput, InputFailureRef<'_>> {
+        self.outcome()?;
+        match &self.input {
+            Some(Ok(input)) => Ok(input),
+            _ => unreachable!("outcome checked the input"),
+        }
+    }
     /// Borrow status or failure without exposing a source or graph consumer.
     ///
     /// # Errors

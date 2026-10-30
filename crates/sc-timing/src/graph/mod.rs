@@ -24,6 +24,7 @@ use crate::source::SrcPin;
 use crate::types::{ArcId, NetIdx};
 
 pub mod build;
+pub mod index_build;
 pub mod layout;
 pub mod level;
 pub mod loops;

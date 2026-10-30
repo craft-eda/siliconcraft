@@ -94,6 +94,38 @@ On `aarch64-apple-darwin` with rustc 1.99.0, commit `b940084d7eb6a299eb4bfeb8e34
 
 The ledger and measurements must be revisited if input record ownership, source numbering, name-map layout, formatting templates, library provenance or the pinned compiler changes. This constructor supplies no graph arrays or scratch, names or lazy caches, source refresh, wire model, Timer lifetime, publication backing or positive service certificate.
 
+### Borrowed graph indexing
+
+`GraphIndexPlan::inspect(&AdmittedInput, &Job)` borrows the exact successful paired input and keeps all upstream credits live. The receiver-bound private input accessor checks the paired failure first, including packed-library error priority. A prior failure propagates by borrowed reference. No external input, packed library or name provider can be substituted. Inspection computes layouts and complete error-template lengths without allocation, work charges or early semantic validation.
+
+The shared private builder checks strict source order, copies source IDs, initializes the sparse source-ID-to-input-position array with `NONE`, fills its live positions and visits pins in source order to validate cell references and collect `(cell, (library pin, input position))` pairs. A pair requires both membership fields. Mixed `Some`/`None` records retain their ordinary treatment. The first order error precedes cell errors; the first contributing bad cell wins. This boundary ends immediately before cell CSR construction. Duplicate library-pin numbers and missing net pins are checked by the ordinary graph continuation.
+
+For N input pins, M equal to the last source ID plus one (or zero when empty), and K records having both membership fields, the named ledger is:
+
+| Owner | Planned backing |
+|---|---|
+| `source_ids` | N `SrcPin` values |
+| `positions` | M `u32` values, including sparse holes |
+| `cell_pairs` | K `(u32, (u16, u32))` values, including Rust layout padding |
+| `error_text` | Largest complete order, cell, pin-range or cancellation message |
+
+The peak is the checked sum of all four terms, covering a late diagnostic while every array is live. Each fresh vector reserves once, fallibly, and every initialization, push and indexed write checks its inspected and reserved extent. One fallible final String reservation uses the existing counting formatter and bounded writer. No maps, nested arrays, names, sort scratch or notes occur here. The existing vector and raw-vector layout evidence applies without a new dependency [@rust-vec-layout] [@rust-rawvec-layout].
+
+Materialization consumes the plan, checks cancellation without allocation and calls admission once before construction. Refusal is returned unchanged. `PreparedGraphIndex` exposes only bounds, actual retained capacities and borrowed status/failure. Partial arrays and final payload, including late diagnostic text, drop before the full-peak guard. The paired owner's input, packed output and upstream backing stay separately charged through its borrow. Legacy `Graph::build` uses this same private prefix and moves its three vectors into the unchanged continuation. The prefix preserves its original cancellation checkpoints and charges no work, including with a zero-budget job.
+
+On the pinned compiler and `aarch64-apple-darwin`, exact fresh reservations at counts 0, 1, 3, 4, 7, 8, 14, 15, 16, 28, 29, 56, 57, 112, 113, 896 and 897 measured 4N source-ID bytes, 4N position bytes and 12N padded pair bytes. Every window was valid and ended with zero live bytes. Complete prefix windows with the pair and jobs prepared outside the probe measured:
+
+| Dead raw pin rows / attached leaf inputs / ports only | N / M / K | Peak bound | Measured peak | Returned backing |
+|---|---|---|---|---|
+| 0 / 0 / yes | 2 / 2 / 0 | 64 | 16 | 16 |
+| 0 / 3 / no | 6 / 6 / 4 | 144 | 96 | 96 |
+| 4096 / 1 / no | 4 / 4100 / 2 | 16494 | 16440 | 16440 |
+| 3 / 113 / no | 116 / 119 / 114 | 2360 | 2308 | 2308 |
+
+Each fixture has two top output ports. Non-port-only fixtures also have one disconnected leaf output record. A synthetic three-pin late cell error has 12 source-ID bytes, 40 position bytes and 24 pair bytes: its bound is 124, measured peak 117 and surviving complete message 41 bytes. Cancellation immediately after admission retains 13 message bytes. All windows are valid, end with zero live bytes and observe no constructor-owned payload when credit releases. These are serial requested-layout measurements, without worker execution.
+
+The ledger and evidence must be revisited if prefix ownership, source numbering, tuple layout, error templates or the compiler changes. This owner supplies no CSR, stable sorting, loop search, levels, Names, graph consumer, Timer, runtime-owner or positive service certificate. Positive bounded view timing remains unavailable.
+
 ### Arcs and vertices
 
 `Graph::build` makes the arcs in source order: for each cell its library arcs in `.sclib` order, then for each net its connections from the driver to the sinks in order. Arc IDs are those positions. A cell arc whose pins are not both in the graph (an unconnected pin) is left out. The kinds are:

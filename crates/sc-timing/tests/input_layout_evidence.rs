@@ -114,6 +114,13 @@ fn main() {
         vector::<(usize, sc_timing::source::SrcPin)>(n);
         vector::<Option<sc_timing::source::SrcPin>>(n);
         vector::<u32>(n);
+        vector::<(u32, (u16, u32))>(n);
+        println!(
+            "graph index entries={n} source_ids={} positions={} cell_pairs={}",
+            n * size_of::<sc_timing::source::SrcPin>(),
+            n * size_of::<u32>(),
+            n * size_of::<(u32, (u16, u32))>()
+        );
         println!("input entries={n} master={outer} pin={inner}");
     }
 }

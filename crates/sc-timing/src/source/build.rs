@@ -741,7 +741,7 @@ impl HierarchyStorage<BuildFailure> for Allocation {
     }
 }
 
-pub(super) struct BoundedWriter<'a> {
+pub(crate) struct BoundedWriter<'a> {
     pub text: &'a mut String,
     pub limit: usize,
 }
@@ -759,7 +759,7 @@ impl Write for BoundedWriter<'_> {
         Ok(())
     }
 }
-pub(super) fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePlanError> {
+pub(crate) fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePlanError> {
     struct Counter(usize);
     impl Write for Counter {
         fn write_str(&mut self, s: &str) -> fmt::Result {

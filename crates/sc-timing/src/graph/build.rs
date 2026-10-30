@@ -10,6 +10,7 @@ use sc_db::Csr;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{Job, csr_from_pairs, sort_by_key};
 
+use super::index_build::{GraphIndex, legacy_index};
 use super::level::levelise;
 use super::loops::break_loops;
 use super::{ArcKind, ArcTable, Graph, NONE, NetTable};
@@ -87,31 +88,14 @@ impl Graph {
         job: &Job,
         names: &dyn Names,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
-        job.check()?;
         let n = input.pins.len();
         let mut diags = Vec::new();
-
-        // Positions: a pin is at its index in `input.pins` until the vertices are renumbered.
-        for w in input.pins.windows(2) {
-            checkpoint(Some(job), "graph.source_order")?;
-            if w[0].id >= w[1].id {
-                return Err(bad(format!(
-                    "source pins are not in ascending order: {} then {}",
-                    w[0].id.0, w[1].id.0
-                )));
-            }
-        }
-        let mut src = Vec::with_capacity(n);
-        for p in &input.pins {
-            checkpoint(Some(job), "graph.source_pin")?;
-            src.push(p.id);
-        }
-        let max_id = src.last().map_or(0, |p| p.0 as usize + 1);
-        let mut pos_of = vec![NONE; max_id];
-        for (i, p) in src.iter().enumerate() {
-            checkpoint(Some(job), "graph.position")?;
-            pos_of[p.0 as usize] = to_u32(i, "pins")?;
-        }
+        let GraphIndex {
+            src,
+            pos_of,
+            cell_pairs,
+        } = legacy_index(input, job)?;
+        let max_id = pos_of.len();
         let pos = |p: SrcPin| -> Result<u32, Diagnostic> {
             pos_of
                 .get(p.0 as usize)
@@ -125,20 +109,6 @@ impl Graph {
                 })
         };
 
-        // The pins of each cell by pin number.
-        let mut cell_pairs = Vec::new();
-        for (i, p) in input.pins.iter().enumerate() {
-            checkpoint(Some(job), "graph.cell_pair")?;
-            if let (Some(c), Some(k)) = (p.cell, p.lib_pin) {
-                if c as usize >= input.cells.len() {
-                    return Err(bad(format!(
-                        "pin {} names cell {c}, which does not exist",
-                        p.id.0
-                    )));
-                }
-                cell_pairs.push((c, (k, to_u32(i, "pins")?)));
-            }
-        }
         checkpoint(Some(job), "graph.cell_csr.before")?;
         let mut cell_pins: Csr<(u16, u32)> = csr_from_pairs(input.cells.len(), &cell_pairs)?;
         checkpoint(Some(job), "graph.cell_csr.after")?;
