@@ -18,4 +18,4 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 
 The command line (`sc-cli`) holds no command logic. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `sc-api`.
 
-The `sc-equiv*` crates form an isolated group: they depend only on each other, on `sc-api`, `sc-core`, `sc-io` and `sc-db`, and on external crates. See [Equivalence](/design/equivalence-check/).
+The `sc-equiv*` crates form an isolated group: each depends only on the crates its own list names (see the dependency rule of Equivalence), and on external crates. See [Equivalence](/design/equivalence-check/).

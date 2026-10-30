@@ -58,35 +58,79 @@
   "sc-equiv-search",
   "sc-equiv-word",
 ]
-"sc-equiv-rtl" = ["sc-equiv-model"]
-"sc-equiv-word" = ["sc-equiv-model"]
-"sc-equiv-model" = ["sc-equiv-aig"]
-"sc-equiv-search" = ["sc-equiv-aig"]
+"sc-equiv-rtl" = ["sc-equiv-model", "sc-db"]
+"sc-equiv-word" = ["sc-equiv-model", "sc-db"]
+"sc-equiv-model" = ["sc-equiv-aig", "sc-db"]
+"sc-equiv-search" = ["sc-equiv-aig", "sc-db"]
 
-# A group of crates that are isolated from the rest of the workspace. Every crate whose name
-# matches `match` (a trailing `*` matches any suffix) may depend, directly or through its
-# normal and build dependencies, only on crates of the group, on `allow`, and on the keys of
-# `through` when reached from the crate named as the value. The dev-dependencies of the crate
-# itself count, those of the crates it reaches do not. A `closed` crate depends on no workspace
-# crate. A second check scans the sources of the group (see `src/layers.rs`).
+# The equivalence checker owns the meaning of its verdict and shares only plumbing. Default
+# deny: a crate whose name matches `match` may use only what its own list names, and a crate
+# that no list names is forbidden. The lists are per crate, and an edge is judged where it is
+# reached: a crate that is allowed for one group crate is not allowed for another by that.
+# The check has three parts (see `src/layers.rs`): the dependency edges of every group crate
+# (its own normal, build and dev edges against its `allow` list, then the normal and build
+# edges of each crate outside the group that it reaches against the `shared` list of that
+# crate; a crate of the group is not entered, its own list judges it), a scan of the sources
+# for crate names, and a scan of the paths named in the partly allowed crates (`paths`). A `closed` crate depends on no workspace
+# crate.
 [isolated.equiv]
 match = "sc-equiv*"
-allow = ["sc-api", "sc-core", "sc-io", "sc-db", "sc-alloc-probe"]
-through = { "sc-mmap" = "sc-db" }
+# Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
+# so is every crate that no list names.
+forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place"]
+forbidden-layer = 4
+dev-allow = ["sc-alloc-probe"]
 closed = ["sc-equiv-cert"]
 
-# Within the allowed crates, these first path segments are banned for every crate of the group:
-# the equivalence crates read the database but never open a database or a transaction.
-[isolated.equiv.banned_paths]
-sc-db = ["Db", "Txn"]
+# Per group crate: the crates outside the group that it may depend on directly. The group
+# crates a crate may use are limited by `same-layer` above.
+[isolated.equiv.allow]
+"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db"]
+"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db"]
+"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db", "sc-word"]
+"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db", "sc-slang", "sc-worker"]
+"sc-equiv-search" = [
+  "sc-api",
+  "sc-core",
+  "sc-aiger",
+  "sc-io",
+  "sc-db",
+  "sc-sat",
+  "sc-check",
+  "sc-kernel",
+]
+"sc-equiv" = ["sc-api", "sc-worker", "sc-kernel"]
 
-# The Word IR to model mapping reads the Word IR text with the reader of `sc-word` and uses
-# its data types and codes. Evaluators, the verifier and the register name helpers stay
-# banned: the paths below are the whole list.
-[isolated.equiv.grant.sc-equiv-word]
-crate = "sc-word"
-reach = ["sc-irtext"]
-paths = [
+# Per crate outside the group: what it may depend on (normal and build edges), as seen from
+# the group. `sc-db` is reached through `sc-io` and the crates that use it, `sc-bit` only
+# through `sc-check`.
+[isolated.equiv.shared]
+"sc-api" = ["sc-core"]
+"sc-core" = []
+"sc-mmap" = []
+"sc-db" = ["sc-api", "sc-core", "sc-mmap"]
+"sc-io" = ["sc-api", "sc-core", "sc-db"]
+"sc-kernel" = ["sc-api", "sc-core", "sc-db"]
+"sc-worker" = ["sc-api", "sc-kernel"]
+"sc-slang" = ["sc-api", "sc-worker"]
+"sc-aiger" = ["sc-api"]
+"sc-irtext" = ["sc-api", "sc-core", "sc-db"]
+"sc-word" = ["sc-api", "sc-core", "sc-db", "sc-irtext"]
+"sc-bit" = ["sc-aiger", "sc-api", "sc-core", "sc-db", "sc-irtext"]
+"sc-sat" = ["sc-api", "sc-kernel"]
+"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat"]
+"sc-alloc-probe" = []
+
+# Per crate that a group crate may name (or may not name at all): the only paths of it, after
+# `crate::`, that the sources may use, in code, comments and strings. One scan for every such
+# crate: each mention of the crate name must be directly followed by `::` and a listed path
+# (a `use` tree is read item by item), so a glob, `self`, a rename (`use sc_word as w;`,
+# `extern crate`), the bare name, a root re-export that is not listed and the import of a module
+# that only leads to a listed path (`use sc_io::verilog;`) all fail. A manifest dependency that
+# renames the crate by `package` or by a path to it fails too. An empty list bans the crate.
+# The crate also has to be on the allow list of the group crate that names it (the edge check).
+[isolated.equiv.paths.sc-word]
+allow = [
   "OpId",
   "OpKind",
   "OpSpec",
@@ -100,3 +144,78 @@ paths = [
   "codes",
   "text",
 ]
+why = "the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers"
+
+[isolated.equiv.paths.sc-frontend]
+allow = []
+why = "the frontend is the code under check"
+
+[isolated.equiv.paths.sc-bit]
+allow = []
+why = "the Bit IR is reached through sc-check inside the search only"
+
+[isolated.equiv.paths.sc-db]
+allow = ["Design", "design", "tables", "view"]
+why = "the database is read only here: no Db, no transaction, journal, flatten or uniquify, and no library function model"
+
+[isolated.equiv.paths.sc-check]
+allow = ["Patterns", "patterns"]
+why = "sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued"
+
+[isolated.equiv.paths.sc-sat]
+allow = [
+  "Budget",
+  "Lit",
+  "Model",
+  "SatKnobs",
+  "SatResult",
+  "SatSolver",
+  "SatStats",
+  "Var",
+  "knobs",
+  "solver",
+  "types",
+]
+why = "the search uses the solver interface and its types; the benchmark sets and the backend module are not part of it"
+
+[isolated.equiv.paths.sc-kernel]
+allow = ["Ctx", "Env", "Job", "Progress", "TaskKey", "ctx", "guard", "job"]
+why = "the checker uses the job runner and its context; the data-parallel helpers, the commit rounds, the random streams and the backends belong to the placers"
+
+[isolated.equiv.paths.sc-io]
+allow = [
+  "Span",
+  "Spanned",
+  "liberty::Bus",
+  "liberty::BusKind",
+  "liberty::BusType",
+  "liberty::Cell",
+  "liberty::Library",
+  "liberty::PgPin",
+  "liberty::Pin",
+  "liberty::PinThresholds",
+  "liberty::Seq",
+  "liberty::SeqKind",
+  "liberty::Table",
+  "liberty::TableKind",
+  "liberty::Template",
+  "liberty::Thresholds",
+  "liberty::Timing",
+  "liberty::expr",
+  "liberty::model",
+  "liberty::read",
+  "span",
+  "verilog::Assign",
+  "verilog::Bit",
+  "verilog::Conns",
+  "verilog::Decl",
+  "verilog::DeclKind",
+  "verilog::Expr",
+  "verilog::Instance",
+  "verilog::Module",
+  "verilog::Netlist",
+  "verilog::Sel",
+  "verilog::model",
+  "verilog::read",
+]
+why = "the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself"
