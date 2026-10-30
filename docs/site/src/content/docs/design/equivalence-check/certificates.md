@@ -52,11 +52,19 @@ The first line is `1`, the second lists the violated bad properties, the third g
 
 ## The certificate
 
-A certificate is two AIGER files: the model (`model.aig`, one bad per output bit) and the witness, a circuit in the certifaiger form [@certifaiger-repo] [@yu-cav21] that holds the inductive invariant of the search, one lemma for each bad. The checker accepts only a witness whose invariant implies that no bad is reachable. A claim for a bit is certified only when the checker accepts the whole pair.
+A certificate is two AIGER files: the model (`model.aig`, one bad per output bit) and the witness, a circuit in the certifaiger form [@certifaiger-repo] [@yu-cav21] that holds the inductive invariant of the search, one lemma for each bad. The checker accepts only a witness that simulates the model and whose invariant is inductive and safe. A claim for a bit is certified only when the checker accepts the whole pair.
 
 ## The checks
 
-The pinned `check` script of certifaiger builds one SAT instance for each check of the witness and solves them in parallel. Nine are reported: `Reset`, `Transition`, `Safety`, `Base`, `Inductive`, `Closure`, `Consistent`, `Decrease` and `Liveness`. The first five carry the safety argument: the witness starts in the reset states, its transition matches the model, its invariant excludes every bad state, it holds in the initial states and it is closed under the transition. The other four are the further checks of the format and are trivial for a safety witness without fairness. Every instance must be unsatisfiable.
+The pinned `check` script of certifaiger builds one SAT instance for each check and solves them in parallel. Nine are reported, in three groups [@certifaiger-repo]:
+
+| Group | Checks | Meaning |
+|---|---|---|
+| Simulation | `Reset`, `Transition`, `Safety`, `Liveness` | The witness starts where the model starts, follows the model's transition, and its safety implies the model's. `Liveness` is the same for the fairness and justice properties. |
+| Inductive | `Base`, `Inductive` | The invariant holds in the reset states and is closed under the transition. |
+| Ranked | `Decrease`, `Closure`, `Consistent` | The obligations of ranking functions for liveness witnesses. |
+
+A model of this check has no liveness property, so the last two groups hold trivially for it. Every instance must be unsatisfiable.
 
 ## LRAT
 
@@ -68,17 +76,35 @@ The checker is the code of its authors at a pinned revision, built from nix inpu
 
 ## The judge
 
-`sc_equiv_cert::certifaiger::judge` is a pure function of the exit status and the two output streams. It reads the output of the pinned build only:
+`sc_equiv_cert::certifaiger::judge` is a pure function of the accept pattern, the exit status and the two output streams. It reads the output of the pinned build only:
 
-- Accepted: exit status 0, the lines `safe`, `Certificate check passed` and a last line `valid witness`, all nine checks with a solver result and a verified proof, nine `UNSATISFIABLE` and nine `VERIFIED` lines, no `SATISFIABLE` line and no failure line.
-- Rejected: exit status 1 and a failure line of the script (`Error: <check> check failed` or `Error: <check> proof check failed`). The obligations named are the ones that failed. A forged witness fails with `Safety check failed`.
-- Unknown: everything else, including a missing input file (`missing file <name>`), a signal, an exit status the script does not use and any accept line that lacks one of its companions. Unknown is never an accept.
+- Accepted: exit status 0, the lines `safe` and `Certificate check passed`, a last line `valid witness`, exactly the nine checks above each with a solver result and a verified proof, nine `UNSATISFIABLE` and nine `VERIFIED` lines, no `SATISFIABLE` line and no failure line.
+- Rejected: exit status 1 and a failure line of the script (`Error: <check> check failed` or `Error: <check> proof check failed`). The checks named are the ones that failed. A forged witness fails with `Safety check failed`.
+- Refused: exit status 1 and the line the script prints when certifaiger itself fails (`certifaiger failed with exit code`), with the message of certifaiger (`Error reading witness ...`). A witness that cannot be read or is not a circuit the format allows is a rejection of the certificate.
+- Bad exit: an exit status other than 0 and 1, or a signal.
+- Not recognised: everything else, including a normal exit without the accept pattern, a missing input file (`missing file <name>`) and an accept line that lacks one of its companions. It is never an accept.
 
-`sc_equiv::cert::check` runs the tool through the `Runner` and maps the result: rejected is `EQV0006`, unknown (and output cut at the 4 MiB cap) is `EQV0009`, a stop at the time or memory limit or a cancellation is `EQV0010`, and a log that cannot be written is `EQV0013`.
+## Codes
+
+`sc_equiv::cert::check` runs the tool through the `Runner` and maps the result:
+
+| Result | Code |
+|---|---|
+| Rejected or refused | `EQV0006` |
+| Bad exit | `EQV0009` |
+| Stopped at the time or memory limit | `EQV0010` |
+| Log or temporary directory cannot be written | `EQV0013` |
+| Output not recognised, or a stream cut at its cap | `EQV0014` |
+| Stopped by a cancellation | `EQV0015` |
+| Tool unavailable or digest differs | `EQV0008` (from the runner) |
+
+## Temporary files and output
+
+The script writes its work files (a CNF and an LRAT pipe for each check) under `TMPDIR`. The driver sets `TMPDIR` to a fresh directory `checker-tmp` next to the log and removes it after the run, also after a stop: the runner ends a stopped tool with `SIGKILL`, so the script cannot clean up. The standard output of the script goes to a file in that directory and is read line by line. Lines that start with `v ` are the satisfying assignment that CaDiCaL prints for a satisfiable instance; they are as long as the instance and are dropped, so a large failing check cannot push the failure line out of the capture. What remains is kept up to 4 MiB; a line longer than 64 KiB or a larger remainder cuts the output. Standard error is kept up to 64 KiB. Each cut is `EQV0014` and the message names the stream. Truncation is decided before the output is judged and before the log is written.
 
 ## The checker log
 
-`equiv/cert/checker.log` has one line for the outcome and one line for each check with its solver result and its LRAT status, in a fixed order (`Reset`, `Transition`, `Safety`, `Base`, `Inductive`, then the others by name). It holds no time, path or process id, so equal runs give equal logs.
+`equiv/cert/checker.log` is written for every run that reaches the tool and replaces the file of an earlier run. It has one line for the outcome and, when the output was judged, one line for each check with its solver result and its LRAT status, in the order of the enum (`Reset`, `Transition`, `Safety`, `Base`, `Inductive`, then the others by name). It holds no time, path or process id, so equal runs give equal logs.
 
 ```text
 outcome: rejected, failed: Safety
@@ -89,6 +115,16 @@ Base: result passed, lrat verified
 Inductive: result passed, lrat verified
 ```
 
+The other first lines are `outcome: accepted`, `outcome: refused by the checker: <message>`, `outcome: exit status <n> is not documented`, `outcome: killed by a signal`, `outcome: not recognised: <why>`, `outcome: stopped at <limit>` and `outcome: tool unavailable: <message>`.
+
 ## Scale
 
-The checker builds a combined circuit from the model and the witness and writes one file for each check, so its input and its work grow with the size of the two files, and the nine instances run at the same time (nine CaDiCaL and nine lrat-trim processes). On the test pairs of `nix/certifaiger-test` (three latches at most) a run takes 0.75 s to 1.1 s, almost all of it process start. No larger pair has been measured; the time and memory limits of the `Runner` bound the cost of a run, and a stop is `EQV0010`.
+Trial on generated miters of register-correspondence designs (gold and implementation copies in one circuit, the implementation registers permuted and its logic restructured, 25 percent plain shift stages, 16x16 and 32x32 multiplier blocks; the witness is the model circuit plus one equality gate per register pair). Unmodified certifaiger 10.4.0 with CaDiCaL 3.0.1 and lrat-trim 0.2.1-rc2, 16 cores, a shared machine (load 8 to 40):
+
+| Latches | AND gates (model / witness) | Wall | CPU | Peak memory |
+|---|---|---|---|---|
+| 9,984 | 80 thousand / 95 thousand | 51.8 s | 64.5 s | 682 MB |
+| 99,968 | 0.80 million / 0.95 million | 889.6 s | 1,209 s | 4.7 GB |
+| 999,936 | 8.03 million / 9.53 million | front end only, 13.8 s | 13.1 s | 8.0 GB |
+
+At one million latches the front end alone (building the check circuit, 226 MB) needs 8.0 GB. The SAT phase was not run there. Extrapolating the two measured sizes (exponent about 1.5 for `Inductive` and 1.2 for `Transition`) gives about 6 hours for `Inductive` and 4 hours for `Transition`, one process each with memory well above 8 GB. This is an extrapolation, not a measurement. The time grows faster than the size: 10 times the latches cost 17 times the wall time. The time and memory limits of the `Runner` bound a run, and a stop is `EQV0010`. The test pairs of `nix/certifaiger-test` (three latches at most) take 0.6 s to 1.1 s, almost all of it process start.

@@ -3,6 +3,10 @@
 //! - `kinds [--check]` lists every AST kind of the pinned slang (`kinds.rs`) and writes
 //!   `crates/sc-equiv-rtl/data/slang-kinds.tsv`. It needs `SC_EQUIV_TOOLS` (`nix develop .#synth`).
 //!
+//! - `cert-real` runs the tests of the certificate check that need the real pinned tools
+//!   (certifaiger, `CaDiCaL`, lrat-trim). They are `#[ignore]`d in `cargo xtask ci`, which has no
+//!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
+//!
 //! Tests (part of CI) check that every AST kind the slang worker emits is in the checked-in
 //! inventory, so the inventory and the worker list cannot drift apart.
 
@@ -24,13 +28,41 @@ pub enum Action {
         #[arg(long)]
         check: bool,
     },
+    /// Run the tests of the certificate check with the real pinned tools (certifaiger, `CaDiCaL`,
+    /// lrat-trim): the `#[ignore]`d tests of `equiv::cert_real` in `sc-app`. Fails when the
+    /// tool manifest is missing instead of skipping. Needs `SC_EQUIV_TOOLS` (run inside
+    /// `nix develop .#synth`).
+    CertReal,
 }
 
 /// Run an action.
 pub fn run(root: &Path, action: &Action) -> Result<()> {
     match action {
         Action::Kinds { check } => kinds::run(root, *check),
+        Action::CertReal => cert_real(),
     }
+}
+
+/// The nextest arguments of [`Action::CertReal`].
+const CERT_REAL_ARGS: &[&str] = &[
+    "nextest",
+    "run",
+    "--locked",
+    "-p",
+    "sc-app",
+    "equiv::cert_real",
+    "--run-ignored",
+    "only",
+    "--no-tests=fail",
+];
+
+fn cert_real() -> Result<()> {
+    if std::env::var_os("SC_EQUIV_TOOLS").is_none() {
+        anyhow::bail!(
+            "SC_EQUIV_TOOLS is not set: run `cargo xtask equiv cert-real` inside `nix develop .#synth`"
+        );
+    }
+    crate::cmd::run("cargo", CERT_REAL_ARGS)
 }
 
 #[cfg(test)]
@@ -45,6 +77,23 @@ mod tests {
     fn read(rel: &str) -> String {
         let path = crate::workspace_root().join(rel);
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    }
+
+    /// The real-tool tests of the certificate check run nowhere else, so the nightly job must
+    /// call the command, and the tests it selects must exist and be ignored.
+    #[test]
+    fn the_nightly_job_runs_the_real_certificate_tests() {
+        let nightly = read(".github/workflows/nightly.yml");
+        assert!(
+            nightly.contains("nix develop .#synth -c cargo xtask equiv cert-real"),
+            "nightly.yml does not run `cargo xtask equiv cert-real` in .#synth"
+        );
+        let tests = read("crates/sc-app/src/equiv/cert_real.rs");
+        assert!(super::CERT_REAL_ARGS.contains(&"equiv::cert_real"));
+        let ignored = tests.matches("#[ignore = ").count();
+        let all = tests.matches("#[test]").count();
+        assert!(all >= 6, "{all} tests");
+        assert_eq!(ignored, all, "every real-tool test is #[ignore]d");
     }
 
     #[test]

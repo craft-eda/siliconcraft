@@ -28,6 +28,10 @@ pub const EQV0011: Code = Code::warning("EQV0011");
 pub const EQV0012: Code = Code::error("EQV0012");
 /// A file of the run cannot be written.
 pub const EQV0013: Code = Code::error("EQV0013");
+/// The output of a tool is not one the driver recognises.
+pub const EQV0014: Code = Code::error("EQV0014");
+/// A tool was stopped because the run was cancelled.
+pub const EQV0015: Code = Code::warning("EQV0015");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -72,7 +76,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0006,
         summary: "certificate rejected",
-        explanation: "The certificate checker rejected the certificate of the search. This \
+        explanation: "The certificate checker rejected the certificate of the search: a \
+                      check failed, or the checker refused to read the witness. The \
+                      message names the checks or gives the message of the checker. This \
                       is an internal error, never a difference in the design. Report it \
                       with the run directory. Severity: error.",
     },
@@ -125,6 +131,22 @@ pub const CODES: &[CodeInfo] = &[
                       written. The message names the file and the cause. Check the space \
                       and the permissions of the run directory. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0014,
+        summary: "tool output not recognised",
+        explanation: "The output of a tool does not match what the driver expects from the \
+                      pinned build: a run that exits normally without the accept pattern, \
+                      an error line of another kind such as a missing input file, or output \
+                      cut at its cap. The message names the cause and the stream. The \
+                      driver never takes such a run as a pass. Report it with the run \
+                      directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0015,
+        summary: "tool cancelled",
+        explanation: "A tool was stopped because the run was cancelled. Its result is not \
+                      used and the outcome of the run may be undecided. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -153,7 +175,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.len(), 15);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -168,6 +190,8 @@ mod tests {
             (EQV0011, Severity::Warning),
             (EQV0012, Severity::Error),
             (EQV0013, Severity::Error),
+            (EQV0014, Severity::Error),
+            (EQV0015, Severity::Warning),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

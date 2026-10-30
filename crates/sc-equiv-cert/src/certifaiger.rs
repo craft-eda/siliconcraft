@@ -88,12 +88,23 @@ pub enum LratStatus {
 pub enum CertOutcome {
     /// Every obligation passed with a verified proof, and the output has the accept pattern.
     Accepted,
-    /// The checker refused the certificate. `failed` names the obligations, in report order.
+    /// The checker refused the certificate. `failed` names the obligations, in the order of
+    /// [`Obligation`] (`Reset`, `Transition`, `Safety`, `Base`, `Inductive`, then the others by
+    /// name).
     Rejected {
         /// The obligations that failed, SAT result or proof.
         failed: Vec<Obligation>,
     },
-    /// The output is not one the judge knows. The text says why.
+    /// certifaiger itself refused the witness (it cannot read it, or it is not a circuit the
+    /// format allows) before any check ran. The text is the message of the checker. This is a
+    /// rejection of the certificate, not an unknown output.
+    Refused(String),
+    /// The exit status is outside the set the script documents (`0` and `1`), or the checker
+    /// was killed by a signal.
+    BadExit(Option<i32>),
+    /// The output is not one the judge knows: an exit that the script documents without its
+    /// pattern, an `Error:` line of another kind (a missing input file, for example). The text
+    /// says why.
     Unknown(String),
 }
 
@@ -102,7 +113,7 @@ pub enum CertOutcome {
 pub struct CertReport {
     /// The outcome.
     pub outcome: CertOutcome,
-    /// The SAT result of every obligation the output names, in report order.
+    /// The SAT result of every obligation the output names, in the order of [`Obligation`].
     pub obligations: Vec<(Obligation, ObligationResult)>,
     /// The LRAT status of the same obligations, in the same order.
     pub lrat: Vec<(Obligation, LratStatus)>,
@@ -121,8 +132,15 @@ impl CertReport {
                 let names: Vec<&str> = failed.iter().map(Obligation::name).collect();
                 let _ = writeln!(s, "outcome: rejected, failed: {}", names.join(", "));
             }
+            CertOutcome::Refused(why) => {
+                let _ = writeln!(s, "outcome: refused by the checker: {why}");
+            }
+            CertOutcome::BadExit(Some(code)) => {
+                let _ = writeln!(s, "outcome: exit status {code} is not documented");
+            }
+            CertOutcome::BadExit(None) => s.push_str("outcome: killed by a signal\n"),
             CertOutcome::Unknown(why) => {
-                let _ = writeln!(s, "outcome: unknown: {why}");
+                let _ = writeln!(s, "outcome: not recognised: {why}");
             }
         }
         for (i, (o, r)) in self.obligations.iter().enumerate() {
@@ -145,8 +163,11 @@ impl CertReport {
 /// What the pinned build prints on a run it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expect {
-    /// The exit status.
+    /// The exit status of a run that accepts.
     pub exit: i32,
+    /// The exit status of a run that fails a check or refuses the witness. The script
+    /// documents these two statuses only.
+    pub fail_exit: i32,
     /// The obligations the script checks, by name. Each gives one SAT result and one verified
     /// proof.
     pub obligations: &'static [&'static str],
@@ -155,6 +176,7 @@ pub struct Expect {
 /// The accept pattern of certifaiger 10.4.0 with `CaDiCaL` and lrat-trim.
 pub const EXPECT: Expect = Expect {
     exit: 0,
+    fail_exit: 1,
     obligations: &[
         "Base",
         "Closure",
@@ -212,6 +234,10 @@ struct Scan {
     sat_failed: BTreeSet<Obligation>,
     proof_failed: BTreeSet<Obligation>,
     other_errors: Vec<String>,
+    /// `certifaiger failed with exit code N`: the tool refused the witness.
+    refusal: Option<String>,
+    /// The line `Error reading witness ...` that comes with it.
+    read_error: Option<String>,
     safe: bool,
     passed: bool,
     valid_last: bool,
@@ -229,6 +255,8 @@ impl Scan {
             self.proof_failed.insert(Obligation::from_name(n));
         } else if let Some(n) = text.strip_suffix(" check failed").filter(|n| is_name(n)) {
             self.sat_failed.insert(Obligation::from_name(n));
+        } else if text.starts_with("certifaiger failed with exit code") {
+            self.refusal = Some(text.trim_end_matches(')').to_owned());
         } else if let Some(p) = text.strip_prefix("missing file ") {
             self.other_errors.push(format!("missing file {}", base(p)));
         } else {
@@ -237,7 +265,9 @@ impl Scan {
     }
 
     fn stdout_line(&mut self, line: &str) {
-        if let Some(t) = error_text(line) {
+        if line.starts_with("Error reading ") {
+            self.read_error.get_or_insert_with(|| line.to_owned());
+        } else if let Some(t) = error_text(line) {
             self.error(t);
         } else if let Some(n) = line.strip_prefix("Checking ").filter(|n| is_name(n)) {
             self.seen.insert(Obligation::from_name(n));
@@ -268,12 +298,13 @@ impl Scan {
 /// Judges one run of `check`: its exit status (`None` after a signal) and its output.
 ///
 /// `Accepted` needs the exit status 0, no failure line, the `safe` and `Certificate check
-/// passed` lines, `valid witness` as the last line, every obligation of [`EXPECT`] with a SAT
+/// passed` lines, `valid witness` as the last line, every obligation of the [`Expect`] with a SAT
 /// result `UNSATISFIABLE` and a verified LRAT proof, and nothing else. `Rejected` needs exit
-/// status 1 and a failure line of the script that names an obligation. Everything else is
-/// `Unknown`.
+/// status 1 and a failure line of the script that names an obligation. `Refused` is exit
+/// status 1 with the line the script prints when certifaiger itself fails. An exit status other
+/// than 0 and 1, or a signal, is `BadExit`. Everything else is `Unknown`.
 #[must_use]
-pub fn judge(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> CertReport {
+pub fn judge(expect: &Expect, exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> CertReport {
     let out = String::from_utf8_lossy(stdout);
     let err = String::from_utf8_lossy(stderr);
     let mut scan = Scan::default();
@@ -286,7 +317,9 @@ pub fn judge(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> CertReport {
         .find(|l| !l.is_empty())
         .is_some_and(|l| tagged(l, "valid witness"));
     for line in err.lines() {
-        if let Some(t) = error_text(line) {
+        if line.starts_with("Error reading ") {
+            scan.read_error.get_or_insert_with(|| line.to_owned());
+        } else if let Some(t) = error_text(line) {
             scan.error(t);
         }
     }
@@ -327,7 +360,7 @@ pub fn judge(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> CertReport {
         })
         .collect();
 
-    let outcome = decide(exit, &scan, &all, &obligations, &lrat);
+    let outcome = decide(expect, exit, &scan, &all, &obligations, &lrat);
     CertReport {
         outcome,
         obligations,
@@ -336,6 +369,7 @@ pub fn judge(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> CertReport {
 }
 
 fn decide(
+    expect: &Expect,
     exit: Option<i32>,
     scan: &Scan,
     all: &BTreeSet<Obligation>,
@@ -343,11 +377,24 @@ fn decide(
     lrat: &[(Obligation, LratStatus)],
 ) -> CertOutcome {
     let unknown = |s: String| CertOutcome::Unknown(s);
-    let Some(code) = exit else {
-        return unknown("the checker was killed by a signal".to_owned());
+    let code = match exit {
+        Some(c) if c == expect.exit || c == expect.fail_exit => c,
+        other => return CertOutcome::BadExit(other),
     };
     if let Some(first) = scan.other_errors.first() {
         return unknown(format!("the checker reported an error: {first}"));
+    }
+    if let Some(refusal) = &scan.refusal {
+        return if code == expect.fail_exit {
+            CertOutcome::Refused(match &scan.read_error {
+                Some(r) => format!("{r}; {refusal}"),
+                None => refusal.clone(),
+            })
+        } else {
+            unknown(format!(
+                "the checker refused the witness but the exit status is {code}"
+            ))
+        };
     }
     let failed: BTreeSet<Obligation> = scan
         .sat_failed
@@ -356,20 +403,21 @@ fn decide(
         .cloned()
         .collect();
     if !failed.is_empty() {
-        return if code == 1 {
+        return if code == expect.fail_exit {
             CertOutcome::Rejected {
                 failed: failed.into_iter().collect(),
             }
         } else {
             unknown(format!(
-                "a check failed but the exit status is {code}, not 1"
+                "a check failed but the exit status is {code}, not {}",
+                expect.fail_exit
             ))
         };
     }
-    if code != EXPECT.exit {
+    if code != expect.exit {
         return unknown(format!("exit status {code} without a failed check"));
     }
-    let want: BTreeSet<Obligation> = EXPECT
+    let want: BTreeSet<Obligation> = expect
         .obligations
         .iter()
         .map(|n| Obligation::from_name(n))

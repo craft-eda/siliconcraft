@@ -34,6 +34,8 @@ pub struct Invocation {
     pub tool: Tool,
     /// The arguments.
     pub args: Vec<OsString>,
+    /// Variables set in addition to `LC_ALL=C` and `TZ=UTC`; the environment is otherwise empty.
+    pub env: Vec<(OsString, OsString)>,
     /// The working directory.
     pub cwd: PathBuf,
     /// Standard output.

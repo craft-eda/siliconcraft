@@ -1,4 +1,18 @@
-Outputs of the pinned certifaiger 10.4.0 `check` (nix build .#certifaiger), captured once under nix develop .#ref with: env -i TMPDIR=/tmp/t19 <certifaiger>/bin/check <model> <witness> > NAME.stdout 2> NAME.stderr; echo $? > NAME.exit
-accept: model.aag witness.aag. accept-comb: comb-model.aag comb-witness.aag. reject-safety: model.aag forged.aag. reject-transition: model.aag transition.aag. reject-base: model.aag base.aag. reject-inductive: model.aag inductive.aag (fails Base, Safety and Inductive). missing-witness: model.aag no-such-witness.aag. missing-model: no-such-model.aag witness.aag.
+Outputs of the pinned certifaiger 10.4.0 `check` (nix build .#certifaiger), captured once with: env -i TMPDIR=/tmp/t19 <certifaiger>/bin/check <model> <witness> > NAME.stdout 2> NAME.stderr; echo $? > NAME.exit
 The checks run in parallel, so the order of lines and the time values differ between runs.
-The five .aag files model, witness, forged, comb-model, comb-witness are copies of the pairs of the nix install check.
+
+Inputs
+- model.aag, witness.aag, forged.aag, comb-model.aag, comb-witness.aag: copies of the pairs of the nix install check (nix/certifaiger-test).
+- transition.aag: witness.aag with the gate `6 4 2` changed to `6 4 4`, so the transition of the witness differs from the model. Written for this test.
+- base.aag: witness.aag with the output `4` changed to `1` (the invariant is false in the reset state). Written for this test.
+- several.aag: witness.aag with the output `4` changed to `2` (an input literal as invariant). Fails Base, Safety and Inductive together. Written for this test.
+- ind-model.aag, ind-witness.aag: two latches a (reset 0, next a) and b (reset 0, next a); the model has bad b. The witness claims the invariant "b is 0" itself. It holds in reset (Base) and implies the property (Safety), the transitions are the model's (Transition), but it is not inductive because a, unconstrained, may be 1. Only Inductive fails.
+- cyclic.aag: witness.aag with the gate `6 4 2` changed to `6 6 2` (a gate that reads itself). certifaiger refuses to read it.
+- unreadable.aag: a text file that is not AIGER. certifaiger refuses to read it.
+- no-such-witness.aag, no-such-model.aag: files that do not exist.
+
+Captures
+- accept: model.aag witness.aag. accept-comb: comb-model.aag comb-witness.aag.
+- reject-safety: model.aag forged.aag. reject-transition: model.aag transition.aag. reject-base: model.aag base.aag. reject-several: model.aag several.aag. reject-inductive: ind-model.aag ind-witness.aag.
+- refuse-cyclic: model.aag cyclic.aag. refuse-unreadable: model.aag unreadable.aag.
+- missing-witness: model.aag no-such-witness.aag. missing-model: no-such-model.aag witness.aag.

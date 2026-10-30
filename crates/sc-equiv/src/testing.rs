@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
 
 use crate::budget::Meter;
 use crate::codes::{EQV0004, EQV0008};
-use crate::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
+use crate::runner::{Capture, Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
 
 /// A runner that answers from a table of (tool, args) to a result.
 ///
@@ -18,6 +19,7 @@ use crate::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentit
 pub struct FakeRunner {
     runs: BTreeMap<(Tool, Vec<OsString>), ProcessResult>,
     identities: BTreeMap<Tool, ToolIdentity>,
+    calls: Mutex<Vec<Invocation>>,
 }
 
 impl FakeRunner {
@@ -40,6 +42,15 @@ impl FakeRunner {
         self
     }
 
+    /// The invocations made so far, in order.
+    #[must_use]
+    pub fn calls(&self) -> Vec<Invocation> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Answer `identify(tool)` with `identity`. A tool without one is unavailable.
     #[must_use]
     pub fn with_identity(mut self, tool: Tool, identity: ToolIdentity) -> Self {
@@ -56,13 +67,32 @@ impl Runner for FakeRunner {
     }
 
     fn run(&self, inv: &Invocation, _limits: &Limits) -> Result<ProcessResult, Diagnostic> {
-        match self.runs.get(&(inv.tool, inv.args.clone())) {
-            Some(r) => Ok(r.clone()),
-            None => panic!(
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(inv.clone());
+        let Some(r) = self.runs.get(&(inv.tool, inv.args.clone())) else {
+            panic!(
                 "FakeRunner: no answer for {:?} with args {:?}",
                 inv.tool, inv.args
-            ),
-        }
+            )
+        };
+        let mut r = r.clone();
+        // Like the process runner: a file capture holds the stream and the result does not.
+        let place = |cap: &Capture, bytes: Vec<u8>| -> Result<Vec<u8>, Diagnostic> {
+            match cap {
+                Capture::File(p) => {
+                    std::fs::write(inv.cwd.join(p), &bytes).map_err(|e| {
+                        Diagnostic::new(EQV0008, format!("the fake runner cannot write: {e}"))
+                    })?;
+                    Ok(Vec::new())
+                }
+                Capture::Memory { .. } => Ok(bytes),
+            }
+        };
+        r.stdout = place(&inv.stdout, std::mem::take(&mut r.stdout))?;
+        r.stderr = place(&inv.stderr, std::mem::take(&mut r.stderr))?;
+        Ok(r)
     }
 }
 
@@ -129,6 +159,7 @@ mod tests {
         Invocation {
             tool: Tool::SlangDriver,
             args: args.iter().map(OsString::from).collect(),
+            env: Vec::new(),
             cwd: PathBuf::from("."),
             stdout: Capture::Memory { cap_bytes: 16 },
             stderr: Capture::Memory { cap_bytes: 16 },

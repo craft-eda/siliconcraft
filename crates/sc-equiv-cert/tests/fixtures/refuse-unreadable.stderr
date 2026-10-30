@@ -1,0 +1,2 @@
+Error reading witness 'unreadable.aag': line 1: expected 'a' as first character
+.check_unsat-wrapped: Error: certifaiger failed with exit code 1)

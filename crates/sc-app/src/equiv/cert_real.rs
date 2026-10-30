@@ -85,6 +85,44 @@ fn refuses_a_forged_certificate_for_the_right_reason() {
 
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
+fn a_certificate_that_is_safe_but_not_inductive_fails_inductive_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("checker.log");
+    let e = check(
+        &runner(),
+        &fixture("ind-model.aag"),
+        &fixture("ind-witness.aag"),
+        &log,
+        &LIMITS,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "EQV0006");
+    assert!(e.message.ends_with("Inductive failed"), "{}", e.message);
+}
+
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn a_witness_certifaiger_cannot_read_is_rejected_with_its_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("checker.log");
+    let e = check(
+        &runner(),
+        &fixture("model.aag"),
+        &fixture("cyclic.aag"),
+        &log,
+        &LIMITS,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "EQV0006");
+    assert!(
+        e.message.contains("cyclic definition for and gate 3"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
 fn refuses_a_missing_file_with_its_own_message() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("checker.log");
@@ -96,7 +134,7 @@ fn refuses_a_missing_file_with_its_own_message() {
         &LIMITS,
     )
     .unwrap_err();
-    assert_eq!(e.code().as_str(), "EQV0009");
+    assert_eq!(e.code().as_str(), "EQV0014");
     assert!(e.message.contains("missing file none.aag"), "{}", e.message);
 }
 
@@ -119,11 +157,19 @@ fn time_limit_stops_the_checker() {
     .unwrap_err();
     assert_eq!(e.code().as_str(), "EQV0010");
     assert!(e.message.contains("time limit of 30ms"), "{}", e.message);
+    // The killed script cannot clean up after itself: the driver removes the directory.
+    assert!(!dir.path().join("checker-tmp").exists());
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "outcome: stopped at the time limit of 30ms\n"
+    );
 }
 
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
-fn pin_check_covers_the_checker() {
+fn pin_check_covers_the_check_script() {
+    // The digest in the manifest is the one of `bin/check`. The rest of the closure (the
+    // tools the script runs) is fixed by the read-only store path the script lives in.
     let id = runner().identify(Tool::Certifaiger).unwrap();
     assert_eq!(id.version, "10.4.0");
     // The same manifest with another digest for the checker is refused.

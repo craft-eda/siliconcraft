@@ -19,7 +19,7 @@
 //! between `fork` and `exec`), and a subreaper would take the statuses of other children
 //! of the program.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
@@ -73,6 +73,24 @@ impl Process {
         stdout: File,
         stderr: File,
     ) -> std::io::Result<Process> {
+        Self::spawn_env(program, args, &[], cwd, stdin, stdout, stderr)
+    }
+
+    /// Like [`Process::spawn`], with the variables of `env` set in addition to `LC_ALL=C` and
+    /// `TZ=UTC`. A variable of `env` with one of those names replaces it.
+    ///
+    /// # Errors
+    ///
+    /// The error of the operating system when the process cannot start.
+    pub fn spawn_env<A: AsRef<OsStr>>(
+        program: &Path,
+        args: impl IntoIterator<Item = A>,
+        env: &[(OsString, OsString)],
+        cwd: &Path,
+        stdin: Option<File>,
+        stdout: File,
+        stderr: File,
+    ) -> std::io::Result<Process> {
         let child = Command::new(program)
             .args(args)
             .current_dir(cwd)
@@ -80,6 +98,7 @@ impl Process {
             .env_clear()
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))

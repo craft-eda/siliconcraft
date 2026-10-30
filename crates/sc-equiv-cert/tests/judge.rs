@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use sc_equiv_cert::certifaiger::{
-    CertOutcome, EXPECT, LratStatus, Obligation, ObligationResult, invocation, judge,
+    CertOutcome, CertReport, EXPECT, LratStatus, Obligation, ObligationResult, invocation, judge,
 };
 
 fn fx(name: &str) -> (Option<i32>, String, String) {
@@ -15,16 +15,32 @@ fn fx(name: &str) -> (Option<i32>, String, String) {
     (Some(exit), read("stdout"), read("stderr"))
 }
 
-fn judged(name: &str) -> sc_equiv_cert::certifaiger::CertReport {
-    let (e, o, r) = fx(name);
-    judge(e, o.as_bytes(), r.as_bytes())
+fn run(exit: Option<i32>, out: &str, err: &str) -> CertReport {
+    judge(&EXPECT, exit, out.as_bytes(), err.as_bytes())
 }
 
-fn unknown_text(r: &sc_equiv_cert::certifaiger::CertReport) -> &str {
+fn judged(name: &str) -> CertReport {
+    let (e, o, r) = fx(name);
+    run(e, &o, &r)
+}
+
+fn unknown_text(r: &CertReport) -> &str {
     match &r.outcome {
         CertOutcome::Unknown(s) => s,
         other => panic!("expected Unknown, got {other:?}"),
     }
+}
+
+/// The output of the accepted run with every line for which `drop` is true removed.
+fn accept_without(mut drop: impl FnMut(&str) -> bool) -> (Option<i32>, String, String) {
+    let (e, out, err) = fx("accept");
+    let kept: Vec<&str> = out.lines().filter(|l| !drop(l)).collect();
+    (e, format!("{}\n", kept.join("\n")), err)
+}
+
+fn accept_with(f: impl Fn(&str) -> String) -> (Option<i32>, String, String) {
+    let (e, out, err) = fx("accept");
+    (e, f(&out), err)
 }
 
 #[test]
@@ -47,11 +63,12 @@ fn judge_accepts_only_exact_accept() {
         );
         assert!(r.lrat.iter().all(|(_, x)| *x == LratStatus::Verified));
     }
-    // Each break of the accept pattern gives Unknown, never Accepted.
+}
+
+#[test]
+fn every_break_of_the_accept_pattern_is_not_an_accept() {
     let (e, out, err) = fx("accept");
     let cases: Vec<(&str, Option<i32>, String, String, &str)> = vec![
-        ("exit 3", Some(3), out.clone(), err.clone(), "exit status 3"),
-        ("signal", None, out.clone(), err.clone(), "signal"),
         (
             "no final line",
             e,
@@ -82,13 +99,29 @@ fn judge_accepts_only_exact_accept() {
         ),
     ];
     for (what, exit, o, r, needle) in cases {
-        let rep = judge(exit, o.as_bytes(), r.as_bytes());
+        let rep = run(exit, &o, &r);
         assert!(
             unknown_text(&rep).contains(needle),
             "{what}: {:?}",
             rep.outcome
         );
     }
+}
+
+#[test]
+fn an_exit_the_script_does_not_document_is_bad_exit() {
+    let (_, out, err) = fx("accept");
+    assert_eq!(
+        run(Some(3), &out, &err).outcome,
+        CertOutcome::BadExit(Some(3))
+    );
+    assert_eq!(run(None, &out, &err).outcome, CertOutcome::BadExit(None));
+    // Also with a failure line in the output.
+    let (_, out, err) = fx("reject-safety");
+    assert_eq!(
+        run(Some(2), &out, &err).outcome,
+        CertOutcome::BadExit(Some(2))
+    );
 }
 
 #[test]
@@ -106,31 +139,27 @@ fn judge_names_failed_obligation() {
         .find(|(o, _)| *o == Obligation::Safety)
         .unwrap();
     assert_eq!(safety.1, ObligationResult::Failed);
-    let r = judged("reject-transition");
+    for (name, o) in [
+        ("reject-transition", Obligation::Transition),
+        ("reject-base", Obligation::Base),
+        ("reject-inductive", Obligation::Inductive),
+    ] {
+        assert_eq!(
+            judged(name).outcome,
+            CertOutcome::Rejected { failed: vec![o] },
+            "{name}"
+        );
+    }
+    // Several failures, in the order of the enum.
     assert_eq!(
-        r.outcome,
-        CertOutcome::Rejected {
-            failed: vec![Obligation::Transition]
-        }
-    );
-    let r = judged("reject-base");
-    assert_eq!(
-        r.outcome,
-        CertOutcome::Rejected {
-            failed: vec![Obligation::Base]
-        }
-    );
-    // Several failures: report order Safety, Base, Inductive.
-    let r = judged("reject-inductive");
-    assert_eq!(
-        r.outcome,
+        judged("reject-several").outcome,
         CertOutcome::Rejected {
             failed: vec![Obligation::Safety, Obligation::Base, Obligation::Inductive]
         }
     );
-    // Rejected needs exit status 1.
+    // Rejected needs the exit status 1.
     let (_, o, e) = fx("reject-safety");
-    let r = judge(Some(0), o.as_bytes(), e.as_bytes());
+    let r = run(Some(0), &o, &e);
     assert!(
         unknown_text(&r).contains("exit status is 0"),
         "{:?}",
@@ -139,21 +168,15 @@ fn judge_names_failed_obligation() {
 }
 
 #[test]
-fn unknown_output_is_internal_error() {
-    let r = judge(Some(1), b"", b"");
+fn unknown_output_is_not_an_accept() {
+    let r = run(Some(1), "", "");
     assert!(unknown_text(&r).contains("exit status 1 without a failed check"));
-    let r = judge(Some(0), b"hello\n", b"");
+    let r = run(Some(0), "hello\n", "");
     assert!(unknown_text(&r).contains("no `safe` line"));
-    let r = judge(
-        Some(1),
-        b"Error: certifaiger failed with exit code 3)\n",
-        b"",
-    );
-    assert!(unknown_text(&r).contains("certifaiger failed"));
     // A proof the checker rejects is a rejection of that obligation.
     let (_, o, _) = fx("accept");
     let o = format!("{o}Error: Reset proof check failed\n");
-    let r = judge(Some(1), o.as_bytes(), b"");
+    let r = run(Some(1), &o, "");
     assert_eq!(
         r.outcome,
         CertOutcome::Rejected {
@@ -166,6 +189,33 @@ fn unknown_output_is_internal_error() {
         .find(|(o, _)| *o == Obligation::Reset)
         .unwrap();
     assert_eq!(reset.1, LratStatus::Failed);
+}
+
+#[test]
+fn a_witness_the_checker_cannot_read_is_refused_with_its_message() {
+    let r = judged("refuse-cyclic");
+    assert_eq!(
+        r.outcome,
+        CertOutcome::Refused(
+            "Error reading witness 'cyclic.aag': cyclic definition for and gate 3; \
+             certifaiger failed with exit code 1"
+                .to_owned()
+        )
+    );
+    let r = judged("refuse-unreadable");
+    match r.outcome {
+        CertOutcome::Refused(m) => assert!(m.contains("expected 'a' as first character"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        judged("refuse-cyclic")
+            .log()
+            .starts_with("outcome: refused by the checker: ")
+    );
+    // The same output with another exit status is not a refusal.
+    let (_, o, e) = fx("refuse-cyclic");
+    let r = run(Some(0), &o, &e);
+    assert!(unknown_text(&r).contains("refused the witness but the exit status is 0"));
 }
 
 #[test]
@@ -184,22 +234,19 @@ fn missing_file_has_its_own_message() {
 
 #[test]
 fn missing_lrat_line_is_not_accept() {
-    let (e, out, err) = fx("accept");
-    let without = |prefix: &str| -> String {
+    let first = |prefix: &'static str| {
         let mut dropped = false;
-        out.lines()
-            .filter(|l| {
-                if !dropped && l.starts_with(prefix) {
-                    dropped = true;
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        move |l: &str| {
+            if !dropped && l.starts_with(prefix) {
+                dropped = true;
+                true
+            } else {
+                false
+            }
+        }
     };
-    let r = judge(e, without("t_check-Base").as_bytes(), err.as_bytes());
+    let (e, out, err) = accept_without(first("t_check-Base"));
+    let r = run(e, &out, &err);
     assert!(
         unknown_text(&r).contains("no LRAT check for Base"),
         "{:?}",
@@ -207,13 +254,15 @@ fn missing_lrat_line_is_not_accept() {
     );
     let base = r.lrat.iter().find(|(o, _)| *o == Obligation::Base).unwrap();
     assert_eq!(base.1, LratStatus::NotReported);
-    let r = judge(e, without("s VERIFIED").as_bytes(), err.as_bytes());
+    let (e, out, err) = accept_without(first("s VERIFIED"));
+    let r = run(e, &out, &err);
     assert!(
         unknown_text(&r).contains("8 VERIFIED lines for 9 checks"),
         "{:?}",
         r.outcome
     );
-    let r = judge(e, without("s UNSATISFIABLE").as_bytes(), err.as_bytes());
+    let (e, out, err) = accept_without(first("s UNSATISFIABLE"));
+    let r = run(e, &out, &err);
     assert!(
         unknown_text(&r).contains("8 UNSATISFIABLE"),
         "{:?}",
@@ -222,18 +271,100 @@ fn missing_lrat_line_is_not_accept() {
 }
 
 #[test]
+fn a_dropped_solver_line_is_not_accept() {
+    let (e, out, err) = accept_without(|l| l.starts_with("t_Safety:"));
+    let r = run(e, &out, &err);
+    assert!(
+        unknown_text(&r).contains("no SAT result for Safety"),
+        "{:?}",
+        r.outcome
+    );
+    let safety = r
+        .obligations
+        .iter()
+        .find(|(o, _)| *o == Obligation::Safety)
+        .unwrap();
+    assert_eq!(safety.1, ObligationResult::NotReported);
+}
+
+#[test]
+fn an_obligation_removed_or_renamed_is_not_accept() {
+    // Removed: every line of Closure.
+    let (e, out, err) = accept_without(|l| {
+        l.starts_with("Checking Closure")
+            || l.starts_with("t_Closure")
+            || l.starts_with("t_check-Closure")
+    });
+    let r = run(e, &out, &err);
+    assert!(
+        unknown_text(&r)
+            .contains("the checks are Reset, Transition, Safety, Base, Inductive, Consistent"),
+        "{:?}",
+        r.outcome
+    );
+    // Renamed: a check the pinned build does not have.
+    let (e, out, err) = accept_with(|o| o.replace("Closure", "Closure2"));
+    let r = run(e, &out, &err);
+    assert!(unknown_text(&r).contains("Closure2"), "{:?}", r.outcome);
+    // An extra check is not part of the pattern either.
+    let (e, out, err) = accept_with(|o| {
+        o.replacen(
+            "s UNSATISFIABLE",
+            "Checking Extra\nt_Extra: 0.1\nt_check-Extra: 0.1\ns UNSATISFIABLE",
+            1,
+        )
+    });
+    let r = run(e, &out, &err);
+    assert!(unknown_text(&r).contains("Extra"), "{:?}", r.outcome);
+}
+
+#[test]
+fn satisfiable_with_exit_zero_is_not_accept() {
+    // Nine UNSATISFIABLE lines stay and one SATISFIABLE line is added.
+    let (e, out, err) =
+        accept_with(|o| o.replacen("s UNSATISFIABLE", "s SATISFIABLE\ns UNSATISFIABLE", 1));
+    let r = run(e, &out, &err);
+    assert!(
+        unknown_text(&r).contains("1 SATISFIABLE"),
+        "{:?}",
+        r.outcome
+    );
+}
+
+#[test]
+fn the_vacuous_pass_is_not_accept() {
+    // The script prints the closing lines even if no check line came out: keep only those.
+    let (e, out, err) = accept_without(|l| {
+        l.starts_with("Checking ")
+            || l.starts_with("t_")
+            || l.starts_with("s ")
+            || l.contains("size ")
+    });
+    assert!(out.contains("Certificate check passed"));
+    assert!(out.trim_end().ends_with("valid witness"));
+    let r = run(e, &out, &err);
+    assert!(
+        unknown_text(&r).contains("the checks are"),
+        "{:?}",
+        r.outcome
+    );
+    assert_eq!(r.obligations.len(), 0);
+}
+
+#[test]
 fn log_lists_every_obligation_with_lrat_status() {
     let log = judged("accept").log();
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 10, "{log}");
     assert_eq!(lines[0], "outcome: accepted");
+    // The order is the order of the enum: the five named checks, then the others by name.
     assert_eq!(lines[1], "Reset: result passed, lrat verified");
     assert_eq!(lines[2], "Transition: result passed, lrat verified");
     assert_eq!(lines[3], "Safety: result passed, lrat verified");
     assert_eq!(lines[4], "Base: result passed, lrat verified");
     assert_eq!(lines[5], "Inductive: result passed, lrat verified");
     assert_eq!(lines[6], "Closure: result passed, lrat verified");
-    // Deterministic: the two accepts differ in tool output order and times, not in the log.
+    // Equal runs give equal logs, although the tool output differs in order and times.
     assert_eq!(log, judged("accept-comb").log());
     let rej = judged("reject-safety").log();
     assert!(

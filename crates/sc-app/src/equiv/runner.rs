@@ -181,13 +181,14 @@ impl Runner for ProcessRunner {
         let (out, out_sink) = open_stream(&inv.stdout, &inv.cwd)?;
         let (err, err_sink) = open_stream(&inv.stderr, &inv.cwd)?;
         let start = std::time::Instant::now();
-        let mut p = Process::spawn(&id.path, &inv.args, &inv.cwd, None, out, err).map_err(|e| {
-            unavailable(format!(
-                "tool {:?} cannot start (binary {}): {e}",
-                inv.tool,
-                base(&id.path)
-            ))
-        })?;
+        let mut p = Process::spawn_env(&id.path, &inv.args, &inv.env, &inv.cwd, None, out, err)
+            .map_err(|e| {
+                unavailable(format!(
+                    "tool {:?} cannot start (binary {}): {e}",
+                    inv.tool,
+                    base(&id.path)
+                ))
+            })?;
         let w = Watch {
             job: &self.job,
             wall: limits.time,
@@ -255,6 +256,7 @@ mod tests {
         Invocation {
             tool: Tool::SlangDriver,
             args: args.iter().map(OsString::from).collect(),
+            env: Vec::new(),
             cwd: dir.to_owned(),
             stdout: Capture::Memory { cap_bytes: cap },
             stderr: Capture::Memory { cap_bytes: 1024 },
@@ -344,6 +346,16 @@ mod tests {
         assert_eq!(res.stderr, b"oops\n");
         assert!(!res.truncated);
         assert_eq!(res.stopped, None);
+    }
+
+    #[test]
+    fn the_environment_is_the_given_variables_only() {
+        let d = tempfile::tempdir().unwrap();
+        let r = load(&setup(d.path(), "echo \"$TMPDIR|$LC_ALL|$HOME\"")).unwrap();
+        let mut i = inv(d.path(), &[], 100);
+        i.env = vec![(OsString::from("TMPDIR"), OsString::from("/x/y"))];
+        let res = r.run(&i, &limits(GENEROUS, 1 << 40)).unwrap();
+        assert_eq!(res.stdout, b"/x/y|C|\n");
     }
 
     #[test]
