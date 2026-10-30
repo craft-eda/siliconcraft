@@ -878,6 +878,70 @@ mod tests {
         assert!(is_inductive(&wt));
     }
 
+    fn full_adder(b: &mut AigBuilder, x: Lit, y: Lit, c: Lit) -> (Lit, Lit) {
+        let p = xor1(b, x, y);
+        let s = xor1(b, p, c);
+        let g = b.and(x, y);
+        let t = b.and(c, p);
+        let co = !b.and(!g, !t);
+        (s, co)
+    }
+
+    /// The `2n` product bits of the array multiplier `x * y`.
+    fn multiply(b: &mut AigBuilder, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+        let n = x.len();
+        let mut acc = vec![Lit::FALSE; 2 * n];
+        for (i, &yi) in y.iter().enumerate() {
+            let mut carry = Lit::FALSE;
+            for (j, &xj) in x.iter().enumerate() {
+                let pp = b.and(xj, yi);
+                let (s, c) = full_adder(b, acc[i + j], pp, carry);
+                acc[i + j] = s;
+                carry = c;
+            }
+            acc[i + n] = carry;
+        }
+        acc
+    }
+
+    #[test]
+    fn time_limit_cancels_a_solve_in_progress() {
+        // a * b == b * a for 14-bit registers that hold their value: the step case is a
+        // multiplier miter, which the solver cannot finish in the time limit.
+        const N: usize = 14;
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut reg = |name: &str| -> Vec<Lit> {
+            (0..N)
+                .map(|i| {
+                    let id = b.latch(format!("{name}{i}"), Init::Zero);
+                    let l = b.latch_lit(id);
+                    b.set_next(id, l);
+                    l
+                })
+                .collect()
+        };
+        let (x, y) = (reg("a"), reg("b"));
+        let p = multiply(&mut b, &x, &y);
+        let q = multiply(&mut b, &y, &x);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c: Vec<Candidate> = (N..2 * N).map(|k| Candidate::Equal(p[k], q[k])).collect();
+        let time = SearchBudget {
+            time: Duration::from_millis(200),
+            ..budget()
+        };
+        #[allow(clippy::disallowed_methods, reason = "test of a wall-clock limit")]
+        let start = Instant::now();
+        let r = induct(&aig, &RailMap::new(), first, c, &time);
+        let took = start.elapsed();
+        assert_eq!(r.stopped, Some(SearchStop::Time));
+        assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
     #[test]
     fn time_limit_stops_a_hard_step() {
         let d = two_counters(false, false);
