@@ -14,13 +14,19 @@ use sc_equiv_aig::{Aig, Init, Lit as AigLit};
 use sc_sat::Lit;
 pub use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
 
-/// The Tseitin encoding of an [`Aig`] over several frames, built on demand.
+/// The Tseitin encoding of an [`Aig`] over several frames, built on demand, together with the
+/// solver it adds the clauses to.
+///
+/// The encoding caches solver literals, so it owns its solver: a literal from one solver is
+/// meaningless in another. Reach the solver with [`Cnf::solver_mut`] (to solve) and take it
+/// back with [`Cnf::into_solver`].
 ///
 /// Frame 0 starts from the reset values when `reset` is set (a free latch gets a fresh
 /// variable) and from fresh variables otherwise (the start of an inductive step).
 #[derive(Debug)]
-pub struct Cnf<'a> {
+pub struct Cnf<'a, S: SatSolver> {
     aig: &'a Aig,
+    solver: S,
     reset: bool,
     /// The literal that is true.
     truth: Option<Lit>,
@@ -28,36 +34,48 @@ pub struct Cnf<'a> {
     frames: Vec<Vec<Option<Lit>>>,
 }
 
-impl<'a> Cnf<'a> {
-    /// A new encoding of `aig`. Nothing is added to a solver until a literal is asked for.
+impl<'a, S: SatSolver> Cnf<'a, S> {
+    /// A new encoding of `aig` over `solver`. Nothing is added until a literal is asked for.
     #[must_use]
-    pub fn new(aig: &'a Aig, reset: bool) -> Cnf<'a> {
+    pub fn new(aig: &'a Aig, reset: bool, solver: S) -> Cnf<'a, S> {
         Cnf {
             aig,
+            solver,
             reset,
             truth: None,
             frames: Vec::new(),
         }
     }
 
-    fn truth(&mut self, solver: &mut impl SatSolver) -> Lit {
+    /// The solver, to solve under assumptions or read its statistics.
+    pub fn solver_mut(&mut self) -> &mut S {
+        &mut self.solver
+    }
+
+    /// The solver, with every clause added so far.
+    #[must_use]
+    pub fn into_solver(self) -> S {
+        self.solver
+    }
+
+    fn truth(&mut self) -> Lit {
         if let Some(t) = self.truth {
             return t;
         }
-        let t = Lit::pos(solver.new_var());
-        solver.add_clause(&[t]);
+        let t = Lit::pos(self.solver.new_var());
+        self.solver.add_clause(&[t]);
         self.truth = Some(t);
         t
     }
 
     /// The solver literal of `lit` in `frame`, adding the clauses of its cone that are not
     /// there yet. Linear in the new part of the cone; no recursion, so a deep cone is safe.
-    pub fn lit(&mut self, solver: &mut impl SatSolver, frame: usize, lit: AigLit) -> Lit {
+    pub fn lit(&mut self, frame: usize, lit: AigLit) -> Lit {
         let n = self.aig.num_vars() as usize + 1;
         while self.frames.len() <= frame {
             self.frames.push(vec![None; n]);
         }
-        let truth = self.truth(solver);
+        let truth = self.truth();
         let mut stack = vec![(frame, lit.var())];
         while let Some(&(f, v)) = stack.last() {
             if self.frames[f][v as usize].is_some() {
@@ -66,7 +84,7 @@ impl<'a> Cnf<'a> {
             }
             let out = match self.aig.node(v) {
                 None => Some(!truth),
-                Some(Node::Input(_)) => Some(Lit::pos(solver.new_var())),
+                Some(Node::Input(_)) => Some(Lit::pos(self.solver.new_var())),
                 Some(Node::Latch(id)) => {
                     let Some(l) = self.aig.latch(id) else {
                         unreachable!("a latch node has a latch")
@@ -83,10 +101,10 @@ impl<'a> Cnf<'a> {
                         Some(match l.init {
                             Init::Zero => !truth,
                             Init::One => truth,
-                            Init::Free => Lit::pos(solver.new_var()),
+                            Init::Free => Lit::pos(self.solver.new_var()),
                         })
                     } else {
-                        Some(Lit::pos(solver.new_var()))
+                        Some(Lit::pos(self.solver.new_var()))
                     }
                 }
                 Some(Node::And(a, b)) => {
@@ -94,10 +112,10 @@ impl<'a> Cnf<'a> {
                     let sb = self.frames[f][b.var() as usize];
                     if let (Some(sa), Some(sb)) = (sa, sb) {
                         let (sa, sb) = (flip(sa, a), flip(sb, b));
-                        let g = Lit::pos(solver.new_var());
-                        solver.add_clause(&[!g, sa]);
-                        solver.add_clause(&[!g, sb]);
-                        solver.add_clause(&[g, !sa, !sb]);
+                        let g = Lit::pos(self.solver.new_var());
+                        self.solver.add_clause(&[!g, sa]);
+                        self.solver.add_clause(&[!g, sb]);
+                        self.solver.add_clause(&[g, !sa, !sb]);
                         Some(g)
                     } else {
                         for c in [a, b] {
@@ -123,17 +141,11 @@ impl<'a> Cnf<'a> {
     /// A fresh literal `d` with `d -> (a != b)` for the AIG literals `a` and `b` in `frame`.
     /// Assume `d` to ask for a difference: the call is unsatisfiable exactly when the two
     /// literals are equal in every state of the frame that the clauses allow.
-    pub fn differ(
-        &mut self,
-        solver: &mut impl SatSolver,
-        frame: usize,
-        a: AigLit,
-        b: AigLit,
-    ) -> Lit {
-        let (sa, sb) = (self.lit(solver, frame, a), self.lit(solver, frame, b));
-        let d = Lit::pos(solver.new_var());
-        solver.add_clause(&[!d, sa, sb]);
-        solver.add_clause(&[!d, !sa, !sb]);
+    pub fn differ(&mut self, frame: usize, a: AigLit, b: AigLit) -> Lit {
+        let (sa, sb) = (self.lit(frame, a), self.lit(frame, b));
+        let d = Lit::pos(self.solver.new_var());
+        self.solver.add_clause(&[!d, sa, sb]);
+        self.solver.add_clause(&[!d, !sa, !sb]);
         d
     }
 }
@@ -198,22 +210,27 @@ mod tests {
             let ev = sc_equiv_aig::eval(&aig, &trace);
             for &o in &outs {
                 let expect = ev.value(0, o);
-                let mut s = BatSolver::new();
-                let mut cnf = Cnf::new(&aig, true);
-                let so = cnf.lit(&mut s, 0, o);
+                let mut cnf = Cnf::new(&aig, true, BatSolver::new());
+                let so = cnf.lit(0, o);
                 let mut assume = Vec::new();
                 for ((_, v), &val) in aig.inputs().zip(&bits) {
-                    let l = cnf.lit(&mut s, 0, AigLit::new(v, false));
+                    let l = cnf.lit(0, AigLit::new(v, false));
                     assume.push(if val { l } else { !l });
                 }
                 // The wrong value of the output is impossible, the right one is possible.
                 let mut wrong = assume.clone();
                 wrong.push(if expect { !so } else { so });
-                let r = s.solve(&wrong, Budget::UNLIMITED, &job).unwrap();
+                let r = cnf
+                    .solver_mut()
+                    .solve(&wrong, Budget::UNLIMITED, &job)
+                    .unwrap();
                 assert!(unsat(&r), "{o:?} {bits:?}");
                 let mut right = assume;
                 right.push(if expect { so } else { !so });
-                let r = s.solve(&right, Budget::UNLIMITED, &job).unwrap();
+                let r = cnf
+                    .solver_mut()
+                    .solve(&right, Budget::UNLIMITED, &job)
+                    .unwrap();
                 assert!(matches!(r, SatResult::Sat(_)), "{o:?} {bits:?}");
             }
         }
@@ -222,14 +239,19 @@ mod tests {
     #[test]
     fn solver_unsat_on_equal_cones() {
         let (aig, x1, x2, o) = xor_two_ways();
-        let mut s = BatSolver::new();
-        let mut cnf = Cnf::new(&aig, true);
+        let mut cnf = Cnf::new(&aig, true, BatSolver::new());
         let job = Job::new(None);
-        let d = cnf.differ(&mut s, 0, x1, x2);
-        assert!(unsat(&s.solve(&[d], Budget::UNLIMITED, &job).unwrap()));
-        let d = cnf.differ(&mut s, 0, x1, o);
+        let d = cnf.differ(0, x1, x2);
+        assert!(unsat(
+            &cnf.solver_mut()
+                .solve(&[d], Budget::UNLIMITED, &job)
+                .unwrap()
+        ));
+        let d = cnf.differ(0, x1, o);
         assert!(matches!(
-            s.solve(&[d], Budget::UNLIMITED, &job).unwrap(),
+            cnf.solver_mut()
+                .solve(&[d], Budget::UNLIMITED, &job)
+                .unwrap(),
             SatResult::Sat(_)
         ));
     }
@@ -237,15 +259,20 @@ mod tests {
     #[test]
     fn conflict_limit_gives_unknown() {
         let (aig, x1, x2, _) = xor_two_ways();
-        let mut s = BatSolver::new();
-        let mut cnf = Cnf::new(&aig, true);
-        let d = cnf.differ(&mut s, 0, x1, x2);
+        let mut cnf = Cnf::new(&aig, true, BatSolver::new());
+        let d = cnf.differ(0, x1, x2);
         let job = Job::new(None);
         assert_eq!(
-            s.solve(&[d], Budget::conflicts(0), &job).unwrap(),
+            cnf.solver_mut()
+                .solve(&[d], Budget::conflicts(0), &job)
+                .unwrap(),
             SatResult::Exhausted
         );
-        assert!(unsat(&s.solve(&[d], Budget::UNLIMITED, &job).unwrap()));
+        assert!(unsat(
+            &cnf.solver_mut()
+                .solve(&[d], Budget::UNLIMITED, &job)
+                .unwrap()
+        ));
     }
 
     #[test]
@@ -263,25 +290,32 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let job = Job::new(None);
         for (frame, expect) in [(0, false), (1, true), (2, false), (3, true)] {
-            let mut s = BatSolver::new();
-            let mut cnf = Cnf::new(&aig, true);
-            let v = cnf.lit(&mut s, frame, l);
+            let mut cnf = Cnf::new(&aig, true, BatSolver::new());
+            let v = cnf.lit(frame, l);
             let wrong = if expect { !v } else { v };
-            assert!(unsat(&s.solve(&[wrong], Budget::UNLIMITED, &job).unwrap()));
+            assert!(unsat(
+                &cnf.solver_mut()
+                    .solve(&[wrong], Budget::UNLIMITED, &job)
+                    .unwrap()
+            ));
         }
         // A latch that resets to 1 and holds is 1 in every frame.
         for frame in [0, 2] {
-            let mut s = BatSolver::new();
-            let mut cnf = Cnf::new(&aig, true);
-            let v = cnf.lit(&mut s, frame, rl);
-            assert!(unsat(&s.solve(&[!v], Budget::UNLIMITED, &job).unwrap()));
+            let mut cnf = Cnf::new(&aig, true, BatSolver::new());
+            let v = cnf.lit(frame, rl);
+            assert!(unsat(
+                &cnf.solver_mut()
+                    .solve(&[!v], Budget::UNLIMITED, &job)
+                    .unwrap()
+            ));
         }
         // Without reset, frame 0 is free.
-        let mut s = BatSolver::new();
-        let mut cnf = Cnf::new(&aig, false);
-        let v = cnf.lit(&mut s, 0, l);
+        let mut cnf = Cnf::new(&aig, false, BatSolver::new());
+        let v = cnf.lit(0, l);
         assert!(matches!(
-            s.solve(&[v], Budget::UNLIMITED, &job).unwrap(),
+            cnf.solver_mut()
+                .solve(&[v], Budget::UNLIMITED, &job)
+                .unwrap(),
             SatResult::Sat(_)
         ));
     }

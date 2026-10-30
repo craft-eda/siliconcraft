@@ -24,14 +24,14 @@ The simulation runs `rounds` runs of `steps` steps, 64 lanes per `u64` word. A f
 
 - Only steps 1 and later are sampled. Step 0 is the reset step, where `first` excuses every lemma.
 - Every latch and AND node gets a 64-bit signature over all samples, normalised for polarity by its first sampled lane. Nodes with the same signature form a class; each member is paired with the class leader (the lowest variable), never with every other member. The constant is a leader: a node equal to it gives `Const`. Pairs are `Equal`, `Inverse` or `Const`.
-- A gold value literal that has an x rail in the `RailMap` is compared only in the lanes where its x literal is 0. When that literal's x rail was ever 1, its signature cannot be hashed, so a second pass compares it lane by lane, masked, with 32 class leaders near it in variable order and with the constant. It needs at least 64 valid lane samples to propose a lemma.
+- A gold value literal that has an x rail in the `RailMap` is compared only in the lanes where its x literal is 0. A node whose x rail was ever 1 cannot be hashed with the others, so its nodes are grouped by x rail, and one more pass per rail hashes every class leader and the constant under that rail's valid lanes, in both polarities. The node is found by hash lookup, wherever its partner sits in variable order. A node needs at least 64 valid lane samples to propose a lemma.
 - A candidate with a gold literal is the lemma `first | gx | (g == other)`; with impl literals only it is `first | (a == b)`. `Candidate::lemma` returns these literals as `LemmaLits`.
 
 A hash collision gives a false candidate that SAT refutes. A missed pair is a lost lemma.
 
 ## Tseitin encoding
 
-`Cnf` encodes the cone of each literal asked for, once per frame: three clauses per AND node, no clauses for latches (the latch of frame `f + 1` is the next-state literal of frame `f`), no recursion. Frame 0 takes the reset values or, for an inductive step, free variables. `Cnf::differ` returns an assumption literal for "the two literals differ". The cost is linear in the encoded cone.
+`Cnf` owns its solver (it caches solver literals, which mean nothing in another solver) and encodes the cone of each literal asked for, once per frame: three clauses per AND node, no clauses for latches (the latch of frame `f + 1` is the next-state literal of frame `f`), no recursion. Frame 0 takes the reset values or, for an inductive step, free variables. `Cnf::differ` returns an assumption literal for "the two literals differ". The cost is linear in the encoded cone.
 
 ## Name pairs
 
@@ -43,6 +43,13 @@ A gold latch and an impl latch with the same absolute declared bit name are pair
 |---|---|---|
 | Simulation, one round | `steps * size` word operations | one word per variable |
 | Signatures and classes | `rounds * steps * size`, one map lookup per node | one word and one flag per node |
-| Masked pass | nodes with x lanes times 33 leaders times samples | same |
+| Masked pass | one extra simulation per x rail, at most 16 rails | two words per leader |
 | Tseitin | linear in the cone | one literal per variable and frame |
 | Name pairs | linear in the table | one map entry per name |
+
+## Limits
+
+- Only the first 16 distinct x rails get a masked pass; nodes of other rails propose no lemma.
+- A masked candidate is a hash match, so a collision gives a false candidate that SAT refutes.
+- A node with x lanes is paired with one leader only (the lowest variable with the same masked values), and never with another node that has x lanes.
+- A latch of the name table pairs only by the exact declared bit name.

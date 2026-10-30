@@ -17,9 +17,11 @@
 //! Cost. Pass 1 hashes every latch and gate over all samples (64-bit signature, polarity
 //! normalised): linear time and memory in the AIG, and one hash-map lookup per node. A gold
 //! node whose x rail was ever 1 cannot be hashed (its don't-care lanes differ from any
-//! partner's), so a second pass compares it lane by lane, masked, against [`PROBES`] class
-//! leaders near it in variable order and against the constant: linear in the number of such
-//! nodes times [`PROBES`]. Name pairs ([`crate::names`]) cover the register bits these nodes
+//! partner's), so nodes are grouped by x rail and one more pass per rail (at most
+//! [`MAX_X_GROUPS`]) hashes every leader and the constant under that rail's valid lanes; a node
+//! is then found by hash lookup wherever its partner sits in variable order. Linear in the AIG
+//! per rail. Rails beyond the cap and nodes with fewer than 64 valid lane samples propose
+//! nothing. Name pairs ([`crate::names`]) cover the register bits these nodes
 //! mostly are.
 
 #![allow(
@@ -34,8 +36,8 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap, Trace};
 use sc_kernel::{Rng, TaskKey};
 
-/// How many class leaders a node with x lanes is compared with.
-pub const PROBES: usize = 32;
+/// How many distinct x rails get a masked pass; nodes of further rails propose no lemma.
+pub const MAX_X_GROUPS: usize = 16;
 
 /// A node with x lanes needs at least this many valid lane samples to propose a lemma.
 const MIN_VALID_LANES: u64 = 64;
@@ -204,7 +206,7 @@ fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[
 #[allow(
     clippy::too_many_lines,
     clippy::needless_range_loop,
-    reason = "two passes over the same per-variable tables"
+    reason = "passes over the same per-variable tables"
 )]
 pub fn candidates(
     aig: &Aig,
@@ -263,66 +265,53 @@ pub fn candidates(
         }
     }
 
-    // Pass 2: nodes with x lanes, against nearby leaders, masked.
-    let mut probes: Vec<Probe> = Vec::new();
+    // Pass 2: nodes with x lanes. Nodes that share an x rail share their valid lanes, so one
+    // pass per rail hashes every leader under that mask (both polarities) and the nodes are
+    // looked up by hash, wherever their partner sits in variable order.
+    let mut groups: Vec<(Lit, Vec<usize>)> = Vec::new();
     for v in 1..n {
-        if !x_lanes[v] {
+        let (true, Some(x)) = (x_lanes[v], x_of[v]) else {
+            continue;
+        };
+        if let Some(at) = groups.iter().position(|(r, _)| *r == x) {
+            groups[at].1.push(v);
+        } else if groups.len() < MAX_X_GROUPS {
+            groups.push((x, vec![v]));
+        }
+    }
+    for (rail, members) in &groups {
+        let mut heq = vec![0u64; n];
+        let mut hinv = vec![0u64; n];
+        let mut valid_lanes = 0u64;
+        sample(aig, rounds, steps, seed, |vals| {
+            let valid = !word(vals, *rail);
+            valid_lanes += u64::from(valid.count_ones());
+            for &l in &leaders {
+                heq[l] = mix(heq[l].wrapping_add(vals[l] & valid).wrapping_add(1));
+                hinv[l] = mix(hinv[l].wrapping_add(!vals[l] & valid).wrapping_add(1));
+            }
+            for &v in members {
+                heq[v] = mix(heq[v].wrapping_add(vals[v] & valid).wrapping_add(1));
+            }
+        });
+        if valid_lanes < MIN_VALID_LANES {
             continue;
         }
-        let at = leaders.partition_point(|&l| l < v);
-        let lo = at.saturating_sub(PROBES / 2);
-        let mut ls: Vec<usize> = leaders[lo..(lo + PROBES).min(leaders.len())].to_vec();
-        if lo > 0 {
-            ls.insert(0, 0);
+        let mut same: HashMap<u64, usize> = HashMap::new();
+        let mut opposite: HashMap<u64, usize> = HashMap::new();
+        for &l in &leaders {
+            same.entry(heq[l]).or_insert(l);
+            opposite.entry(hinv[l]).or_insert(l);
         }
-        probes.push(Probe {
-            node: v,
-            eq: vec![true; ls.len()],
-            inv: vec![true; ls.len()],
-            leaders: ls,
-            valid: 0,
-        });
-    }
-    if !probes.is_empty() {
-        sample(aig, rounds, steps, seed, |vals| {
-            for p in &mut probes {
-                let Some(x) = x_of[p.node] else { continue };
-                let valid = !word(vals, x);
-                p.valid += u64::from(valid.count_ones());
-                let g = vals[p.node];
-                for (k, &l) in p.leaders.iter().enumerate() {
-                    let diff = (g ^ vals[l]) & valid;
-                    p.eq[k] &= diff == 0;
-                    p.inv[k] &= diff == valid;
-                }
-            }
-        });
-        for p in &probes {
-            if p.valid < MIN_VALID_LANES {
-                continue;
-            }
-            for (k, &l) in p.leaders.iter().enumerate() {
-                if p.eq[k] {
-                    out.push(relation(l, p.node, false, false));
-                    break;
-                }
-                if p.inv[k] {
-                    out.push(relation(l, p.node, true, true));
-                    break;
-                }
+        for &v in members {
+            if let Some(&l) = same.get(&heq[v]) {
+                out.push(relation(l, v, false, false));
+            } else if let Some(&l) = opposite.get(&heq[v]) {
+                out.push(relation(l, v, true, true));
             }
         }
     }
     out
-}
-
-/// The masked comparison of one node with x lanes against its probe leaders.
-struct Probe {
-    node: usize,
-    leaders: Vec<usize>,
-    eq: Vec<bool>,
-    inv: Vec<bool>,
-    valid: u64,
 }
 
 /// The candidate for node `v` against leader `l`. `inverse`: the values are opposite. For the
@@ -574,5 +563,32 @@ mod tests {
             Candidate::Const(!gl, true).lemma(&rails, first).guards,
             vec![gxl]
         );
+    }
+
+    #[test]
+    fn x_partner_found_far_in_variable_order() {
+        // The gold node `g` (x rail `gx`) comes first, 45 unrelated leaders follow, and its
+        // partner `o` is the last variable: far outside any window of nearby leaders.
+        let mut b = Aig::builder();
+        let a = b.input("a");
+        let xin = b.input("xin");
+        let g = b.latch("g", Init::Zero);
+        let gx = b.latch("gx", Init::Zero);
+        let d = xor(&mut b, a, xin);
+        b.set_next(g, d);
+        b.set_next(gx, xin);
+        for i in 0..45 {
+            let fi = b.input(format!("f{i}"));
+            let f = b.latch(format!("fl{i}"), Init::Zero);
+            b.set_next(f, fi);
+        }
+        let o = b.latch("o", Init::Zero);
+        b.set_next(o, a);
+        let (ol, gl, gxl) = (b.latch_lit(o), b.latch_lit(g), b.latch_lit(gx));
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(gl, gxl);
+        let c = candidates(&aig, &rails, 2, 6, 4);
+        assert!(has(&c, ol, gl), "{c:?}");
     }
 }
