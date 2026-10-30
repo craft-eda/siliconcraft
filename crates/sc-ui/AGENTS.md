@@ -1,6 +1,6 @@
 # sc-ui
 
-Layer 6 native workstation shell, local checkpoint sessions and explicit sample panels.
+Layer 6 native workstation shell, local checkpoint sessions, bounded net inspection and explicit sample panels.
 
 - Empty startup, explicit samples and local checkpoint inspection have separate content paths.
 - The session worker owns server processes, private temporary run directories, readiness, bounded stderr and reaping. Never perform that work or join a worker on the UI thread.
@@ -11,6 +11,7 @@ Layer 6 native workstation shell, local checkpoint sessions and explicit sample 
 - Local inspection has no timing, metrics, routed geometry or command execution. Samples are explicit and labelled.
 - Shared docking, themes and native menu integration belong to sc-craft-adapter.
 - Geometry and viewport transforms belong to sc-render.
+- Retain one charged net page. Net overlays borrow it; endpoint selection releases it and keeps only the selected endpoint's source geometry.
 - One selection value drives canvas, hierarchy and properties.
 - No fake engine commands or implied live connection. Samples are labelled.
 - Invalid saved settings remain untouched until an explicit Reset action.

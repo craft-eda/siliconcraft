@@ -1,5 +1,5 @@
 use crate::{
-    CanvasTool, Rect, Scene, SceneVisibility, Viewport,
+    CanvasTool, InspectionOverlay, Rect, Scene, SceneVisibility, Viewport,
     canvas::{BOUND, CELL, CORE, DIE, MACRO, ROW, SELECTED},
     scene::record_bounds,
 };
@@ -29,6 +29,24 @@ pub fn draw_scene(
     visibility: &SceneVisibility,
     tool: CanvasTool,
 ) -> SceneResponse {
+    draw_scene_with_overlay(ui, scene, viewport, selected, visibility, tool, None)
+}
+
+/// Draw a same-view bounded inspection overlay above the viewport records.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the input tool and ordered painting share one canvas frame"
+)]
+pub fn draw_scene_with_overlay(
+    ui: &mut Ui,
+    scene: &Scene,
+    viewport: &mut Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+    tool: CanvasTool,
+    overlay: Option<InspectionOverlay<'_>>,
+) -> SceneResponse {
+    let overlay = overlay.filter(|overlay| overlay.key() == scene.key());
     viewport.use_physical_coordinates();
     let (canvas, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let mut result = SceneResponse::default();
@@ -72,7 +90,14 @@ pub fn draw_scene(
             };
             match tool {
                 CanvasTool::Select => {
-                    let ids = scene.pick_many(area, visibility);
+                    let mut ids = scene.pick_many(area, visibility);
+                    if let Some(overlay) = overlay {
+                        for object in overlay.pick_many(area, visibility) {
+                            if !ids.contains(&object) {
+                                ids.push(object);
+                            }
+                        }
+                    }
                     result.clear_selection = ids.is_empty();
                     result.picked_many = Some(ids);
                 }
@@ -87,7 +112,9 @@ pub fn draw_scene(
         if response.clicked_by(egui::PointerButton::Primary) && !pan_drag {
             match tool {
                 CanvasTool::Select => {
-                    result.picked = scene.pick(world, 4.0 / viewport.scale(), visibility);
+                    result.picked = overlay
+                        .and_then(|overlay| overlay.pick(world, 4.0 / viewport.scale(), visibility))
+                        .or_else(|| scene.pick(world, 4.0 / viewport.scale(), visibility));
                     result.clear_selection = result.picked.is_none();
                 }
                 CanvasTool::Zoom => viewport.zoom_at(1.5, pointer),
@@ -97,6 +124,9 @@ pub fn draw_scene(
     }
     let painter = ui.painter_at(canvas);
     paint_scene(&painter, scene, viewport, selected, visibility);
+    if let Some(overlay) = overlay {
+        paint_overlay(&painter, overlay, viewport, selected, visibility);
+    }
     if primary_drag && let (Some(origin), Some(pointer)) = (marquee_origin, marquee_pointer) {
         painter.rect_stroke(
             egui::Rect::from_two_pos(origin, pointer).intersect(canvas),
@@ -106,6 +136,54 @@ pub fn draw_scene(
         );
     }
     result
+}
+
+fn paint_overlay(
+    painter: &Painter,
+    overlay: InspectionOverlay<'_>,
+    viewport: &Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+) {
+    for record in overlay
+        .records()
+        .filter(|record| overlay.visible(record.layer, visibility))
+    {
+        if record.value == RecordValue::LogicalSegment {
+            let [x0, y0, x1, y1] = record.coordinates.map(f64::from);
+            painter.line_segment(
+                [
+                    viewport.world_to_screen([x0, y0]),
+                    viewport.world_to_screen([x1, y1]),
+                ],
+                Stroke::new(1.0, layer_color(LayerKind::LogicalConnections)),
+            );
+        } else {
+            let rect = screen_rect(viewport, record_bounds(&record));
+            if rect.intersects(painter.clip_rect()) {
+                painter.rect_stroke(
+                    rect.expand(2.0),
+                    0.0,
+                    Stroke::new(1.5, MACRO),
+                    StrokeKind::Outside,
+                );
+                if record.object.is_some_and(|object| {
+                    selected.contains(&ObjectRef {
+                        key: overlay.key(),
+                        object,
+                    })
+                }) || matches!(overlay, InspectionOverlay::Net {key,page} if selected.contains(&ObjectRef {key,object:page.net}))
+                {
+                    painter.rect_stroke(
+                        rect.expand(3.0),
+                        0.0,
+                        Stroke::new(2.0, SELECTED),
+                        StrokeKind::Outside,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn screen_rect(viewport: &Viewport, bounds: Rect) -> egui::Rect {

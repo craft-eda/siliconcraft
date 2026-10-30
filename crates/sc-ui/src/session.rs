@@ -74,6 +74,22 @@ mod tests {
         assert!(session.status.contains("Fit design unavailable"));
     }
     #[test]
+    fn disconnected_absent_die_fit_preserves_stale_status() {
+        let mut session = test_support::absent_die_session();
+        session.disconnect();
+        let status = session.status.clone();
+        session.fit_design();
+        assert_eq!(session.status, status);
+        assert!(session.status.starts_with("Stale / disconnected:"));
+        assert!(
+            session
+                .design_fit_message()
+                .unwrap()
+                .contains("no stored die bounds")
+        );
+        assert!(!session.fit_pending);
+    }
+    #[test]
     fn serve_argv_preserves_option_like_checkpoint_and_literal_paths() {
         let command = serve_command(
             Path::new("/a b/sc"),
@@ -89,6 +105,8 @@ mod tests {
     }
 }
 mod managed;
+#[cfg(test)]
+mod net_ownership_tests;
 use crate::inspection::{Browse, Inspection};
 use managed::{Managed, ManagedEvent};
 use sc_core::geom::{Point, Rect as CoreRect};
@@ -98,7 +116,8 @@ use sc_view::{
     client::{Client, ClientEvent, DisplayRequest, ViewReply},
     limits::{LimitConfig, Limits},
     request::{
-        AcquireLatest, HierarchyQuery, LayerKind, PropertiesQuery, Request, SearchQuery, TileQuery,
+        AcquireLatest, HierarchyQuery, LayerKind, NetQuery, PropertiesQuery, Request, SearchQuery,
+        TileQuery,
     },
     response::Lease,
 };
@@ -181,6 +200,128 @@ const LAYERS: [LayerKind; 7] = [
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    #[allow(
+        clippy::too_many_lines,
+        reason = "explicit consistent net page and canonical frame form one decoder test input"
+    )]
+    pub fn net_page(
+        key: sc_view::ViewKey,
+    ) -> sc_view::cache::ReplyHandle<sc_view::response::QueryResult<sc_view::response::NetPage>>
+    {
+        use sc_view::{
+            ObjectId, ObjectKind,
+            client::ResponseDecoder,
+            frame::{Frame, FrameKind, encode_frame},
+            request::Cursor,
+            response::*,
+        };
+        let object = |kind, raw| ObjectId { kind, raw };
+        let net = object(ObjectKind::Net, 0);
+        let pin = object(ObjectKind::Pin, 3);
+        let data = NetPage {
+            net,
+            joined: JoinedNet::Unavailable {
+                reason: PathUnavailable::SharedOrCyclic,
+            },
+            total_endpoints: 2051,
+            omitted_endpoints: 2047,
+            unavailable_geometry: 1,
+            omitted_connections: 1,
+            endpoints: vec![
+                NetEndpoint {
+                    object: pin,
+                    owner: object(ObjectKind::Instance, 1),
+                    name: "CLK".into(),
+                    bit: None,
+                    net,
+                    geometry: EndpointGeometry::Available {
+                        source: pin,
+                        bounds: [10, 20, 30, 40],
+                        anchor: [10, 20],
+                    },
+                },
+                NetEndpoint {
+                    object: object(ObjectKind::Pin, 4),
+                    owner: object(ObjectKind::Instance, 2),
+                    name: "A".into(),
+                    bit: None,
+                    net,
+                    geometry: EndpointGeometry::Available {
+                        source: object(ObjectKind::Pin, 4),
+                        bounds: [50, 20, 70, 40],
+                        anchor: [50, 20],
+                    },
+                },
+                NetEndpoint {
+                    object: object(ObjectKind::Pin, 5),
+                    owner: object(ObjectKind::Instance, 3),
+                    name: "B".into(),
+                    bit: None,
+                    net,
+                    geometry: EndpointGeometry::Available {
+                        source: object(ObjectKind::Pin, 5),
+                        bounds: [90, 20, 110, 40],
+                        anchor: [90, 20],
+                    },
+                },
+                NetEndpoint {
+                    object: object(ObjectKind::Port, 0),
+                    owner: object(ObjectKind::Module, 0),
+                    name: "clk".into(),
+                    bit: Some(-1),
+                    net,
+                    geometry: EndpointGeometry::Unavailable {
+                        reason: EndpointUnavailable::NoPhysicalIo,
+                    },
+                },
+            ],
+            connections: vec![LogicalConnection {
+                kind: ConnectionKind::LogicalConnection,
+                from: pin,
+                to: object(ObjectKind::Pin, 4),
+                coordinates: [10, 20, 50, 20],
+            }],
+        };
+        let limits = Limits {
+            tile_records: 1,
+            ..Limits::default()
+        };
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(
+                RequestId(9),
+                &Request::NetQuery(NetQuery {
+                    key,
+                    lease: sc_view::LeaseId(1),
+                    net,
+                    limit: 4,
+                    cursor: None,
+                }),
+            )
+            .unwrap();
+        let page = QueryResult {
+            key,
+            data,
+            truncated: true,
+            next: Some(Cursor("continuation".into())),
+        };
+        let bytes = encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 9,
+                payload: serde_json::to_vec(
+                    &serde_json::json!({"jsonrpc":"2.0","id":"9","result":page}),
+                )
+                .unwrap(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let ViewReply::Net(page) = decoder.feed(&bytes).unwrap().pop().unwrap().1.unwrap() else {
+            panic!("expected real decoded net page");
+        };
+        page
+    }
     pub fn key() -> sc_view::ViewKey {
         sc_view::ViewKey {
             session: sc_view::SessionId([7; 16]),
@@ -410,11 +551,14 @@ impl Session {
                         self.fail(error.to_string());
                     } else if self.inspection.property_request == Some(request)
                         || self.inspection.rows_request == Some(request)
+                        || self.inspection.net_request == Some(request)
                     {
                         self.inspection.property_request =
                             self.inspection.property_request.filter(|id| *id != request);
                         self.inspection.rows_request =
                             self.inspection.rows_request.filter(|id| *id != request);
+                        self.inspection.net_request =
+                            self.inspection.net_request.filter(|id| *id != request);
                         self.inspection.error = Some(error.to_string());
                     } else if self.tile_request.take(request) {
                         self.requested = None;
@@ -470,6 +614,13 @@ impl Session {
             }
             return;
         }
+        // The inspection panel owns its one net page. Release the completed
+        // cache clone even when this reply is stale or no longer selected.
+        if matches!(reply, ViewReply::Net(_))
+            && let Some(client) = self.client.as_mut()
+        {
+            client.release_completed(id);
+        }
         let Some(display) = &self.display else { return };
         if !self
             .client
@@ -492,6 +643,9 @@ impl Session {
             {
                 self.inspection.property_request = None;
                 self.inspection.properties = Some(page);
+            }
+            ViewReply::Net(page) => {
+                self.inspection.accept_net(id, page);
             }
             ViewReply::Hierarchy(page) | ViewReply::Search(page)
                 if self.inspection.rows_request == Some(id) =>
@@ -641,6 +795,22 @@ impl Session {
                 self.inspection.need_properties = false;
             }
         }
+        if self.inspection.need_net
+            && self.inspection.net_request.is_none()
+            && let Some(net) = self.inspection.selected.first().map(|o| o.object)
+        {
+            let query = Request::NetQuery(NetQuery {
+                lease: lease.lease,
+                key: lease.key,
+                limit: u32::try_from(self.limits.page_client_request).unwrap_or(256),
+                cursor: self.inspection.net_cursor.clone(),
+                net,
+            });
+            if let Some(id) = self.submit(&query) {
+                self.inspection.net_request = Some(id);
+                self.inspection.need_net = false;
+            }
+        }
     }
     fn submit(&mut self, request: &Request) -> Option<RequestId> {
         match self.client.as_mut()?.submit(request) {
@@ -673,8 +843,16 @@ impl Session {
         }
     }
     pub fn select(&mut self, objects: Vec<ObjectRef>) {
+        if self.disconnected {
+            return;
+        }
         let Some(display) = &self.display else { return };
         if let Some(id) = self.inspection.property_request
+            && let Some(client) = self.client.as_mut()
+        {
+            client.cancel(id);
+        }
+        if let Some(id) = self.inspection.net_request
             && let Some(client) = self.client.as_mut()
         {
             client.cancel(id);
@@ -692,7 +870,9 @@ impl Session {
     pub fn fit_design(&mut self) {
         self.fit_target = self.die;
         self.fit_pending = self.die.is_some();
-        if let Some(message) = self.design_fit_message() {
+        if !self.disconnected
+            && let Some(message) = self.design_fit_message()
+        {
             self.status = message.into();
         }
     }

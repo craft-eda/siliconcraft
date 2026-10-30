@@ -7,9 +7,13 @@ mod viewport;
 #[cfg(unix)]
 pub use scene::{RecordError, Scene, SceneError, SceneVisibility};
 #[cfg(unix)]
+mod inspection_overlay;
+#[cfg(unix)]
 mod scene_canvas;
 #[cfg(unix)]
-pub use scene_canvas::{SceneResponse, draw_scene};
+pub use inspection_overlay::InspectionOverlay;
+#[cfg(unix)]
+pub use scene_canvas::{SceneResponse, draw_scene, draw_scene_with_overlay};
 
 pub use canvas::{
     CanvasResponse, CanvasTool, LayerVisibility, draw_canvas, draw_canvas_selection,

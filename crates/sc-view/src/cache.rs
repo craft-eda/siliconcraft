@@ -141,6 +141,12 @@ impl ReplyCache {
             .find(|(key, _)| *key == id)
             .map(|(_, reply)| reply.clone())
     }
+    pub fn remove(&mut self, id: RequestId) {
+        self.entries.retain(|(key, _)| *key != id);
+        if self.entries.is_empty() {
+            self.entries = VecDeque::new();
+        }
+    }
     pub fn evict_oldest(&mut self) -> bool {
         let removed = self.entries.pop_front().is_some();
         if self.entries.is_empty() {

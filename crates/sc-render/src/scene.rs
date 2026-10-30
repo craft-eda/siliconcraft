@@ -280,14 +280,14 @@ fn union(a: Rect, b: Rect) -> Rect {
         height: (a.y + a.height).max(b.y + b.height) - y,
     }
 }
-fn segment_distance(coordinates: [i32; 4], p: [f64; 2]) -> f64 {
+pub(crate) fn segment_distance(coordinates: [i32; 4], p: [f64; 2]) -> f64 {
     let [x0, y0, x1, y1] = coordinates.map(f64::from);
     Line::new((x0, y0), (x1, y1))
         .nearest(Point::new(p[0], p[1]), 0.0)
         .distance_sq
         .sqrt()
 }
-fn segment_intersects(coordinates: [i32; 4], area: Rect) -> bool {
+pub(crate) fn segment_intersects(coordinates: [i32; 4], area: Rect) -> bool {
     let [x0, y0, x1, y1] = coordinates.map(f64::from);
     let mut lo: f64 = 0.0;
     let mut hi: f64 = 1.0;

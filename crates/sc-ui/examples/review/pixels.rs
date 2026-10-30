@@ -25,7 +25,7 @@ impl Evidence {
     pub fn verify(&self) -> Result<(), String> {
         if self.die_pixels < 16 || self.selected_pixels < 16 {
             return Err(format!(
-                "Native pixel acceptance failed: die outline pixels={}, selected b0 outline pixels={} (each requires at least 16)",
+                "Native pixel acceptance failed: die outline pixels={}, selected source outline pixels={} (each requires at least 16)",
                 self.die_pixels, self.selected_pixels
             ));
         }
@@ -40,6 +40,19 @@ impl OutlineCheck {
         let selected = session
             .inspection
             .full_bounds
+            .or_else(|| {
+                session.inspection.net.as_ref().and_then(|page| {
+                    page.data
+                        .endpoints
+                        .iter()
+                        .find_map(|endpoint| match endpoint.geometry {
+                            sc_view::response::EndpointGeometry::Available { bounds, .. } => {
+                                Some(bounds)
+                            }
+                            sc_view::response::EndpointGeometry::Unavailable { .. } => None,
+                        })
+                })
+            })
             .ok_or("Pixel check requires full selected source bounds")?;
         let screen = |bounds: sc_render::Rect| {
             Rect::from_two_pos(

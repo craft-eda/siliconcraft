@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn net_panel_reports_exact_partial_counts_and_unavailable_fields_from_decoded_page() {
+    fn texts(shape: &egui::Shape, output: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => output.push(text.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    texts(shape, output);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut session = crate::session::test_support::connected_session();
+    let page = crate::session::test_support::net_page(crate::session::test_support::key());
+    session.select(vec![ObjectRef {
+        key: page.key,
+        object: page.data.net,
+    }]);
+    session.inspection.net_request = Some(sc_view::RequestId(9));
+    assert!(session.inspection.accept_net(sc_view::RequestId(9), page));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 1000.0),
+            )),
+            ..Default::default()
+        },
+        |ui| properties(ui, &mut session),
+    );
+    output.textures_delta.clear();
+    let mut labels = vec![];
+    for shape in output.shapes {
+        texts(&shape.shape, &mut labels);
+    }
+    for expected in [
+        "Net 0",
+        "4 of 2051 endpoints on this page",
+        "Omitted endpoints: 2047 · omitted connections: 1 · unavailable geometry: 1",
+        "Partial / truncated net page.",
+        "Direction and driver role are unavailable in this view.",
+        "Geometry unavailable: NoPhysicalIo",
+        "Raw net 0 · joining unavailable: SharedOrCyclic",
+        "Logical connections",
+        "Next net page",
+        "CLK",
+        "clk[-1]",
+    ] {
+        assert!(
+            labels.iter().any(|text| text == expected),
+            "Missing {expected:?} in {labels:?}"
+        );
+    }
+}
+
+#[test]
 fn connected_pointer_selection_and_wheel_refresh_use_source_identity_and_viewport() {
     use egui::{Event, Modifiers, PointerButton};
     let mut session = crate::session::test_support::connected_session();

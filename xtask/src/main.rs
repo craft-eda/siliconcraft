@@ -78,11 +78,14 @@ enum Command {
         /// Verify the maintained 20-instance source checkpoint before capture.
         #[arg(long, requires = "checkpoint")]
         verify_local: bool,
+        /// Verify the source checkpoint and capture its real clock-net inspection.
+        #[arg(long, requires = "checkpoint")]
+        verify_net: bool,
         /// Capture the end-user empty startup surface.
         #[arg(long, conflicts_with = "settings")]
         empty: bool,
         /// Compare an existing capture PNG with its recorded raw outline evidence; opens no window.
-        #[arg(long,conflicts_with_all=["checkpoint","sc","verify_local","empty","input","settings"])]
+        #[arg(long,conflicts_with_all=["checkpoint","sc","verify_local","verify_net","empty","input","settings"])]
         verify_existing: bool,
     },
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
@@ -179,6 +182,10 @@ enum Command {
     },
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one match dispatches the repository helper commands"
+)]
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Ci => ci::run(),
@@ -195,6 +202,7 @@ fn main() -> Result<()> {
             checkpoint,
             sc,
             verify_local,
+            verify_net,
             empty,
             verify_existing,
         } => {
@@ -238,7 +246,13 @@ fn main() -> Result<()> {
                     settings.unwrap_or(""),
                     checkpoint.unwrap_or(""),
                     sc.unwrap_or(""),
-                    if verify_local { "verify" } else { "" },
+                    if verify_net {
+                        "net"
+                    } else if verify_local {
+                        "verify"
+                    } else {
+                        ""
+                    },
                     if empty { "empty" } else { "" },
                 ],
             )
@@ -314,6 +328,8 @@ mod tests {
             .is_ok()
         );
         assert!(parse(&["--verify-local"]).is_err());
+        assert!(parse(&["--checkpoint", "x", "--verify-net"]).is_ok());
+        assert!(parse(&["--verify-net"]).is_err());
         assert!(parse(&["--checkpoint", "x", "--empty"]).is_err());
         assert!(parse(&["--sc", "x"]).is_err());
         assert!(parse(&["--checkpoint", "x", "--settings", "preferences.json"]).is_err());

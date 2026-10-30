@@ -261,6 +261,12 @@ impl eframe::App for Review {
                         pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok();
                 }
                 source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
+                source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());
+                source["displayed"]["logical_connections_visible"] = serde_json::json!(
+                    local
+                        .visibility
+                        .show(sc_view::request::LayerKind::LogicalConnections)
+                );
                 if let Some(scene) = &local.scene {
                     source["displayed"]["labels"]=serde_json::json!(scene.records().iter().filter_map(|record| {
                         if let sc_view::tile::RecordValue::Label(offset)=record.value {Some(serde_json::json!({"text":scene.label(offset),"bounds":record.coordinates}))}else {None}
@@ -462,7 +468,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved = review_settings(args.get(7))?;
     let checkpoint = args.get(8).filter(|s| !s.is_empty()).map(PathBuf::from);
     let executable = args.get(9).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let verify = args.get(10).is_some_and(|s| s == "verify");
+    let verify_net = args.get(10).is_some_and(|s| s == "net");
+    let verify = verify_net || args.get(10).is_some_and(|s| s == "verify");
     let empty = args.get(11).is_some_and(|s| s == "empty");
     let local = checkpoint.is_some();
     let outcome: Outcome = Arc::new(Mutex::new(None));
@@ -500,7 +507,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 capture: None,
                 outcome,
                 local,
-                probe: verify.then(probe::LocalProbe::default),
+                probe: verify.then(|| probe::LocalProbe::new(verify_net)),
                 input_frame: 0,
                 ready_frames: 0,
                 shutdown,

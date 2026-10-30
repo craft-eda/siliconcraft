@@ -4,7 +4,10 @@ use sc_craft_adapter::docking::Panel;
 use sc_view::{
     ObjectRef,
     request::LayerKind,
-    response::{ObjectGeometry, ObjectPath, Property, PropertyMaster},
+    response::{
+        EndpointGeometry, JoinedNet, NetEndpoint, ObjectGeometry, ObjectPath, Property,
+        PropertyMaster,
+    },
 };
 #[cfg(test)]
 mod tests;
@@ -79,7 +82,7 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
         ui.weak(&session.status);
         return;
     };
-    let response = sc_render::draw_scene(
+    let response = sc_render::draw_scene_with_overlay(
         ui,
         scene,
         &mut session.viewport,
@@ -90,6 +93,7 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
             crate::app::Tool::Pan => sc_render::CanvasTool::Pan,
             crate::app::Tool::Zoom => sc_render::CanvasTool::Zoom,
         },
+        session.inspection.overlay(),
     );
     session.pointer = response.pointer;
     if let Some(message) = session.design_fit_message() {
@@ -144,6 +148,12 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
             LayerKind::Labels,
             "Instance labels",
             egui::Color32::LIGHT_GRAY,
+            false,
+        ),
+        (
+            LayerKind::LogicalConnections,
+            "Logical connections",
+            egui::Color32::WHITE,
             false,
         ),
     ] {
@@ -296,6 +306,15 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
             ui.label("No object selected.");
             return;
         }
+        if session
+            .inspection
+            .selected
+            .first()
+            .is_some_and(|object| object.object.kind == sc_view::ObjectKind::Net)
+        {
+            net_properties(ui, session);
+            return;
+        }
         if let Some(page) = &session.inspection.properties {
             egui::Grid::new("source-properties")
                 .num_columns(2)
@@ -320,6 +339,13 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
             }
         } else if let Some(error) = &session.inspection.error {
             ui.label(error);
+        } else if session
+            .inspection
+            .selected
+            .first()
+            .is_some_and(|object| object.object.kind != sc_view::ObjectKind::Instance)
+        {
+            ui.weak("Additional properties are unavailable for this object kind.");
         } else {
             ui.weak("Loading properties…");
         }
@@ -357,5 +383,114 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
     if next.is_some() {
         session.inspection.property_cursor = next;
         session.inspection.need_properties = true;
+    }
+}
+
+fn net_properties(ui: &mut egui::Ui, session: &mut Session) {
+    ui.label("Net endpoints");
+    ui.weak("Direction and driver role are unavailable in this view.");
+    let mut visible = session.visibility.show(LayerKind::LogicalConnections);
+    ui.checkbox(&mut visible, "Logical connections");
+    session
+        .visibility
+        .set(LayerKind::LogicalConnections, visible);
+    let mut selected = None;
+    let mut next = false;
+    if let Some(page) = &session.inspection.net {
+        match page.data.joined {
+            JoinedNet::Available { net } => {
+                ui.weak(format!(
+                    "Joined net {} · raw net {}",
+                    net.raw, page.data.net.raw
+                ));
+            }
+            JoinedNet::Unavailable { reason } => {
+                ui.weak(format!(
+                    "Raw net {} · joining unavailable: {reason:?}",
+                    page.data.net.raw
+                ));
+            }
+        }
+        ui.label(format!(
+            "{} of {} endpoints on this page",
+            page.data.endpoints.len(),
+            page.data.total_endpoints
+        ));
+        ui.weak(format!(
+            "Omitted endpoints: {} · omitted connections: {} · unavailable geometry: {}",
+            page.data.omitted_endpoints,
+            page.data.omitted_connections,
+            page.data.unavailable_geometry
+        ));
+        if page.truncated {
+            ui.weak("Partial / truncated net page.");
+        }
+        for endpoint in &page.data.endpoints {
+            let reference = ObjectRef {
+                key: page.key,
+                object: endpoint.object,
+            };
+            let name = endpoint.bit.map_or_else(
+                || endpoint.name.clone(),
+                |bit| format!("{}[{bit}]", endpoint.name),
+            );
+            if ui
+                .add_enabled(
+                    !session.disconnected,
+                    egui::Button::selectable(
+                        session.inspection.selected.contains(&reference),
+                        name,
+                    ),
+                )
+                .clicked()
+            {
+                selected = Some(reference);
+            }
+            endpoint_details(ui, endpoint);
+            ui.add_space(6.0);
+        }
+        if page.next.is_some()
+            && ui
+                .add_enabled(!session.disconnected, egui::Button::new("Next net page"))
+                .clicked()
+        {
+            next = true;
+        }
+    } else if let Some(error) = &session.inspection.error {
+        ui.label(error);
+    } else {
+        ui.weak("Loading net endpoints…");
+    }
+    if let Some(object) = selected {
+        session.select(vec![object]);
+    }
+    if next {
+        session.inspection.next_net_page();
+    }
+}
+
+fn endpoint_details(ui: &mut egui::Ui, endpoint: &NetEndpoint) {
+    ui.monospace(format!(
+        "{:?} {} · owner {:?} {} · raw net {}",
+        endpoint.object.kind,
+        endpoint.object.raw,
+        endpoint.owner.kind,
+        endpoint.owner.raw,
+        endpoint.net.raw
+    ));
+    match endpoint.geometry {
+        EndpointGeometry::Available {
+            source,
+            bounds,
+            anchor,
+        } => {
+            ui.weak(format!(
+                "Source {:?} {} · bounds {bounds:?} · anchor {anchor:?} DBU",
+                source.kind, source.raw
+            ));
+        }
+        EndpointGeometry::Unavailable { reason } => {
+            ui.weak(format!("Geometry unavailable: {reason:?}"));
+        }
     }
 }

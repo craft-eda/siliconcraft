@@ -2,7 +2,9 @@
 use sc_view::{
     ObjectKind, ObjectRef,
     request::LayerKind,
-    response::{Property, PropertyMaster, PropertyOrientation, PropertyStatus},
+    response::{
+        EndpointGeometry, JoinedNet, Property, PropertyMaster, PropertyOrientation, PropertyStatus,
+    },
 };
 use std::collections::BTreeSet;
 
@@ -17,6 +19,15 @@ pub struct LocalProbe {
     metadata: Option<serde_json::Value>,
 }
 impl LocalProbe {
+    pub fn new(capture_net: bool) -> Self {
+        Self {
+            probe: Probe {
+                capture_net,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
     pub fn poll(
         &mut self,
         app: &mut sc_ui::Workstation,
@@ -76,7 +87,10 @@ impl LocalProbe {
                 local.inspection.selected.is_empty(),
                 "old full ObjectRef populated replacement session",
             )?;
-            self.probe = Probe::default();
+            self.probe = Probe {
+                capture_net: self.probe.capture_net,
+                ..Default::default()
+            };
             self.phase = 3;
         }
         if self.phase == 4 {
@@ -113,6 +127,7 @@ pub struct Probe {
     phase: u8,
     metadata: Option<serde_json::Value>,
     f0: Option<serde_json::Value>,
+    capture_net: bool,
 }
 fn require(condition: bool, message: &str) -> Result<(), String> {
     if condition {
@@ -334,8 +349,206 @@ impl Probe {
                     self.metadata = Some(
                         serde_json::json!({"mode":"local-checkpoint","die":[0,0,29900,10880],"rows":4,"instances":20,"io_pins":10,"b0":metadata,"f0":self.f0,"verified":["search","properties","source identities","pick","marquee","hidden layer","pan","zoom"]}),
                     );
+                    session.browse(sc_ui::Browse::Search("clk".into()));
                     self.phase = 5;
                 }
+            }
+            5 => {
+                let Some(rows) = &session.inspection.rows else {
+                    return Ok(None);
+                };
+                let net = rows
+                    .data
+                    .iter()
+                    .find(|row| row.name == "clk" && row.object.kind == ObjectKind::Net)
+                    .ok_or("Search did not return real clk net")?;
+                session.select(vec![ObjectRef {
+                    key: rows.key,
+                    object: net.object,
+                }]);
+                self.phase = 6;
+            }
+            6 => {
+                let Some(page) = &session.inspection.net else {
+                    return Ok(None);
+                };
+                let reference = ObjectRef {
+                    key: page.key,
+                    object: page.data.net,
+                };
+                require(
+                    session.inspection.selected == [reference],
+                    "net page identity must equal searched selection",
+                )?;
+                require(
+                    matches!(page.data.joined,JoinedNet::Available {net} if net==reference.object),
+                    "clk joined identity",
+                )?;
+                require(
+                    page.data.total_endpoints == 5
+                        && page.data.endpoints.len() == 5
+                        && page.data.omitted_endpoints == 0
+                        && page.data.omitted_connections == 0
+                        && page.data.unavailable_geometry == 0
+                        && !page.truncated
+                        && page.next.is_none(),
+                    "clk complete bounded page and exact omissions",
+                )?;
+                require(
+                    page.data
+                        .endpoints
+                        .iter()
+                        .filter(|e| {
+                            e.name == "CLK" && e.object.kind == ObjectKind::Pin && e.bit.is_none()
+                        })
+                        .count()
+                        == 4,
+                    "four real flop CLK pins",
+                )?;
+                require(
+                    page.data
+                        .endpoints
+                        .iter()
+                        .filter(|e| {
+                            e.name == "clk" && e.object.kind == ObjectKind::Port && e.bit.is_none()
+                        })
+                        .count()
+                        == 1,
+                    "one real top clk port",
+                )?;
+                let mut bounds = page
+                    .data
+                    .endpoints
+                    .iter()
+                    .filter_map(|e| match e.geometry {
+                        EndpointGeometry::Available { bounds, anchor, .. }
+                            if anchor == [bounds[0], bounds[1]] =>
+                        {
+                            Some(bounds)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                bounds.sort_unstable();
+                require(
+                    bounds
+                        == [
+                            [160, 0, 300, 140],
+                            [550, 3815, 900, 4465],
+                            [550, 6415, 900, 7065],
+                            [8370, 3815, 8720, 4465],
+                            [8370, 6415, 8720, 7065],
+                        ],
+                    "LEF CLK shapes transformed by source DEF N/FS locations and physical clk I/O",
+                )?;
+                require(
+                    page.data.connections.len() == 4,
+                    "clk four page-local logical connections",
+                )?;
+                for connection in &page.data.connections {
+                    let anchor = |object| {
+                        page.data
+                            .endpoints
+                            .iter()
+                            .find(|e| e.object == object)
+                            .and_then(|e| match e.geometry {
+                                EndpointGeometry::Available { anchor, .. } => Some(anchor),
+                                EndpointGeometry::Unavailable { .. } => None,
+                            })
+                    };
+                    let from =
+                        anchor(connection.from).ok_or("Connection source endpoint missing")?;
+                    let to = anchor(connection.to).ok_or("Connection target endpoint missing")?;
+                    require(
+                        connection.coordinates == [from[0], from[1], to[0], to[1]],
+                        "logical connection uses actual returned anchors",
+                    )?;
+                }
+                let endpoint = page
+                    .data
+                    .endpoints
+                    .first()
+                    .ok_or("Missing first CLK endpoint")?;
+                let selected = ObjectRef {
+                    key: page.key,
+                    object: endpoint.object,
+                };
+                let EndpointGeometry::Available { bounds, source, .. } = endpoint.geometry else {
+                    return Err("First CLK geometry unavailable".into());
+                };
+                require(
+                    session.scene.as_ref().is_some_and(|scene| {
+                        scene
+                            .records()
+                            .iter()
+                            .any(|r| r.object == Some(source) && r.coordinates == bounds)
+                    }),
+                    "actual tile agrees with net endpoint geometry source",
+                )?;
+                let overlay = session.inspection.overlay().ok_or("No net overlay")?;
+                let point = [
+                    f64::midpoint(f64::from(bounds[0]), f64::from(bounds[2])),
+                    f64::midpoint(f64::from(bounds[1]), f64::from(bounds[3])),
+                ];
+                session.visibility.set(LayerKind::LogicalConnections, true);
+                require(
+                    overlay.pick(point, 0.0, &session.visibility) == Some(selected),
+                    "canvas net endpoint full identity",
+                )?;
+                session.visibility.set(LayerKind::LogicalConnections, false);
+                require(
+                    overlay.pick(point, 0.0, &session.visibility).is_none(),
+                    "hidden net overlay cannot pick",
+                )?;
+                session.visibility.set(LayerKind::LogicalConnections, true);
+                let page_metadata = serde_json::to_value(&**page).map_err(|e| e.to_string())?;
+                session.select(vec![selected]);
+                require(
+                    session.inspection.net.is_none()
+                        && session.inspection.full_bounds == Some(bounds),
+                    "endpoint selection clears net page and retains exact selected bounds",
+                )?;
+                require(
+                    matches!(session.inspection.overlay(),Some(sc_render::InspectionOverlay::Endpoint {object,..}) if object==selected),
+                    "endpoint selection retained incompatible net overlay",
+                )?;
+                if let Some(metadata) = &mut self.metadata {
+                    metadata["clk"] = serde_json::json!({"selection":reference,"page":page_metadata,"endpoint_selection":selected,"verified":["source bounds","source geometry identity","page identity","logical anchor coordinates","hidden overlay","endpoint cross-probe"]});
+                }
+                if self.capture_net {
+                    session.select(vec![reference]);
+                    self.phase = 7;
+                } else {
+                    session.browse(sc_ui::Browse::Search("b0".into()));
+                    self.phase = 8;
+                }
+            }
+            7 => {
+                if session.inspection.net.is_none() {
+                    return Ok(None);
+                }
+                self.phase = 10;
+            }
+            8 => {
+                let Some(rows) = &session.inspection.rows else {
+                    return Ok(None);
+                };
+                let b0 = rows
+                    .data
+                    .iter()
+                    .find(|row| row.name == "b0" && row.object.kind == ObjectKind::Instance)
+                    .ok_or("b0 restore missing")?;
+                session.select(vec![ObjectRef {
+                    key: rows.key,
+                    object: b0.object,
+                }]);
+                self.phase = 9;
+            }
+            9 => {
+                if session.inspection.properties.is_none() {
+                    return Ok(None);
+                }
+                self.phase = 10;
             }
             _ => return Ok(self.metadata.clone()),
         }

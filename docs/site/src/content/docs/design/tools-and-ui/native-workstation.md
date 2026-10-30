@@ -16,7 +16,8 @@ redocking. A tool hint strip sits above the status bar.
 owns world-to-screen transforms, drawing, layer visibility and picking. Startup
 is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
 sample separately chooses the illustrative layout and reports. Connected
-inspection has actual geometry, properties, paged hierarchy and name search.
+inspection has actual geometry, properties, paged hierarchy, name search and
+bounded net endpoint inspection with logical connections.
 Timing, metrics, routed geometry and command execution remain unavailable in
 that mode. The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
@@ -69,7 +70,8 @@ Hello and one acquired lease establish the inspection identity. A Die-only
 LOD 2 tile over the full i32 domain supplies exact fit-design bounds, or explicit
 unavailability. A missing die never triggers a fit of the returned scene envelope,
 including when that scene is nonempty or truncated. The canvas and status state
-that design fit is unavailable. Ordinary geometry requests use the visible viewport and LOD 3.
+that design fit is unavailable. Fit design preserves the stale/disconnected
+status while displaying that hint. Ordinary geometry requests use the visible viewport and LOD 3.
 One desired viewport replaces superseded pending requests. Complete correlated
 tiles are validated by the client and renderer before promotion; scene data
 is retained through charged handles. A failed open keeps the displayed scene.
@@ -84,12 +86,55 @@ same-key SelectionObject's full geometry; a clipped tile rectangle is insufficie
 Unplaced objects remain inspectable without invented geometry. The canvas and
 properties use DBU because the wire does not carry verified unit metadata.
 
+Selecting one net requests a bounded `NetPage` through the displayed key and
+lease. The Properties panel shows each endpoint's name, bit, logical identity,
+owner, original raw net, physical shape source, bounds and anchor, or its
+geometry-unavailable reason. Joined identity and raw-only reasons remain
+explicit. Direction and driver role are unavailable because the wire supplies
+neither field. Instance property queries are not sent for other object kinds.
+The panel reports total and omitted endpoints, unavailable endpoint geometry,
+omitted page-local connections, truncation and continuation. Each continuation
+drops the previous charged page and overlay before requesting its replacement.
+On every net reply, the session calls `Client::release_completed` before its
+selection guards, transferring cache ownership to the reply consumer. Rejected
+replies also lose their cache entry. The client API removes only that completed
+request's cache ownership: other replies, pending work, cancellation guards and
+externally held scene handles remain valid and charged. Net pages do not use the
+client response cache because the panel already retains the sole bounded page;
+keeping completed pages there would accumulate superseded pages until byte
+pressure evicted them. Continuation and selection therefore release the final
+net-page owner without waiting for memory pressure.
+Superseded page, selection and session replies cannot populate the current view.
+
+`sc-render::InspectionOverlay` borrows that one charged page. It paints only
+returned logical connection coordinates and endpoint shapes, using the existing
+f64 anchored transform, clip rectangle, palette and geometry predicates. It
+adds no database, geometry cache, index or dependency. Logical connections start
+hidden and have an explicit visibility control in Properties and Layers; Pins
+visibility also controls endpoint highlights. Hidden overlay geometry cannot be
+picked. Picking a net endpoint returns its full logical ObjectRef, including a
+port whose physical shape source is an I/O pin. Endpoint selection releases the
+net page and lines, retaining only the selected endpoint's actual geometry for
+highlight and fit selected. Another selection clears incompatible geometry.
+Disconnect retains the coherent read-only page and scene with requests disabled.
+
 The native source check uses the imported 20-instance sky130_flat design: die
 `[0,0,29900,10880]`, four rows and ten physical I/O pins. Search, canvas selection
 and properties agree on the real b0 identity and bounds `[460,0,1840,2720]`,
 master `sky130_fd_sc_hd__buf_1`, location `[460,0]`, N and Placed. Its f0 case
 checks FS at `[460,2720]`. These inputs exercise local inspection, not
 large-design performance or timing qualification.
+
+The same source check inspects the real `clk` net: Net 0, Pins 24, 31, 38 and
+45, and Port 0 with physical source I/O pin 0. Its four CLK shape bounds are
+`[550,3815,900,4465]`, `[8370,3815,8720,4465]`, `[550,6415,900,7065]` and
+`[8370,6415,8720,7065]` DBU. The I/O bounds are `[160,0,300,140]`.
+The source LEF CLK rectangle is `[90,975,440,1625]` DBU. The source DEF places
+the four flops at `[460,2720]` FS, `[8280,2720]` FS, `[460,5440]` N and
+`[8280,5440]` N. The service returns five endpoints, four logical segments and
+zero omissions; every segment's coordinates match its returned endpoint anchors.
+This checks a small complete page. The server's 2,051-pin test and decoded native
+page tests separately check bounded continuations and exact omission display.
 
 ### Snapshot scene renderer
 
@@ -182,6 +227,10 @@ the source assertions above, checks failed-open retention, disconnect/reopen,
 old-reference rejection and background server cleanup before capture. Pointer
 and text events begin after real readiness. Connected capture metadata includes
 the actual ViewKey, ObjectId, returned properties and source bounds.
+`--verify-net` runs the same source and lifecycle assertions, verifies clock-net
+geometry, hidden-overlay picking and endpoint cross-probing, then captures the
+selected clock net. `--verify-local` still captures b0. Both include the actual
+displayed page and visibility in capture metadata.
 The local source check also requires final readback pixels for the gray die and
 coral selection in regions projected from their actual source bounds. An empty
 outline region fails the helper, even when the submitted paint list is correct.
@@ -191,6 +240,9 @@ each to allow antialiasing and pixel alignment. Tests reject an empty image and
 prove that PNG encoding preserves opaque outline colors. This checks the captured
 native frame; it does not establish long-running raster reliability or other GPU
 backends.
+The 1512 by 982 clock-net captures in Medium Dark and Light contain 2,266 die
+pixels and 208 selected first-endpoint pixels each, using the actual source
+endpoint bounds for the selected-outline region.
 `cargo xtask ui-review --output CAPTURE.png --verify-existing` opens no window.
 It decodes the saved PNG and requires its source-region outline counts to match
 the recorded raw capture counts, reporting exact pixel coordinates and RGBA

@@ -385,6 +385,100 @@ fn logical_segment_is_explicit_and_density_is_reported_unsupported() {
     );
 }
 
+#[test]
+fn native_endpoint_overlay_rejects_incompatible_view_and_hidden_pins() {
+    let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let ctx = egui::Context::default();
+    let reference = ObjectRef {
+        key: key(),
+        object: ObjectId {
+            kind: ObjectKind::Port,
+            raw: 0,
+        },
+    };
+    let geometry = sc_view::response::EndpointGeometry::Available {
+        source: ObjectId {
+            kind: ObjectKind::IoPin,
+            raw: 7,
+        },
+        bounds: [10, 20, 30, 40],
+        anchor: [10, 20],
+    };
+    let frame = |overlay, visible| {
+        let mut viewport = Viewport::physical();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                viewport.fit(
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                    ui.available_rect_before_wrap(),
+                );
+                crate::draw_scene_with_overlay(
+                    ui,
+                    &scene,
+                    &mut viewport,
+                    &[reference],
+                    &visible,
+                    crate::CanvasTool::Select,
+                    Some(overlay),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Rect(rect)
+                    if [crate::canvas::SELECTED, crate::canvas::MACRO]
+                        .contains(&rect.stroke.color) =>
+                {
+                    Some((shape.clip_rect, rect.rect))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let overlay = crate::InspectionOverlay::Endpoint {
+        object: reference,
+        geometry,
+    };
+    let mut visible = SceneVisibility::default();
+    let painted = frame(overlay, visible);
+    assert_eq!(
+        painted.len(),
+        2,
+        "actual selected endpoint outlines missing"
+    );
+    assert!(painted[0].0.intersects(painted[0].1));
+    let mut wrong = reference;
+    wrong.key.session = SessionId([8; 16]);
+    assert_eq!(
+        frame(
+            crate::InspectionOverlay::Endpoint {
+                object: wrong,
+                geometry
+            },
+            visible
+        ),
+        []
+    );
+    visible.set(LayerKind::Pins, false);
+    assert_eq!(frame(overlay, visible), []);
+    assert_eq!(overlay.pick([20.0, 30.0], 0.0, &visible), None);
+}
+
 fn assert_axis_aligned_scene_fits(coordinates: [i32; 4]) {
     let mut segment = record(Some(4), coordinates);
     segment.layer = LayerKind::LogicalConnections;

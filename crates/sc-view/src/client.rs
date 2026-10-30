@@ -490,6 +490,11 @@ impl Client {
             self.cache.get(request)
         }
     }
+    /// Release only this completed reply's cache ownership. Caller-held handles
+    /// remain valid and charged; pending work and cancellation guards are unchanged.
+    pub fn release_completed(&mut self, request: RequestId) {
+        self.cache.remove(request);
+    }
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         self.budget.used()
@@ -728,6 +733,55 @@ mod tests {
         assert_eq!(client.retained_bytes(), used);
         drop(cached);
         assert_eq!(client.retained_bytes(), baseline);
+    }
+    #[test]
+    fn completed_release_preserves_other_same_key_replies_external_credit_and_pending_guards() {
+        let (mut client, tx) = fixture(Limits::default());
+        let display = client.begin_view(lease(key()));
+        let baseline = client.retained_bytes();
+        let first = client.submit(&properties(key())).unwrap();
+        let second = client.submit(&properties(key())).unwrap();
+        client.shared.queue.lock().unwrap().commands.clear();
+        for id in [first, second] {
+            tx.try_send(ClientEvent::Response {
+                request: id,
+                reply: Ok(reply(&client, id)),
+            })
+            .unwrap();
+        }
+        drop(client.poll());
+        assert_eq!(client.retained_bytes(), baseline + 8192);
+        let held = client.cached(first).unwrap();
+        client.release_completed(first);
+        assert!(
+            client.cached(first).is_none(),
+            "released completed reply remains cached"
+        );
+        assert!(
+            client.cached(second).is_some(),
+            "same-key reply with another request was removed"
+        );
+        assert!(
+            client.accept(&display, first, &held),
+            "external handle invalidated by cache release"
+        );
+        assert_eq!(
+            client.retained_bytes(),
+            baseline + 8192,
+            "external handle lost its byte credit"
+        );
+        client.release_completed(first);
+        drop(held);
+        assert_eq!(client.retained_bytes(), baseline + 4096);
+        client.release_completed(second);
+        assert_eq!(client.retained_bytes(), baseline);
+        let pending = client.submit(&properties(key())).unwrap();
+        client.release_completed(pending);
+        assert!(client.pending.contains_key(&pending));
+        assert!(!client.pending[&pending].cancelled.load(Ordering::Acquire));
+        client.cancel(pending);
+        client.release_completed(pending);
+        assert!(client.pending[&pending].cancelled.load(Ordering::Acquire));
     }
     #[test]
     fn admission_and_cancel_are_nonblocking_with_full_and_locked_queue() {
@@ -1132,6 +1186,161 @@ mod worker_tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
+    }
+    fn completed(client: &mut Client, id: RequestId) -> ViewReply {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut events = client.poll();
+            if let Some(event) = events.pop() {
+                assert_eq!(events.len(), 0);
+                match event {
+                    ClientEvent::Response { request, reply } if request == id => {
+                        return reply.unwrap();
+                    }
+                    other => panic!("unexpected event while awaiting {id:?}: {other:?}"),
+                }
+            }
+            assert!(Instant::now() < deadline, "missing response {id:?}");
+            std::thread::yield_now();
+        }
+    }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one real worker sequence checks net page ownership and retained endpoint data"
+    )]
+    fn real_worker_net_pages_release_cache_credit_on_continuation_and_endpoint_selection() {
+        use crate::{
+            request::{Cursor, NetQuery},
+            response::{EndpointGeometry, JoinedNet, NetEndpoint},
+        };
+        let (mut client, mut peer, done) = start(Limits {
+            refresh_ms: 1,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let display = client.begin_view(Lease {
+            lease: LeaseId(1),
+            key: key(),
+            idle_ms: 60000,
+        });
+        let baseline = client.retained_bytes();
+        let net = ObjectId {
+            kind: ObjectKind::Net,
+            raw: 0,
+        };
+        let mut query = NetQuery {
+            lease: LeaseId(1),
+            key: key(),
+            net,
+            limit: 1,
+            cursor: None,
+        };
+        let mut endpoint_selection = None;
+        for page_number in 0..2 {
+            let id = client.submit(&Request::NetQuery(query.clone())).unwrap();
+            let (wire_id, wire) = receive(&mut peer);
+            assert_eq!(wire_id, id.0);
+            assert_eq!(wire["method"], "net_query");
+            assert_eq!(
+                wire["params"]["cursor"],
+                serde_json::to_value(&query.cursor).unwrap()
+            );
+            let pin = ObjectId {
+                kind: ObjectKind::Pin,
+                raw: page_number,
+            };
+            let bounds = [10, 20, 30, 40];
+            let continuation = (page_number == 0).then(|| Cursor("continuation".into()));
+            respond(
+                &mut peer,
+                id.0,
+                &QueryResult {
+                    key: key(),
+                    data: NetPage {
+                        net,
+                        joined: JoinedNet::Available { net },
+                        total_endpoints: 2,
+                        omitted_endpoints: 1,
+                        unavailable_geometry: 0,
+                        omitted_connections: 0,
+                        endpoints: vec![NetEndpoint {
+                            object: pin,
+                            owner: ObjectId {
+                                kind: ObjectKind::Instance,
+                                raw: 0,
+                            },
+                            name: format!("P{page_number}"),
+                            bit: None,
+                            net,
+                            geometry: EndpointGeometry::Available {
+                                source: pin,
+                                bounds,
+                                anchor: [10, 20],
+                            },
+                        }],
+                        connections: vec![],
+                    },
+                    truncated: continuation.is_some(),
+                    next: continuation,
+                },
+            );
+            let reply = completed(&mut client, id);
+            assert!(client.accept(&display, id, &reply));
+            assert!(
+                client.cached(id).is_some(),
+                "regression must exercise Client::poll cache insertion"
+            );
+            let charged = client.retained_bytes();
+            assert!(charged > baseline);
+            client.release_completed(id); // Same ownership transfer used by Session before Inspection owns the page.
+            assert!(
+                client.accept(&display, id, &reply),
+                "ownership transfer changed reply acceptance"
+            );
+            assert_eq!(
+                client.retained_bytes(),
+                charged,
+                "caller-held page was refunded early"
+            );
+            let ViewReply::Net(page) = reply else {
+                panic!("expected real decoded net page");
+            };
+            if page_number == 0 {
+                query.cursor = page.next.clone(); // UI continuation retains only the cursor.
+            } else {
+                endpoint_selection = Some((
+                    page.data.endpoints[0].object,
+                    page.data.endpoints[0].geometry,
+                ));
+            }
+            drop(page); // UI continuation or endpoint selection drops the previous page.
+            assert_eq!(
+                client.retained_bytes(),
+                baseline,
+                "page {page_number} remains charged after consumer release"
+            );
+            assert!(client.cached(id).is_none());
+        }
+        assert_eq!(
+            endpoint_selection,
+            Some((
+                ObjectId {
+                    kind: ObjectKind::Pin,
+                    raw: 1
+                },
+                EndpointGeometry::Available {
+                    source: ObjectId {
+                        kind: ObjectKind::Pin,
+                        raw: 1
+                    },
+                    bounds: [10, 20, 30, 40],
+                    anchor: [10, 20]
+                }
+            ))
+        );
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
     #[test]
     fn peer_eof_is_seen_while_no_request_is_sent() {

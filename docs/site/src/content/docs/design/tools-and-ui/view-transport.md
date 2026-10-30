@@ -37,6 +37,22 @@ Standard bounded channels, `try_lock` and atomic flags meet this single-worker o
 
 Tests split a complete metadata/binary reply at every byte boundary, reorder independent pairs, change each complete-key field and test absent binary EOF. Worker tests cover idle EOF, saturated ordinary admission, cancellation, stalled peers and frozen lease renewal. A real CLI test writes and reloads a library-backed checkpoint through the application section registry, starts `sc serve`, attaches through `sc rpc-proxy`, and verifies the source die, instance ID, oriented bounds and all five instance properties. Its run path includes spaces, quotes, a semicolon and `$()`. It also asserts exact read-only and unavailable errors, SIGTERM exit code 143 and owned discovery cleanup. These checks do not establish GUI or second-host acceptance.
 
+`Client::release_completed(request)` removes only the matching request's completed
+response-cache ownership. It is idempotent and does not cancel pending work,
+change display acceptance or remove other same-key replies. A caller-held handle
+continues to own its full byte credit until its own final drop. The native net
+inspector releases this cache entry when it receives the page, including a page
+its selection guard rejects. Its one displayed page is then the only retained
+net-page owner, so continuation and selection changes refund the old page
+without waiting for cache pressure.
+
+Always-on real-worker tests exercise net replies through a Unix stream and the
+actual poll/cache path, including final-owner refunds. The opt-in native session
+ownership test uses explicit checkpoint and service paths to inspect the real
+clock net over two-row pages. It checks continuation, endpoint selection, changed
+selection and rejected replies while preserving cached and externally held scene
+handles.
+
 ## Dependency choice
 
 Standard `File::try_lock`, stable since Rust 1.89, provides nonblocking ownership and releases the lock when the handle closes [@rust-file-lock]. A separate locking crate is unnecessary. The dependency graph already contains rustix 1.1.5, released 16 September 2026. Its maintained upstream lists 1.1.6 on 27 October 2026; the direct dependency pins the existing 1.1.5 and uses its safe descriptor-relative filesystem calls, effective-user lookup and polling [@rustix-115] [@rustix-uid]. The crate offers Apache-2.0 and MIT license choices accepted by the repository policy. Standard filesystem APIs lack the required descriptor-relative no-follow and exclusive-rename controls. Existing tempfile supplies private staging files/directories. No general filesystem abstraction is added. Reconsider this choice if standard APIs supply these controls or supported platforms require another atomic exclusive socket-publication operation. Current exclusive socket publication supports Linux, Android and Apple platforms and reports unavailable on other Unix targets.

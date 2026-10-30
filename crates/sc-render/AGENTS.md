@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 6 sample and snapshot scene canvases. The explicit sample is illustrative. On Unix, the real scene borrows one complete correlated sc-view tile and its metadata.
+Layer 6 sample and snapshot scene canvases. The explicit sample is illustrative. On Unix, the real scene borrows one complete correlated sc-view tile and its metadata; inspection overlays borrow one bounded net page or selected endpoint geometry.
 
 ## Invariants
 
@@ -16,3 +16,4 @@ Layer 6 sample and snapshot scene canvases. The explicit sample is illustrative.
 - Real painting uses explicit protocol layer order and unchanged source record order within each layer. Point picking reverses that order.
 - Core, rows, labels and other geometry come only from supplied records. Density is explicitly unsupported. Retain partial, unavailable and truncated metadata.
 - Scene bounds enclose returned viewport records, not the full design. Sc-ui owns request generations, accepted display keys and lease validity.
+- Inspection overlays require the scene's full key. Paint and pick only supplied logical segments and endpoint shapes under the same visibility rules.
