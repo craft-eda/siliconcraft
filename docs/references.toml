@@ -502,6 +502,42 @@ url = "https://doc.rust-lang.org/std/sync/struct.Arc.html"
 title = "Mutex in std::sync"
 url = "https://doc.rust-lang.org/std/sync/struct.Mutex.html"
 
+[rust-mutex-pthread-layout]
+title = "Rust standard library pthread mutex implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/sync/mutex/pthread.rs"
+
+[rust-oncebox-layout]
+title = "Rust standard library OnceBox implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/sync/once_box.rs"
+
+[rust-thread-lifecycle-layout]
+title = "Rust standard library thread lifecycle implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/thread/lifecycle.rs"
+
+[rust-thread-handle-layout]
+title = "Rust standard library thread handle implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/thread/thread.rs"
+
+[rayon-runtime-113]
+title = "Rayon core 1.13.0 registry implementation"
+url = "https://docs.rs/crate/rayon-core/1.13.0/source/src/registry.rs"
+
+[rayon-broadcast-113]
+title = "Rayon core 1.13.0 broadcast implementation"
+url = "https://docs.rs/crate/rayon-core/1.13.0/source/src/broadcast/mod.rs"
+
+[crossbeam-deque-088]
+title = "Crossbeam deque 0.8.8 implementation"
+url = "https://docs.rs/crate/crossbeam-deque/0.8.8/source/src/deque.rs"
+
+[crossbeam-epoch-0921]
+title = "Crossbeam epoch 0.9.21 default collector implementation"
+url = "https://docs.rs/crate/crossbeam-epoch/0.9.21/source/src/default.rs"
+
+[crossbeam-epoch-internal-0921]
+title = "Crossbeam epoch 0.9.21 internal implementation"
+url = "https://docs.rs/crate/crossbeam-epoch/0.9.21/source/src/internal.rs"
+
 [crossbeam-channel]
 title = "crossbeam-channel 0.5.17"
 url = "https://docs.rs/crate/crossbeam-channel/0.5.17"

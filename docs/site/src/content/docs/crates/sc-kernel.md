@@ -15,3 +15,5 @@ Layer 2.
 - `Ctx` and `Env`.
 
 The table type of `csr_from_pairs` is `sc_db::Csr`, re-exported. Codes use the prefix `KRN`.
+
+The test-only [allocation ownership witness](/design/platform/kernel-allocation/) records requested layouts across worker threads under an explicit audited test pool configuration.

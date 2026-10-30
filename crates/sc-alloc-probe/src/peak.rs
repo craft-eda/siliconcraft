@@ -64,6 +64,16 @@ pub fn current_live_bytes() -> Option<usize> {
 /// the system allocator resizes in place. This measures neither RSS nor padding.
 /// A panic disables tracking during unwinding; a subsequent window is fresh.
 pub fn measure_peak<T>(operation: impl FnOnce() -> T) -> (T, PeakMeasurement) {
+    if crate::process::reject_legacy_window() {
+        return (
+            operation(),
+            PeakMeasurement {
+                valid: false,
+                peak_bytes: 0,
+                live_bytes: 0,
+            },
+        );
+    }
     let started = STATE.with(|state| {
         let mut state = state.borrow_mut();
         if state.active {
@@ -100,6 +110,17 @@ pub fn measure_peak<T>(operation: impl FnOnce() -> T) -> (T, PeakMeasurement) {
     });
     drop(guard);
     (result, measurement)
+}
+pub(super) fn reject_process_window() -> bool {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if state.active {
+            state.valid = false;
+            true
+        } else {
+            false
+        }
+    })
 }
 struct Guard;
 impl Drop for Guard {

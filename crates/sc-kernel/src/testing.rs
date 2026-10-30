@@ -1,5 +1,7 @@
 //! Test helpers.
 
+pub(crate) mod allocation;
+
 /// One step of the splitmix64 generator. Deterministic test data without `rand`.
 pub fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
