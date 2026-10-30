@@ -9,7 +9,7 @@
     reason = "tests; the fixture is one long design"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
@@ -483,33 +483,46 @@ fn map_then_write_verilog_then_read_round_trips() {
     assert_eq!(conn[&("top/u_icg".to_owned(), "GATE".to_owned())], "en");
 }
 
+/// Two output ports reading one flop: the first names the net, the second joins it.
+fn two_ports_one_flop() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let q = dff(&mut ir, m, clk, a, "q");
+    ir.add_output(m, "o1", 0, q).unwrap();
+    ir.add_output(m, "o2", 0, q).unwrap();
+    ir
+}
+
 /// The pass is sequential, so its result must not depend on the pool it runs in: the same
 /// Verilog, statistics and notes in pools of 1, 2, 8 and 16 threads, and the same through
 /// `map_design` as through its pieces.
 #[test]
 fn map_is_deterministic() {
-    let ir = design();
-    let run = || {
-        let mut db = new_db();
-        let mut t = db.begin();
-        let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
-        let _ = t.commit("map");
-        (
-            verilog_of(&db.snapshot().design),
-            out.stats.clone(),
-            out.notes
-                .iter()
-                .map(|n| n.message.clone())
-                .collect::<Vec<_>>(),
-        )
-    };
-    let first = sc_kernel::determinism_check(run);
-    for threads in [1, 8, 16] {
-        let again = sc_kernel::pool(threads).unwrap().install(run);
-        assert_eq!(again, first, "{threads} threads");
+    for ir in [design(), two_ports_one_flop()] {
+        let run = || {
+            let mut db = new_db();
+            let mut t = db.begin();
+            let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+            let _ = t.commit("map");
+            (
+                verilog_of(&db.snapshot().design),
+                out.stats.clone(),
+                out.notes
+                    .iter()
+                    .map(|n| n.message.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let first = sc_kernel::determinism_check(run);
+        for threads in [1, 8, 16] {
+            let again = sc_kernel::pool(threads).unwrap().install(run);
+            assert_eq!(again, first, "{threads} threads");
+        }
+        let (db, _) = mapped(&ir);
+        assert_eq!(verilog_of(&db.snapshot().design), first.0);
     }
-    let (db, _) = mapped(&ir);
-    assert_eq!(verilog_of(&db.snapshot().design), first.0);
 }
 
 // ---- the writer's own checks --------------------------------------------------------------------
@@ -947,4 +960,48 @@ fn a_port_bit_beyond_the_bit_index_is_syn0512() {
         err.message,
         "module top: port bit wide[3000000000] does not fit a bit index"
     );
+}
+
+// ---- one name scope ---------------------------------------------------------------------------
+
+fn instance_names(d: &Design) -> BTreeSet<String> {
+    instances(d)
+        .keys()
+        .map(|k| k.split_once('/').unwrap().1.to_owned())
+        .collect()
+}
+
+#[test]
+fn a_port_named_like_a_gate_instance_keeps_its_name() {
+    // The AND is gate 0, `g0`, and feeds a flop; the output port is called `g0`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let and = ir.and(m, a, b, None).unwrap();
+    let q = dff(&mut ir, m, clk, and, "r");
+    ir.add_output(m, "g0", 0, q).unwrap();
+    let (db, _) = mapped(&ir);
+    let names = instance_names(&db.snapshot().design);
+    assert!(names.contains("g0_"), "{names:?}");
+    assert!(!names.contains("g0"), "{names:?}");
+}
+
+#[test]
+fn a_port_named_like_a_register_instance_keeps_its_name() {
+    // The flop `q` is the instance `q_reg`; an output port is called `q_reg`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let q = dff(&mut ir, m, clk, a, "q");
+    let and = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, q).unwrap();
+    ir.add_output(m, "q_reg", 0, and).unwrap();
+    let (db, _) = mapped(&ir);
+    let names = instance_names(&db.snapshot().design);
+    assert!(names.contains("q_reg_"), "{names:?}");
+    assert!(!names.contains("q_reg"), "{names:?}");
 }

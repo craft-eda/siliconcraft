@@ -300,32 +300,23 @@ fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names taken in one module. Net names are compared by their base name: a vector port and
-/// a scalar net of the same name would redeclare one name in Verilog.
+/// The names taken in one module. Verilog has one scope for ports, nets and instances, and a
+/// vector port shares one name over its bits, so every name is compared by its base name.
 #[derive(Default)]
 struct Names {
-    nets: BTreeSet<String>,
-    insts: BTreeSet<String>,
+    used: BTreeSet<String>,
 }
 
 impl Names {
-    /// Takes the name of a port; every bit of the port shares it.
-    fn reserve_net(&mut self, name: &str) {
-        self.nets.insert(name.to_owned());
+    /// Takes a name as it is: a port, or an instance that the RTL named.
+    fn reserve(&mut self, name: &str) {
+        self.used.insert(name.to_owned());
     }
 
-    /// A net name that no port and no other net has: `_` is added until it is free.
-    fn net(&mut self, name: &str) -> String {
+    /// A name that nothing in the module has: `_` is added until it is free.
+    fn free(&mut self, name: &str) -> String {
         let mut n = name.to_owned();
-        while !self.nets.insert(n.clone()) {
-            n.push('_');
-        }
-        n
-    }
-
-    fn inst(&mut self, name: &str) -> String {
-        let mut n = name.to_owned();
-        while !self.insts.insert(n.clone()) {
+        while !self.used.insert(n.clone()) {
             n.push('_');
         }
         n
@@ -471,7 +462,7 @@ impl Mw<'_> {
                 BitPortDir::Out | BitPortDir::TriOut => PortDir::Output,
             };
             let port = txn.add_port(self.dm, &name, bit, dir)?;
-            self.names.reserve_net(&name);
+            self.names.reserve(&name);
             if bit.is_some() {
                 let e = spans.entry(name.clone()).or_insert((info.bit, info.bit));
                 e.0 = e.0.min(info.bit);
@@ -498,18 +489,18 @@ impl Mw<'_> {
     fn reserve_names(&mut self) {
         let ir = self.ir;
         for i in ir.insts_of(self.m) {
-            self.names.inst(ir.str(ir.inst_name(i)));
+            self.names.reserve(ir.str(ir.inst_name(i)));
         }
         for c in ir.cells_of(self.m) {
             if ir.cell_kind(c) == CellKind::Fixed {
-                self.names.inst(ir.str(ir.cell_name(c)));
+                self.names.reserve(ir.str(ir.cell_name(c)));
             }
         }
     }
 
     /// A net for a signal that no port names, under a free name.
     fn make_net(&mut self, txn: &mut Txn<'_>, name: &str) -> Result<NetId, Diagnostic> {
-        let unique = self.names.net(name);
+        let unique = self.names.free(name);
         Ok(txn.add_net_bit(&unique, None, self.dm)?)
     }
 
@@ -684,7 +675,7 @@ impl Mw<'_> {
         let name = if reserved {
             name.to_owned()
         } else {
-            self.names.inst(name)
+            self.names.free(name)
         };
         let inst = txn.add_inst(&name, self.dm, MasterRef::LibCell(cell))?;
         txn.set_inst_dp_region(inst, region)?;

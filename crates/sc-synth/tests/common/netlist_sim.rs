@@ -223,6 +223,19 @@ pub fn check(ir: &BitIr, seq: &SeqMap, libs: &LibSet, d: &Design) -> Res<()> {
     Ok(())
 }
 
+/// The instance of an element: its `_reg` name, with `_` added where a port or net of the
+/// module has that name (the instance names share the scope of the ports).
+fn reg_instance(insts: &BTreeMap<String, InstId>, element: &str) -> String {
+    let mut name = reg_name(element);
+    while !insts.contains_key(&name)
+        && name.len() < 200
+        && insts.keys().any(|k| k.starts_with(&name))
+    {
+        name.push('_');
+    }
+    name
+}
+
 fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
     let d = v.d;
     let libs = v.libs;
@@ -240,6 +253,21 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == dm)
         .map(|i| (d.name(*d.insts.name.get(i)).to_owned(), InstId::new(i)))
         .collect();
+
+    // One name scope: no net, port or instance shares a name with an instance.
+    for i in 0..d.nets.len() {
+        if *d.nets.alive.get(i) && *d.nets.parent.get(i) == dm {
+            let net = d.name(*d.nets.name.get(i));
+            if insts.contains_key(net) {
+                return Err(format!("net and instance share the name {net}"));
+            }
+        }
+    }
+    for p in &ports {
+        if insts.contains_key(&p.name) {
+            return Err(format!("port and instance share the name {}", p.name));
+        }
+    }
 
     // One driver for every net.
     let mut drivers: BTreeMap<u32, Vec<String>> = BTreeMap::new();
@@ -313,7 +341,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
             }
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
                 let s = ir.seq_of(n).ok_or("a sequential node has no element")?;
-                let name = reg_name(ir.str(ir.seq_name(s)));
+                let name = reg_instance(&insts, ir.str(ir.seq_name(s)));
                 let b = seq.binding(s).ok_or(format!("{name} has no binding"))?;
                 let inst = *insts.get(&name).ok_or(format!("no instance {name}"))?;
                 let pin = &libs.master(b.cell).pins[usize::from(b.q)].name;
@@ -451,7 +479,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
     // Flops, latches and clock gates: the pins are the bound literals.
     for n in ir.nodes_of(m) {
         let Some(s) = ir.seq_of(n) else { continue };
-        let name = reg_name(ir.str(ir.seq_name(s)));
+        let name = reg_instance(&insts, ir.str(ir.seq_name(s)));
         let b = seq.binding(s).ok_or(format!("{name} has no binding"))?;
         let inst = insts[&name];
         for pb in &b.pins {

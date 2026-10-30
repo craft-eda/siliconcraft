@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
-use sc_api::diag::{API0004, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, MAX_NODES};
 use sc_kernel::Ctx;
@@ -147,7 +147,7 @@ command = "synth.map"
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
             "SYN0406", "SYN0407", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512", "SYN0513",
-            "API0004", "BIT0002",
+            "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -185,16 +185,14 @@ command = "synth.map"
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
         ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
-        let knob = |name: &str, v: i64| {
-            Diagnostic::new(
-                API0004,
-                format!("the knob {name} has the value {v}, which is out of range"),
-            )
-        };
+        #[allow(
+            clippy::expect_used,
+            reason = "the knob registry keeps map.cut_size in 2..=6 and map.priority_cuts in 1..=64"
+        )]
         let opts = MapOpts {
-            cut_size: u8::try_from(map.cut_size).map_err(|_| knob("map.cut_size", map.cut_size))?,
+            cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
             priority_cuts: u16::try_from(map.priority_cuts)
-                .map_err(|_| knob("map.priority_cuts", map.priority_cuts))?,
+                .expect("map.priority_cuts is in 1..=64"),
             node_limit: MAX_NODES,
         };
         let mut t = ctx.db.begin();
