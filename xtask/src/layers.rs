@@ -38,6 +38,10 @@ struct Isolated {
     /// Crates of the group that may use one workspace crate outside the group, by name.
     #[serde(default)]
     grant: BTreeMap<String, Grant>,
+    /// Per allowed crate, first path segments after `crate::` that no source of the group may
+    /// name. A mention of the crate without a path is refused too.
+    #[serde(default)]
+    banned_paths: BTreeMap<String, Vec<String>>,
 }
 
 /// A narrow exception for one crate of a group: it may depend on `crate`, and its sources may
@@ -379,10 +383,19 @@ fn scan_source(iso: &Isolated, krate: &str, rel: &Path, shown: &str, text: &str)
             }
         }
     }
+    let manifest = rel.file_name().is_some_and(|n| n == "Cargo.toml");
     if let Some(g) = iso.grant.get(krate) {
         out.extend(scan_granted_paths(g, shown, text));
-        if rel.file_name().is_some_and(|n| n == "Cargo.toml") {
-            out.extend(scan_manifest_renames(g, shown, text));
+        if manifest {
+            out.extend(scan_manifest_renames(&g.krate, shown, text));
+        }
+    }
+    if !closed {
+        for (banned_crate, list) in &iso.banned_paths {
+            out.extend(scan_banned_paths(banned_crate, list, shown, text));
+            if manifest {
+                out.extend(scan_manifest_renames(banned_crate, shown, text));
+            }
         }
     }
     if rel.extension().is_some_and(|x| x == "rs") {
@@ -490,6 +503,35 @@ fn scan_granted_paths(g: &Grant, shown: &str, text: &str) -> Vec<String> {
     out
 }
 
+/// The mentions of `krate` in a source that name a path of the ban list, and the mentions that
+/// name no path (`use sc_db as d;`), which would hide the path from this scan.
+fn scan_banned_paths(krate: &str, banned: &[String], shown: &str, text: &str) -> Vec<String> {
+    let name = krate.replace('-', "_");
+    let mut out = Vec::new();
+    for (at, found) in names(text, "sc_", b'_') {
+        if found != name {
+            continue;
+        }
+        let line = line_of(text, at);
+        let rest = text[at + found.len()..].trim_start();
+        let Some(after) = rest.strip_prefix("::") else {
+            out.push(format!(
+                "{shown}:{line}: `{found}` is used without a path, which hides the banned paths from the scan"
+            ));
+            continue;
+        };
+        for seg in first_segments(after.trim_start()) {
+            // An empty segment is a glob or a path the scan cannot read.
+            if seg.is_empty() || seg == "self" || banned.contains(&seg) {
+                out.push(format!(
+                    "{shown}:{line}: `{found}::{seg}` is banned in the equivalence crates"
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The three dependency tables of a manifest table or a `target` table.
 fn dependency_tables<'t>(root: &'t toml::value::Table, out: &mut Vec<&'t toml::value::Table>) {
     for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -502,7 +544,7 @@ fn dependency_tables<'t>(root: &'t toml::value::Table, out: &mut Vec<&'t toml::v
 /// The dependencies of a manifest that name the granted crate under another name, by
 /// `package = "sc-word"` or by a path to its directory. Source paths then name the crate by
 /// the new name, which the source scan cannot see.
-fn scan_manifest_renames(g: &Grant, shown: &str, text: &str) -> Vec<String> {
+fn scan_manifest_renames(krate: &str, shown: &str, text: &str) -> Vec<String> {
     let Ok(doc) = toml::from_str::<toml::Value>(text) else {
         return Vec::new();
     };
@@ -529,11 +571,10 @@ fn scan_manifest_renames(g: &Grant, shown: &str, text: &str) -> Vec<String> {
                 .and_then(toml::Value::as_str)
                 .and_then(|p| Path::new(p).file_name())
                 .and_then(|n| n.to_str());
-            let is_granted = package.map_or(by_path == Some(g.krate.as_str()), |p| p == g.krate);
-            if is_granted && *key != g.krate {
+            let is_granted = package.map_or(by_path == Some(krate), |p| p == krate);
+            if is_granted && key != krate {
                 out.push(format!(
-                    "{shown}: the dependency `{key}` renames `{}`; the grant is for the name `{}` only",
-                    g.krate, g.krate
+                    "{shown}: the dependency `{key}` renames `{krate}`; the scans know the name `{krate}` only"
                 ));
             }
         }
@@ -643,7 +684,9 @@ mod tests {
         [isolated.equiv.grant.sc-equiv-word]\n\
         crate = \"sc-word\"\n\
         reach = [\"sc-irtext\"]\n\
-        paths = [\"text\", \"parse\", \"codes\", \"WordIr\", \"OpKind\"]\n";
+        paths = [\"text\", \"parse\", \"codes\", \"WordIr\", \"OpKind\"]\n\
+        [isolated.equiv.banned_paths]\n\
+        sc-db = [\"Db\", \"Txn\"]\n";
 
     /// A workspace of the group, the allowed crates, a few forbidden crates and `extra` edges.
     fn world(extra: &[(&str, &[&str])]) -> Metadata {
@@ -886,6 +929,47 @@ mod tests {
         assert_eq!(manifest.len(), 0, "{manifest:?}");
         // A neighbour that is not granted is still refused.
         assert_eq!(scan("sc-equiv-word", "src/a.rs", "use sc_bit::X;").len(), 1);
+    }
+
+    #[test]
+    fn database_and_transactions_are_banned_in_the_group() {
+        for banned in [
+            "use sc_db::Db;",
+            "use sc_db::Txn;",
+            "let t: sc_db::Txn<'_>;",
+            "use sc_db::{Column, Db};",
+            "use sc_db::{DpRegionTable, Txn};",
+            "use sc_db::{self, Column};",
+            "use sc_db::*;",
+            "use sc_db as d;",
+            "use ::sc_db as d;",
+            "extern crate sc_db as d;",
+        ] {
+            for krate in ["sc-equiv-word", "sc-equiv-model"] {
+                let v = scan(krate, "src/a.rs", banned);
+                assert_eq!(v.len(), 1, "{krate}: {banned}: {v:?}");
+            }
+        }
+        let v = scan("sc-equiv-model", "src/a.rs", "use sc_db::Db;");
+        assert!(v[0].contains("`sc_db::Db` is banned"), "{v:?}");
+        // Reading the database stays allowed.
+        for fine in ["use sc_db::Design;", "use sc_db::{Column, DpRegionTable};"] {
+            assert_eq!(
+                scan("sc-equiv-model", "src/a.rs", fine),
+                Vec::<String>::new(),
+                "{fine}"
+            );
+        }
+        // A rename in a manifest hides the name.
+        let text = "[dependencies]\nd = { package = \"sc-db\", path = \"../sc-db\" }\n";
+        let v = scan("sc-equiv-model", "Cargo.toml", text);
+        assert!(v.iter().any(|x| x.contains("renames `sc-db`")), "{v:?}");
+        let v = scan(
+            "sc-equiv-model",
+            "Cargo.toml",
+            "[dependencies]\nsc-db = { path = \"../sc-db\" }\n",
+        );
+        assert_eq!(v, Vec::<String>::new());
     }
 
     #[test]

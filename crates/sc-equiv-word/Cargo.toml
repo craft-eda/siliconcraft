@@ -10,6 +10,5 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
-sc-db = { path = "../sc-db" }
 sc-equiv-model = { path = "../sc-equiv-model" }
 sc-word = { path = "../sc-word" }

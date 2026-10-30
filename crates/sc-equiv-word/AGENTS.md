@@ -19,7 +19,7 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 - Selects are emitted as `Mux` with the condition form.
 - Register flags and the predicate of an `icmp` are read with `WordIr::reg_shape` and `WordIr::icmp_pred` of `sc-word`, not from the attribute words. A shape the verifier of the Word IR would refuse is `EQV0216`.
 - `cycles.rs` follows the bounds of the format page; `Bounds` is a parameter so tests can use small ones.
-- `read_text` takes a database transaction because the reader of `sc-word` creates the `dp_region` rows in one; it is never committed.
+- `read_text` calls `text::parse_with` with `text::Detached`, a region sink that stores nothing. The group never opens a `Db` or a `Txn` (`banned_paths` in `xtask/layers.toml`).
 
 ## Tests
 

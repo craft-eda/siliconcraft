@@ -72,6 +72,11 @@ allow = ["sc-api", "sc-core", "sc-io", "sc-db", "sc-alloc-probe"]
 through = { "sc-mmap" = "sc-db" }
 closed = ["sc-equiv-cert"]
 
+# Within the allowed crates, these first path segments are banned for every crate of the group:
+# the equivalence crates read the database but never open a database or a transaction.
+[isolated.equiv.banned_paths]
+sc-db = ["Db", "Txn"]
+
 # The Word IR to model mapping reads the Word IR text with the reader of `sc-word` and uses
 # its data types and codes. Evaluators, the verifier and the register name helpers stay
 # banned: the paths below are the whole list.

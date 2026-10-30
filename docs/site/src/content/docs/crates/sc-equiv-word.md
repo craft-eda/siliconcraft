@@ -11,10 +11,10 @@ Layer 3, in the isolated group of the equivalence crates. It uses `sc-equiv-mode
 - Names of registers follow the name grammar of the format page. A name that does not parse gives the note `EQV0213` and the register keeps an internal name. An empty name, an item with an empty identifier, a name that does not name the bits of its register, a name that repeats a bit and a name that shares a bit with another name of the module are `WRD0121`. The same rules hold for latches and clock gates.
 - The cycle rules of the format page, with the bit dependency table, are checked on the IR by this crate (`WRD0104`); it does not rely on the reader for them. An instance is summarised by classes of input bits that reach the same output bits, one node per class, and the sets of reached bits live only while a later node still reads them. The bounds are the reference ones for nodes (2^27) and summary words (2^26) and 2^27 edges; a graph over them is reported as a cycle.
 - Only the modules that the top reaches are mapped. A library module becomes a cell instance, `InstTarget::Cell`. A latch becomes a model latch with a high enable.
-- The source scan lets the crate name only the listed paths of `sc-word` (the text reader, the IR data types and the codes), each directly after `sc_word::`; any other mention of the name, and a dependency that renames the crate in the manifest, fail the scan. The reader needs a database transaction only for the `dp_region` rows of the text; the transaction is dropped without a commit.
+- The source scan lets the crate name only the listed paths of `sc-word` (the text reader, the IR data types and the codes), each directly after `sc_word::`; any other mention of the name, and a dependency that renames the crate in the manifest, fail the scan. The text reader is called with a sink for the `dp_region` lines that keeps no database (`text::parse_with` and `text::Detached`), so the crate opens no database or transaction; the scan refuses `sc_db::Db` and `sc_db::Txn` in every crate of the group.
 - An op that does not have the shape the verifier of the Word IR guarantees (operand count, register flags, predicate) is `EQV0216`.
 - The codes use EQV 0200 to EQV 0299: `EQV0212`, `EQV0213`, `EQV0215` and `EQV0216`.
 
-It depends on `sc-equiv-model`, `sc-word`, `sc-db` and `sc-api`.
+It depends on `sc-equiv-model`, `sc-word` and `sc-api`.
 
 Design page: [Equivalence](/design/equivalence-check/).

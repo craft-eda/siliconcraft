@@ -6,6 +6,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-laye
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-irtext` (the lexer, layout rules and printing helpers of the text form, shared with `sc-bit`), `serde_json` and `num-bigint` (the evaluator). The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
+- `text::parse` takes a `Txn`; `text::parse_with` takes any `text::RegionSink` (`Txn` implements it, `text::Detached` stores nothing) and `parse` calls it. `tests/parse_with.rs` holds the two equal.
 - Design page: `design/frontend-and-synthesis/word-ir.mdx`; the extension mechanism is in `design/platform/extension-sections.md`.
 - Test: `nix develop -c cargo nextest run -p sc-word`.
 

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
-use sc_db::Txn;
+use sc_core::id::{DpRegionId, NameId};
+use sc_db::{DpRegionTable, Txn};
 use sc_irtext::cursor::{Cursor, Loc, Name, R, RegionDecl};
 use sc_irtext::print::hex_words;
 use sc_irtext::regions::{self, Regions};
@@ -548,6 +548,56 @@ fn build(
     Ok(ir)
 }
 
+/// Where the datapath regions of a text go: the regions that exist, and the creation of the
+/// ones the text declares. A parse changes the sink only when the verifier finds no error.
+pub trait RegionSink {
+    /// The region table as it is now. The verifier reads only the length and the liveness of
+    /// its rows.
+    fn table(&self) -> DpRegionTable;
+
+    /// Creates a region for each name, in order, and returns their ids.
+    fn create(&mut self, names: &[&str]) -> Vec<DpRegionId>;
+}
+
+impl RegionSink for Txn<'_> {
+    fn table(&self) -> DpRegionTable {
+        self.design().dp_regions.clone()
+    }
+
+    fn create(&mut self, names: &[&str]) -> Vec<DpRegionId> {
+        names.iter().map(|n| self.add_dp_region(n)).collect()
+    }
+}
+
+/// A sink that keeps no database: the regions get the ids 0, 1, ... in order and nothing is
+/// stored. For a reader that wants the IR only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Detached {
+    next: u32,
+}
+
+impl RegionSink for Detached {
+    fn table(&self) -> DpRegionTable {
+        let mut table = DpRegionTable::default();
+        for _ in 0..self.next {
+            table.name.push(NameId::new(0));
+            table.alive.push(true);
+        }
+        table
+    }
+
+    fn create(&mut self, names: &[&str]) -> Vec<DpRegionId> {
+        names
+            .iter()
+            .map(|_| {
+                let id = DpRegionId::new(self.next);
+                self.next = self.next.saturating_add(1);
+                id
+            })
+            .collect()
+    }
+}
+
 /// Reads a Word IR from its text form.
 ///
 /// The text must be in the canonical form of [`print()`](super::print()): single spaces, two
@@ -557,7 +607,8 @@ fn build(
 ///
 /// The verifier runs on the result. On success the call returns the IR and the notes and
 /// warnings of the verifier. A region the text declares is created in `txn` only when the
-/// verifier finds no error, so a failing call leaves `txn` as it was. A declared region that
+/// verifier finds no error, so a failing call leaves `txn` as it was. It is
+/// [`parse_with`] with the transaction as the sink. A declared region that
 /// no op uses is an error (`WRD0207`).
 ///
 /// # Errors
@@ -570,6 +621,18 @@ pub fn parse(
     text: &str,
     file: &str,
     txn: &mut Txn<'_>,
+) -> Result<(WordIr, Vec<Diagnostic>), Vec<Diagnostic>> {
+    parse_with(text, file, txn)
+}
+
+/// [`parse`] with the regions of the text going to `sink` instead of a transaction.
+///
+/// # Errors
+/// The same as [`parse`].
+pub fn parse_with(
+    text: &str,
+    file: &str,
+    sink: &mut impl RegionSink,
 ) -> Result<(WordIr, Vec<Diagnostic>), Vec<Diagnostic>> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(vec![err(
@@ -594,14 +657,19 @@ pub fn parse(
     let resolved = resolve(&ast, text, file)?;
     // Verify against a table with the new regions appended; the transaction changes only
     // when the verifier finds no error.
-    let (table, planned) = regions::plan(txn, &ast.regions);
+    let (table, planned) = regions::plan_in(&sink.table(), &ast.regions);
     let ir = build(&ast, &resolved, &planned).map_err(|d| vec![d])?;
     let budget = u64::try_from(WordKnobs::default().onehot_conflicts).unwrap_or(0);
     let report = verify(&ir, &table, &VerifyOptions::structural(budget));
     if !report.is_ok() {
         return Err(report.diags);
     }
-    let ids = regions::create(txn, &ast.regions);
+    let ids = sink.create(
+        &ast.regions
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+    );
     // The transaction may skip rows, so the tags come from the IDs it returns.
     let ir = build(&ast, &resolved, &ids).map_err(|d| vec![d])?;
     Ok((ir, report.diags))

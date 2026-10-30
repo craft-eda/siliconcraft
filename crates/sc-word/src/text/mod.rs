@@ -34,7 +34,7 @@ use sc_irtext::Dialect;
 use crate::codes::WRD0201;
 use crate::op::{OpKind, Pred};
 
-pub use parse::parse;
+pub use parse::{Detached, RegionSink, parse, parse_with};
 pub use print::print;
 
 /// The longest text [`parse()`] reads, in bytes. A longer text gives `WRD0205`.

@@ -99,7 +99,13 @@ impl<'a> Regions<'a> {
 /// carry no real name. The transaction stays as it was.
 #[must_use]
 pub fn plan(txn: &Txn<'_>, decls: &[RegionDecl]) -> (DpRegionTable, Vec<DpRegionId>) {
-    let mut table = txn.design().dp_regions.clone();
+    plan_in(&txn.design().dp_regions, decls)
+}
+
+/// [`plan`] over a region table instead of a transaction.
+#[must_use]
+pub fn plan_in(current: &DpRegionTable, decls: &[RegionDecl]) -> (DpRegionTable, Vec<DpRegionId>) {
+    let mut table = current.clone();
     let first = table.len();
     for _ in decls {
         table.name.push(NameId::new(0));
