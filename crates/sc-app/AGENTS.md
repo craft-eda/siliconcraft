@@ -6,6 +6,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 - `help.rs` renders the help of a command or a knob from the registry: sections from `CommandMeta`, options from the params schema, knobs from the knob registry, the output of each example from `help/examples.json`. One page model has two writers, plain text (`sc help`, `sc <command> --help`, `help` in `sc shell`) and Markdown (the reference pages in `xtask/src/docs.rs`). `help/data/` holds the small inputs of the examples.
 - Nothing here reads the command line; `sc-cli` does.
+- `equiv/` holds the implementations of the `sc-equiv` traits: `runner.rs` (`ProcessRunner`, on `sc_worker::proc`, reads `SC_EQUIV_TOOLS`) and `meter.rs` (`JobMeter`). The `sc-equiv*` crates never depend on `sc-worker`.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
 - The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`. `sc-app-fake-abc` is the same for `sc-fake-abc` of `sc-synth`; the tests of `synth.logic_opt` pin a copy as `abc`.

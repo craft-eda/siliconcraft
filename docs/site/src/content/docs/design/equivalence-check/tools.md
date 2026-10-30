@@ -42,3 +42,12 @@ The install check of the package runs `check` on three pairs of files in `nix/ce
 ```
 
 The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equivalence tools are in both shells because the frontend check needs the slang worker of `.#synth` and the nightly job runs that shell. Yosys and rIC3 are also in `.#synth`, for the sign-off of our own netlists (`bench synth-area`); OpenSTA and OpenROAD are in `.#ref` only. `cargo xtask cache --gcroots --synth` and `--ref` root the manifest and with it the closure of the tools, so nix garbage collection keeps them.
+
+## How the tools run
+
+`sc-app` implements the `Runner` of `sc-equiv` on the supervision of `sc-worker` (`proc.rs`), the same code that runs the workers. `ProcessRunner::from_env` reads the manifest and checks the blake3 digest of every tool binary; a missing variable, an unreadable manifest or a digest that differs is `EQV0008`.
+
+- **Process.** The tool starts in its own process group, in the working directory of the invocation, with no standard input, a cleared environment plus `LC_ALL=C` and `TZ=UTC`. No sandbox: the tools need the run directory. The whole group gets `SIGKILL` at every stop and when the tool ends, so no child of a tool outlives the call.
+- **Streams.** A memory capture keeps at most its cap and sets `truncated` when the stream was longer. A file capture writes to the file, relative to the working directory.
+- **Limits.** The time limit is wall-clock time. The memory cap is on the sum of the resident sets of every process in the group, read from `/proc` every 10 ms, so a process can pass the cap between two polls and a process that leaves the group is not counted. Passing a limit kills the group and sets the stop reason (`Time`, `Memory`, or `Cancelled` when the job of the runner is cancelled); the exit code is then absent.
+- **Meter.** `JobMeter` charges the work units of the search to a kernel job. A charge over the budget is `EQV0004` and every later call fails the same way; a cancellation is `KRN0003`. Neither the meter nor any metric reads a clock.
