@@ -1,0 +1,294 @@
+//! The live channel: steps, phases and metrics as they happen, for a terminal view.
+//!
+//! Nothing here is a result. A [`Live`] handle forwards events to a listener and returns
+//! nothing a pass can read, so a pass cannot depend on whether anyone listens. Phases open
+//! and close at serial points only, like `Job::charge`.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::Metric;
+
+/// Something that happened while a step runs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiveEvent {
+    /// A step starts.
+    StepBegin {
+        /// The step path.
+        step: String,
+        /// The command the step runs.
+        command: String,
+    },
+    /// A phase of a step begins or ends.
+    Phase {
+        /// The step path.
+        step: String,
+        /// The phase names from the outermost to this phase.
+        path: Vec<String>,
+        /// True at the start, false at the end.
+        begin: bool,
+    },
+    /// A copy of a metric, sent when it is recorded.
+    Metric(Metric),
+}
+
+/// Receives the live events of a run. Called from the thread that records the event.
+pub trait LiveListener: Send + Sync {
+    /// Handles one event.
+    fn live(&self, e: &LiveEvent);
+}
+
+struct Inner {
+    listener: Arc<dyn LiveListener>,
+    step: String,
+    open: Mutex<Vec<&'static str>>,
+}
+
+/// The live handle of one step. Cheap to clone; clones share the open phases.
+#[derive(Clone, Default)]
+pub struct Live {
+    inner: Option<Arc<Inner>>,
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live")
+            .field("listened", &self.is_listened())
+            .finish()
+    }
+}
+
+impl Live {
+    /// A handle for `step` that forwards to `l`.
+    #[must_use]
+    pub fn new(l: Arc<dyn LiveListener>, step: String) -> Live {
+        Live {
+            inner: Some(Arc::new(Inner {
+                listener: l,
+                step,
+                open: Mutex::new(Vec::new()),
+            })),
+        }
+    }
+
+    /// A handle with no listener; every call does nothing.
+    #[must_use]
+    pub fn none() -> Live {
+        Live { inner: None }
+    }
+
+    /// True if a listener is attached.
+    #[must_use]
+    pub fn is_listened(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    /// Opens the phase `name`, nested in the open ones. It ends when the guard drops.
+    pub fn phase(&self, name: &'static str) -> PhaseGuard {
+        let Some(inner) = &self.inner else {
+            return PhaseGuard { live: None, name };
+        };
+        let path = {
+            let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
+            open.push(name);
+            open.iter().map(|s| (*s).to_owned()).collect()
+        };
+        inner.listener.live(&LiveEvent::Phase {
+            step: inner.step.clone(),
+            path,
+            begin: true,
+        });
+        PhaseGuard {
+            live: Some(self.clone()),
+            name,
+        }
+    }
+
+    /// Announces that the step starts running `command`.
+    pub fn step_begin(&self, command: &str) {
+        if let Some(inner) = &self.inner {
+            inner.listener.live(&LiveEvent::StepBegin {
+                step: inner.step.clone(),
+                command: command.to_owned(),
+            });
+        }
+    }
+
+    /// Sends a copy of a recorded metric. Crate-internal: `EventBuf` is the only caller.
+    pub(crate) fn send_metric(&self, seq: u32, iter: Option<u32>, name: &str, value: f64) {
+        if let Some(inner) = &self.inner {
+            inner.listener.live(&LiveEvent::Metric(Metric {
+                step: inner.step.clone(),
+                seq,
+                iter,
+                name: name.to_owned(),
+                value,
+            }));
+        }
+    }
+
+    /// Sends a metric already built (a copy from a task buffer). Crate-internal.
+    pub(crate) fn send_metric_copy(&self, m: &Metric) {
+        if let Some(inner) = &self.inner {
+            let mut m = m.clone();
+            inner.step.clone_into(&mut m.step);
+            inner.listener.live(&LiveEvent::Metric(m));
+        }
+    }
+}
+
+/// Ends its phase on drop. It has no public state.
+#[must_use = "the phase ends when the guard drops"]
+pub struct PhaseGuard {
+    live: Option<Live>,
+    name: &'static str,
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(inner) = &live.inner else { return };
+        let path = {
+            let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
+            let path: Vec<String> = open.iter().map(|s| (*s).to_owned()).collect();
+            if let Some(i) = open.iter().rposition(|n| *n == self.name) {
+                open.truncate(i);
+            }
+            path
+        };
+        inner.listener.live(&LiveEvent::Phase {
+            step: inner.step.clone(),
+            path,
+            begin: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{EventBuf, TaskKey};
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<LiveEvent>>);
+
+    impl LiveListener for Sink {
+        fn live(&self, e: &LiveEvent) {
+            self.0.lock().unwrap().push(e.clone());
+        }
+    }
+
+    fn handle() -> (Arc<Sink>, Live) {
+        let s = Arc::new(Sink::default());
+        let l = Live::new(s.clone(), "s1".into());
+        (s, l)
+    }
+
+    fn phase(path: &[&str], begin: bool) -> LiveEvent {
+        LiveEvent::Phase {
+            step: "s1".into(),
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            begin,
+        }
+    }
+
+    #[test]
+    fn phase_guards_nest_and_end_on_drop() {
+        let (s, l) = handle();
+        {
+            let _a = l.phase("a");
+            {
+                let _b = l.phase("b");
+            }
+        }
+        assert_eq!(
+            *s.0.lock().unwrap(),
+            [
+                phase(&["a"], true),
+                phase(&["a", "b"], true),
+                phase(&["a", "b"], false),
+                phase(&["a"], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn metric_is_sent_live_and_still_recorded() {
+        let (s, l) = handle();
+        let mut b = EventBuf::default();
+        b.set_live(l);
+        b.metric(Some(3), "m", -1.5);
+        let got = s.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        let LiveEvent::Metric(m) = &got[0] else {
+            panic!("not a metric: {got:?}");
+        };
+        assert_eq!(
+            (m.step.as_str(), m.iter, m.name.as_str()),
+            ("s1", Some(3), "m")
+        );
+        assert_eq!(m.value.to_bits(), (-1.5f64).to_bits());
+        let (_, rec) = b.take_sorted();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].iter, Some(3));
+        assert_eq!(rec[0].value.to_bits(), (-1.5f64).to_bits());
+    }
+
+    #[test]
+    fn task_buffer_metrics_go_live_at_append() {
+        let (s, l) = handle();
+        let mut step = EventBuf::default();
+        step.set_live(l);
+        let mut task = EventBuf::default();
+        task.metric_in(Some(TaskKey(7)), None, "t", 2.0);
+        assert!(
+            s.0.lock().unwrap().is_empty(),
+            "task buffer has no listener"
+        );
+        step.append(task);
+        let got = s.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        let LiveEvent::Metric(m) = &got[0] else {
+            panic!("not a metric: {got:?}");
+        };
+        assert_eq!((m.step.as_str(), m.name.as_str()), ("s1", "t"));
+        assert_eq!(m.value.to_bits(), 2.0f64.to_bits());
+    }
+
+    #[test]
+    fn live_event_round_trips_through_json() {
+        let evs = [
+            LiveEvent::StepBegin {
+                step: "s1".into(),
+                command: "place.global".into(),
+            },
+            phase(&["a", "b"], true),
+            LiveEvent::Metric(Metric {
+                step: "s1".into(),
+                seq: 2,
+                iter: Some(4),
+                name: "hpwl".into(),
+                value: 1.5,
+            }),
+        ];
+        for e in evs {
+            let s = serde_json::to_string(&e).unwrap();
+            assert_eq!(serde_json::from_str::<LiveEvent>(&s).unwrap(), e, "{s}");
+        }
+        assert_eq!(
+            serde_json::to_string(&phase(&["a"], false)).unwrap(),
+            r#"{"kind":"phase","step":"s1","path":["a"],"begin":false}"#
+        );
+    }
+
+    #[test]
+    fn none_handle_does_nothing() {
+        let l = Live::none();
+        assert!(!l.is_listened());
+        let _g = l.phase("anything");
+        l.step_begin("x");
+        assert_eq!(format!("{l:?}"), "Live { listened: false }");
+    }
+}

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::event::EventBuf;
 use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::live::Live;
 use sc_db::Db;
 
 use crate::TaskKey;
@@ -53,6 +54,9 @@ pub struct Env {
     pub hermetic: bool,
     /// Diagnostics and metrics of the step.
     pub events: EventBuf,
+    /// The live handle of the step: phases and step begin go to a listener. Returns nothing
+    /// a pass can read.
+    pub live: Live,
     /// The backend that ran, by kernel name.
     pub backends: BTreeMap<String, String>,
     /// The pinned workers. The app puts an `Arc<sc_worker::Workers>` here; this crate
