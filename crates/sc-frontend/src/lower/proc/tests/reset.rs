@@ -212,3 +212,191 @@ fn sync_reset_with_an_if_on_a_signal_is_logic() {
         assert_eq!(next[&r], want, "rst={rst} en={en} d={d}");
     }
 }
+
+// ----- a reset value that a variable holds -----
+
+/// `always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= <read of src>; else q <= d;`
+/// where `prep` declares the variables and the drivers and returns the variable `src`.
+fn reset_from(prep: impl FnOnce(&mut ModBuilder<'_>, &Ff) -> u32) -> Exchange {
+    ff_module(|m, v| {
+        let src = prep(m, v);
+        let value = rd(m, src);
+        reset_to(m, v, value);
+    })
+}
+
+/// The procedure with the reset branch `q <= value`.
+fn reset_to(m: &mut ModBuilder<'_>, v: &Ff, value: u32) {
+    let c = not_of(m, v.rst_n);
+    let r = nba(m, v.q, value);
+    let n = q_next_d(m, v);
+    let body = m.stmt_if(c, r, Some(n));
+    let (ck, rn) = (rd(m, v.clk), rd(m, v.rst_n));
+    m.proc_events(
+        ProcKind::AlwaysFf,
+        &[(Edge::Pos, ck), (Edge::Neg, rn)],
+        body,
+    );
+}
+
+/// The register resets to `want` on four bits, with the constant in its reset.
+fn assert_resets_to(ex: &Exchange, want: u128) {
+    let l = lowered(ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert!(text(&l).contains("rst async"), "{}", text(&l));
+    assert!(
+        text(&l).contains(&format!("const {want:#x} : i4")),
+        "{}",
+        text(&l)
+    );
+    let r = only_reg(&l);
+    let (out, _) = run_state(&l, &[("rst_n", 0), ("d", 1)], &Storage::from([(r, 1)]));
+    assert_eq!(out["q"], want);
+}
+
+fn t4(m: &mut ModBuilder<'_>) -> u32 {
+    m.bits(4, false, false)
+}
+
+/// `assign dst = src;` for each pair, `None` being the constant `4'h9`.
+fn chain(m: &mut ModBuilder<'_>, links: &[(u32, Option<u32>)]) {
+    for &(dst, src) in links {
+        let l = rd(m, dst);
+        let rhs = match src {
+            Some(s) => rd(m, s),
+            None => kw(m, 4, "9"),
+        };
+        m.assign(l, rhs);
+    }
+}
+
+#[test]
+fn async_reset_value_of_a_variable_driven_by_a_constant() {
+    // logic [3:0] r; assign r = 4'h5; ... if (!rst_n) q <= r;
+    let ex = reset_from(|m, _| {
+        let ty = t4(m);
+        let r = m.var("r", VarKind::Variable, ty);
+        let (l, k) = (rd(m, r), kw(m, 4, "5"));
+        m.assign(l, k);
+        r
+    });
+    assert_resets_to(&ex, 5);
+}
+
+#[test]
+fn async_reset_value_through_a_chain_of_assignments() {
+    // assign a = 4'h9; assign b = a; assign r = b; and the assignments in reverse order.
+    for reversed in [false, true] {
+        let ex = reset_from(|m, _| {
+            let ty = t4(m);
+            let a = m.var("a", VarKind::Variable, ty);
+            let b = m.var("b", VarKind::Variable, ty);
+            let r = m.var("r", VarKind::Variable, ty);
+            let mut links = [(a, None), (b, Some(a)), (r, Some(b))];
+            if reversed {
+                links.reverse();
+            }
+            chain(m, &links);
+            r
+        });
+        assert_resets_to(&ex, 9);
+    }
+}
+
+#[test]
+fn async_reset_value_of_a_field_of_a_variable() {
+    // logic [7:0] s; assign s[3:0] = 4'h3; assign s[7:4] = 4'hC; ... q <= s[7:4];
+    let ex = ff_module(|m, v| {
+        let ty = m.bits(8, false, false);
+        let s = m.var("s", VarKind::Variable, ty);
+        for (lo, hex) in [(0, "3"), (4, "c")] {
+            let (l, k) = (field(m, s, lo, 4), kw(m, 4, hex));
+            m.assign(l, k);
+        }
+        let value = field(m, s, 4, 4);
+        reset_to(m, v, value);
+    });
+    assert_resets_to(&ex, 0xc);
+}
+
+#[test]
+fn sync_reset_value_of_a_variable_is_logic() {
+    // always_ff @(posedge clk) if (rst) q <= r; else q <= d; with assign r = en ? 1 : 2;
+    let ex = ff_module(|m, v| {
+        let ty = t4(m);
+        let r = m.var("r", VarKind::Variable, ty);
+        let (l, c, a, b) = (rd(m, r), rd(m, v.en), kw(m, 4, "1"), kw(m, 4, "2"));
+        let sel = m.cond(c, a, b);
+        m.assign(l, sel);
+        let (value, rst) = (rd(m, r), rd(m, v.rst));
+        let t = nba(m, v.q, value);
+        let n = q_next_d(m, v);
+        let body = m.stmt_if(rst, t, Some(n));
+        let ck = rd(m, v.clk);
+        m.proc_ff(Edge::Pos, ck, body);
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert!(!text(&l).contains("rst async"), "{}", text(&l));
+    let r = only_reg(&l);
+    for (en, want) in [(0, 2), (1, 1)] {
+        let ins = [("rst", 1), ("en", en), ("d", 9)];
+        let (_, next) = run_state(&l, &ins, &Storage::from([(r, 7)]));
+        assert_eq!(next[&r], want, "en={en}");
+    }
+}
+
+#[test]
+fn async_reset_value_of_a_variable_that_is_not_constant_is_rtl0206() {
+    const MSG: &str = "the reset branch assigns bits [3:0] of `q` a value that is not a constant";
+    // assign r = d;
+    let ex = reset_from(|m, v| {
+        let ty = t4(m);
+        let r = m.var("r", VarKind::Variable, ty);
+        let (l, k) = (rd(m, r), rd(m, v.d));
+        m.assign(l, k);
+        r
+    });
+    let d = one_error(&ex);
+    assert_eq!((d.code(), d.message.as_str()), (&RTL0206, MSG));
+    // assign r = en ? 4'h1 : 4'h2; the constants differ.
+    let ex = reset_from(|m, v| {
+        let ty = t4(m);
+        let r = m.var("r", VarKind::Variable, ty);
+        let (l, c, a, b) = (rd(m, r), rd(m, v.en), kw(m, 4, "1"), kw(m, 4, "2"));
+        let sel = m.cond(c, a, b);
+        m.assign(l, sel);
+        r
+    });
+    let d = one_error(&ex);
+    assert_eq!((d.code(), d.message.as_str()), (&RTL0206, MSG));
+    // assign a = b; assign b = a; a loop of assignments has no constant.
+    let ex = reset_from(|m, _| {
+        let ty = t4(m);
+        let a = m.var("a", VarKind::Variable, ty);
+        let b = m.var("b", VarKind::Variable, ty);
+        chain(m, &[(a, Some(b)), (b, Some(a))]);
+        a
+    });
+    let errs = errors(&ex);
+    let d = of(&errs, &RTL0206);
+    assert_eq!(d.len(), 1, "{errs:?}");
+    assert_eq!(d[0].message, MSG);
+}
+
+#[test]
+fn async_reset_value_of_a_variable_that_a_procedure_drives_is_rtl0206() {
+    // always_comb r = 4'h5; the value is a constant, but a procedure drives r.
+    let ex = reset_from(|m, _| {
+        let ty = t4(m);
+        let r = m.var("r", VarKind::Variable, ty);
+        let (l, k) = (rd(m, r), kw(m, 4, "5"));
+        let a = m.stmt_assign(l, k, false);
+        m.proc_comb(a);
+        r
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0206);
+}

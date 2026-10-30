@@ -783,14 +783,20 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
 
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
 /// extension or slice of constants, or a `mux` or `onehot_mux` whose data inputs are all the
-/// same constant (the select is not looked at).
-fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
+/// same constant (the select is not looked at). The read of a variable that one continuous
+/// assignment drives is the value of that assignment (`Drivers::assigned_value`), also through
+/// a chain of such variables.
+fn fold_bits(cx: &Cx<'_>, d: &Drivers<'_>, v: ValueId) -> Option<Bits> {
     enum Step {
         Enter(ValueId),
         Exit(ValueId),
+        /// The placeholder takes the bits of the value that drives it.
+        Alias(ValueId, ValueId),
     }
     let ir = &*cx.ir;
     let mut steps = vec![Step::Enter(v)];
+    // The placeholders being followed: coming back to one is a loop of assignments.
+    let mut open: BTreeSet<ValueId> = BTreeSet::new();
     let mut vals: BTreeMap<ValueId, Bits> = BTreeMap::new();
     while let Some(s) = steps.pop() {
         match s {
@@ -802,6 +808,14 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                 match ir.op_kind(o) {
                     OpKind::Const => {
                         vals.insert(x, ir.const_bits(o));
+                    }
+                    OpKind::DontCare => {
+                        let y = d.assigned_value(x)?;
+                        if !open.insert(x) {
+                            return None;
+                        }
+                        steps.push(Step::Alias(x, y));
+                        steps.push(Step::Enter(y));
                     }
                     OpKind::Concat
                     | OpKind::Replicate
@@ -819,6 +833,11 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                     }
                     _ => return None,
                 }
+            }
+            Step::Alias(x, y) => {
+                open.remove(&x);
+                let b = vals.get(&y)?.clone();
+                vals.insert(x, b);
             }
             Step::Exit(x) => {
                 let o = ir.value_op(x);
@@ -1065,7 +1084,7 @@ fn ff(
                     ),
                 ));
             }
-            if fold_bits(cx, s.value).is_none() {
+            if fold_bits(cx, d, s.value).is_none() {
                 return Err(err(
                     cx,
                     RTL0206,
@@ -1221,7 +1240,7 @@ fn ff(
                             let Some(sg) = rs else {
                                 continue;
                             };
-                            let whole = fold_bits(cx, sg.value).ok_or_else(|| {
+                            let whole = fold_bits(cx, d, sg.value).ok_or_else(|| {
                                 err(cx, RTL0206, &span, "the reset value is not a constant")
                             })?;
                             bits.extend((a - sg.lo..b - sg.lo).map(|i| whole.bit(i)));

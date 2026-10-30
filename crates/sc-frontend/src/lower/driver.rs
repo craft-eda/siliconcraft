@@ -1048,6 +1048,25 @@ impl<'a> Drivers<'a> {
         Ok(ValueId::new(cx.ir.op_results(op).start))
     }
 
+    /// The value that a continuous assignment gives the placeholder `v`, when `v` is the
+    /// placeholder of a piece that exactly one continuous assignment drives (a net declaration
+    /// assignment counts as one). A piece of a procedure, a port, an instance output or a
+    /// merge of tri-state drivers has no such value, and neither has a piece that nothing
+    /// drives or that is not yet driven. The value may hold placeholders itself.
+    pub(crate) fn assigned_value(&self, v: ValueId) -> Option<ValueId> {
+        let i = self
+            .phs
+            .binary_search_by_key(&v.raw(), |p| p.0.raw())
+            .ok()?;
+        let (_, var, k) = self.phs[i];
+        let piece = &self.vars[var as usize].as_ref()?.pieces[k as usize];
+        let unit = &self.units[piece.owner? as usize];
+        if piece.merge.is_some() || unit.kind != DriverKind::Assign || unit.tri {
+            return None;
+        }
+        piece.value
+    }
+
     /// The placeholder of piece `k` of `var`, a `dontcare` made on the first use.
     fn piece_placeholder(
         &mut self,

@@ -580,7 +580,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0206,
         summary: "asynchronous reset value not constant",
-        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant, once the branch has run: it reads a signal or a register, or an `if` or `case` on a signal gives the variable different constants on different paths. The branch may hold `if`, `case`, loops and calls; they run, and a condition or bound that is a constant or a parameter is folded. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
+        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant, once the branch has run: it reads a signal or a register, or an `if` or `case` on a signal gives the variable different constants on different paths. The branch may hold `if`, `case`, loops and calls; they run, and a condition or bound that is a constant or a parameter is folded. A variable that exactly one continuous assignment drives is the value of that assignment, also through a chain of such variables, so it is a constant when that value is; a variable that a procedure, a port, an instance output or tri-state drivers drive, or that assignments drive in a loop, is not. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
     },
     CodeInfo {
         code: RTL0207,
