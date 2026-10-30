@@ -37,6 +37,8 @@ pub const NO_TRACK: Code = Code::note("FLP0015");
 pub const MACRO_FIT: Code = Code::error("FLP0016");
 /// The design has instances of abstract estimated block views (note).
 pub const ESTIMATED_MACROS: Code = Code::note("FLP0017");
+/// The top module has an instance of a module whose definition is kept.
+pub const KEPT: Code = Code::error("FLP0018");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -124,5 +126,10 @@ pub const CODES: &[CodeInfo] = &[
         code: ESTIMATED_MACROS,
         summary: "the design has instances of abstract estimated block views",
         explanation: "Some block instances have a master with the `sc_abstract` property: a generated view whose area and timing come from a fitted model, not from a layout. The core area counts their model area. The message gives the count and the masters. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT,
+        summary: "the top module has an instance of a kept definition",
+        explanation: "An instance in the top module is of a module whose definition is marked as kept (a block, partition or multiply instantiated block). Flatten leaves such an instance as one unit, and a floorplan needs a block master with a size for it, which a module does not have. The message names the instance and the marker. Clear the marker with `design.keep` and flatten again, or give the module a library block master. Severity: error.",
     },
 ];

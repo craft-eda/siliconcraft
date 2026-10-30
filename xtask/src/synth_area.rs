@@ -354,7 +354,7 @@ impl Ours {
             (
                 "verilog",
                 "io.write_verilog",
-                serde_json::json!({"out": "netlist.v"}),
+                serde_json::json!({"out": "netlist.v", "hierarchy": "stored"}),
             ),
         ];
         let mut text = String::new();
@@ -707,8 +707,8 @@ mod tests {
         assert!(pos("synth.map") < pos("synth.insert_ties"));
         assert!(pos("synth.insert_ties") < pos("synth.check"));
         assert!(pos("synth.check") < pos("io.write_verilog"));
-        assert!(pos("io.write_verilog") < pos("design.uniquify"));
-        assert!(pos("design.uniquify") < pos("timing.report"));
+        assert!(pos("io.write_verilog") < pos("design.flatten"));
+        assert!(pos("design.flatten") < pos("timing.report"));
         assert!(pos("timing.report") < pos("floorplan.init"));
         assert_eq!(order.last().copied(), Some("place.check"));
     }

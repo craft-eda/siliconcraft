@@ -104,7 +104,7 @@ fn verilog_then_def_sky130() {
         step(
             "wv",
             "io.write_verilog",
-            &serde_json::json!({"out": p("out.v")}),
+            &serde_json::json!({"out": p("out.v"), "hierarchy": "stored"}),
         ),
     ]
     .concat();

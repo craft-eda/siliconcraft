@@ -40,6 +40,8 @@ pub struct Txn<'a> {
     const_nets: HashMap<(ModuleId, bool), NetId>,
     /// True once `const_nets` holds the nets that existed before the first call.
     const_indexed: bool,
+    /// True while a call that moves hierarchy may edit guarded modules.
+    guard_off: bool,
     /// How many times the net table was scanned for constant nets.
     #[cfg(test)]
     const_scans: u32,
@@ -81,6 +83,7 @@ impl<'a> Txn<'a> {
             ops: Vec::new(),
             const_nets: HashMap::new(),
             const_indexed: false,
+            guard_off: false,
             #[cfg(test)]
             const_scans: 0,
         }
@@ -119,6 +122,40 @@ impl<'a> Txn<'a> {
     fn check_module(&self, id: ModuleId) -> Result<(), DbError> {
         let t = &self.design.modules;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Module(id))
+    }
+
+    /// Refuses a logical edit inside a module of a multiply instantiated block.
+    fn guard_module(&self, module: ModuleId) -> Result<(), DbError> {
+        if self.guard_off {
+            return Ok(());
+        }
+        let Some(rec) = self
+            .design
+            .extensions
+            .get(crate::hierarchy::HIER.name)
+            .and_then(|e| e.downcast_ref::<crate::hierarchy::HierRecord>())
+        else {
+            return Ok(());
+        };
+        let name = self.db.name(*self.design.modules.name.get(module.raw()));
+        match rec.guard_of(name) {
+            Some(def) => Err(DbError::MibEdit {
+                module: name.to_owned(),
+                def: def.to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Lets the calls that copy or move hierarchy (`uniquify`, `flatten`) edit modules a
+    /// multiply instantiated block reaches. Returns the previous setting.
+    pub(crate) fn set_guard_off(&mut self, off: bool) -> bool {
+        std::mem::replace(&mut self.guard_off, off)
+    }
+
+    /// [`Txn::guard_module`] for the module that holds `inst`.
+    fn guard_inst(&self, inst: InstId) -> Result<(), DbError> {
+        self.guard_module(*self.design.insts.parent.get(inst.raw()))
     }
 
     fn check_inst(&self, id: InstId) -> Result<(), DbError> {
@@ -238,6 +275,7 @@ impl<'a> Txn<'a> {
             MasterRef::Module(m) => self.check_module(m)?,
             MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
+        self.guard_module(parent)?;
         let n = self.intern(name);
         while self.design.insts.len() < self.db.hwm.insts {
             self.design.insts.push_tombstone();
@@ -269,6 +307,7 @@ impl<'a> Txn<'a> {
             MasterRef::Module(m) => self.check_module(m)?,
             MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
+        self.guard_inst(inst)?;
         let prev = *self.design.insts.master.get(inst.raw());
         self.design.insts.master.set(inst.raw(), master);
         self.ops.push(Op::SetMaster { inst, master, prev });
@@ -296,6 +335,7 @@ impl<'a> Txn<'a> {
     ) -> Result<NetId, DbError> {
         self.check_module(parent)?;
         check_bit(bit)?;
+        self.guard_module(parent)?;
         let n = self.intern(name);
         while self.design.nets.len() < self.db.hwm.nets {
             self.design.nets.push_tombstone();
@@ -373,6 +413,7 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
     pub fn set_net_constant(&mut self, net: NetId, value: Option<bool>) -> Result<(), DbError> {
         self.check_net(net)?;
+        self.guard_module(*self.design.nets.parent.get(net.raw()))?;
         let prev = self.design.nets.constant_of(net);
         self.design.nets.constant.set(net.raw(), value);
         self.ops.push(Op::SetNetConstant { net, value, prev });
@@ -402,6 +443,7 @@ impl<'a> Txn<'a> {
     ) -> Result<PinId, DbError> {
         self.check_inst(inst)?;
         check_bit(bit)?;
+        self.guard_inst(inst)?;
         let n = self.intern(port);
         while self.design.pins.len() < self.db.hwm.pins {
             self.design.pins.push_tombstone();
@@ -431,6 +473,7 @@ impl<'a> Txn<'a> {
         }
         let prev = *self.design.pins.net.get(pin.raw());
         let inst = *self.design.pins.inst.get(pin.raw());
+        self.guard_inst(inst)?;
         self.design.pins.net.set(pin.raw(), net);
         self.ops.push(Op::Connect {
             pin,
@@ -470,6 +513,7 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not a live instance.
     pub fn delete_inst(&mut self, inst: InstId) -> Result<(), DbError> {
         self.check_inst(inst)?;
+        self.guard_inst(inst)?;
         let mut nets = Vec::new();
         for pin in self.design.pins_of(inst) {
             if let Some(n) = *self.design.pins.net.get(pin.raw()) {
@@ -498,6 +542,7 @@ impl<'a> Txn<'a> {
     ) -> Result<PortId, DbError> {
         self.check_module(module)?;
         check_bit(bit)?;
+        self.guard_module(module)?;
         let n = self.intern(name);
         while self.design.ports.len() < self.db.hwm.ports {
             self.design.ports.push_tombstone();
@@ -521,6 +566,7 @@ impl<'a> Txn<'a> {
     /// live. [`DbError::WrongModule`] when `net` is in another module than the port.
     pub fn connect_port(&mut self, port: PortId, net: Option<NetId>) -> Result<(), DbError> {
         self.check_port(port)?;
+        self.guard_module(*self.design.ports.module.get(port.raw()))?;
         if let Some(n) = net {
             self.check_net(n)?;
             let module = *self.design.ports.module.get(port.raw());
@@ -546,6 +592,7 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `port` is not live.
     pub fn delete_port(&mut self, port: PortId) -> Result<(), DbError> {
         self.check_port(port)?;
+        self.guard_module(*self.design.ports.module.get(port.raw()))?;
         let net = self.design.ports.net_of(port);
         let io_pins = self.design.io_pins_of(port);
         for &pin in &io_pins {
@@ -572,6 +619,7 @@ impl<'a> Txn<'a> {
         self.check_module(module)?;
         check_bit(Some(msb))?;
         check_bit(Some(lsb))?;
+        self.guard_module(module)?;
         let n = self.intern(name);
         while self.design.buses.len() < self.db.hwm.buses {
             self.design.buses.push_tombstone();
@@ -595,8 +643,91 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `bus` is not live.
     pub fn delete_bus(&mut self, bus: BusId) -> Result<(), DbError> {
         self.check_bus(bus)?;
+        self.guard_module(*self.design.buses.module.get(bus.raw()))?;
         self.design.buses.kill(bus);
         self.ops.push(Op::DeleteBus { bus });
+        Ok(())
+    }
+
+    /// Deletes modules with their ports, buses, nets, instances and pins, and the I/O pins
+    /// of their ports. The rows are dead afterwards; IDs are not reused until compaction.
+    ///
+    /// The work is one pass over each table, whatever the number of modules.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a module is not live.
+    /// [`DbError::ModuleInUse`] when a module is the top module, or a live instance outside
+    /// the deleted modules has one as master. The call has no effect then.
+    pub fn delete_modules(&mut self, modules: &[ModuleId]) -> Result<(), DbError> {
+        let mut gone: Vec<ModuleId> = modules.to_vec();
+        gone.sort_unstable();
+        gone.dedup();
+        for &m in &gone {
+            self.check_module(m)?;
+            if self.design.top == Some(m) {
+                return Err(DbError::ModuleInUse {
+                    module: m,
+                    why: "it is the top module".to_owned(),
+                });
+            }
+        }
+        let is_gone = |m: ModuleId| gone.binary_search(&m).is_ok();
+        let d = &self.design;
+        for i in 0..d.insts.len() {
+            if *d.insts.alive.get(i)
+                && !is_gone(*d.insts.parent.get(i))
+                && let MasterRef::Module(m) = *d.insts.master.get(i)
+                && is_gone(m)
+            {
+                return Err(DbError::ModuleInUse {
+                    module: m,
+                    why: format!(
+                        "instance `{}` outside the deleted modules is an instance of it",
+                        d.name(*d.insts.name.get(i))
+                    ),
+                });
+            }
+        }
+        let mut insts = Vec::new();
+        for i in 0..self.design.insts.len() {
+            if *self.design.insts.alive.get(i) && is_gone(*self.design.insts.parent.get(i)) {
+                let id = InstId::new(i);
+                for pin in self.design.pins_of(id) {
+                    self.design.pins.kill(pin);
+                }
+                self.design.insts.kill(id);
+                insts.push(id);
+            }
+        }
+        let mut nets = Vec::new();
+        for i in 0..self.design.nets.len() {
+            if *self.design.nets.alive.get(i) && is_gone(*self.design.nets.parent.get(i)) {
+                self.design.nets.kill(NetId::new(i));
+                nets.push(NetId::new(i));
+            }
+        }
+        for i in 0..self.design.ports.len() {
+            if *self.design.ports.alive.get(i) && is_gone(*self.design.ports.module.get(i)) {
+                let id = PortId::new(i);
+                for pin in self.design.io_pins_of(id) {
+                    self.design.io_pins.kill(pin);
+                }
+                self.design.ports.kill(id);
+            }
+        }
+        for i in 0..self.design.buses.len() {
+            if *self.design.buses.alive.get(i) && is_gone(*self.design.buses.module.get(i)) {
+                self.design.buses.kill(BusId::new(i));
+            }
+        }
+        for &m in &gone {
+            self.design.modules.kill(m);
+        }
+        self.ops.push(Op::DeleteModules {
+            modules: gone,
+            insts,
+            nets,
+        });
         Ok(())
     }
 

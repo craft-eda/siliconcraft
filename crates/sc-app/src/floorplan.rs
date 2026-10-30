@@ -149,7 +149,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0015"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0015", "FLP0018"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layer"])
         .with_facts(

@@ -500,3 +500,29 @@ fn a_joined_net_is_found_by_every_member_name_and_listed_once() {
     // A cell has its one name.
     assert_eq!(src.objects().all_names(ObjRef::Cell(0)), ["u1/g"]);
 }
+
+#[test]
+fn hierarchical_patterns_find_the_same_cells_before_and_after_flatten() {
+    let (mut fx, _) = hierarchy(false);
+    let before = NetlistSource::new(&fx.snap()).unwrap();
+    assert_eq!(find(&before, QueryKind::Cell, "u1/*"), ["u1/g"]);
+    assert_eq!(find(&before, QueryKind::Cell, "u2/*"), Vec::<String>::new());
+    fx.edit(|t| {
+        let f = sc_db::flatten(t).unwrap();
+        assert_eq!(f.scopes, 1);
+    });
+    let snap = fx.snap();
+    let after = NetlistSource::new(&snap).unwrap();
+    // The cell is now a cell of the top module whose name is its recorded path.
+    assert_eq!(find(&after, QueryKind::Cell, "u1/*"), ["u1/g"]);
+    assert_eq!(find(&after, QueryKind::Cell, "u1/g"), ["u1/g"]);
+    assert_eq!(find(&after, QueryKind::Cell, "u2/*"), Vec::<String>::new());
+    // The pattern resolves against the record: the cell belongs to the scope `u1`.
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let index = rec.path_index();
+    let (scope, local) = sc_db::HierRecord::scope_of(&index, "u1/g");
+    assert_eq!(
+        (rec.str(rec.insts()[scope as usize].path), local),
+        ("u1", "g")
+    );
+}

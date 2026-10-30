@@ -84,7 +84,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "`design.uniquify`; `sc-db::hier` flat reading"
+note = "`design.uniquify` (records the module each copy was made from), `design.flatten` (flat cells and nets with `/` paths, instance tree, ports, pins and nets of each level and the definition of each instance in the `hier` extension), `design.keep` (block and multiply instantiated block markers, edits inside a MIB refused), `sc-db::unflatten` (hierarchical netlist from the flat design), `sc-db::hier` flat reading"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -418,9 +418,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Boundary optimisation and ungrouping rules"
 need = "Hierarchy flattening and boundary optimisation; decide which hierarchy to ungroup by cost and uniquify selectively"
 reference = "Yosys flatten, hierarchy"
-status = "planned"
-issues = [104]
-note = "Expected impact: medium. Own design."
+status = "in-progress"
+issues = [104, 625]
+note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. The cost rule that decides which hierarchy to ungroup and the optimisation across boundaries are not done. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

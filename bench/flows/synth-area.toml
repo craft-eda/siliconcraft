@@ -40,13 +40,14 @@ params = {}
 [[step]]
 path = "verilog"
 command = "io.write_verilog"
-params = { out = "out/netlist.v" }
+params = { out = "out/netlist.v", hierarchy = "stored" }
 
-# The timer and the placement take one instance of each module. The netlist above keeps the
-# modules of the design as they are.
+# The timer and the placement work on one flat set of cells and nets. The netlist above keeps
+# the modules of the design as they are; the flat view names a cell by the path of its
+# instances, and the hierarchy stays in the database.
 [[step]]
-path = "uniquify"
-command = "design.uniquify"
+path = "flatten"
+command = "design.flatten"
 params = {}
 
 [[step]]

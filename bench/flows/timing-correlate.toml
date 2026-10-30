@@ -26,7 +26,7 @@ params = { files = ["in/design.sdc"] }
 [[step]]
 path = "verilog"
 command = "io.write_verilog"
-params = { out = "out/netlist.v" }
+params = { out = "out/netlist.v", hierarchy = "stored" }
 
 [[step]]
 path = "pre"

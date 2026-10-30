@@ -470,6 +470,8 @@ fn cell_area(
     let mut cells = 0_u64;
     let mut rejected: Vec<String> = Vec::new();
     let mut modules: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
     let mut blocks: Vec<Block> = Vec::new();
     for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
@@ -477,7 +479,13 @@ fn cell_area(
         }
         let name = d.name(*d.insts.name.get(i));
         match *d.insts.master.get(i) {
-            MasterRef::Module(_) => modules.push(name.to_owned()),
+            MasterRef::Module(m) => {
+                let module = d.name(*d.modules.name.get(m.raw()));
+                match record.and_then(|r| r.keep_of(module)) {
+                    Some(k) => kept.push(format!("{name} (module {module}, kept as {k:?})")),
+                    None => modules.push(name.to_owned()),
+                }
+            }
             MasterRef::LibCell(c) => {
                 let m = libs.master(c);
                 match m.class {
@@ -511,6 +519,15 @@ fn cell_area(
             format!(
                 "instance {first} is an instance of a module; {} such instances; flatten the design first",
                 modules.len()
+            ),
+        ));
+    }
+    if let Some(first) = kept.first() {
+        return Err(Diagnostic::new(
+            codes::KEPT,
+            format!(
+                "instance {first} is of a kept definition and has no block master; {} such instances; clear the marker with design.keep and flatten again",
+                kept.len()
             ),
         ));
     }

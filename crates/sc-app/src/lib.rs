@@ -15,6 +15,7 @@ pub(crate) mod equiv;
 pub(crate) mod floorplan;
 pub mod flow;
 pub mod help;
+pub(crate) mod hierarchy;
 pub(crate) mod io;
 pub mod knobs;
 pub(crate) mod param_path;

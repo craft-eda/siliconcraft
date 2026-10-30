@@ -59,6 +59,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Fixed cell | A library cell that the RTL instantiates, kept as it is in the Bit IR. Its pins are named by their index in the master. | `sc_bit::CellKind::Fixed` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
+| Flatten | Moving the cells of every module instance into the top module with joined names, and recording the instance tree in the design. | `db::flatten` |
 | Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
@@ -68,6 +69,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Group | A set of instances that belong together, optionally bound to a region. An instance is in at most one group. | `db::GroupTable` |
 | Hang guard | The wall-clock limit of one worker job. Reaching it fails the step and never changes a result. | `worker.hang_guard` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0008`, an unknown build id the error `APP0307` and a resume checkpoint from another build the error `APP0605`. Used in CI and Bazel. | |
+| Hierarchy record | The extension `hier`: the instance tree of a flatten (path, module, definition, ports, pins, nets), the copy links of uniquify and the markers of kept definitions. | `db::HierRecord` |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
 | Identity tuple | The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
@@ -75,6 +77,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
+| Kept definition | A module marked as a block or a multiply instantiated block. Flatten does not expand its instances. | `db::Keep` |
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
@@ -88,6 +91,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Miter | The sequential circuit that holds Gold and Impl side by side with one bad-state literal per output bit, `!(gold_x \| gold_v == impl)`. It is written as `model.aig`. | `sc_equiv_model::miter` |
 | Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
+| Multiply instantiated block (MIB) | A kept definition whose copies stay identical. A logical edit inside one copy is refused. | `db::Keep::Mib` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | NPN class | The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set. | `sc_synth::matchlib::npn::canonical` |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
@@ -110,6 +114,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
 | Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
+| Scope | One expanded module instance of a flatten; a flat cell or net belongs to the scope whose path is the longest prefix of its name that ends in `/`. | `db::HierRecord::scope_of` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Self-check | A check of our own work inside a synthesis pass, by simulation on random patterns and SAT sweeping of the cut points. Never the sign-off verdict, which comes from an external tool. | `sc_check::check_comb` |

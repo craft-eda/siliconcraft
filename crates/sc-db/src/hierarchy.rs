@@ -1,0 +1,844 @@
+//! The recorded hierarchy of a design: the instance tree that [`flatten`](crate::flatten())
+//! took out of the netlist, the definition each instance is a copy of, and the markers of kept
+//! definitions.
+//!
+//! A [`HierRecord`] is the extension `hier` of the design. It holds no row IDs of the
+//! netlist: objects are named by their flat name (the path of instance names joined with `/`,
+//! then the local name), so compaction cannot invalidate it. A flat cell or net belongs to
+//! the scope whose path is the longest prefix of its name that ends in `/`
+//! ([`HierRecord::scope_of`]).
+//!
+//! The record has two parts. The markers (`kept`, the copy links `origins` and the modules
+//! `guarded` by a multiply instantiated block) exist before any flatten: `design.keep` sets a
+//! marker, `design.uniquify` records the module each copy was made from. The tree (`insts` and
+//! the rows that hang on them) is written by flatten. The tree is shared (`Arc`) between
+//! records, so changing a marker copies only the markers.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use sc_core::id::DpRegionId;
+use serde::{Deserialize, Serialize};
+
+use crate::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use crate::column::Column;
+use crate::ext::{ExtReader, Extension, ExtensionDef};
+
+/// What a kept definition is. A kept definition is not flattened.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// A hard macro or a partition: one unit of the physical hierarchy.
+    Block,
+    /// A multiply instantiated block: its copies stay identical, are implemented once and
+    /// stamped. A logical edit inside one copy is refused.
+    Mib,
+}
+
+impl Keep {
+    /// The code stored in the checkpoint: `Block` 0, `Mib` 1. Codes are never renumbered.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Keep::Block => 0,
+            Keep::Mib => 1,
+        }
+    }
+
+    /// The marker of a stored code.
+    #[must_use]
+    pub fn from_code(c: u8) -> Option<Keep> {
+        match c {
+            0 => Some(Keep::Block),
+            1 => Some(Keep::Mib),
+            _ => None,
+        }
+    }
+}
+
+/// Marks "no parent" and "no representative" in the stored rows.
+pub const NONE: u32 = u32::MAX;
+
+/// One logical instance of the tree, in depth-first order. Row 0 is the top module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HInst {
+    /// String of the path: `""` for the top, `u1/u2` for a nested instance.
+    pub path: u32,
+    /// String of the instance name in its parent.
+    pub name: u32,
+    /// Row of the parent instance, [`NONE`] for the top.
+    pub parent: u32,
+    /// String of the name of the module the instance was of when it was flattened.
+    pub module: u32,
+    /// String of the name of the definition that module is a copy of (the module itself when
+    /// it is no copy).
+    pub def: u32,
+    /// How many cells of the parent precede this instance in the instance order of the
+    /// parent. It keeps the order of the netlist when the hierarchy is written back.
+    pub before_cells: u32,
+    /// The place of the instance among the instances of its parent that have the same
+    /// `before_cells`.
+    pub seq: u32,
+}
+
+/// A net as a scope names it: a string and a bit.
+pub type NetKey = (u32, Option<i32>);
+
+/// A port of the module of one logical instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HPort {
+    /// Row of the instance.
+    pub inst: u32,
+    /// String of the port name.
+    pub name: u32,
+    /// Bit of a vector port.
+    pub bit: Option<i32>,
+    /// Direction code: input 0, output 1, inout 2.
+    pub dir: u8,
+    /// The net inside the module the port is on, as the module names it.
+    pub local: Option<NetKey>,
+}
+
+/// A pin of a logical instance: the connection of one port in the parent scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HPin {
+    /// Row of the instance.
+    pub inst: u32,
+    /// String of the port name.
+    pub name: u32,
+    /// Bit of a vector port.
+    pub bit: Option<i32>,
+    /// The net in the parent scope, as the parent names it.
+    pub local: Option<NetKey>,
+}
+
+/// A net of the module of one logical instance, as the module names it, and the flat net it
+/// is part of.
+///
+/// The flat net is not stored by name. `rep` is the row of the net of the class whose name the
+/// flat net has: the row itself when this net is the representative. The flat name of a
+/// representative row is derived: `<const0>` or `<const1>` for a net tied to a constant, else
+/// the path of its instance and its local name. Only a net whose representative is not in the
+/// rows of the same flatten (a net of the top module found again by a later flatten) has
+/// `rep` equal to [`NONE`] and the name in `ext`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HNet {
+    /// Row of the instance.
+    pub inst: u32,
+    /// String of the local name.
+    pub name: u32,
+    /// Bit of a vector net.
+    pub bit: Option<i32>,
+    /// The constant the net is tied to.
+    pub constant: Option<bool>,
+    /// Row of the representative net of the class, or [`NONE`].
+    pub rep: u32,
+    /// The flat name when `rep` is [`NONE`].
+    pub ext: Option<NetKey>,
+}
+
+/// The declared range of a vector port or net of the module of one logical instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HBus {
+    /// Row of the instance.
+    pub inst: u32,
+    /// String of the name.
+    pub name: u32,
+    /// The most significant bit as declared.
+    pub msb: i32,
+    /// The least significant bit as declared.
+    pub lsb: i32,
+    /// 0 for a vector port, 1 for a vector net.
+    pub kind: u8,
+}
+
+/// The markers: small, copied when one changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Markers {
+    strings: Vec<String>,
+    /// (definition name, `Keep` code), sorted by name.
+    kept: Vec<(u32, u8)>,
+    /// (copy, origin), sorted by copy name.
+    origins: Vec<(u32, u32)>,
+    /// (module, definition of the multiply instantiated block that reaches it): every module
+    /// a block reaches, itself and its copies included, sorted by module name. A logical edit
+    /// in one is refused.
+    guarded: Vec<(u32, u32)>,
+}
+
+/// The instance tree and the rows that hang on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    strings: Vec<String>,
+    insts: Vec<HInst>,
+    ports: Vec<HPort>,
+    pins: Vec<HPin>,
+    nets: Vec<HNet>,
+    buses: Vec<HBus>,
+}
+
+#[derive(Serialize)]
+struct BodyRef<'a> {
+    markers: &'a Markers,
+    tree: &'a Tree,
+}
+
+#[derive(Deserialize)]
+struct Body {
+    markers: Markers,
+    tree: Tree,
+}
+
+/// The first byte of `hier.record`: the layout of the bytes that follow. A change of the
+/// layout of an existing field bumps it.
+pub const FORMAT: u8 = 1;
+
+/// The recorded hierarchy. See the module documentation.
+#[derive(Clone, Debug, Default)]
+pub struct HierRecord {
+    markers: Markers,
+    tree: Arc<Tree>,
+}
+
+impl PartialEq for HierRecord {
+    fn eq(&self, other: &Self) -> bool {
+        self.markers == other.markers && *self.tree == *other.tree
+    }
+}
+
+/// The extension definition: one section with the canonical bytes of the record.
+pub static HIER: ExtensionDef = ExtensionDef {
+    name: "hier",
+    about: "The recorded hierarchy: instance tree, copy links and kept-definition markers.",
+    sections: &[SectionDoc {
+        name: "hier.record",
+        kind: ElemKind::U8,
+        doc: "A format byte (1), then the postcard encoding of the markers (kept definitions, copy links, guarded modules) and of the instance tree with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net and direction or marker code is valid, and that the markers are sorted by name.",
+    }],
+    load,
+};
+
+/// Builds a string pool with stable IDs.
+#[derive(Debug, Default)]
+pub struct Pool {
+    strings: Vec<String>,
+    index: HashMap<String, u32>,
+}
+
+impl Pool {
+    fn from_strings(strings: Vec<String>) -> Pool {
+        let mut index = HashMap::with_capacity(strings.len());
+        for (i, s) in strings.iter().enumerate() {
+            index
+                .entry(s.clone())
+                .or_insert(u32::try_from(i).unwrap_or(NONE));
+        }
+        Pool { strings, index }
+    }
+
+    /// The ID of `s`, adding it when new.
+    pub fn id(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.index.get(s) {
+            return i;
+        }
+        let i = u32::try_from(self.strings.len()).unwrap_or(NONE);
+        self.strings.push(s.to_owned());
+        self.index.insert(s.to_owned(), i);
+        i
+    }
+
+    /// The text of string `id`.
+    ///
+    /// # Panics
+    /// Panics when `id` is not a string of the pool; the builder only gives out its own.
+    #[must_use]
+    pub fn text(&self, id: u32) -> &str {
+        &self.strings[id as usize]
+    }
+}
+
+/// The tree under construction.
+#[derive(Debug, Default)]
+pub struct TreeBuilder {
+    /// The string pool.
+    pub pool: Pool,
+    /// The instances.
+    pub insts: Vec<HInst>,
+    /// Ports.
+    pub ports: Vec<HPort>,
+    /// Pins.
+    pub pins: Vec<HPin>,
+    /// Nets.
+    pub nets: Vec<HNet>,
+    /// Buses.
+    pub buses: Vec<HBus>,
+}
+
+impl TreeBuilder {
+    /// A builder that holds the rows of `t`; its new rows go after them.
+    #[must_use]
+    pub fn from_tree(t: &Tree) -> TreeBuilder {
+        TreeBuilder {
+            pool: Pool::from_strings(t.strings.clone()),
+            insts: t.insts.clone(),
+            ports: t.ports.clone(),
+            pins: t.pins.clone(),
+            nets: t.nets.clone(),
+            buses: t.buses.clone(),
+        }
+    }
+
+    /// Seals the rows.
+    #[must_use]
+    pub fn finish(self) -> Tree {
+        Tree {
+            strings: self.pool.strings,
+            insts: self.insts,
+            ports: self.ports,
+            pins: self.pins,
+            nets: self.nets,
+            buses: self.buses,
+        }
+    }
+}
+
+impl Tree {
+    /// The text of string `id`.
+    ///
+    /// # Panics
+    /// Panics when `id` is not a string of the tree; a tree built or loaded here only names
+    /// its own.
+    #[must_use]
+    pub fn str(&self, id: u32) -> &str {
+        &self.strings[id as usize]
+    }
+}
+
+impl Markers {
+    fn text(&self, id: u32) -> &str {
+        &self.strings[id as usize]
+    }
+
+    /// The markers rebuilt from texts, with a fresh pool.
+    fn build(
+        kept: &[(String, u8)],
+        origins: &[(String, String)],
+        guarded: &[(String, String)],
+    ) -> Markers {
+        let mut pool = Pool::default();
+        let mut kept: Vec<(u32, u8)> = kept.iter().map(|(n, k)| (pool.id(n), *k)).collect();
+        let mut origins: Vec<(u32, u32)> = origins
+            .iter()
+            .map(|(c, o)| (pool.id(c), pool.id(o)))
+            .collect();
+        let mut guarded: Vec<(u32, u32)> = guarded
+            .iter()
+            .map(|(m, d)| (pool.id(m), pool.id(d)))
+            .collect();
+        let strings = pool.strings;
+        kept.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
+        kept.dedup_by(|a, b| a.0 == b.0);
+        origins.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
+        origins.dedup_by(|a, b| a.0 == b.0);
+        guarded.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
+        guarded.dedup_by(|a, b| a.0 == b.0);
+        Markers {
+            strings,
+            kept,
+            origins,
+            guarded,
+        }
+    }
+
+    fn kept_texts(&self) -> Vec<(String, u8)> {
+        self.kept
+            .iter()
+            .map(|&(n, k)| (self.text(n).to_owned(), k))
+            .collect()
+    }
+
+    fn origin_texts(&self) -> Vec<(String, String)> {
+        self.origins
+            .iter()
+            .map(|&(c, o)| (self.text(c).to_owned(), self.text(o).to_owned()))
+            .collect()
+    }
+
+    fn guarded_texts(&self) -> Vec<(String, String)> {
+        self.guarded
+            .iter()
+            .map(|&(m, d)| (self.text(m).to_owned(), self.text(d).to_owned()))
+            .collect()
+    }
+}
+
+impl HierRecord {
+    /// The text of string `id` of the tree.
+    ///
+    /// # Panics
+    /// Panics when `id` is not a string of the tree.
+    #[must_use]
+    pub fn str(&self, id: u32) -> &str {
+        self.tree.str(id)
+    }
+
+    /// True when the record holds a tree, that is, the design was flattened.
+    #[must_use]
+    pub fn is_flat(&self) -> bool {
+        !self.tree.insts.is_empty()
+    }
+
+    /// The logical instances in depth-first order. Row 0 is the top module.
+    #[must_use]
+    pub fn insts(&self) -> &[HInst] {
+        &self.tree.insts
+    }
+
+    /// The ports of the modules of the logical instances, grouped by instance in port order.
+    #[must_use]
+    pub fn ports(&self) -> &[HPort] {
+        &self.tree.ports
+    }
+
+    /// The pins of the logical instances, grouped by instance in pin order.
+    #[must_use]
+    pub fn pins(&self) -> &[HPin] {
+        &self.tree.pins
+    }
+
+    /// The nets of the modules of the logical instances, grouped by instance in net order.
+    #[must_use]
+    pub fn nets(&self) -> &[HNet] {
+        &self.tree.nets
+    }
+
+    /// The bus ranges of the modules of the logical instances.
+    #[must_use]
+    pub fn buses(&self) -> &[HBus] {
+        &self.tree.buses
+    }
+
+    /// The strings of the tree.
+    #[must_use]
+    pub fn strings(&self) -> &[String] {
+        &self.tree.strings
+    }
+
+    /// True when both records share one tree in memory.
+    #[must_use]
+    pub fn shares_tree_with(&self, other: &HierRecord) -> bool {
+        Arc::ptr_eq(&self.tree, &other.tree)
+    }
+
+    /// The tree, to extend it with a [`TreeBuilder`].
+    #[must_use]
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// The record with `tree` in place of the tree and the same markers.
+    #[must_use]
+    pub fn with_tree(&self, tree: Tree) -> HierRecord {
+        HierRecord {
+            markers: self.markers.clone(),
+            tree: Arc::new(tree),
+        }
+    }
+
+    /// The flat name of the net of row `row` of [`HierRecord::nets`]: derived from the
+    /// representative row, see [`HNet`].
+    #[must_use]
+    pub fn flat_key(&self, row: usize) -> (String, Option<i32>) {
+        let t = &*self.tree;
+        let mut r = &t.nets[row];
+        if r.rep == NONE {
+            return r
+                .ext
+                .map_or_else(|| (String::new(), None), |k| (t.str(k.0).to_owned(), k.1));
+        }
+        if r.rep as usize != row
+            && let Some(rep) = t.nets.get(r.rep as usize)
+        {
+            r = rep;
+        }
+        if let Some(v) = r.constant {
+            return (format!("<const{}>", u8::from(v)), None);
+        }
+        let path = t.str(t.insts[r.inst as usize].path);
+        let local = t.str(r.name);
+        if path.is_empty() {
+            (local.to_owned(), r.bit)
+        } else {
+            (format!("{path}/{local}"), r.bit)
+        }
+    }
+
+    /// The kept definitions with their markers, sorted by name.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(&str, Keep)> {
+        self.markers
+            .kept
+            .iter()
+            .filter_map(|&(n, k)| Some((self.markers.text(n), Keep::from_code(k)?)))
+            .collect()
+    }
+
+    /// The copy links (copy, origin), sorted by copy name.
+    #[must_use]
+    pub fn origins(&self) -> Vec<(&str, &str)> {
+        self.markers
+            .origins
+            .iter()
+            .map(|&(c, o)| (self.markers.text(c), self.markers.text(o)))
+            .collect()
+    }
+
+    /// The definition `module` is a copy of: follows the copy links to a module that is no
+    /// copy. A module that is no copy is its own definition.
+    #[must_use]
+    pub fn definition<'a>(&'a self, module: &'a str) -> &'a str {
+        let m = &self.markers;
+        let mut cur = module;
+        // A chain is shorter than the table; the bound only stops a crafted cycle.
+        for _ in 0..=m.origins.len() {
+            match m.origins.binary_search_by(|&(c, _)| m.text(c).cmp(cur)) {
+                Ok(i) => cur = m.text(m.origins[i].1),
+                Err(_) => break,
+            }
+        }
+        cur
+    }
+
+    /// The marker of the definition of `module`, if it has one.
+    #[must_use]
+    pub fn keep_of(&self, module: &str) -> Option<Keep> {
+        let m = &self.markers;
+        if m.kept.is_empty() {
+            return None;
+        }
+        let def = self.definition(module);
+        let i = m.kept.binary_search_by(|&(n, _)| m.text(n).cmp(def)).ok()?;
+        Keep::from_code(m.kept[i].1)
+    }
+
+    /// The definition of the multiply instantiated block that reaches `module`, when a
+    /// logical edit in `module` is refused. The set was computed when the marker or a copy
+    /// link was last set.
+    #[must_use]
+    pub fn guard_of(&self, module: &str) -> Option<&str> {
+        let m = &self.markers;
+        if m.guarded.is_empty() {
+            return None;
+        }
+        let i = m
+            .guarded
+            .binary_search_by(|&(g, _)| m.text(g).cmp(module))
+            .ok()?;
+        Some(m.text(m.guarded[i].1))
+    }
+
+    /// The guarded modules with the block that reaches each, sorted by module.
+    #[must_use]
+    pub fn guarded(&self) -> Vec<(&str, &str)> {
+        self.markers
+            .guarded
+            .iter()
+            .map(|&(g, d)| (self.markers.text(g), self.markers.text(d)))
+            .collect()
+    }
+
+    /// The record with the marker of `def` set, or cleared with `None`. The guarded set is
+    /// not changed; see [`HierRecord::with_guarded`].
+    #[must_use]
+    pub fn with_keep(&self, def: &str, keep: Option<Keep>) -> HierRecord {
+        let mut kept = self.markers.kept_texts();
+        kept.retain(|(n, _)| n != def);
+        if let Some(k) = keep {
+            kept.push((def.to_owned(), k.code()));
+        }
+        HierRecord {
+            markers: Markers::build(
+                &kept,
+                &self.markers.origin_texts(),
+                &self.markers.guarded_texts(),
+            ),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
+    /// The record with copy links added. A copy that has a link keeps the first one.
+    #[must_use]
+    pub fn with_origins(&self, links: &[(String, String)]) -> HierRecord {
+        let mut origins = self.markers.origin_texts();
+        for (c, o) in links {
+            if !origins.iter().any(|(x, _)| x == c) {
+                origins.push((c.clone(), o.clone()));
+            }
+        }
+        HierRecord {
+            markers: Markers::build(
+                &self.markers.kept_texts(),
+                &origins,
+                &self.markers.guarded_texts(),
+            ),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
+    /// The record with the guarded modules set to `names` (module, block definition).
+    #[must_use]
+    pub fn with_guarded(&self, names: &[(String, String)]) -> HierRecord {
+        HierRecord {
+            markers: Markers::build(
+                &self.markers.kept_texts(),
+                &self.markers.origin_texts(),
+                names,
+            ),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
+    /// An index from the path with a trailing `/` to the instance row, for
+    /// [`HierRecord::scope_of`]. The top has no entry.
+    #[must_use]
+    pub fn path_index(&self) -> HashMap<String, u32> {
+        let t = &*self.tree;
+        let mut m = HashMap::with_capacity(t.insts.len());
+        for (i, h) in t.insts.iter().enumerate().skip(1) {
+            if let Ok(i) = u32::try_from(i) {
+                m.insert(format!("{}/", t.str(h.path)), i);
+            }
+        }
+        m
+    }
+
+    /// The scope of the flat object `name` and its local name: the instance whose path is
+    /// the longest prefix of `name` ending in `/`, or the top (row 0) when there is none.
+    /// `index` comes from [`HierRecord::path_index`].
+    #[must_use]
+    pub fn scope_of<'a>(index: &HashMap<String, u32>, name: &'a str) -> (u32, &'a str) {
+        let mut end = name.len();
+        while let Some(pos) = name[..end].rfind('/') {
+            if let Some(&i) = index.get(&name[..=pos]) {
+                return (i, &name[pos + 1..]);
+            }
+            end = pos;
+        }
+        (0, name)
+    }
+
+    /// The path of the flat object `name`'s scope, `""` for the top.
+    #[must_use]
+    pub fn path_of<'a>(&self, index: &HashMap<String, u32>, name: &'a str) -> &'a str {
+        let (_, local) = HierRecord::scope_of(index, name);
+        let cut = name.len() - local.len();
+        name[..cut].trim_end_matches('/')
+    }
+
+    /// Checks the references of the rows.
+    ///
+    /// # Errors
+    /// What is wrong, in words.
+    pub fn validate(&self) -> Result<(), String> {
+        let m = &self.markers;
+        let mk_ok = |s: u32| (s as usize) < m.strings.len();
+        if !m
+            .kept
+            .iter()
+            .all(|&(n, k)| mk_ok(n) && Keep::from_code(k).is_some())
+        {
+            return Err("a kept definition has an unknown string or marker".to_owned());
+        }
+        if !m.origins.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
+            || !m.guarded.iter().all(|&(g, d)| mk_ok(g) && mk_ok(d))
+        {
+            return Err("a copy link or guarded module names a string outside the pool".to_owned());
+        }
+        let sorted = |it: &mut dyn Iterator<Item = &str>| {
+            let mut last: Option<&str> = None;
+            let mut ok = true;
+            for s in it {
+                ok &= last.is_none_or(|l| l < s);
+                last = Some(s);
+            }
+            ok
+        };
+        if !sorted(&mut m.kept.iter().map(|&(n, _)| m.text(n))) {
+            return Err("the kept definitions are not sorted and unique".to_owned());
+        }
+        if !sorted(&mut m.origins.iter().map(|&(c, _)| m.text(c))) {
+            return Err("the copy links are not sorted and unique".to_owned());
+        }
+        if !sorted(&mut m.guarded.iter().map(|&(g, _)| m.text(g))) {
+            return Err("the guarded modules are not sorted and unique".to_owned());
+        }
+        let b = &*self.tree;
+        let n_str = b.strings.len();
+        let s_ok = |s: u32| (s as usize) < n_str;
+        let k_ok = |k: NetKey| s_ok(k.0);
+        let n = b.insts.len();
+        for (i, h) in b.insts.iter().enumerate() {
+            let parent_ok = if i == 0 {
+                h.parent == NONE
+            } else {
+                (h.parent as usize) < i
+            };
+            if !parent_ok {
+                return Err(format!(
+                    "instance {i} has a parent that does not precede it"
+                ));
+            }
+            if ![h.path, h.name, h.module, h.def].into_iter().all(s_ok) {
+                return Err(format!("instance {i} names a string outside the pool"));
+            }
+        }
+        let inst_ok = |i: u32| (i as usize) < n;
+        if !b
+            .ports
+            .iter()
+            .all(|p| inst_ok(p.inst) && s_ok(p.name) && p.dir <= 2 && p.local.is_none_or(k_ok))
+            || !non_decreasing(b.ports.iter().map(|p| p.inst))
+        {
+            return Err(
+                "a port is out of range or the ports are not grouped by instance".to_owned(),
+            );
+        }
+        if !b
+            .pins
+            .iter()
+            .all(|p| inst_ok(p.inst) && s_ok(p.name) && p.local.is_none_or(k_ok))
+            || !non_decreasing(b.pins.iter().map(|p| p.inst))
+        {
+            return Err("a pin is out of range or the pins are not grouped by instance".to_owned());
+        }
+        let rep_ok = |r: &HNet| {
+            if r.rep == NONE {
+                r.ext.is_some_and(k_ok)
+            } else {
+                // The representative is a row that is its own representative.
+                b.nets
+                    .get(r.rep as usize)
+                    .is_some_and(|x| x.rep == r.rep && x.ext.is_none())
+                    && r.ext.is_none()
+            }
+        };
+        if !b
+            .nets
+            .iter()
+            .all(|r| inst_ok(r.inst) && s_ok(r.name) && rep_ok(r))
+            || !non_decreasing(b.nets.iter().map(|r| r.inst))
+        {
+            return Err("a net is out of range or the nets are not grouped by instance".to_owned());
+        }
+        if !b
+            .buses
+            .iter()
+            .all(|x| inst_ok(x.inst) && s_ok(x.name) && x.kind <= 1)
+            || !non_decreasing(b.buses.iter().map(|x| x.inst))
+        {
+            return Err(
+                "a bus is out of range or the buses are not grouped by instance".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The canonical bytes of `hier.record`: the format byte and the postcard encoding.
+    ///
+    /// # Errors
+    /// The postcard error, which cannot happen for these types.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
+        let mut out = vec![FORMAT];
+        out.extend(postcard::to_stdvec(&BodyRef {
+            markers: &self.markers,
+            tree: &self.tree,
+        })?);
+        Ok(out)
+    }
+
+    /// Decodes the bytes of `hier.record`. They must be the canonical encoding of one value.
+    /// Memory use is bounded by the input: no count read from the bytes sizes an allocation.
+    ///
+    /// # Errors
+    /// What is wrong with the bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<HierRecord, String> {
+        let Some((&format, body)) = bytes.split_first() else {
+            return Err("does not decode: it is empty".to_owned());
+        };
+        if format != FORMAT {
+            return Err(format!("has an unknown hierarchy format {format}"));
+        }
+        let (b, rest) =
+            postcard::take_from_bytes::<Body>(body).map_err(|e| format!("does not decode: {e}"))?;
+        if !rest.is_empty() {
+            return Err("is not in canonical form".to_owned());
+        }
+        let rec = HierRecord {
+            markers: b.markers,
+            tree: Arc::new(b.tree),
+        };
+        let again = rec
+            .to_bytes()
+            .map_err(|e| format!("does not encode: {e}"))?;
+        if again[1..] != *body {
+            return Err("is not in canonical form".to_owned());
+        }
+        rec.validate()?;
+        Ok(rec)
+    }
+}
+
+fn non_decreasing(mut it: impl Iterator<Item = u32>) -> bool {
+    let mut last = 0;
+    it.all(|i| {
+        let ok = i >= last;
+        last = i;
+        ok
+    })
+}
+
+fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    let col = r.column("hier.record", Some::<u8>)?;
+    let bytes: Vec<u8> = col.iter().copied().collect();
+    let rec = HierRecord::from_bytes(&bytes).map_err(|e| r.malformed("hier.record", &e))?;
+    Ok(Arc::new(rec))
+}
+
+impl Extension for HierRecord {
+    fn def(&self) -> &'static ExtensionDef {
+        &HIER
+    }
+
+    fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+        let bytes = self.to_bytes().map_err(|e| CheckpointError::Malformed {
+            what: format!("the hierarchy record does not encode: {e}"),
+        })?;
+        let mut col: Column<u8> = Column::new();
+        for b in bytes {
+            col.push(b);
+        }
+        Ok(vec![RawSection {
+            name: "hier.record",
+            kind: ElemKind::U8,
+            rows: u64::from(col.len()),
+            chunk: Box::new(move |i| col.chunk(i).to_vec()),
+        }])
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        other
+            .downcast_ref::<HierRecord>()
+            .is_some_and(|o| self == o)
+    }
+
+    fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        None
+    }
+
+    fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
+}

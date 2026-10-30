@@ -11,10 +11,12 @@ pub mod design;
 pub mod dp_region;
 pub mod error;
 pub mod ext;
+pub mod flatten;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
 pub mod hier;
+pub mod hierarchy;
 pub mod journal;
 pub mod library;
 pub mod libset;
@@ -24,6 +26,7 @@ mod tag;
 mod test_ops;
 pub mod txn;
 pub mod uniquify;
+pub mod view;
 
 pub use column::{Column, ColumnError};
 pub use compact::Remap;
@@ -33,6 +36,8 @@ pub use db::{CHANGE_LOG_LEN, Change, Db, HighWater, Snapshot, SnapshotSource};
 pub use design::{Design, SegsByLayer};
 pub use error::{CODES, DbError, ShapeRule};
 pub use ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
+pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatten_db};
+pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use sc_core::id::Epoch;

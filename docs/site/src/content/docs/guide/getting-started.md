@@ -82,7 +82,7 @@ params = { out = "out/flat.def", def_version = "5.8" }
 [[step]]
 path = "write_verilog"
 command = "io.write_verilog"
-params = { out = "out/flat.v" }
+params = { out = "out/flat.v", hierarchy = "stored" }
 ```
 
 Save it as `out/flow.toml`. The fields are in the [flow file reference](/reference/flow-file/). The parameters of each command are in the [command reference](/reference/sc/).

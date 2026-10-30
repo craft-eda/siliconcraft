@@ -257,6 +257,15 @@ pub enum Op {
         /// The new blockage.
         id: BlockageId,
     },
+    /// `delete_modules`.
+    DeleteModules {
+        /// The modules, sorted.
+        modules: Vec<ModuleId>,
+        /// The live instances the call deleted, in ascending order.
+        insts: Vec<InstId>,
+        /// The live nets the call deleted, in ascending order.
+        nets: Vec<NetId>,
+    },
     /// `delete_blockage`.
     DeleteBlockage {
         /// The blockage.
@@ -485,6 +494,10 @@ impl Group {
                 Op::MergeDpRegions { into, from, insts } => {
                     d.dp_regions.extend([*into, *from]);
                     d.insts.extend(insts);
+                }
+                Op::DeleteModules { insts, nets, .. } => {
+                    d.insts.extend(insts);
+                    d.nets.extend(nets);
                 }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),

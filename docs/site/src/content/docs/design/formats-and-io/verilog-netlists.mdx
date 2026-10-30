@@ -13,7 +13,7 @@ The Verilog reader, loader and writer handle structural gate-level netlists. The
 - **Stub modules.** A module whose name is a library cell and that has only port and direction declarations is a stub. The loader drops it and uses the library cell, with a note (`VLG0116`). A module with that name and any instance, assign or wire is an error (`VLG0117`).
 - **Size limit.** `MAX_NET_BITS = 1 << 26` (67,108,864). A load that would make more net bits, port rows, pin rows and assign bits than that fails with `VLG0006` before it makes the rows.
 - **Net declaration assignment.** `wire w = b;` is supported and means the same as `wire w; assign w = b;` ([@ieee1800-2023, clause 10.3.1]). It follows the same width and join rules.
-- **Uniquify.** `design.uniquify` visits instances in ascending ID order. The lowest instance of a shared module keeps the original; each later instance gets a copy named `<name>_<k>`, with the smallest `k >= 1` that no live module and no library cell uses.
+- **Uniquify.** `design.uniquify` visits instances in ascending ID order. The lowest instance of a shared module keeps the original; each later instance gets a copy named `<name>_<k>`, with the smallest `k >= 1` that no live module and no library cell uses. The module each copy was made from is recorded (see `hierarchy-record`).
 
 The load runs in two parts. The first reads the model and checks it without a database call, so a failed load makes no row. The second makes the rows in an order the writer relies on:
 

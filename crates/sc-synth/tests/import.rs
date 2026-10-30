@@ -1515,3 +1515,51 @@ fn a_tie_cell_is_a_constant_net() {
         "synth.map: module top: output `y[0]` differs; counterexample: a[0]=1"
     );
 }
+
+// ---- the flat view of a mapped hierarchy ----------------------------------------------------
+
+#[test]
+fn the_self_check_still_pairs_after_the_flatten() {
+    let ir = two_levels();
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let f = sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flatten");
+    assert_eq!((f.scopes, f.modules), (2, 1));
+    let flat = db.snapshot().design;
+    // The flat view has one module and cannot pair with the two modules of the Bit IR; the
+    // hierarchy rebuilt from the record pairs, module by module, as the mapped netlist did.
+    let hier = sc_db::unflatten(&flat).unwrap();
+    check(&ir, &hier).unwrap_or_else(|d| panic!("{d:#?}"));
+    // A cell of one scope changed after the flatten is told apart: its scope gets a module
+    // the Bit IR does not have.
+    let victim = (0..flat.insts.len())
+        .find(|&i| {
+            *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)).starts_with("u1/")
+        })
+        .map(sc_core::id::InstId::new)
+        .unwrap();
+    let MasterRef::LibCell(old) = *flat.insts.master.get(victim.raw()) else {
+        panic!("not a cell")
+    };
+    let other = [
+        cell("dfxtp_1"),
+        cell("and2_1"),
+        cell("inv_1"),
+        cell("buf_1"),
+    ]
+    .into_iter()
+    .find(|&c| c != old)
+    .unwrap();
+    let mut t = db.begin();
+    t.set_master(victim, MasterRef::LibCell(other)).unwrap();
+    let _ = t.commit("change");
+    let changed = sc_db::unflatten(&db.snapshot().design).unwrap();
+    let errs = failed(check(&ir, &changed), "a changed cell must not pair");
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert_eq!(errs[0].code().as_str(), "SYN0521");
+    assert_eq!(
+        errs[0].message,
+        "module leaf_1: instance r_reg[0] has a pin CLK, which cell sky130_fd_sc_hd__and2_1 lacks"
+    );
+}
