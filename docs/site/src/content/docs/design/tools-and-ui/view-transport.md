@@ -11,7 +11,7 @@ The application's command policy selects a 10 ms poll interval, one cancellation
 
 ## Discovery ownership
 
-Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Protocol is `{"major":1,"minor":0}`; session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
+Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Protocol is `{"major":1,"minor":1}`; session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
 
 The run directory belongs to the effective user and has no group or other write permission. Final run-directory symlinks, symlink session files, foreign owners and nonregular or multiply linked metadata files are refused. Discovery, socket and the persistent `session.lock` have mode 0600. A file lock, rather than PID reuse, determines server ownership. The lock file remains in place after shutdown so another process cannot acquire a new inode while an old owner still holds its lock [@rust-file-lock].
 

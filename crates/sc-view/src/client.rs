@@ -54,6 +54,7 @@ pub enum ViewReply {
     Hierarchy(ReplyHandle<QueryResult<Vec<SelectionObject>>>),
     Search(ReplyHandle<QueryResult<Vec<SelectionObject>>>),
     Net(ReplyHandle<QueryResult<NetPage>>),
+    Timing(ReplyHandle<QueryResult<crate::timing::TimingView>>),
     Unit(ReplyHandle<()>),
     Cancelled(ReplyHandle<bool>),
     Command(ReplyHandle<CommandResponse>),
@@ -68,6 +69,7 @@ impl ViewReply {
             Self::Properties(v) => Some(v.key),
             Self::Hierarchy(v) | Self::Search(v) => Some(v.key),
             Self::Net(v) => Some(v.key),
+            Self::Timing(v) => Some(v.key),
             Self::Command(v) => Some(v.key),
             Self::Unit(_) | Self::Cancelled(_) => None,
         }
@@ -80,6 +82,7 @@ impl ViewReply {
             Self::Properties(v) => v.stamp(),
             Self::Hierarchy(v) | Self::Search(v) => v.stamp(),
             Self::Net(v) => v.stamp(),
+            Self::Timing(v) => v.stamp(),
             Self::Unit(v) => v.stamp(),
             Self::Cancelled(v) => v.stamp(),
             Self::Command(v) => v.stamp(),
@@ -1202,6 +1205,10 @@ mod worker_tests {
                 session: key().session,
                 key: Some(key()),
                 limits: client.limits.clone(),
+                timing: crate::timing::TimingCapability {
+                    configuration: None,
+                    positive_analysis: false,
+                },
             },
         );
         let deadline = Instant::now() + Duration::from_secs(2);

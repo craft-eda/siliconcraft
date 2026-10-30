@@ -19,7 +19,7 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 0 };
+    pub const CURRENT: Self = Self { major: 1, minor: 1 };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -27,7 +27,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.0",
+                    "version {}.{} is unsupported; expected 1.1",
                     self.major, self.minor
                 ),
             ));
@@ -205,7 +205,7 @@ page_request!(PropertiesQuery { object: ObjectId });
 page_request!(HierarchyQuery { parent: Option<ObjectId> });
 page_request!(SearchQuery { text: String });
 page_request!(NetQuery { net: ObjectId });
-page_request!(TimingQuery { object: Option<ObjectId> });
+pub use crate::timing::TimingQuery;
 page_request!(HistoryQuery {});
 
 fn page(limit: u32, cursor: Option<&Cursor>, limits: &Limits) -> Result<(), ViewError> {
@@ -222,7 +222,7 @@ macro_rules! validate_page {
         fn validate(&self, limits: &Limits) -> Result<(), ViewError> { page(self.limit, self.cursor.as_ref(), limits) }
     })+ }
 }
-validate_page!(PropertiesQuery, HierarchyQuery, TimingQuery, HistoryQuery);
+validate_page!(PropertiesQuery, HierarchyQuery, HistoryQuery);
 impl Validate for SearchQuery {
     fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         page(self.limit, self.cursor.as_ref(), limits)?;
@@ -287,7 +287,7 @@ impl Validate for CancelQuery {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "method",
     content = "params",

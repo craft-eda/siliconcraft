@@ -1,4 +1,4 @@
-//! Response envelopes. Detailed analysis projections are capability-versioned later.
+//! Response envelopes for canonical query families.
 
 use crate::{
     LeaseId, ObjectId, SessionId, ViewKey,
@@ -30,6 +30,7 @@ pub struct HelloResponse {
     pub session: SessionId,
     pub key: Option<ViewKey>,
     pub limits: Limits,
+    pub timing: crate::timing::TimingCapability,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

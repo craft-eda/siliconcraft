@@ -10,6 +10,7 @@ use sc_core::{
     id::{PinId, PortId},
 };
 use sc_db::{Db, Design, MasterRef, PlaceStatus, checkpoint::Reader};
+use sc_view::timing::TimingUnavailable;
 use sc_view::{
     ObjectId, ObjectKind, RequestId, ViewKey,
     client::{Client, ClientEvent, ClientShutdown, DisplayRequest, LocalTarget, ViewReply},
@@ -784,8 +785,31 @@ fn inspect_checkpoint(checkpoint: &Path, sc: &Path) -> Result<Value> {
         let initial_tile_ms = index_started.elapsed().as_millis();
         let selected = inspect_selected(client, &display, &lease, &d)?;
         let net = inspect_net(client, &display, &lease, &d)?;
+        let ViewReply::Timing(timing) = query(
+            client,
+            &display,
+            &Request::TimingQuery(sc_view::timing::TimingQuery {
+                lease: lease.lease,
+                key,
+                query: sc_view::timing::TimingRequest::Availability,
+            }),
+        )?
+        else {
+            bail!("expected typed timing availability");
+        };
+        let mut expected_reasons = Vec::new();
+        if d.constraints.cmds.is_empty() {
+            expected_reasons.push(TimingUnavailable::MissingConstraints);
+        }
+        if d.libs.is_none() {
+            expected_reasons.push(TimingUnavailable::MissingLibrary);
+        }
+        expected_reasons.push(TimingUnavailable::MissingConfiguration);
+        same("timing.key", &key, &timing.key)?;
+        same("timing.reasons", &expected_reasons, &timing.data.reasons)?;
+        let timing_availability = serde_json::to_value(&*timing)?;
         Ok(
-            json!({"checkpoint":details,"key":key,"die":die,"selected":selected,"net":net,"policy_notes":notes,"limits":limits,"helper_policy":{"timeout_ms":10000,"poll_ms":1,"selection":"first, middle and last live instance in ID order","property_page_limit":2,"search_page_limit":256,"net_page_limit":256},"startup_ms":startup_ms,"initial_tile_ms":initial_tile_ms,"stale_session_rejected":true,"timing_path":{"availability":"unavailable","reason":"timing cross-probing belongs to the timing client acceptance"}}),
+            json!({"checkpoint":details,"key":key,"die":die,"selected":selected,"net":net,"timing_availability":timing_availability,"policy_notes":notes,"limits":limits,"helper_policy":{"timeout_ms":10000,"poll_ms":1,"selection":"first, middle and last live instance in ID order","property_page_limit":2,"search_page_limit":256,"net_page_limit":256},"startup_ms":startup_ms,"initial_tile_ms":initial_tile_ms,"stale_session_rejected":true,"timing_path":{"availability":"unavailable","reason":"bounded timing analysis is unsupported"}}),
         )
     })();
     let cleanup = inspection.finish();
@@ -1341,6 +1365,15 @@ mod tests {
             json!({"proxy_reaped":true,"server_joined":true})
         );
         assert_eq!(observed["stale_session_rejected"], true);
+        assert_eq!(observed["timing_availability"]["key"], observed["key"]);
+        assert_eq!(
+            observed["timing_availability"]["data"]["reasons"],
+            json!([
+                "missing_constraints",
+                "missing_library",
+                "missing_configuration"
+            ])
+        );
         let native = native_expectations(&observed);
         assert_eq!(
             native["net"]["endpoints"].as_array().unwrap().len(),

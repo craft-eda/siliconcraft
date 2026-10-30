@@ -49,7 +49,7 @@ pub(super) fn run(command: &str, args: &ArgMatches, io: &mut Io) -> i32 {
             Err(diagnostic) => return io.fail(diagnostic),
         },
     };
-    let (config, note) = match ServeConfig::resolve(
+    let (mut config, note) = match ServeConfig::resolve(
         limits,
         args.get_one::<u64>("poll_ms").copied(),
         args.get_one::<usize>("cancel_requests").copied(),
@@ -57,6 +57,12 @@ pub(super) fn run(command: &str, args: &ArgMatches, io: &mut Io) -> i32 {
         Ok(resolved) => resolved,
         Err(error) => return io.fail(service_diagnostic(&error)),
     };
+    if let Some(path) = text(args, "timing_config") {
+        config.timing = match load_timing(Path::new(&path)) {
+            Ok(config) => Some(config),
+            Err(diagnostic) => return io.fail(diagnostic),
+        };
+    }
     io.print(Diagnostic::new(VIEW_DEFAULTS, note));
     let mut signals = match signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGINT,
@@ -112,4 +118,29 @@ fn load_limits(path: &Path) -> Result<LimitConfig, Diagnostic> {
             format!("invalid limits file: {error}"),
         ))
     })
+}
+
+fn load_timing(
+    path: &Path,
+) -> Result<sc_app::view::timing_config::ResolvedTimingConfig, Diagnostic> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        Diagnostic::new(
+            sc_io::IO0002,
+            format!(
+                "cannot read timing configuration `{}`: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(65_537).read_to_end(&mut bytes).map_err(|error| {
+        Diagnostic::new(
+            sc_io::IO0002,
+            format!(
+                "cannot read timing configuration `{}`: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    sc_app::view::timing_config::ResolvedTimingConfig::parse(&bytes)
 }

@@ -16,6 +16,7 @@ use sc_db::{
         format::{self, Meta},
     },
 };
+use sc_view::timing::{AnalysisId, Check, Digest32, TimingRequest, TimingUnavailable};
 use sc_view::{
     ObjectId, ObjectKind, RequestId,
     client::{Client, ClientEvent, LocalTarget, ViewReply},
@@ -36,7 +37,11 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
-fn checkpoint(path: &Path, library_path: &Path) -> u32 {
+#[allow(
+    clippy::too_many_lines,
+    reason = "explicit compiled-library and constrained checkpoint fixture"
+)]
+fn checkpoint(path: &Path, library_path: &Path, constrained: bool) -> u32 {
     let library = Library {
         name: "local-test".into(),
         dbu_per_micron: 1000,
@@ -91,6 +96,24 @@ fn checkpoint(path: &Path, library_path: &Path) -> u32 {
     tx.set_libs(libs).unwrap();
     let top = tx.add_module("checkpoint_top");
     tx.set_top(Some(top)).unwrap();
+    if constrained {
+        use sc_db::constraints::{Cmd, Constraint, SrcSpan};
+        tx.add_constraints(
+            "source.sdc",
+            vec![Constraint {
+                file: 0,
+                at: SrcSpan { start: 0, end: 1 },
+                cmd: Cmd::CreateClock {
+                    name: Some("virtual".into()),
+                    period: 10.0,
+                    waveform: None,
+                    sources: vec![],
+                    add: false,
+                },
+            }],
+        )
+        .unwrap();
+    }
     tx.set_die(Some(Rect::new(
         Point { x: -100, y: -200 },
         Point { x: 700, y: 900 },
@@ -150,6 +173,17 @@ fn wait(client: &mut Client, id: RequestId) -> Result<ViewReply, sc_view::client
     reason = "one actual CLI process chain checks real geometry, inspection, errors and owned cleanup"
 )]
 fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties() {
+    checkpoint_roundtrip(false);
+}
+#[test]
+fn constrained_complete_configuration_refuses_unbounded_analysis() {
+    checkpoint_roundtrip(true);
+}
+#[allow(
+    clippy::too_many_lines,
+    reason = "one actual CLI process chain checks real geometry, timing boundary and owned cleanup"
+)]
+fn checkpoint_roundtrip(constrained: bool) {
     let directory = tempfile::Builder::new()
         .prefix("scl-")
         .tempdir_in("/tmp")
@@ -158,14 +192,20 @@ fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties()
     std::fs::create_dir(&run).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = directory.path().join("source.sckpt");
-    let raw = checkpoint(&path, &directory.path().join("source.sclib"));
+    let raw = checkpoint(&path, &directory.path().join("source.sclib"), constrained);
+    let before = std::fs::read(&path).unwrap();
+    let timing_path = directory.path().join("timing.json");
+    if constrained {
+        std::fs::write(&timing_path,br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap();
+    }
     let executable = Path::new(env!("CARGO_BIN_EXE_sc"));
+    let mut command = Command::new(executable);
+    command.arg("serve").arg(&path).arg("--run").arg(&run);
+    if constrained {
+        command.arg("--timing-config").arg(&timing_path);
+    }
     let mut server = Server(
-        Command::new(executable)
-            .arg("serve")
-            .arg(&path)
-            .arg("--run")
-            .arg(&run)
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -197,6 +237,10 @@ fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties()
         panic!("missing hello")
     };
     let session = hello.session;
+    assert_eq!(hello.version, sc_view::request::Version::CURRENT);
+    assert!(!hello.timing.positive_analysis);
+    assert_eq!(hello.timing.configuration.is_some(), constrained);
+    let configuration = hello.timing.configuration;
     let id = client
         .submit(&Request::AcquireLatest(AcquireLatest {}))
         .unwrap();
@@ -279,14 +323,101 @@ fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties()
         .submit(&Request::TimingQuery(TimingQuery {
             lease: lease.lease,
             key: lease.key,
-            object: Some(object),
-            limit: 8,
-            cursor: None,
+            query: sc_view::timing::TimingRequest::Availability,
         }))
         .unwrap();
-    let error = wait(&mut client, id).unwrap_err();
-    assert_eq!(error.kind, sc_view::error::ErrorKind::Unavailable);
-    assert_eq!(error.message, "method is unavailable");
+    let ViewReply::Timing(timing) = wait(&mut client, id).unwrap() else {
+        panic!("wrong timing family")
+    };
+    assert_eq!(timing.key, lease.key);
+    assert_eq!(
+        timing.data.reasons,
+        if constrained {
+            vec![TimingUnavailable::BoundedAnalysisUnsupported]
+        } else {
+            vec![
+                TimingUnavailable::MissingConstraints,
+                TimingUnavailable::MissingConfiguration,
+            ]
+        }
+    );
+    let library = timing.data.library.as_ref().unwrap();
+    assert_eq!(library.corner, "corner");
+    assert_eq!(library.bodies.len(), 1);
+    assert_eq!(timing.data.scenario, 0);
+    if let Some(configuration) = configuration {
+        for (endpoint, cursor, detail) in [
+            (
+                Some(ObjectId {
+                    kind: ObjectKind::Pin,
+                    raw: u32::MAX,
+                }),
+                None,
+                "pin is invalid or deleted",
+            ),
+            (
+                None,
+                Some(sc_view::request::Cursor("x".into())),
+                "cursors are unavailable",
+            ),
+        ] {
+            let id = client
+                .submit(&Request::TimingQuery(TimingQuery {
+                    lease: lease.lease,
+                    key: lease.key,
+                    query: TimingRequest::Endpoints {
+                        analysis: AnalysisId {
+                            key: lease.key,
+                            configuration,
+                        },
+                        check: Check::Setup,
+                        endpoint,
+                        limit: 1,
+                        cursor,
+                    },
+                }))
+                .unwrap();
+            let error = wait(&mut client, id).unwrap_err();
+            assert_eq!(error.kind, sc_view::error::ErrorKind::InvalidParams);
+            assert!(error.message.contains(detail));
+        }
+        let id = client
+            .submit(&Request::TimingQuery(TimingQuery {
+                lease: lease.lease,
+                key: lease.key,
+                query: TimingRequest::Summary {
+                    analysis: AnalysisId {
+                        key: lease.key,
+                        configuration,
+                    },
+                    check: Check::Setup,
+                },
+            }))
+            .unwrap();
+        let ViewReply::Timing(report) = wait(&mut client, id).unwrap() else {
+            panic!("wrong timing family")
+        };
+        assert_eq!(
+            report.data.reasons,
+            vec![TimingUnavailable::BoundedAnalysisUnsupported]
+        );
+        let id = client
+            .submit(&Request::TimingQuery(TimingQuery {
+                lease: lease.lease,
+                key: lease.key,
+                query: TimingRequest::Summary {
+                    analysis: AnalysisId {
+                        key: lease.key,
+                        configuration: Digest32([0; 32]),
+                    },
+                    check: Check::Hold,
+                },
+            }))
+            .unwrap();
+        let e = wait(&mut client, id).unwrap_err();
+        assert_eq!(e.kind, sc_view::error::ErrorKind::InvalidParams);
+        assert!(e.message.contains("advertised configuration"));
+    }
     drop(client);
     let status = Command::new("/bin/kill")
         .arg("-TERM")
@@ -297,4 +428,5 @@ fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties()
     assert_eq!(server.0.wait().unwrap().code(), Some(143));
     assert!(!run.join("session.json").exists());
     assert!(!run.join("session.sock").exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

@@ -70,6 +70,8 @@ limit_fields! {
     page_server_max = 1024,
     string_bytes = 4096,
     tile_records = 65536,
+    timing_points = 65536,
+    histogram_edges = 1023,
     tile_label_bytes = 1_048_576,
     output_bytes_per_client = 8_388_608,
     transient_entries = 1024,
@@ -99,6 +101,8 @@ impl Limits {
             ),
             ("page_server_max", self.page_server_max <= 1024),
             ("tile_records", self.tile_records <= 65536),
+            ("timing_points", self.timing_points <= 65536),
+            ("histogram_edges", self.histogram_edges <= 1023),
             ("string_bytes", self.string_bytes <= 4096),
         ] {
             if !valid {
@@ -143,6 +147,8 @@ impl Limits {
             page_server_max,
             string_bytes,
             tile_records,
+            timing_points,
+            histogram_edges,
             tile_label_bytes,
             output_bytes_per_client,
             transient_entries,

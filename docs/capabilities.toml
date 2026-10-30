@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Read-only checkpoint server with owner-checked local discovery, framed proxy, SSH transport and bounded asynchronous local client; native local checkpoint inspection uses snapshot leases, real geometry tiles, instance properties, hierarchy, search and paged joined-net endpoints with explicit omissions and logical connections"
+note = "Read-only checkpoint server with owner-checked local discovery, framed proxy, SSH transport and bounded asynchronous local client; native local checkpoint inspection uses snapshot leases, real geometry tiles, instance properties, hierarchy, search and paged joined-net endpoints; timing has explicit configuration identity and typed unavailable reasons, with bounded analysis unsupported"
 
 [[capability]]
 area = "GUI and visualisation"

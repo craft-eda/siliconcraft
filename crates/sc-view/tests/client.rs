@@ -246,6 +246,10 @@ fn acquired_lease_must_keep_the_handshake_session() {
         session: key().session,
         key: Some(key()),
         limits: limits.clone(),
+        timing: sc_view::timing::TimingCapability {
+            configuration: None,
+            positive_analysis: false,
+        },
     };
     let frame = |id: u64, result: serde_json::Value| {
         encode_frame(

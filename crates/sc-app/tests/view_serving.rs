@@ -78,6 +78,7 @@ fn config() -> ServeConfig {
             cancel_requests: 1,
         },
         accounting_work: 100_000,
+        timing: None,
     }
 }
 
@@ -268,7 +269,7 @@ fn served_checkpoint_keeps_real_source_identity_and_read_only_errors() {
         &mut stream,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":0}}),
+        json!({"version":{"major":1,"minor":1}}),
     );
     assert_eq!(
         hello["result"]["session"],
@@ -384,7 +385,7 @@ fn discovery_session_mismatch_socket_symlink_and_long_paths_are_typed() {
     assert_eq!(error.kind, ErrorKind::StaleView);
     assert_eq!(error.message, "discovery session mismatch");
     let (mut client, input) = std::os::unix::net::UnixStream::pair().unwrap();
-    let hello = sc_view::frame::Frame {kind:sc_view::frame::FrameKind::Json, request_id:1, payload:br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":0}}}"#.to_vec()};
+    let hello = sc_view::frame::Frame {kind:sc_view::frame::FrameKind::Json, request_id:1, payload:br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":1}}}"#.to_vec()};
     client
         .write_all(
             &sc_view::frame::encode_frame(&hello, &sc_view::limits::Limits::default()).unwrap(),
@@ -455,7 +456,7 @@ fn proxy_keeps_client_hello_id_and_exits_when_server_disconnects() {
         &mut client,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":0}}),
+        json!({"version":{"major":1,"minor":1}}),
     );
     assert_eq!(
         hello["result"]["session"],
@@ -580,7 +581,7 @@ fn proxy_forwards_header_zero_null_id_parse_error_without_notification_rewrite()
         &mut client,
         2,
         "hello",
-        serde_json::json!({"version":{"major":1,"minor":0}}),
+        serde_json::json!({"version":{"major":1,"minor":1}}),
     );
     assert_eq!(
         hello["result"]["session"],
@@ -637,7 +638,7 @@ fn discovery_bounds_versions_socket_names_hardlinks_and_lock_symlinks() {
         ),
         (
             "protocol",
-            serde_json::json!({"major":1,"minor":1}),
+            serde_json::json!({"major":1,"minor":0}),
             ErrorKind::IncompatibleProtocol,
             "schema or protocol",
         ),

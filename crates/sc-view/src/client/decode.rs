@@ -60,7 +60,11 @@ pub(super) enum Expectation {
     HierarchyQuery(PageExpected),
     SearchQuery(PageExpected),
     NetQuery(NetExpected),
-    TimingQuery(ViewKey),
+    TimingQuery {
+        key: ViewKey,
+        analysis: Option<crate::timing::AnalysisId>,
+        report: crate::timing::ReportKind,
+    },
     HistoryQuery(ViewKey),
     CommandRequest(ViewKey),
     Undo(ViewKey),
@@ -108,7 +112,11 @@ impl Expectation {
                 limit: q.limit,
                 net: q.net,
             }),
-            Request::TimingQuery(q) => Self::TimingQuery(q.key),
+            Request::TimingQuery(q) => Self::TimingQuery {
+                key: q.key,
+                analysis: q.query.analysis(),
+                report: q.query.kind(),
+            },
             Request::HistoryQuery(q) => Self::HistoryQuery(q.key),
             Request::CommandRequest(q) => Self::CommandRequest(q.expected),
             Request::Undo(q) => Self::Undo(q.expected),
@@ -121,11 +129,11 @@ impl Expectation {
             Self::Hello | Self::AcquireLatest | Self::CancelQuery => None,
             Self::RenewLease(key)
             | Self::ReleaseLease(key)
-            | Self::TimingQuery(key)
             | Self::HistoryQuery(key)
             | Self::CommandRequest(key)
             | Self::Undo(key)
-            | Self::Redo(key) => Some(key),
+            | Self::Redo(key)
+            | Self::TimingQuery { key, .. } => Some(key),
             Self::TileQuery(q) => Some(q.key),
             Self::PropertiesQuery(q) => Some(q.key),
             Self::HierarchyQuery(q) | Self::SearchQuery(q) => Some(q.key),
@@ -152,6 +160,7 @@ pub struct ResponseDecoder {
     remaining: usize,
     credit: Option<Credit>,
     session: Option<crate::SessionId>,
+    timing: Option<crate::timing::TimingCapability>,
 }
 impl ResponseDecoder {
     /// # Errors
@@ -172,6 +181,7 @@ impl ResponseDecoder {
             remaining: 0,
             credit: None,
             session: None,
+            timing: None,
         }
     }
     /// Register one expected response family before sending its request.
@@ -364,6 +374,12 @@ impl ResponseDecoder {
                 self.limits.negotiate(&v.limits)?;
                 self.budget.restrict(self.limits.cache_bytes)?;
                 self.session = Some(v.session);
+                if v.timing.positive_analysis {
+                    return Err(invalid(
+                        "positive timing analysis is unsupported by this client",
+                    ));
+                }
+                self.timing = Some(v.timing);
                 ViewReply::Hello(ReplyHandle::new(v, credit, stamp))
             }
             Expectation::AcquireLatest => {
@@ -448,7 +464,53 @@ impl ResponseDecoder {
             Expectation::CommandRequest(_) | Expectation::Undo(_) | Expectation::Redo(_) => {
                 ViewReply::Command(ReplyHandle::new(typed!(CommandResponse), credit, stamp))
             }
-            Expectation::TimingQuery(_) | Expectation::HistoryQuery(_) => {
+            Expectation::TimingQuery {
+                key,
+                analysis,
+                report,
+            } => {
+                use crate::timing::{TimingUnavailable, TimingView};
+                let v = typed!(QueryResult<TimingView>);
+                check_key(*key, &v)?;
+                if v.truncated
+                    || v.next.is_some()
+                    || v.data.analysis != *analysis
+                    || v.data.report != *report
+                    || v.data.scenario != 0
+                {
+                    return Err(invalid("timing response does not match request"));
+                }
+                if self
+                    .timing
+                    .is_none_or(|t| t.configuration != v.data.configuration)
+                    || analysis.is_some_and(|a| Some(a.configuration) != v.data.configuration)
+                {
+                    return Err(invalid(
+                        "timing response configuration does not match hello and request",
+                    ));
+                }
+                let reasons = &v.data.reasons;
+                if reasons.is_empty()
+                    || reasons.len() > 3
+                    || reasons.windows(2).any(|p| p[0] >= p[1])
+                    || (reasons.contains(&TimingUnavailable::BoundedAnalysisUnsupported)
+                        && reasons.len() != 1)
+                    || reasons.contains(&TimingUnavailable::MissingLibrary)
+                        != v.data.library.is_none()
+                    || reasons.contains(&TimingUnavailable::MissingConfiguration)
+                        != v.data.configuration.is_none()
+                {
+                    return Err(invalid("invalid timing unavailable reasons"));
+                }
+                if let Some(library) = &v.data.library {
+                    check_string(&library.corner, &self.limits)?;
+                    if library.bodies.is_empty() {
+                        return Err(invalid("timing library has no body digests"));
+                    }
+                }
+                ViewReply::Timing(ReplyHandle::new(v, credit, stamp))
+            }
+            Expectation::HistoryQuery(_) => {
                 return Err(invalid("unavailable method returned success"));
             }
         };

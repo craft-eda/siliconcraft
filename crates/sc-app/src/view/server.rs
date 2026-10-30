@@ -140,6 +140,7 @@ enum Query {
     Hierarchy(request::HierarchyQuery),
     Search(request::SearchQuery),
     Net(request::NetQuery),
+    Timing(request::TimingQuery),
 }
 impl Query {
     fn lease(&self) -> (LeaseId, ViewKey) {
@@ -149,6 +150,7 @@ impl Query {
             Self::Hierarchy(q) => (q.lease, q.key),
             Self::Search(q) => (q.lease, q.key),
             Self::Net(q) => (q.lease, q.key),
+            Self::Timing(q) => (q.lease, q.key),
         }
     }
 }
@@ -164,6 +166,7 @@ struct Shared {
     session: SessionId,
     limits: Limits,
     config: ServerConfig,
+    timing: Option<sc_view::timing::Digest32>,
     _credit: ViewReservation,
 }
 /// Dropping the handle requests shutdown without joining or reclaiming a publisher.
@@ -183,6 +186,19 @@ impl ReadOnlyServer {
         session: SessionId,
         limits: Limits,
         config: ServerConfig,
+    ) -> Result<Self, ViewError> {
+        Self::with_timing(catalog, session, limits, config, None)
+    }
+    /// Starts a service with an explicitly resolved timing configuration identity.
+    /// Positive analysis remains unavailable until bounded engine APIs exist.
+    /// # Errors
+    /// Returns the same admission and startup errors as `new`.
+    pub fn with_timing(
+        catalog: Arc<ViewCatalog>,
+        session: SessionId,
+        limits: Limits,
+        config: ServerConfig,
+        timing: Option<&super::timing_config::ResolvedTimingConfig>,
     ) -> Result<Self, ViewError> {
         limits.validate_config()?;
         output::control_bytes(&limits, config.cancel_requests)?;
@@ -230,6 +246,7 @@ impl ReadOnlyServer {
             session,
             limits,
             config,
+            timing: timing.map(super::timing_config::ResolvedTimingConfig::digest),
             _credit: credit,
         });
         let mut threads = vector(count)?;
@@ -656,6 +673,10 @@ fn dispatch(
                         session: s.session,
                         key,
                         limits: s.limits.clone(),
+                        timing: sc_view::timing::TimingCapability {
+                            configuration: s.timing,
+                            positive_analysis: false,
+                        },
                     },
                 )?;
             }
@@ -703,11 +724,11 @@ fn dispatch(
             "command_request" | "undo" | "redo" => {
                 return Err(error(ErrorKind::ReadOnly, "server is read-only"));
             }
-            "timing_query" | "history_query" | "subscribe" => {
+            "history_query" | "subscribe" => {
                 return Err(error(ErrorKind::Unavailable, "method is unavailable"));
             }
             "tile_query" | "properties_query" | "hierarchy_query" | "search_query"
-            | "net_query" => return Ok(false),
+            | "net_query" | "timing_query" => return Ok(false),
             _ => return Err(error(ErrorKind::MethodNotFound, "unknown method")),
         }
         Ok(true)
@@ -723,6 +744,7 @@ fn dispatch(
             "properties_query" => Query::Properties(params(request, s)?),
             "hierarchy_query" => Query::Hierarchy(params(request, s)?),
             "search_query" => Query::Search(params(request, s)?),
+            "timing_query" => Query::Timing(params(request, s)?),
             _ => Query::Net(params(request, s)?),
         })
     })();
@@ -829,6 +851,10 @@ fn run_query(s: &Shared, task: &Task, job: &Job) {
         }
         Query::Net(q) => {
             let data = super::connectivity::query(&s.catalog, q, &s.limits, job)?;
+            encode_query(s, task, job, &*data)
+        }
+        Query::Timing(q) => {
+            let data = super::timing::query(&s.catalog, q, s.timing, &s.limits, job)?;
             encode_query(s, task, job, &*data)
         }
         Query::Tile(q) => {

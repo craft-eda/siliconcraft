@@ -13,6 +13,10 @@ mod selection;
 pub mod server;
 #[cfg(unix)]
 pub mod serving;
+#[cfg(unix)]
+mod timing;
+#[cfg(unix)]
+pub mod timing_config;
 pub use scene::{SceneIndex, TileData, TileOutput};
 
 mod publication;

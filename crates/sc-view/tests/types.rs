@@ -7,6 +7,18 @@ use sc_view::{SessionId, ViewKey};
 use serde_json::json;
 
 #[test]
+fn timing_requires_explicit_report_and_protocol_11() {
+    let old = json!({"lease":1,"key":key_json(),"limit":1,"cursor":null,"object":null});
+    assert!(
+        decode_params::<sc_view::request::TimingQuery>(&old.to_string()).is_err(),
+        "legacy timing request has no explicit report/check/analysis"
+    );
+    let error = decode_params::<Hello>(r#"{"version":{"major":1,"minor":0}}"#).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::IncompatibleProtocol);
+    assert!(error.message.contains("expected 1.1"));
+}
+
+#[test]
 fn direct_validation_uses_selected_policy() -> Result<(), Box<dyn std::error::Error>> {
     let limits = LimitConfig {
         string_bytes: Some(4),
@@ -262,10 +274,10 @@ fn page_limit_is_required_and_bounded() -> Result<(), Box<dyn std::error::Error>
 // Unknown methods and version negotiation must remain distinguishable.
 #[test]
 fn version_and_request_tags_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
-    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":0}}"#)?;
+    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":1}}"#)?;
     assert_eq!(hello.version.major, 1);
     invalid::<Hello>(
-        &json!({"version":{"major":1,"minor":0},"guess":true}),
+        &json!({"version":{"major":1,"minor":1},"guess":true}),
         "guess",
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":2,"minor":0}}"#).unwrap_err();
@@ -314,7 +326,7 @@ fn omitted_config_reports_exact_selected_defaults() -> Result<(), Box<dyn std::e
     assert_eq!(
         resolved.startup_note.as_deref(),
         Some(
-            "Selected application-policy defaults: cache_bytes=134217728, connections=8, frame_bytes=8388608, json_bytes=1048576, lease_global=8, lease_idle_ms=60000, lease_per_client=1, lease_renew_ms=20000, output_bytes_per_client=8388608, page_client_request=256, page_server_max=1024, prefetch_requests=2, query_check_visits=1024, query_queue=16, query_soft_deadline_ms=2000, query_workers=2, refresh_ms=200, requests_per_client=8, string_bytes=4096, tile_label_bytes=1048576, tile_records=65536, tile_requests=8, transient_bytes=1048576, transient_entries=1024, view_bytes=536870912."
+            "Selected application-policy defaults: cache_bytes=134217728, connections=8, frame_bytes=8388608, histogram_edges=1023, json_bytes=1048576, lease_global=8, lease_idle_ms=60000, lease_per_client=1, lease_renew_ms=20000, output_bytes_per_client=8388608, page_client_request=256, page_server_max=1024, prefetch_requests=2, query_check_visits=1024, query_queue=16, query_soft_deadline_ms=2000, query_workers=2, refresh_ms=200, requests_per_client=8, string_bytes=4096, tile_label_bytes=1048576, tile_records=65536, tile_requests=8, timing_points=65536, transient_bytes=1048576, transient_entries=1024, view_bytes=536870912."
         )
     );
     let mut full = serde_json::to_value(&resolved.limits)?;

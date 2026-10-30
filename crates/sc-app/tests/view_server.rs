@@ -133,10 +133,73 @@ fn connect(server: &ReadOnlyServer) -> UnixStream {
     a
 }
 fn hello(s: &mut UnixStream) {
-    send(s, 1, "hello", &json!({"version":{"major":1,"minor":0}}));
+    send(s, 1, "hello", &json!({"version":{"major":1,"minor":1}}));
     let v = reply(s, 1);
     assert_eq!(v["result"]["session"], "03030303030303030303030303030303");
-    assert_eq!(v["result"]["version"], json!({"major":1,"minor":0}));
+    assert_eq!(v["result"]["version"], json!({"major":1,"minor":1}));
+}
+#[test]
+fn protocol_10_is_rejected_and_timing_requires_owned_lease() {
+    let (server, _catalog, _publisher) = setup(Limits::default());
+    let mut s = connect(&server);
+    send(
+        &mut s,
+        1,
+        "hello",
+        &json!({"version":{"major":1,"minor":0}}),
+    );
+    error(
+        &reply(&mut s, 1),
+        "incompatible_protocol",
+        -32001,
+        "expected 1.1",
+    );
+    send(
+        &mut s,
+        2,
+        "hello",
+        &json!({"version":{"major":1,"minor":1}}),
+    );
+    let hello = reply(&mut s, 2);
+    let key = hello["result"]["key"].clone();
+    assert_eq!(
+        hello["result"]["timing"],
+        json!({"configuration":null,"positive_analysis":false})
+    );
+    send(
+        &mut s,
+        3,
+        "timing_query",
+        &json!({"lease":999,"key":key,"query":{"report":"availability"}}),
+    );
+    error(&reply(&mut s, 3), "lease_expired", -32003, "lease");
+    send(&mut s, 4, "acquire_latest", &json!({}));
+    let lease = reply(&mut s, 4)["result"]["lease"].clone();
+    send(
+        &mut s,
+        5,
+        "timing_query",
+        &json!({"lease":lease,"key":key,"query":{"report":"availability"}}),
+    );
+    let result = reply(&mut s, 5);
+    assert_eq!(
+        result["result"]["data"]["reasons"],
+        json!([
+            "missing_constraints",
+            "missing_library",
+            "missing_configuration"
+        ])
+    );
+    let mut wrong = key.clone();
+    wrong["revision"] = json!(1);
+    send(
+        &mut s,
+        6,
+        "timing_query",
+        &json!({"lease":lease,"key":wrong,"query":{"report":"availability"}}),
+    );
+    error(&reply(&mut s, 6), "stale_view", -32002, "view key");
+    server.join().unwrap();
 }
 #[test]
 fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
@@ -148,7 +211,7 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":0}}),
+        &json!({"version":{"major":1,"minor":1}}),
     );
     assert!(reply(&mut s, 2)["result"].is_object());
     s.write_all(&bytes(
@@ -174,7 +237,12 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         error(&reply(&mut s, id), "read_only", -32006, "read-only");
     }
     send(&mut s, 11, "timing_query", &json!({}));
-    error(&reply(&mut s, 11), "unavailable", -32008, "unavailable");
+    error(
+        &reply(&mut s, 11),
+        "invalid_params",
+        -32602,
+        "missing field",
+    );
     send(&mut s, 11, "acquire_latest", &json!({}));
     error(&reply(&mut s, 11), "invalid_request", -32600, "increasing");
     server.shutdown();
@@ -377,7 +445,7 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         &mut s,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":0}}),
+        &json!({"version":{"major":1,"minor":1}}),
     );
     assert!(reply(&mut s, 1)["result"]["key"].is_null());
     let mut db = Db::new();

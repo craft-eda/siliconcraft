@@ -58,6 +58,7 @@ fn fixture(limits: Limits, nets: u32) -> Fixture {
             cancel_requests: 1,
         },
         _credit: credit,
+        timing: None,
     });
     let (client, peer) = client(&s, 1);
     Fixture {

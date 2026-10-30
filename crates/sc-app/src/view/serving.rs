@@ -90,6 +90,7 @@ pub struct ServeConfig {
     pub publication: ViewConfig,
     pub server: ServerConfig,
     pub accounting_work: usize,
+    pub timing: Option<super::timing_config::ResolvedTimingConfig>,
 }
 impl ServeConfig {
     /// Resolve the published service policy and report every omitted setting.
@@ -133,6 +134,7 @@ impl ServeConfig {
                     cancel_requests,
                 },
                 accounting_work: 100_000,
+                timing: None,
             },
             notes.join("; "),
         ))
@@ -218,11 +220,12 @@ pub fn serve_checkpoint(
         .into());
     }
     catalog.synchronize();
-    let server = Arc::new(ReadOnlyServer::new(
+    let server = Arc::new(ReadOnlyServer::with_timing(
         Arc::new(catalog),
         session,
         config.limits,
         config.server,
+        config.timing.as_ref(),
     )?);
     let (mut publication, listener) = Publication::bind(run)?;
     publication.publish(session)?;

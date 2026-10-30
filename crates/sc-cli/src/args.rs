@@ -374,6 +374,12 @@ fn service_commands(root: Command) -> Command {
                     .help("JSON view-limit overrides; omitted values are reported"),
             )
             .arg(
+                Arg::new("timing_config")
+                    .long("timing-config")
+                    .value_name("FILE")
+                    .help("Complete explicit timing, wire and STA backend knobs as JSON"),
+            )
+            .arg(
                 Arg::new("poll_ms")
                     .long("poll-ms")
                     .value_parser(value_parser!(u64))
