@@ -19,6 +19,7 @@ testing = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-slang = { path = "../sc-slang" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 rpds = "1.2.1"

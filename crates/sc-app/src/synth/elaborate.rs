@@ -6,7 +6,6 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
-use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
@@ -133,7 +132,7 @@ params = { top = ["mac4"] }
                 "the design holds no RTL sources: run `rtl.read` first",
             ));
         };
-        let options = SlangOptions::from_knobs(&ctx.env.knobs)?;
+        let options = sc_frontend::knobs::slang_options(&ctx.env.knobs)?;
         let wenv = WorkerEnv::of(&ctx.env)?;
         let done = slang::elaborate(&wenv, rtl, &p.top, &params, &options);
         let done = match done {

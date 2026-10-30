@@ -3976,6 +3976,7 @@ dependencies = [
  "sc-db",
  "sc-frontend",
  "sc-kernel",
+ "sc-slang",
  "sc-word",
  "sc-worker",
  "schemars",
@@ -4072,6 +4073,16 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-kernel",
+]
+
+[[package]]
+name = "sc-slang"
+version = "0.0.0"
+dependencies = [
+ "sc-worker",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

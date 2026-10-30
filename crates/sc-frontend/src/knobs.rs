@@ -28,36 +28,34 @@ sc_api::knobs! {
     }
 }
 
-impl SlangOptions {
-    /// The slang options from resolved knob values.
-    ///
-    /// # Errors
-    /// `API0003` when a value is missing or has the wrong type, `API0004` when a choice is not
-    /// one of the values of its knob.
-    pub fn from_knobs(v: &KnobValues) -> Result<SlangOptions, Diagnostic> {
-        let k = FrontendKnobs::from_values(v)?;
-        let bad = |name: &str, value: &str| {
-            Diagnostic::new(
-                sc_api::diag::API0004,
-                format!("knob `frontend.{name}` has the value `{value}`, which is not a choice"),
-            )
-        };
-        Ok(SlangOptions {
-            compat: match k.compat.as_str() {
-                "default" => Compat::Default,
-                "vcs" => Compat::Vcs,
-                other => return Err(bad("compat", other)),
-            },
-            allow_use_before_declare: k.allow_use_before_declare,
-            default_timescale: match k.default_timescale.as_str() {
-                "none" => None,
-                scale @ "1ns/1ns" => Some(scale.to_owned()),
-                other => return Err(bad("default_timescale", other)),
-            },
-            translate_off: k.translate_off,
-            synthesis_define: k.synthesis_define,
-        })
-    }
+/// The slang options from resolved knob values.
+///
+/// # Errors
+/// `API0003` when a value is missing or has the wrong type, `API0004` when a choice is not
+/// one of the values of its knob.
+pub fn slang_options(v: &KnobValues) -> Result<SlangOptions, Diagnostic> {
+    let k = FrontendKnobs::from_values(v)?;
+    let bad = |name: &str, value: &str| {
+        Diagnostic::new(
+            sc_api::diag::API0004,
+            format!("knob `frontend.{name}` has the value `{value}`, which is not a choice"),
+        )
+    };
+    Ok(SlangOptions {
+        compat: match k.compat.as_str() {
+            "default" => Compat::Default,
+            "vcs" => Compat::Vcs,
+            other => return Err(bad("compat", other)),
+        },
+        allow_use_before_declare: k.allow_use_before_declare,
+        default_timescale: match k.default_timescale.as_str() {
+            "none" => None,
+            scale @ "1ns/1ns" => Some(scale.to_owned()),
+            other => return Err(bad("default_timescale", other)),
+        },
+        translate_off: k.translate_off,
+        synthesis_define: k.synthesis_define,
+    })
 }
 
 impl LowerOptions {
@@ -177,10 +175,7 @@ mod tests {
     #[test]
     fn slang_options_come_from_knob_values() {
         let mut v = values(1, 1);
-        assert_eq!(
-            SlangOptions::from_knobs(&v).unwrap(),
-            SlangOptions::default()
-        );
+        assert_eq!(slang_options(&v).unwrap(), SlangOptions::default());
         v.insert("frontend.compat".into(), KnobValue::Str("vcs".into()));
         v.insert(
             "frontend.allow_use_before_declare".into(),
@@ -193,7 +188,7 @@ mod tests {
         v.insert("frontend.translate_off".into(), KnobValue::Bool(false));
         v.insert("frontend.synthesis_define".into(), KnobValue::Bool(false));
         assert_eq!(
-            SlangOptions::from_knobs(&v).unwrap(),
+            slang_options(&v).unwrap(),
             SlangOptions {
                 compat: Compat::Vcs,
                 allow_use_before_declare: true,
@@ -204,12 +199,12 @@ mod tests {
         );
         // A value that is not a choice is an error, not a default.
         v.insert("frontend.compat".into(), KnobValue::Str("all".into()));
-        let e = SlangOptions::from_knobs(&v).unwrap_err();
+        let e = slang_options(&v).unwrap_err();
         assert_eq!(
             e.message,
             "knob `frontend.compat` has the value `all`, which is not a choice"
         );
-        let e = SlangOptions::from_knobs(&KnobValues::new()).unwrap_err();
+        let e = slang_options(&KnobValues::new()).unwrap_err();
         assert_eq!(e.message, "knob `frontend.array_warn_bits` has no value");
     }
 }

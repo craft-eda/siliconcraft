@@ -10,7 +10,7 @@
 //! - [`check`](mod@check): index, width and reachability rules.
 //! - [`bundle`]: the request.
 
-pub mod bundle;
+pub use sc_slang::bundle;
 pub mod check;
 pub mod model;
 pub mod read;

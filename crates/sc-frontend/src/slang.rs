@@ -13,15 +13,13 @@ use crate::codes::{
     WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
-use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, SlangOptions, bundle};
+use crate::exchange::bundle::SlangOptions;
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
 
-/// The name of the request file in the job directory.
-const BUNDLE_FILE: &str = "bundle.json";
-/// The name of the file the worker writes.
-const EXCHANGE_FILE: &str = "exchange.json";
+use sc_slang::{EXCHANGE_FILE, RequestInput, WORKER, worker_request};
+
 /// How many bytes of the end of standard error a failure reports.
 const STDERR_TAIL: usize = 2048;
 
@@ -51,20 +49,12 @@ impl sc_worker::Exchange for SlangExchange {
 
     #[allow(clippy::unnecessary_literal_bound)]
     fn worker(&self) -> &str {
-        "slang"
+        WORKER
     }
 
     /// slang has no conflict budget; its limits are in the bundle, so `budgets` is ignored.
     fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
-        Ok(Request {
-            args: ["--request", BUNDLE_FILE, "--out", EXCHANGE_FILE]
-                .map(String::from)
-                .to_vec(),
-            stdin: Vec::new(),
-            files: vec![(BUNDLE_FILE.to_owned(), input.bundle.clone())],
-            outputs: vec![EXCHANGE_FILE.to_owned()],
-            max_output_bytes: MAX_EXCHANGE_BYTES,
-        })
+        Ok(worker_request(&input.bundle, MAX_EXCHANGE_BYTES))
     }
 
     fn response(
@@ -195,7 +185,7 @@ pub fn request(
     let headers = of_kind(FileKind::Header);
     let include_dirs = rtl.include_dirs();
     let defines = rtl.defines();
-    bundle(&BundleInput {
+    sc_slang::request(&RequestInput {
         sources: &sources,
         headers: &headers,
         include_dirs: &include_dirs,
@@ -203,7 +193,6 @@ pub fn request(
         unit: rtl.unit(),
         top,
         params,
-        limits: &SLANG_LIMITS,
         options,
     })
 }

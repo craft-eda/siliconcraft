@@ -15,6 +15,7 @@
 "sc-kernel" = 2
 "sc-io" = 2
 "sc-worker" = 2
+"sc-slang" = 2
 "sc-frontend" = 2
 "sc-libbuild" = 2
 "sc-sat" = 3
@@ -46,7 +47,8 @@
 "sc-synth" = ["sc-sat", "sc-check"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
-"sc-frontend" = ["sc-kernel", "sc-worker"]
+"sc-frontend" = ["sc-kernel", "sc-slang", "sc-worker"]
+"sc-slang" = ["sc-worker"]
 "sc-libbuild" = ["sc-io"]
 "sc-equiv" = [
   "sc-equiv-aig",

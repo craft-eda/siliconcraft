@@ -1,0 +1,20 @@
+# sc-slang
+
+## Purpose
+
+Layer 2, see `xtask/layers.toml`; may use `sc-worker`, its same-layer exception. Owns the request of the slang worker: the settings that decide what slang reads (`bundle.rs`: `SlangOptions`, `Compat`, `CompilationUnit`, `SlangLimits`, `SLANG_LIMITS`), the canonical bytes of a request (`bundle()`, `REQUEST_FORMAT`, `REQUEST_VERSION`), `request()` (a bundle for plain source lists with the fixed limits) and `worker_request()` (the job that the worker `slang` runs, with the names of its request and answer files). It reads no exchange and knows no design database.
+
+- Depends on `sc-worker`, `schemars`, `serde` and `serde_json`.
+- Has no codes. `sc-frontend` re-exports the bundle module as `exchange::bundle`, reads the exchange and raises the `RTL` codes, among them the notes about the options of a request (`RTL0411` to `RTL0415`).
+- The equivalence checker (`sc-equiv-rtl`) may use this crate and `sc-worker`; it may not use `sc-frontend` (`xtask/AGENTS.md`). Keep this crate free of `sc-frontend`, `sc-db`, `sc-word` and the other frontend and synthesis crates.
+- Design pages: `design/equivalence-check/slang-settings.md` and the RTL frontend page.
+- Test: `nix develop -c cargo nextest run -p sc-slang`. The bundle bytes are checked in `sc-frontend` (`exchange/tests.rs`) and by `cargo xtask frontend check`.
+
+## Invariants
+
+- The bundle is canonical JSON: no whitespace, members in the order of the structs, tables in the order the caller gives them. A change of its bytes is a change of `REQUEST_VERSION` and of the worker.
+- `SLANG_LIMITS` equals the defaults of slang 12.1 (the pin of `nix/slang.nix`).
+
+## Recurring mistakes
+
+- A new slang option is a field of `SlangOptions` with a note in the worker and a row on `design/equivalence-check/slang-settings.md`, in the same commit.
