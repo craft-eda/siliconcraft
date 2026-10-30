@@ -19,37 +19,32 @@ The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchma
 
 ## Results
 
-Sweep `20261030T153259Z-sc-elaborate`, commit `15a7dc43`, time limit 1800 s, memory cap 24 GiB, shared 16-core host with 61 GiB, load average 96 to 168. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Status is `ok` or the first error code; MiB is `max_rss_mib`, Ops are Word IR ops.
+Sweep `20261030T193016Z-sc-elaborate`, commit `e568dd62`, time limit 1800 s, memory cap 24 GiB, shared 16-core host with 61 GiB, load average 74 to 147. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Status is `ok` or the first error code; MiB is `max_rss_mib`, Ops are Word IR ops.
 
 | Variant | Estimate | Status | s | MiB | Ops |
 | --- | ---: | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | ok | 84.6 | 1085 | 4857831 |
-| `cheshire.default` | 500k | ok | 39.1 | 968 | 4226292 |
-| `cv32e40p.default` | 20k | ok | 1.1 | 63 | 50494 |
-| `cva6.default` | 200k | ok | 37.3 | 490 | 2415293 |
-| `cvfpu.fp32_fma` | 10k | ok | 0.7 | 35 | 1072 |
-| `cvfpu.full` | 200k | ok | 9.0 | 225 | 82290 |
-| `ibex.minimal` | 20k | ok | 1.5 | 59 | 9829 |
-| `ibex.full` | 500k | `RTL0202` | 1.2 | 87 |  |
-| `ita.default` | 500k | ok | 15.8 | 245 | 1311511 |
-| `mempool.minpool` | 1M | ok | 8.4 | 191 | 703877 |
-| `nvdla.top` | 1M | ok | 11.4 | 429 | 136035 |
-| `opope.default` | 500k | ok | 1.5 | 85 | 19526 |
-| `pulp_c910.default` | 1M | ok | 26.2 | 746 | 427664 |
-| `redmule.default` | 5M | ok | 41.4 | 815 | 1165341 |
-| `serial_link.default` | 10k | ok | 0.8 | 37 | 62032 |
-| `snitch_cluster.minimal` | 1M | `WRD0104` | 27.6 | 563 |  |
-| `snitch_cluster.default` | 2M | `WRD0104` | 23.5 | 577 |  |
-| `snitch_cluster.default_latch` | 2M | `WRD0104` | 23.6 | 566 |  |
-| `spatz.default` | 2M | `WRD0104` | 19.9 | 461 |  |
+| `ara.default` | 1M | ok | 93.5 | 1087 | 4857198 |
+| `cheshire.default` | 500k | ok | 55.7 | 965 | 4225889 |
+| `cv32e40p.default` | 20k | ok | 1.5 | 63 | 50113 |
+| `cva6.default` | 200k | ok | 28.7 | 455 | 2415003 |
+| `cvfpu.fp32_fma` | 10k | ok | 0.8 | 35 | 1056 |
+| `cvfpu.full` | 200k | ok | 4.6 | 225 | 82092 |
+| `ibex.minimal` | 20k | ok | 0.9 | 59 | 9806 |
+| `ibex.full` | 500k | ok | 1.7 | 87 | 32219 |
+| `ita.default` | 500k | ok | 15.5 | 333 | 1311495 |
+| `mempool.minpool` | 1M | ok | 12.1 | 212 | 703818 |
+| `nvdla.top` | 1M | ok | 5.4 | 429 | 134526 |
+| `opope.default` | 500k | ok | 1.2 | 85 | 19488 |
+| `pulp_c910.default` | 1M | ok | 17.1 | 747 | 426670 |
+| `redmule.default` | 5M | ok | 37.9 | 820 | 1165307 |
+| `serial_link.default` | 10k | ok | 1.4 | 37 | 62032 |
+| `snitch_cluster.minimal` | 1M | ok | 67.3 | 785 | 4233216 |
+| `snitch_cluster.default` | 2M | ok | 44.5 | 822 | 4260336 |
+| `snitch_cluster.default_latch` | 2M | ok | 61.5 | 787 | 4260413 |
+| `spatz.default` | 2M | ok | 34.9 | 565 | 3286367 |
 | `spi_host.default` | 20k | ok | 1.1 | 72 | 216084 |
 
-15 of 20 elaborate. No `worker_error`, `timeout`, `memory_cap` or `crash`.
-
-First errors:
-
-- `WRD0104`, a combinational cycle, in `snitch__1` (`snitch_cluster.minimal`, `snitch_cluster.default`, `snitch_cluster.default_latch`) and `spatz_controller` (`spatz.default`).
-- `RTL0202`, two continuous assigns to one variable (`icache_data_alert`, from a generate loop) [@ieee1800-2023, clause 6.5]: `ibex.full`.
+20 of 20 elaborate. No `worker_error`, `timeout`, `memory_cap` or `crash`.
 
 ## What would change it
 
