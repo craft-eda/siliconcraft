@@ -71,7 +71,7 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
 
 /// The whole flow text: the front steps of `job` (the library at `sclib`) and the steps of
 /// `bench/flows/synth-area.toml`.
-fn flow_text(job: &Job, sclib: &Path, steps: &str) -> Result<String> {
+pub(crate) fn flow_text(job: &Job, sclib: &Path, steps: &str) -> Result<String> {
     let paths = |v: &[PathBuf]| -> Vec<String> {
         v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
     };
@@ -102,7 +102,7 @@ fn dont_use_set(list: &[String]) -> Result<String> {
 }
 
 /// The cell areas of a Liberty file: the first `area` after each `cell (...)` line.
-fn liberty_areas(lib: &str) -> BTreeMap<String, f64> {
+pub(crate) fn liberty_areas(lib: &str) -> BTreeMap<String, f64> {
     let mut areas = BTreeMap::new();
     let mut current: Option<String> = None;
     for l in lib.lines() {
@@ -140,12 +140,12 @@ fn netlist_area(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<f64> {
 /// Cells, flops, latches, clock gates and area of the design below the top module: a module
 /// that is instantiated N times counts N times (the count of the uniquified or flattened design).
 #[derive(Debug, Default, Clone, PartialEq)]
-struct Totals {
-    cells: u64,
-    flops: u64,
-    latches: u64,
-    clock_gates: u64,
-    area: f64,
+pub(crate) struct Totals {
+    pub(crate) cells: u64,
+    pub(crate) flops: u64,
+    pub(crate) latches: u64,
+    pub(crate) clock_gates: u64,
+    pub(crate) area: f64,
 }
 
 impl Totals {
@@ -163,7 +163,7 @@ impl Totals {
 /// The totals of the design of a hierarchical netlist, from its top (the one module that no
 /// module instantiates). An instance is a line that starts with the name of a module of the
 /// netlist; the modules are summed callee first with an explicit order, no recursion.
-fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals> {
+pub(crate) fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals> {
     // The text of each module, in file order.
     let mut modules: Vec<(String, String)> = Vec::new();
     let mut open: Option<(String, String)> = None;
@@ -188,6 +188,7 @@ fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals>
         }
     }
     let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
+    let name_set: BTreeSet<&str> = names.iter().copied().collect();
     // Own totals and instance counts of the children.
     let mut own: BTreeMap<&str, Totals> = BTreeMap::new();
     let mut children: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
@@ -206,7 +207,7 @@ fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals>
         let kids = children.entry(name).or_default();
         for l in text.lines() {
             let first = l.split_whitespace().next().unwrap_or("");
-            if let Some(kid) = names.iter().find(|n| **n == first) {
+            if let Some(kid) = name_set.get(first) {
                 *kids.entry(kid).or_default() += 1;
             }
         }

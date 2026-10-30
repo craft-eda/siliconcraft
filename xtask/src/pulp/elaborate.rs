@@ -273,11 +273,11 @@ fn cells_of_stat_line(t: &str) -> Option<u64> {
 // ---------------------------------------------------------------------------------------
 // The sweep
 
-fn read(path: &Path) -> Result<String> {
+pub(super) fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
-fn load_average() -> String {
+pub(super) fn load_average() -> String {
     let text = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     text.split_whitespace()
         .take(3)
@@ -285,7 +285,7 @@ fn load_average() -> String {
         .join(" ")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::new(), |mut s, b| {
@@ -294,7 +294,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
     Command::new("git")
         .arg("-C")
         .arg(root)
@@ -306,7 +306,7 @@ fn git(root: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn machine() -> Machine {
+pub(super) fn machine() -> Machine {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let cpu_model = cpuinfo
         .lines()
@@ -481,7 +481,7 @@ fn run_variant(
         Tool::Yosys => yosys_outcome(&read(&log).unwrap_or_default(), exit_ok),
     };
     let status = match (got.killed, got.signal) {
-        (Some(Killed::Timeout), _) => Status::Timeout,
+        (Some(Killed::Timeout | Killed::CpuLimit), _) => Status::Timeout,
         (Some(Killed::MemoryCap), _) => Status::MemoryCap,
         (None, Some(_)) => Status::Crash,
         (None, None) => outcome.status.unwrap_or(Status::Crash),

@@ -42,6 +42,8 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Killed {
     Timeout,
+    /// The tree used its CPU time limit (user plus system time of its processes).
+    CpuLimit,
     MemoryCap,
 }
 
@@ -49,6 +51,8 @@ pub(crate) enum Killed {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub timeout: Duration,
+    /// The limit on the CPU time of the tree, when there is one.
+    pub cpu: Option<Duration>,
     /// The cap on the sampled sum of the resident sets, in KiB.
     pub cap_kib: u64,
 }
@@ -64,6 +68,8 @@ pub(crate) struct Measured {
     /// The signal that ended the command, when one did.
     pub signal: Option<i32>,
     pub wall_s: f64,
+    /// User plus system CPU seconds of every process of the tree that was waited for.
+    pub cpu_s: f64,
     /// `ru_maxrss` of the reaped tree, in KiB: the largest single process.
     pub max_rss_kib: u64,
     /// The largest sum of the resident sets of the tree read in one 100 ms sample, in KiB.
@@ -110,6 +116,29 @@ pub(crate) fn descendants(root: u32, procs: &[(u32, u32)]) -> Vec<u32> {
     }
     out.remove(0);
     out
+}
+
+/// Clock ticks per second of the times in `/proc/<pid>/stat` (`USER_HZ`, 100 on Linux).
+const CLK_TCK: f64 = 100.0;
+
+/// The CPU seconds of `pid` and of the children it has waited for (`utime`, `stime`, `cutime`
+/// and `cstime` of `/proc/<pid>/stat`).
+fn cpu_secs(pid: u32) -> f64 {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return 0.0;
+    };
+    let Some(end) = stat.rfind(')') else {
+        return 0.0;
+    };
+    // After the name: state, ppid, pgrp, session, tty, tpgid, flags, 4 fault counts, then the
+    // four times.
+    let ticks: f64 = stat[end + 1..]
+        .split_whitespace()
+        .skip(11)
+        .take(4)
+        .filter_map(|f| f.parse::<f64>().ok())
+        .sum();
+    ticks / CLK_TCK
 }
 
 /// The resident set of `pid` in KiB.
@@ -194,6 +223,11 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         if killed.is_none() {
             if start.elapsed() >= lim.timeout {
                 killed = Some(Killed::Timeout);
+            } else if lim
+                .cpu
+                .is_some_and(|c| tree.iter().map(|p| cpu_secs(*p)).sum::<f64>() >= c.as_secs_f64())
+            {
+                killed = Some(Killed::CpuLimit);
             } else if rss > lim.cap_kib {
                 killed = Some(Killed::MemoryCap);
             }
@@ -220,12 +254,18 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         Some(WaitStatus::Signaled(_, s, _)) => (None, Some(s as i32)),
         _ => (None, None),
     };
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "seconds and microseconds of a CPU time"
+    )]
+    let secs = |t: nix::sys::time::TimeVal| t.tv_sec() as f64 + t.tv_usec() as f64 / 1e6;
     Ok(Measured {
         killed,
         exit_code,
         signal,
         wall_s: wall.unwrap_or_else(|| start.elapsed()).as_secs_f64(),
         max_rss_kib: u64::try_from(usage.max_rss()).unwrap_or(0),
+        cpu_s: secs(usage.user_time()) + secs(usage.system_time()),
         sampled_peak_kib: sampled,
         leftover,
     })
@@ -257,6 +297,7 @@ mod tests {
     fn lim(secs: u64, cap_kib: u64) -> Limits {
         Limits {
             timeout: Duration::from_secs(secs),
+            cpu: None,
             cap_kib,
         }
     }
@@ -313,6 +354,68 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("log")).unwrap(),
             "hi\n"
+        );
+    }
+
+    // The rusage covers every child of the process, so each measurement has its own test.
+    #[test]
+    fn cpu_time_counts_the_work_of_the_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let busy = measure_tree(
+            sh("i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done"),
+            &tmp.path().join("log"),
+            lim(60, u64::MAX),
+        )
+        .unwrap();
+        assert!(busy.cpu_s > 0.05, "{busy:?}");
+    }
+
+    #[test]
+    fn the_cpu_limit_kills_a_busy_tree_and_not_a_sleeping_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = Limits {
+            cpu: Some(Duration::from_secs(1)),
+            ..lim(60, u64::MAX)
+        };
+        let busy = measure_tree(sh("while :; do :; done"), &tmp.path().join("log"), limit).unwrap();
+        assert_eq!(busy.killed, Some(Killed::CpuLimit), "{busy:?}");
+        assert!(busy.wall_s < 30.0 && busy.cpu_s >= 0.9, "{busy:?}");
+    }
+
+    #[test]
+    fn the_cpu_limit_does_not_kill_a_waiting_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = Limits {
+            cpu: Some(Duration::from_secs(1)),
+            ..lim(60, u64::MAX)
+        };
+        let idle = measure_tree(sh("sleep 3"), &tmp.path().join("log"), limit).unwrap();
+        assert_eq!(idle.killed, None, "{idle:?}");
+        assert_eq!(idle.exit_code, Some(0));
+    }
+
+    #[test]
+    fn cpu_secs_reads_the_four_times() {
+        let me = std::process::id();
+        // Spin until the process has used a tick of CPU time (10 ms).
+        for _ in 0..200_000 {
+            if cpu_secs(me) > 0.0 {
+                break;
+            }
+            std::hint::black_box((0..100_000u64).sum::<u64>());
+        }
+        let t = cpu_secs(me);
+        assert!(t > 0.0 && t < 10_000.0, "{t}");
+        assert_eq!(cpu_secs(u32::MAX), 0.0);
+    }
+
+    #[test]
+    fn cpu_time_does_not_count_waiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idle = measure_tree(sh("sleep 2"), &tmp.path().join("log"), lim(60, u64::MAX)).unwrap();
+        assert!(
+            idle.wall_s >= 2.0 && idle.cpu_s < idle.wall_s / 2.0,
+            "{idle:?}"
         );
     }
 

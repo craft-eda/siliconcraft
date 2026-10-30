@@ -202,23 +202,7 @@ impl Sweep {
     /// Writes the file `<dir>/<target>/<sweep id>.json`; an existing file is an error, so a
     /// result is never rewritten.
     pub(crate) fn write(&self, dir: &Path) -> Result<PathBuf> {
-        let text = self.text()?;
-        let dir = dir.join(&self.target_id);
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("cannot create {}", dir.display()))?;
-        let path = dir.join(format!("{}.json", self.id));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| {
-                format!(
-                    "cannot create {} (results are never rewritten)",
-                    path.display()
-                )
-            })?;
-        std::io::Write::write_all(&mut f, text.as_bytes())?;
-        Ok(path)
+        write_new(dir, &self.target_id, &self.id, &self.text()?)
     }
 
     /// The table of the sweep: one line per variant, then the count per status, error code,
@@ -289,6 +273,26 @@ impl Sweep {
         }
         s
     }
+}
+
+/// Writes `<dir>/<target>/<id>.json`; an existing file is an error, so a result is never
+/// rewritten.
+pub(crate) fn write_new(dir: &Path, target: &str, id: &str, text: &str) -> Result<PathBuf> {
+    let dir = dir.join(target);
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = dir.join(format!("{id}.json"));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| {
+            format!(
+                "cannot create {} (results are never rewritten)",
+                path.display()
+            )
+        })?;
+    std::io::Write::write_all(&mut f, text.as_bytes())?;
+    Ok(path)
 }
 
 /// The UTC time of `secs` since 1970 as `YYYYMMDDTHHMMSSZ` (the civil calendar algorithm of

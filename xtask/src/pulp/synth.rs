@@ -1,0 +1,1209 @@
+//! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
+//!
+//! The flow is the one of `bench synth-area` without the timing and placement legs:
+//! `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`,
+//! `io.read_sdc` (the SDC of the variant, which `synth.map` requires), `synth.map`,
+//! `synth.insert_ties`, `synth.check` and `io.write_verilog`. Each step is one
+//! `sc flow run --from S --to S` that resumes from the run of the step before, and runs under
+//! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
+//! and the time limit of the variant (shared by its steps) and the memory cap kill the whole
+//! tree. The first step that fails ends the variant. Results are tracking only.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
+use super::filelist;
+use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::proctree::{Killed, Measured};
+use super::results::{Machine, RESULTS_DIR, Skipped, Status, utc_stamp, write_new};
+use super::slang_args;
+use crate::ref_synth::{CONFIG, Config};
+use crate::synth_area::{Totals, design_totals, flow_text, liberty_areas};
+
+/// The version of the row layout of a synthesis sweep.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+/// The target (the folder of the result files and the suffix of the sweep id).
+pub(crate) const TARGET_ID: &str = "sc-synth-sky130";
+
+/// The steps after the front steps (`load`, `read`, `elaborate`): path, command.
+const BACK_STEPS: [(&str, &str); 7] = [
+    ("lower", "synth.lower"),
+    ("opt", "synth.logic_opt"),
+    ("constraints", "io.read_sdc"),
+    ("map", "synth.map"),
+    ("ties", "synth.insert_ties"),
+    ("check", "synth.check"),
+    ("verilog", "io.write_verilog"),
+];
+
+/// The steps in order.
+pub(crate) const STEPS: [&str; 10] = [
+    "load",
+    "read",
+    "elaborate",
+    "lower",
+    "opt",
+    "constraints",
+    "map",
+    "ties",
+    "check",
+    "verilog",
+];
+
+/// The wall time limit of a variant as a multiple of its CPU time limit: a backstop for a
+/// variant that waits and does not compute.
+pub(crate) const WALL_FACTOR: u64 = 4;
+
+/// The memory cap of a step in MiB: `explicit`, or the memory of the host divided by `jobs`.
+/// An explicit cap with `jobs` times it above the memory of the host is refused.
+pub(crate) fn resolve_mem_cap(total_mib: u64, jobs: usize, explicit: Option<u64>) -> Result<u64> {
+    let jobs = u64::try_from(jobs.max(1)).unwrap_or(1);
+    match explicit {
+        None => Ok(total_mib / jobs),
+        Some(cap) if cap.saturating_mul(jobs) <= total_mib => Ok(cap),
+        Some(cap) => bail!(
+            "--jobs {jobs} times --mem-cap {} GiB is above the {} GiB of the host; lower one",
+            cap / 1024,
+            total_mib / 1024
+        ),
+    }
+}
+
+/// The options of a sweep.
+pub(crate) struct Options {
+    pub variants: Vec<String>,
+    pub max_cells: u64,
+    pub max_size: String,
+    /// The CPU time limit of a variant; the wall time limit is `WALL_FACTOR` times it.
+    pub cpu_limit_s: u64,
+    /// The memory cap of a step; `None`: the memory of the host divided by `jobs`.
+    pub mem_cap_mib: Option<u64>,
+    /// How many variants run at the same time.
+    pub jobs: usize,
+    pub dry: bool,
+}
+
+/// One step of one variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StepRow {
+    pub step: String,
+    pub status: Status,
+    pub wall_s: f64,
+    pub cpu_s: f64,
+    /// `ru_maxrss` of the tree of the step: the largest resident set of any single process.
+    pub max_rss_mib: u64,
+    /// The largest sum of the resident sets of the tree in one 100 ms sample.
+    pub sampled_peak_mib: u64,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    /// The first error line of the step's output, when it did not end well.
+    pub first_error: Option<String>,
+}
+
+/// One variant through the flow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Row {
+    /// `pulp/<design.variant>`.
+    pub design_id: String,
+    pub cells_estimate: u64,
+    /// `ok`, or the status of the first step that did not end well.
+    pub status: Status,
+    /// The first step that did not end well.
+    pub failed_step: Option<String>,
+    /// Its first error: the diagnostic code and message.
+    pub first_error: Option<String>,
+    /// The diagnostic code of that error.
+    pub error_code: Option<String>,
+    /// Cells, flops, latches, clock gates and area of the written netlist, with every module
+    /// instance counted. Only when the netlist was written.
+    pub cells: Option<u64>,
+    pub flops: Option<u64>,
+    pub latches: Option<u64>,
+    pub clock_gates: Option<u64>,
+    pub area_um2: Option<f64>,
+    pub steps: Vec<StepRow>,
+    /// The sums over the steps, and the largest peaks of any step.
+    pub wall_s: f64,
+    pub cpu_s: f64,
+    pub max_rss_mib: u64,
+    pub sampled_peak_mib: u64,
+    pub loadavg_start: String,
+    pub loadavg_end: String,
+    /// The folder of the logs, relative to the workspace root (under the ignored `out/`).
+    pub log_dir: String,
+}
+
+/// One sweep of the synthesis flow over the corpus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sweep {
+    pub schema_version: u32,
+    #[serde(rename = "sweep_id")]
+    pub id: String,
+    pub target_id: String,
+    pub corpus_version: String,
+    pub corpus_commit: String,
+    pub corpus_path: String,
+    pub siliconcraft_commit: String,
+    pub siliconcraft_dirty: bool,
+    pub flake_lock_sha256: String,
+    /// The worker manifest.
+    pub tool_version: String,
+    /// The library: the Liberty file and the `dont_use` list.
+    pub library: String,
+    pub dont_use: Vec<String>,
+    /// The CPU time limit of one variant (the sum over its steps), the wall time limit
+    /// (a backstop) and the memory cap of a step.
+    pub cpu_limit_s: u64,
+    pub wall_limit_s: u64,
+    pub mem_cap_mib: u64,
+    pub machine: Machine,
+    pub rows: Vec<Row>,
+    pub skipped: Vec<Skipped>,
+    /// The issue of each failure class, `<step>/<code or status>`; written by hand after the
+    /// sweep, empty when the harness writes the file.
+    #[serde(default)]
+    pub issues: BTreeMap<String, u64>,
+}
+
+impl Sweep {
+    /// The JSON text, with a final newline.
+    pub(crate) fn text(&self) -> Result<String> {
+        if self.schema_version != SCHEMA_VERSION {
+            bail!(
+                "synth sweep schema version {} is not {SCHEMA_VERSION}",
+                self.schema_version
+            );
+        }
+        let mut s = serde_json::to_string_pretty(self).context("writing the sweep")?;
+        s.push('\n');
+        Ok(s)
+    }
+
+    /// Parses a result file.
+    #[cfg(test)]
+    pub(crate) fn parse(text: &str) -> Result<Sweep> {
+        let s: Sweep = serde_json::from_str(text).context("parsing a sweep")?;
+        if s.schema_version != SCHEMA_VERSION {
+            bail!(
+                "synth sweep schema version {} is not {SCHEMA_VERSION}",
+                s.schema_version
+            );
+        }
+        Ok(s)
+    }
+
+    /// Writes `<dir>/<target>/<sweep id>.json`; an existing file is an error.
+    pub(crate) fn write(&self, dir: &Path) -> Result<PathBuf> {
+        write_new(dir, &self.target_id, &self.id, &self.text()?)
+    }
+
+    /// One line per variant, then the count per status and per failed step and code.
+    pub(crate) fn summary(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "variant\tstatus\tfailed_step\tcells\tflops\tarea_um2\twall_s\tcpu_s\tmax_rss_mib\tfirst_error"
+        );
+        let num = |v: Option<u64>| v.map_or("-".to_owned(), |v| v.to_string());
+        for r in &self.rows {
+            let _ = writeln!(
+                s,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+                r.design_id,
+                r.status.as_str(),
+                r.failed_step.as_deref().unwrap_or("-"),
+                num(r.cells),
+                num(r.flops),
+                r.area_um2.map_or("-".to_owned(), |a| format!("{a:.0}")),
+                r.wall_s,
+                r.cpu_s,
+                r.max_rss_mib,
+                r.first_error.as_deref().unwrap_or("-")
+            );
+        }
+        for k in &self.skipped {
+            let _ = writeln!(s, "{}\tskipped\t{}", k.design_id, k.reason);
+        }
+        let mut status: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut failed: BTreeMap<String, u64> = BTreeMap::new();
+        for r in &self.rows {
+            *status.entry(r.status.as_str()).or_default() += 1;
+            if let Some(step) = &r.failed_step {
+                let code = r.error_code.as_deref().unwrap_or(r.status.as_str());
+                *failed.entry(format!("{step}/{code}")).or_default() += 1;
+            }
+        }
+        let list = |items: Vec<String>| {
+            if items.is_empty() {
+                "-".to_owned()
+            } else {
+                items.join(", ")
+            }
+        };
+        let _ = writeln!(
+            s,
+            "status: {}",
+            list(status.iter().map(|(k, v)| format!("{k} {v}")).collect())
+        );
+        let _ = writeln!(
+            s,
+            "failed step/code (variants): {}",
+            list(failed.iter().map(|(k, v)| format!("{k} {v}")).collect())
+        );
+        s
+    }
+}
+
+/// The diagnostic code in a word of letters and digits, if it has the shape of one: three or
+/// four capital letters and four digits.
+fn code_of(word: &str) -> Option<&str> {
+    let letters = word.bytes().take_while(u8::is_ascii_uppercase).count();
+    let digits = &word[letters..];
+    ((3..=4).contains(&letters) && digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(word)
+}
+
+/// The first error of the output of `sc flow run`: the first line that names a diagnostic code
+/// and the word `error`, else the last non-empty line. Returns the line and the code.
+pub(crate) fn first_error_of(log: &str) -> (Option<String>, Option<String>) {
+    for l in log.lines() {
+        let t = l.trim();
+        if !t.to_ascii_lowercase().contains("error") {
+            continue;
+        }
+        if let Some(code) = t
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find_map(code_of)
+        {
+            return (Some(short(t)), Some(code.to_owned()));
+        }
+    }
+    let last = log.lines().rev().find(|l| !l.trim().is_empty());
+    (last.map(|l| short(l.trim())), None)
+}
+
+/// The longest message kept as `first_error`.
+const MESSAGE_CHARS: usize = 400;
+
+fn short(s: &str) -> String {
+    match s.char_indices().nth(MESSAGE_CHARS) {
+        Some((i, _)) => format!("{}...", &s[..i]),
+        None => s.to_owned(),
+    }
+}
+
+/// The status of a measured step.
+fn step_status(m: &Measured, log: &str) -> Status {
+    match (m.killed, m.signal, m.exit_code) {
+        (Some(Killed::Timeout | Killed::CpuLimit), _, _) => Status::Timeout,
+        (Some(Killed::MemoryCap), _, _) => Status::MemoryCap,
+        (None, Some(_), _) => Status::Crash,
+        (None, None, Some(0)) => Status::Ok,
+        _ if log
+            .lines()
+            .any(|l| l.contains("WRK") && l.contains("error")) =>
+        {
+            Status::WorkerError
+        }
+        _ => Status::Error,
+    }
+}
+
+/// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
+/// (`synth.map` requires the fact `constraints`).
+fn back_steps(sdc: &Path) -> Result<String> {
+    let mut text = String::new();
+    for (path, command) in BACK_STEPS {
+        let params = if command == "io.write_verilog" {
+            serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "io.read_sdc" {
+            serde_json::json!({"files": [sdc.to_string_lossy()]})
+        } else {
+            serde_json::json!({})
+        };
+        text += &crate::corpus::step_text(path, command, &params)?;
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The `--set` arguments of a variant: the Slang options as knobs and the `dont_use` list.
+fn set_args(v: &Variant, dont_use: &[String]) -> Result<Vec<String>> {
+    let applied = slang_args::translate(&v.slang_args)?;
+    let mut out = Vec::new();
+    for (name, value) in &applied.knobs {
+        out.push("--set".to_owned());
+        out.push(format!("{name}={}", serde_json::to_string(value)?));
+    }
+    out.push("--set".to_owned());
+    out.push(format!(
+        "synth.dont_use={}",
+        serde_json::to_string(dont_use)?
+    ));
+    Ok(out)
+}
+
+/// The command of one step: `sc flow run flow.toml --from S --to S`, resuming from the run
+/// of the step before.
+fn step_argv(sc: &Path, i: usize, sets: &[String]) -> Vec<String> {
+    let mut a = vec![
+        sc.to_string_lossy().into_owned(),
+        "flow".into(),
+        "run".into(),
+        "flow.toml".into(),
+        "--color".into(),
+        "never".into(),
+        "--run-dir".into(),
+        format!("run-{}", STEPS[i]),
+        "--from".into(),
+        STEPS[i].into(),
+        "--to".into(),
+        STEPS[i].into(),
+    ];
+    if i > 0 {
+        a.push("--input-run".into());
+        a.push(format!("run-{}", STEPS[i - 1]));
+    }
+    a.extend(sets.iter().cloned());
+    a
+}
+
+/// Runs `argv` in `work` under `bench corpus measure`.
+fn measure(
+    exe: &Path,
+    work: &Path,
+    limits: (u64, u64),
+    cap_kib: u64,
+    tag: &str,
+    argv: &[String],
+) -> Result<(Measured, String)> {
+    let log = work.join(format!("{tag}.log"));
+    let out = work.join(format!("{tag}.measure.json"));
+    let st = Command::new(exe)
+        .args(["bench", "corpus", "measure", "--timeout"])
+        .arg(limits.0.to_string())
+        .arg("--cpu-limit")
+        .arg(limits.1.to_string())
+        .arg("--cap-kib")
+        .arg(cap_kib.to_string())
+        .arg("--log")
+        .arg(&log)
+        .arg("--out")
+        .arg(&out)
+        .arg("--")
+        .args(argv)
+        .current_dir(work)
+        .status()
+        .context("cannot start `bench corpus measure`")?;
+    let m: Measured = read(&out)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .with_context(|| format!("`bench corpus measure` gave no measurement ({st})"))?;
+    Ok((m, std::fs::read_to_string(&log).unwrap_or_default()))
+}
+
+/// Everything a variant needs from the sweep.
+struct Env<'a> {
+    root: &'a Path,
+    exe: &'a Path,
+    sc: &'a Path,
+    sclib: &'a Path,
+    pkg: &'a Path,
+    logs: &'a Path,
+    dont_use: &'a [String],
+    areas: &'a BTreeMap<String, f64>,
+    o: &'a Options,
+    mem_cap_mib: u64,
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// What ended a variant early: step, status, first error, code.
+type Failure = (String, Status, Option<String>, Option<String>);
+
+/// A step that did not run or did not end well.
+fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
+    let row = StepRow {
+        step: step.to_owned(),
+        status,
+        wall_s: 0.0,
+        cpu_s: 0.0,
+        max_rss_mib: 0,
+        sampled_peak_mib: 0,
+        exit_code: None,
+        signal: None,
+        first_error: Some(why.clone()),
+    };
+    (row, (step.to_owned(), status, Some(why), None))
+}
+
+/// The seconds left of a limit, rounded up, at least 1; `None` when it is spent.
+fn seconds_left(limit_s: u64, spent: f64) -> Option<u64> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds of a positive budget"
+    )]
+    let left = (limit_s as f64 - spent).ceil() as i64;
+    u64::try_from(left).ok().filter(|l| *l > 0)
+}
+
+/// Runs the steps of `v` in `work` until one fails; the rows and the failure. A step whose
+/// limit is spent before it starts is recorded as `timeout` and not started.
+fn run_steps(
+    env: &Env,
+    v: &Variant,
+    work: &Path,
+    sets: &[String],
+) -> (Vec<StepRow>, Option<Failure>) {
+    let cap_kib = env.mem_cap_mib * 1024;
+    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let mut steps: Vec<StepRow> = Vec::new();
+    let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
+    for (i, step) in STEPS.iter().enumerate() {
+        let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
+            let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
+            let (row, fail) = failed_step(step, Status::Timeout, why);
+            steps.push(row);
+            return (steps, Some(fail));
+        };
+        let Some(wall_left) = seconds_left(wall_limit, wall_spent) else {
+            let why = format!("wall limit of {wall_limit} s spent before the step");
+            let (row, fail) = failed_step(step, Status::Timeout, why);
+            steps.push(row);
+            return (steps, Some(fail));
+        };
+        let argv = step_argv(env.sc, i, sets);
+        let (got, log) = match measure(env.exe, work, (wall_left, cpu_left), cap_kib, step, &argv) {
+            Ok(r) => r,
+            Err(e) => {
+                let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+                steps.push(row);
+                return (steps, Some(fail));
+            }
+        };
+        cpu_spent += got.cpu_s;
+        wall_spent += got.wall_s;
+        let status = step_status(&got, &log);
+        let (first_error, code) = match (status, got.killed) {
+            (Status::Ok, _) => (None, None),
+            (Status::Timeout, Some(Killed::CpuLimit)) => {
+                (Some(format!("CPU limit of {} s", env.o.cpu_limit_s)), None)
+            }
+            (Status::Timeout, _) => (Some(format!("wall limit of {wall_limit} s")), None),
+            (Status::MemoryCap, _) => {
+                (Some(format!("memory cap of {} MiB", env.mem_cap_mib)), None)
+            }
+            (Status::Crash, _) if got.signal.is_some() => (
+                Some(format!("ended by signal {}", got.signal.unwrap_or(0))),
+                None,
+            ),
+            _ => first_error_of(&log),
+        };
+        steps.push(StepRow {
+            step: (*step).to_owned(),
+            status,
+            wall_s: round1(got.wall_s),
+            cpu_s: round1(got.cpu_s),
+            max_rss_mib: got.max_rss_kib / 1024,
+            sampled_peak_mib: got.sampled_peak_kib / 1024,
+            exit_code: got.exit_code,
+            signal: got.signal,
+            first_error: first_error.clone(),
+        });
+        println!(
+            "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
+            v.id,
+            status.as_str(),
+            got.wall_s,
+            got.cpu_s,
+            got.max_rss_kib / 1024,
+            first_error.as_deref().unwrap_or("")
+        );
+        if status != Status::Ok {
+            return (steps, Some(((*step).to_owned(), status, first_error, code)));
+        }
+    }
+    (steps, None)
+}
+
+/// The folder of the variant with its flow file, and the `--set` arguments.
+fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
+    let sets = set_args(v, env.dont_use)?;
+    let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
+    let dir = env.pkg.join(family).join("variants").join(name);
+    let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
+    let job = filelist::job(env.pkg, &list, &v.top)?;
+    let work = env.logs.join(&v.id);
+    std::fs::create_dir_all(work.join("out"))?;
+    let sdc = dir.join("asap7/default.sdc");
+    if !sdc.is_file() {
+        bail!("no {}", sdc.display());
+    }
+    let flow = flow_text(&job, env.sclib, &back_steps(&sdc)?)?;
+    std::fs::write(work.join("flow.toml"), flow)?;
+    Ok((work, sets))
+}
+
+/// The netlist totals of a finished flow.
+fn netlist_totals(env: &Env, work: &Path) -> Result<Totals> {
+    let text =
+        std::fs::read_to_string(work.join("out/netlist.v")).context("the flow wrote no netlist")?;
+    design_totals(&text, env.areas)
+}
+
+/// Runs one variant through the steps and makes its row. A harness error (the file list, the
+/// constraint file, the process measurement, the netlist) is a failed row of the step it hit,
+/// never an error of the sweep.
+fn run_variant(env: &Env, v: &Variant) -> Row {
+    println!("{}: run ({} cells)", v.id, v.size);
+    let load_start = load_average();
+    let work = env.logs.join(&v.id);
+    let (steps, failed, totals) = match prepare(env, v) {
+        Err(e) => {
+            let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
+            (vec![row], Some(fail), None)
+        }
+        Ok((_, sets)) => {
+            let (mut steps, failed) = run_steps(env, v, &work, &sets);
+            if failed.is_some() {
+                (steps, failed, None)
+            } else {
+                match netlist_totals(env, &work) {
+                    Ok(t) => (steps, None, Some(t)),
+                    Err(e) => {
+                        let (row, fail) = failed_step("netlist", Status::Error, format!("{e:#}"));
+                        steps.push(row);
+                        (steps, Some(fail), None)
+                    }
+                }
+            }
+        }
+    };
+    // The checkpoints and the netlist are large; the logs stay.
+    for entry in std::fs::read_dir(&work).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir_all(work.join("out"));
+    let sum: Option<&Totals> = totals.as_ref();
+    let (status, failed_step, first_error, error_code) = match failed {
+        Some((step, status, error, code)) => (status, Some(step), error, code),
+        None => (Status::Ok, None, None, None),
+    };
+    Row {
+        design_id: format!("pulp/{}", v.id),
+        cells_estimate: v.cells,
+        status,
+        failed_step,
+        first_error,
+        error_code,
+        cells: sum.map(|x| x.cells),
+        flops: sum.map(|x| x.flops),
+        latches: sum.map(|x| x.latches),
+        clock_gates: sum.map(|x| x.clock_gates),
+        area_um2: sum.map(|x| (x.area * 100.0).round() / 100.0),
+        wall_s: round1(steps.iter().map(|s| s.wall_s).sum()),
+        cpu_s: round1(steps.iter().map(|s| s.cpu_s).sum()),
+        max_rss_mib: steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
+        sampled_peak_mib: steps.iter().map(|s| s.sampled_peak_mib).max().unwrap_or(0),
+        steps,
+        loadavg_start: load_start,
+        loadavg_end: load_average(),
+        log_dir: work
+            .strip_prefix(env.root)
+            .unwrap_or(&work)
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+/// Runs `f(0)` to `f(count - 1)`, `jobs` at a time, and calls `done` with each result as it
+/// finishes; the results are in index order.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the threads only wait for independent processes; the rows are put back in index order"
+)]
+fn run_parallel<T: Send>(
+    count: usize,
+    jobs: usize,
+    f: impl Fn(usize) -> T + Sync,
+    done: impl Fn(&T) + Sync,
+) -> Vec<T> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let slots: Mutex<Vec<Option<T>>> = Mutex::new((0..count).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.clamp(1, count.max(1)) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= count {
+                        break;
+                    }
+                    let r = f(i);
+                    done(&r);
+                    if let Ok(mut g) = slots.lock() {
+                        g[i] = Some(r);
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .map(|v| v.into_iter().flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Runs the sweep and writes the result file.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the sweep id is the UTC start time"
+)]
+pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+    let pkg = super::package()?;
+    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    if generate(&pkg)? != m {
+        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+    }
+    let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
+    for s in &skipped {
+        println!("skip {}: {}", s.design_id, s.reason);
+    }
+    let workers = std::env::var("SC_WORKERS")
+        .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
+    let cfg: Config =
+        toml::from_str(&read(&root.join(CONFIG))?).with_context(|| format!("bad {CONFIG}"))?;
+    let dont_use = cfg
+        .library
+        .get("sky130_hd")
+        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?
+        .dont_use
+        .clone();
+    let sc = crate::ref_designs::sc_binary(root)?;
+    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let areas = liberty_areas(&std::fs::read_to_string(
+        hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+    )?);
+    let version = read(&pkg.join("VERSION"))?.trim().to_owned();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let sweep_id = format!("{}-{TARGET_ID}", utc_stamp(secs));
+    let logs = root.join("out/corpus/pulp").join(&sweep_id);
+    std::fs::create_dir_all(&logs)?;
+    let exe = std::env::current_exe().context("the xtask binary")?;
+    let machine = machine();
+    let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
+    let env = Env {
+        mem_cap_mib,
+        root,
+        exe: &exe,
+        sc: &sc,
+        sclib: &sclib,
+        pkg: &pkg,
+        logs: &logs,
+        dont_use: &dont_use,
+        areas: &areas,
+        o,
+    };
+    // Each finished row is also appended to `rows.jsonl`, so a sweep that dies keeps them.
+    let partial = logs.join("rows.jsonl");
+    let rows = run_parallel(
+        variants.len(),
+        o.jobs,
+        |i| run_variant(&env, variants[i]),
+        |row| {
+            use std::io::Write as _;
+            if let (Ok(line), Ok(mut f)) = (
+                serde_json::to_string(row),
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&partial),
+            ) {
+                let _ = writeln!(f, "{line}");
+            }
+        },
+    );
+    let dirty = !git(root, &["status", "--porcelain"]).is_empty();
+    let sweep = Sweep {
+        schema_version: SCHEMA_VERSION,
+        id: sweep_id,
+        target_id: TARGET_ID.to_owned(),
+        corpus_version: version,
+        corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        corpus_path: pkg.to_string_lossy().into_owned(),
+        siliconcraft_commit: git(root, &["rev-parse", "HEAD"]),
+        siliconcraft_dirty: dirty,
+        flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
+        tool_version: format!("workers {workers}"),
+        library: "sky130_fd_sc_hd__tt_025C_1v80".to_owned(),
+        dont_use,
+        cpu_limit_s: o.cpu_limit_s,
+        wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
+        mem_cap_mib,
+        machine,
+        rows,
+        skipped,
+        issues: BTreeMap::new(),
+    };
+    print!("\n{}", sweep.summary());
+    if !o.dry {
+        let path = sweep.write(&root.join(RESULTS_DIR))?;
+        println!(
+            "wrote {}",
+            path.strip_prefix(root).unwrap_or(&path).display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, status: Status) -> StepRow {
+        StepRow {
+            step: name.into(),
+            status,
+            wall_s: 1.5,
+            cpu_s: 1.2,
+            max_rss_mib: 100,
+            sampled_peak_mib: 120,
+            exit_code: Some(i32::from(status != Status::Ok)),
+            signal: None,
+            first_error: None,
+        }
+    }
+
+    fn row(id: &str, failed: Option<(&str, Status, &str)>) -> Row {
+        let ok = failed.is_none();
+        Row {
+            design_id: format!("pulp/{id}"),
+            cells_estimate: 20_000,
+            status: failed.map_or(Status::Ok, |f| f.1),
+            failed_step: failed.map(|f| f.0.to_owned()),
+            first_error: failed.map(|f| format!("{} message", f.2)),
+            error_code: failed.map(|f| f.2.to_owned()),
+            cells: ok.then_some(1000),
+            flops: ok.then_some(100),
+            latches: ok.then_some(0),
+            clock_gates: ok.then_some(0),
+            area_um2: ok.then_some(5000.5),
+            steps: vec![step("load", Status::Ok)],
+            wall_s: 3.0,
+            cpu_s: 2.5,
+            max_rss_mib: 100,
+            sampled_peak_mib: 120,
+            loadavg_start: "1.00 2.00 3.00".into(),
+            loadavg_end: "1.10 2.00 3.00".into(),
+            log_dir: "out/corpus/pulp/x/a.x".into(),
+        }
+    }
+
+    fn sweep() -> Sweep {
+        Sweep {
+            schema_version: SCHEMA_VERSION,
+            id: "20261030T120000Z-sc-synth-sky130".into(),
+            target_id: TARGET_ID.into(),
+            corpus_version: "v0.1.0".into(),
+            corpus_commit: "03d3".into(),
+            corpus_path: "/nix/store/x".into(),
+            siliconcraft_commit: "abc".into(),
+            siliconcraft_dirty: false,
+            flake_lock_sha256: "f".into(),
+            tool_version: "workers w".into(),
+            library: "sky130".into(),
+            dont_use: vec!["x".into()],
+            cpu_limit_s: 1800,
+            wall_limit_s: 7200,
+            mem_cap_mib: 24_576,
+            machine: Machine {
+                host_id: "0123456789abcdef".into(),
+                cpu_model: "cpu".into(),
+                cores: 16,
+                mem_total_mib: 1024,
+                kernel: "6.12".into(),
+            },
+            rows: vec![
+                row("a.x", None),
+                row("b.y", Some(("map", Status::Error, "MAP0001"))),
+                row("c.z", Some(("map", Status::Timeout, "MAP0001"))),
+            ],
+            skipped: vec![Skipped {
+                design_id: "pulp/d.w".into(),
+                reason: "100M cells is above --max-size 5M".into(),
+            }],
+            issues: BTreeMap::from([("map/MAP0001".to_owned(), 7)]),
+        }
+    }
+
+    #[test]
+    fn the_file_round_trips_and_refuses_another_version() {
+        let s = sweep();
+        let text = s.text().unwrap();
+        assert_eq!(Sweep::parse(&text).unwrap(), s);
+        assert!(text.contains("\"failed_step\": \"map\""), "{text}");
+        assert!(text.contains("\"map/MAP0001\": 7"), "{text}");
+        let old = text.replacen("\"schema_version\": 1", "\"schema_version\": 2", 1);
+        assert_eq!(
+            Sweep::parse(&old).unwrap_err().to_string(),
+            "synth sweep schema version 2 is not 1"
+        );
+        let bad = text.replacen("\"cpu_s\"", "\"cpu\"", 1);
+        assert!(Sweep::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn a_result_file_is_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = sweep().write(tmp.path()).unwrap();
+        assert_eq!(
+            p,
+            tmp.path()
+                .join("sc-synth-sky130/20261030T120000Z-sc-synth-sky130.json")
+        );
+        let e = sweep().write(tmp.path()).unwrap_err();
+        assert!(e.to_string().contains("results are never rewritten"), "{e}");
+    }
+
+    #[test]
+    fn the_summary_counts_the_failed_step_and_code() {
+        let s = sweep().summary();
+        assert!(
+            s.contains("pulp/a.x\tok\t-\t1000\t100\t5000\t3.0\t2.5\t100\t-\n"),
+            "{s}"
+        );
+        assert!(
+            s.contains("pulp/b.y\terror\tmap\t-\t-\t-\t3.0\t2.5\t100\tMAP0001 message\n"),
+            "{s}"
+        );
+        assert!(s.contains("status: error 1, ok 1, timeout 1\n"), "{s}");
+        assert!(
+            s.contains("failed step/code (variants): map/MAP0001 2\n"),
+            "{s}"
+        );
+        assert!(s.contains("pulp/d.w\tskipped\t"), "{s}");
+    }
+
+    #[test]
+    fn the_first_error_is_the_first_line_with_a_code_and_the_word_error() {
+        let log = "run: starting\nwarning MAP0002: only a warning\n\
+                   error[MAP0101]: cell has no match\n   at x\nerror MAP0102: later\n";
+        let (line, code) = first_error_of(log);
+        assert_eq!(code.as_deref(), Some("MAP0101"));
+        assert_eq!(line.as_deref(), Some("error[MAP0101]: cell has no match"));
+        // The step line and the failed-step line carry no code.
+        assert_eq!(first_error_of("step map: failed\n").1, None);
+        // No coded error: the last non-empty line, without a code.
+        let (line, code) = first_error_of("a\nthread panicked at x\n\n");
+        assert_eq!(
+            (line.as_deref(), code),
+            (Some("thread panicked at x"), None)
+        );
+        assert_eq!(code_of("RTL0202"), Some("RTL0202"));
+        assert_eq!(code_of("WRD0104"), Some("WRD0104"));
+        assert_eq!(code_of("AB0001"), None);
+        assert_eq!(code_of("RTL02021"), None);
+    }
+
+    #[test]
+    fn the_status_of_a_step_follows_the_measurement() {
+        let m = |killed, signal, exit_code| Measured {
+            killed,
+            exit_code,
+            signal,
+            wall_s: 1.0,
+            cpu_s: 1.0,
+            max_rss_kib: 1,
+            sampled_peak_kib: 1,
+            leftover: 0,
+        };
+        assert_eq!(step_status(&m(None, None, Some(0)), ""), Status::Ok);
+        assert_eq!(step_status(&m(None, None, Some(1)), ""), Status::Error);
+        assert_eq!(
+            step_status(&m(None, None, Some(1)), "error WRK0001: died"),
+            Status::WorkerError
+        );
+        assert_eq!(step_status(&m(None, Some(11), None), ""), Status::Crash);
+        assert_eq!(
+            step_status(&m(Some(Killed::Timeout), Some(9), None), ""),
+            Status::Timeout
+        );
+        assert_eq!(
+            step_status(&m(Some(Killed::MemoryCap), Some(9), None), ""),
+            Status::MemoryCap
+        );
+    }
+
+    #[test]
+    fn the_recorded_sweeps_parse_and_name_their_failure_classes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bench/results/corpus/pulp/sc-synth-sky130");
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let s = Sweep::parse(&text).unwrap();
+            assert_eq!(format!("{}.json", s.id), e.file_name().to_string_lossy());
+            assert_eq!(s.text().unwrap(), text, "{}", e.path().display());
+            let mut used = std::collections::BTreeSet::new();
+            for r in &s.rows {
+                if let Some(step) = &r.failed_step {
+                    let class = format!(
+                        "{step}/{}",
+                        r.error_code.as_deref().unwrap_or(r.status.as_str())
+                    );
+                    assert!(
+                        s.issues.contains_key(&class),
+                        "{} has no issue for {class}",
+                        r.design_id
+                    );
+                    used.insert(class);
+                    assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
+                } else {
+                    assert_eq!(r.steps.len(), STEPS.len(), "{}", r.design_id);
+                    assert!(r.cells.is_some() && r.area_um2.is_some(), "{}", r.design_id);
+                }
+            }
+            for key in s.issues.keys() {
+                assert!(
+                    used.contains(key) || KNOWN_ISSUE_KEYS.contains(&key.as_str()),
+                    "the issue key {key} is used by no row and is not a known note"
+                );
+            }
+            n += 1;
+        }
+        assert!(n >= 1);
+    }
+
+    /// Keys of `issues` that are not a failure class of a row: findings of the flow on a
+    /// step that passed.
+    const KNOWN_ISSUE_KEYS: [&str; 1] = ["constraints/foreign-driving-cell"];
+
+    #[test]
+    fn the_issue_check_rejects_a_stale_key() {
+        // The same rule as above on a made-up map: a key that no row has fails.
+        let used = std::collections::BTreeSet::from(["opt/timeout".to_owned()]);
+        let ok = |k: &str| used.contains(k) || KNOWN_ISSUE_KEYS.contains(&k);
+        assert!(ok("opt/timeout") && ok("constraints/foreign-driving-cell"));
+        assert!(!ok("map/SYN0405"));
+    }
+
+    fn broken_variant(id: &str) -> Variant {
+        Variant {
+            id: id.into(),
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: "20k".into(),
+            cells: 20_000,
+            period: "1.0 ns".into(),
+            asap7_period_ps: None,
+            technologies: vec![],
+            slang_args: vec![],
+            macros: vec![],
+            targets: vec!["elaborate".into()],
+        }
+    }
+
+    #[test]
+    fn a_harness_error_is_a_failed_row_and_the_other_rows_survive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        // a.nofilelist: no file list. b.nosdc: a file list, no constraint file.
+        // c.nosc: everything, but the tools do not exist.
+        for (fam, name, sdc) in [("b", "nosdc", false), ("c", "nosc", true)] {
+            let dir = pkg.join(fam).join("variants").join(name);
+            std::fs::create_dir_all(dir.join("asap7")).unwrap();
+            std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+            std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
+            if sdc {
+                std::fs::write(dir.join("asap7/default.sdc"), "").unwrap();
+            }
+        }
+        let logs = tmp.path().join("logs");
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: Some(1024),
+            jobs: 2,
+            dry: true,
+        };
+        let areas = BTreeMap::new();
+        let env = Env {
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclib: Path::new("/nonexistent/lib.sclib"),
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+        };
+        let vs = [
+            broken_variant("a.nofilelist"),
+            broken_variant("b.nosdc"),
+            broken_variant("c.nosc"),
+        ];
+        let seen = std::sync::Mutex::new(Vec::new());
+        let rows = run_parallel(
+            vs.len(),
+            2,
+            |i| run_variant(&env, &vs[i]),
+            |r| seen.lock().unwrap().push(r.design_id.clone()),
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        let got: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.design_id.as_str(), r.failed_step.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("pulp/a.nofilelist", Some("setup")),
+                ("pulp/b.nosdc", Some("setup")),
+                ("pulp/c.nosc", Some("load")),
+            ]
+        );
+        assert!(rows.iter().all(|r| r.status == Status::Error));
+        assert!(
+            rows[0]
+                .first_error
+                .as_deref()
+                .unwrap()
+                .contains("filelist.f")
+        );
+        assert!(
+            rows[1]
+                .first_error
+                .as_deref()
+                .unwrap()
+                .contains("asap7/default.sdc")
+        );
+        assert!(
+            rows[2].first_error.as_deref().unwrap().contains("measure"),
+            "{:?}",
+            rows[2].first_error
+        );
+        assert_eq!(rows[2].steps.len(), 1);
+    }
+
+    #[test]
+    fn a_spent_budget_is_a_timeout_without_starting_the_step() {
+        assert_eq!(seconds_left(100, 0.0), Some(100));
+        assert_eq!(seconds_left(100, 99.2), Some(1));
+        assert_eq!(seconds_left(100, 100.0), None);
+        assert_eq!(seconds_left(100, 250.0), None);
+        let (row, fail) = failed_step("opt", Status::Timeout, "CPU limit of 100 s spent".into());
+        assert_eq!(
+            (row.status, row.wall_s, row.cpu_s),
+            (Status::Timeout, 0.0, 0.0)
+        );
+        assert_eq!(fail.0, "opt");
+        assert_eq!(fail.2.as_deref(), Some("CPU limit of 100 s spent"));
+    }
+
+    #[test]
+    fn jobs_times_the_cap_must_fit_the_host() {
+        // 64 GiB host: the default is the share of each job.
+        assert_eq!(resolve_mem_cap(65_536, 4, None).unwrap(), 16_384);
+        assert_eq!(resolve_mem_cap(65_536, 1, None).unwrap(), 65_536);
+        assert_eq!(resolve_mem_cap(65_536, 4, Some(16_384)).unwrap(), 16_384);
+        let e = resolve_mem_cap(65_536, 4, Some(24_576)).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--jobs 4 times --mem-cap 24 GiB is above the 64 GiB of the host; lower one"
+        );
+    }
+
+    #[test]
+    fn variants_run_in_parallel_and_come_back_in_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let out = run_parallel(
+            8,
+            3,
+            |i| {
+                let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40 - 4 * i as u64));
+                now.fetch_sub(1, Ordering::SeqCst);
+                i * 10
+            },
+            |_| {},
+        );
+        assert_eq!(out, [0, 10, 20, 30, 40, 50, 60, 70]);
+        let peak = peak.load(Ordering::SeqCst);
+        assert!((2..=3).contains(&peak), "peak {peak}");
+        assert_eq!(run_parallel(0, 4, |i| i, |_| {}), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn steps_resume_from_the_step_before() {
+        let sc = Path::new("/bin/sc");
+        let first = step_argv(sc, 0, &[]);
+        assert!(!first.contains(&"--input-run".to_owned()));
+        let third = step_argv(sc, 3, &["--set".into(), "a=1".into()]);
+        let at = |k: &str| third.iter().position(|a| a == k).unwrap();
+        assert_eq!(third[at("--from") + 1], "lower");
+        assert_eq!(third[at("--to") + 1], "lower");
+        assert_eq!(third[at("--input-run") + 1], "run-elaborate");
+        assert_eq!(third[at("--run-dir") + 1], "run-lower");
+        assert_eq!(third.last().map(String::as_str), Some("a=1"));
+    }
+
+    #[test]
+    fn the_flow_has_every_step_once_in_order() {
+        let job = crate::corpus::Job {
+            sources: vec![PathBuf::from("/a.sv")],
+            headers: vec![],
+            include_dirs: vec![],
+            defines: vec![],
+            roots: vec![],
+            unit: "single".into(),
+            top: vec!["t".into()],
+            parameters: vec![],
+            knobs: vec![],
+            library: None,
+        };
+        let text = flow_text(
+            &job,
+            Path::new("/l.sclib"),
+            &back_steps(Path::new("/c.sdc")).unwrap(),
+        )
+        .unwrap();
+        let paths: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("path = \""))
+            .map(|l| l.trim_end_matches('"'))
+            .collect();
+        assert_eq!(paths, STEPS);
+        assert!(text.contains("command = \"io.write_verilog\""), "{text}");
+        assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
+    }
+}
