@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception. Owns worker processes: pinned external binaries that run one job per process. Pins and the manifest (`pin.rs`), the request and response exchange with budgets (`exchange.rs`), the runner (`run.rs`), the knobs (`knobs.rs`) and the codes (`codes.rs`). The `sc-test-worker` binary serves the tests.
+Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception. Owns worker processes: pinned external binaries that run one job per process. Pins and the manifest (`pin.rs`), the request and response exchange with budgets (`exchange.rs`), the runner (`run.rs`), process supervision (`proc.rs`), the knobs (`knobs.rs`) and the codes (`codes.rs`). The `sc-test-worker` binary serves the tests.
 
 - Depends on `sc-api`, `sc-kernel`, `blake3`, `rustix`, `serde` and `serde_json`.
 - Codes use the prefix `WRK`, in `CODES`.
@@ -16,6 +16,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - Budgets are semantic and placed by the exchange. Running out of one is `Outcome::Exhausted`, not an error. This crate never invents a budget.
 - The hang guard is wall-clock time and non-semantic. It fails the step (`WRK0103`) and never reaches a result.
 - Cancellation is polled. A cancelled job kills the process group and returns `KRN0003`.
+- `proc.rs` is the one place that starts and watches a child: `Process` (own process group, killed on drop) and `watch` (wall limit, memory cap over the group by `/proc`, cancellation). `run.rs` and the equivalence `Runner` in `sc-app` both use it; `pin::digest_file` is the shared digest check.
 - Names of workers, tasks, files and outputs use only `A-Za-z0-9._-` and are not `.` or `..`.
 
 ## Recurring mistakes

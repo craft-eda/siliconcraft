@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
@@ -18,12 +18,10 @@ use crate::codes;
 use crate::exchange::{Budgets, Exchange, Outcome, Request, Response, STREAM_LIMIT};
 use crate::knobs::WorkerKnobs;
 use crate::pin::{Workers, base, valid_name};
+use crate::proc::{Process, Watch, Watched, watch};
 
 /// How many bytes of standard error a failure carries.
 const STDERR_TAIL: usize = 4096;
-
-/// How often the runner looks at the worker, the job and the clock.
-const POLL: Duration = Duration::from_millis(10);
 
 /// The wall-clock limits of a worker job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,101 +211,47 @@ fn with_context(d: Diagnostic, dir: &Path, scratch: &Path) -> Diagnostic {
 ///
 /// The hang guard is the only use of wall-clock time here. It fails the step and never
 /// reaches a result.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "hang guard: wall-clock time fails the step and never reaches results"
-)]
-fn wait(running: &mut Running, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
-    let start = std::time::Instant::now();
+fn wait(running: &mut Process, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
+    let limits = Watch {
+        job: env.job,
+        wall: env.limits.hang_guard,
+        memory_bytes: None,
+    };
     let io = |e: std::io::Error| {
         Diagnostic::new(
             codes::CANNOT_START,
             format!("worker `{name}` wait failed: {e}"),
         )
     };
-    loop {
-        if let Some(status) = running.child.try_wait().map_err(io)? {
-            running.ended = true;
-            return Ok(status);
-        }
-        if let Err(cancelled) = env.job.check() {
-            running.kill();
-            return Err(cancelled);
-        }
-        if start.elapsed() >= env.limits.hang_guard {
-            running.kill();
-            return Err(Diagnostic::new(
-                codes::HANG_GUARD,
-                format!(
-                    "worker `{name}` ran longer than the hang guard of {} s and was killed",
-                    env.limits.hang_guard.as_secs_f64()
-                ),
-            ));
-        }
-        std::thread::sleep(POLL);
+    match watch(running, &limits).map_err(io)?.ended {
+        Watched::Exited(status) => Ok(status),
+        Watched::Cancelled(cancelled) => Err(*cancelled),
+        Watched::TimedOut | Watched::OverMemory => Err(Diagnostic::new(
+            codes::HANG_GUARD,
+            format!(
+                "worker `{name}` ran longer than the hang guard of {} s and was killed",
+                env.limits.hang_guard.as_secs_f64()
+            ),
+        )),
     }
 }
 
-/// Owns the worker process. Dropping it kills the worker's whole process group and reaps
-/// the worker, unless it already ended. This covers early returns and panics.
-struct Running {
-    child: Child,
-    ended: bool,
-}
-
-impl Running {
-    /// Sends SIGKILL to the process group (the worker and its children) and reaps the worker.
-    fn kill(&mut self) {
-        if self.ended {
-            return;
-        }
-        if let Some(pid) = i32::try_from(self.child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.ended = true;
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
-fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Running, Diagnostic> {
+fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Process, Diagnostic> {
     let open = |e: std::io::Error, f: &str| dir_error("job file", &rel_dir(dir).join(f), &e);
-    let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, "stdin"))?;
     let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, "stdout"))?;
     let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, "stderr"))?;
-    Command::new(pin_path)
-        .args(args)
-        .current_dir(dir)
-        .process_group(0)
-        .env_clear()
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .stdin(Stdio::from(stdin))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .map(|child| Running {
-            child,
-            ended: false,
-        })
-        .map_err(|e| {
-            Diagnostic::new(
-                codes::CANNOT_START,
-                format!(
-                    "worker `{name}` cannot start (binary {}): {e}",
-                    base(pin_path)
-                ),
-            )
-        })
+    let stdin = dir.join("stdin");
+    // A missing input file is a job-directory error, not a start error.
+    File::open(&stdin).map_err(|e| open(e, "stdin"))?;
+    Process::spawn(pin_path, args, dir, Some(&stdin), stdout, stderr).map_err(|e| {
+        Diagnostic::new(
+            codes::CANNOT_START,
+            format!(
+                "worker `{name}` cannot start (binary {}): {e}",
+                base(pin_path)
+            ),
+        )
+    })
 }
 
 /// What [`read_capped`] found.

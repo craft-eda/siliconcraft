@@ -57,6 +57,17 @@ fn is_digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The blake3 digest of the file at `path`, as 64 lower-case hex digits. Pin checks outside
+/// this crate (the equivalence tools) compare against it.
+///
+/// # Errors
+///
+/// The error of the operating system when the file cannot be read.
+pub fn digest_file(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
 /// The set of pinned workers.
 ///
 /// The digest of a binary is checked once per set, before its first start. Clones share
@@ -168,7 +179,7 @@ impl Workers {
         if self.is_verified(name) {
             return Ok(pin);
         }
-        let bytes = std::fs::read(&pin.path).map_err(|e| {
+        let digest = digest_file(&pin.path).map_err(|e| {
             Diagnostic::new(
                 codes::CANNOT_START,
                 format!(
@@ -177,7 +188,7 @@ impl Workers {
                 ),
             )
         })?;
-        if blake3::hash(&bytes).to_hex().as_str() != pin.blake3 {
+        if digest != pin.blake3 {
             return Err(Diagnostic::new(
                 codes::DIGEST_MISMATCH,
                 format!(
