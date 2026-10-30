@@ -2572,3 +2572,5 @@ fn a_path_through_one_instance_several_times_settles_in_the_harness() {
     assert_eq!(run(&l, &[("a", 0)])["o"], 0);
     assert_eq!(run(&l, &[("a", 1)])["o"], 0b1110);
 }
+
+mod konst;

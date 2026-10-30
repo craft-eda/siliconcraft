@@ -5,8 +5,9 @@
 //!
 //! 1. [`Drivers::plan`] collects the bits that each unit writes. A constant select writes its
 //!    range, a computed start or a whole variable writes the whole variable. Two units that
-//!    write the same bits are `RTL0202`. Each variable is cut at every range boundary, so a
-//!    piece of it has at most one driver.
+//!    write the same bits are `RTL0202`, unless they are continuous drivers of a variable that
+//!    write the same range with the same defined constant (`RTL0265`). Each variable is cut at
+//!    every range boundary, so a piece of it has at most one driver.
 //! 2. Every unit is lowered in exchange order. A read of a variable is the `concat` of one
 //!    `word.dontcare` placeholder per piece it covers, made when the piece is first read.
 //!    [`Drivers::drive`] gives the pieces of a write their values.
@@ -25,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::{Code, Diagnostic};
 use sc_word::{Bits, OpId, OpSpec, SrcSpan, ValueId};
 
-use super::expr::expr;
+use super::expr::{expr, parse_hex};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::proc::ProcUnit;
@@ -33,9 +34,9 @@ use super::tristate;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
     RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
-    RTL0261, WIDTH_RULE,
+    RTL0261, RTL0265, WIDTH_RULE,
 };
-use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
+use crate::exchange::model::{ConvKind, Exchange, Expr, Module, PortDir, Span, Type, Var, VarKind};
 
 /// What drives some bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,16 @@ struct Unit {
     why: Option<String>,
     /// The right side of a continuous assignment or a net declaration assignment.
     rhs: Option<u32>,
+    /// For a continuous assignment to one fixed range of a variable: the variable, the range
+    /// `[lo, hi)` and the right side. Only the drivers that overlap another need its constant.
+    konst_src: Option<(u32, u32, u32, u32)>,
+    /// The bits of the right side, least significant first, found when a conflict needs them:
+    /// `Some(None)` when it is not a defined constant.
+    #[allow(
+        clippy::option_option,
+        reason = "not evaluated yet, not a constant, or the bits"
+    )]
+    konst: Option<Option<Vec<bool>>>,
 }
 
 /// A range of one variable that has at most one driver.
@@ -210,6 +221,132 @@ pub(crate) struct Drivers<'a> {
     merged_ops: Vec<OpId>,
     /// The bits of each placeholder that `proc::fold_bits` has followed to constants.
     pub(super) folded: BTreeMap<ValueId, Bits>,
+    /// The groups of continuous drivers of one constant that are merged (`RTL0265`).
+    const_merges: Vec<ConstMerge>,
+}
+
+/// Continuous drivers of one variable that write the same range with the same constant.
+struct ConstMerge {
+    var: u32,
+    lo: u32,
+    hi: u32,
+    /// The drivers, ascending.
+    units: Vec<u32>,
+}
+
+/// Work counters of the constant merge, read by the scaling test.
+pub(crate) mod counters {
+    #[cfg(test)]
+    use std::cell::Cell;
+
+    #[cfg(test)]
+    thread_local! {
+        /// Constants evaluated and group members recorded on this thread.
+        pub(crate) static WORK: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    /// One constant evaluated.
+    pub(super) fn bump_const() {
+        #[cfg(test)]
+        WORK.with(|w| w.set((w.get().0 + 1, w.get().1)));
+    }
+
+    /// `n` group members recorded.
+    pub(super) fn bump_group(n: u64) {
+        #[cfg(test)]
+        WORK.with(|w| w.set((w.get().0, w.get().1 + n)));
+        #[cfg(not(test))]
+        let _ = n;
+    }
+}
+
+/// The width and the sign of a packed type of the exchange.
+fn packed_type(cx: &Cx<'_>, ty: u32) -> Option<(usize, bool)> {
+    match cx.ex.types.get(ty as usize)? {
+        Type::Bits { width, signed, .. } => Some((*width as usize, *signed)),
+        _ => None,
+    }
+}
+
+/// The bits, least significant first, of the expression `e` when it is a constant without x or
+/// z bits: a constant, a concatenation or replication of such, or a conversion of one. `None`
+/// for every other expression, and for a constant with an x or z bit, whose meaning differs.
+/// The walk uses a worklist, not recursion.
+fn const_bits(cx: &Cx<'_>, e: u32) -> Option<Vec<bool>> {
+    let kids = |x: &Expr| -> Vec<u32> {
+        match x {
+            Expr::Concat { items, .. } => items.clone(),
+            Expr::Repl { a, .. } | Expr::Conv { a, .. } => vec![*a],
+            _ => Vec::new(),
+        }
+    };
+    let mut order: Vec<u32> = Vec::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut work = vec![e];
+    while let Some(i) = work.pop() {
+        if !seen.insert(i) {
+            continue;
+        }
+        order.push(i);
+        work.extend(kids(cx.md.exprs.get(i as usize)?));
+    }
+    order.sort_unstable();
+    let mut done: BTreeMap<u32, (Vec<bool>, bool)> = BTreeMap::new();
+    for i in order {
+        let x = cx.md.exprs.get(i as usize)?;
+        let bits: Vec<bool> = match x {
+            Expr::Const {
+                value, x, z, ty, ..
+            } => {
+                let (width, _) = packed_type(cx, *ty)?;
+                if x != "0" || z != "0" {
+                    return None;
+                }
+                let words = parse_hex(value, u32::try_from(width).ok()?)?;
+                (0..width)
+                    .map(|i| words.get(i / 32).is_some_and(|w| w >> (i % 32) & 1 == 1))
+                    .collect()
+            }
+            Expr::Concat { items, ty, .. } => {
+                let mut bits = Vec::new();
+                for it in items.iter().rev() {
+                    bits.extend(&done.get(it)?.0);
+                }
+                (bits.len() == packed_type(cx, *ty)?.0).then_some(bits)?
+            }
+            Expr::Repl { count, a, ty, .. } => {
+                let one = &done.get(a)?.0;
+                let width = packed_type(cx, *ty)?.0;
+                if one.len().checked_mul(*count as usize)? != width {
+                    return None;
+                }
+                one.iter().copied().cycle().take(width).collect()
+            }
+            Expr::Conv { kind, a, ty, .. } => {
+                let (from, signed) = done.get(a)?;
+                let (width, _) = packed_type(cx, *ty)?;
+                match kind {
+                    ConvKind::Keep => from.clone(),
+                    ConvKind::Resize => {
+                        let fill = *signed && from.last().copied().unwrap_or(false);
+                        let mut bits = from.clone();
+                        bits.resize(width, fill);
+                        bits
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let signed = match x {
+            Expr::Const { ty, .. }
+            | Expr::Concat { ty, .. }
+            | Expr::Repl { ty, .. }
+            | Expr::Conv { ty, .. } => packed_type(cx, *ty)?.1,
+            _ => false,
+        };
+        done.insert(i, (bits, signed));
+    }
+    done.remove(&e).map(|v| v.0)
 }
 
 /// The text of a span for a message: `file:start..end`.
@@ -263,6 +400,7 @@ impl<'a> Drivers<'a> {
             current: 0,
             merged_ops: Vec::new(),
             folded: BTreeMap::new(),
+            const_merges: Vec::new(),
         };
         let mut errors: Vec<Diagnostic> = Vec::new();
         // (variable, low, high, unit)
@@ -278,6 +416,8 @@ impl<'a> Drivers<'a> {
                 z: false,
                 why: None,
                 rhs: None,
+                konst_src: None,
+                konst: None,
             });
             u32::try_from(d.units.len() - 1).unwrap_or(u32::MAX)
         };
@@ -328,7 +468,8 @@ impl<'a> Drivers<'a> {
             );
             d.set_rhs(cx, u, a.rhs);
             d.assign_units.push(u);
-            d.add_writes(cx, a.lhs, u, &mut writes, &mut errors);
+            let one = d.add_writes(cx, a.lhs, u, &mut writes, &mut errors);
+            d.set_konst(cx, u, one, a.rhs);
         }
         for pu in procs {
             let u = unit(&mut d, pu.kind, &pu.span, pu.what.clone());
@@ -391,7 +532,8 @@ impl<'a> Drivers<'a> {
         if exports || !self.merges.is_empty() || self.units.iter().any(|u| u.tri) {
             self.z_data(cx, &all, errors);
         }
-        self.overlaps(cx, &writes, errors);
+        let same = self.overlaps(cx, &writes, errors);
+        self.group_constants(&same);
         self.cut(&writes);
         // A plan with errors drives every piece as a single driver would, so that pass 2 reports
         // its own errors and not those of a merge that will not happen.
@@ -436,14 +578,16 @@ impl<'a> Drivers<'a> {
         unit: u32,
         writes: &mut Vec<(u32, u32, u32, u32)>,
         errors: &mut Vec<Diagnostic>,
-    ) {
+    ) -> Option<Written> {
         let list = match written(cx, lhs) {
             Ok(l) => l,
             Err(e) => {
                 errors.push(e);
-                return;
+                return None;
             }
         };
+        let count = list.len();
+        let mut single = None;
         for w in list {
             let total = match self.state(cx, w.var) {
                 Ok(st) => st.total,
@@ -454,6 +598,122 @@ impl<'a> Drivers<'a> {
             };
             let (lo, hi) = w.range.unwrap_or((0, total));
             writes.push((w.var, lo, hi, unit));
+            single = Some(w);
+        }
+        single.filter(|w| count == 1 && w.exact)
+    }
+
+    /// Notes that continuous driver `u` of a variable writes one fixed range `one` from the
+    /// right side `rhs`. Nets are never merged: several drivers of a net are resolution
+    /// (IEEE 1800-2023 6.6), a `uwire` allows one.
+    fn set_konst(&mut self, cx: &Cx<'_>, u: u32, one: Option<Written>, rhs: u32) {
+        let Some(Written {
+            var,
+            range: Some((lo, hi)),
+            ..
+        }) = one
+        else {
+            return;
+        };
+        if cx
+            .md
+            .vars
+            .get(var as usize)
+            .is_some_and(|v| !is_net(v.kind))
+        {
+            self.units[u as usize].konst_src = Some((var, lo, hi, rhs));
+        }
+    }
+
+    /// The bits of the constant that driver `u` gives to its range, found once.
+    fn konst_bits(&mut self, cx: &Cx<'_>, u: u32) -> Option<&[bool]> {
+        let unit = &mut self.units[u as usize];
+        if unit.konst.is_none() {
+            let (_, lo, hi, rhs) = unit.konst_src?;
+            counters::bump_const();
+            unit.konst = Some(
+                const_bits(cx, rhs).filter(|b| u32::try_from(b.len()).is_ok_and(|n| n == hi - lo)),
+            );
+        }
+        unit.konst.as_ref()?.as_deref()
+    }
+
+    /// Whether continuous drivers `a` and `b` of a variable write the same range with the
+    /// same defined constant.
+    fn same_constant(&mut self, cx: &Cx<'_>, a: u32, b: u32) -> bool {
+        let range = |u: &Unit| u.konst_src.map(|s| (s.0, s.1, s.2));
+        if a == b || range(&self.units[a as usize]) != range(&self.units[b as usize]) {
+            return false;
+        }
+        let Some(x) = self.konst_bits(cx, a).map(<[bool]>::to_vec) else {
+            return false;
+        };
+        self.konst_bits(cx, b).is_some_and(|y| x == y)
+    }
+
+    /// Groups the accepted pairs by variable and range, one merge each.
+    fn group_constants(&mut self, same: &[(u32, u32)]) {
+        let mut groups: BTreeMap<(u32, u32, u32), BTreeSet<u32>> = BTreeMap::new();
+        for &(a, b) in same {
+            let Some((var, lo, hi, _)) = self.units[a as usize].konst_src else {
+                continue;
+            };
+            let g = groups.entry((var, lo, hi)).or_default();
+            counters::bump_group(2);
+            g.insert(a);
+            g.insert(b);
+        }
+        self.const_merges = groups
+            .into_iter()
+            .map(|((var, lo, hi), units)| ConstMerge {
+                var,
+                lo,
+                hi,
+                units: units.into_iter().collect(),
+            })
+            .collect();
+    }
+
+    /// Whether continuous drivers of one constant were merged.
+    pub(crate) fn merged_constants(&self) -> bool {
+        !self.const_merges.is_empty()
+    }
+
+    /// One warning for each group of drivers of one constant.
+    fn constant_warnings(&self, cx: &mut Cx<'_>) {
+        for m in &self.const_merges {
+            let name = cx
+                .md
+                .vars
+                .get(m.var as usize)
+                .map_or("?", |v| v.name.as_str());
+            let drivers: Vec<String> = m
+                .units
+                .iter()
+                .map(|u| {
+                    let un = &self.units[*u as usize];
+                    format!("{} at {}", un.what, at(cx, &un.span))
+                })
+                .collect();
+            let mut d = Diagnostic::new(
+                RTL0265,
+                format!(
+                    "bits [{}:{}] of `{name}` are driven by {} continuous drivers of the same constant, merged into one driver; IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable: {}",
+                    m.hi - 1,
+                    m.lo,
+                    m.units.len(),
+                    drivers.join(", ")
+                ),
+            );
+            for u in &m.units {
+                d = d.at(location(cx.ex, &self.units[*u as usize].span));
+            }
+            cx.diags.push(d.with_payload(serde_json::json!({
+                "variable": name,
+                "low": m.lo,
+                "high": m.hi,
+                "drivers": m.units.len(),
+            })));
         }
     }
 
@@ -773,7 +1033,15 @@ impl<'a> Drivers<'a> {
     }
 
     /// `RTL0202` for each write that starts inside an earlier write of the same variable.
-    fn overlaps(&self, cx: &Cx<'_>, writes: &[(u32, u32, u32, u32)], errors: &mut Vec<Diagnostic>) {
+    /// Two continuous drivers of a variable that write the same range with the same defined
+    /// constant are no conflict; they are returned as pairs of units.
+    fn overlaps(
+        &mut self,
+        cx: &Cx<'_>,
+        writes: &[(u32, u32, u32, u32)],
+        errors: &mut Vec<Diagnostic>,
+    ) -> Vec<(u32, u32)> {
+        let mut same = Vec::new();
         // The write with the highest end so far, per variable: sorted writes of one variable
         // overlap exactly when one starts below that end.
         let mut best: Option<(u32, u32, u32)> = None;
@@ -782,13 +1050,19 @@ impl<'a> Drivers<'a> {
                 && bvar == var
                 && lo < bhi
             {
-                errors.push(self.overlap(cx, var, (lo, hi.min(bhi)), bunit, unit));
+                let top = hi.min(bhi);
+                if self.same_constant(cx, bunit, unit) {
+                    same.push((bunit, unit));
+                } else {
+                    errors.push(self.overlap(cx, var, (lo, top), bunit, unit));
+                }
             }
             match best {
                 Some((bvar, bhi, _)) if bvar == var && bhi >= hi => {}
                 _ => best = Some((var, hi, unit)),
             }
         }
+        same
     }
 
     fn overlap(&self, cx: &Cx<'_>, var: u32, bits: (u32, u32), a: u32, b: u32) -> Diagnostic {
@@ -1439,6 +1713,7 @@ impl Drivers<'_> {
     pub(crate) fn resolve(self, cx: &mut Cx<'_>) -> Result<bool, Vec<Diagnostic>> {
         let n = self.phs.len();
         self.merge_notes(cx);
+        self.constant_warnings(cx);
         // One warning per variable with bits that were read and are not driven.
         let mut undriven: BTreeMap<u32, Undriven> = BTreeMap::new();
         let mut order: Vec<u32> = Vec::new();

@@ -813,7 +813,7 @@ fn any_set(w: &[u32]) -> bool {
 }
 
 /// Lower-case hex without leading zeros to little-endian words of `width` bits.
-fn parse_hex(s: &str, width: u32) -> Option<Vec<u32>> {
+pub(super) fn parse_hex(s: &str, width: u32) -> Option<Vec<u32>> {
     if s.is_empty() {
         return None;
     }

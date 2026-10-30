@@ -391,13 +391,14 @@ impl Run<'_> {
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         let merged = drivers.take_merged_ops();
+        let const_merged = drivers.merged_constants();
         (self.check)().map_err(|d| vec![d])?;
         if errs.is_empty() {
             match drivers.resolve(&mut cx) {
                 Err(mut e) => errs.append(&mut e),
                 Ok(refolded) => {
                     // An op built as its value leaves the operand that decided it unread.
-                    let folded = refolded || cx.fold.folded() > folded_before;
+                    let folded = refolded || const_merged || cx.fold.folded() > folded_before;
                     if let Err(e) = split_cycles(&mut cx) {
                         errs.push(e);
                     } else if (folded || !md.procs.is_empty() || !md.subs.is_empty())

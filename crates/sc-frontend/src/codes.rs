@@ -214,6 +214,8 @@ pub const RTL0262: Code = Code::error("RTL0262");
 pub const RTL0263: Code = Code::error("RTL0263");
 /// The replacements of a constant fold form a loop.
 pub const RTL0264: Code = Code::error("RTL0264");
+/// Continuous assignments drive the same bits of a variable with the same constant.
+pub const RTL0265: Code = Code::warning("RTL0265");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -857,6 +859,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The fold that runs after the drivers of a module are resolved replaces an op by a value, and following the replacements of an operand never ends. This is a fault of the tool, not of the design: a replacement is never a value that has one. The message names the value. Report it with the design that raised it. Severity: error.",
     },
     CodeInfo {
+        code: RTL0265,
+        summary: "identical constant drivers merged",
+        explanation: "Two or more continuous assignments drive the same bits of one variable with the same defined constant, such as `assign a = '0;` in every iteration of a generate loop. IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable. The drivers are merged into one driver of the constant, which gives the value that every one of them gives. Every driver must write the same range of the variable with the same constant: a constant with an x or z bit, another constant, a value that is not a constant, a range that only overlaps another, a procedural driver and any driver of a net are `RTL0202`. The message names the variable, the bits and every driver with its location. Drive the bits from one assignment. Severity: warning.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1142,6 +1149,7 @@ mod tests {
             (RTL0262, "error"),
             (RTL0263, "error"),
             (RTL0264, "error"),
+            (RTL0265, "warning"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
