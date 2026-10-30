@@ -942,6 +942,29 @@ step 0: d=1 -> q=x
 step 1: d=2 -> q=1
 ```
 
+Strings with every escape and a non-ASCII character, an ascending range, and two dimension selectors. The module name is `t"\é` and a control byte; the region name holds a newline and a delete byte.
+
+```sc.word
+sc.word 1
+dp_region #0 "a\nb\x7f"
+module "t\"\\é\x01" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "e" : i8
+  %3 = reg "a[0:3]" %0, %1 : i4
+  %4 = reg "m[1:0][3:0]" %0, %2 : i8
+  %5 = not %2 : i8 #0 loc "f\"\\.sv" 1..2
+  output "p" %3
+  output "q" %4
+  output "r" %5
+}
+```
+
+```expect
+step 0: d=1 e=a5 -> p=x q=xx r=5a
+step 1: d=2 e=00 -> p=1 q=a5 r=ff
+```
+
 ## Construct table
 
 One row per construct. The id is stable. A reader keeps an inventory with one row per id: supported, or refused with a code.

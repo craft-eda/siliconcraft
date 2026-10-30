@@ -494,3 +494,138 @@ fn every_page_example_holds() {
     assert_eq!(checked, without_module_instances(&all));
     assert!(checked >= 20);
 }
+
+// ----- the construct table -----
+
+/// The ids of the construct table of the page, in order.
+fn table_ids(page: &str) -> Vec<String> {
+    let (_, table) = page.split_once("## Construct table").unwrap();
+    table
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split_once('`'))
+        .map(|(id, _)| id.to_owned())
+        .collect()
+}
+
+fn examples(page: &str) -> Vec<String> {
+    blocks(page)
+        .into_iter()
+        .filter(|b| b.0 == "sc.word")
+        .map(|b| b.2)
+        .collect()
+}
+
+#[test]
+fn the_checks_and_the_table_list_the_same_constructs() {
+    let ids = table_ids(&page());
+    let mut mine: Vec<String> = sc_word::fuzz::constructs()
+        .into_iter()
+        .map(|c| c.0)
+        .chain(sc_word::fuzz::REFUSED.iter().map(|s| (*s).to_owned()))
+        .collect();
+    mine.sort_unstable();
+    let mut table = ids.clone();
+    table.sort_unstable();
+    assert_eq!(
+        mine, table,
+        "a row of the table has no check, or the reverse"
+    );
+    assert!(ids.len() >= 70, "{} rows", ids.len());
+}
+
+#[test]
+fn the_examples_together_cover_every_construct_row() {
+    let page = page();
+    let texts = examples(&page);
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    // The example blocks of the page are the seeds of the fuzz target.
+    assert_eq!(refs, sc_word::fuzz::seeds());
+    let missing = sc_word::fuzz::uncovered(&refs);
+    assert!(missing.is_empty(), "rows without an example: {missing:?}");
+}
+
+#[test]
+fn a_set_of_examples_without_a_construct_is_reported() {
+    let page = page();
+    let texts = examples(&page);
+    let without: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !t.contains(" = shrs "))
+        .collect();
+    assert!(sc_word::fuzz::uncovered(&without).contains(&"op.shrs".to_owned()));
+    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+    assert_eq!(sc_word::fuzz::uncovered(&all), Vec::<String>::new());
+    assert_eq!(
+        sc_word::fuzz::uncovered(&["sc.word 1\n"]).len(),
+        table_ids(&page).len() - sc_word::fuzz::REFUSED.len() - 1
+    );
+}
+
+#[test]
+fn a_refused_version_has_its_code() {
+    for text in ["sc.word 2\n", "sc.word 0\n", "sc.word 11\n"] {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let d = parse(text, "page", &mut txn).unwrap_err();
+        assert_eq!(d[0].code().as_str(), "WRD0204", "{text}");
+        assert!(d[0].message.contains("version"), "{}", d[0].message);
+    }
+}
+
+// ----- the dictionary of the fuzz target -----
+
+const DICT: &str = "../../fuzz/dictionaries/word_text.dict";
+
+#[test]
+fn the_fuzz_dictionary_holds_every_keyword() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DICT);
+    let dict = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut tokens = Vec::new();
+    for line in dict
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let inner = line
+            .trim()
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("a dictionary line must be one quoted token: {line}"));
+        tokens.push(inner.to_owned());
+    }
+    let has = |t: &str| tokens.iter().any(|k| k == t);
+    for kind in OpKind::ALL {
+        let name = kind.name().strip_prefix("word.").unwrap();
+        assert!(has(name), "the dictionary has no token {name}");
+    }
+    for p in (0..).map_while(Pred::from_code) {
+        let name = format!("{p:?}").to_lowercase();
+        assert!(has(&name), "the dictionary has no token {name}");
+    }
+    for word in [
+        "sc.word 1\\x0a",
+        "module",
+        "library",
+        "dp_region",
+        "loc",
+        " en ",
+        " rst sync ",
+        " rst async ",
+        "inst",
+        "icmp",
+        "0x",
+        "..",
+        " : i",
+        " #",
+        "%",
+        "\\\\x01",
+        "\\\\n",
+        "\\\\\\\"",
+        "\\\\\\\\",
+        "genblk",
+        "][",
+    ] {
+        assert!(has(word), "the dictionary has no token {word}");
+    }
+}

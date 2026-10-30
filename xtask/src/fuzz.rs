@@ -101,22 +101,43 @@ pub fn run(
     }
     std::env::set_current_dir(workspace_root())?;
     let max_time = format!("-max_total_time={seconds}");
-    cmd::run_with(
-        "cargo",
-        &[
-            "fuzz",
-            "run",
-            target.name(),
-            "--fuzz-dir",
-            "fuzz",
-            "--sanitizer",
-            "none",
-            "--",
-            &max_time,
-        ],
-        None,
-        &[("RUSTC_BOOTSTRAP", "1")],
-    )
+    let mut args = vec![
+        "fuzz".to_owned(),
+        "run".to_owned(),
+        target.name().to_owned(),
+        "--fuzz-dir".to_owned(),
+        "fuzz".to_owned(),
+        "--sanitizer".to_owned(),
+        "none".to_owned(),
+        "--".to_owned(),
+        max_time,
+    ];
+    if let Some(dict) = dictionary(target) {
+        args.push(format!("-dict={}", dict.display()));
+    }
+    seed_corpus(target)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    cmd::run_with("cargo", &args, None, &[("RUSTC_BOOTSTRAP", "1")])
+}
+
+/// The dictionary of a target, `fuzz/dictionaries/<name>.dict`, when it has one.
+fn dictionary(target: Target) -> Option<std::path::PathBuf> {
+    let path = workspace_root().join(format!("fuzz/dictionaries/{}.dict", target.name()));
+    path.is_file().then_some(path)
+}
+
+/// Writes the seeds of a target to its corpus directory (`fuzz/corpus/<name>`, ignored by
+/// the repository): the examples of the format page for the Word IR text reader.
+fn seed_corpus(target: Target) -> Result<()> {
+    if !matches!(target, Target::WordText) {
+        return Ok(());
+    }
+    let dir = workspace_root().join(format!("fuzz/corpus/{}", target.name()));
+    std::fs::create_dir_all(&dir)?;
+    for (i, seed) in sc_word::fuzz::seeds().iter().enumerate() {
+        std::fs::write(dir.join(format!("page_{i:03}")), seed)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -128,6 +149,7 @@ mod tests {
         let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
         assert!(names.contains(&"word_text") && names.contains(&"aiger"));
         assert!(names.contains(&"rtl_exchange") && names.contains(&"checkpoint"));
+        assert!(dictionary(Target::WordText).is_some());
         for t in Target::ALL {
             let file = workspace_root().join(format!("fuzz/fuzz_targets/{}.rs", t.name()));
             assert!(file.is_file(), "{}", file.display());

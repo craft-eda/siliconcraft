@@ -1149,14 +1149,14 @@ fn word_load_rejects_bad_library_shapes() {
     }
 }
 
-fn registry() -> SectionRegistry {
+pub(crate) fn registry() -> SectionRegistry {
     let mut r = SectionRegistry::core();
     r.register(&WORD).unwrap();
     r.register(&WORD_GOLDEN).unwrap();
     r
 }
 
-fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
+pub(crate) fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     for i in 0..regions {
@@ -1169,7 +1169,7 @@ fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
     db
 }
 
-fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
+pub(crate) fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
     write(db, CheckpointHash::root(b"word"), "t", FactSet::new(), path).unwrap()
 }
 

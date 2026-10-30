@@ -4109,6 +4109,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-irtext",
+ "sc-word",
  "serde_json",
  "tempfile",
 ]

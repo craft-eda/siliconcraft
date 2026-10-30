@@ -22,6 +22,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 sc-irtext = { path = "../sc-irtext", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
+sc-word = { path = ".", features = ["testing"] }
 proptest = "1.12.0"
 tempfile = "3.27.0"
 divan = "0.1.21"
