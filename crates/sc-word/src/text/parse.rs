@@ -598,6 +598,19 @@ impl RegionSink for Detached {
     }
 }
 
+/// The text must not be longer than `MAX_TEXT_BYTES`.
+pub(super) fn check_size(len: usize, file: &str) -> Result<(), Vec<Diagnostic>> {
+    if sc_irtext::text_too_long(len) {
+        return Err(vec![err(
+            WRD0205,
+            Span::from_range(0, 0),
+            file,
+            format!("the text has {len} bytes, the limit is {MAX_TEXT_BYTES}"),
+        )]);
+    }
+    Ok(())
+}
+
 /// Reads a Word IR from its text form.
 ///
 /// The text must be in the canonical form of [`print()`](super::print()): single spaces, two
@@ -634,17 +647,7 @@ pub fn parse_with(
     file: &str,
     sink: &mut impl RegionSink,
 ) -> Result<(WordIr, Vec<Diagnostic>), Vec<Diagnostic>> {
-    if text.len() > MAX_TEXT_BYTES {
-        return Err(vec![err(
-            WRD0205,
-            Span::from_range(0, 0),
-            file,
-            format!(
-                "the text has {} bytes, the limit is {MAX_TEXT_BYTES}",
-                text.len()
-            ),
-        )]);
-    }
+    check_size(text.len(), file)?;
     let one = |e: TextError| vec![e.diag(file)];
     let dialect = dialect();
     let toks = lex(text, &dialect).map_err(one)?;

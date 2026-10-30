@@ -629,3 +629,156 @@ fn the_fuzz_dictionary_holds_every_keyword() {
         assert!(has(word), "the dictionary has no token {word}");
     }
 }
+
+// ----- the register names of the corpus goldens -----
+
+/// The number of bits that the page grammar (section "Names of registers") gives a name, or
+/// `None` when the name is outside the grammar. It is written from the page, not from
+/// `sc_word::bit_count`.
+fn page_bits(name: &str) -> Option<u64> {
+    // Split at commas that are not quoted.
+    let mut items = vec![String::new()];
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let last = items.last_mut().unwrap();
+                last.push(c);
+                if let Some(n) = chars.next() {
+                    last.push(n);
+                }
+            }
+            ',' => items.push(String::new()),
+            _ => items.last_mut().unwrap().push(c),
+        }
+    }
+    let int = |s: &str| {
+        let digits = s.strip_prefix('-').unwrap_or(s);
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<i64>().ok()
+    };
+    // One piece: an identifier and selectors. `single` allows `[i]` only. The answer is the
+    // product of the lengths of the selectors. An escaped bracket belongs to the identifier.
+    let piece = |text: &str, single: bool| -> Option<u64> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        let mut first_sel = None;
+        let mut n = 1u64;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' => i += 2,
+                // A closing bracket that no selector opened is outside the grammar.
+                ']' => return None,
+                '[' => {
+                    first_sel.get_or_insert(i);
+                    let close = chars[i..].iter().position(|c| *c == ']')? + i;
+                    let body: String = chars[i + 1..close].iter().collect();
+                    let len = match body.split_once(':') {
+                        Some((a, b)) if !single => int(a)?.abs_diff(int(b)?).checked_add(1)?,
+                        Some(_) => return None,
+                        None => {
+                            int(&body)?;
+                            1
+                        }
+                    };
+                    n = n.checked_mul(len)?;
+                    i = close + 1;
+                    // Nothing but selectors may follow the first selector.
+                    if i < chars.len() && chars[i] != '[' {
+                        return None;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        (first_sel.unwrap_or(chars.len()) != 0).then_some(n)
+    };
+    let mut total = 0u64;
+    for item in items {
+        // Pieces are separated by a dot that is not quoted.
+        let mut pieces = vec![String::new()];
+        let mut chars = item.chars();
+        while let Some(c) = chars.next() {
+            if c == '.' {
+                pieces.push(String::new());
+                continue;
+            }
+            let last = pieces.last_mut().unwrap();
+            last.push(c);
+            if c == '\\'
+                && let Some(n) = chars.next()
+            {
+                last.push(n);
+            }
+        }
+        let (last, before) = pieces.split_last().unwrap();
+        for p in before {
+            piece(p, true)?;
+        }
+        total = total.checked_add(piece(last, false)?)?;
+    }
+    Some(total)
+}
+
+#[test]
+fn the_page_grammar_counts_bits_as_the_page_says() {
+    assert_eq!(page_bits("q[7:4]"), Some(4));
+    assert_eq!(page_bits("q[0:7]"), Some(8));
+    assert_eq!(page_bits("q"), Some(1));
+    assert_eq!(page_bits("s.f[3:0],s.g"), Some(5));
+    assert_eq!(page_bits("m[3:0][7:0]"), Some(32));
+    assert_eq!(page_bits("a\\,b[3:0]"), Some(4));
+    assert_eq!(page_bits("foo\\[3\\]"), Some(1));
+    assert_eq!(page_bits("g[-1].c"), Some(1));
+    assert_eq!(page_bits(""), None);
+    assert_eq!(page_bits("q[3:"), None);
+    assert_eq!(page_bits("[3:0]"), None);
+    // An unescaped closing bracket outside a selector.
+    assert_eq!(page_bits("a]"), None);
+    assert_eq!(page_bits("a]b[3:0]"), None);
+    assert_eq!(page_bits("a\\]"), Some(1));
+    // The length of a range from the lowest to the highest index does not wrap.
+    assert_eq!(
+        page_bits("q[-9223372036854775808:9223372036854775807]"),
+        None
+    );
+}
+
+#[test]
+fn every_register_name_of_the_goldens_follows_the_page_grammar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-frontend/tests/word");
+    let mut paths: Vec<_> = ["", "built"]
+        .iter()
+        .flat_map(|sub| std::fs::read_dir(root.join(sub)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "word"))
+        .collect();
+    paths.sort();
+    assert!(paths.len() >= 90, "{} goldens", paths.len());
+    let mut names = 0;
+    for path in paths {
+        let (ir, _db) = read(&std::fs::read_to_string(&path).unwrap());
+        for module in ir.modules() {
+            for op in ir.ops_of(module) {
+                if !matches!(
+                    ir.op_kind(op),
+                    OpKind::Reg | OpKind::Latch | OpKind::ClockGate
+                ) {
+                    continue;
+                }
+                let name = ir.str(StrId::new(ir.op_attr(op)[1]));
+                let width = ir.value_width(ValueId::new(ir.op_results(op).start));
+                assert_eq!(
+                    page_bits(name),
+                    Some(u64::from(width)),
+                    "{}: the name {name:?} against the page grammar",
+                    path.display()
+                );
+                names += 1;
+            }
+        }
+    }
+    assert!(names >= 50, "only {names} register names");
+}

@@ -344,7 +344,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0605,
         summary: "text over the size limit",
-        explanation: "The text has more than 2^26 bytes. Severity: error.",
+        explanation: "The text has more than `MAX_TEXT_BYTES` (2^32 - 2) bytes. Severity: error.",
     },
     CodeInfo {
         code: BIT0606,

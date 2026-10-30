@@ -33,8 +33,9 @@ use crate::kind::CellKind;
 pub use parse::parse;
 pub use print::print;
 
-/// The longest text [`parse()`] reads, in bytes. A longer text gives `BIT0605`.
-pub const MAX_TEXT_BYTES: usize = 1 << 26;
+/// The longest text [`parse()`] reads, in bytes: `u32::MAX - 1`, the most that the `u32` offsets
+/// of a span hold without the clamp (`sc_irtext::MAX_TEXT_BYTES`). A longer text gives `BIT0605`.
+pub const MAX_TEXT_BYTES: usize = sc_irtext::MAX_TEXT_BYTES;
 
 /// The lexer and the layout check of the Bit IR text form.
 pub(crate) fn dialect() -> Dialect {

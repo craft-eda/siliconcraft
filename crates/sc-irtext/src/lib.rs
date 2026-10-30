@@ -17,7 +17,7 @@ pub mod span;
 pub use cursor::{Cursor, Loc, Name, R, RegionDecl};
 pub use lex::{Dialect, Tok, Token, check_layout, lex};
 pub use regions::Regions;
-pub use span::{Span, TextError, error_at};
+pub use span::{MAX_TEXT_BYTES, Span, TextError, error_at, text_too_long};
 
 #[cfg(test)]
 mod tests;

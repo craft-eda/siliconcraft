@@ -668,9 +668,11 @@ fn header_is_checked() {
 
 #[test]
 fn limits_are_bit0605_and_bit0607() {
-    let long = " ".repeat(MAX_TEXT_BYTES + 1);
-    let d = fails(&long);
+    // The guard on the length, without a text of the size of the cap.
+    assert!(super::parse::check_size(MAX_TEXT_BYTES, "t").is_ok());
+    let d = super::parse::check_size(MAX_TEXT_BYTES + 1, "t").unwrap_err();
     assert_eq!(d.len(), 1, "{d:?}");
+    assert!(MAX_TEXT_BYTES < u32::MAX as usize);
     assert_eq!(d[0].code().as_str(), "BIT0605");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
     // A number that does not fit 32 bits is a lexical error, not a limit of the form.

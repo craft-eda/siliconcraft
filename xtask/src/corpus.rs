@@ -308,6 +308,9 @@ pub(crate) struct Word {
     pub bytes: Vec<u8>,
     pub summary: Summary,
     pub verify_errors: Vec<String>,
+    /// The text round trip, when it was asked for: the bytes of the text and the time it took,
+    /// or what is wrong.
+    pub text: Option<Result<(usize, Duration), String>>,
 }
 
 /// The counts of a Word IR.
@@ -335,6 +338,44 @@ impl Sink for Collect {
         }
         Ok(())
     }
+}
+
+/// Prints `ir` as text, reads the text back and compares: the IR must have the same live
+/// structure and print to the same bytes. The answer is the size of the text and the time, or the difference.
+///
+/// The cost is linear in the size of the text, plus `n log n` for the string pool of each copy.
+/// The memory is the text, the syntax tree of the reader, the IR it builds (twice, as it builds
+/// the rows again after the verifier passed) and the two copies of `structurally_equal`.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn text_round_trip(ir: &WordIr, design: &sc_db::Design) -> Result<(usize, Duration), String> {
+    let start = Instant::now();
+    let text = sc_word::print(ir, design);
+    if text.len() > sc_word::MAX_TEXT_BYTES {
+        return Err(format!(
+            "the text form has {} bytes, more than the {} that the reader takes",
+            text.len(),
+            sc_word::MAX_TEXT_BYTES
+        ));
+    }
+    let mut db = sc_db::Db::new();
+    let mut txn = db.begin();
+    let again = match sc_word::parse(&text, "corpus", &mut txn) {
+        Ok((again, _)) => again,
+        Err(d) => {
+            let first = d.first().map_or_else(String::new, |d| {
+                format!("{} {}", d.code().as_str(), d.message)
+            });
+            return Err(format!("the text form does not read back: {first}"));
+        }
+    };
+    let _ = txn.commit("parse");
+    if !sc_word::text::structurally_equal(ir, &again) {
+        return Err("the text form reads back as a different Word IR".into());
+    }
+    if sc_word::print(&again, &db.snapshot().design) != text {
+        return Err("the text form does not print back to itself".into());
+    }
+    Ok((text.len(), start.elapsed()))
 }
 
 /// The bytes of the sections that the checkpoint of `ir` would hold.
@@ -445,6 +486,12 @@ impl Runner {
 
     /// Runs `rtl.read` and `synth.elaborate` for `job`.
     pub(crate) fn run(&self, job: &Job) -> Result<Run> {
+        self.run_checked(job, false)
+    }
+
+    /// Like `run`; with `text_check` the Word IR is also printed as text, read back and
+    /// compared (`text_round_trip`).
+    pub(crate) fn run_checked(&self, job: &Job, text_check: bool) -> Result<Run> {
         let paths = |v: &[PathBuf]| -> Vec<String> {
             v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         };
@@ -498,15 +545,19 @@ impl Runner {
             .ext::<WordIr>(&WORD)
             .map(|ir| -> Result<Word> {
                 let report = verify(ir, &snap.design.dp_regions, &VerifyOptions::structural(0));
+                let verify_errors: Vec<String> = report
+                    .diags
+                    .iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .map(|d| format!("{} {}", d.code().as_str(), d.message))
+                    .collect();
+                let text = (text_check && verify_errors.is_empty())
+                    .then(|| text_round_trip(ir, &snap.design));
                 Ok(Word {
                     bytes: word_bytes(ir)?,
                     summary: summarize(ir),
-                    verify_errors: report
-                        .diags
-                        .iter()
-                        .filter(|d| d.severity() == Severity::Error)
-                        .map(|d| format!("{} {}", d.code().as_str(), d.message))
-                        .collect(),
+                    verify_errors,
+                    text,
                 })
             })
             .transpose()?;
@@ -915,7 +966,7 @@ fn run_manifest(
         .filter(|p| only_id.is_none_or(|i| p.id == i))
     {
         let first = runner
-            .run(&job)
+            .run_checked(&job, true)
             .with_context(|| format!("design {id}, first run"))?;
         if !first.ok || first.word.is_none() {
             let errors: Vec<String> = first
@@ -948,6 +999,14 @@ fn run_manifest(
         }
         if !word.verify_errors.is_empty() {
             failures.push(format!("{id}: the verifier says {}", word.verify_errors[0]));
+        }
+        match &word.text {
+            Some(Ok((bytes, took))) => println!(
+                "text round trip: {id}: ok, {bytes} bytes, {:.2} s",
+                took.as_secs_f64()
+            ),
+            Some(Err(e)) => failures.push(format!("{id}: text round trip: {e}")),
+            None => {}
         }
         let second = runner
             .run(&job)

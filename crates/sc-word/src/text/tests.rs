@@ -965,10 +965,16 @@ fn limits_are_wrd0205() {
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("words"), "{}", d[0].message);
-    let long = " ".repeat(MAX_TEXT_BYTES + 1);
-    let d = fails(&long);
+    // The guard on the length, without a text of the size of the cap.
+    assert!(super::parse::check_size(MAX_TEXT_BYTES, "t").is_ok());
+    let d = super::parse::check_size(MAX_TEXT_BYTES + 1, "t").unwrap_err();
+    assert_eq!(d.len(), 1);
     assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
+    assert!(
+        MAX_TEXT_BYTES < u32::MAX as usize,
+        "an offset of a text at the cap must fit a span"
+    );
 }
 
 const INSERTS: &[&str] = &[

@@ -28,6 +28,7 @@
 
 mod parse;
 mod print;
+mod structural;
 
 use sc_irtext::Dialect;
 
@@ -36,9 +37,11 @@ use crate::op::{OpKind, Pred};
 
 pub use parse::{Detached, RegionSink, parse, parse_with};
 pub use print::print;
+pub use structural::structurally_equal;
 
-/// The longest text [`parse()`] reads, in bytes. A longer text gives `WRD0205`.
-pub const MAX_TEXT_BYTES: usize = 1 << 26;
+/// The longest text [`parse()`] reads, in bytes: `u32::MAX - 1`, the most that the `u32` offsets
+/// of a span hold without the clamp (`sc_irtext::MAX_TEXT_BYTES`). A longer text gives `WRD0205`.
+pub const MAX_TEXT_BYTES: usize = sc_irtext::MAX_TEXT_BYTES;
 
 /// The most 32-bit words that all constants of one text may hold together. A constant has
 /// the words of its width, so the width, not the text, sets the memory use. A text over it

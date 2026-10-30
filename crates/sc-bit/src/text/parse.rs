@@ -683,6 +683,19 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
     ir
 }
 
+/// The text must not be longer than `MAX_TEXT_BYTES`.
+pub(super) fn check_size(len: usize, file: &str) -> Result<(), Vec<Diagnostic>> {
+    if sc_irtext::text_too_long(len) {
+        return Err(vec![error_at(
+            BIT0605,
+            Span::from_range(0, 0),
+            file,
+            format!("the text has {len} bytes, the limit is {MAX_TEXT_BYTES}"),
+        )]);
+    }
+    Ok(())
+}
+
 /// Reads a Bit IR from its text form.
 ///
 /// The text must be in the canonical form of [`print()`](super::print()): single spaces, two
@@ -701,17 +714,7 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
 /// text is too long, `BIT0606` an unused region, `BIT0607` a master pin above 65535: each
 /// with a span of the text. Then every diagnostic of the verifier.
 pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Diagnostic>> {
-    if text.len() > MAX_TEXT_BYTES {
-        return Err(vec![error_at(
-            BIT0605,
-            Span::from_range(0, 0),
-            file,
-            format!(
-                "the text has {} bytes, the limit is {MAX_TEXT_BYTES}",
-                text.len()
-            ),
-        )]);
-    }
+    check_size(text.len(), file)?;
     let one = |e: TextError| vec![e.diag(file)];
     let dialect = dialect();
     let toks = lex(text, &dialect).map_err(one)?;

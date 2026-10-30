@@ -29,7 +29,9 @@ A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are s
 
 The string is the only place where a name can hold arbitrary characters (module names, port names, instance names, region names, file names and the names of registers). The name of a register has a syntax of its own inside the decoded string; see [Names of registers](#names-of-registers).
 
-Limits of the reference reader, each `WRD0205` when exceeded: a text of at most 2^26 bytes, and all constants of the text together at most 2^22 32-bit words (a constant has the words of its type, not of its digits). A type `iN` has `1 <= N <= 16777216` (2^24), else `WRD0206`. A reader allocates by these limits, never by a count in the text.
+Limits of the reference reader, each `WRD0205` when exceeded: a text of at most 2^32 - 2 bytes (the largest text whose byte offsets, the end included, are below the 32-bit value that marks a clamped offset), and all constants of the text together at most 2^22 32-bit words (a constant has the words of its type, not of its digits). A type `iN` has `1 <= N <= 16777216` (2^24), else `WRD0206`. A reader allocates by these limits, never by a count in the text.
+
+Cost of the reference reader on a text of `n` bytes, `k` ops and `s` distinct names: lexing, the syntax tree, name resolution and the building of the rows are linear in `n`; interning names in the string pool is `O(k log s)` (an ordered map); the rows are built twice, once for the verifier and once again after the verifier passed, so two IRs exist at the end of a read; the verifier is linear in `k` plus the work of the cycle rule. Peak memory is the text, the token list, the syntax tree and up to two IRs. Allocated over a whole read it is about 57 bytes per text byte (measured on the goldens of the frontend, 0.96 MB in all, the cumulative total of the allocator, not the peak), and the printer allocates about 5 bytes per byte of text it writes. A text of the size of the limit therefore needs memory in the order of the limit times the peak share of that figure; a reader that reads texts of hundreds of megabytes must have that memory.
 
 ## Grammar
 
@@ -694,6 +696,27 @@ module "top" {
 step 0: d=1 rst=1 v=a -> q=x
 step 1: d=2 rst=0 v=b -> q=a
 step 2: d=3 rst=0 v=b -> q=2
+```
+
+A register may read its own output, and an operand may be defined later in the module than the op that reads it (here `%4` is read by `%3`):
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "rst" : i1
+  %2 = const 0x0 : i1
+  %3 = reg "q" %0, %4 rst sync %1, %2 : i1
+  %4 = not %3 : i1
+  output "q" %3
+}
+```
+
+```expect
+step 0: rst=1 -> q=x
+step 1: rst=0 -> q=0
+step 2: rst=0 -> q=1
+step 3: rst=0 -> q=0
 ```
 
 A register with an enable and a synchronous reset: the reset wins, and it takes effect in the next step.
