@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: nix develop .#synth -c cargo xtask frontend check
+      - run: nix develop .#synth -c cargo xtask equiv kinds --check
       - run: nix develop .#synth -c cargo xtask frontend corpus
       # Records of the examples that need the worker (synth.elaborate) are checked only here.
       - run: nix develop .#synth -c cargo xtask help-examples

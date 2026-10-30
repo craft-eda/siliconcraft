@@ -37,11 +37,10 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::kinds::{inventory_lines, missing_worker_kinds};
+    use super::kinds::{inventory_lines, missing_worker_kinds, pinned_commit, recorded_commit};
 
-    /// The enums of the worker list that are no slang AST enum: system subroutine names and
-    /// attribute names.
-    const NOT_AST_ENUMS: &[&str] = &["SystemSubroutine", "attribute"];
+    /// The enums of the worker list that are no slang enum: attribute names.
+    const NOT_AST_ENUMS: &[&str] = &["attribute"];
 
     fn read(rel: &str) -> String {
         let path = crate::workspace_root().join(rel);
@@ -58,6 +57,35 @@ mod tests {
         assert!(inventory_lines(&inventory).len() > 350);
     }
 
+    /// Fails unless the inventory records the slang commit that `nix/slang.nix` pins.
+    fn check_inventory_pin(inventory: &str, slang_nix: &str) -> Result<(), String> {
+        let recorded = recorded_commit(inventory).ok_or("the inventory records no slang commit")?;
+        let pinned = pinned_commit(slang_nix).ok_or("nix/slang.nix has no rev")?;
+        if recorded == pinned {
+            Ok(())
+        } else {
+            Err(format!(
+                "the inventory is for slang {recorded}, nix/slang.nix pins {pinned}: run `cargo xtask equiv kinds`"
+            ))
+        }
+    }
+
+    #[test]
+    fn inventory_is_for_the_pinned_slang() {
+        let inventory = read("crates/sc-equiv-rtl/data/slang-kinds.tsv");
+        let nix = read("nix/slang.nix");
+        check_inventory_pin(&inventory, &nix).unwrap();
+        // The check can fail: another recorded commit, none recorded, another pin.
+        let other = inventory.replacen("# slang 4", "# slang 5", 1);
+        assert!(
+            check_inventory_pin(&other, &nix)
+                .unwrap_err()
+                .contains("pins")
+        );
+        assert!(check_inventory_pin("enum\tvalue\theader\n", &nix).is_err());
+        assert!(check_inventory_pin(&inventory, "rev = \"abc\";").is_err());
+    }
+
     #[test]
     fn missing_worker_kinds_finds_gaps() {
         let inventory = "enum\tvalue\theader\nA\tx\ta.h\nA\ty\ta.h\n";
@@ -69,6 +97,14 @@ mod tests {
         // An enum the inventory lacks and the exceptions do not name.
         let other = "enum\tkind\tcontext\nB\tx\tc\n";
         assert_eq!(missing_worker_kinds(other, inventory, &["Z"]), ["B::x"]);
+        // A method name is matched by its KnownSystemName value, without case.
+        let known = "enum\tvalue\theader\nKnownSystemName\tRandomize\tk.h\n";
+        let method =
+            "enum\tkind\tcontext\nSystemSubroutine\trandomize\tc\nSystemSubroutine\tnope\tc\n";
+        assert_eq!(
+            missing_worker_kinds(method, known, &[]),
+            ["SystemSubroutine::nope"]
+        );
         // The exception list is exact.
         assert_eq!(missing_worker_kinds(ok, inventory, &[]), ["Z::free"]);
     }

@@ -36,7 +36,7 @@ The install check of the package runs `check` on three pairs of files in `nix/ce
 
 ```json
 {"format":1,"tools":{
-  "slang":{"path":"…/bin/slang","version":"12.1","blake3":"…"},
+  "slang":{"path":"…/bin/slang","root":"…","version":"12.1","blake3":"…"},
   "certifaiger":{"path":"…/bin/check","version":"10.4.0","blake3":"…",
                  "cadical":"3.0.1","lrat_trim":"0.2.1-rc2"}}}
 ```

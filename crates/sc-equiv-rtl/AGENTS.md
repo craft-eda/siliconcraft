@@ -16,5 +16,5 @@ Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the o
 
 - `nix develop -c cargo nextest run -p sc-equiv-rtl`
 - Feature `testing` holds `fuzz_one` and fakes.
-- Every mapping module exports `SUPPORTED` (`sc_api::coverage::Construct` rows, enum as context and value as name); `constructs()` is the inventory `data/slang-kinds.tsv` with the listed kinds `Supported` and the rest refused (`EQV0101`). Regenerate the inventory with `cargo xtask equiv kinds` under `nix develop .#synth`.
+- Every mapping module exports `SUPPORTED` (`sc_api::coverage::Construct` rows, `Supported` or `Ignored`, enum as context and value as name); `constructs()` is the inventory `data/slang-kinds.tsv` with the listed kinds `Supported` and the rest refused (`EQV0101`). Regenerate the inventory with `cargo xtask equiv kinds` under `nix develop .#synth`.
 - Design pages: `design/equivalence-check/index.md`.
