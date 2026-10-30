@@ -14,6 +14,7 @@ mod conflict;
 mod corpus;
 mod coverage;
 mod docs;
+mod equiv;
 mod examples;
 mod frontend;
 mod fuzz;
@@ -90,6 +91,11 @@ enum Command {
         /// Also delete labels that are not in the file.
         #[arg(long)]
         prune: bool,
+    },
+    /// Commands of the equivalence check that need the pinned tools.
+    Equiv {
+        #[command(subcommand)]
+        action: equiv::Action,
     },
     /// Checks of the RTL frontend that need local files.
     Frontend {
@@ -234,6 +240,7 @@ fn main() -> Result<()> {
         }
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
+        Command::Equiv { action } => equiv::run(&workspace_root(), &action),
         Command::Frontend { action } => frontend::run(&workspace_root(), &action),
         Command::Fuzz {
             target,
