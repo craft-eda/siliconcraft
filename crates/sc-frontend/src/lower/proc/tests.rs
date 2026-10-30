@@ -1584,10 +1584,6 @@ fn loop_sum(n: &str) -> Exchange {
     })
 }
 
-fn m_bits8(m: &mut ModBuilder<'_>) -> u32 {
-    m.bits(8, false, false)
-}
-
 /// A local variable of `w` bits.
 fn local_var(m: &mut ModBuilder<'_>, name: &str, w: u32) -> u32 {
     let t = m.bits(w, false, false);
@@ -1664,22 +1660,16 @@ fn deep_if_chain_no_stack_overflow() {
 
 #[test]
 fn non_constant_bound_is_rtl0210() {
-    // for (i = 0; i < b; i++): the bound is an input.
+    // for (i = 0; i < b; i++) over a 4-bit i and a 4-bit input b: the bound has no static
+    // maximum below the width of the compare.
     let ex = comb_module(|m, v| {
         let (b, y) = (v[1], v[6]);
-        let t8 = m_bits8(m);
-        let i = m.var("i", VarKind::Local, t8);
-        let zero = kw(m, 8, "0");
+        let i = local_var(m, "i", 4);
+        let zero = kw(m, 4, "0");
         let init = asg(m, i, zero);
         let (ri, rb) = (rd(m, i), rd(m, b));
-        let wide = m.expr(Expr::Conv {
-            kind: crate::exchange::model::ConvKind::Resize,
-            a: rb,
-            ty: t8,
-            span: span(),
-        });
-        let cond = m.binary(BinOp::Lt, ri, wide);
-        let step = inc(m, i, 8);
+        let cond = m.binary(BinOp::Lt, ri, rb);
+        let step = inc(m, i, 4);
         let z = kw(m, 4, "0");
         let body = asg(m, y, z);
         m.stmt(Stmt::For {
@@ -1730,6 +1720,194 @@ fn non_constant_bound_is_rtl0210() {
     assert_eq!(
         d.message,
         "the count of this `repeat` loop is not a constant after constant propagation"
+    );
+}
+
+/// `y = y + a` as the body of a loop, after `y = 0`, and `y = trunc(i)` after it.
+fn bounded_by_input(after: bool, accumulate: bool, limit_ones: bool) -> Exchange {
+    comb_module(|m, v| {
+        let (a, b, y) = (v[0], v[1], v[6]);
+        let t8 = m.bits(8, false, false);
+        let t4 = m.bits(4, false, false);
+        let i = m.var("i", VarKind::Local, t8);
+        let zero4 = kw(m, 4, "0");
+        let s0 = asg(m, y, zero4);
+        let zero = kw(m, 8, "0");
+        let init = asg(m, i, zero);
+        let (ri, rb) = (rd(m, i), rd(m, b));
+        let wide = m.expr(Expr::Conv {
+            kind: crate::exchange::model::ConvKind::Resize,
+            a: rb,
+            ty: t8,
+            span: span(),
+        });
+        let cond = m.binary(BinOp::Lt, ri, wide);
+        let step = inc(m, i, 8);
+        let body = if accumulate {
+            let (ry, ra) = (rd(m, y), rd(m, a));
+            let sum = m.binary(BinOp::Add, ry, ra);
+            asg(m, y, sum)
+        } else if limit_ones {
+            let one = kw(m, 4, "1");
+            asg(m, y, one)
+        } else {
+            m.stmt(Stmt::Empty { span: span() })
+        };
+        let lp = m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(cond),
+            step: vec![step],
+            body,
+            span: span(),
+        });
+        let mut all = vec![s0, lp];
+        if after {
+            let ri2 = rd(m, i);
+            let cut = m.expr(Expr::Conv {
+                kind: crate::exchange::model::ConvKind::Resize,
+                a: ri2,
+                ty: t4,
+                span: span(),
+            });
+            all.push(asg(m, y, cut));
+        }
+        m.stmt_block(&all)
+    })
+}
+
+#[test]
+fn loop_bounded_by_a_narrow_input_unrolls_to_its_maximum() {
+    // for (i = 0; i < b; i++) y = y + a; with a 4-bit input b widened to the 8-bit i: the loop
+    // runs b times, and the 15 unrolled iterations past the dynamic bound do nothing.
+    let l = lowered(&bounded_by_input(false, true, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        for b in 0..16u128 {
+            assert_eq!(
+                run(&l, &[("a", a), ("b", b)])["y"],
+                (a * b) & 15,
+                "a={a} b={b}"
+            );
+        }
+    }
+    // The loop variable after the loop is the dynamic bound, not the static maximum.
+    let l = lowered(&bounded_by_input(true, false, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for b in 0..16u128 {
+        assert_eq!(run(&l, &[("b", b)])["y"], b, "b={b}");
+    }
+}
+
+#[test]
+fn bounded_loop_counts_its_static_iterations_against_the_limit() {
+    // The maximum of a 4-bit bound is 15, so the body is unrolled 15 times.
+    let ex = bounded_by_input(false, false, true);
+    let l = lowered_with(&ex, &limit(15));
+    assert_eq!(l.diags, Vec::new());
+    for b in 0..16u128 {
+        assert_eq!(run(&l, &[("b", b)])["y"], u128::from(b > 0), "b={b}");
+    }
+    let d = errors_with(&ex, &limit(14));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0209);
+    assert_eq!(
+        d[0].message,
+        "the procedure unrolls more than 14 loop iterations (`frontend.unroll_limit`); this iteration adds 1 to 14"
+    );
+}
+
+#[test]
+fn loop_with_a_constant_and_a_data_dependent_conjunct() {
+    // for (i = 3; i >= 0 && done == 0; i--) if (a[i]) done = 1; y = i;
+    // with a signed 8-bit i: the loop ends at the first set bit from the top, and i keeps the
+    // value of that path (one below the set bit, -1 when none is set).
+    let ex = comb_module(|m, v| {
+        let (a, y) = (v[0], v[6]);
+        let t8s = m.bits(8, true, false);
+        let t4 = m.bits(4, false, false);
+        let i = m.var("i", VarKind::Local, t8s);
+        let done = local_var(m, "done", 1);
+        let z1 = kw(m, 1, "0");
+        let s_done = asg(m, done, z1);
+        let three = m.konst(t8s, "3");
+        let init = asg(m, i, three);
+        let (ri, zero) = (rd(m, i), m.konst(t8s, "0"));
+        let ge = m.binary(BinOp::Ge, ri, zero);
+        let (rdn, z1b) = (rd(m, done), kw(m, 1, "0"));
+        let not_done = eq(m, rdn, z1b);
+        let cond = m.binary(BinOp::Land, ge, not_done);
+        let lhs = m.refv(i);
+        let one = m.konst(t8s, "1");
+        let step = m.expr(Expr::Assign {
+            lhs,
+            rhs: one,
+            nonblocking: false,
+            op: Some(BinOp::Sub),
+            ty: t8s,
+            span: span(),
+        });
+        let ri2 = rd(m, i);
+        let sel = bit_at(m, a, 4, ri2);
+        let o1 = kw(m, 1, "1");
+        let set = asg(m, done, o1);
+        let body = m.stmt_if(sel, set, None);
+        let lp = m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(cond),
+            step: vec![step],
+            body,
+            span: span(),
+        });
+        let ri3 = rd(m, i);
+        let cut = m.expr(Expr::Conv {
+            kind: crate::exchange::model::ConvKind::Resize,
+            a: ri3,
+            ty: t4,
+            span: span(),
+        });
+        let out = asg(m, y, cut);
+        m.stmt_block(&[s_done, lp, out])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        let want = (0..4u128)
+            .rev()
+            .find(|i| (a >> i) & 1 == 1)
+            .map_or(15, |hi| hi.wrapping_sub(1) & 15);
+        assert_eq!(run(&l, &[("a", a)])["y"], want, "a={a:#06b}");
+    }
+}
+
+#[test]
+fn loop_whose_only_constant_conjunct_stays_true_is_rtl0209() {
+    // for (i = 0; 1 && en; i++) ...: no iteration makes the constant part false, so the
+    // unroll limit stops it.
+    let ex = comb_module(|m, v| {
+        let (en, y) = (v[5], v[6]);
+        let t1 = m.bits(1, false, false);
+        let one = m.konst(t1, "1");
+        let ren = rd(m, en);
+        let cond = m.binary(BinOp::Land, one, ren);
+        let z = kw(m, 4, "0");
+        let body = asg(m, y, z);
+        m.stmt(Stmt::For {
+            init: vec![],
+            cond: Some(cond),
+            step: vec![],
+            body,
+            span: span(),
+        })
+    });
+    let d = errors_with(&ex, &limit(8));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0209);
+    assert_eq!(
+        d[0].message,
+        "the procedure unrolls more than 8 loop iterations (`frontend.unroll_limit`); this iteration adds 1 to 8"
     );
 }
 

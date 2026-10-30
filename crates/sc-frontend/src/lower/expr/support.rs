@@ -187,6 +187,135 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
     Ok(vals.pop())
 }
 
+/// What the static part of a loop condition says about its iterations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoopBound {
+    /// A conjunct is false whatever the other conjuncts are: the loop runs no further.
+    Over,
+    /// A conjunct is a constant or limits a loop variable by a value of known range, so the
+    /// loop ends when that conjunct is false, as the unroll limit allows.
+    Bounded,
+    /// No conjunct bounds the loop.
+    Unbounded,
+}
+
+/// The number of low bits of `e` that can be set: the bits above them are zero because `e`
+/// is an unsigned value that was extended to its width.
+fn live_bits(cx: &Cx<'_>, e: u32) -> R<u32> {
+    let mut n = ty_of(cx, e)?.width;
+    let mut cur = e;
+    while let Expr::Conv { kind, a, .. } = node(cx, cur)? {
+        let (to, from) = (ty_of(cx, cur)?, ty_of(cx, *a)?);
+        match kind {
+            ConvKind::Keep => {}
+            ConvKind::Resize => {
+                if from.signed || from.width > to.width {
+                    break;
+                }
+                n = n.min(from.width);
+            }
+        }
+        cur = *a;
+    }
+    Ok(n)
+}
+
+/// Whether the compare `e` of a constant and a value of limited range is false for every
+/// value in that range (`Some(true)`), or is such a compare at all (`Some(false)`).
+fn range_compare(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    let Expr::Binary { op, a, b, .. } = node(cx, e)? else {
+        return Ok(None);
+    };
+    if !matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+        return Ok(None);
+    }
+    let (ka, kb) = (kval(cx, *a)?, kval(cx, *b)?);
+    // `x op c` with the dynamic operand `x`; a constant on the left swaps the compare.
+    let (x, k, op) = match (ka, kb) {
+        (None, Some(k)) => (*a, k, *op),
+        (Some(k), None) => (
+            *b,
+            k,
+            match op {
+                BinOp::Lt => BinOp::Gt,
+                BinOp::Le => BinOp::Ge,
+                BinOp::Gt => BinOp::Lt,
+                _ => BinOp::Le,
+            },
+        ),
+        _ => return Ok(None),
+    };
+    let width = ty_of(cx, x)?.width;
+    let n = live_bits(cx, x)?;
+    if n >= width || n > 120 || width >= WIDE {
+        return Ok(None);
+    }
+    let both = ty_of(cx, *a)?.signed && ty_of(cx, *b)?.signed;
+    let c = if both {
+        sx(k.bits, k.width)
+    } else {
+        match i128::try_from(k.bits) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        }
+    };
+    let max = (1i128 << n) - 1;
+    Ok(Some(match op {
+        BinOp::Lt => c <= 0,
+        BinOp::Le => c < 0,
+        BinOp::Gt => max <= c,
+        _ => max < c,
+    }))
+}
+
+/// What the conjuncts of loop condition `e` say about the end of the loop, with the variables
+/// of `Cx::known` as constants. A conjunct that is a constant, or that compares a constant with
+/// a value narrower than the compare (a bound whose static maximum is the largest value of
+/// those bits), limits the loop; one that is false for every such value ends it.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn loop_bound(cx: &Cx<'_>, e: u32) -> R<LoopBound> {
+    let mut bounded = false;
+    let mut todo = vec![e];
+    while let Some(i) = todo.pop() {
+        match node(cx, i)? {
+            Expr::Binary {
+                op: BinOp::Land,
+                a,
+                b,
+                ..
+            } => {
+                todo.push(*b);
+                todo.push(*a);
+                continue;
+            }
+            Expr::Conv { a, .. } if ty_of(cx, *a)?.width <= ty_of(cx, i)?.width => {
+                todo.push(*a);
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(k) = kval(cx, i)? {
+            if k.bits == 0 {
+                return Ok(LoopBound::Over);
+            }
+            bounded = true;
+        } else {
+            match range_compare(cx, i)? {
+                Some(true) => return Ok(LoopBound::Over),
+                Some(false) => bounded = true,
+                None => {}
+            }
+        }
+    }
+    Ok(if bounded {
+        LoopBound::Bounded
+    } else {
+        LoopBound::Unbounded
+    })
+}
+
 #[allow(clippy::too_many_lines, reason = "one arm per kind of node")]
 fn fold(cx: &Cx<'_>, i: u32, args: &[KConst]) -> R<Option<KConst>> {
     let e = node(cx, i)?;

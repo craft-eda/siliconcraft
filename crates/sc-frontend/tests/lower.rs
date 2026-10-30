@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 168] = [
+const RECORDED: [&str; 170] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -101,6 +101,8 @@ const RECORDED: [&str; 168] = [
     "latch",
     "library_cell",
     "library_params",
+    "loop_dynamic_bound",
+    "loop_unbounded",
     "loops",
     "ops_arith",
     "ops_compare",
@@ -196,7 +198,7 @@ const RECORDED: [&str; 168] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 74] = [
+const NO_GOLDEN: [(&str, &str); 75] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -237,6 +239,7 @@ const NO_GOLDEN: [(&str, &str); 74] = [
     ("library_params", "exchange:ParameterOnLibraryCell"),
     ("opt_enum_conv", "exchange:NoImplicitConversion"),
     ("opt_timescale", "exchange:MissingTimeScale"),
+    ("loop_unbounded", "RTL0210"),
     ("opt_translate_off_off", "RTL0302"),
     ("opt_use_before_decl", "exchange:UsedBeforeDeclared"),
     (

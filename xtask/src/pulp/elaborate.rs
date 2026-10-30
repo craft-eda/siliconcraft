@@ -153,11 +153,15 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
     let run = runner.run(&job)?;
     for d in &run.diags {
         if d.severity() != Severity::Note {
+            let mut places = String::new();
+            for l in &d.locations {
+                let _ = write!(places, " [{l:?}]");
+            }
             eprintln!(
-                "{} {}: {}",
+                "{} {}: {}{places}",
                 d.code().as_str(),
                 severity(d.severity()),
-                d.message
+                d.message,
             );
         }
     }

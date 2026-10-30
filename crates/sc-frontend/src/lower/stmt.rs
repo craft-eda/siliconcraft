@@ -13,7 +13,9 @@
 //!   alone. `unique` and `unique0` merge with a `onehot_mux`, `priority` and plain selections
 //!   with a chain of `mux` in source order.
 //! - A loop unrolls: its condition must be a constant (`RTL0210`) once the constants of the
-//!   loop variables are propagated (`Cx::known`), and a procedure unrolls at most
+//!   loop variables are propagated (`Cx::known`) unless a conjunct of it bounds the loop
+//!   (`loop_bound`), when the rest is a guard like a `break` at the top of the iteration, and
+//!   a procedure unrolls at most
 //!   `frontend.unroll_limit` iterations (`RTL0209`). `break` and `continue` under a condition
 //!   clear `State::live` for those paths, so the rest of the iteration is guarded by it.
 //! - A call inlines the body of the subroutine on the same state: the arguments and the locals
@@ -35,9 +37,9 @@ use super::Cx;
 use super::Reads;
 use super::expr::expr;
 use super::expr::support::{
-    case_hit, case_range_hit, compound, const_cone, const_of, const_value, covers_all, emit_op,
-    expr_kids, expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit,
-    static_range_hit, sx, truth_value, value_width,
+    LoopBound, case_hit, case_range_hit, compound, const_cone, const_of, const_value, covers_all,
+    emit_op, expr_kids, expr_node, expr_span, four_state_sel, kval, loop_bound, packed_type,
+    slice_value, static_hit, static_range_hit, sx, truth_value, value_width,
 };
 use super::expr::{BitSel, Extent, Level};
 use super::lvalue::{Target, targets};
@@ -1936,12 +1938,41 @@ impl<'e> Exec<'e> {
         Ok(())
     }
 
-    /// The value of a loop condition, which must be a constant.
+    /// Whether the loop goes on, from its condition `e`. A constant condition decides. A
+    /// condition that is not constant but has a static bound (see [`loop_bound`]) is a break
+    /// at the top of the iteration: the paths where it is false leave the loop with the
+    /// constants they have, the others go on, and the loop ends where the static part of the
+    /// condition is false (IEEE 1800-2023 12.7.1; the iterations past the dynamic end do
+    /// nothing, also not to the loop variables). A loop with no static bound is `RTL0210`.
     fn loop_condition(&mut self, cx: &mut Cx<'_>, e: u32) -> R<bool> {
+        self.set_known(cx, &[e])?;
+        let known = kval(cx, e);
+        let bound = if matches!(known, Ok(None)) {
+            loop_bound(cx, e)
+        } else {
+            Ok(LoopBound::Bounded)
+        };
+        cx.known.clear();
+        known?;
+        let bound = bound?;
+        if bound == LoopBound::Over {
+            return Ok(false);
+        }
         let c = self.cond_of(cx, e)?;
         match c {
             Cond::Always => Ok(true),
             Cond::Never => Ok(false),
+            Cond::Val(_) if bound == LoopBound::Bounded => {
+                let span = expr_span(expr_node(cx, e)?);
+                let live = self.st.live;
+                let not = c.not(cx, &span)?;
+                let leave = live.and(not, cx, &span)?;
+                self.st.brk = self.st.brk.or(leave, cx, &span)?;
+                let snap = Some(self.st.ctl.fork());
+                self.st.brk_ctl = meet_opt(self.st.brk_ctl.take(), snap);
+                self.st.live = live.and(c, cx, &span)?;
+                Ok(true)
+            }
             Cond::Val(_) => {
                 let span = expr_span(expr_node(cx, e)?);
                 let which = self
