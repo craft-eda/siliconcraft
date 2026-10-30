@@ -8,6 +8,13 @@ pub mod args;
 #[cfg(feature = "shell")]
 mod shell;
 #[cfg(feature = "tui")]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "the later tasks of the terminal UI draw into it"
+)]
+mod tui;
+#[cfg(feature = "tui")]
 mod watch;
 
 use std::ffi::{OsStr, OsString};
