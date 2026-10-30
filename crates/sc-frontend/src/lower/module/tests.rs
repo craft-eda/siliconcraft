@@ -2461,6 +2461,62 @@ fn a_cycle_by_width_through_an_add_is_split() {
     assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
     // The add stays and the value is joined from one-bit pieces.
     assert!(text(&l).contains("= add "), "{}", text(&l));
+    // v = {v[0] + x[0], x[1]}, so y[1] = x[1] ^ x[0] and y[0] = x[1]; all inputs.
+    for x in 0..4u128 {
+        let (x0, x1) = (x & 1, x >> 1);
+        let want = ((x1 ^ x0) << 1) | x1;
+        assert_eq!(run(&l, &[("x", x)])["y"], want, "x = {x}");
+    }
+}
+
+#[test]
+fn an_operand_outside_the_set_is_not_sliced_bit_by_bit() {
+    // v = {sh[0], x[1]} and sh = w + v[0]: the add stays in the cycle, and its wide operand
+    // `w` comes from outside the set, so no bit of it is sliced.
+    let ex = simple(
+        &[("x", 2), ("w", 4096)],
+        &[("y", 2)],
+        &[("v", 2), ("sh", 4096)],
+        |m, vars| {
+            let (x, w, y, v, sh) = (vars[0], vars[1], vars[2], vars[3], vars[4]);
+            let v0 = bit(m, v, 2, 0, false);
+            let rw = m.refv(w);
+            let wide = m.bits(4096, false, false);
+            let v0w = m.expr(Expr::Conv {
+                kind: ConvKind::Resize,
+                a: v0,
+                ty: wide,
+                span: span(),
+            });
+            let sum = m.binary(BinOp::Add, rw, v0w);
+            let lsh = m.refv(sh);
+            m.assign(lsh, sum);
+            let s0 = bit(m, sh, 4096, 0, false);
+            let x1 = bit(m, x, 2, 1, false);
+            let t2 = m.bits(2, false, false);
+            let cat = m.expr(Expr::Concat {
+                items: vec![s0, x1],
+                ty: t2,
+                span: span(),
+            });
+            let lv = m.refv(v);
+            m.assign(lv, cat);
+            copy(m, y, v);
+        },
+    );
+    let l = lowered(&ex);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    let top = l.tops[0];
+    let sliced_w =
+        l.ir.ops_of(top)
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Slice)
+            .filter(|o| {
+                let src = l.ir.value_op(l.ir.op_args(*o)[0]);
+                l.ir.op_kind(src) == OpKind::Input && l.ir.value_width(l.ir.op_args(*o)[0]) == 4096
+            })
+            .count();
+    assert_eq!(sliced_w, 0, "bits of the wide operand were sliced");
 }
 
 #[test]

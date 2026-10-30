@@ -238,6 +238,11 @@ impl BitOps {
                             steps.push(Step::View(v, j));
                             steps.push(Step::ExitOp(op));
                             for a in cx.ir.op_args(op) {
+                                // An operand from outside the set stays as it is.
+                                let from = cx.ir.value_op(a).raw();
+                                if !in_set.contains(&from) && !opaque_set.contains(&from) {
+                                    continue;
+                                }
                                 for b in 0..cx.ir.value_width(a) {
                                     steps.push(Step::Enter(a, b));
                                 }
@@ -503,7 +508,9 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             cx.ir.kill_ops(&set_ops)?;
             continue;
         }
-        let bits_of_set: u64 = set_ops
+        // The bits of the ops that are rewritten, and the one-bit views of the results of the
+        // ops that stay.
+        let bits_of_set: u64 = all_ops
             .iter()
             .flat_map(|o| cx.ir.op_results(*o))
             .map(|v| u64::from(cx.ir.value_width(ValueId::new(v))))

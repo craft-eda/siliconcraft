@@ -1474,7 +1474,8 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         // of each element, so the fields of a struct element stay apart for the cycle check,
         // which a shift by a computed amount would join.
         let pw = width(cx, padded);
-        let e_max = (pw - n_w) / s.elem;
+        // The padded value holds at least one start position, or the select is out of range.
+        let e_max = pw.checked_sub(n_w).ok_or_else(|| range_err(cx, span))? / s.elem;
         let mut level = Vec::new();
         for e in 0..=e_max {
             level.push(slice(cx, padded, e * s.elem, n_w, span)?);
