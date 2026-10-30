@@ -507,6 +507,8 @@ attribute	stream:narrow	expression	stream target narrower than its source	no
 attribute	stream:select	expression	stream operand cut inside a part select	no
 attribute	stream:unpacked	expression	stream of an unpacked value	no
 attribute	stream:with	expression	stream with clause	no
+attribute	string:assignment	statement	string assignment	no
+attribute	string:formatting	system	string formatting	no
 attribute	type:associative array	type	associative array	no
 attribute	type:chandle	type	chandle	no
 attribute	type:class	type	class type	no
@@ -524,6 +526,7 @@ attribute	type:realtime	type	realtime	no
 attribute	type:sequence	verification	sequence	no
 attribute	type:shortreal	type	shortreal	no
 attribute	type:string	type	string	no
+attribute	type:string variable	type	string variable	no
 attribute	type:struct initial value	type	struct field initial value	no
 attribute	type:tagged union	type	tagged union	no
 attribute	type:typeref	type	type operator	yes

@@ -50,6 +50,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("type", "Chandle holds a foreign pointer; simulation only."; "chandle");
     Error("type", "Class types are not in the exchange schema of version 1."; "class type");
     Error("type", "Strings are not in the exchange schema of version 1."; "string");
+    Ignored("type", "A variable whose whole type is `string` holds no hardware state (IEEE 1800-2023 6.16), so it is dropped with the statements that only write it; a read of it as an operand is an error."; "string variable");
     Error("type", "Events are simulation only."; "event");
     Supported("type", "A typedef names a type; the elaborator resolves it."; "typedef");
     Supported("type", "An enum is an integral type with named constants."; "enum");
@@ -101,7 +102,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("expression", "A z value is lowered only as the idle arm of a tri-state driver; any other z value is RTL0201."; "literal with z bits");
     Error("expression", "Real values are not in the Word IR."; "real literal");
     Error("expression", "A time literal is a real value; not in the Word IR."; "time literal");
-    Error("expression", "String values are not in the exchange schema of version 1."; "string literal");
+    Error("expression", "A string literal with a packed type is its bit value (IEEE 1800-2023 5.9) and has no record; a string value is not in the exchange schema of version 1."; "string literal");
     Supported("expression", "An assignment pattern of an unpacked array or struct is the concatenation of its items in declaration order."; "structure literal");
     Supported("expression", "An assignment pattern of an unpacked array or struct is the concatenation of its items in declaration order."; "array literal");
     Supported("expression", "An assignment pattern of an unpacked array or struct is the concatenation of its items in declaration order."; "array assignment pattern");
@@ -149,6 +150,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("expression", "Pattern matching works on tagged unions, which are not in the exchange schema of version 1."; "conditional expression with pattern");
     Supported("statement", "Blocking assignment."; "blocking assignment");
     Supported("statement", "Nonblocking assignment."; "nonblocking assignment");
+    Ignored("statement", "An assignment to a string variable writes no hardware state, so it is dropped. It is dropped only when it has no event or repeat control (that would change the timing of the statements after it) and its value has no call of a user subroutine, assignment, increment or system function that may write its arguments (such as `$random(seed)`); any other assignment to a string variable is an error."; "string assignment");
     Error("statement", "Procedural continuous assignment is simulation only."; "procedural assign", "deassign");
     Error("statement", "Force and release override drivers in simulation only."; "force", "release");
     Supported("statement", "Sequential block."; "begin", "end");
@@ -216,7 +218,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Ignored("system", "File output has no effect on the synthesised logic."; "$fdisplay", "$fdisplayb", "$fdisplayh", "$fdisplayo", "$fwrite", "$fwriteb", "$fwriteh", "$fwriteo", "$fstrobe", "$fstrobeb", "$fstrobeh", "$fstrobeo", "$fmonitor", "$fmonitorb", "$fmonitorh", "$fmonitoro");
     Ignored("system", "File handling has no effect on the synthesised logic."; "$fclose", "$fflush");
     Error("system", "Opening a file is simulation only."; "$fopen");
-    Error("system", "Formatting into a string is simulation only."; "$swrite", "$swriteb", "$swriteh", "$swriteo", "$sformat", "$sformatf");
+    Error("system", "A formatting task that writes a packed variable, or a formatting function whose string is used as a value, is not lowered: the Word IR carries no strings. A call that only writes a string variable is the row `string formatting`."; "$swrite", "$swriteb", "$swriteh", "$swriteo", "$sformat", "$sformatf");
     Error("system", "Reading from a file is simulation only."; "$fgetc", "$fgets", "$fscanf", "$sscanf", "$fread", "$ungetc");
     Error("system", "File positioning is simulation only."; "$fseek", "$ftell", "$rewind");
     Error("system", "File status is simulation only."; "$ferror", "$feof");
@@ -237,6 +239,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("system", "Lowered as an adder tree of bits; $onehot and $onehot0 compare its sum."; "$countones", "$onehot", "$onehot0");
     Error("system", "Counting bits by value is not lowered."; "$countbits");
     Error("system", "Unknown and high-impedance tests need 4-state data, which the Word IR does not have."; "$isunknown");
+    Ignored("system", "A formatting task whose target is a string variable writes no hardware state, so the call is dropped; a target that is a packed variable is an error."; "string formatting");
     Ignored("system", "Severity output has no effect on the synthesised logic."; "$info", "$warning", "$error", "$fatal");
     Ignored("system", "Assertions are ignored, so their control is too."; "$assertcontrol", "$asserton", "$assertoff", "$assertkill", "$assertpasson", "$assertpassoff", "$assertfailon", "$assertfailoff", "$assertnonvacuouson", "$assertvacuousoff");
     Error("system", "Sampled value functions are for assertions and read simulation values of the previous step."; "$sampled", "$rose", "$fell", "$stable", "$changed", "$past");

@@ -65,6 +65,7 @@ void	type	1800-2023	1800-2023 6.13
 chandle	type	1800-2023	1800-2023 6.14	
 class type	type	1800-2023	1800-2023 6.15	
 string	type	1800-2023	1800-2023 6.16	
+string variable	type	1800-2023	1800-2023 6.16	
 event	type	1800-2023	1800-2023 6.17	
 typedef	type	1800-2023	1800-2023 6.18	
 enum	type	1800-2023	1800-2023 6.19	
@@ -263,6 +264,7 @@ implicit event list	statement	1800-2023	1800-2023 9.4.2.2
 iff	statement	1800-2023	1800-2023 9.4.2.3	
 sequence event	statement	1800-2023	1800-2023 9.4.2.4	
 delay #	statement	1800-2023	1800-2023 9.4.1	
+string assignment	statement	1800-2023	1800-2023 6.16	
 intra-assignment delay	statement	1800-2023	1800-2023 9.4.5	
 intra-assignment event control	statement	1800-2023	1800-2023 9.4.5	
 intra-assignment repeat control	statement	1800-2023	1800-2023 9.4.5	
@@ -343,6 +345,7 @@ $swriteb	system	1800-2023	1800-2023 21.3.3
 $swriteh	system	1800-2023	1800-2023 21.3.3	
 $swriteo	system	1800-2023	1800-2023 21.3.3	
 $sformat	system	1800-2023	1800-2023 21.3.3	
+string formatting	system	1800-2023	1800-2023 21.3.3	
 $sformatf	system	1800-2023	1800-2023 21.3.3	
 $fgetc	system	1800-2023	1800-2023 21.3.4	
 $fgets	system	1800-2023	1800-2023 21.3.4	

@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 158] = [
+const CASES: [&str; 168] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -150,6 +150,16 @@ const CASES: [&str; 158] = [
     "stream_unpacked",
     "stream_widen",
     "stream_with",
+    "string_assign_expr",
+    "string_call",
+    "string_format_packed",
+    "string_incr",
+    "string_nonblocking",
+    "string_only",
+    "string_port",
+    "string_random",
+    "string_read",
+    "string_timing",
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
@@ -1520,7 +1530,7 @@ fn translate_off_regions_are_skipped_and_counted() {
     assert!(msg.contains("6 regions skipped"), "{msg}");
     let off = fixture("opt_translate_off_off");
     let names: Vec<_> = off.constructs.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["string", "real", "$fopen"]);
+    assert_eq!(names, ["string variable", "real", "$fopen"]);
     assert!(diag("opt_translate_off_off", "TranslateOffApplied").is_none());
 }
 
@@ -1623,4 +1633,32 @@ fn a_path_into_a_named_block_is_a_local_name() {
         .map(|v| v.name.clone())
         .collect();
     assert_eq!(vars, ["a", "y", "blk.v"]);
+}
+
+#[test]
+fn string_only_logic_is_records_and_literals_are_constants() {
+    let count = |case: &str, ctx: &str, name: &str| {
+        fixture(case)
+            .constructs
+            .iter()
+            .filter(|c| c.context == ctx && c.name == name)
+            .count()
+    };
+    // Two declarations, three assignments and one formatting call; `$display` stays its own row.
+    assert_eq!(count("string_only", "type", "string variable"), 2);
+    assert_eq!(count("string_only", "statement", "string assignment"), 3);
+    assert_eq!(count("string_only", "system", "string formatting"), 1);
+    assert_eq!(count("string_only", "system", "$sformat"), 0);
+    assert_eq!(count("string_only", "expression", "string literal"), 0);
+    // A formatting call into a packed variable is the row of the call, and a string port is
+    // the row of the type.
+    assert_eq!(count("string_format_packed", "system", "$sformat"), 1);
+    assert_eq!(
+        count("string_format_packed", "system", "string formatting"),
+        0
+    );
+    assert_eq!(count("string_port", "type", "string"), 1);
+    assert_eq!(count("string_port", "type", "string variable"), 0);
+    // A read of the variable is a record at the read: the declaration and the read.
+    assert_eq!(count("string_read", "type", "string variable"), 2);
 }

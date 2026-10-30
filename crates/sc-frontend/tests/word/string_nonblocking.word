@@ -1,0 +1,7 @@
+sc.word 1
+module "string_nonblocking" {
+  %0 = input "clk" : i1 loc "string_nonblocking.sv" 222..225
+  %1 = input "d" : i4 loc "string_nonblocking.sv" 250..251
+  %2 = reg "q[3:0]" %0, %1 : i4 loc "string_nonblocking.sv" 295..373
+  output "q" %2 loc "string_nonblocking.sv" 276..277
+}

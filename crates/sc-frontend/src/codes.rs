@@ -218,6 +218,8 @@ pub const RTL0301: Code = Code::note("RTL0301");
 pub const RTL0302: Code = Code::error("RTL0302");
 /// A construct record disagrees with the construct table.
 pub const RTL0303: Code = Code::error("RTL0303");
+/// String-only logic is dropped, folded per construct.
+pub const RTL0304: Code = Code::note("RTL0304");
 /// An error reported by slang.
 pub const SLANG_ERROR: Code = Code::error("RTL0401");
 /// A warning reported by slang.
@@ -861,6 +863,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0303,
         summary: "construct record disagrees with the table",
         explanation: "A construct record names a construct that the construct table does not have, or one that the table marks as supported. The worker and the table disagree, so this is a bug in the tool and not in the RTL. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0304,
+        summary: "string-only logic dropped",
+        explanation: "The RTL declares a `string` variable, assigns it, or formats into it with `$sformat` or `$swrite`, and nothing else reads it (IEEE 1800-2023 6.16, 21.3.3). Strings are not hardware, so the declaration and the statements that only write it are dropped. A string literal used as a packed value is not dropped: it is lowered as its bit value (5.9). A read of a string variable as an operand, or a string value that reaches a register, an output or a port that is read, is `RTL0302`. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
     },
     CodeInfo {
         code: SLANG_ERROR,

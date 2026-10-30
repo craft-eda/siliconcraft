@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 158] = [
+const RECORDED: [&str; 168] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -158,6 +158,16 @@ const RECORDED: [&str; 158] = [
     "stream_unpacked",
     "stream_widen",
     "stream_with",
+    "string_assign_expr",
+    "string_call",
+    "string_format_packed",
+    "string_incr",
+    "string_nonblocking",
+    "string_only",
+    "string_port",
+    "string_random",
+    "string_read",
+    "string_timing",
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
@@ -186,7 +196,7 @@ const RECORDED: [&str; 158] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 66] = [
+const NO_GOLDEN: [(&str, &str); 74] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -247,6 +257,14 @@ const NO_GOLDEN: [(&str, &str); 66] = [
     ("stream_select_wide", "RTL0302"),
     ("stream_unpacked", "RTL0302"),
     ("stream_with", "RTL0302"),
+    ("string_assign_expr", "RTL0302"),
+    ("string_call", "RTL0302"),
+    ("string_format_packed", "RTL0302"),
+    ("string_incr", "RTL0302"),
+    ("string_port", "RTL0302"),
+    ("string_random", "RTL0302"),
+    ("string_read", "RTL0302"),
+    ("string_timing", "RTL0302"),
     (
         "struct_init_unsupported",
         "exchange:ConstEvalNonConstVariable",
@@ -643,4 +661,189 @@ fn unsupported_mix_fails_with_codes_and_notes() {
         .map(sc_api::diag::Diagnostic::severity)
         .collect();
     assert_eq!(sev, [Severity::Note]);
+}
+
+/// The source text of a fixture case.
+fn source(case: &str) -> String {
+    std::fs::read_to_string(dir().join(format!("rtl/{case}.sv"))).unwrap()
+}
+
+/// The start offset of the first span of `d`.
+fn span_start(d: &sc_api::diag::Diagnostic) -> u32 {
+    match &d.locations[0] {
+        sc_api::diag::Location::Span { start, .. } => *start,
+        other @ sc_api::diag::Location::Object { .. } => panic!("not a span: {other:?}"),
+    }
+}
+
+#[test]
+fn string_only_logic_is_dropped_with_one_note_per_construct() {
+    let l = lower(&recorded("string_only"), &LowerOptions::defaults(), None).unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0304")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes.len(), 3, "{:?}", l.diags);
+    for (what, count) in [
+        ("`string variable` in `type`", "2 times"),
+        ("`string assignment` in `statement`", "3 times"),
+        ("`string formatting` in `system`", "1 time"),
+    ] {
+        assert!(
+            notes.iter().any(|m| m.contains(what) && m.contains(count)),
+            "{what} {count}: {notes:?}"
+        );
+    }
+    // A dropped string is a note of its own code, never the note of an ignored construct, and
+    // nothing else is reported for it.
+    assert!(
+        l.diags.iter().all(
+            |d| d.severity() != Severity::Error && !d.message.contains("`string")
+                || d.code().as_str() == "RTL0304"
+        ),
+        "{:?}",
+        l.diags
+    );
+}
+
+#[test]
+fn a_string_that_reaches_logic_is_an_error_at_the_read() {
+    // `if (s == "go")`: the read of the variable, not its declaration, is reported.
+    let src = source("string_read");
+    let read = u32::try_from(src.find("s == \"go\"").unwrap()).unwrap();
+    let errs = lower(&recorded("string_read"), &LowerOptions::defaults(), None).unwrap_err();
+    let e: Vec<_> = errs
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    // The read of the variable, and the literal converted to a string for the compare.
+    assert_eq!(e.len(), 2, "{errs:?}");
+    assert!(e.iter().all(|d| d.code().as_str() == "RTL0302"), "{e:?}");
+    let var = e
+        .iter()
+        .find(|d| d.message.starts_with("`string variable` in `type`"))
+        .unwrap_or_else(|| panic!("{e:?}"));
+    assert!(
+        var.message.starts_with(
+            "`string variable` in `type` is not supported where its value is needed (1 time)"
+        ),
+        "{}",
+        var.message
+    );
+    assert_eq!(span_start(var), read, "{:?}", var.locations);
+    assert!(
+        e.iter()
+            .any(|d| d.message.starts_with("`string` in `type` is not supported")),
+        "{e:?}"
+    );
+    // The writes before the read are still dropped with notes.
+    assert!(
+        errs.iter().any(|d| d.code().as_str() == "RTL0304"),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_string_write_that_may_have_effects_or_a_packed_target_is_not_dropped() {
+    // `$sformat` into a packed variable writes bits.
+    let got = error_messages("string_format_packed");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0]
+            .1
+            .starts_with("`$sformat` in `system` is not supported (1 time)"),
+        "{got:?}"
+    );
+    // A call of a user function in the assigned value.
+    let got = error_messages("string_call");
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|g| g.0 == "RTL0302"), "{got:?}");
+    assert!(
+        got.iter()
+            .any(|g| g.1.starts_with("`string` in `type` is not supported")),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().any(|g| g
+            .1
+            .starts_with("`string variable` in `type` is not supported where its value is needed")),
+        "{got:?}"
+    );
+    // A string port is the interface of the module.
+    let got = error_messages("string_port");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].1.starts_with("`string` in `type` is not supported"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_string_assignment_with_effects_or_timing_is_not_dropped() {
+    let has = |case: &str, text: &str| {
+        let got = error_messages(case);
+        assert!(!got.is_empty(), "{case}: no error");
+        assert!(got.iter().all(|g| g.0 == "RTL0302"), "{case}: {got:?}");
+        assert!(
+            got.iter().any(|g| g.1.starts_with(text)),
+            "{case}: {text}: {got:?}"
+        );
+    };
+    // An event control inside the assignment changes the timing of what follows it.
+    has(
+        "string_timing",
+        "`intra-assignment event control` in `statement` is not supported (1 time)",
+    );
+    // `$random(seed)` writes its seed.
+    has(
+        "string_random",
+        "`string variable` in `type` is not supported where its value is needed",
+    );
+    // An increment among the arguments of `$swrite`.
+    has(
+        "string_incr",
+        "`$swrite` in `system` is not supported (1 time)",
+    );
+    // An assignment inside the value.
+    has(
+        "string_assign_expr",
+        "`string variable` in `type` is not supported where its value is needed",
+    );
+}
+
+#[test]
+fn a_nonblocking_string_write_with_a_pure_value_is_dropped_and_the_register_stays() {
+    let l = lower(
+        &recorded("string_nonblocking"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0304")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|m| m.contains("`string assignment` in `statement` (1 time)")),
+        "{notes:?}"
+    );
+    assert!(
+        l.diags.iter().all(|d| d.severity() != Severity::Error),
+        "{:?}",
+        l.diags
+    );
+    // The register `q` is in the lowered IR, clocked by `clk` and fed by `d`.
+    let text = print(&l.ir, &Design::new());
+    assert!(
+        text.lines()
+            .any(|ln| ln.contains("= reg \"q[3:0]\" ") && ln.contains(": i4")),
+        "{text}"
+    );
 }

@@ -27,6 +27,7 @@
 
 #include "json.h"
 #include "slang/ast/ASTContext.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
@@ -93,6 +94,71 @@ const KindRow* findKind(std::string_view en, std::string_view kind) {
     throw std::logic_error("kinds.tsv has no row for " + std::string(en) + " " + std::string(kind));
 }
 
+// String-only logic (IEEE 1800-2023 6.16): a variable whose whole type is `string`, and the
+// statements that only write it. No string reaches the Word IR, so such a variable, an
+// assignment to it and a `$sformat`-style call that formats into it are records that the
+// frontend drops with a note, while a read of the variable in an operand is an unsupported
+// node, which is an error. Dropping is sound only when the dropped code has no side effect
+// on anything else, so a call of a user subroutine, an assignment or an increment inside
+// the dropped code keeps the construct an error.
+namespace {
+struct ImpureFinder : ASTVisitor<ImpureFinder, VisitFlags::Expressions> {
+    bool impure = false;
+    // Only these system functions and string methods leave their arguments alone. Any other
+    // system call is impure: `$random(seed)` and `$dist_*(seed, ...)` write their seed, and a
+    // name that is not listed is not known to be free of effects.
+    static bool pureSystem(std::string_view name) {
+        static const std::set<std::string_view> pure = {
+            "$sformatf", "$psprintf", "$bits", "$clog2", "$signed", "$unsigned", "$countones",
+            "$onehot", "$onehot0", "$isunknown", "$typename", "$size", "$left", "$right", "$low",
+            "$high", "$increment", "$dimensions", "$unpacked_dimensions",
+            // String methods that return a value and do not change the string.
+            "len", "getc", "toupper", "tolower", "compare", "icompare", "substr", "atoi",
+            "atohex", "atooct", "atobin", "atoreal"};
+        return pure.count(name) > 0;
+    }
+    void handle(const CallExpression& c) {
+        if (c.isSystemCall() && pureSystem(c.getSubroutineName())) visitDefault(c);
+        else impure = true;
+    }
+    void handle(const AssignmentExpression&) { impure = true; }
+    void handle(const UnaryExpression& u) {
+        switch (u.op) {
+        case UnaryOperator::Preincrement:
+        case UnaryOperator::Predecrement:
+        case UnaryOperator::Postincrement:
+        case UnaryOperator::Postdecrement: impure = true; break;
+        default: visitDefault(u); break;
+        }
+    }
+};
+} // namespace
+
+static bool sideEffectFree(const Expression& e) {
+    ImpureFinder f;
+    e.visit(f);
+    return !f.impure;
+}
+
+static bool isStringVar(const Symbol& s) {
+    if (s.kind != SymbolKind::Variable) return false;
+    auto& v = s.as<VariableSymbol>();
+    if (v.getFirstPortBackref()) return false;
+    if (!v.getType().getCanonicalType().isString()) return false;
+    auto* init = v.getInitializer();
+    return !init || sideEffectFree(*init);
+}
+
+// The string variable that `e` names, else null.
+static const Symbol* stringVarOf(const Expression& e) {
+    // The output argument of a system task is bound as an assignment with no right side.
+    if (e.kind == ExpressionKind::Assignment && e.as<AssignmentExpression>().isLValueArg())
+        return stringVarOf(e.as<AssignmentExpression>().left());
+    if (e.kind != ExpressionKind::NamedValue) return nullptr;
+    auto& s = e.as<NamedValueExpression>().symbol;
+    return isStringVar(s) ? &s : nullptr;
+}
+
 // ---------------------------------------------------------------------------------------
 // The kinds that the worker lists. Every value of each slang enum, every built-in system
 // subroutine name and the worker's own attributes.
@@ -130,6 +196,8 @@ const char* const kAttributes[] = {
     "stream:select",
     "stream:unpacked",
     "stream:with",
+    "string:assignment",
+    "string:formatting",
     "pattern:if",
     "net:interconnect",
     "net:nettype",
@@ -163,6 +231,7 @@ const char* const kAttributes[] = {
     "type:sequence",
     "type:shortreal",
     "type:string",
+    "type:string variable",
     "type:tagged union",
     "type:typeref",
     "type:unbounded",
@@ -998,6 +1067,10 @@ bool Emitter::constTree(const Expression& e) {
     switch (e.kind) {
     case ExpressionKind::IntegerLiteral:
     case ExpressionKind::UnbasedUnsizedIntegerLiteral: r = true; break;
+    // A string literal itself has a packed type, the bit value of its characters (IEEE 1800-2023
+    // 5.9). A conversion to `string` around it has the type string, which is not integral, so
+    // only a literal used as a packed value is a constant.
+    case ExpressionKind::StringLiteral: r = e.type->isIntegral(); break;
     case ExpressionKind::NamedValue: {
         auto k = e.as<NamedValueExpression>().symbol.kind;
         r = k == SymbolKind::Parameter || k == SymbolKind::EnumValue;
@@ -1478,7 +1551,8 @@ uint32_t Emitter::emitNamed(const ValueExpressionBase& v, const Expression& e) {
     }
     auto var = varFor(s);
     if (!var) {
-        uint32_t use = m_.unsupSym.at(&s);
+        // A read of a string variable is a record of its own, at the read.
+        uint32_t use = isStringVar(s) ? useAttr("type:string variable", sp) : m_.unsupSym.at(&s);
         return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
     }
     auto ty = typeOf(*e.type);
@@ -2418,10 +2492,26 @@ uint32_t Emitter::stmt(const Statement& s) {
     case StatementKind::ExpressionStatement: {
         auto& es = s.as<ExpressionStatement>();
         const Expression& e = es.expr;
+        // String-only logic: a write of a string variable that nothing else depends on.
+        if (e.kind == ExpressionKind::Assignment) {
+            auto& a = e.as<AssignmentExpression>();
+            // An event or repeat control inside the assignment changes the timing of the
+            // statements after it, so only an assignment with no timing control is dropped.
+            if (stringVarOf(a.left()) && !a.timingControl && sideEffectFree(a.right()))
+                return unsupStmt(useAttr("string:assignment", sp), sp);
+        }
         if (e.kind == ExpressionKind::Call) {
             auto& c = e.as<CallExpression>();
             if (c.isSystemCall()) {
                 std::string name(c.getSubroutineName());
+                static const std::set<std::string> formatTasks = {"$sformat", "$swrite", "$swriteb",
+                                                               "$swriteh", "$swriteo"};
+                if (formatTasks.count(name) && !c.arguments().empty() &&
+                    stringVarOf(*c.arguments()[0])) {
+                    bool pure = true;
+                    for (auto* a : c.arguments().subspan(1)) pure = pure && sideEffectFree(*a);
+                    if (pure) return unsupStmt(useAttr("string:formatting", sp), sp);
+                }
                 static const std::set<std::string> native = {"$signed", "$unsigned", "$countones",
                                                               "$onehot", "$onehot0"};
                 if (name.empty() || name[0] != '$') {
@@ -2801,7 +2891,8 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
             rec.ty = *t;
         } else {
             // A type that slang reported as an error has no record.
-            unsupUse = useTypeAttr(*type, sp);
+            if (isStringVar(s)) unsupUse = useAttr("type:string variable", sp);
+            else unsupUse = useTypeAttr(*type, sp);
             unsup = unsupUse.has_value();
             rec.ty = placeholderType();
         }

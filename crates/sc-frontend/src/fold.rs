@@ -6,7 +6,14 @@ use std::collections::BTreeMap;
 use sc_api::coverage::{Construct, Support, ignored_message, times};
 use sc_api::diag::{Diagnostic, Location};
 
-use crate::codes::{RTL0225, RTL0301, RTL0302};
+use crate::codes::{RTL0225, RTL0301, RTL0302, RTL0304};
+
+/// The ignored rows that drop string-only logic: their note is `RTL0304`, not `RTL0301`.
+const STRING_ONLY: &[(&str, &str)] = &[
+    ("type", "string variable"),
+    ("statement", "string assignment"),
+    ("system", "string formatting"),
+];
 
 /// The uses of one kind: how many, and the earliest.
 struct Slot {
@@ -171,7 +178,12 @@ impl Fold {
                         ),
                     )
                 } else {
-                    Diagnostic::new(RTL0301, ignored_message(c.name, c.context, count, c.note))
+                    let code = if STRING_ONLY.contains(&(c.context, c.name)) {
+                        RTL0304
+                    } else {
+                        RTL0301
+                    };
+                    Diagnostic::new(code, ignored_message(c.name, c.context, count, c.note))
                 };
                 out.push((first.clone(), d.at(first).with_payload(payload(count))));
             }
