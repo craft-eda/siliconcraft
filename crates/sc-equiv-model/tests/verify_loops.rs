@@ -6,8 +6,8 @@
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::codes::{EQV0303, EQV0321};
 use sc_equiv_model::ir::{
-    Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Latch, Level, Model,
-    Module, ModuleId, Node, Op, Port, RegName, SelectForm, Sig, SigId,
+    Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
+    Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
 };
 use sc_equiv_model::verify::{Limits, verify, verify_with};
 
@@ -402,7 +402,7 @@ fn a_cell_output_the_library_does_not_list_stays_conservative() {
 // ---- bounds ------------------------------------------------------------------------------
 
 #[test]
-fn past_the_node_bound_the_check_gives_up_with_eqv0314() {
+fn past_the_node_bound_the_check_gives_up_with_eqv0321() {
     let m = model(vec![feedback(1), two_bit("up", false)]);
     let limits = Limits {
         nodes: 1,
@@ -419,7 +419,7 @@ fn past_the_node_bound_the_check_gives_up_with_eqv0314() {
 }
 
 #[test]
-fn past_the_summary_bound_the_check_gives_up_with_eqv0314() {
+fn past_the_summary_bound_the_check_gives_up_with_eqv0321() {
     let m = model(vec![feedback(1), two_bit("up", false)]);
     let limits = Limits {
         summary_words: 0,
@@ -431,7 +431,7 @@ fn past_the_summary_bound_the_check_gives_up_with_eqv0314() {
     assert_eq!(
         d[0].message,
         "module `top`: the loop check passed its bound (the summary of module `up` needs more \
-         than 0 words) and gave up on the cycle through sig 0"
+         than 0 words) and gave up on the cycle through bits sig 0[0], sig 0[1]"
     );
 }
 
@@ -449,15 +449,15 @@ fn a_nested_callee_that_overflowed_stops_the_check_of_every_caller() {
     assert_eq!(d[0].code(), &EQV0321);
     assert_eq!(
         d[0].message,
-        "module `top`: the loop check passed its bound (the summary of module `up` needs more \
-         than 0 words) and gave up on the cycle through sig 0"
+        "module `top`: the loop check passed its bound (the summary of module `w1` needs more \
+         than 0 words) and gave up on the cycle through bits sig 0[0], sig 0[1]"
     );
     // Within the bound the same model is accepted.
     assert_eq!(verify(&m), Ok(()));
 }
 
 #[test]
-fn eqv0314_is_an_error_with_its_one_meaning() {
+fn eqv0321_is_an_error_with_its_one_meaning() {
     let info = sc_equiv_model::codes::CODES
         .iter()
         .find(|c| c.code == EQV0321)
@@ -472,9 +472,13 @@ fn a_huge_node_limit_is_clamped_and_changes_nothing() {
     let m = model(vec![feedback(1), two_bit("up", false)]);
     let limits = Limits {
         nodes: u64::MAX,
+        edges: u64::MAX,
         summary_words: u64::MAX,
     };
-    assert_eq!(verify_with(&m, limits).0, Ok(()));
+    let (r, work) = verify_with(&m, limits);
+    assert_eq!(r, Ok(()));
+    assert_eq!(work.limits.nodes, u64::from(u32::MAX) - 2);
+    assert_eq!(work.limits.edges, u64::MAX);
     let d = verify_with(&model(vec![feedback(1), two_bit("rot", true)]), limits)
         .0
         .unwrap_err();
@@ -483,15 +487,15 @@ fn a_huge_node_limit_is_clamped_and_changes_nothing() {
 
 // ---- the cost of a summary ---------------------------------------------------------------
 
-/// A callee with pin wide path `i -> o` (`o = not i`) and pin one-bit pair `pin`, `b` where `b` is pin
-/// constant, so that pin top that feeds `b` back into `pin` has pin word cycle without pin bit cycle.
+/// A callee with a wide path `i -> o` (`o = not i`) and a one-bit pair `a`, `b` where `b` is a
+/// constant, so that a top that feeds `b` back into `a` has a word cycle without a bit cycle.
 fn wide_callee(width: u32) -> Module {
     let mut b = B::new("wide");
     let i = b.input("i", width);
     let o = b.sig(width);
     b.node(Op::Not, &[i], o);
     b.port("o", Dir::Out, o);
-    let pin = b.input("pin", 1);
+    let pin = b.input("a", 1);
     let _ = pin;
     let out = b.sig(1);
     b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], out);
@@ -510,7 +514,7 @@ fn wide_top(width: u32, callee: Module) -> Model {
         &[
             ("i", Dir::In, i),
             ("o", Dir::Out, o),
-            ("pin", Dir::In, loopback),
+            ("a", Dir::In, loopback),
             ("b", Dir::Out, loopback),
         ],
     );
@@ -527,7 +531,7 @@ fn a_wide_pass_through_summary_holds_words_in_proportion_to_its_bits() {
     // One sparse set per input bit and one class list: a few words per bit. A dense set per
     // bit would take n * n / 64 words, 6 million for this n.
     assert!(
-        work.summary_words >= u64::from(n) && work.summary_words <= 3 * u64::from(n),
+        work.summary_words >= 5 * u64::from(n) && work.summary_words <= 8 * u64::from(n),
         "{work:?}"
     );
 }
@@ -535,7 +539,7 @@ fn a_wide_pass_through_summary_holds_words_in_proportion_to_its_bits() {
 #[test]
 fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
     // `layers` layers of x = x ^ rotate(x) over `width` bits. Near the outputs the nodes reach
-    // windows of outputs of different sizes, pin distinct set for every node and layer; only
+    // windows of outputs of different sizes, a distinct set for every node and layer; only
     // the sets of the input bits are the result. If every set stayed alive the summary would
     // hold several times more words than it does.
     let (width, layers) = (64u32, 64u32);
@@ -559,7 +563,7 @@ fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
             x = next;
         }
         b.port("o", Dir::Out, x);
-        let pin = b.input("pin", 1);
+        let pin = b.input("a", 1);
         let _ = pin;
         let out = konst(&mut b, 1, 0);
         b.port("b", Dir::Out, out);
@@ -576,7 +580,7 @@ fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
             &[
                 ("i", Dir::In, i),
                 ("o", Dir::Out, o),
-                ("pin", Dir::In, loopback),
+                ("a", Dir::In, loopback),
                 ("b", Dir::Out, loopback),
             ],
         );
@@ -586,56 +590,6 @@ fn sets_of_inner_nodes_are_dropped_when_their_readers_are_done() {
     let (r, work) = verify_with(&top, Limits::default());
     assert_eq!(r, Ok(()));
     assert!(work.summary_words < 1_000, "{work:?}");
-}
-
-#[test]
-fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
-    // The constant adder has no input bits, so it never makes a class; only the sets that it
-    // holds while it is built are large.
-    let width = 3000;
-    let konst = {
-        let mut b = B::new("konst");
-        let loopback = b.sig(width);
-        b.node(Op::Const(Bits4::from_u64(width, 5)), &[], loopback);
-        let sum = b.sig(width);
-        b.node(Op::Add, &[loopback, loopback], sum);
-        b.port("o", Dir::Out, sum);
-        let pin = b.input("a", 1);
-        let _ = pin;
-        let out = b.sig(1);
-        b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], out);
-        b.port("b", Dir::Out, out);
-        b.0
-    };
-    let top = {
-        let mut b = B::new("top");
-        let loopback = b.sig(1);
-        let o = b.sig(width);
-        b.inst(
-            "u",
-            InstTarget::Module(ModuleId(1)),
-            &[
-                ("o", Dir::Out, o),
-                ("a", Dir::In, loopback),
-                ("b", Dir::Out, loopback),
-            ],
-        );
-        b.port("o", Dir::Out, o);
-        model(vec![b.0, konst])
-    };
-    assert_eq!(verify(&top), Ok(()));
-    let limits = Limits {
-        summary_words: 10_000,
-        ..Limits::default()
-    };
-    let d = verify_with(&top, limits).0.unwrap_err();
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), &EQV0321);
-    assert_eq!(
-        d[0].message,
-        "module `top`: the loop check passed its bound (the summary of module `konst` needs \
-         more than 10000 words) and gave up on the cycle through sig 0"
-    );
 }
 
 // ---- one feedback test per op rule -------------------------------------------------------
@@ -682,15 +636,34 @@ fn cat(b: &mut B, hi: SigId, lo: SigId) -> SigId {
     r
 }
 
-/// The model must have a loop (`true`, with EQV0303 only) or none.
-fn check(m: &Model, loops: bool, what: &str) {
+/// The model must have a loop (`true`, with EQV0303 only) or none. With `bit`, a message names
+/// that bit of the output `o` of the instance (sig 0) and of `fb`.
+fn check_with(m: &Model, loops: bool, what: &str, bit: Option<u32>) {
     match verify(m) {
         Ok(()) => assert!(!loops, "{what}: expected a loop, got none"),
         Err(d) => {
             assert!(loops, "{what}: expected no loop, got {d:#?}");
             assert!(d.iter().all(|x| *x.code() == EQV0303), "{what}: {d:#?}");
+            if let Some(j) = bit {
+                let fb = m.modules[0]
+                    .ports
+                    .iter()
+                    .find(|p| p.name.to_string() == "fb")
+                    .map(|p| p.sig.0)
+                    .unwrap();
+                let (low, high) = (format!("sig 0[{j}]"), format!("sig {fb}[{j}]"));
+                assert!(
+                    d.iter()
+                        .any(|x| x.message.contains(&low) && x.message.contains(&high)),
+                    "{what}: {d:#?}"
+                );
+            }
         }
     }
+}
+
+fn check(m: &Model, loops: bool, what: &str) {
+    check_with(m, loops, what, None);
 }
 
 /// `x = {hi, lo}` with each part a constant 0 (`None`) or a bit of `o`.
@@ -723,7 +696,12 @@ fn prefix_ops_read_the_lower_bits_of_their_operands() {
                 b.node(op.clone(), &args, fb);
                 fb
             });
-            check(&m, loops, &format!("{name} hi {hi:?} lo {lo:?}"));
+            check_with(
+                &m,
+                loops,
+                &format!("{name} hi {hi:?} lo {lo:?}"),
+                loops.then_some(1),
+            );
         }
     }
 }
@@ -731,10 +709,10 @@ fn prefix_ops_read_the_lower_bits_of_their_operands() {
 #[test]
 fn variable_shifts_read_the_bits_on_their_side_and_the_amount() {
     // Shl: result bit j reads bits 0 to j. Shr and AShr: bits j up.
-    for (name, op, loop_wire, free_wire) in [
-        ("shl", Op::Shl, (None, Some(1)), (Some(0), None)),
-        ("shr", Op::Shr, (Some(0), None), (None, Some(1))),
-        ("ashr", Op::AShr, (Some(0), None), (None, Some(1))),
+    for (name, op, loop_wire, free_wire, loop_bit) in [
+        ("shl", Op::Shl, (None, Some(1)), (Some(0), None), 1),
+        ("shr", Op::Shr, (Some(0), None), (None, Some(1)), 0),
+        ("ashr", Op::AShr, (Some(0), None), (None, Some(1)), 0),
     ] {
         for ((hi, lo), loops) in [(loop_wire, true), (free_wire, false)] {
             let m = fed_back(2, |b, o| {
@@ -744,7 +722,12 @@ fn variable_shifts_read_the_bits_on_their_side_and_the_amount() {
                 b.node(op.clone(), &[x, amt], fb);
                 fb
             });
-            check(&m, loops, &format!("{name} variable hi {hi:?} lo {lo:?}"));
+            check_with(
+                &m,
+                loops,
+                &format!("{name} variable hi {hi:?} lo {lo:?}"),
+                loops.then_some(loop_bit),
+            );
         }
         // The amount is read: o[1] is the amount of a shift of a constant.
         let m = fed_back(2, |b, o| {
@@ -754,35 +737,42 @@ fn variable_shifts_read_the_bits_on_their_side_and_the_amount() {
             b.node(op.clone(), &[x, amt], fb);
             fb
         });
-        check(&m, true, &format!("{name} amount"));
+        check_with(&m, true, &format!("{name} amount"), Some(1));
     }
 }
+
+/// A wire: the parts of `x = {hi, lo}`, each a bit of `o` or a constant 0.
+type Wire = (Option<u32>, Option<u32>);
+/// An op, the wires that loop and the wires that do not, and the bit of the loop.
+type ShiftCase = (&'static str, Op, Vec<Wire>, Vec<Wire>, u32);
 
 #[test]
 fn constant_shifts_read_one_bit() {
     // (op, wire that loops, wire that does not): a shift by the constant 1.
-    type Wire = (Option<u32>, Option<u32>);
-    let cases: [(&str, Op, Vec<Wire>, Vec<Wire>); 3] = [
+    let cases: [ShiftCase; 3] = [
         (
             "shl",
             Op::Shl,
             vec![(None, Some(1))],
             vec![(Some(0), None), (Some(1), None)],
+            1,
         ),
         (
             "shr",
             Op::Shr,
             vec![(Some(0), None)],
             vec![(None, Some(0)), (None, Some(1))],
+            0,
         ),
         (
             "ashr",
             Op::AShr,
             vec![(Some(1), None)],
             vec![(None, Some(1)), (None, Some(0))],
+            1,
         ),
     ];
-    for (name, op, looping, free) in cases {
+    for (name, op, looping, free, loop_bit) in cases {
         for (wires, loops) in [(looping, true), (free, false)] {
             for (hi, lo) in wires {
                 let m = fed_back(2, |b, o| {
@@ -792,7 +782,12 @@ fn constant_shifts_read_one_bit() {
                     b.node(op.clone(), &[x, amt], fb);
                     fb
                 });
-                check(&m, loops, &format!("{name} const hi {hi:?} lo {lo:?}"));
+                check_with(
+                    &m,
+                    loops,
+                    &format!("{name} const hi {hi:?} lo {lo:?}"),
+                    loops.then_some(loop_bit),
+                );
             }
         }
     }
@@ -807,7 +802,12 @@ fn a_sign_extension_reads_the_sign_bit_and_a_zero_extension_does_not() {
             b.node(Op::Ext { signed, width: 2 }, &[x], fb);
             fb
         });
-        check(&m, loops, &format!("ext signed {signed}"));
+        check_with(
+            &m,
+            loops,
+            &format!("ext signed {signed}"),
+            loops.then_some(1),
+        );
     }
 }
 
@@ -830,30 +830,33 @@ fn a_mux_reads_its_select_and_the_same_bit_of_both_data_operands() {
         fb
     };
     // The select.
-    check(
+    check_with(
         &fed_back(2, |b, o| {
             let (sel, x, y) = sel_o(b, o);
             mux(b, sel, x, y)
         }),
         true,
         "mux select",
+        Some(1),
     );
     // Each data operand, bit for bit.
-    check(
+    check_with(
         &fed_back(2, |b, o| {
             let (sel, y) = (konst(b, 1, 1), konst(b, 2, 2));
             mux(b, sel, o, y)
         }),
         true,
         "mux then",
+        Some(0),
     );
-    check(
+    check_with(
         &fed_back(2, |b, o| {
             let (sel, x) = (konst(b, 1, 1), konst(b, 2, 2));
             mux(b, sel, x, o)
         }),
         true,
         "mux else",
+        Some(0),
     );
     // Bit 1 of the data reads bit 0 of o, which reads nothing: no loop, and a mux that read
     // every bit of its data would see one.
@@ -892,7 +895,7 @@ fn a_select_reads_its_selector_labels_values_and_default() {
     };
     let cases: [&str; 4] = ["selector", "label", "value", "default"];
     for (k, name) in cases.iter().enumerate() {
-        check(
+        check_with(
             &fed_back(2, |b, o| {
                 let c1 = konst(b, 1, 1);
                 let v = konst(b, 2, 1);
@@ -907,6 +910,7 @@ fn a_select_reads_its_selector_labels_values_and_default() {
             }),
             true,
             &format!("select {name}"),
+            Some([1, 1, 0, 0][k]),
         );
     }
     // Values and default are read bit for bit.
@@ -935,7 +939,7 @@ fn a_tristate_reads_its_enable_and_the_same_bit_of_its_data() {
         b.node(Op::Tristate { en, d }, &[], fb);
         fb
     };
-    check(
+    check_with(
         &fed_back(2, |b, o| {
             let en = bit(b, o, 1);
             let d = konst(b, 2, 1);
@@ -943,14 +947,16 @@ fn a_tristate_reads_its_enable_and_the_same_bit_of_its_data() {
         }),
         true,
         "tristate enable",
+        Some(1),
     );
-    check(
+    check_with(
         &fed_back(2, |b, o| {
             let en = konst(b, 1, 1);
             tri(b, en, o)
         }),
         true,
         "tristate data",
+        Some(0),
     );
     check(
         &fed_back(2, |b, o| {
@@ -974,7 +980,7 @@ fn a_replication_reads_bit_j_modulo_the_width() {
             fb
         })
     };
-    check(&m(None, Some(2)), true, "repl loop");
+    check_with(&m(None, Some(2)), true, "repl loop", Some(2));
     // x[0] = o[1]: bit 1 of fb reads x[1], which is 0: no loop.
     check(&m(None, Some(1)), false, "repl no loop");
 }
@@ -986,13 +992,14 @@ fn a_clock_gate_follows_its_clock_and_cuts_enable_and_test_enable() {
         b.0.clock_gates.push(ClockGate { clk, en, te, gclk });
         gclk
     };
-    check(
+    check_with(
         &fed_back(1, |b, o| {
             let (en, te) = (konst(b, 1, 1), konst(b, 1, 0));
             gate(b, o, en, te)
         }),
         true,
         "clock gate clock",
+        Some(0),
     );
     for which in ["enable", "test enable"] {
         check(
@@ -1074,5 +1081,336 @@ fn a_loop_through_two_instances_of_one_module_is_found() {
     assert_eq!(
         d[0].message,
         "module `top`: combinational loop through bits sig 0[0], sig 1[0]"
+    );
+}
+
+// ---- cones, approximate instances, edges and unions --------------------------------------
+
+/// A callee with a large internal summary: `o = z' + z'` over `width` bits where `z'` repeats
+/// the input `z`. The input reaches every output bit through a carry chain whose nodes all
+/// hold different sets, so a summary holds about `width * width / 4` words while it is built
+/// and one small class at the end. It has the pair `a`, `b` of `wide_callee` too.
+fn zrep_callee(width: u32) -> Module {
+    let mut b = B::new("zrep");
+    let z = b.input("z", 1);
+    let rep = b.sig(width);
+    b.node(Op::Repl(width), &[z], rep);
+    let sum = b.sig(width);
+    b.node(Op::Add, &[rep, rep], sum);
+    b.port("o", Dir::Out, sum);
+    let pin = b.input("a", 1);
+    let _ = pin;
+    let out = konst(&mut b, 1, 0);
+    b.port("b", Dir::Out, out);
+    b.0
+}
+
+/// The signals and connections of an instance `name` of `zrep` in `b`: `z` and `a` come from
+/// new inputs, `o` goes to a new signal. Returns `(o, b_out)` where `b_out` is the signal that
+/// the pair `b` drives; `a` reads `a_in`.
+fn zrep_inst(b: &mut B, name: &str, width: u32, callee: u32, a_in: SigId, b_out: SigId) -> SigId {
+    let z = b.input(&format!("z_{name}"), 1);
+    let o = b.sig(width);
+    b.inst(
+        name,
+        InstTarget::Module(ModuleId(callee)),
+        &[
+            ("z", Dir::In, z),
+            ("o", Dir::Out, o),
+            ("a", Dir::In, a_in),
+            ("b", Dir::Out, b_out),
+        ],
+    );
+    o
+}
+
+#[test]
+fn a_summary_past_its_word_bound_is_refused_while_it_is_built() {
+    // The sets that the carry chain holds while the summary is built are large and the one
+    // class is small: only the count of the live sets can stop it. The cycle through the pair
+    // `a`, `b` is undecided and the message names the bound.
+    let width = 3000;
+    let top = {
+        let mut b = B::new("top");
+        let loopback = b.sig(1);
+        let o = zrep_inst(&mut b, "u", width, 1, loopback, loopback);
+        b.port("o", Dir::Out, o);
+        model(vec![b.0, zrep_callee(width)])
+    };
+    assert_eq!(verify(&top), Ok(()));
+    let limits = Limits {
+        summary_words: 10_000,
+        ..Limits::default()
+    };
+    let d = verify_with(&top, limits).0.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0321);
+    assert_eq!(
+        d[0].message,
+        "module `top`: the loop check passed its bound (the summary of module `zrep` needs \
+         more than 10000 words) and gave up on the cycle through bits sig 0[0]"
+    );
+}
+
+#[test]
+fn an_instance_off_every_cycle_is_never_summarised() {
+    // fb loops through u1. u2 reads nothing from a cycle and drives nothing into one: its
+    // callee would pass the word bound, but no summary of it is built, so the loop through u1
+    // is decided exactly.
+    let width = 3000;
+    let top = {
+        let mut b = B::new("top");
+        let fb = b.sig(2);
+        b.inst(
+            "u1",
+            InstTarget::Module(ModuleId(1)),
+            &[("i", Dir::In, fb), ("o", Dir::Out, fb)],
+        );
+        let a_in = b.input("a_in", 1);
+        let b_out = b.sig(1);
+        let o = zrep_inst(&mut b, "u2", width, 2, a_in, b_out);
+        b.port("o", Dir::Out, o);
+        b.port("b_out", Dir::Out, b_out);
+        model(vec![b.0, two_bit("rot", true), zrep_callee(width)])
+    };
+    let limits = Limits {
+        summary_words: 5_000,
+        ..Limits::default()
+    };
+    let (r, work) = verify_with(&top, limits);
+    let d = r.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0303);
+    assert_eq!(
+        d[0].message,
+        "module `top`: combinational loop through bits sig 0[0], sig 0[1]"
+    );
+    assert_eq!(work.summaries, 1);
+}
+
+#[test]
+fn an_overflowed_callee_leaves_other_cycles_exact() {
+    // Two cycles in one module: fb through `rot` (a bit loop) and the pair of `zrep` (no bit
+    // loop, but the summary of `zrep` is past its bound, so its cycle is undecided).
+    let width = 3000;
+    let top = {
+        let mut b = B::new("top");
+        let fb = b.sig(2);
+        b.inst(
+            "u1",
+            InstTarget::Module(ModuleId(1)),
+            &[("i", Dir::In, fb), ("o", Dir::Out, fb)],
+        );
+        let loopback = b.sig(1);
+        let o = zrep_inst(&mut b, "u3", width, 2, loopback, loopback);
+        b.port("o", Dir::Out, o);
+        model(vec![b.0, two_bit("rot", true), zrep_callee(width)])
+    };
+    let limits = Limits {
+        summary_words: 5_000,
+        ..Limits::default()
+    };
+    let d = verify_with(&top, limits).0.unwrap_err();
+    assert_eq!(d.len(), 2, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0303);
+    assert_eq!(
+        d[0].message,
+        "module `top`: combinational loop through bits sig 0[0], sig 0[1]"
+    );
+    assert_eq!(d[1].code(), &EQV0321);
+    assert_eq!(
+        d[1].message,
+        "module `top`: the loop check passed its bound (the summary of module `zrep` needs \
+         more than 5000 words) and gave up on the cycle through bits sig 1[0]"
+    );
+}
+
+/// A callee with a big behavioural memory (a register of `words` bits that an output reads)
+/// and a one-bit pair `a`, `b` like `wide_callee`.
+fn memory_callee(words: u32) -> Module {
+    let mut b = B::new("mem");
+    let clk = b.input("clk", 1);
+    let wd = b.input("wd", words);
+    let q = b.sig(words);
+    b.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk,
+        edge: Edge::Pos,
+        d: wd,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: None,
+        q,
+    });
+    let r = b.sig(1);
+    b.node(Op::RedXor, &[q], r);
+    b.port("r", Dir::Out, r);
+    let pin = b.input("a", 1);
+    let _ = pin;
+    let out = konst(&mut b, 1, 0);
+    b.port("b", Dir::Out, out);
+    b.0
+}
+
+#[test]
+fn a_big_memory_off_the_combinational_path_is_not_summarised() {
+    // The register cuts every path through it: nothing in the memory lies between an input
+    // and an output, so the summary is made over an empty cone and fits a tiny node bound.
+    let words = 100_000;
+    let top = {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let wd = b.input("wd", words);
+        let r = b.sig(1);
+        let loopback = b.sig(1);
+        b.inst(
+            "u",
+            InstTarget::Module(ModuleId(1)),
+            &[
+                ("clk", Dir::In, clk),
+                ("wd", Dir::In, wd),
+                ("r", Dir::Out, r),
+                ("a", Dir::In, loopback),
+                ("b", Dir::Out, loopback),
+            ],
+        );
+        b.port("r", Dir::Out, r);
+        model(vec![b.0, memory_callee(words)])
+    };
+    let limits = Limits {
+        nodes: 1_000,
+        ..Limits::default()
+    };
+    let (r, work) = verify_with(&top, limits);
+    assert_eq!(r, Ok(()));
+    assert!(work.bit_nodes < 100, "{work:?}");
+}
+
+#[test]
+fn many_instances_of_a_wide_callee_reach_the_edge_bound_not_the_memory() {
+    // `add300` passes input bit j to output bits j and up: 45150 edges for each instance. 50
+    // instances in a ring pass a million edges long before the bit graph is complete.
+    let width = 300;
+    let add = {
+        let mut b = B::new("add");
+        let i = b.input("i", width);
+        let o = b.sig(width);
+        b.node(Op::Add, &[i, i], o);
+        b.port("o", Dir::Out, o);
+        b.0
+    };
+    let ring = {
+        let mut b = B::new("top");
+        let sigs: Vec<SigId> = (0..50).map(|_| b.sig(width)).collect();
+        for k in 0..50 {
+            b.inst(
+                &format!("u{k}"),
+                InstTarget::Module(ModuleId(1)),
+                &[("i", Dir::In, sigs[k]), ("o", Dir::Out, sigs[(k + 1) % 50])],
+            );
+        }
+        b.port("o", Dir::Out, sigs[0]);
+        model(vec![b.0, add])
+    };
+    let limits = Limits {
+        edges: 1_000_000,
+        ..Limits::default()
+    };
+    let d = verify_with(&ring, limits).0.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0321);
+    assert!(
+        d[0].message
+            .starts_with("module `top`: the loop check passed its bound (a bit graph of more than 1000000 edges) and gave up"),
+        "{}",
+        d[0].message
+    );
+}
+
+/// A callee whose fan makes a node read many different large sets that overlap: `y[k] = z ^ 0`
+/// feeds both its own bit of `o2` and, through `or`, all `w` bits of `o1`. The input `z` reaches
+/// `k` different sets of `w + 1` outputs and their union is `w + k`.
+fn fan_callee(copies: u32, outs: u32) -> Module {
+    let mut b = B::new("fan");
+    let zin = b.input("z", 1);
+    let zeros = konst(&mut b, copies, 0);
+    let rep = b.sig(copies);
+    b.node(Op::Repl(copies), &[zin], rep);
+    let ys = b.sig(copies);
+    b.node(Op::Xor, &[rep, zeros], ys);
+    let any = b.sig(1);
+    b.node(Op::RedOr, &[ys], any);
+    let wide = b.sig(outs);
+    b.node(Op::Repl(outs), &[any], wide);
+    b.port("o1", Dir::Out, wide);
+    b.port("o2", Dir::Out, ys);
+    let pin = b.input("a", 1);
+    let _ = pin;
+    let out = konst(&mut b, 1, 0);
+    b.port("b", Dir::Out, out);
+    b.0
+}
+
+#[test]
+fn a_union_of_overlapping_large_sets_counts_its_result_not_its_operands() {
+    let (copies, outs) = (64, 4096);
+    let top = {
+        let mut b = B::new("top");
+        let zin = b.input("z", 1);
+        let o1 = b.sig(outs);
+        let o2 = b.sig(copies);
+        let loopback = b.sig(1);
+        b.inst(
+            "u",
+            InstTarget::Module(ModuleId(1)),
+            &[
+                ("z", Dir::In, zin),
+                ("o1", Dir::Out, o1),
+                ("o2", Dir::Out, o2),
+                ("a", Dir::In, loopback),
+                ("b", Dir::Out, loopback),
+            ],
+        );
+        b.port("o1", Dir::Out, o1);
+        b.port("o2", Dir::Out, o2);
+        model(vec![b.0, fan_callee(copies, outs)])
+    };
+    // The node zin reads 64 sets of 4097 outputs: 262144 entries before the union, 4160 after it.
+    // The limit (40000 words) is below half of the first and above the live sets (the 4096 sets of `o1` alone take about 20000).
+    let limits = Limits {
+        summary_words: 40_000,
+        ..Limits::default()
+    };
+    let (r, work) = verify_with(&top, limits);
+    assert_eq!(r, Ok(()));
+    assert_eq!(work.summaries, 1);
+    assert!(work.summary_words < 40_000, "{work:?}");
+}
+
+#[test]
+fn a_summary_counts_each_set_with_its_overhead_and_each_pair_of_a_class_as_a_word() {
+    // 100 input bits each reach their own output bit. Each of the 100 sets holds one entry
+    // (one word) and four words of overhead; each class holds two pairs of a port and a bit,
+    // one word each: 100 * 5 + 100 * 2.
+    let width = 100;
+    let (r, work) = verify_with(&wide_top(width, wide_callee(width)), Limits::default());
+    assert_eq!(r, Ok(()));
+    assert_eq!(work.summary_words, 700);
+}
+
+#[test]
+fn an_edge_limit_of_zero_stops_the_first_edge() {
+    let m = model(vec![feedback(1), two_bit("up", false)]);
+    let limits = Limits {
+        edges: 0,
+        ..Limits::default()
+    };
+    let d = verify_with(&m, limits).0.unwrap_err();
+    assert_eq!(d[0].code(), &EQV0321);
+    assert!(
+        d[0].message.contains("a bit graph of more than 0 edges"),
+        "{}",
+        d[0].message
     );
 }

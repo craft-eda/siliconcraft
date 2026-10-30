@@ -163,11 +163,13 @@ pub const CODES: &[CodeInfo] = &[
         summary: "loop check bound exceeded",
         explanation: "A signal of a module depends on itself through an instance at word \
                       level, and the check for a cycle of bits passed a bound before it could \
-                      decide: a bit graph of more than 2^27 nodes, or the summary of a callee \
-                      (the output bits that each input bit reaches) of more than 2^26 words of \
-                      8 bytes. The model may or may not have a loop; the check cannot say. The \
-                      message names the module, the bound that was passed and the signals of \
-                      the cycle. Split the module or the callee, or cut the cycle with a \
-                      register. Severity: error.",
+                      decide: a bit graph of more than 2^27 nodes or 2^27 edges, or the \
+                      summary of a callee (the output bits that each input bit reaches) of \
+                      more than 2^26 words of 8 bytes. An instance whose callee has no exact \
+                      summary is read as every input in every output; a cycle that passes such \
+                      an instance is undecided, and a cycle that does not is decided as usual. \
+                      The model may or may not have a loop. The message names the module, the \
+                      bound that was passed and the signals or bits of the cycle. Split the \
+                      module or the callee, or cut the cycle with a register. Severity: error.",
     },
 ];

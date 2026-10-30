@@ -704,13 +704,16 @@ fn check_drivers(module: &Module, diags: &mut Vec<Diagnostic>) {
 
 /// The bounds of the bit-level loop check. The defaults are those of the reference reader (see
 /// the format page, "Combinational cycles"): past a bound the check stops and gives
-/// `EQV0321` for the cycle of the word graph.
+/// `EQV0321` for the cycles it could not decide.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Limits {
     /// The most nodes of one bit graph.
     pub nodes: u64,
-    /// The most words of 8 bytes of one summary of a module, counting every set that the
-    /// summary holds while it is built and its classes at the end.
+    /// The most edges of one bit graph.
+    pub edges: u64,
+    /// The most words of 8 bytes of one summary of a module. A summary counts every set that
+    /// it holds while it is built (the words of its entries and a fixed overhead for each set)
+    /// and, at the end, its classes (one word for each pair of a port and a bit).
     pub summary_words: u64,
 }
 
@@ -731,6 +734,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             nodes: 1 << 27,
+            edges: 1 << 27,
             summary_words: 1 << 26,
         }
     }
@@ -739,6 +743,9 @@ impl Default for Limits {
 /// What the bit-level loop check did, for tests that count work instead of time.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Work {
+    /// The limits that the check ran with, after the node bound was cut to what node numbers
+    /// can hold.
+    pub limits: Limits,
     /// The summaries built: one per module that a loop check needs, never one per instance.
     pub summaries: u64,
     /// The nodes of all bit graphs built, those of summaries and those of loop checks.
@@ -852,9 +859,8 @@ fn cyclic(g: &Csr) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// The word graph of a module: one node per signal, and with `insts` one node per instance
-/// after the signals, which every input of the instance feeds and which feeds every output.
-fn word_graph(module: &Module, insts: bool) -> Csr {
+/// The edges of the word graph of a module (see [`word_graph`]) and its number of nodes.
+fn word_edges(module: &Module, insts: bool) -> (usize, Vec<(u32, u32)>) {
     let ns = module.sigs.len();
     let mut edges: Vec<(u32, u32)> = Vec::new();
     for n in &module.nodes {
@@ -878,15 +884,84 @@ fn word_graph(module: &Module, insts: bool) -> Csr {
             }
         }
     }
-    Csr::new(ns + if insts { module.insts.len() } else { 0 }, &edges)
+    (ns + if insts { module.insts.len() } else { 0 }, edges)
+}
+
+/// The word graph of a module: one node per signal, and with `insts` one node per instance
+/// after the signals, which every input of the instance feeds and which feeds every output.
+/// Registers, latches and the enables of a clock gate have no edges: they cut every path.
+fn word_graph(module: &Module, insts: bool) -> Csr {
+    let (n, edges) = word_edges(module, insts);
+    Csr::new(n, &edges)
+}
+
+/// The nodes of `g` that can be reached from `from`.
+fn marked(g: &Csr, from: &[u32]) -> Vec<bool> {
+    let mut seen = vec![false; g.len()];
+    let mut stack: Vec<u32> = Vec::new();
+    for &s in from {
+        if !seen[s as usize] {
+            seen[s as usize] = true;
+            stack.push(s);
+        }
+    }
+    while let Some(v) = stack.pop() {
+        for &w in g.out(v as usize) {
+            if !seen[w as usize] {
+                seen[w as usize] = true;
+                stack.push(w);
+            }
+        }
+    }
+    seen
+}
+
+/// The signals and instances of a module on a combinational path from an input port to an
+/// output port: reached forward from the inputs and backward from the outputs on the word
+/// graph. Only these can matter to a caller, so a summary is built over them alone.
+struct Cone {
+    sigs: Vec<bool>,
+    insts: Vec<bool>,
+}
+
+/// The cone of a module, in two linear passes.
+fn cone(module: &Module) -> Cone {
+    let ns = module.sigs.len();
+    let (n, edges) = word_edges(module, true);
+    let forward = Csr::new(n, &edges);
+    let reversed: Vec<(u32, u32)> = edges.iter().map(|&(a, b)| (b, a)).collect();
+    let backward = Csr::new(n, &reversed);
+    let port_sigs = |dir: Dir| -> Vec<u32> {
+        module
+            .ports
+            .iter()
+            .filter(|p| p.dir == dir)
+            .map(|p| p.sig.0)
+            .collect()
+    };
+    let from_inputs = marked(&forward, &port_sigs(Dir::In));
+    let to_outputs = marked(&backward, &port_sigs(Dir::Out));
+    let on = |i: usize| from_inputs[i] && to_outputs[i];
+    Cone {
+        sigs: (0..ns).map(on).collect(),
+        insts: (0..module.insts.len()).map(|k| on(ns + k)).collect(),
+    }
+}
+
+/// A cycle of the word graph that passes instances.
+struct Through {
+    /// The signals of the cycle, sorted.
+    sigs: Vec<u32>,
+    /// The instances of the cycle, by position.
+    insts: Vec<u32>,
 }
 
 /// The cycles of the word graph of a module, found once and used twice.
 struct LoopPlan {
     /// The cycles without instances, as sorted signal lists.
     word: Vec<Vec<u32>>,
-    /// The cycles that pass an instance and hold no cycle without one: the signals of each.
-    through: Vec<Vec<u32>>,
+    /// The cycles that pass an instance and hold no cycle without one.
+    through: Vec<Through>,
 }
 
 fn plan_loops(module: &Module) -> LoopPlan {
@@ -906,9 +981,20 @@ fn plan_loops(module: &Module) -> LoopPlan {
             {
                 continue;
             }
-            through.push(comp.into_iter().filter(|&s| (s as usize) < ns).collect());
+            through.push(Through {
+                sigs: comp
+                    .iter()
+                    .copied()
+                    .filter(|&s| (s as usize) < ns)
+                    .collect(),
+                insts: comp
+                    .iter()
+                    .filter(|&&s| (s as usize) >= ns)
+                    .map(|&s| s - index_u32(ns))
+                    .collect(),
+            });
         }
-        through.sort();
+        through.sort_by(|a, b| a.sigs.cmp(&b.sigs));
     }
     LoopPlan { word, through }
 }
@@ -919,10 +1005,12 @@ fn plan_loops(module: &Module) -> LoopPlan {
 enum Summary {
     /// Not built: no loop check needs it.
     Missing,
-    /// A bound was passed; the text says which.
+    /// A bound was passed; the text says which. An instance of the module reads every input in
+    /// every output.
     Overflow(String),
-    /// The classes.
-    Classes(Vec<Class>),
+    /// The classes, and why they are approximate when the module holds an instance with no
+    /// exact summary (they only have more edges than the exact ones).
+    Classes(Vec<Class>, Option<String>),
 }
 
 struct Class {
@@ -939,16 +1027,20 @@ struct Bits<'a> {
     bit_nodes: u32,
     nodes: u32,
     limit: u64,
+    edge_limit: u64,
     over: bool,
-    /// Why `over` is set, when it is not the node bound.
+    /// Why `over` is set.
     why: Option<String>,
     edges: Vec<(u32, u32)>,
+    /// The hubs that stand for an instance with no exact summary, and why.
+    approx: BTreeMap<u32, String>,
     /// The value of a signal that a two-valued constant drives, for the amount of a shift.
     consts: Vec<Option<u64>>,
 }
 
 impl<'a> Bits<'a> {
-    fn new(module: &'a Module, scope: &[bool], limit: u64) -> Bits<'a> {
+    fn new(module: &'a Module, scope: &[bool], limits: Limits) -> Bits<'a> {
+        let limit = limits.nodes;
         let mut base = vec![NONE; module.sigs.len()];
         let mut total = 0u64;
         for (i, s) in module.sigs.iter().enumerate() {
@@ -983,9 +1075,11 @@ impl<'a> Bits<'a> {
             bit_nodes: nodes,
             nodes,
             limit,
+            edge_limit: limits.edges,
             over,
-            why: None,
+            why: over.then(|| format!("a bit graph of more than {limit} nodes")),
             edges: Vec::new(),
+            approx: BTreeMap::new(),
             consts,
         }
     }
@@ -1011,7 +1105,7 @@ impl<'a> Bits<'a> {
 
     fn aux(&mut self) -> u32 {
         if u64::from(self.nodes) >= self.limit {
-            self.over = true;
+            self.set_over(format!("a bit graph of more than {} nodes", self.limit));
             return 0;
         }
         self.nodes += 1;
@@ -1020,8 +1114,30 @@ impl<'a> Bits<'a> {
 
     fn edge(&mut self, from: Option<u32>, to: Option<u32>) {
         if let (Some(a), Some(b)) = (from, to) {
-            self.edges.push((a, b));
+            self.push(a, b);
         }
+    }
+
+    fn set_over(&mut self, why: String) {
+        if !self.over {
+            self.over = true;
+            self.why = Some(why);
+        }
+    }
+
+    /// Adds an edge, or stops the graph at the edge bound.
+    fn push(&mut self, a: u32, b: u32) {
+        if self.over {
+            return;
+        }
+        if self.edges.len() as u64 >= self.edge_limit {
+            self.set_over(format!(
+                "a bit graph of more than {} edges",
+                self.edge_limit
+            ));
+            return;
+        }
+        self.edges.push((a, b));
     }
 
     /// Every bit of `srcs` feeds every bit of `out`.
@@ -1040,7 +1156,7 @@ impl<'a> Bits<'a> {
         if n == 1 || m == 1 {
             for &a in from {
                 for b in to.clone() {
-                    self.edges.push((a, b));
+                    self.push(a, b);
                 }
             }
         } else {
@@ -1048,8 +1164,12 @@ impl<'a> Bits<'a> {
             if self.over {
                 return;
             }
-            self.edges.extend(from.iter().map(|&a| (a, hub)));
-            self.edges.extend(to.map(|b| (hub, b)));
+            for &a in from {
+                self.push(a, hub);
+            }
+            for b in to {
+                self.push(hub, b);
+            }
         }
     }
 
@@ -1225,30 +1345,13 @@ impl<'a> Bits<'a> {
             }
             InstTarget::Module(id) => {
                 let callee = &m.modules[id.index()];
-                if let Summary::Overflow(why) = &summaries[id.index()] {
-                    self.over = true;
-                    self.why = Some(why.clone());
-                    return;
-                }
-                let Summary::Classes(classes) = &summaries[id.index()] else {
-                    // No summary: every output reads every input.
-                    let from: Vec<u32> = inst
-                        .conns
-                        .iter()
-                        .filter(|c| c.dir == Dir::In)
-                        .flat_map(|c| self.span(c.sig))
-                        .collect();
-                    let hub = self.aux();
-                    if self.over {
-                        return;
+                let (classes, approx): (&[Class], Option<String>) = match &summaries[id.index()] {
+                    Summary::Classes(classes, approx) => (classes.as_slice(), approx.clone()),
+                    Summary::Overflow(why) => return self.approximate(inst, why),
+                    Summary::Missing => {
+                        let why = format!("module `{}` has no summary", callee.name);
+                        return self.approximate(inst, &why);
                     }
-                    self.edges.extend(from.iter().map(|&a| (a, hub)));
-                    for o in inst.conns.iter().filter(|c| c.dir == Dir::Out) {
-                        for b in self.span(o.sig) {
-                            self.edges.push((hub, b));
-                        }
-                    }
-                    return;
                 };
                 let index: BTreeMap<String, usize> = callee
                     .ports
@@ -1276,10 +1379,10 @@ impl<'a> Bits<'a> {
                     if ins.is_empty() || outs.is_empty() {
                         continue;
                     }
-                    if ins.len() == 1 || outs.len() == 1 {
+                    if approx.is_none() && (ins.len() == 1 || outs.len() == 1) {
                         for &a in &ins {
                             for &b in &outs {
-                                self.edges.push((a, b));
+                                self.push(a, b);
                             }
                         }
                     } else {
@@ -1287,52 +1390,98 @@ impl<'a> Bits<'a> {
                         if self.over {
                             return;
                         }
-                        self.edges.extend(ins.iter().map(|&a| (a, hub)));
-                        self.edges.extend(outs.iter().map(|&b| (hub, b)));
+                        if let Some(why) = &approx {
+                            self.approx.insert(hub, why.clone());
+                        }
+                        for &a in &ins {
+                            self.push(a, hub);
+                        }
+                        for &b in &outs {
+                            self.push(hub, b);
+                        }
                     }
                 }
             }
         }
     }
+
+    /// An instance with no exact summary: every output bit reads every input bit through a hub
+    /// that is marked approximate. The edges only add to the exact ones, so a graph without a
+    /// cycle through the hub has no cycle in the exact graph either.
+    fn approximate(&mut self, inst: &Inst, why: &str) {
+        let from: Vec<u32> = inst
+            .conns
+            .iter()
+            .filter(|c| c.dir == Dir::In)
+            .flat_map(|c| self.span(c.sig))
+            .collect();
+        let to: Vec<u32> = inst
+            .conns
+            .iter()
+            .filter(|c| c.dir == Dir::Out)
+            .flat_map(|c| self.span(c.sig))
+            .collect();
+        if from.is_empty() || to.is_empty() {
+            return;
+        }
+        let hub = self.aux();
+        if self.over {
+            return;
+        }
+        self.approx.insert(hub, why.to_owned());
+        for a in from {
+            self.push(a, hub);
+        }
+        for b in to {
+            self.push(hub, b);
+        }
+    }
 }
 
-/// The bit graph of the signals of `module` in `scope`, or why a bound stopped it.
+/// The bit graph of the signals of `module` in `scope`, with the instances in `insts` expanded,
+/// or why a bound stopped it.
 fn build_bits<'a>(
     m: &Model,
     module: &'a Module,
     scope: &[bool],
+    insts: &[bool],
     summaries: &[Summary],
     limits: Limits,
     work: &mut Work,
 ) -> Result<Bits<'a>, String> {
-    let nodes_why = || format!("a bit graph of more than {} nodes", limits.nodes);
-    let mut b = Bits::new(module, scope, limits.nodes);
-    if b.over {
-        return Err(nodes_why());
-    }
+    let mut b = Bits::new(module, scope, limits);
     for n in &module.nodes {
+        if b.over {
+            break;
+        }
         if scope[n.out.index()] {
             b.node(n);
         }
-        if b.over {
-            return Err(nodes_why());
-        }
     }
     for g in &module.clock_gates {
-        if scope[g.gclk.index()] {
+        if !b.over && scope[g.gclk.index()] {
             b.all_to(&[g.clk], g.gclk);
         }
     }
-    for inst in &module.insts {
-        b.instance(m, inst, summaries);
+    for (k, inst) in module.insts.iter().enumerate() {
         if b.over {
-            return Err(b.why.take().unwrap_or_else(nodes_why));
+            break;
         }
+        if insts[k] {
+            b.instance(m, inst, summaries);
+        }
+    }
+    if b.over {
+        return Err(b.why.take().unwrap_or_default());
     }
     work.bit_nodes += u64::from(b.nodes);
     work.bit_edges += b.edges.len() as u64;
     Ok(b)
 }
+
+/// The words counted for each live set besides its elements: the entry, its hash, its count
+/// and its holders.
+const SET_OVERHEAD: u64 = 4;
 
 /// A set of output bits (positions in the numbering of the outputs of a module): a sorted list
 /// while small, a bit set once the bit set is the smaller form. Equal sets have equal forms.
@@ -1342,27 +1491,42 @@ enum Set {
     Dense(Vec<u64>),
 }
 
+/// The members of a bit set, ascending.
+fn bit_elems(bits: &[u64]) -> impl Iterator<Item = u32> + '_ {
+    bits.iter().enumerate().flat_map(|(i, w)| {
+        let mut w = *w;
+        std::iter::from_fn(move || {
+            (w != 0).then(|| {
+                let t = w.trailing_zeros() as usize;
+                w &= w - 1;
+                index_u32(i * 64 + t)
+            })
+        })
+    })
+}
+
+fn hash_elems(elems: impl Iterator<Item = u32>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for e in elems {
+        hash = (hash ^ u64::from(e)).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 impl Set {
-    /// The size in words of 8 bytes: two list entries to a word.
+    /// The size in words of 8 bytes, two list entries to a word, with the overhead of an entry.
     fn words(&self) -> u64 {
-        match self {
-            Set::Sparse(v) => (v.len() as u64).div_ceil(2),
-            Set::Dense(w) => w.len() as u64,
-        }
+        SET_OVERHEAD
+            + match self {
+                Set::Sparse(v) => (v.len() as u64).div_ceil(2),
+                Set::Dense(w) => w.len() as u64,
+            }
     }
 
     fn push_into(&self, out: &mut Vec<u32>) {
         match self {
             Set::Sparse(v) => out.extend_from_slice(v),
-            Set::Dense(words) => {
-                for (i, w) in words.iter().enumerate() {
-                    let mut w = *w;
-                    while w != 0 {
-                        out.push(index_u32(i * 64 + w.trailing_zeros() as usize));
-                        w &= w - 1;
-                    }
-                }
-            }
+            Set::Dense(w) => out.extend(bit_elems(w)),
         }
     }
 
@@ -1378,22 +1542,50 @@ impl Set {
             }
         }
     }
+
+    fn matches_bits(&self, bits: &[u64], count: usize) -> bool {
+        match self {
+            Set::Dense(w) => w == bits,
+            Set::Sparse(v) => {
+                v.len() == count
+                    && v.iter()
+                        .all(|e| bits[*e as usize / 64] >> (*e % 64) & 1 == 1)
+            }
+        }
+    }
+
+    fn or_into(&self, dense: &mut [u64]) {
+        match self {
+            Set::Sparse(v) => {
+                for e in v {
+                    dense[*e as usize / 64] |= 1 << (*e % 64);
+                }
+            }
+            Set::Dense(w) => {
+                for (x, y) in dense.iter_mut().zip(w) {
+                    *x |= *y;
+                }
+            }
+        }
+    }
 }
 
 struct SetEntry {
     set: Set,
+    count: usize,
     refs: u32,
     hash: u64,
 }
 
 /// The distinct live sets of one summary, counted in words. A set is stored once however many
 /// nodes reach it (interned by a hash of its elements and compared by content), and it is
-/// dropped when its last holder lets go.
+/// dropped when its last holder lets go; its slot is then reused.
 struct SetTable {
     /// The set with id `k + 1` (id 0 is the empty set).
     entries: Vec<Option<SetEntry>>,
+    free: Vec<u32>,
     by_hash: BTreeMap<u64, Vec<u32>>,
-    /// The words of all live sets.
+    /// The words of all live sets, with the overhead of each.
     live: u64,
     /// The words of a bit set over all output bits.
     dense_words: usize,
@@ -1403,6 +1595,7 @@ impl SetTable {
     fn new(out_bits: usize) -> SetTable {
         SetTable {
             entries: Vec::new(),
+            free: Vec::new(),
             by_hash: BTreeMap::new(),
             live: 0,
             dense_words: out_bits.div_ceil(64),
@@ -1413,19 +1606,58 @@ impl SetTable {
         self.entries.get(id as usize - 1).and_then(Option::as_ref)
     }
 
-    /// The id of the set of `elems` (sorted, no repeats, not empty), with one more holder.
-    fn intern(&mut self, elems: &[u32]) -> u32 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for e in elems {
-            hash = (hash ^ u64::from(*e)).wrapping_mul(0x0100_0000_01b3);
-        }
-        for &id in self.by_hash.get(&hash).map_or(&[][..], Vec::as_slice) {
+    /// The words of a new set of `count` members, with its overhead.
+    fn words_of(&self, count: usize) -> u64 {
+        SET_OVERHEAD + (count.div_ceil(2).min(self.dense_words)) as u64
+    }
+
+    fn count_of(&self, id: u32) -> usize {
+        self.entry(id).map_or(0, |e| e.count)
+    }
+
+    fn is_dense(&self, id: u32) -> bool {
+        self.entry(id)
+            .is_some_and(|e| matches!(e.set, Set::Dense(_)))
+    }
+
+    /// The holder of a set of the hash `hash` that `same` accepts, with one more holder.
+    fn find(&mut self, hash: u64, same: impl Fn(&Set) -> bool) -> Option<u32> {
+        let ids = self.by_hash.get(&hash)?;
+        for &id in ids {
             if let Some(Some(en)) = self.entries.get_mut(id as usize - 1)
-                && en.set.matches(elems)
+                && same(&en.set)
             {
                 en.refs += 1;
-                return id;
+                return Some(id);
             }
+        }
+        None
+    }
+
+    fn add(&mut self, set: Set, count: usize, hash: u64) -> u32 {
+        self.live += set.words();
+        let entry = Some(SetEntry {
+            set,
+            count,
+            refs: 1,
+            hash,
+        });
+        let id = if let Some(id) = self.free.pop() {
+            self.entries[id as usize - 1] = entry;
+            id
+        } else {
+            self.entries.push(entry);
+            index_u32(self.entries.len())
+        };
+        self.by_hash.entry(hash).or_default().push(id);
+        id
+    }
+
+    /// The id of the set of `elems` (sorted, no repeats, not empty), with one more holder.
+    fn intern(&mut self, elems: &[u32]) -> u32 {
+        let hash = hash_elems(elems.iter().copied());
+        if let Some(id) = self.find(hash, |s| s.matches(elems)) {
+            return id;
         }
         let set = if elems.len().div_ceil(2) > self.dense_words {
             let mut w = vec![0u64; self.dense_words];
@@ -1436,11 +1668,21 @@ impl SetTable {
         } else {
             Set::Sparse(elems.to_vec())
         };
-        self.live += set.words();
-        self.entries.push(Some(SetEntry { set, refs: 1, hash }));
-        let id = index_u32(self.entries.len());
-        self.by_hash.entry(hash).or_default().push(id);
-        id
+        self.add(set, elems.len(), hash)
+    }
+
+    /// The same for a bit set of `count` members, without a list of them when it is large.
+    fn intern_dense(&mut self, bits: &[u64], count: usize) -> u32 {
+        let hash = hash_elems(bit_elems(bits));
+        if let Some(id) = self.find(hash, |s| s.matches_bits(bits, count)) {
+            return id;
+        }
+        let set = if count.div_ceil(2) > self.dense_words {
+            Set::Dense(bits.to_vec())
+        } else {
+            Set::Sparse(bit_elems(bits).collect())
+        };
+        self.add(set, count, hash)
     }
 
     fn retain(&mut self, id: u32) {
@@ -1461,6 +1703,7 @@ impl SetTable {
             let hash = en.hash;
             self.live -= en.set.words();
             *slot = None;
+            self.free.push(id);
             if let Some(ids) = self.by_hash.get_mut(&hash) {
                 ids.retain(|x| *x != id);
                 if ids.is_empty() {
@@ -1473,6 +1716,12 @@ impl SetTable {
     fn elements(&self, id: u32, out: &mut Vec<u32>) {
         if let Some(en) = self.entry(id) {
             en.set.push_into(out);
+        }
+    }
+
+    fn or_into(&self, id: u32, dense: &mut [u64]) {
+        if let Some(en) = self.entry(id) {
+            en.set.or_into(dense);
         }
     }
 }
@@ -1517,25 +1766,80 @@ fn component_of(nodes: usize, comps: &[Vec<u32>]) -> Vec<u32> {
     comp_of
 }
 
-/// The summary of a module: which output bits each input bit reaches, in classes.
+/// The scratch space of the unions of one summary.
+#[derive(Default)]
+struct Scratch {
+    ids: Vec<u32>,
+    drop: Vec<u32>,
+    elems: Vec<u32>,
+    dense: Vec<u64>,
+}
+
+/// The union of the sets `ids` and the output bits `mine`, interned. A union of large or many
+/// sets is an OR into a dense scratch set, so its cost is the words of the result and not the
+/// sum of the sizes of the sets read; small ones merge sorted lists. Only the size of the
+/// result counts against the bound, never the sum of the operands.
+fn union_of(
+    table: &mut SetTable,
+    s: &mut Scratch,
+    mine: Option<&Vec<u32>>,
+    limit: u64,
+) -> Option<u32> {
+    let total: usize =
+        s.ids.iter().map(|id| table.count_of(*id)).sum::<usize>() + mine.map_or(0, Vec::len);
+    let any_dense = s.ids.iter().any(|id| table.is_dense(*id));
+    if any_dense || total >= 2 * table.dense_words {
+        s.dense.clear();
+        s.dense.resize(table.dense_words, 0);
+        for id in &s.ids {
+            table.or_into(*id, &mut s.dense);
+        }
+        for &k in mine.map(Vec::as_slice).unwrap_or_default() {
+            s.dense[k as usize / 64] |= 1 << (k % 64);
+        }
+        let count: usize = s.dense.iter().map(|w| w.count_ones() as usize).sum();
+        if table.live + table.words_of(count) > limit {
+            return None;
+        }
+        Some(table.intern_dense(&s.dense, count))
+    } else {
+        s.elems.clear();
+        for id in &s.ids {
+            table.elements(*id, &mut s.elems);
+        }
+        s.elems.extend(mine.map(Vec::as_slice).unwrap_or_default());
+        s.elems.sort_unstable();
+        s.elems.dedup();
+        if table.live + table.words_of(s.elems.len()) > limit {
+            return None;
+        }
+        Some(table.intern(&s.elems))
+    }
+}
+
+/// The summary of a module: which output bits each input bit reaches, in classes, over the
+/// cone of the module (the signals and instances on a path from an input to an output).
 ///
-/// Cost: the bit graph (linear in the bits of the module) and, for each strongly connected
-/// component of it, the union of the sets of its successors. The sets are sparse lists while
-/// small and interned, so a node that only passes on the set of one successor costs nothing;
-/// a set is dropped when the last component that reads it is done. Every live set counts
-/// against `Limits::summary_words` when it is made, so the check gives up on a summary that
-/// is too large before it is built. The classes themselves are the result and are as large as
-/// the dependency relation of the module needs.
+/// Cost: the bit graph of the cone, linear in its bits, plus for every instance in the cone
+/// the size of the summary of its callee (the edges of its classes), so a module with `K`
+/// instances of a callee whose summary holds `P` pairs costs `K * P` edges; `Limits::edges`
+/// bounds it. Per strongly connected component the union of the sets of its successors costs
+/// the words of the result. The sets are sparse lists while small and interned, so a node that
+/// only passes on the set of one successor costs nothing, and a set is dropped when the last
+/// component that reads it is done. Every live set counts against `Limits::summary_words`
+/// when it is made, so a summary that is too large is given up before it is built. The
+/// classes are the result and are as large as the dependency relation needs (quadratic for an
+/// adder, where every input bit reaches all higher output bits).
 fn summarize(
     m: &Model,
     mi: usize,
+    cone: &Cone,
     summaries: &[Summary],
     limits: Limits,
     work: &mut Work,
 ) -> Summary {
     let module = &m.modules[mi];
-    let scope = vec![true; module.sigs.len()];
-    let b = match build_bits(m, module, &scope, summaries, limits, work) {
+    let b = match build_bits(m, module, &cone.sigs, &cone.insts, summaries, limits, work) {
         Ok(b) => b,
         Err(why) => return Summary::Overflow(why),
     };
@@ -1568,12 +1872,10 @@ fn summarize(
     let mut table = SetTable::new(out_bits.len());
     let mut peak = 0u64;
     let mut reach = vec![0u32; comps.len()];
-    let mut ids: Vec<u32> = Vec::new();
-    let mut drop: Vec<u32> = Vec::new();
-    let mut elems: Vec<u32> = Vec::new();
+    let mut s = Scratch::default();
     for (c, comp) in comps.iter().enumerate() {
-        ids.clear();
-        drop.clear();
+        s.ids.clear();
+        s.drop.clear();
         for &v in comp {
             for &w in g.out(v as usize) {
                 let cw = comp_of[w as usize] as usize;
@@ -1581,36 +1883,28 @@ fn summarize(
                     continue;
                 }
                 if reach[cw] != 0 {
-                    ids.push(reach[cw]);
+                    s.ids.push(reach[cw]);
                 }
                 pending[cw] -= 1;
                 if pending[cw] == 0 && !keep[cw] && reach[cw] != 0 {
-                    drop.push(reach[cw]);
+                    s.drop.push(reach[cw]);
                     reach[cw] = 0;
                 }
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
+        s.ids.sort_unstable();
+        s.ids.dedup();
         let mine = own.get(&index_u32(c));
-        reach[c] = match (ids.as_slice(), mine) {
+        reach[c] = match (s.ids.as_slice(), mine) {
             ([], None) => 0,
             ([one], None) => {
                 table.retain(*one);
                 *one
             }
             _ => {
-                elems.clear();
-                for id in &ids {
-                    table.elements(*id, &mut elems);
-                }
-                elems.extend(mine.map(Vec::as_slice).unwrap_or_default());
-                if (elems.len() as u64).div_ceil(2) > limits.summary_words {
+                let Some(id) = union_of(&mut table, &mut s, mine, limits.summary_words) else {
                     return over();
-                }
-                elems.sort_unstable();
-                elems.dedup();
-                let id = table.intern(&elems);
+                };
                 peak = peak.max(table.live);
                 if table.live > limits.summary_words {
                     return over();
@@ -1618,7 +1912,7 @@ fn summarize(
                 id
             }
         };
-        for id in &drop {
+        for id in &s.drop {
             table.release(*id);
         }
         if pending[c] == 0 && !keep[c] && reach[c] != 0 {
@@ -1632,11 +1926,12 @@ fn summarize(
         return over();
     };
     work.summary_words = work.summary_words.max(peak);
-    Summary::Classes(classes)
+    Summary::Classes(classes, b.approx.values().next().cloned())
 }
 
 /// The classes of a summary: the input bits that reach the same set of output bits. `None` when
-/// the live sets and the classes together pass the word bound.
+/// the live sets and the classes together pass the word bound; a pair of a port and a bit is
+/// one word, as the page counts it.
 #[allow(clippy::too_many_arguments, reason = "the pieces of one summary")]
 fn classes_of(
     module: &Module,
@@ -1661,16 +1956,16 @@ fn classes_of(
             }
         }
     }
-    let mut numbers = 0u64;
+    let mut pairs = 0u64;
     let mut classes = Vec::new();
     let mut elems: Vec<u32> = Vec::new();
     for (id, ins) in groups {
         elems.clear();
         table.elements(id, &mut elems);
         let outs: Vec<(u32, u32)> = elems.iter().map(|k| out_bits[*k as usize]).collect();
-        numbers += (ins.len() + outs.len()) as u64;
-        *peak = (*peak).max(table.live + numbers.div_ceil(2));
-        if table.live + numbers.div_ceil(2) > limits.summary_words {
+        pairs += (ins.len() + outs.len()) as u64;
+        *peak = (*peak).max(table.live + pairs);
+        if table.live + pairs > limits.summary_words {
             return None;
         }
         classes.push(Class { ins, outs });
@@ -1699,6 +1994,9 @@ fn word_loop(module: &Module, comp: &[u32], note: &str, diags: &mut Vec<Diagnost
 /// The most bits that a loop message names.
 const NAMED_BITS: usize = 8;
 
+/// A cycle of bits (signal, bit), and the reason when it passes an approximate instance.
+type BitLoop<'a> = (Vec<(u32, u32)>, Option<&'a String>);
+
 fn check_loops(
     m: &Model,
     module: &Module,
@@ -1715,14 +2013,24 @@ fn check_loops(
         return;
     }
     let mut scope = vec![false; module.sigs.len()];
-    for s in plan.through.iter().flatten() {
-        scope[*s as usize] = true;
+    let mut inst_scope = vec![false; module.insts.len()];
+    for t in &plan.through {
+        for s in &t.sigs {
+            scope[*s as usize] = true;
+        }
+        for k in &t.insts {
+            inst_scope[*k as usize] = true;
+        }
     }
-    let b = match build_bits(m, module, &scope, summaries, limits, work) {
+    let b = match build_bits(m, module, &scope, &inst_scope, summaries, limits, work) {
         Ok(b) => b,
         Err(why) => {
-            for comp in &plan.through {
-                let sigs: Vec<String> = comp.iter().map(|s| sig_label(module, SigId(*s))).collect();
+            for t in &plan.through {
+                let sigs: Vec<String> = t
+                    .sigs
+                    .iter()
+                    .map(|s| sig_label(module, SigId(*s)))
+                    .collect();
                 diags.push(diag(
                     EQV0321,
                     module,
@@ -1742,9 +2050,11 @@ fn check_loops(
         .filter(|i| scope[*i])
         .map(|i| (b.base[i], index_u32(i)))
         .collect();
-    let mut loops: Vec<Vec<(u32, u32)>> = cyclic(&g)
+    // A cycle of bits, and the reason when it passes an approximate instance.
+    let mut loops: Vec<BitLoop<'_>> = cyclic(&g)
         .into_iter()
         .map(|c| {
+            let approx = c.iter().find_map(|v| b.approx.get(v));
             let mut bits: Vec<(u32, u32)> = c
                 .into_iter()
                 .filter(|v| *v < b.bit_nodes)
@@ -1754,12 +2064,12 @@ fn check_loops(
                 })
                 .collect();
             bits.sort_unstable();
-            bits
+            (bits, approx)
         })
-        .filter(|bits| !bits.is_empty())
+        .filter(|(bits, _)| !bits.is_empty())
         .collect();
     loops.sort();
-    for bits in loops {
+    for (bits, approx) in loops {
         let mut names: Vec<String> = bits
             .iter()
             .take(NAMED_BITS)
@@ -1768,11 +2078,22 @@ fn check_loops(
         if bits.len() > NAMED_BITS {
             names.push(format!("and {} more", bits.len() - NAMED_BITS));
         }
-        diags.push(diag(
-            EQV0303,
-            module,
-            format!("combinational loop through bits {}", names.join(", ")),
-        ));
+        match approx {
+            None => diags.push(diag(
+                EQV0303,
+                module,
+                format!("combinational loop through bits {}", names.join(", ")),
+            )),
+            Some(why) => diags.push(diag(
+                EQV0321,
+                module,
+                format!(
+                    "the loop check passed its bound ({why}) and gave up on the cycle through \
+                     bits {}",
+                    names.join(", ")
+                ),
+            )),
+        }
     }
 }
 
@@ -1786,39 +2107,62 @@ pub fn verify(m: &Model) -> Result<(), Vec<Diagnostic>> {
     verify_with(m, Limits::default()).0
 }
 
+/// The modules whose summaries the bit-level checks need, with their cones: the callees of the
+/// instances on a cycle through instances, and below them the callees of the instances in the
+/// cone of each (an instance outside the cone cannot lie on a path through the module).
+fn needed_summaries(m: &Model, plans: &[LoopPlan]) -> (Vec<bool>, Vec<Option<Cone>>) {
+    let mut needed = vec![false; m.modules.len()];
+    let mut cones: Vec<Option<Cone>> = m.modules.iter().map(|_| None).collect();
+    let mut todo: Vec<usize> = Vec::new();
+    let want = |target: &InstTarget, needed: &mut [bool], todo: &mut Vec<usize>| {
+        if let InstTarget::Module(id) = target
+            && !needed[id.index()]
+        {
+            needed[id.index()] = true;
+            todo.push(id.index());
+        }
+    };
+    for (mi, plan) in plans.iter().enumerate() {
+        for t in &plan.through {
+            for &k in &t.insts {
+                want(
+                    &m.modules[mi].insts[k as usize].target,
+                    &mut needed,
+                    &mut todo,
+                );
+            }
+        }
+    }
+    while let Some(mi) = todo.pop() {
+        let c = cone(&m.modules[mi]);
+        for (k, inst) in m.modules[mi].insts.iter().enumerate() {
+            if c.insts[k] {
+                want(&inst.target, &mut needed, &mut todo);
+            }
+        }
+        cones[mi] = Some(c);
+    }
+    (needed, cones)
+}
+
 /// [`verify`] with the bounds of the bit-level loop check given, and a count of its work.
 pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, Work) {
     let limits = limits.clamped();
-    let mut work = Work::default();
+    let mut work = Work {
+        limits,
+        ..Work::default()
+    };
     let mut diags = Vec::new();
     let order = stage_one(m, &mut diags);
     if !diags.is_empty() {
         return (Err(diags), work);
     }
     let plans: Vec<LoopPlan> = m.modules.iter().map(plan_loops).collect();
-    // The modules whose summaries a bit-level check needs: the callees of a module with a
-    // cycle through instances, and everything below them.
-    let mut needed = vec![false; m.modules.len()];
-    let mut todo: Vec<usize> = Vec::new();
-    for (mi, plan) in plans.iter().enumerate() {
-        if !plan.through.is_empty() {
-            todo.push(mi);
-        }
-    }
-    while let Some(mi) = todo.pop() {
-        for inst in &m.modules[mi].insts {
-            if let InstTarget::Module(id) = inst.target
-                && !needed[id.index()]
-            {
-                needed[id.index()] = true;
-                todo.push(id.index());
-            }
-        }
-    }
+    let (needed, cones) = needed_summaries(m, &plans);
     let mut summaries: Vec<Summary> = m.modules.iter().map(|_| Summary::Missing).collect();
     for &mi in &order {
-        if needed[mi] {
-            summaries[mi] = summarize(m, mi, &summaries, limits, &mut work);
+        if let (true, Some(c)) = (needed[mi], &cones[mi]) {
+            summaries[mi] = summarize(m, mi, c, &summaries, limits, &mut work);
         }
     }
     for (mi, module) in m.modules.iter().enumerate() {
@@ -1851,11 +2195,37 @@ mod tests {
     fn node_limits_are_clamped_to_what_node_numbers_hold() {
         let l = Limits {
             nodes: u64::MAX,
+            edges: 9,
             summary_words: 7,
         }
         .clamped();
         assert_eq!(l.nodes, u64::from(u32::MAX) - 2);
         assert_eq!(l.summary_words, 7);
+        assert_eq!(l.edges, 9);
         assert_eq!(Limits::default().clamped(), Limits::default());
+    }
+
+    #[test]
+    fn a_freed_slot_is_reused_and_its_words_are_given_back() {
+        let mut t = SetTable::new(128);
+        let first = t.intern(&[1, 70]);
+        assert_eq!(t.live, SET_OVERHEAD + 1);
+        t.release(first);
+        assert_eq!(t.live, 0);
+        let second = t.intern(&[2]);
+        assert_eq!(second, first);
+        assert_eq!(t.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_list_and_a_bit_set_with_the_same_members_are_one_set() {
+        let mut t = SetTable::new(128);
+        let small = t.intern(&[1, 70]);
+        assert_eq!(t.intern_dense(&[1 << 1, 1 << 6], 2), small);
+        let all: Vec<u32> = (0..128).collect();
+        let big = t.intern(&all);
+        assert!(t.is_dense(big));
+        assert_eq!(t.intern_dense(&[u64::MAX; 2], 128), big);
+        assert_ne!(small, big);
     }
 }
