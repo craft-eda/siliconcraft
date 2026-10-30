@@ -20,7 +20,7 @@ A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are s
 | Token | Form |
 |---|---|
 | word | `[A-Za-z_][A-Za-z0-9_.]*`. It names a keyword, an op, a predicate or a type. A word may hold a dot (`sc.word`). |
-| value | `%` and then `[A-Za-z0-9_.]+`. The canonical writer uses `%0`, `%1`, ... |
+| value | `%` and then `[A-Za-z0-9_.]+`. The canonical writer uses `%0`, `%1`, ... Names are compared as text and have no leading-zero rule: `%0` and `%00` are two different values. |
 | region | `#` and then a decimal number. |
 | decimal | digits without a leading zero (`0` is one digit), at most `4294967295`. |
 | hex constant | `0x` and then lower-case hex digits `[0-9a-f]+` without a leading zero (`0x0` is zero). |
@@ -92,9 +92,10 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs and outputs of its module. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
 - **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate` take 1. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
-- **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
+- **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
+- **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
 
-A parsed text goes through the verifier of the Word IR. Its error rules are part of the form; a reader that does not check one of them must not rely on it being false.
+The reference reader works in two phases. While it reads, it finds the syntax, name, budget, width and constant errors listed after the table (`WRD0201` to `WRD0207` and `WRD0115`). When the IR is built, `sc_word::parse` runs the verifier of the Word IR and returns every error of the table, so the reference reader enforces all of them. The rules of the table are not part of the grammar. In particular `WRD0104` (a combinational cycle) and `WRD0121` (the grammar and the bit count of a register name) are checked on the built IR, never while reading: the reader takes a register name as an opaque string. A reader that does not check one of these rules must not rely on it being false.
 
 | Code | Rule |
 |---|---|
@@ -318,6 +319,19 @@ module "top" {
 
 ```expect
 step 0: -> y=2a z=0 w=02ffffffffffffffff
+```
+
+A module with no inputs and no outputs:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = const 0x1 : i1
+}
+```
+
+```expect
+step 0: ->
 ```
 
 Arithmetic, with a region tag and a source location:
