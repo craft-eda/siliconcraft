@@ -1,5 +1,5 @@
 //! The mapping rules from the typed AST into the equivalence model, one module per area.
-//! Each module lists the constructs it maps in `SUPPORTED`.
+//! Each module lists the slang kinds it maps in `SUPPORTED`.
 
 pub mod array;
 pub mod cells;

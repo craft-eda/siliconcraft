@@ -1,4 +1,7 @@
 //! Tasks and functions.
 
-/// The constructs this module maps, as (name, support note). Filled by the mapping task.
-pub const SUPPORTED: &[(&str, &str)] = &[];
+use sc_api::coverage::Construct;
+
+/// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
+/// Filled by the mapping task.
+pub const SUPPORTED: &[Construct] = &[];

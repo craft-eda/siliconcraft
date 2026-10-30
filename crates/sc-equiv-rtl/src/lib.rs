@@ -9,5 +9,5 @@ pub mod fuzz;
 pub mod json;
 pub mod map;
 
-pub use constructs::{constructs, support};
+pub use constructs::{check, constructs, inventory, support};
 pub use sc_equiv_model as model;

@@ -57,3 +57,4 @@ Tests seed a forbidden dependency, a dev-dependency, a path through an allowed c
 ## Pages, in reading order
 
 1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.
+2. [RTL mapping](/design/equivalence-check/rtl-mapping/): how gold is read, the inventory of slang AST kinds and the construct table.
