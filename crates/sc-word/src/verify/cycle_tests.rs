@@ -388,7 +388,7 @@ fn build_reference(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Grap
     }
     let targets = edges.iter().map(|e| e.1).collect();
     Graph {
-        vals,
+        rank: crate::rank::ValueRank::new(vals),
         offsets,
         targets,
     }
@@ -412,7 +412,7 @@ fn graph_equals_pair_list_reference() {
             for m in order {
                 let new = Graph::build(&ctx, m, &summaries);
                 let old = build_reference(&ctx, m, &summaries);
-                prop_assert_eq!(&new.vals, &old.vals);
+                prop_assert_eq!(new.rank.values(), old.rank.values());
                 prop_assert_eq!(&new.offsets, &old.offsets);
                 prop_assert_eq!(&new.targets, &old.targets);
                 summaries[m as usize] = Some(new.summary(&ctx, m));
