@@ -50,7 +50,7 @@ use super::seq::{
 };
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
-    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529,
+    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531,
 };
 use crate::matchlib::{SeqCell, comb_function, comb_pins, q_pin_of};
 
@@ -1429,6 +1429,120 @@ pub fn check_netlist(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<(), Vec<Diagnostic>> {
+    compare_netlist(gold, design, opts, job, Pass::Map).map(|_| ())
+}
+
+/// The command that asks for the comparison. It names the pass in a message and decides what
+/// an undecided output and a register without a partner are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pass {
+    /// `synth.map`: the Bit IR the mapper started from.
+    Map,
+    /// `synth.check`: the Bit IR lowered from the frozen Word IR.
+    Check,
+}
+
+impl Pass {
+    fn name(self) -> &'static str {
+        match self {
+            Pass::Map => "synth.map",
+            Pass::Check => "synth.check",
+        }
+    }
+}
+
+/// What a comparison covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Compared {
+    /// The modules compared.
+    pub modules: u32,
+    /// The register bits paired.
+    pub registers: u64,
+    /// The outputs of the cuts paired (ports, register pins, cell and instance pins).
+    pub outputs: u64,
+}
+
+/// The register names (`<name>` of the key `<name>#Q`) of a cut.
+fn register_names(cut: &Cut, key: &dyn Fn(&CutPoint) -> Option<String>) -> BTreeSet<String> {
+    cut.inputs
+        .iter()
+        .filter(|(p, _)| matches!(p, CutPoint::Seq { pin: SeqPin::Q, .. }))
+        .filter_map(|(p, _)| key(p))
+        .filter_map(|k| k.strip_suffix("#Q").map(str::to_owned))
+        .collect()
+}
+
+/// `SYN0530` when a register of the Word IR cut `cg` has no partner in the netlist cut `ci`, or
+/// the other way round; else the number of registers.
+fn pair_registers(
+    module: &str,
+    cg: &Cut,
+    kg: &dyn Fn(&CutPoint) -> Option<String>,
+    ci: &Cut,
+    ki: &dyn Fn(&CutPoint) -> Option<String>,
+) -> Result<usize, Vec<Diagnostic>> {
+    let (rg, ri) = (register_names(cg, kg), register_names(ci, ki));
+    for (only, other, side, partner) in [
+        (&rg, &ri, "Word IR", "netlist"),
+        (&ri, &rg, "netlist", "Word IR"),
+    ] {
+        if let Some(r) = only.difference(other).next() {
+            return Err(vec![Diagnostic::new(
+                SYN0530,
+                format!(
+                    "synth.check: module {module}: register `{r}` of the {side} has no partner in the {partner}"
+                ),
+            )]);
+        }
+    }
+    Ok(rg.len())
+}
+
+/// The errors among the diagnostics of one module. An undecided output is `SYN0529` for
+/// [`Pass::Map`]; for [`Pass::Check`] it is a `CHK0002` warning put into `undecided`.
+fn classify(
+    diags: Vec<Diagnostic>,
+    pass: Pass,
+    module: &str,
+    undecided: &mut Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let pname = pass.name();
+    let mut errors = Vec::new();
+    for d in diags {
+        let msg = format!("{pname}: module {module}: {}", d.message);
+        if *d.code() == CHK0001 {
+            errors.push(
+                Diagnostic::new(CHK0001, msg).with_payload(serde_json::json!({
+                    "pass": pname,
+                    "module": module,
+                })),
+            );
+        } else if pass == Pass::Check {
+            undecided.push(Diagnostic::new(CHK0002, msg));
+        } else {
+            debug_assert_eq!(*d.code(), CHK0002);
+            errors.push(Diagnostic::new(
+                SYN0529,
+                format!("{msg}; the netlist is not committed; raise `sat.inproc_conflicts`"),
+            ));
+        }
+    }
+    errors
+}
+
+/// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
+/// is `SYN0530`, and outputs that are not decided are reported together: a `CHK0002` warning
+/// for each and the error `SYN0531`.
+pub(crate) fn compare_netlist(
+    gold: &BitIr,
+    design: &Design,
+    opts: &CheckOpts,
+    job: &Job,
+    pass: Pass,
+) -> Result<Compared, Vec<Diagnostic>> {
+    let pname = pass.name();
+    let mut done = Compared::default();
+    let mut undecided: Vec<Diagnostic> = Vec::new();
     let Some(top) = design.top else {
         let ix = Index::new(design);
         let r = roots(design, &ix);
@@ -1470,17 +1584,29 @@ pub fn check_netlist(
         let Some(&im) = by_name.get(&name) else {
             return Err(vec![Diagnostic::new(
                 CHK0101,
-                format!("synth.map: module {name} of the Bit IR is not in the netlist"),
+                format!(
+                    "{pname}: module {name} of the {} is not in the netlist",
+                    if pass == Pass::Map {
+                        "Bit IR"
+                    } else {
+                        "Word IR"
+                    }
+                ),
             )]);
         };
         let cg = folded_cut(&mut gold, gm).map_err(|e| vec![e])?;
         let ci = folded_cut(&mut imp, im).map_err(|e| vec![e])?;
         let kg = sc_bit::name_key(&gold, gm);
         let ki = sc_bit::name_key(&imp, im);
+        if pass == Pass::Check {
+            done.registers += pair_registers(&name, &cg, &kg, &ci, &ki)? as u64;
+        }
         let pairs = sc_check::pair(&cg, &ci, &kg, &ki).map_err(|mut e| {
-            e.message = format!("synth.map: module {name}: {}", e.message);
+            e.message = format!("{pname}: module {name}: {}", e.message);
             vec![e]
         })?;
+        done.modules += 1;
+        done.outputs += pairs.outputs.len() as u64;
         let rep = check_comb(
             (&gold, gm),
             (&imp, im),
@@ -1490,27 +1616,22 @@ pub fn check_netlist(
             job,
         )
         .map_err(|e| vec![e])?;
-        let mut errors = Vec::new();
-        for d in rep.diagnostics(&kg) {
-            let msg = format!("synth.map: module {name}: {}", d.message);
-            errors.push(if *d.code() == CHK0001 {
-                Diagnostic::new(CHK0001, msg).with_payload(serde_json::json!({
-                    "pass": "synth.map",
-                    "module": name,
-                }))
-            } else {
-                debug_assert_eq!(*d.code(), CHK0002);
-                Diagnostic::new(
-                    SYN0529,
-                    format!("{msg}; the netlist is not committed; raise `sat.inproc_conflicts`"),
-                )
-            });
-        }
+        let errors = classify(rep.diagnostics(&kg), pass, &name, &mut undecided);
         if !errors.is_empty() {
             return Err(errors);
         }
     }
-    Ok(())
+    if !undecided.is_empty() {
+        let n = undecided.len();
+        undecided.push(Diagnostic::new(
+            SYN0531,
+            format!(
+                "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `sat.inproc_conflicts`"
+            ),
+        ));
+        return Err(undecided);
+    }
+    Ok(done)
 }
 
 #[cfg(test)]

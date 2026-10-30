@@ -139,6 +139,12 @@ pub const SYN0527: Code = Code::error("SYN0527");
 pub const SYN0528: Code = Code::error("SYN0528");
 /// The self-check of the netlist cannot decide an output.
 pub const SYN0529: Code = Code::error("SYN0529");
+/// A register has no partner in the check of the netlist against the frozen Word IR.
+pub const SYN0530: Code = Code::error("SYN0530");
+/// The check of the netlist against the frozen Word IR cannot decide outputs.
+pub const SYN0531: Code = Code::error("SYN0531");
+/// The design holds no frozen Word IR.
+pub const SYN0532: Code = Code::error("SYN0532");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -494,5 +500,20 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0529,
         summary: "the self-check of the netlist cannot decide an output",
         explanation: "The solver used all the conflicts of `sat.inproc_conflicts` on an output of the netlist and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `sat.inproc_conflicts`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0530,
+        summary: "a register has no partner in the check against the frozen Word IR",
+        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. No pass up to the netlist adds, removes or renames a register, so this is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0531,
+        summary: "the check against the frozen Word IR cannot decide outputs",
+        explanation: "The solver used all the conflicts of `sat.inproc_conflicts` on some outputs and found neither equality nor a difference, so the netlist is not shown equal to the frozen Word IR. An unchecked result is never a pass: the query fails. A warning `CHK0002` names each undecided output. The message gives their number. Raise `sat.inproc_conflicts`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0532,
+        summary: "the design holds no frozen Word IR",
+        explanation: "`synth.check` compares the netlist with the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
     },
 ];

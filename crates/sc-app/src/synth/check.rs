@@ -1,0 +1,184 @@
+//! `synth.check`: the mapped netlist checked against the frozen Word IR.
+//!
+//! The command is a query. It lowers the frozen copy of the Word IR, reads the netlist back as
+//! a Bit IR and compares the two on the snapshot. It changes nothing.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs;
+use sc_check::{CheckKnobs, CheckOpts};
+use sc_kernel::{Ctx, TaskKey};
+use sc_sat::{Budget, SatKnobs};
+use sc_synth::codes::{SYN0110, SYN0532};
+use sc_synth::{DatapathKnobs, DontUse, MatchLib, check_golden};
+use sc_word::{WORD_GOLDEN, WordIr};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::rtl::contract;
+use crate::builtin::fail;
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(CheckCmd));
+}
+
+/// The parameters of `synth.check`: none. The knobs `synth`, `datapath`, `check` and `sat`
+/// steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckParams {}
+
+/// The output of `synth.check`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Checking {
+    /// The number of modules compared.
+    pub modules: u32,
+    /// The number of register bits paired by name.
+    pub registers: u64,
+    /// The number of outputs compared: ports, register pins, and the pins of cells and
+    /// instances.
+    pub outputs: u64,
+}
+
+struct CheckCmd;
+
+impl Command<Ctx> for CheckCmd {
+    type Params = CheckParams;
+    type Output = Checking;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "synth.check",
+            "Check the netlist against the frozen Word IR",
+            CommandKind::Query,
+            Stability::Experimental,
+            &["synth", "datapath", "check", "sat"],
+            &[],
+        )
+        .with_description(
+            "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts. Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
+            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`.\n\n\
+            This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Lower, optimise, map and check a register behind a select",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["sel_reg"] }
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+
+[[step]]
+path = "opt"
+command = "synth.logic_opt"
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
+
+[[step]]
+path = "map"
+command = "synth.map"
+
+[[step]]
+path = "check"
+command = "synth.check"
+"#,
+            ).with_worker(),
+        ]})
+        .with_see_also(&["synth.map", "synth.elaborate", "synth.lower"])
+        .with_diagnostics(&[
+            "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
+            "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
+            "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "CHK0001", "CHK0002",
+            "CHK0101", "CHK0102", "CHK0103", "CHK0104",
+        ])
+        .with_facts(
+            contract("synth.check").requires,
+            contract("synth.check").provides,
+            contract("synth.check").invalidates,
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<Checking, Diagnostic> {
+        let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
+        let check = CheckKnobs::from_values(&ctx.env.knobs)?;
+        let sat = SatKnobs::from_values(&ctx.env.knobs)?;
+        let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
+            Ok(d) => d,
+            Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+        };
+        ctx.env.job.check()?;
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
+            return Err(Diagnostic::new(
+                SYN0532,
+                "the design holds no frozen Word IR: run `synth.elaborate` first",
+            ));
+        };
+        let Some(libs) = design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                SYN0110,
+                "the design holds no library set: run `lib.load` first",
+            ));
+        };
+        let lib = match MatchLib::new(libs, &dont_use) {
+            Ok(l) => l,
+            Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
+        };
+        let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
+        let ops: u64 = golden
+            .modules()
+            .into_iter()
+            .filter(|m| !golden.is_library(*m))
+            .map(|m| golden.ops_of(m).len() as u64)
+            .sum();
+        ctx.env
+            .job
+            .charge(ops.max(1).saturating_mul(u64::from(words)))?;
+        let limits = CheckOpts {
+            sim_words: words,
+            budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            seed: ctx.env.rng(TaskKey(0)).next_u64(),
+        };
+        let checked =
+            match check_golden(golden, design, libs, &lib, datapath, &limits, &ctx.env.job) {
+                Ok(c) => c,
+                Err(diags) => return Err(fail(ctx, diags, "checking the netlist")),
+            };
+        let out = Checking {
+            modules: checked.modules,
+            registers: checked.registers,
+            outputs: checked.outputs,
+        };
+        #[allow(clippy::cast_precision_loss, reason = "the counts stay far below 2^52")]
+        let counts = [
+            ("modules", f64::from(out.modules)),
+            ("registers", out.registers as f64),
+            ("outputs", out.outputs as f64),
+        ];
+        for (name, v) in counts {
+            ctx.env
+                .events
+                .metric(None, &format!("synth.check.{name}"), v);
+        }
+        Ok(out)
+    }
+}

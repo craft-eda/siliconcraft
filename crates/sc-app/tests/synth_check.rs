@@ -1,0 +1,293 @@
+//! `synth.check`: the netlist against the frozen Word IR, through the whole flow with the fake
+//! slang and the fake `abc` workers (needs `SC_SKY130_HD`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use sc_api::command::CommandKind;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::{BuildId, Registry};
+use sc_core::id::{InstId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::{Db, LibSet, LoadedLib};
+use sc_kernel::Ctx;
+use sc_libbuild::{LibInputs, SourceFile, build};
+use serde_json::{Value, json};
+
+const SLANG: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
+const ABC: &str = env!("CARGO_BIN_EXE_sc-app-fake-abc");
+const FRONTEND_TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-frontend/tests");
+const SV: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../sc-frontend/tests/rtl/ff_async_reset.sv"
+);
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+/// The fake slang and the fake `abc` (identity answers), pinned in one workers file.
+struct Rig {
+    _dir: tempfile::TempDir,
+    workers: sc_worker::Workers,
+    scratch: PathBuf,
+    root: PathBuf,
+}
+
+fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let abc = dir.path().join("abc");
+    std::fs::copy(ABC, &abc).unwrap();
+    std::fs::write(dir.path().join("abc.mode"), "copy").unwrap();
+    let pin = |bin: &Path| {
+        let digest = blake3::hash(&std::fs::read(bin).unwrap())
+            .to_hex()
+            .to_string();
+        json!({"path": bin.display().to_string(), "version": "fake", "blake3": digest})
+    };
+    let manifest = dir.path().join("workers.json");
+    let text = json!({
+        "format": 1,
+        "workers": {"slang": pin(Path::new(SLANG)), "abc": pin(&abc)}
+    });
+    std::fs::write(&manifest, text.to_string()).unwrap();
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let root = dir.path().to_path_buf();
+    Rig {
+        workers: sc_worker::Workers::from_manifest(&manifest).unwrap(),
+        _dir: dir,
+        scratch,
+        root,
+    }
+}
+
+fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    if let Some(r) = rig {
+        c.env.workers = Some(Arc::new(r.workers.clone()));
+        c.env.scratch = Some(r.scratch.clone());
+    }
+    if libs {
+        let mut t = c.db.begin();
+        t.set_libs(sky130().clone()).unwrap();
+        let _ = t.commit("libs");
+    }
+    c
+}
+
+fn call(reg: &Registry, c: &mut Ctx, id: &str, params: Value) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(c, params)
+}
+
+fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
+    c.env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect()
+}
+
+/// Reads the register `ff_async_reset` through the fake slang, elaborates, lowers, optimises
+/// and maps it.
+fn flow(reg: &Registry, rig: &Rig) -> Ctx {
+    let mut c = ctx(reg, Some(rig), true);
+    let recorded = std::fs::read(format!("{FRONTEND_TESTS}/exchange/ff_async_reset.json")).unwrap();
+    std::fs::create_dir_all(rig.root.join("fake")).unwrap();
+    let ex = rig.root.join("fake/exchange.json");
+    std::fs::write(&ex, recorded).unwrap();
+    let read = json!({
+        "sources": [SV],
+        "headers": [ex],
+        "roots": [
+            format!("sc-fake={}", rig.root.join("fake").display()),
+            format!("src={}", Path::new(SV).parent().unwrap().display()),
+        ],
+        "compilation_unit": "single",
+    });
+    call(reg, &mut c, "rtl.read", read).unwrap();
+    call(
+        reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff_async_reset"], "parameters": []}),
+    )
+    .unwrap();
+    for id in ["synth.lower", "synth.logic_opt", "synth.map"] {
+        call(reg, &mut c, id, json!({})).unwrap();
+    }
+    let _ = emitted(&mut c);
+    c
+}
+
+#[test]
+fn contract_and_knobs() {
+    let reg = registry();
+    let m = reg.command("synth.check").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "synth.check")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.requires, [Fact::Rtl, Fact::Netlist]);
+    assert!(m.provides.is_empty());
+    assert_eq!(m.knobs, ["synth", "datapath", "check", "sat"]);
+    assert_eq!(m.kind, CommandKind::Query);
+    assert!(
+        m.description.contains("cargo xtask bench sec")
+            && m.description.contains("not the sign-off verdict"),
+        "{}",
+        m.description
+    );
+}
+
+#[test]
+fn check_passes_after_flow() {
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["modules"], 1, "{out}");
+    assert_eq!(out["registers"], 16, "{out}");
+    assert_eq!(out["outputs"], 64, "{out}");
+    assert_eq!(c.db.snapshot().epoch, before, "a query changes nothing");
+    assert!(emitted(&mut c).is_empty());
+}
+
+#[test]
+fn check_fails_on_edited_netlist() {
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    // The data pin of the flop `q_reg[0]` moves to another net.
+    let mut t = c.db.begin();
+    let d = t.design();
+    let (pin, net) = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .filter(|&i| d.name(*d.insts.name.get(i)) == "q_reg[0]")
+        .flat_map(|i| d.pins_of(InstId::new(i)))
+        .find(|p| d.name(*d.pins.port.get(p.raw())) == "D")
+        .map(|p| (p, d.pins.net.get(p.raw()).unwrap()))
+        .expect("flop q_reg[0] with a D pin");
+    let other = (0..d.nets.len())
+        .map(NetId::new)
+        .find(|n| *d.nets.alive.get(n.raw()) && *n != net && d.nets.constant_of(*n).is_none())
+        .unwrap();
+    t.connect(pin, Some(other)).unwrap();
+    let _ = t.commit("edit");
+    let epoch = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0001", "{e:?}");
+    assert!(
+        e.message
+            .starts_with("synth.check: module ff_async_reset: output `"),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.payload["pass"], "synth.check");
+    assert_eq!(e.payload["module"], "ff_async_reset");
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+#[test]
+fn missing_golden_is_error() {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0532");
+    assert_eq!(
+        e.message,
+        "the design holds no frozen Word IR: run `synth.elaborate` first"
+    );
+}
+
+#[test]
+fn a_design_without_libraries_is_syn0110() {
+    let reg = registry();
+    let r = rig();
+    let c = flow(&reg, &r);
+    // A design with a golden and without libraries: a new database with the Word IR only.
+    let golden =
+        c.db.snapshot()
+            .design
+            .ext::<sc_word::WordIr>(&sc_word::WORD_GOLDEN)
+            .unwrap()
+            .clone();
+    let mut bare = ctx(&reg, None, false);
+    let mut t = bare.db.begin();
+    t.set_extension(Arc::new(golden)).unwrap();
+    let _ = t.commit("golden");
+    let e = call(&reg, &mut bare, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0110", "{e:?}");
+}
+
+#[test]
+fn an_undecided_output_fails_the_query() {
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    c.env
+        .knobs
+        .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    let epoch = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0531", "{e:?}");
+    assert!(
+        e.message.ends_with("raise `sat.inproc_conflicts`"),
+        "{}",
+        e.message
+    );
+    let warnings = emitted(&mut c);
+    assert!(!warnings.is_empty());
+    assert!(warnings.iter().all(|d| d.code().as_str() == "CHK0002"));
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}

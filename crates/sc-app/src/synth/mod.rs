@@ -2,6 +2,7 @@
 
 use crate::registry::Registry;
 
+mod check;
 mod elaborate;
 mod logic_opt;
 mod lower;
@@ -13,6 +14,7 @@ mod tie;
 pub(crate) fn add_all(reg: &mut Registry) {
     rtl::add(reg);
     elaborate::add(reg);
+    check::add(reg);
     lower::add(reg);
     logic_opt::add(reg);
     map::add(reg);

@@ -14,6 +14,7 @@
 //!
 //! The self-check is a check of our own work. Sign-off stays with the external checker.
 
+pub mod check;
 pub mod codes;
 pub mod knobs;
 pub mod logic_opt;
@@ -23,6 +24,7 @@ pub mod matchlib;
 pub mod runner;
 pub mod word;
 
+pub use check::{Checked, check_golden};
 pub use codes::CODES;
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt};

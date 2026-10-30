@@ -471,9 +471,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"
 reference = "Yosys equiv_* (basic)"
-status = "planned"
+status = "in-progress"
 issues = [22, 112]
-note = "sc-sat has an in-process solver"
+note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. An output the solver does not decide fails the query. These are checks of our own work; sign-off is the external checker."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

@@ -498,10 +498,14 @@ mod tests {
 
     #[test]
     fn only_elaborate_writes_golden() {
+        // `synth.check` reads the frozen copy and never makes it; it is the one other user.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(
             golden_users(&root),
-            ["crates/sc-app/src/synth/elaborate.rs"]
+            [
+                "crates/sc-app/src/synth/check.rs",
+                "crates/sc-app/src/synth/elaborate.rs"
+            ]
         );
     }
 
