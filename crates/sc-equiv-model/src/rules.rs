@@ -1,7 +1,8 @@
 //! The x rules and the seeded mutations of them.
 //!
-//! [`Rules::exact`] is the rule set of spec section 3.5 and IEEE 1364.1-2002 5.5: propagation is exact per the rule,
-//! never more and never less x. With the feature `mutation-controls`, `Rules::mutated` makes
+//! [`Rules::exact`] is the rule set of IEEE 1364.1-2002 clause 5.5 with the operator semantics
+//! of IEEE 1800-2023 (see `blast::logic`): propagation is exact per the rule, never more and
+//! never less x. With the feature `mutation-controls`, `Rules::mutated` makes
 //! the rule set with one seeded fault, for the mutation control tests that show the checks can
 //! fail. The feature is enabled only through dev-dependency edges, never by a normal dependency.
 

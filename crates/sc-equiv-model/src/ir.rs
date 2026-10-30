@@ -8,6 +8,7 @@
 //! The semantics of the ops are IEEE 1800 four-state semantics in the dual encoding (a value
 //! rail and an x rail per bit); the blasters give the rules, this file only names the ops.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
@@ -51,7 +52,7 @@ impl ModuleId {
 ///   builds an [`Op::Tristate`], and a z constant that reaches any other logic is refused
 ///   (`blast::comb`, code `EQV0311`).
 ///
-/// A plain `case` label with an x or z bit is refused as well.
+/// A constant x or z in a label bit that no wildcard covers is refused as well (`EQV0311`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Bit4 {
     /// 0.
@@ -339,8 +340,8 @@ pub enum Op {
         wild: Vec<Vec<bool>>,
     },
     /// A tristate driver: the value `d` while `en` is 1, else z. This is the only op that
-    /// makes a z, and a z may not reach any other logic (see [`Bit4`]). It has no operands; the signals `en`
-    /// (1 bit) and `d` are named in the op.
+    /// makes a z, and a z may not reach any other logic (see [`Bit4`]). It has no operands;
+    /// the signals `en` (1 bit) and `d` are named in the op.
     Tristate {
         /// The enable.
         en: SigId,
@@ -517,39 +518,123 @@ impl Model {
 
 impl Module {
     /// Whether the module has a z source: a tristate driver, or a constant with a z bit that
-    /// something other than a select label reads (a label is where a wildcard z is allowed).
+    /// reaches something other than a wildcard bit of a select label. The z bits of a constant
+    /// are followed through the ops that pass bits through unchanged (concatenation,
+    /// replication, slices, extension, the data of a mux, select or dynamic slice), the same
+    /// way as `blast::comb` follows them; a label bit under a wildcard mask is where a z is
+    /// allowed.
     #[must_use]
     pub fn has_z_source(&self) -> bool {
-        self.nodes.iter().any(|n| match &n.op {
-            Op::Tristate { .. } => true,
-            Op::Const(b) if b.bits().contains(&Bit4::Z) => self.read_outside_labels(n.out),
-            _ => false,
-        })
+        if self
+            .nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::Tristate { .. }))
+        {
+            return true;
+        }
+        if !self
+            .nodes
+            .iter()
+            .any(|n| matches!(&n.op, Op::Const(b) if b.bits().contains(&Bit4::Z)))
+        {
+            return false;
+        }
+        match self.z_constant_bits() {
+            Some(z) => self.z_read_outside_labels(&z),
+            // A loop: the verifier refuses it; count it as a source.
+            None => true,
+        }
     }
 
-    fn read_outside_labels(&self, s: SigId) -> bool {
+    /// The bits of every node result that come from a z bit of a constant, or `None` when the
+    /// nodes have a loop.
+    fn z_constant_bits(&self) -> Option<BTreeMap<SigId, Vec<bool>>> {
+        let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            def.insert(n.out, i);
+        }
+        let mut waiting = vec![0usize; self.nodes.len()];
+        let mut users: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut ready = Vec::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            for a in &n.args {
+                if let Some(&j) = def.get(a) {
+                    waiting[i] += 1;
+                    users.entry(j).or_default().push(i);
+                }
+            }
+            if waiting[i] == 0 {
+                ready.push(i);
+            }
+        }
+        let mut z: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+        let mut done = 0usize;
+        while let Some(i) = ready.pop() {
+            let n = &self.nodes[i];
+            let args: Vec<Vec<bool>> = n
+                .args
+                .iter()
+                .map(|a| crate::blast::bits_of(self, &z, *a))
+                .collect();
+            let width = self.sigs.get(n.out.index()).map_or(0, |s| s.width);
+            z.insert(
+                n.out,
+                crate::blast::taint(&n.op, &args, width, |b| b == Bit4::Z, false),
+            );
+            done += 1;
+            for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
+                waiting[u] -= 1;
+                if waiting[u] == 0 {
+                    ready.push(u);
+                }
+            }
+        }
+        (done == self.nodes.len()).then_some(z)
+    }
+
+    /// Whether a z bit in `z` reaches an operand of real logic, a label bit that no wildcard
+    /// covers, a tristate driver, a port, a register, a latch, a clock gate or an instance.
+    fn z_read_outside_labels(&self, z: &BTreeMap<SigId, Vec<bool>>) -> bool {
+        let any = |s: SigId| z.get(&s).is_some_and(|b| b.iter().any(|b| *b));
         let by_node = self.nodes.iter().any(|n| {
-            let label =
-                |k: usize| matches!(n.op, Op::Select { .. }) && k % 2 == 1 && k + 1 < n.args.len();
-            let tri = matches!(n.op, Op::Tristate { en, d } if en == s || d == s);
-            tri || n.args.iter().enumerate().any(|(k, a)| *a == s && !label(k))
+            if let Op::Tristate { en, d } = n.op {
+                return any(en) || any(d);
+            }
+            let logic = crate::blast::logic_operands(&n.op, n.args.len())
+                .into_iter()
+                .any(|k| any(n.args[k]));
+            let label = match &n.op {
+                Op::Select { wild, .. } => {
+                    (1..n.args.len().saturating_sub(1)).step_by(2).any(|k| {
+                        let mask = wild.get(k / 2);
+                        z.get(&n.args[k]).is_some_and(|bits| {
+                            bits.iter()
+                                .enumerate()
+                                .any(|(j, b)| *b && mask.is_none_or(|m| m.get(j) != Some(&true)))
+                        })
+                    })
+                }
+                _ => false,
+            };
+            logic || label
         });
         by_node
-            || self.ports.iter().any(|p| p.dir == Dir::Out && p.sig == s)
+            || self.ports.iter().any(|p| p.dir == Dir::Out && any(p.sig))
             || self.regs.iter().any(|r| {
-                [r.clk, r.d].contains(&s)
-                    || r.en == Some(s)
-                    || r.sync_rst.as_ref().is_some_and(|x| x.0 == s)
-                    || r.async_rst.as_ref().is_some_and(|x| x.0 == s)
+                any(r.clk)
+                    || any(r.d)
+                    || r.en.is_some_and(any)
+                    || r.sync_rst.as_ref().is_some_and(|x| any(x.0))
+                    || r.async_rst.as_ref().is_some_and(|x| any(x.0))
             })
-            || self.latches.iter().any(|l| l.en == s || l.d == s)
+            || self.latches.iter().any(|l| any(l.en) || any(l.d))
             || self
                 .clock_gates
                 .iter()
-                .any(|c| [c.clk, c.en, c.te].contains(&s))
+                .any(|c| any(c.clk) || any(c.en) || any(c.te))
             || self
                 .insts
                 .iter()
-                .any(|i| i.conns.iter().any(|c| c.dir == Dir::In && c.sig == s))
+                .any(|i| i.conns.iter().any(|c| c.dir == Dir::In && any(c.sig)))
     }
 }

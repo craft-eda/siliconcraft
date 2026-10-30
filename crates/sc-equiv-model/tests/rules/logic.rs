@@ -223,52 +223,72 @@ fn dyn_ref(v: &[Bit4], i: &[Bit4], width: u32, base: Base) -> Vec<Bit4> {
         .collect()
 }
 
-/// The `case` rule: a defined selector takes the first item whose label equals it (a label
-/// with an x or z bit matches nothing), else the default. With an x or z bit in the selector,
-/// the result merges (Table 11-20 per bit) the values of the items that can be taken for some
-/// value of the unknown selector bits, and the default if some value of them takes it. An item
-/// is taken for a value only if no earlier item has the same label, so an item that an earlier
-/// identical defined label shadows is never merged.
+/// The `case` rule. Every unknown bit (x or z) is an unknown 0 or 1 (IEEE 1364.1-2002 5.5):
+/// the bits of the selector and the bits of the labels that no wildcard covers each take both
+/// values, independently. For each such assignment the item taken is the first whose label
+/// matches the selector (a wildcard bit matches both values), else the default. The result
+/// merges (Table 11-20 per bit) the values of every item taken for some assignment, and the
+/// default if some assignment takes it. So an item whose label an earlier identical defined
+/// label repeats is never merged, and a label with an unknown bit can match either value.
 fn select_ref(
     sel: &[Bit4],
     items: &[(Vec<Bit4>, Vec<Bit4>)],
     wild: &[Vec<bool>],
     default: &[Bit4],
 ) -> Vec<Bit4> {
-    let unknown: Vec<usize> = (0..sel.len())
-        .filter(|j| known(sel[*j]).is_none())
-        .collect();
-    let cube: Vec<Vec<bool>> = (0u64..1 << unknown.len())
-        .map(|a| {
-            let mut s: Vec<bool> = sel.iter().map(|b| known(*b).unwrap_or(false)).collect();
-            for (t, p) in unknown.iter().enumerate() {
-                s[*p] = a >> t & 1 == 1;
+    let is_wild = |i: usize, j: usize| wild.get(i).is_some_and(|w| w[j]);
+    // The unknown bits: (operand, bit), operand 0 is the selector, i + 1 the label of item i.
+    let mut unknown: Vec<(usize, usize)> = Vec::new();
+    for (j, b) in sel.iter().enumerate() {
+        if known(*b).is_none() {
+            unknown.push((0, j));
+        }
+    }
+    for (i, (l, _)) in items.iter().enumerate() {
+        for (j, b) in l.iter().enumerate() {
+            if !is_wild(i, j) && known(*b).is_none() {
+                unknown.push((i + 1, j));
             }
-            s
-        })
-        .collect();
-    // A wildcard bit matches both values; any other label bit must be defined and equal.
-    let label_matches = |i: usize, label: &[Bit4], s: &[bool]| {
-        label
-            .iter()
-            .zip(s)
-            .enumerate()
-            .all(|(j, (l, v))| wild.get(i).is_some_and(|w| w[j]) || known(*l) == Some(*v))
-    };
-    // The item taken for the value s: the first whose label matches it.
-    let taken = |s: &[bool]| {
-        items
-            .iter()
-            .enumerate()
-            .position(|(i, (l, _))| label_matches(i, l, s))
-    };
+        }
+    }
+    assert!(
+        unknown.len() <= 20,
+        "the oracle enumerates {} bits",
+        unknown.len()
+    );
+    let defined =
+        |o: &[Bit4]| -> Vec<bool> { o.iter().map(|b| known(*b).unwrap_or(false)).collect() };
+    let mut taken_items = vec![false; items.len()];
+    let mut default_taken = false;
+    for a in 0u64..1 << unknown.len() {
+        let mut s = defined(sel);
+        let mut labels: Vec<Vec<bool>> = items.iter().map(|(l, _)| defined(l)).collect();
+        for (t, (o, j)) in unknown.iter().enumerate() {
+            let v = a >> t & 1 == 1;
+            if *o == 0 {
+                s[*j] = v;
+            } else {
+                labels[*o - 1][*j] = v;
+            }
+        }
+        let first = labels.iter().enumerate().position(|(i, l)| {
+            l.iter()
+                .zip(&s)
+                .enumerate()
+                .all(|(j, (l, v))| is_wild(i, j) || l == v)
+        });
+        match first {
+            Some(i) => taken_items[i] = true,
+            None => default_taken = true,
+        }
+    }
     let mut members: Vec<&[Bit4]> = Vec::new();
     for (i, (_, v)) in items.iter().enumerate() {
-        if cube.iter().any(|s| taken(s) == Some(i)) {
+        if taken_items[i] {
             members.push(v);
         }
     }
-    if cube.iter().any(|s| taken(s).is_none()) {
+    if default_taken {
         members.push(default);
     }
     (0..default.len())
@@ -482,7 +502,8 @@ fn run_enc(
                 match known(*w) {
                     Some(p) if seen.iter().any(|s| *s != p) => {
                         return Err(format!(
-                            "{} {enc:?}: inputs {} give bit {i} the wrong value, the clause gives {}",
+                            "{} {enc:?}: inputs {} give bit {i} the wrong value, the clause \
+                             gives {}",
                             case.label,
                             show(),
                             w.to_char()
@@ -1023,8 +1044,8 @@ fn select_masked(
     )
 }
 
-/// A defined selector takes the first matching item, else the default; a label with an x bit
-/// matches nothing. Labels and values vary.
+/// A defined selector takes the first matching item, else the default. Labels and values vary
+/// (a label with an x bit is covered by `check_select_x_label_matches_either_value`).
 pub fn check_select_defined_selector(rules: &Rules) -> Res {
     select_case(
         rules,
@@ -1094,8 +1115,8 @@ pub fn check_select_default_reachable_only_if_uncovered(rules: &Rules) -> Res {
         ],
         1,
     )?;
-    // Labels 0x and 1x never match a defined selector (an x label bit matches nothing), so
-    // the default is reachable for every selector.
+    // Labels 0x and 1x: an x label bit is an unknown 0 or 1, so either label can match, and
+    // the default is reachable as well (each label can miss).
     select_case(
         rules,
         "select x labels",
@@ -1116,6 +1137,52 @@ pub fn check_select_default_reachable_only_if_uncovered(rules: &Rules) -> Res {
             fixed("0"),
             fixed("1"),
         ],
+        1,
+    )
+}
+
+/// A label bit that is x at run time is an unknown 0 or 1 (IEEE 1364.1-2002 5.5): the label
+/// can match either value of it. `case (1'b1) st_q[0]: a; st_q[1]: b; default: d` with an
+/// unreset `st_q` merges a, b and d; with `st_q = 2'b1x` it takes a.
+pub fn check_select_x_label_matches_either_value(rules: &Rules) -> Res {
+    select_case(
+        rules,
+        "select one-hot labels",
+        SelectForm::Case,
+        vec![fixed("1"), var(1), var(1), var(1), var(1), var(1)],
+        1,
+    )?;
+    select_case(
+        rules,
+        "select x label and x selector",
+        SelectForm::Case,
+        vec![var(2), var(2), var(1), fixed("01"), var(1), var(1)],
+        1,
+    )?;
+    // An x label after a defined one: 01 takes its value of the cube first.
+    select_case(
+        rules,
+        "select x label after a defined label",
+        SelectForm::Case,
+        vec![var(2), fixed("01"), var(1), var(2), var(1), var(1)],
+        1,
+    )?;
+    // casez with one computed label: bit 1 is a wildcard, bit 0 may be x.
+    select_masked(
+        rules,
+        "casez single x label",
+        SelectForm::Case,
+        vec![vec![false, true]],
+        vec![var(2), var(2), var(1), var(1)],
+        1,
+    )?;
+    // casez with a computed label: bit 1 of the first label is a wildcard, bit 0 may be x.
+    select_masked(
+        rules,
+        "casez x label",
+        SelectForm::Case,
+        vec![vec![false, true], vec![false, false]],
+        vec![var(2), var(2), var(1), fixed("10"), var(1), var(1)],
         1,
     )
 }
@@ -1425,6 +1492,127 @@ pub fn check_select_masked_wide_selector(rules: &Rules) -> Res {
             let name = format!("masked wide {w} round {round}");
             select_masked(rules, &name, SelectForm::Case, wild, opnds, 1)?;
         }
+    }
+    Ok(())
+}
+
+/// A `casez` decode whose labels do not overlap, on a selector whose x rails vary: every
+/// selector bit may be x, and the result matches the enumerating oracle. Exhaustive at 3 bits.
+pub fn check_select_masked_disjoint_labels(rules: &Rules) -> Res {
+    masked(rules, "casez decode 3", 3, &["1??", "01?", "001"], 1)?;
+    masked(
+        rules,
+        "casez decode complete 3",
+        3,
+        &["1??", "01?", "00?"],
+        1,
+    )
+}
+
+/// The same at 8, 16 and 32 bits: a priority decode (`1???`, `01??`, ...), two more disjoint
+/// labels and a small overlapping group, on a selector whose every x rail is an input. Labels
+/// that do not overlap need no enumeration, so the 32 bit select blasts; the samples have at
+/// most five x bits so that the oracle can enumerate them.
+pub fn check_select_masked_disjoint_wide(rules: &Rules) -> Res {
+    let mut rng = Lcg(0xdec0_de00);
+    for w in [8usize, 16, 32] {
+        // An overlapping pair first: 1?..?1?11 and 1?..?11?1 (both cover 1?..?1111), which the
+        // first decode label 1?..? also overlaps: one group that tests five bits.
+        let mut labels: Vec<String> = ["1?11", "11?1"]
+            .iter()
+            .map(|tail| {
+                let mut l = String::from("1");
+                l.extend((0..w - 5).map(|_| '?'));
+                l.push_str(tail);
+                l
+            })
+            .collect();
+        // The priority decode over the top bits.
+        let n_dec = 6usize;
+        labels.extend((0..n_dec).map(|i| {
+            (0..w)
+                .map(|p| match p.cmp(&i) {
+                    std::cmp::Ordering::Less => '0',
+                    std::cmp::Ordering::Equal => '1',
+                    std::cmp::Ordering::Greater => '?',
+                })
+                .collect::<String>()
+        }));
+        // All zero in the top bits, then disjoint low patterns: 0..0 0?01, 0..0 0?10.
+        for low in ["0?01", "0?10"] {
+            let mut l: String = (0..w - 4).map(|_| '0').collect();
+            l.push_str(low);
+            labels.push(l);
+        }
+        let n = labels.len();
+        let mut opnds = vec![var(w as u32)];
+        let mut wild = Vec::new();
+        for l in &labels {
+            let (o, m) = label(l);
+            opnds.push(o);
+            opnds.push(var(1));
+            wild.push(m);
+        }
+        opnds.push(var(1));
+        let fixed_labels: Vec<Vec<Bit4>> = opnds[1..]
+            .iter()
+            .step_by(2)
+            .take(n)
+            .map(|o| match o {
+                Opnd::Fixed(b) => b.clone(),
+                Opnd::Var(_) => unreachable!(),
+            })
+            .collect();
+        let mut samples = Vec::new();
+        for t in 0..300 {
+            // Mostly near the top or the bottom so that labels are hit.
+            let mut sel = rng.bits(w);
+            let zeros = rng.below(w + 1);
+            for b in sel.iter_mut().rev().take(zeros) {
+                *b = Zero;
+            }
+            let k = if t % 10 == 0 { 0 } else { 1 + rng.below(5) };
+            let at = if t % 3 == 0 {
+                // The x bits among the top bits and the low four bits.
+                let mut at = Vec::new();
+                while at.len() < k {
+                    let p = if rng.below(2) == 0 {
+                        w - 1 - rng.below(n_dec + 1)
+                    } else {
+                        rng.below(4)
+                    };
+                    if !at.contains(&p) {
+                        at.push(p);
+                    }
+                }
+                at
+            } else {
+                rng.pick_positions(w, k)
+            };
+            let sel = unknown_at(&sel, &at, &mut rng);
+            let mut ops = vec![sel];
+            for l in &fixed_labels {
+                ops.push(l.clone());
+                ops.push(rng.bits(1));
+            }
+            ops.push(rng.bits(1));
+            samples.push(ops);
+        }
+        let wild2 = wild.clone();
+        run_samples(
+            rules,
+            &Case {
+                label: &format!("casez disjoint decode {w}"),
+                op: Op::Select {
+                    form: SelectForm::Case,
+                    wild,
+                },
+                opnds,
+                width: 1,
+                oracle: &move |o| select_ref(&o[0], &items_of(o, n), &wild2, &o[o.len() - 1]),
+            },
+            &samples,
+        )?;
     }
     Ok(())
 }

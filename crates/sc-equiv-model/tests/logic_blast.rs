@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::{AigBuilder, Lit};
 use sc_equiv_model::blast::{self, Encoding, Refusal, XLit};
-use sc_equiv_model::codes::{CODES, EQV0301, EQV0307, EQV0311, EQV0312};
+use sc_equiv_model::codes::{CODES, EQV0301, EQV0307, EQV0311, EQV0312, EQV0313};
 use sc_equiv_model::ir::{
     Bit4, Bits4, Dir, Model, Module, ModuleId, Node, Op, Port, SelectForm, Sig, SigId,
 };
@@ -670,54 +670,203 @@ fn verify_checks_the_wildcard_ops_and_masks() {
     assert!(d[0].message.contains("wildcard masks"), "{}", d[0].message);
 }
 
+/// Blasts a select over an `n`-bit selector whose value and x rails are inputs, with constant
+/// labels such as `0??1` (most significant first, `?` a wildcard) and 1-bit values.
+fn masked_select(n: u32, labels: &[&str]) -> Result<(), Refusal> {
+    let k = labels.len() as u32;
+    // sigs: 0 selector, 1..=k labels, k+1..=2k values, 2k+1 default, 2k+2 result.
+    let mut widths = vec![n];
+    widths.extend(std::iter::repeat_n(n, labels.len()));
+    widths.extend(std::iter::repeat_n(1, labels.len() + 2));
+    let mut nodes = Vec::new();
+    let mut args = vec![0];
+    let mut wild = Vec::new();
+    for (i, l) in labels.iter().enumerate() {
+        let i = i as u32;
+        let text: String = l.chars().map(|c| if c == '?' { 'z' } else { c }).collect();
+        nodes.push((consts(&[&text])[0].clone(), vec![], 1 + i));
+        wild.push(l.chars().rev().map(|c| c == '?').collect());
+        args.extend([1 + i, k + 1 + i]);
+    }
+    args.push(2 * k + 1);
+    nodes.push((select_with(wild), args, 2 * k + 2));
+    let m = module(&widths, nodes);
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    let sel: Vec<XLit> = (0..n)
+        .map(|b| XLit {
+            v: aig.input(format!("sv{b}")),
+            x: aig.input(format!("sx{b}")),
+        })
+        .collect();
+    inputs.insert(SigId(0), sel);
+    for s in k + 1..=2 * k + 1 {
+        inputs.insert(SigId(s), vec![XLit::defined(aig.input(format!("d{s}")))]);
+    }
+    blast::comb(
+        &m,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .map(|_| ())
+}
+
 #[test]
-fn a_masked_select_enumerates_only_possibly_x_selector_bits_and_names_its_limit() {
-    // One label with a wildcard; 13 selector bits whose x rails are inputs.
-    let wide = |n: u32| {
-        module(
-            &[n, n, 1, 1, 1],
-            vec![(
-                select_with(vec![(0..n).map(|b| b == 0).collect()]),
-                vec![0, 1, 2, 3],
-                4,
-            )],
-        )
-    };
-    let run = |n: u32| {
-        let m = wide(n);
-        let mut aig = AigBuilder::new();
-        let mut inputs = BTreeMap::new();
-        for (sig, w) in [(0u32, n as usize), (1, n as usize), (2, 1), (3, 1)] {
-            let bits: Vec<XLit> = (0..w)
-                .map(|k| XLit {
-                    v: aig.input(format!("s{sig}v{k}")),
-                    x: if sig == 0 {
-                        aig.input(format!("s{sig}x{k}"))
-                    } else {
-                        Lit::FALSE
-                    },
+fn disjoint_wildcard_labels_need_no_enumeration_at_any_width() {
+    // A 32-bit priority decode, every selector x rail an input: no refusal.
+    let labels: Vec<String> = (0..32)
+        .map(|i| {
+            (0..32)
+                .map(|p| match p.cmp(&i) {
+                    std::cmp::Ordering::Less => '0',
+                    std::cmp::Ordering::Equal => '1',
+                    std::cmp::Ordering::Greater => '?',
                 })
-                .collect();
-            inputs.insert(SigId(sig), bits);
-        }
-        blast::comb(
-            &m,
-            Encoding::Dual,
-            &Rules::exact(),
-            &mut aig,
-            &inputs,
-            false,
-        )
-        .map(|_| ())
-    };
+                .collect()
+        })
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    assert_eq!(masked_select(32, &refs), Ok(()));
+}
+
+#[test]
+fn an_overlapping_group_of_wildcard_labels_names_its_limit() {
+    // 0000000000000 and 0???????????? overlap and together test 13 possibly-x selector bits.
+    let wide = ["0000000000000", "0????????????"];
+    let e = masked_select(13, &wide).unwrap_err();
     assert_eq!(
-        run(14).map_err(|e| e.to_string()),
+        e,
+        Refusal::SelectTooWide {
+            node: 2,
+            labels: 2,
+            bits: 13,
+            limit: 12
+        }
+    );
+    assert_eq!(
+        e.to_string(),
+        "node 2 (Select) has a group of 2 overlapping wildcard labels that test 13 possibly-x \
+         selector bits, more than the limit of 12"
+    );
+    // 12 bits are enumerated.
+    assert_eq!(masked_select(12, &["000000000000", "0???????????"]), Ok(()));
+    // Only the overlapping labels count: the first group is refused, and two groups that test
+    // 7 bits each (13 bits together) are fine.
+    assert_eq!(
+        masked_select(
+            14,
+            &[
+                "00000000000000",
+                "0?????????????",
+                "1000000???????",
+                "1??????0000000",
+                "1??????1111111",
+            ]
+        )
+        .map_err(|e| e.to_string()),
         Err(
-            "internal refusal in logic: a select with wildcard labels and 13 possibly-x selector \
-             bits is wider than 12"
+            "node 5 (Select) has a group of 2 overlapping wildcard labels that test 14 possibly-x \
+             selector bits, more than the limit of 12"
                 .to_owned()
         )
     );
-    // Bit 0 is masked by the only label, so it does not count: 13 bits test 12.
-    assert_eq!(run(13), Ok(()));
+    assert_eq!(
+        masked_select(
+            14,
+            &[
+                "00000?????????",
+                "0???????????00",
+                "1????11111????",
+                "1??????????1??",
+            ]
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn eqv0313_is_an_error_with_its_one_meaning() {
+    let info = CODES.iter().find(|c| c.code == EQV0313).unwrap();
+    assert!(info.explanation.ends_with("Severity: error."));
+    assert_eq!(info.explanation.matches("Severity:").count(), 1);
+    assert!(info.summary.contains("overlapping wildcard labels"));
+}
+
+#[test]
+fn a_z_wildcard_that_reaches_a_label_through_pass_through_ops_is_no_source() {
+    // casez (s) {3'b1??, op}: ... with op an input: the z bits reach only masked label bits,
+    // through a slice, an extension or a replication and a concat.
+    let z = consts(&["1zz"]);
+    // sigs: 0 selector (5), 1 op (2), 2 const (3), 3 pass(const) (3), 4 label (5), 5 value,
+    // 6 default, 7 result, 8 and 9 for the logic read.
+    let build = |pass: Op, mask: Vec<bool>, logic: bool| {
+        let mut nodes = vec![
+            (z[0].clone(), vec![], 2),
+            (pass, vec![2], 3),
+            (Op::Concat, vec![3, 1], 4),
+            (select_with(vec![mask]), vec![0, 4, 5, 6], 7),
+        ];
+        if logic {
+            // The label also reaches logic: 8 = label[3:2], 9 = 8 & 8.
+            nodes.push((Op::Slice { lo: 2, width: 2 }, vec![4], 8));
+            nodes.push((Op::And, vec![8, 8], 9));
+        }
+        Model {
+            modules: vec![module(&[5, 2, 3, 3, 5, 1, 1, 1, 2, 2], nodes)],
+            top: ModuleId(0),
+        }
+    };
+    let mask = vec![false, false, true, true, false];
+    let inputs = [(0, 5), (1, 2), (5, 1), (6, 1)];
+    for pass in [
+        Op::Slice { lo: 0, width: 3 },
+        Op::Ext {
+            signed: false,
+            width: 3,
+        },
+        Op::Repl(1),
+    ] {
+        let m = build(pass.clone(), mask.clone(), false);
+        assert!(!m.has_z_source(), "{pass:?}");
+        assert_eq!(dual(&m.modules[0], &inputs, m.has_z_source()), Ok(()));
+        // A z bit that reaches an unmasked label bit is a source.
+        let m = build(pass.clone(), vec![false, false, true, false, false], false);
+        assert!(m.has_z_source(), "{pass:?}");
+        // A z bit that reaches logic through a slice is a source.
+        let m = build(pass, mask.clone(), true);
+        assert!(m.has_z_source());
+    }
+}
+
+#[test]
+fn an_x_wildcard_beside_an_input_in_a_label_keeps_its_bit_position() {
+    // casex (s) {1'bx, op}: the x is bit 2 of the label, under the mask; op is bits 1 and 0.
+    let x = consts(&["x"]);
+    // sigs: 0 selector (3), 1 op (2), 2 const (1), 3 label (3), 4 value, 5 default, 6 result.
+    let build = |mask: Vec<bool>| {
+        module(
+            &[3, 2, 1, 3, 1, 1, 1],
+            vec![
+                (x[0].clone(), vec![], 2),
+                (Op::Concat, vec![2, 1], 3),
+                (select_with(vec![mask]), vec![0, 3, 4, 5], 6),
+            ],
+        )
+    };
+    let inputs = [(0, 3), (1, 2), (4, 1), (5, 1)];
+    assert_eq!(
+        dual(&build(vec![false, false, true]), &inputs, false),
+        Ok(())
+    );
+    assert_eq!(
+        dual(&build(vec![true, false, false]), &inputs, false),
+        Err(Refusal::LabelXz {
+            node: 2,
+            item: 0,
+            bit: 2
+        })
+    );
 }

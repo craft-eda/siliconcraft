@@ -56,7 +56,7 @@ Tests seed a forbidden dependency, a dev-dependency, a path through an allowed c
 
 ## Values
 
-The model has two rails and no z rail. A run-time value is 0, 1 or x, with the operator semantics of IEEE 1800-2023 [@ieee1800-2023]. The synthesis reading of IEEE 1364.1-2002 clause 5.5 [@ieee1364-1-2002, p. 14] decides the rest: x as a primary on the right side of an assignment is a don't care, `===` and `!==` are `==` and `!=`, and `casez`, `casex`, `case inside` and `==?` with a constant right operand take their wildcards as constant masks. A z may only come from a three-state driver, and a z that reaches other logic, or an x or z in a label of a plain `case`, is refused.
+The model has two rails and no z rail. A run-time value is 0, 1 or x, with the operator semantics of IEEE 1800-2023 [@ieee1800-2023]. The synthesis reading of IEEE 1364.1-2002 clause 5.5 [@ieee1364-1-2002, p. 13] decides the rest: x as a primary on the right side of an assignment is a don't care, `===` and `!==` are `==` and `!=`, and `casez`, `casex`, `case inside` and `==?` with a constant right operand take their wildcards as constant masks. An x bit of a case selector or label is an unknown 0 or 1: the result merges the values of every item that some value of the unknown bits takes. A z may only come from a three-state driver; a z that reaches other logic, or a constant x or z in a label bit that no wildcard covers, is refused. Wildcard labels that cannot overlap (a bit that both test has different constant values) are decided without enumeration; a group of labels that may overlap enumerates the possibly-x selector bits it tests, at most 12, and a larger group is refused (`EQV0313`).
 
 ## Pages, in reading order
 

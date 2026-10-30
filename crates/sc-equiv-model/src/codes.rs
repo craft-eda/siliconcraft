@@ -29,6 +29,9 @@ pub const EQV0311: Code = Code::error("EQV0311");
 /// A select form does not fit its op.
 pub const EQV0312: Code = Code::error("EQV0312");
 
+/// A select with overlapping wildcard labels tests too many possibly-x selector bits.
+pub const EQV0313: Code = Code::error("EQV0313");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -112,18 +115,21 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0311,
-        summary: "x or z used where IEEE 1364.1-2002 clause 5.5 does not allow it",
-        explanation: "The model has no z rail (IEEE 1364.1-2002 5.5, p. 14): a run-time value \
-                      is 0, 1 or x, x as a primary on the right side of an assignment is a \
-                      don't care, and a z may only be a primary that infers a three-state \
-                      driver or, as a wildcard, a bit of a `casez`, `casex` or `case inside` \
-                      label or of the constant right operand of `==?` and `!=?`. A z value (a \
-                      constant with a z bit, a three-state driver output, or any input of a \
-                      design that has a three-state driver) reaches an operator, a condition \
-                      or a dynamic slice index, or a label of a plain `case` has an x or z bit \
-                      that no wildcard covers. The message names the module node, the op, the \
-                      operand or the label and the lowest bit. Rewrite the source without the \
-                      x or z use. Severity: error.",
+        summary: "z reaches logic other than a three-state driver, or an x or z label bit \
+                  has no wildcard",
+        explanation: "The model has no z rail (IEEE 1364.1-2002 5.5, p. 13): a z may only be a \
+                      primary that infers a three-state driver or, as a wildcard, a bit of a \
+                      `casez`, `casex` or `case inside` label or of the constant right operand \
+                      of `==?` and `!=?`. Two uses are refused. First, a z reaches an operand of \
+                      logic other than a three-state driver: an operator, a condition, a select \
+                      selector or a dynamic slice index. A z comes from a constant with a z bit \
+                      that reaches more than wildcard label bits, from a three-state driver \
+                      output, and, when the design has either of these, from every input of a \
+                      module. Second, a bit of a select label that a constant x or z reaches is \
+                      not covered by the wildcard mask of its item. The message names the \
+                      module node, the op, the operand or the item and the lowest bit. Rewrite \
+                      the source without the z, or cover the label bit with a wildcard. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0312,
@@ -133,5 +139,17 @@ pub const CODES: &[CodeInfo] = &[
                       chain merges branches that the selector cannot reach. The message names \
                       the module, the node and the form. Fix the mapping that built the model. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0313,
+        summary: "select with overlapping wildcard labels tests too many possibly-x bits",
+        explanation: "A `casez`, `casex` or `case inside` has a group of labels that may \
+                      overlap (labels that are not constant, or constant labels that agree on \
+                      every bit that both test), and the group tests more selector bits that \
+                      may be x than the blaster enumerates. Labels that do not overlap are \
+                      decided without enumeration; an overlapping group needs the values of its \
+                      possibly-x selector bits. The message names the module node, the number \
+                      of labels in the group, the number of bits and the limit. Make the labels \
+                      disjoint or reset the selector so that it is never x. Severity: error.",
     },
 ];

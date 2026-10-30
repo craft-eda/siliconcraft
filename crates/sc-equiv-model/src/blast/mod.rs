@@ -77,8 +77,9 @@ pub enum Refusal {
         /// The lowest bit of the operand that may be z.
         bit: u32,
     },
-    /// A label of a plain `case` has an x or z bit that no wildcard mask covers (IEEE
-    /// 1364.1-2002 5.5). The caller raises [`crate::codes::EQV0311`].
+    /// A bit of a select label that a constant x or z reaches is not covered by the wildcard
+    /// mask of its item (IEEE 1364.1-2002 5.5). A label bit that is x at run time is not
+    /// refused: it is an unknown 0 or 1. The caller raises [`crate::codes::EQV0311`].
     LabelXz {
         /// The position of the node in [`Module::nodes`].
         node: usize,
@@ -86,6 +87,20 @@ pub enum Refusal {
         item: usize,
         /// The lowest bit of the label that is x or z.
         bit: u32,
+    },
+    /// A select with wildcard labels has a group of labels that may overlap, and the group
+    /// tests more possibly-x selector bits than the blaster enumerates. Labels that do not
+    /// overlap need no enumeration; only an overlapping group is enumerated. The caller raises
+    /// [`crate::codes::EQV0313`].
+    SelectTooWide {
+        /// The position of the node in [`Module::nodes`].
+        node: usize,
+        /// The number of labels in the group.
+        labels: usize,
+        /// The number of possibly-x selector bits that the group tests.
+        bits: usize,
+        /// The most bits the blaster enumerates.
+        limit: usize,
     },
 }
 
@@ -96,6 +111,28 @@ impl Refusal {
         Refusal::Internal {
             stage,
             message: message.into(),
+        }
+    }
+}
+
+impl Refusal {
+    /// The refusal with the position of its node, for the kinds that name one and that a
+    /// blaster of one op cannot know.
+    #[must_use]
+    pub fn at_node(self, at: usize) -> Refusal {
+        match self {
+            Refusal::SelectTooWide {
+                labels,
+                bits,
+                limit,
+                ..
+            } => Refusal::SelectTooWide {
+                node: at,
+                labels,
+                bits,
+                limit,
+            },
+            other => other,
         }
     }
 }
@@ -119,6 +156,16 @@ impl fmt::Display for Refusal {
                 f,
                 "node {node} (Select) has a label {item} with an x or z at bit {bit} that no \
                  wildcard covers"
+            ),
+            Refusal::SelectTooWide {
+                node,
+                labels,
+                bits,
+                limit,
+            } => write!(
+                f,
+                "node {node} (Select) has a group of {labels} overlapping wildcard labels that \
+                 test {bits} possibly-x selector bits, more than the limit of {limit}"
             ),
         }
     }
@@ -175,7 +222,9 @@ impl OpClass {
 ///
 /// A [`Refusal`] when a signal has no value, the nodes have a loop (the verifier rules both
 /// out) or a blaster is not ready for an op, [`Refusal::ZOperand`] when an operand of real
-/// logic may be z, and [`Refusal::LabelXz`] for a plain case label with an x or z bit.
+/// logic may be z, [`Refusal::LabelXz`] for a constant x or z in a label bit that no wildcard covers, and
+/// [`Refusal::SelectTooWide`] for a group of overlapping wildcard labels that tests too many
+/// possibly-x selector bits.
 pub fn comb(
     m: &Module,
     enc: Encoding,
@@ -280,16 +329,8 @@ fn comb_inner(
             .map(|s| values.get(s).map(Vec::as_slice).unwrap_or_default())
             .collect();
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
-        let arg_z: Vec<Vec<bool>> = n
-            .args
-            .iter()
-            .map(|a| zmap.get(a).cloned().unwrap_or_default())
-            .collect();
-        let arg_u: Vec<Vec<bool>> = n
-            .args
-            .iter()
-            .map(|a| umap.get(a).cloned().unwrap_or_default())
-            .collect();
+        let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();
+        let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &umap, *a)).collect();
         check_x_z_use(i, n, &arg_z, &arg_u)?;
         zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
         umap.insert(
@@ -303,7 +344,9 @@ fn comb_inner(
             ),
         );
         let bits = match OpClass::of(&n.op) {
-            OpClass::Logic => logic::blast(&n.op, &args, width, enc, &rules, aig)?,
+            OpClass::Logic => {
+                logic::blast(&n.op, &args, width, enc, &rules, aig).map_err(|e| e.at_node(i))?
+            }
             OpClass::Arith => arith::blast(&n.op, &args, width, enc, &rules, aig)?,
             OpClass::Tristate => tristate::blast(&n.op, &args, width, enc, &rules, aig)?,
         };
@@ -325,6 +368,15 @@ fn comb_inner(
     Ok(Blasted { sigs: values })
 }
 
+/// The tainted bits of a signal, as wide as the signal (a signal with no entry has none), so
+/// that a concatenation keeps the bit positions of its parts.
+pub(crate) fn bits_of(m: &Module, map: &BTreeMap<SigId, Vec<bool>>, s: SigId) -> Vec<bool> {
+    let w = m.sigs.get(s.index()).map_or(0, |s| s.width as usize);
+    let mut b = map.get(&s).cloned().unwrap_or_default();
+    b.resize(w, false);
+    b
+}
+
 /// The name of an op, without its fields.
 fn op_name(op: &Op) -> String {
     let text = format!("{op:?}");
@@ -337,7 +389,7 @@ fn op_name(op: &Op) -> String {
 /// The operands of an op that real logic reads. The ops that pass bits through unchanged
 /// (concatenation, replication, slices, extension, the data of a mux, select or dynamic slice)
 /// do not use their data as logic; every other operand does.
-fn logic_operands(op: &Op, count: usize) -> Vec<usize> {
+pub(crate) fn logic_operands(op: &Op, count: usize) -> Vec<usize> {
     match op {
         Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => Vec::new(),
         Op::Mux { .. } | Op::Select { .. } => vec![0],
@@ -346,7 +398,9 @@ fn logic_operands(op: &Op, count: usize) -> Vec<usize> {
     }
 }
 
-/// IEEE 1364.1-2002 5.5: a z may not reach real logic, and a plain case label has no x or z.
+/// IEEE 1364.1-2002 5.5: a z may not reach real logic, and a label bit that no wildcard covers
+/// is not x or z. The labels are checked first, so a select with an x or z label reports the
+/// label.
 fn check_x_z_use(
     node: usize,
     n: &crate::ir::Node,
@@ -359,11 +413,6 @@ fn check_x_z_use(
         operand: k,
         bit: u32::try_from(bit).unwrap_or(u32::MAX),
     };
-    for k in logic_operands(&n.op, arg_z.len()) {
-        if let Some(bit) = arg_z[k].iter().position(|b| *b) {
-            return Err(z_refusal(k, bit));
-        }
-    }
     if let Op::Select { wild, .. } = &n.op {
         // The labels sit at the odd positions before the default.
         for k in (1..arg_z.len().saturating_sub(1)).step_by(2) {
@@ -384,6 +433,11 @@ fn check_x_z_use(
             }
         }
     }
+    for k in logic_operands(&n.op, arg_z.len()) {
+        if let Some(bit) = arg_z[k].iter().position(|b| *b) {
+            return Err(z_refusal(k, bit));
+        }
+    }
     Ok(())
 }
 
@@ -391,7 +445,7 @@ fn check_x_z_use(
 /// holds, or, with `tristate`, a tristate driver. `args` has the same for the operands (bit 0
 /// first; a signal with no entry has none). Only the ops that pass bits through unchanged keep
 /// it; every other op reads the bit as x.
-fn taint(
+pub(crate) fn taint(
     op: &Op,
     args: &[Vec<bool>],
     width: u32,

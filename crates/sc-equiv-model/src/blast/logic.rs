@@ -1,7 +1,7 @@
 //! Bit-blasting of logic operators.
 //!
 //! Values are 0, 1 and x on two rails (a value rail and an x rail per bit), no z rail: the
-//! synthesis reading of IEEE 1364.1-2002 clause 5.5 (p. 14) with the operator semantics of
+//! synthesis reading of IEEE 1364.1-2002 clause 5.5 (p. 13) with the operator semantics of
 //! IEEE 1800-2023: bitwise operators (11.4.8, Tables 11-13 to 11-17), reductions (11.4.9),
 //! logical operators (11.4.7), equality operators (11.4.5 and 11.4.6), shifts (11.4.10), the
 //! conditional operator (11.4.11, Table 11-20) and bit and part selects (11.5.1). `===` and
@@ -14,12 +14,14 @@
 //! outside the value) becomes a fresh free input, so the implementation side is two-valued.
 //!
 //! A `case`, `casez`, `casex` or `case inside` ([`Op::Select`], wildcards as per-label masks, IEEE
-//! 1364.1-2002 B.8 and B.9) is one n-way select. With a defined selector the first item whose
-//! label equals the selector wins. With an x bit in the selector the result merges the values
-//! of the items that some value of the x bits takes (an item shadowed by an earlier identical
-//! label is never taken), and the default value only if some value of the x bits matches no
-//! label. This is the gold rule of spec section 3.5 (an x condition merges every branch it can
-//! select), not the `===` matching of IEEE 1800-2023 12.5 (which takes the default).
+//! 1364.1-2002 B.8 and B.9) is one n-way select. With a defined selector and defined labels
+//! the first item whose label matches the selector wins. An x bit of the selector, or of a label
+//! bit that no wildcard covers, is an unknown 0 or 1 (IEEE 1364.1-2002 5.5); each such bit takes
+//! both values, independently. The result merges (IEEE 1800-2023 11.4.11, Table 11-20) the
+//! values of the items that some of these values take (an item shadowed by an earlier label
+//! that surely matches is never taken), and the default value only if some of these values
+//! match no label. This is not the `===` matching of IEEE 1800-2023 12.5, which would take the
+//! default.
 
 #![allow(
     clippy::many_single_char_names,
@@ -646,23 +648,30 @@ fn select(
     let masked = wild.iter().any(|w| w.iter().any(|b| *b));
     let is_wild = |i: usize, j: usize| wild.get(i).is_some_and(|w| w[j]);
     let sel_x = g.any_x(sel);
-    // can[i]: the label i matches some value of the x bits of the selector. For a defined
-    // selector this is plain equality; a label with an x bit matches nothing.
+    // lx[i]: a bit of label i that no wildcard covers is x.
+    let mut lx = Vec::new();
+    // can[i]: the label i matches some value of the x bits of the selector and of the label.
+    // For a defined selector and label this is plain equality.
     let mut can = Vec::new();
     for (i, (label, _)) in items.iter().enumerate() {
         let mut bits: Vec<Lit> = Vec::new();
+        let mut xs: Vec<Lit> = Vec::new();
         for (j, (s, l)) in sel.iter().zip(*label).enumerate() {
             if is_wild(i, j) {
                 continue;
             }
             let eq = !g.xor(s.v, l.v);
-            let m = g.or(s.x, eq);
-            bits.push(g.and(!l.x, m));
+            let unknown = g.or(s.x, l.x);
+            bits.push(g.or(unknown, eq));
+            xs.push(l.x);
         }
         can.push(g.and_all(bits));
+        lx.push(g.or_all(xs));
     }
+    let any_label_x = g.or_all(lx.iter().copied());
+    let any_x = g.or(sel_x, any_label_x);
     let width = default.len();
-    // A defined selector: the first matching item wins.
+    // Everything defined: the first matching item wins.
     let mut chain: Vec<XLit> = default.to_vec();
     for (i, (_, value)) in items.iter().enumerate().rev() {
         chain = value
@@ -671,21 +680,21 @@ fn select(
             .map(|(v, c)| g.mux_bit(can[i], *v, *c))
             .collect();
     }
-    if sel_x == Lit::FALSE {
+    if any_x == Lit::FALSE {
         return Ok(chain);
     }
     if mutated(rules, Hook::CaseOnX) && matches!(form, SelectForm::Case) {
-        return Ok(chain_on_x(g, sel_x, &chain, default));
+        return Ok(chain_on_x(g, any_x, &chain, default));
     }
     let (reach, default_reachable) = if masked {
-        let (reach, default_reachable) = masked_reach(g, sel, &items, wild)?;
-        if mutated(rules, Hook::DefaultAlwaysReachable) {
-            (reach, Lit::TRUE)
-        } else {
-            (reach, default_reachable)
-        }
+        masked_reach(g, sel, &items, wild, &can, &lx)?
     } else {
-        unmasked_reach(g, sel, &items, &can, rules)
+        unmasked_reach(g, sel, &items, &can, &lx)
+    };
+    let default_reachable = if mutated(rules, Hook::DefaultAlwaysReachable) {
+        Lit::TRUE
+    } else {
+        default_reachable
     };
     // The merge of the reachable values.
     let mut members: Vec<(Lit, &[XLit])> = items
@@ -719,7 +728,7 @@ fn select(
     Ok(chain
         .iter()
         .zip(&merged)
-        .map(|(c, m)| g.mux_bit(sel_x, *m, *c))
+        .map(|(c, m)| g.mux_bit(any_x, *m, *c))
         .collect())
 }
 
@@ -755,137 +764,311 @@ fn equals_const(g: &mut G<'_>, bits: &[Lit], value: usize) -> Lit {
     g.and_all(eq)
 }
 
-fn chain_on_x(g: &mut G<'_>, sel_x: Lit, chain: &[XLit], default: &[XLit]) -> Vec<XLit> {
-    chain
-        .iter()
-        .zip(default)
-        .map(|(c, d)| g.mux_bit(sel_x, *d, *c))
+/// Whether the number `n` (bit 0 first) is below 2^k, for the number `k` (bit 0 first) of at
+/// most `max_k`.
+fn below_pow2(g: &mut G<'_>, n: &[Lit], k: &[Lit], max_k: usize) -> Lit {
+    let mut any = Vec::new();
+    for j in 0..=max_k {
+        let is_k = equals_const(g, k, j);
+        let below = if j >= n.len() {
+            Lit::TRUE
+        } else {
+            let high = g.or_all(n[j..].iter().copied());
+            !high
+        };
+        any.push(g.and(is_k, below));
+    }
+    g.or_all(any)
+}
+
+/// `a + b`, bit 0 first, cut to `width` bits.
+fn add(g: &mut G<'_>, a: &[Lit], b: &[Lit], width: usize) -> Vec<Lit> {
+    let mut carry = Lit::FALSE;
+    (0..width)
+        .map(|i| {
+            let x = a.get(i).copied().unwrap_or(Lit::FALSE);
+            let y = b.get(i).copied().unwrap_or(Lit::FALSE);
+            let h = g.xor(x, y);
+            let sum = g.xor(h, carry);
+            let c1 = g.and(x, y);
+            let c2 = g.and(h, carry);
+            carry = g.or(c1, c2);
+            sum
+        })
         .collect()
 }
 
-/// Reachability of the items and of the default for an x selector, labels without wildcards:
-/// the labels are points, so this needs no enumeration (see the module documentation).
+/// `n << m` for the number `m` (bit 0 first), cut to `width` bits.
+fn shl(g: &mut G<'_>, n: &[Lit], m: &[Lit], width: usize) -> Vec<Lit> {
+    let mut cur: Vec<Lit> = (0..width)
+        .map(|i| n.get(i).copied().unwrap_or(Lit::FALSE))
+        .collect();
+    for (t, s) in m.iter().enumerate() {
+        let step = if t < 32 { 1usize << t } else { usize::MAX };
+        cur = (0..width)
+            .map(|i| {
+                let moved = if i >= step { cur[i - step] } else { Lit::FALSE };
+                g.mux(*s, moved, cur[i])
+            })
+            .collect();
+    }
+    cur
+}
+
+fn chain_on_x(g: &mut G<'_>, any_x: Lit, chain: &[XLit], default: &[XLit]) -> Vec<XLit> {
+    chain
+        .iter()
+        .zip(default)
+        .map(|(c, d)| g.mux_bit(any_x, *d, *c))
+        .collect()
+}
+
+/// Whether bit `b` of label `e` is defined and equal to bit `b` of `l`.
+fn same_defined(g: &mut G<'_>, e: XLit, l: XLit) -> Lit {
+    let eq = !g.xor(e.v, l.v);
+    let known = g.and(!e.x, !l.x);
+    g.and(known, eq)
+}
+
+/// Reachability of the items and of the default for labels without wildcards (see the module
+/// documentation), without enumeration. For a value `s` of the selector (its x bits take both
+/// values) an x bit of a label takes both values too, independently of the other labels: item
+/// `i` is taken for some value iff some `s` in the selector cube `S` lies in the cube `P_i` of
+/// label `i` (its x bits free) and equals no earlier defined label. The defined labels are
+/// points, so this holds iff fewer than `|S & P_i| = 2^k_i` distinct earlier defined labels lie
+/// in `S & P_i`, where `k_i` counts the bits that are x in both the selector and label `i`. The
+/// default is taken for some value iff fewer than `2^k` distinct defined labels lie in `S`.
 fn unmasked_reach(
     g: &mut G<'_>,
     sel: &[XLit],
     items: &[(&[XLit], &[XLit])],
     can: &[Lit],
-    rules: Rules,
+    lx: &[Lit],
 ) -> (Vec<Lit>, Lit) {
-    // reach[i]: the label i is the first label that equals some value of the x bits of the
-    // selector, so an item that an earlier identical defined label shadows is never taken.
-    let mut reach = Vec::new();
-    for (i, (label, _)) in items.iter().enumerate() {
+    let n = items.len();
+    // first[j]: label j is defined and no earlier defined label equals it.
+    let mut first = Vec::new();
+    // in_s[j]: label j lies in the selector cube.
+    let mut in_s = Vec::new();
+    for (j, (label, _)) in items.iter().enumerate() {
         let mut same = Vec::new();
-        for (earlier, _) in &items[..i] {
+        for (earlier, _) in &items[..j] {
             let bits: Vec<Lit> = earlier
                 .iter()
                 .zip(*label)
-                .map(|(e, l)| {
-                    let eq = !g.xor(e.v, l.v);
-                    let known = g.and(!e.x, !l.x);
-                    g.and(known, eq)
-                })
+                .map(|(e, l)| same_defined(g, *e, *l))
                 .collect();
             same.push(g.and_all(bits));
         }
         let shadowed = g.or_all(same);
-        reach.push(g.and(can[i], !shadowed));
+        first.push(g.and(!lx[j], !shadowed));
+        let bits: Vec<Lit> = sel
+            .iter()
+            .zip(*label)
+            .map(|(s, l)| {
+                let eq = !g.xor(s.v, l.v);
+                g.or(s.x, eq)
+            })
+            .collect();
+        in_s.push(g.and_all(bits));
     }
-    // The labels are points, so N = the number of reach bits that are set is the number of
-    // distinct selector values some item takes inside the cube of the x bits, which has 2^k
-    // values for k x bits. Some value takes the default exactly when N < 2^k.
-    let default_reachable = if mutated(rules, Hook::DefaultAlwaysReachable) {
-        Lit::TRUE
-    } else {
-        let taken = popcount(g, &reach);
-        let xs: Vec<Lit> = sel.iter().map(|b| b.x).collect();
-        let k = popcount(g, &xs);
-        let mut any = Vec::new();
-        for j in 0..=sel.len() {
-            let is_k = equals_const(g, &k, j);
-            let below = if j >= taken.len() {
-                Lit::TRUE
-            } else {
-                let high = g.or_all(taken[j..].iter().copied());
-                !high
-            };
-            any.push(g.and(is_k, below));
+    let mut reach = Vec::new();
+    for (i, (label, _)) in items.iter().enumerate() {
+        if label.iter().all(|l| l.x == Lit::FALSE) {
+            // A defined label: taken unless an earlier defined label equals it.
+            let mut same = Vec::new();
+            for (earlier, _) in &items[..i] {
+                let bits: Vec<Lit> = earlier
+                    .iter()
+                    .zip(*label)
+                    .map(|(e, l)| same_defined(g, *e, *l))
+                    .collect();
+                same.push(g.and_all(bits));
+            }
+            let shadowed = g.or_all(same);
+            reach.push(g.and(can[i], !shadowed));
+            continue;
         }
-        g.or_all(any)
-    };
+        // Count the distinct earlier defined labels in S n P_i.
+        let mut inside = Vec::new();
+        for (j, (earlier, _)) in items[..i].iter().enumerate() {
+            let bits: Vec<Lit> = earlier
+                .iter()
+                .zip(*label)
+                .map(|(e, l)| {
+                    let es = !g.xor(e.v, l.v);
+                    g.or(l.x, es)
+                })
+                .collect();
+            let in_p = g.and_all(bits);
+            let t = g.and(in_s[j], in_p);
+            inside.push(g.and(first[j], t));
+        }
+        let count = popcount(g, &inside);
+        let both: Vec<Lit> = sel
+            .iter()
+            .zip(*label)
+            .map(|(s, l)| g.and(s.x, l.x))
+            .collect();
+        let k_i = popcount(g, &both);
+        let below = below_pow2(g, &count, &k_i, sel.len());
+        reach.push(g.and(can[i], below));
+    }
+    let covered: Vec<Lit> = (0..n).map(|j| g.and(first[j], in_s[j])).collect();
+    let taken = popcount(g, &covered);
+    let xs: Vec<Lit> = sel.iter().map(|b| b.x).collect();
+    let k = popcount(g, &xs);
+    let default_reachable = below_pow2(g, &taken, &k, sel.len());
     (reach, default_reachable)
 }
 
-/// The widest selector part that a select with wildcard labels enumerates.
+/// The most possibly-x selector bits that a group of overlapping wildcard labels enumerates.
 const MAX_MASKED_ENUMERATION: usize = 12;
 
-/// Reachability for labels with wildcard masks. The labels are cubes, so the union of earlier
-/// labels can cover part of a cube and no counting rule is exact; the values of the possibly-x
-/// selector bits that some label tests are enumerated instead. A selector bit whose x rail is
-/// constant 0, or that every label masks, does not count.
+/// Whether two labels may overlap: no bit that both test has constant, different values.
+fn may_overlap(a: &[XLit], b: &[XLit], wa: &[bool], wb: &[bool]) -> bool {
+    let constant = |l: XLit| l.x == Lit::FALSE && (l.v == Lit::TRUE || l.v == Lit::FALSE);
+    !(0..a.len()).any(|j| !wa[j] && !wb[j] && constant(a[j]) && constant(b[j]) && a[j].v != b[j].v)
+}
+
+/// The representative of `i` in a union-find forest.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// The groups of labels that may overlap (the connected parts of the overlap relation), each
+/// in item order, the groups ordered by their first item.
+fn overlap_groups(items: &[(&[XLit], &[XLit])], wild: &[Vec<bool>]) -> Vec<Vec<usize>> {
+    let n = items.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in i + 1..n {
+            if may_overlap(items[i].0, items[j].0, &wild[i], &wild[j]) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    groups.into_values().collect()
+}
+
+/// Reachability for labels with wildcard masks. A label is a cube (its wildcard bits free);
+/// a label with an x bit that no wildcard covers can match but never surely matches. Labels
+/// that cannot overlap (a bit that both test has constant, different values) are decided
+/// without enumeration: item `i` is reachable iff it can match, and it covers
+/// `2^m` values of the selector cube `S` when it is defined, for the `m` selector x bits that
+/// it masks. A group
+/// of labels that may overlap enumerates the values of the possibly-x selector bits that it
+/// tests (up to [`MAX_MASKED_ENUMERATION`]) and counts the values it covers. The default is
+/// reachable iff the covered values, summed over the disjoint groups, are fewer than
+/// `|S| = 2^k`.
 fn masked_reach(
     g: &mut G<'_>,
     sel: &[XLit],
     items: &[(&[XLit], &[XLit])],
     wild: &[Vec<bool>],
+    can: &[Lit],
+    lx: &[Lit],
 ) -> Result<(Vec<Lit>, Lit), Refusal> {
-    let tested: Vec<usize> = (0..sel.len())
-        .filter(|j| sel[*j].x != Lit::FALSE && wild.iter().any(|w| !w[*j]))
-        .collect();
-    if tested.len() > MAX_MASKED_ENUMERATION {
-        return Err(internal(format!(
-            "a select with wildcard labels and {} possibly-x selector bits is wider than \
-             {MAX_MASKED_ENUMERATION}",
-            tested.len()
-        )));
-    }
-    let mut reach: Vec<Vec<Lit>> = vec![Vec::new(); items.len()];
-    let mut default_reach = Vec::new();
-    for t in 0usize..1 << tested.len() {
-        // The selector bit j as a literal under the assignment t.
-        let cons: Vec<Lit> = tested
-            .iter()
-            .enumerate()
-            .map(|(k, j)| {
-                let eq = if t >> k & 1 == 1 {
-                    sel[*j].v
-                } else {
-                    !sel[*j].v
-                };
-                g.or(sel[*j].x, eq)
-            })
-            .collect();
-        let cons = g.and_all(cons);
-        let mut earlier = Lit::FALSE;
-        for (i, (label, _)) in items.iter().enumerate() {
-            let mut bits = Vec::new();
-            for (j, (s, l)) in sel.iter().zip(*label).enumerate() {
-                if wild[i][j] {
-                    continue;
-                }
-                let sv = match tested.iter().position(|p| *p == j) {
-                    Some(k) => {
-                        if t >> k & 1 == 1 {
-                            Lit::TRUE
-                        } else {
-                            Lit::FALSE
-                        }
-                    }
-                    None => s.v,
-                };
-                let eq = !g.xor(sv, l.v);
-                bits.push(g.and(!l.x, eq));
-            }
-            let hit = g.and_all(bits);
-            let first = g.and(hit, !earlier);
-            let here = g.and(cons, first);
-            reach[i].push(here);
-            earlier = g.or(earlier, hit);
+    let width = sel.len() + 1;
+    let mut reach = vec![Lit::FALSE; items.len()];
+    let mut total: Vec<Lit> = Vec::new();
+    for group in overlap_groups(items, wild) {
+        if let [i] = group[..] {
+            reach[i] = can[i];
+            let covers = g.and(can[i], !lx[i]);
+            let free: Vec<Lit> = sel
+                .iter()
+                .zip(&wild[i])
+                .map(|(s, w)| if *w { s.x } else { Lit::FALSE })
+                .collect();
+            let m = popcount(g, &free);
+            let weight = shl(g, &[covers], &m, width);
+            total = add(g, &total, &weight, width);
+            continue;
         }
-        default_reach.push(g.and(cons, !earlier));
+        let tested: Vec<usize> = (0..sel.len())
+            .filter(|j| sel[*j].x != Lit::FALSE && group.iter().any(|i| !wild[*i][*j]))
+            .collect();
+        if tested.len() > MAX_MASKED_ENUMERATION {
+            return Err(Refusal::SelectTooWide {
+                node: 0,
+                labels: group.len(),
+                bits: tested.len(),
+                limit: MAX_MASKED_ENUMERATION,
+            });
+        }
+        let mut here: Vec<Vec<Lit>> = vec![Vec::new(); group.len()];
+        let mut covered = Vec::new();
+        for t in 0usize..1 << tested.len() {
+            // The selector bit j under the assignment t.
+            let fixed = |j: usize| {
+                tested.iter().position(|p| *p == j).map(|k| {
+                    if t >> k & 1 == 1 {
+                        Lit::TRUE
+                    } else {
+                        Lit::FALSE
+                    }
+                })
+            };
+            // The assignment t is a value of the selector cube.
+            let cons: Vec<Lit> = tested
+                .iter()
+                .enumerate()
+                .map(|(k, j)| {
+                    let eq = if t >> k & 1 == 1 {
+                        sel[*j].v
+                    } else {
+                        !sel[*j].v
+                    };
+                    g.or(sel[*j].x, eq)
+                })
+                .collect();
+            let cons = g.and_all(cons);
+            let mut earlier = Lit::FALSE;
+            for (gi, i) in group.iter().enumerate() {
+                let mut bits = Vec::new();
+                for (j, l) in items[*i].0.iter().enumerate() {
+                    if wild[*i][j] {
+                        continue;
+                    }
+                    let sv = fixed(j).unwrap_or(sel[j].v);
+                    let eq = !g.xor(sv, l.v);
+                    bits.push(g.or(l.x, eq));
+                }
+                let possible = g.and_all(bits);
+                let sure = g.and(possible, !lx[*i]);
+                let first = g.and(possible, !earlier);
+                here[gi].push(g.and(cons, first));
+                earlier = g.or(earlier, sure);
+            }
+            covered.push(g.and(cons, earlier));
+        }
+        for (gi, i) in group.iter().enumerate() {
+            reach[*i] = g.or_all(here[gi].iter().copied());
+        }
+        let count = popcount(g, &covered);
+        let free: Vec<Lit> = (0..sel.len())
+            .filter(|j| !tested.contains(j))
+            .map(|j| sel[j].x)
+            .collect();
+        let m = popcount(g, &free);
+        let weight = shl(g, &count, &m, width);
+        total = add(g, &total, &weight, width);
     }
-    let reach: Vec<Lit> = reach.into_iter().map(|r| g.or_all(r)).collect();
-    let default_reachable = g.or_all(default_reach);
+    let xs: Vec<Lit> = sel.iter().map(|b| b.x).collect();
+    let k = popcount(g, &xs);
+    let default_reachable = below_pow2(g, &total, &k, sel.len());
     Ok((reach, default_reachable))
 }

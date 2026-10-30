@@ -174,12 +174,18 @@ rule_tests! {
     unique_form_merges_like_cond => check_unique_form_merges_like_cond,
     priority_form_merges_like_cond => check_priority_form_merges_like_cond,
     case_select_defined_selector_first_match_12_5 => check_select_defined_selector,
-    case_select_x_selector_merges_matching_items_only => check_select_x_selector_merges_matching_items,
-    case_select_default_reachable_only_if_uncovered => check_select_default_reachable_only_if_uncovered,
+    case_select_x_selector_merges_matching_items_only
+        => check_select_x_selector_merges_matching_items,
+    case_select_default_reachable_only_if_uncovered
+        => check_select_default_reachable_only_if_uncovered,
     case_select_unique_priority_forms_merge_alike => check_select_unique_priority_forms,
     case_select_shadowed_label_not_merged => check_select_shadowed_label_not_merged,
     casez_select_first_match_masks_1364_1_b9 => check_select_masked_first_match,
     casez_select_shadow_and_coverage_with_masks => check_select_masked_shadow_and_coverage,
     casez_select_wide_selector_matches_enumeration => check_select_masked_wide_selector,
     case_select_wide_selector_matches_enumeration => check_select_wide_selector,
+    case_select_x_label_matches_either_value_1364_1_5_5
+        => check_select_x_label_matches_either_value,
+    casez_select_disjoint_labels_any_x_selector => check_select_masked_disjoint_labels,
+    casez_select_disjoint_wide_decode_matches_enumeration => check_select_masked_disjoint_wide,
 }
