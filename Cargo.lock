@@ -3737,6 +3737,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-aiger"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+]
+
+[[package]]
 name = "sc-alloc-probe"
 version = "0.0.0"
 
@@ -3760,6 +3768,7 @@ dependencies = [
  "blake3",
  "parquet",
  "rayon",
+ "sc-aiger",
  "sc-api",
  "sc-bit",
  "sc-check",
@@ -3793,6 +3802,7 @@ version = "0.0.0"
 dependencies = [
  "divan",
  "proptest",
+ "sc-aiger",
  "sc-alloc-probe",
  "sc-api",
  "sc-core",
@@ -5983,6 +5993,7 @@ dependencies = [
  "nix",
  "parquet",
  "pulldown-cmark",
+ "sc-aiger",
  "sc-alloc-probe",
  "sc-api",
  "sc-app",

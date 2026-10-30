@@ -6,8 +6,8 @@
 
 use sc_api::diag::Diagnostic;
 
-use super::model::{Aig, Format, Reset, SymKind, Symbol};
 use crate::codes::{BIT0301, BIT0304, BIT0305};
+use crate::model::{Aig, Format, Reset, SymKind, Symbol};
 
 /// The symbols in `(kind, pos)` order, after checking that each can be written.
 fn checked_symbols(aig: &Aig) -> Result<Vec<&Symbol>, Diagnostic> {

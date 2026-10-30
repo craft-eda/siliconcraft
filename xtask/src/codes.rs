@@ -111,6 +111,7 @@ mod tests {
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-libbuild", vec!["LB"]),
             ("sc-word", vec!["WRD"]),
+            ("sc-aiger", vec!["BIT"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),

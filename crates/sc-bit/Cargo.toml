@@ -12,6 +12,7 @@ workspace = true
 testing = ["sc-irtext/testing"]
 
 [dependencies]
+sc-aiger = { path = "../sc-aiger" }
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }

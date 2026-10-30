@@ -13,13 +13,13 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 
 use super::convert::Export;
-use super::model::Aig;
 use crate::codes::{BIT0001, BIT0401, BIT0406};
 use crate::cut::is_cut_point;
 use crate::ids::{BModuleId, NodeId};
 use crate::ir::BitIr;
 use crate::kind::NodeKind;
 use crate::lit::Lit;
+use sc_aiger::Aig;
 
 /// An optimisation job: the logic of one module between its input and output literals.
 #[derive(Clone, Debug, PartialEq, Eq)]

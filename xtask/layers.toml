@@ -9,6 +9,7 @@
 "sc-db" = 1
 "sc-mmap" = 1
 "sc-word" = 1
+"sc-aiger" = 1
 "sc-bit" = 1
 "sc-irtext" = 1
 "sc-kernel" = 2
@@ -40,7 +41,7 @@
 "sc-api" = ["sc-core"]
 "sc-db" = ["sc-mmap"]
 "sc-word" = ["sc-db", "sc-irtext"]
-"sc-bit" = ["sc-db", "sc-irtext"]
+"sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
 "sc-synth" = ["sc-sat", "sc-check"]
 "sc-irtext" = ["sc-db"]

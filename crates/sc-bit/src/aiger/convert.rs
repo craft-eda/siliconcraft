@@ -9,12 +9,12 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 
-use super::model::{Aig, AigAnd, SymKind, Symbol};
 use crate::codes::{BIT0302, BIT0303};
 use crate::ids::{BModuleId, BStrId, NodeId};
 use crate::ir::BitIr;
 use crate::kind::{BitPortDir, NodeKind};
 use crate::lit::Lit;
+use sc_aiger::{Aig, AigAnd, SymKind, Symbol};
 
 pub(super) fn not_convertible(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(BIT0302, msg)

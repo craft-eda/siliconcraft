@@ -734,8 +734,13 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_word::CODES],
         },
         CrateCodes {
+            krate: "sc-aiger",
+            about: "AIGER reading and writing (`BIT`).",
+            codes: &[sc_aiger::CODES],
+        },
+        CrateCodes {
             krate: "sc-bit",
-            about: "The Bit IR and AIGER (`BIT`).",
+            about: "The Bit IR and the AIGER conversions (`BIT`).",
             codes: &[sc_bit::CODES],
         },
         CrateCodes {

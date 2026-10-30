@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::{Code, Diagnostic, Location};
 
-use super::model::{Aig, AigAnd, AigLatch, Reset, SymKind, Symbol};
 use crate::codes::{
     BIT0201, BIT0202, BIT0203, BIT0204, BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210,
     BIT0211, BIT0212, BIT0213, BIT0214,
 };
+use crate::model::{Aig, AigAnd, AigLatch, Reset, SymKind, Symbol};
 
 /// A binary file may declare this many implicit inputs per byte of input, plus
 /// [`IMPLICIT_SLACK`]. The binary form lists no input, so the counts alone cannot bound the

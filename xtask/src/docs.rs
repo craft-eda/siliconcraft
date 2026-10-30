@@ -1923,7 +1923,7 @@ mod tests {
         assert!(text.contains("| `aag` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"), "{text}");
         assert!(text.contains("| `binary AND delta` | <span class=\"cov-status cov-supported\""));
         assert!(text.contains("| `j` | <span class=\"cov-status cov-supported\""));
-        assert!(text.contains("sc_bit::aiger::CONSTRUCTS"));
+        assert!(text.contains("sc_aiger::CONSTRUCTS"));
     }
 
     /// A design page is named by its group path (`design/<group>/<page>`). A file outside the

@@ -175,7 +175,7 @@ impl Aig {
     /// its operands sorted, larger first. Symbols follow the positions. `max_var` becomes
     /// `I + L + A`.
     ///
-    /// The input is assumed to be a value that [`read`](super::read()) accepts: acyclic, every
+    /// The input is assumed to be a value that [`read`](crate::read()) accepts: acyclic, every
     /// used literal defined. ANDs that are in a cycle go last, in their old order, and the
     /// result is then not in binary order.
     #[must_use]

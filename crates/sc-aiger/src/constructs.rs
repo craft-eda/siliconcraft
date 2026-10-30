@@ -11,7 +11,7 @@ use sc_api::coverage::Construct;
 pub const VERSIONS: &[&str] = &["1.9"];
 
 /// How the reader treats each construct of the references. Every construct is supported: the
-/// reader reads it, checks it and keeps it in an [`Aig`](super::Aig).
+/// reader reads it, checks it and keeps it in an [`Aig`](crate::Aig).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("header", "ASCII form"; "aag");
     Supported("header", "binary form"; "aig");
@@ -30,7 +30,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 };
 
 /// The inventory of the references, one construct per line.
-pub const INVENTORY: &str = include_str!("../../data/aiger-inventory.tsv");
+pub const INVENTORY: &str = include_str!("../data/aiger-inventory.tsv");
 
 /// The `(context, name)` of every row that the writer emits. The writer emits every construct:
 /// both forms, every header field (the last four when one is not zero), every section, every

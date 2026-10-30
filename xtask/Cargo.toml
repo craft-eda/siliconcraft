@@ -17,6 +17,7 @@ pulldown-cmark = { version = "0.13.4", default-features = false }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-api = { path = "../crates/sc-api" }
 sc-app = { path = "../crates/sc-app" }
+sc-aiger = { path = "../crates/sc-aiger" }
 sc-bit = { path = "../crates/sc-bit" }
 sc-cli = { path = "../crates/sc-cli" }
 sc-core = { path = "../crates/sc-core" }
