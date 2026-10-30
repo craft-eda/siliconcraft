@@ -35,6 +35,24 @@ struct Isolated {
     /// Crates of the group that depend on no workspace crate.
     #[serde(default)]
     closed: Vec<String>,
+    /// Crates of the group that may use one workspace crate outside the group, by name.
+    #[serde(default)]
+    grant: BTreeMap<String, Grant>,
+}
+
+/// A narrow exception for one crate of a group: it may depend on `crate`, and its sources may
+/// name only the listed top-level paths of it.
+#[derive(Deserialize)]
+struct Grant {
+    /// The workspace crate the group crate may depend on directly.
+    #[serde(rename = "crate")]
+    krate: String,
+    /// Workspace crates that `crate` may reach itself.
+    #[serde(default)]
+    reach: Vec<String>,
+    /// The first path segments after `crate::` that the sources may name.
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 impl Isolated {
@@ -156,7 +174,9 @@ fn isolated_violations(table: &Table, meta: &Metadata) -> Vec<String> {
             .iter()
             .chain(&iso.allow)
             .chain(iso.through.keys())
-            .chain(iso.through.values());
+            .chain(iso.through.values())
+            .chain(iso.grant.values().map(|g| &g.krate))
+            .chain(iso.grant.values().flat_map(|g| &g.reach));
         for name in named {
             if !members.contains_key(name.as_str()) {
                 out.push(format!(
@@ -209,7 +229,15 @@ fn closure(
             let ok = !closed
                 && (iso.in_group(&next.name)
                     || iso.allow.contains(&next.name)
-                    || via.is_some_and(|v| *v == pkg.name));
+                    || via.is_some_and(|v| *v == pkg.name)
+                    || iso
+                        .grant
+                        .get(&pkg.name)
+                        .is_some_and(|g| g.krate == next.name)
+                    || iso
+                        .grant
+                        .values()
+                        .any(|g| g.krate == pkg.name && g.reach.contains(&next.name)));
             if !ok {
                 out.push(if closed {
                     format!(
@@ -335,7 +363,9 @@ fn scan_source(iso: &Isolated, krate: &str, rel: &Path, shown: &str, text: &str)
         if closed {
             name == krate
         } else {
-            iso.in_group(name) || iso.allow.iter().any(|a| a == name)
+            iso.in_group(name)
+                || iso.allow.iter().any(|a| a == name)
+                || iso.grant.get(krate).is_some_and(|g| g.krate == name)
         }
     };
     let mut out = Vec::new();
@@ -348,6 +378,9 @@ fn scan_source(iso: &Isolated, krate: &str, rel: &Path, shown: &str, text: &str)
                 ));
             }
         }
+    }
+    if let Some(g) = iso.grant.get(krate) {
+        out.extend(scan_granted_paths(g, shown, text));
     }
     if rel.extension().is_some_and(|x| x == "rs") {
         for (macro_name, is_attribute) in [
@@ -377,6 +410,78 @@ fn scan_source(iso: &Isolated, krate: &str, rel: &Path, shown: &str, text: &str)
                         "{shown}:{line}: `{macro_name}` has no plain string literal, so its path cannot be checked"
                     )),
                 }
+            }
+        }
+    }
+    out
+}
+
+/// The first segments of the items after `crate::`: one segment, or the items of a brace list.
+fn first_segments(rest: &str) -> Vec<String> {
+    let seg = |item: &str| {
+        item.trim()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    };
+    let Some(inner) = rest.strip_prefix('{') else {
+        return vec![seg(rest)];
+    };
+    let mut depth = 0usize;
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    for c in inner.chars() {
+        match c {
+            '{' => {
+                depth += 1;
+                cur.push(c);
+            }
+            '}' if depth == 0 => break,
+            '}' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            ',' if depth == 0 => items.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    items.push(cur);
+    items
+        .iter()
+        .map(|i| seg(i))
+        .filter(|i| !i.is_empty())
+        .collect()
+}
+
+/// The paths of the granted crate that a source names: each must be on the list of the grant.
+/// A `use` of the crate without a path (`use sc_word as w;`) is a violation too.
+fn scan_granted_paths(g: &Grant, shown: &str, text: &str) -> Vec<String> {
+    let name = g.krate.replace('-', "_");
+    let mut out = Vec::new();
+    for (at, found) in names(text, "sc_", b'_') {
+        if found != name {
+            continue;
+        }
+        let line = line_of(text, at);
+        let rest = text[at + found.len()..].trim_start();
+        if let Some(after) = rest.strip_prefix("::") {
+            let segs = first_segments(after.trim_start());
+            if segs.is_empty() {
+                out.push(format!("{shown}:{line}: `{found}::` names no path"));
+            }
+            for seg in segs {
+                if !g.paths.contains(&seg) {
+                    out.push(format!(
+                        "{shown}:{line}: `{found}::{seg}` is not on the list of paths of the grant for `{found}`"
+                    ));
+                }
+            }
+        } else {
+            let before = text[..at].trim_end();
+            if before.ends_with("use") || before.ends_with("extern crate") {
+                out.push(format!(
+                    "{shown}:{line}: `{found}` is used without a path of the grant"
+                ));
             }
         }
     }
@@ -481,7 +586,11 @@ mod tests {
         match = \"sc-equiv*\"\n\
         allow = [\"sc-api\", \"sc-core\", \"sc-io\", \"sc-db\", \"sc-alloc-probe\"]\n\
         through = { \"sc-mmap\" = \"sc-db\" }\n\
-        closed = [\"sc-equiv-cert\"]\n";
+        closed = [\"sc-equiv-cert\"]\n\
+        [isolated.equiv.grant.sc-equiv-word]\n\
+        crate = \"sc-word\"\n\
+        reach = [\"sc-irtext\"]\n\
+        paths = [\"text\", \"parse\", \"codes\", \"WordIr\", \"OpKind\"]\n";
 
     /// A workspace of the group, the allowed crates, a few forbidden crates and `extra` edges.
     fn world(extra: &[(&str, &[&str])]) -> Metadata {
@@ -496,6 +605,7 @@ mod tests {
             ("sc-alloc-probe", &[]),
             ("sc-io", &["sc-api", "sc-core", "sc-db"]),
             ("sc-kernel", &["sc-api"]),
+            ("sc-irtext", &["sc-db"]),
             ("sc-word", &["sc-db"]),
             ("sc-frontend", &["sc-word"]),
             ("sc-equiv-aig", &[]),
@@ -654,6 +764,80 @@ mod tests {
             scan("sc-equiv-cert", "src/a.rs", "use sc_equiv_cert::X;").len(),
             0
         );
+    }
+
+    #[test]
+    fn granted_crate_may_use_listed_paths_only() {
+        let ok = "use sc_word::WordIr;\nlet p = sc_word::text::parse;\n\
+                  use sc_word::{OpKind, codes::WRD0104, text};\n";
+        assert_eq!(scan("sc-equiv-word", "src/a.rs", ok), Vec::<String>::new());
+        for banned in [
+            "sc_word::eval_comb(x)",
+            "sc_word::Evaluator::new()",
+            "sc_word::eval::Evaluator",
+            "sc_word::eval_parallel::X",
+            "sc_word::verify(&ir)",
+            "sc_word::verify::verify",
+            "sc_word::seqname::bit_names",
+            "sc_word::bit_names(n, 1)",
+            "use sc_word::{WordIr, verify};",
+            "use sc_word::{OpKind, eval::{A, B}};",
+            "use sc_word::*;",
+            "use sc_word as w;",
+        ] {
+            let v = scan("sc-equiv-word", "src/a.rs", banned);
+            assert_eq!(v.len(), 1, "{banned}: {v:?}");
+        }
+        let v = scan(
+            "sc-equiv-word",
+            "src/a.rs",
+            "use sc_word::{WordIr, verify};",
+        );
+        assert!(v[0].contains("`sc_word::verify`"), "{v:?}");
+        // The grant is for one crate only.
+        assert_eq!(
+            scan("sc-equiv-model", "src/a.rs", "use sc_word::WordIr;").len(),
+            1
+        );
+        // The name in a manifest.
+        let manifest = scan(
+            "sc-equiv-word",
+            "Cargo.toml",
+            "sc-word = { path = \"../sc-word\" }",
+        );
+        assert_eq!(manifest.len(), 0, "{manifest:?}");
+        // A neighbour that is not granted is still refused.
+        assert_eq!(scan("sc-equiv-word", "src/a.rs", "use sc_bit::X;").len(), 1);
+    }
+
+    #[test]
+    fn granted_dependency_reaches_only_the_listed_crates() {
+        let m = world(&[
+            ("sc-irtext", &["sc-db"]),
+            ("sc-word", &["sc-db", "sc-irtext"]),
+            ("sc-equiv-word", &["sc-api", "sc-word"]),
+            ("sc-equiv", &["sc-equiv-word"]),
+        ]);
+        assert_eq!(isolated(&m), Vec::<String>::new());
+        // Another group crate may not use the granted crate, directly or through the group.
+        let m = world(&[
+            ("sc-irtext", &["sc-db"]),
+            ("sc-word", &["sc-db", "sc-irtext"]),
+            ("sc-equiv-word", &["sc-api", "sc-word"]),
+            ("sc-equiv-model", &["sc-word"]),
+        ]);
+        let v = isolated(&m);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("sc-equiv-model reaches sc-word"), "{v:?}");
+        // The granted crate may not bring in another crate outside the list.
+        let m = world(&[
+            ("sc-irtext", &["sc-db"]),
+            ("sc-word", &["sc-db", "sc-irtext", "sc-kernel"]),
+            ("sc-equiv-word", &["sc-api", "sc-word"]),
+        ]);
+        let v = isolated(&m);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("sc-kernel"), "{v:?}");
     }
 
     #[test]

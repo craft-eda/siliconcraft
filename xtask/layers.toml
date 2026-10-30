@@ -71,3 +71,24 @@ match = "sc-equiv*"
 allow = ["sc-api", "sc-core", "sc-io", "sc-db", "sc-alloc-probe"]
 through = { "sc-mmap" = "sc-db" }
 closed = ["sc-equiv-cert"]
+
+# The Word IR to model mapping reads the Word IR text with the reader of `sc-word` and uses
+# its data types and codes. Evaluators, the verifier and the register name helpers stay
+# banned: the paths below are the whole list.
+[isolated.equiv.grant.sc-equiv-word]
+crate = "sc-word"
+reach = ["sc-irtext"]
+paths = [
+  "OpId",
+  "OpKind",
+  "OpSpec",
+  "Pred",
+  "Reset",
+  "ResetKind",
+  "StrId",
+  "ValueId",
+  "WModuleId",
+  "WordIr",
+  "codes",
+  "text",
+]
