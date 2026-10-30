@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{
-    Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model,
-    Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
+    Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
+    Model, Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
 };
 use sc_equiv_model::verify::verify;
 use sc_word::codes::{WRD0103, WRD0114, WRD0121};
@@ -522,6 +522,29 @@ impl Cx<'_> {
         });
     }
 
+    /// The library cell `callee`: its name and, from the inputs that each of its outputs lists,
+    /// the combinational dependencies of the outputs. A registered output lists none.
+    fn cell_target(&self, callee: WModuleId) -> CellTarget {
+        let ir = self.ir;
+        let mut cell = CellTarget::new(ir.module_name(callee));
+        if ir.is_library(callee) {
+            let port = |op: OpId| decl_name(str_of(ir, ir.op_attr(op)[0])).to_string();
+            let mut deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for p in ir.ops_of(callee) {
+                if matches!(ir.op_kind(p), OpKind::Output) {
+                    let inputs = ir
+                        .op_args(p)
+                        .into_iter()
+                        .map(|v| port(ir.value_op(v)))
+                        .collect();
+                    deps.insert(port(p), inputs);
+                }
+            }
+            cell.deps = Some(deps);
+        }
+        cell
+    }
+
     fn map_inst(
         &mut self,
         op: OpId,
@@ -534,7 +557,7 @@ impl Cx<'_> {
         let callee = WModuleId::new(attr[0]);
         let target = match ids.get(&callee) {
             Some(id) if !ir.is_library(callee) => InstTarget::Module(*id),
-            _ => InstTarget::Cell(ir.module_name(callee).to_owned()),
+            _ => InstTarget::Cell(self.cell_target(callee)),
         };
         let mut conns = Vec::new();
         let mut inputs = args.iter();

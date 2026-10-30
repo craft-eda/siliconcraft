@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_equiv_model::ir::{
-    Bit4, Bits4, Dir, InstTarget, Level, Model, Module, ModuleId, Op, Reg, SigId,
+    Bit4, Bits4, CellTarget, Dir, InstTarget, Level, Model, Module, ModuleId, Op, Reg, SigId,
 };
 use sc_equiv_word::codes::{EQV0212, EQV0213};
 use sc_equiv_word::{Verified, read_text, to_model};
@@ -709,6 +709,27 @@ const LIB: &str = "sc.word 1\nlibrary \"INVX1\" {\n  %0 = input \"A\" : i1\n  \
                    %1 = output \"Y\" %0 : i1\n}\nmodule \"top\" {\n  %0 = input \"a\" : i1\n  \
                    %1 = inst \"INVX1\" \"u0\" (%0) : i1\n  output \"y\" %1\n}\n";
 
+const LIB_REG: &str = "sc.word 1\nlibrary \"DFFX1\" {\n  %0 = input \"CK\" : i1\n  \
+                       %1 = input \"D\" : i1\n  %2 = output \"Q\" : i1\n  \
+                       %3 = output \"QN\" %1 : i1\n}\nmodule \"top\" {\n  \
+                       %0 = input \"c\" : i1\n  %1 = input \"d\" : i1\n  \
+                       %2, %3 = inst \"DFFX1\" \"u0\" (%0, %1) : i1, i1\n  \
+                       output \"q\" %2\n  output \"qn\" %3\n}\n";
+
+#[test]
+fn library_inst_carries_the_listed_dependencies_of_its_outputs() {
+    let m = map(LIB_REG, "top");
+    let inst = &top_module(&m).insts[0];
+    assert_eq!(
+        inst.target,
+        InstTarget::Cell(
+            CellTarget::new("DFFX1")
+                .with_dep("Q", &[])
+                .with_dep("QN", &["D"])
+        )
+    );
+}
+
 #[test]
 fn library_inst_is_blackbox() {
     let m = map(LIB, "top");
@@ -716,7 +737,10 @@ fn library_inst_is_blackbox() {
     assert_eq!(m.model().modules.len(), 1);
     let inst = &top_module(&m).insts[0];
     assert_eq!(inst.name, "u0");
-    assert_eq!(inst.target, InstTarget::Cell("INVX1".to_owned()));
+    assert_eq!(
+        inst.target,
+        InstTarget::Cell(CellTarget::new("INVX1").with_dep("Y", &["A"]))
+    );
     let conns: Vec<_> = inst
         .conns
         .iter()
