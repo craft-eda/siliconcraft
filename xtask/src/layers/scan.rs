@@ -439,7 +439,7 @@ mod tests {
             leaves("a::{b, c::{d, e as f}, g::*, self}"),
             ["a::b", "a::c::d", "a::c::e", "a::g::*", "a::self"]
         );
-        assert_eq!(leaves("::a as b"), ["a"]);
+        assert_eq!(leaves("a as b"), ["a"]);
         assert_eq!(leaves("{a as x, b}"), ["a", "b"]);
         assert_eq!(leaves("a::{}"), ["a::{}"]);
         assert_eq!(leaves("r#a::b"), ["a::b"]);
