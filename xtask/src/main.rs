@@ -31,6 +31,7 @@ mod sat_budget;
 mod spef_roundtrip;
 mod stats;
 mod timing;
+mod view;
 
 use std::path::PathBuf;
 
@@ -81,6 +82,9 @@ enum Command {
         /// Verify the source checkpoint and capture its real clock-net inspection.
         #[arg(long, requires = "checkpoint")]
         verify_net: bool,
+        /// Match independently derived checkpoint expectations before native capture.
+        #[arg(long,requires="checkpoint",conflicts_with_all=["verify_local","verify_net","verify_existing"])]
+        expectations: Option<PathBuf>,
         /// Capture the end-user empty startup surface.
         #[arg(long, conflicts_with = "settings")]
         empty: bool,
@@ -203,6 +207,7 @@ fn main() -> Result<()> {
             sc,
             verify_local,
             verify_net,
+            expectations,
             empty,
             verify_existing,
         } => {
@@ -227,6 +232,7 @@ fn main() -> Result<()> {
             let settings = review_path(settings.as_deref(), "Settings")?;
             let checkpoint = review_path(checkpoint.as_deref(), "Checkpoint")?;
             let sc = review_path(sc.as_deref(), "Executable")?;
+            let expectations = review_path(expectations.as_deref(), "Source expectations")?;
             cmd::run(
                 "cargo",
                 &[
@@ -254,6 +260,7 @@ fn main() -> Result<()> {
                         ""
                     },
                     if empty { "empty" } else { "" },
+                    expectations.unwrap_or(""),
                 ],
             )
         }
@@ -336,6 +343,28 @@ mod tests {
         assert!(parse(&["--empty", "--settings", "preferences.json"]).is_err());
         assert!(parse(&["--verify-existing"]).is_ok());
         assert!(parse(&["--verify-existing", "--checkpoint", "x"]).is_err());
+        assert!(parse(&["--checkpoint", "x", "--expectations", "source.json"]).is_ok());
+        assert!(parse(&["--expectations", "source.json"]).is_err());
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "x",
+                "--expectations",
+                "source.json",
+                "--verify-local"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "x",
+                "--expectations",
+                "source.json",
+                "--verify-net"
+            ])
+            .is_err()
+        );
     }
 
     #[test]

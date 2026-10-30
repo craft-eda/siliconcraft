@@ -24,3 +24,4 @@ rustix = { version = "=1.1.5", features = ["fs"] }
 [dev-dependencies]
 craft-ui.workspace = true
 png = "0.18.1"
+sha2 = "0.11.0"

@@ -1,0 +1,9 @@
+# Inputs of the checkpoint inspection gate. Source inventory remains in designs.toml.
+schema = 1
+designs_manifest = "bench/designs.toml"
+synthesis_manifest = "bench/reference/synth.toml"
+flow = "bench/flows/view-ibex.toml"
+library_pin = "nix/sky130.nix"
+library_env = "SC_SKY130_HD"
+designs = ["ibex-small", "cdc-fifo-gray"]
+stages = ["floorplan", "detailed", "check"]

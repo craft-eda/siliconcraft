@@ -17,6 +17,7 @@ sc-api = { path = "../crates/sc-api" }
 sc-app = { path = "../crates/sc-app" }
 sc-bit = { path = "../crates/sc-bit" }
 sc-cli = { path = "../crates/sc-cli" }
+sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
 sc-frontend = { path = "../crates/sc-frontend" }
 sc-io = { path = "../crates/sc-io" }
@@ -25,6 +26,7 @@ sc-libbuild = { path = "../crates/sc-libbuild" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-word = { path = "../crates/sc-word" }
 sc-worker = { path = "../crates/sc-worker" }
+sc-view = { path = "../crates/sc-view" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

@@ -12,6 +12,8 @@ use std::{
 mod pixels;
 #[path = "review/probe.rs"]
 mod probe;
+#[path = "review/source.rs"]
+mod source;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -83,6 +85,18 @@ impl Input {
 }
 
 type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
+enum CaptureProbe {
+    Maintained(probe::LocalProbe),
+    Source(source::SourceProbe),
+}
+impl CaptureProbe {
+    fn poll(&mut self, app: &mut sc_ui::Workstation) -> Result<Option<serde_json::Value>, String> {
+        match self {
+            Self::Maintained(probe) => probe.poll(app),
+            Self::Source(probe) => probe.poll(app),
+        }
+    }
+}
 
 struct Review {
     app: sc_ui::Workstation,
@@ -96,7 +110,7 @@ struct Review {
     capture: Option<CaptureSlot>,
     outcome: Outcome,
     local: bool,
-    probe: Option<probe::LocalProbe>,
+    probe: Option<CaptureProbe>,
     input_frame: usize,
     ready_frames: usize,
     outline_check: Option<pixels::OutlineCheck>,
@@ -406,7 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if !(4..=12).contains(&args.len()) {
+    if !(4..=13).contains(&args.len()) {
         return Err("Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)".into());
     }
     let path = PathBuf::from(&args[0]);
@@ -467,6 +481,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let verify_net = args.get(10).is_some_and(|s| s == "net");
     let verify = verify_net || args.get(10).is_some_and(|s| s == "verify");
     let empty = args.get(11).is_some_and(|s| s == "empty");
+    let source_probe = if let Some(path) = args.get(12).filter(|path| !path.is_empty()) {
+        if verify {
+            return Err("Source expectations conflict with maintained source verification".into());
+        }
+        let checkpoint = checkpoint
+            .as_ref()
+            .ok_or("Source expectations require an explicit checkpoint")?;
+        Some(CaptureProbe::Source(source::SourceProbe::load(
+            std::path::Path::new(path),
+            checkpoint,
+        )?))
+    } else {
+        None
+    };
     let local = checkpoint.is_some();
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let result = Arc::clone(&outcome);
@@ -504,7 +532,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture: None,
                     outcome,
                     local,
-                    probe: verify.then(|| probe::LocalProbe::new(verify_net)),
+                    probe: source_probe.or_else(|| {
+                        verify.then(|| CaptureProbe::Maintained(probe::LocalProbe::new(verify_net)))
+                    }),
                     input_frame: 0,
                     ready_frames: 0,
                     outline_check: None,

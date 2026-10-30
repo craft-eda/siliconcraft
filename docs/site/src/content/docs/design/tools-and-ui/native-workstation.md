@@ -168,6 +168,43 @@ zero omissions; every segment's coordinates match its returned endpoint anchors.
 This checks a small complete page. The server's 2,051-pin test and decoded native
 page tests separately check bounded continuations and exact omission display.
 
+### Checkpoint acceptance helper
+
+`cargo xtask bench view --design NAME --output NEW_DIR --sc PATH` uses
+`bench/view.toml`, the pinned source inventory and the existing reference
+synthesis helper. Its dedicated flow imports the library, netlist and constraints,
+then runs floorplan, global placement, legalisation, detailed placement and the
+legal placement check. Placement parameters match the timing benchmark's explicit
+choices. Checkpoints record the intentional absolute compiled-library path.
+The floorplan, detailed and check stages resolve through the existing step store,
+including query aliases. Existing output paths are refused.
+
+The helper loads each checkpoint independently through the section registry.
+It compares the first, middle and last live instance in ID order with the real
+asynchronous local client: full view identity, searched object identity, name,
+master identity and name, integer DBU location, orientation, status and available
+exact tile bounds. It reads every property, search and selected raw-net endpoint
+page. The selected net's raw endpoint identities, names, bits and owners must
+equal the checkpoint. Boundary-joined nets that add endpoints outside that raw
+net require separate acceptance support. Exact core and timing-path inspection
+remain explicitly unavailable. Application policy defaults and the helper's
+sampling, page and timeout policy are recorded in JSON.
+
+`--checkpoint PATH` validates an explicit checkpoint without a design name.
+Its observations are marked unqualified, with the intrinsic checkpoint source
+hash, SHA-256, top, dimensions, counts and library identities. A named placement
+run also stays unqualified until native inspection and independent evidence
+review. Reused mapped input does not imply a synthesis or equivalence verdict.
+The helper preserves flow and synthesis logs and writes typed failure evidence.
+Its outer owner joins the proxy and server on success, error and unwind.
+
+This tooling reuses `sc-app` flow, store and section APIs, the existing `sc-view`
+client and the repository's `sha2` dependency. It adds no checkpoint decoder,
+source downloader, synthesis script or lifecycle framework. The opt-in
+`SC_VIEW_TEST_SC` tests use an explicit companion and a genuine small checkpoint
+with 257 endpoints. They require both net pages and cleanup after mismatch and
+unwind. These tests establish local helper behavior, not pinned Ibex qualification.
+
 ### Snapshot scene renderer
 
 On Unix, `sc-render::Scene::from_tile` accepts an expected complete `ViewKey`
@@ -263,6 +300,17 @@ the actual ViewKey, ObjectId, returned properties and source bounds.
 geometry, hidden-overlay picking and endpoint cross-probing, then captures the
 selected clock net. `--verify-local` still captures b0. Both include the actual
 displayed page and visibility in capture metadata.
+`--expectations PATH` instead consumes the helper's independently derived
+`native-expectations.json` for a placed checkpoint. It checks the checkpoint's
+path and SHA-256 before opening the window, then matches native search, selection,
+properties, exact bounds and the first page of one selected net. Its input is
+capped at 256 KiB, three instances with at most five properties each and 256 net
+endpoints. The exact total and omission count remain checked; a higher-degree
+net is recorded as partial native evidence. Independent xtask inspection checks
+all its endpoint pages. The capture records actual session keys.
+This mode requires available placed instance
+geometry for its final selected-outline pixel check. It is separate from the
+maintained `--verify-local` and `--verify-net` regressions.
 The local source check also requires final readback pixels for the gray die and
 coral selection in regions projected from their actual source bounds. An empty
 outline region fails the helper, even when the submitted paint list is correct.

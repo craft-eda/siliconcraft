@@ -209,7 +209,7 @@ mod tests {
         let mut image = ColorImage::filled([160, 160], egui::Color32::BLACK);
         assert_eq!(
             check.measure(&image).verify().unwrap_err(),
-            "Native pixel acceptance failed: die outline pixels=0, selected b0 outline pixels=0 (each requires at least 16)"
+            "Native pixel acceptance failed: die outline pixels=0, selected source outline pixels=0 (each requires at least 16)"
         );
         for x in 20..140 {
             image.pixels[20 * 160 + x] = egui::Color32::from_gray(128);

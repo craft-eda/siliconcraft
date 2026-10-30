@@ -26,6 +26,8 @@ const REFERENCE: &str = "bench/reference/ispd2005.toml";
 
 #[derive(Subcommand)]
 pub enum Suite {
+    /// Generate pinned placement inputs and compare real local inspection with checkpoints.
+    View(crate::view::Options),
     /// Check the ISPD 2005 benchmarks and the reference table. Finds the benchmarks in
     /// `SC_ISPD2005`, or builds them with nix.
     Ispd2005 {
@@ -473,6 +475,7 @@ pub(crate) fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
 
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only, contest) = match suite {
+        Suite::View(options) => return crate::view::run(root, options),
         Suite::Ispd2005 {
             place: Some(names), ..
         } => return crate::place::ispd::run(root, names),

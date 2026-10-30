@@ -4001,6 +4001,7 @@ dependencies = [
  "sc-view",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -5877,12 +5878,14 @@ dependencies = [
  "sc-app",
  "sc-bit",
  "sc-cli",
+ "sc-core",
  "sc-db",
  "sc-frontend",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-view",
  "sc-word",
  "sc-worker",
  "schemars",
