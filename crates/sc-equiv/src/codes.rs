@@ -40,9 +40,8 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0002,
         summary: "an output bit differs",
         explanation: "An output bit of the implementation differs from gold in a state \
-                      where gold is defined. The message names the bit and the checked \
-                      trace that shows it. Fix the implementation or the gold source. \
-                      Severity: error.",
+                      where gold is defined. The message names the bits that differ. \
+                      Fix the implementation or the gold source. Severity: error.",
     },
     CodeInfo {
         code: EQV0003,
@@ -55,10 +54,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0004,
         summary: "output bits are undecided",
-        explanation: "When the run ended, some output bits had neither an accepted \
-                      certificate nor a checked trace, for example because a budget ran \
-                      out or a result was not certified. The message lists the bits and the \
-                      reason. Raise the budget or simplify the design. Severity: error.",
+        explanation: "When the run ended, some output bits are undecided: a bit has no \
+                      accepted certificate, or it is proved but its cover target is open. \
+                      For example a budget ran out or a result was not certified. The \
+                      message names each undecided bit with its reason. Raise the budget \
+                      or simplify the design. Severity: error.",
     },
     CodeInfo {
         code: EQV0005,
