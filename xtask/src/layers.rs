@@ -274,6 +274,16 @@ fn config_violations(
     out
 }
 
+/// The message for a package that has the name of a workspace crate but is no member (from a
+/// remote source or a registry). The walk does not follow it, so it must not pass unseen.
+fn non_member(group: &str, root: &str, name: &str, chain: &[&str]) -> String {
+    format!(
+        "[isolated.{group}] {root} reaches {name}, which has the name of a workspace crate but \
+         is not a workspace member: {} -> {name}",
+        chain.join(" -> ")
+    )
+}
+
 /// Walks the dependencies of `root`, a crate of the group. Its own normal, build and dev edges
 /// must be on its allow list (or reach a crate of the group, or a dev-allow crate by a dev
 /// edge); the normal and build edges of every other crate that it reaches must be on the
@@ -310,17 +320,8 @@ fn closure(
                 continue;
             }
             let Some(next) = members.get(dep.name.as_str()) else {
-                // A package that has the name of a workspace crate but is no member (from a
-                // remote source or a registry) is not followed, so it must not pass unseen.
                 if layers.contains_key(&dep.name) && dep.name != root.name {
-                    out.push(format!(
-                        "[isolated.{group}] {} reaches {}, which has the name of a workspace \
-                         crate but is not a workspace member: {} -> {}",
-                        root.name,
-                        dep.name,
-                        chain.join(" -> "),
-                        dep.name
-                    ));
+                    out.push(non_member(group, &root.name, &dep.name, &chain));
                 }
                 continue;
             };
