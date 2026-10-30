@@ -5,6 +5,7 @@
 #![allow(
     clippy::many_single_char_names,
     clippy::type_complexity,
+    clippy::too_many_lines,
     reason = "literals and ids read best as a, b, c, m, n; a case is a table row"
 )]
 
@@ -303,7 +304,7 @@ fn pairs(ir: &WordIr, m: WModuleId) -> BTreeSet<(u32, u32)> {
     let ctx = Ctx::new(ir);
     let mut memo = Memo::new(ctx.mods);
     memo.ensure(&ctx, m.raw());
-    memo.get(m.raw()).unwrap().as_ref().unwrap().pairs()
+    memo.get(m.raw()).unwrap().pairs()
 }
 
 #[test]
@@ -531,7 +532,7 @@ fn ring_of(ir: &mut WordIr, c: WModuleId, ins: &[u32], feed: Feed) -> Vec<String
     let (out, port, bit) = feed;
     let from = slice(ir, t, y, out);
     let w = ins[port];
-    let fed = if w == 1 {
+    let joined = if w == 1 {
         from
     } else {
         let parts: Vec<ValueId> = (0..w)
@@ -546,7 +547,8 @@ fn ring_of(ir: &mut WordIr, c: WModuleId, ins: &[u32], feed: Feed) -> Vec<String
             .collect();
         nary(ir, t, OpKind::Concat, &parts)
     };
-    ir.set_arg(inst, u32::try_from(port).unwrap(), fed).unwrap();
+    ir.set_arg(inst, u32::try_from(port).unwrap(), joined)
+        .unwrap();
     add(
         ir,
         t,

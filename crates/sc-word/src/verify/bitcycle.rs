@@ -425,10 +425,18 @@ impl Summary {
     }
 }
 
+/// The state of the summary of a module.
+enum Made {
+    /// Not made yet.
+    No,
+    /// Not possible: a recursion, a mismatch or a limit.
+    Failed,
+    Yes(Summary),
+}
+
 /// The bit summaries of the modules, made on demand and kept.
 pub(super) struct Memo {
-    /// `None`: not made; `Some(None)`: not possible.
-    sums: Vec<Option<Option<Summary>>>,
+    sums: Vec<Made>,
     visiting: Vec<bool>,
 }
 
@@ -436,26 +444,37 @@ impl Memo {
     pub(super) fn new(mods: u32) -> Memo {
         let n = mods as usize;
         Memo {
-            sums: (0..n).map(|_| None).collect(),
+            sums: (0..n).map(|_| Made::No).collect(),
             visiting: vec![false; n],
         }
     }
 
-    pub(super) fn get(&self, m: u32) -> Option<&Option<Summary>> {
-        self.sums.get(m as usize).and_then(Option::as_ref)
+    /// The summary of `m`, when it was made.
+    pub(super) fn get(&self, m: u32) -> Option<&Summary> {
+        match self.sums.get(m as usize) {
+            Some(Made::Yes(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Whether a summary was tried for `m`.
+    fn tried(&self, m: u32) -> bool {
+        !matches!(self.sums.get(m as usize), Some(Made::No))
     }
 
     /// Makes the summary of `root` and of the modules below it that have none.
     pub(super) fn ensure(&mut self, ctx: &Ctx<'_>, root: u32) {
         let mut stack: Vec<(u32, bool)> = vec![(root, false)];
         while let Some((m, expanded)) = stack.pop() {
-            if m >= ctx.mods || self.get(m).is_some() {
+            if m >= ctx.mods || self.tried(m) {
                 continue;
             }
             if expanded {
                 self.visiting[m as usize] = false;
-                let s = summarize(ctx, self, m);
-                self.sums[m as usize] = Some(s);
+                self.sums[m as usize] = match summarize(ctx, self, m) {
+                    Some(s) => Made::Yes(s),
+                    None => Made::Failed,
+                };
                 continue;
             }
             if self.visiting[m as usize] {
@@ -466,7 +485,7 @@ impl Memo {
             for &o in &ctx.ops_by_module[m as usize] {
                 if *ctx.ir.ops_kind.get(o) == OpKind::Inst {
                     let callee = ctx.ir.ops_attr.get(o)[0];
-                    if ctx.module_alive(callee) && self.get(callee).is_none() {
+                    if ctx.module_alive(callee) && !self.tried(callee) {
                         stack.push((callee, false));
                     }
                 }
@@ -866,7 +885,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn inst(&mut self, o: u32, args: &[u32], asl: &[Option<Slot>], res: &[Option<Slot>]) {
         let ctx = self.ctx;
         let callee = ctx.ir.ops_attr.get(o)[0];
-        let Some(Some(s)) = self.memo.get(callee) else {
+        let Some(s) = self.memo.get(callee) else {
             self.ok = false;
             return;
         };
