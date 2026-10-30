@@ -1,48 +1,76 @@
 //! The mapping of a Word IR onto the equivalence model.
 //!
 //! Every Word value becomes a signal, every op a node (or a few), and the state ops become
-//! registers and clock gates. Each case that the format page marks as free becomes an explicit
-//! `Free` node: `dontcare`, a division or remainder by zero, a `onehot_mux` off one-hot and a
-//! `tristate` that is off.
+//! registers, latches and clock gates. Each case that the format page marks as free becomes an
+//! explicit `Free` node: `dontcare`, a division or remainder by zero, a `onehot_mux` off
+//! one-hot and a `tristate` that is off. The model is returned only after the verifier of the
+//! model has accepted it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{
-    Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
-    ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
+    Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model,
+    Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
 };
+use sc_equiv_model::verify::verify;
 use sc_word::codes::{WRD0103, WRD0114, WRD0121};
-use sc_word::{OpId, OpKind, Pred, StrId, ValueId, WModuleId, WordIr};
+use sc_word::{OpId, OpKind, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{EQV0211, EQV0212, EQV0213, EQV0215};
+use crate::codes::{EQV0212, EQV0213, EQV0215, EQV0216};
 use crate::cycles;
 
-/// The register flags of `op_attr(op)[0]`: an enable, a reset and an asynchronous reset.
-const REG_ENABLE: u32 = 1;
-const REG_RESET: u32 = 2;
-const REG_ASYNC: u32 = 4;
-
-/// The result of a mapping: the model and the notes (`EQV0213`).
+/// A model that the verifier of the model has accepted, with the notes of the mapping.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Mapped {
-    /// The model. Check it with `sc_equiv_model::verify::verify`.
-    pub model: Model,
-    /// Notes raised on the way; none is an error.
-    pub notes: Vec<Diagnostic>,
+pub struct Verified {
+    model: Model,
+    notes: Vec<Diagnostic>,
 }
 
-/// Maps the Word IR `ir` with the top module `top` onto the model. Only the modules that the
-/// top reaches are mapped.
+impl Verified {
+    /// The model.
+    #[must_use]
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// The notes raised on the way (`EQV0213`); none is an error.
+    #[must_use]
+    pub fn notes(&self) -> &[Diagnostic] {
+        &self.notes
+    }
+
+    /// The model and the notes.
+    #[must_use]
+    pub fn into_parts(self) -> (Model, Vec<Diagnostic>) {
+        (self.model, self.notes)
+    }
+}
+
+/// The result of the mapping before the verifier of the model has seen it.
+struct Mapped {
+    model: Model,
+    notes: Vec<Diagnostic>,
+}
+
+/// Maps the Word IR `ir` with the top module `top` onto the model and checks the model with
+/// `sc_equiv_model::verify::verify`. Only the modules that the top reaches are mapped. A model
+/// that the verifier refuses is refused here with its diagnostics: the design is not proved.
 ///
 /// # Errors
 ///
-/// `EQV0212` when `top` is not a module of the IR, `EQV0211` for a construct outside the
-/// one-clock subset, `EQV0215` for an asynchronous reset value that is not constant,
-/// `WRD0104` for a combinational cycle by the bit rules of the format page, `WRD0121` for a
-/// register name that does not name the bits of its op, and `WRD0114` for a recursive
-/// hierarchy.
-pub fn to_model(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
+/// `EQV0212` when `top` is not a module of the IR, `EQV0215` for an asynchronous reset value
+/// that is not constant, `EQV0216` for an op that does not have the shape the verifier of the
+/// Word IR guarantees, `WRD0104` for a combinational cycle by the bit rules of the format
+/// page, `WRD0121` for a register name that does not name the bits of its op, `WRD0114` for
+/// a recursive hierarchy, and every error of the verifier of the model.
+pub fn to_model(ir: &WordIr, top: &str) -> Result<Verified, Vec<Diagnostic>> {
+    let Mapped { model, notes } = map_ir(ir, top)?;
+    verify(&model)?;
+    Ok(Verified { model, notes })
+}
+
+fn map_ir(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
     let Some(top_id) = ir
         .modules()
         .into_iter()
@@ -76,8 +104,11 @@ pub fn to_model(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     for m in &reach {
-        match map_module(ir, *m, &ids, &mut notes) {
-            Ok(module) => modules.push(module),
+        match map_module(ir, *m, &ids) {
+            Ok((module, mut n)) => {
+                modules.push(module);
+                notes.append(&mut n);
+            }
             Err(mut e) => errors.append(&mut e),
         }
     }
@@ -150,13 +181,116 @@ fn bits4(ir: &WordIr, op: OpId) -> Bits4 {
     )
 }
 
+/// Whether a name of the grammar of the format page has an empty name, an empty item or a
+/// piece with no identifier (a selector, a dot or a comma where an identifier belongs). A
+/// backslash quotes the next character.
+fn has_empty_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    let mut ident = 0usize;
+    let mut in_selector = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+                if !in_selector {
+                    ident += 1;
+                }
+            }
+            ',' | '.' if !in_selector => {
+                if ident == 0 {
+                    return true;
+                }
+                ident = 0;
+            }
+            '[' if !in_selector => {
+                if ident == 0 {
+                    return true;
+                }
+                in_selector = true;
+            }
+            ']' => in_selector = false,
+            _ if !in_selector => ident += 1,
+            _ => {}
+        }
+    }
+    ident == 0 && !in_selector
+}
+
+/// How many operands an op has.
+enum Arity {
+    Exact(usize),
+    AtLeast(usize),
+}
+
+/// The operand count that the verifier of the Word IR enforces. `None` for ops that are checked
+/// elsewhere (`reg`, `inst`).
+fn arity(kind: OpKind) -> Option<Arity> {
+    Some(match kind {
+        OpKind::Input | OpKind::Const | OpKind::DontCare => Arity::Exact(0),
+        OpKind::Output
+        | OpKind::Neg
+        | OpKind::Not
+        | OpKind::AndR
+        | OpKind::OrR
+        | OpKind::XorR
+        | OpKind::Zext
+        | OpKind::Sext
+        | OpKind::Slice
+        | OpKind::Replicate => Arity::Exact(1),
+        OpKind::Sub
+        | OpKind::Mul
+        | OpKind::DivU
+        | OpKind::DivS
+        | OpKind::ModU
+        | OpKind::ModS
+        | OpKind::Shl
+        | OpKind::ShrU
+        | OpKind::ShrS
+        | OpKind::Icmp
+        | OpKind::Tristate
+        | OpKind::Latch => Arity::Exact(2),
+        OpKind::Mux | OpKind::ClockGate => Arity::Exact(3),
+        OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => Arity::AtLeast(2),
+        OpKind::OnehotMux => Arity::AtLeast(3),
+        OpKind::Reg | OpKind::Inst => return None,
+    })
+}
+
+fn pred_op(p: Pred) -> Op {
+    match p {
+        Pred::Eq => Op::Eq,
+        Pred::Ne => Op::Ne,
+        Pred::Ult => Op::Lt { signed: false },
+        Pred::Ule => Op::Le { signed: false },
+        Pred::Ugt => Op::Gt { signed: false },
+        Pred::Uge => Op::Ge { signed: false },
+        Pred::Slt => Op::Lt { signed: true },
+        Pred::Sle => Op::Le { signed: true },
+        Pred::Sgt => Op::Gt { signed: true },
+        Pred::Sge => Op::Ge { signed: true },
+    }
+}
+
+const COND: Op = Op::Mux {
+    form: SelectForm::Cond,
+};
+
+/// The state of the mapping of one module.
 struct Cx<'a> {
     ir: &'a WordIr,
-    m: WModuleId,
+    mname: String,
     sigs: Vec<Sig>,
     nodes: Vec<Node>,
     vmap: BTreeMap<u32, SigId>,
     errs: Vec<Diagnostic>,
+    notes: Vec<Diagnostic>,
+    /// The first name that holds each bit label of a register, latch or clock gate.
+    labels: BTreeMap<String, String>,
+    ports: Vec<Port>,
+    regs: Vec<Reg>,
+    latches: Vec<Latch>,
+    clock_gates: Vec<ClockGate>,
+    insts: Vec<Inst>,
 }
 
 impl Cx<'_> {
@@ -177,7 +311,7 @@ impl Cx<'_> {
             WRD0103,
             format!(
                 "{v} is read in module {:?} but is not a value of a live op of it",
-                self.ir.module_name(self.m)
+                self.mname
             ),
         ));
         self.new_sig(1)
@@ -193,9 +327,8 @@ impl Cx<'_> {
         out
     }
 
-    fn konst(&mut self, bits: Bits4) -> SigId {
-        let w = bits.width();
-        self.tmp(Op::Const(bits), Vec::new(), w)
+    fn free(&mut self, width: u32) -> SigId {
+        self.tmp(Op::Free, Vec::new(), width)
     }
 
     /// Left fold of a binary op over the operands, the last node driving `out`.
@@ -210,43 +343,372 @@ impl Cx<'_> {
             }
         }
     }
-}
 
-fn pred_op(p: Pred) -> Op {
-    match p {
-        Pred::Eq => Op::Eq,
-        Pred::Ne => Op::Ne,
-        Pred::Ult => Op::Lt { signed: false },
-        Pred::Ule => Op::Le { signed: false },
-        Pred::Ugt => Op::Gt { signed: false },
-        Pred::Uge => Op::Ge { signed: false },
-        Pred::Slt => Op::Lt { signed: true },
-        Pred::Sle => Op::Le { signed: true },
-        Pred::Sgt => Op::Gt { signed: true },
-        Pred::Sge => Op::Ge { signed: true },
+    fn internal(&mut self, kind: OpKind, why: &str) {
+        self.errs.push(Diagnostic::new(
+            EQV0216,
+            format!(
+                "module {:?}: a {} op {why}; the verifier of the Word IR refuses this",
+                self.mname,
+                kind.name()
+            ),
+        ));
+    }
+
+    /// Division or remainder: the result is free when the divisor is zero.
+    fn division(&mut self, op: Op, args: &[SigId], out: SigId) {
+        let w = self.width(out);
+        let q = self.tmp(op, args.to_vec(), w);
+        let nonzero = self.tmp(Op::RedOr, vec![args[1]], 1);
+        let free = self.free(w);
+        self.emit(COND, vec![nonzero, q, free], out);
+    }
+
+    /// `onehot_mux`: data `i` when bit `i` of the select is the only bit set, else a free value.
+    /// The test of each bit uses prefix and suffix ors of the bits of the select, so the
+    /// nodes grow linearly with the number of data values.
+    fn onehot(&mut self, args: &[SigId], out: SigId) {
+        let w = self.width(out);
+        let sel = args[0];
+        let data = &args[1..];
+        let n = data.len();
+        let bit: Vec<SigId> = (0..n)
+            .map(|i| {
+                let lo = u32::try_from(i).unwrap_or(u32::MAX);
+                self.tmp(Op::Slice { lo, width: 1 }, vec![sel], 1)
+            })
+            .collect();
+        let mut prefix = vec![bit[0]];
+        for i in 1..n {
+            let p = self.tmp(Op::Or, vec![prefix[i - 1], bit[i]], 1);
+            prefix.push(p);
+        }
+        let mut suffix = vec![bit[n - 1]; n];
+        for i in (0..n - 1).rev() {
+            suffix[i] = self.tmp(Op::Or, vec![bit[i], suffix[i + 1]], 1);
+        }
+        let mut acc = self.free(w);
+        for i in (0..n).rev() {
+            let others = match (i.checked_sub(1), (i + 1 < n).then_some(i + 1)) {
+                (Some(a), Some(b)) => self.tmp(Op::Or, vec![prefix[a], suffix[b]], 1),
+                (Some(a), None) => prefix[a],
+                (None, Some(b)) => suffix[b],
+                (None, None) => unreachable!("a onehot_mux has two data values"),
+            };
+            let none_else = self.tmp(Op::Not, vec![others], 1);
+            let hit = self.tmp(Op::And, vec![bit[i], none_else], 1);
+            if i == 0 {
+                self.emit(COND, vec![hit, data[0], acc], out);
+            } else {
+                acc = self.tmp(COND, vec![hit, data[i], acc], w);
+            }
+        }
+    }
+
+    /// Parses and checks the name of a register, latch or clock gate. Returns the name when it
+    /// parses and names `width` bits, else an empty name. A name outside the grammar is a note;
+    /// an empty name, an empty identifier, a wrong number of bits and a repeated bit are errors.
+    fn seq_name(&mut self, what: &str, text: &str, width: u32) -> RegName {
+        let module = self.mname.clone();
+        let bad = |why: String| {
+            Diagnostic::new(
+                WRD0121,
+                format!("module {module:?}: the name {text:?} of a {what} {why}"),
+            )
+        };
+        if text.is_empty() || has_empty_identifier(text) {
+            self.errs
+                .push(bad("is empty or has an empty identifier".to_owned()));
+            return RegName(Vec::new());
+        }
+        let name = match RegName::parse(text) {
+            Ok(n) => n,
+            Err(e) => {
+                self.notes.push(Diagnostic::new(
+                    EQV0213,
+                    format!(
+                        "module {module:?}: the name {text:?} of a {what} is not in the name \
+                         grammar ({e}); the {what} keeps an internal name"
+                    ),
+                ));
+                return RegName(Vec::new());
+            }
+        };
+        if name.width() != Some(u64::from(width)) {
+            self.errs.push(bad(format!(
+                "does not name its {width} bits (it names {})",
+                name.width()
+                    .map_or_else(|| "more than 2^64".to_owned(), |w| w.to_string())
+            )));
+            return RegName(Vec::new());
+        }
+        let mut mine = BTreeSet::new();
+        for i in 0..u64::from(width) {
+            let Some(label) = name.try_bit(i) else {
+                continue;
+            };
+            if let Some(first) = self.labels.get(&label) {
+                let why = format!("names the bit {label:?}, which the name {first:?} names too");
+                self.errs.push(bad(why));
+                return RegName(Vec::new());
+            }
+            if !mine.insert(label.clone()) {
+                self.errs
+                    .push(bad(format!("names the bit {label:?} more than once")));
+                return RegName(Vec::new());
+            }
+        }
+        for label in mine {
+            self.labels.insert(label, text.to_owned());
+        }
+        name
+    }
+
+    fn map_reg(&mut self, op: OpId, args: &[SigId], q: SigId, name: RegName) {
+        let ir = self.ir;
+        let Some(shape) = ir.reg_shape(op) else {
+            self.internal(OpKind::Reg, "has flags that no register has");
+            return;
+        };
+        let expected = 2 + usize::from(shape.enable) + 2 * usize::from(shape.reset.is_some());
+        if args.len() != expected {
+            self.internal(
+                OpKind::Reg,
+                &format!("has {} operands, its flags give {expected}", args.len()),
+            );
+            return;
+        }
+        let (clk, mut d) = (args[0], args[1]);
+        let mut at = 2;
+        let mut en = None;
+        if shape.enable {
+            en = Some(args[at]);
+            at += 1;
+        }
+        let mut sync_rst = None;
+        let mut async_rst = None;
+        if let Some(kind) = shape.reset {
+            let (r, rv) = (args[at], args[at + 1]);
+            let rv_op = ir.value_op(ir.op_args(op)[at + 1]);
+            let konst = (ir.op_kind(rv_op) == OpKind::Const).then(|| bits4(ir, rv_op));
+            match (kind, konst) {
+                (ResetKind::Async, Some(bits)) => async_rst = Some((r, Level::High, bits)),
+                (ResetKind::Async, None) => self.errs.push(Diagnostic::new(
+                    EQV0215,
+                    format!(
+                        "module {:?}: the asynchronous reset value of a register is not a constant",
+                        self.mname
+                    ),
+                )),
+                (ResetKind::Sync, Some(bits)) => sync_rst = Some((r, bits)),
+                (ResetKind::Sync, None) => {
+                    // next = r ? rv : (en ? d : state), with a register that loads when r | en.
+                    let w = self.width(q);
+                    d = self.tmp(COND, vec![r, rv, d], w);
+                    en = en.map(|e| self.tmp(Op::Or, vec![e, r], 1));
+                }
+            }
+        }
+        self.regs.push(Reg {
+            name,
+            clk,
+            edge: Edge::Pos,
+            d,
+            en,
+            sync_rst,
+            async_rst,
+            init: None,
+            q,
+        });
+    }
+
+    fn map_inst(
+        &mut self,
+        op: OpId,
+        args: &[SigId],
+        results: &[SigId],
+        ids: &BTreeMap<WModuleId, ModuleId>,
+    ) {
+        let ir = self.ir;
+        let attr = ir.op_attr(op);
+        let callee = WModuleId::new(attr[0]);
+        let target = match ids.get(&callee) {
+            Some(id) if !ir.is_library(callee) => InstTarget::Module(*id),
+            _ => InstTarget::Cell(ir.module_name(callee).to_owned()),
+        };
+        let mut conns = Vec::new();
+        let mut inputs = args.iter();
+        let mut outputs = results.iter();
+        for p in ir.ops_of(callee) {
+            let dir = match ir.op_kind(p) {
+                OpKind::Input => Dir::In,
+                OpKind::Output => Dir::Out,
+                _ => continue,
+            };
+            let sig = if dir == Dir::In {
+                inputs.next()
+            } else {
+                outputs.next()
+            };
+            if let Some(sig) = sig {
+                conns.push(Conn {
+                    port: decl_name(str_of(ir, ir.op_attr(p)[0])).to_string(),
+                    dir,
+                    sig: *sig,
+                });
+            }
+        }
+        self.insts.push(Inst {
+            name: str_of(ir, attr[1]).to_owned(),
+            target,
+            conns,
+        });
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per op of the Word IR")]
+    fn map_op(&mut self, op: OpId, ids: &BTreeMap<WModuleId, ModuleId>) {
+        let ir = self.ir;
+        let kind = ir.op_kind(op);
+        let raw_args = ir.op_args(op);
+        let args: Vec<SigId> = raw_args.into_iter().map(|v| self.sig(v)).collect();
+        let attr = ir.op_attr(op);
+        let results: Vec<SigId> = ir
+            .op_results(op)
+            .map(|r| self.vmap.get(&r).copied().unwrap_or(SigId(0)))
+            .collect();
+        let bad_count = match arity(kind) {
+            Some(Arity::Exact(n)) => args.len() != n,
+            Some(Arity::AtLeast(n)) => args.len() < n,
+            None => false,
+        };
+        if bad_count {
+            self.internal(kind, &format!("has {} operands", args.len()));
+            return;
+        }
+        let Some(&out) = results.first() else {
+            // Only an output port and an instance without results make no value.
+            match kind {
+                OpKind::Output => {
+                    self.ports.push(Port {
+                        name: decl_name(str_of(ir, attr[0])),
+                        dir: Dir::Out,
+                        sig: args[0],
+                    });
+                }
+                OpKind::Inst => self.map_inst(op, &args, &results, ids),
+                _ => self.internal(kind, "makes no value"),
+            }
+            return;
+        };
+        let w = self.width(out);
+        match kind {
+            OpKind::Input => self.ports.push(Port {
+                name: decl_name(str_of(ir, attr[0])),
+                dir: Dir::In,
+                sig: out,
+            }),
+            OpKind::Output => self.ports.push(Port {
+                name: decl_name(str_of(ir, attr[0])),
+                dir: Dir::Out,
+                sig: args[0],
+            }),
+            OpKind::Const => self.emit(Op::Const(bits4(ir, op)), Vec::new(), out),
+            OpKind::DontCare => self.emit(Op::Free, Vec::new(), out),
+            OpKind::Add => self.fold(&Op::Add, &args, out),
+            OpKind::And => self.fold(&Op::And, &args, out),
+            OpKind::Or => self.fold(&Op::Or, &args, out),
+            OpKind::Xor => self.fold(&Op::Xor, &args, out),
+            OpKind::Sub => self.emit(Op::Sub, args, out),
+            OpKind::Mul => self.emit(Op::Mul, args, out),
+            OpKind::Shl => self.emit(Op::Shl, args, out),
+            OpKind::ShrU => self.emit(Op::Shr, args, out),
+            OpKind::ShrS => self.emit(Op::AShr, args, out),
+            OpKind::Neg => self.emit(Op::Neg, args, out),
+            OpKind::Not => self.emit(Op::Not, args, out),
+            OpKind::AndR => self.emit(Op::RedAnd, args, out),
+            OpKind::OrR => self.emit(Op::RedOr, args, out),
+            OpKind::XorR => self.emit(Op::RedXor, args, out),
+            OpKind::DivU => self.division(Op::Div { signed: false }, &args, out),
+            OpKind::DivS => self.division(Op::Div { signed: true }, &args, out),
+            OpKind::ModU => self.division(Op::Mod { signed: false }, &args, out),
+            OpKind::ModS => self.division(Op::Mod { signed: true }, &args, out),
+            OpKind::Icmp => match ir.icmp_pred(op) {
+                Some(p) => self.emit(pred_op(p), args, out),
+                None => self.internal(kind, "has a predicate that is not one of the ten"),
+            },
+            OpKind::Slice => self.emit(
+                Op::Slice {
+                    lo: attr[0],
+                    width: w,
+                },
+                args,
+                out,
+            ),
+            OpKind::Concat => self.emit(Op::Concat, args, out),
+            OpKind::Replicate => self.emit(Op::Repl(attr[0]), args, out),
+            OpKind::Zext | OpKind::Sext => self.emit(
+                Op::Ext {
+                    signed: kind == OpKind::Sext,
+                    width: w,
+                },
+                args,
+                out,
+            ),
+            OpKind::Mux => self.emit(COND, args, out),
+            OpKind::OnehotMux => self.onehot(&args, out),
+            OpKind::Tristate => {
+                let free = self.free(w);
+                self.emit(COND, vec![args[0], args[1], free], out);
+            }
+            OpKind::Latch => {
+                let name = self.seq_name("latch", str_of(ir, attr[1]), w);
+                // The mapping keeps the latch as it is; whether a latch is allowed is decided
+                // by the check that follows the mapping.
+                self.latches.push(Latch {
+                    name,
+                    en: args[0],
+                    en_level: Level::High,
+                    d: args[1],
+                    q: out,
+                });
+            }
+            OpKind::ClockGate => {
+                self.seq_name("clock gate", str_of(ir, attr[1]), w);
+                self.clock_gates.push(ClockGate {
+                    clk: args[0],
+                    en: args[1],
+                    te: args[2],
+                    gclk: out,
+                });
+            }
+            OpKind::Reg => {
+                let name = self.seq_name("register", str_of(ir, attr[1]), w);
+                self.map_reg(op, &args, out, name);
+            }
+            OpKind::Inst => self.map_inst(op, &args, &results, ids),
+        }
     }
 }
 
-/// Names of the bits of registers and clock gates of a module, for `WRD0121`.
-#[derive(Default)]
-struct Labels {
-    seen: BTreeMap<String, String>,
-}
-
-#[allow(clippy::too_many_lines, reason = "one arm per op of the Word IR")]
 fn map_module(
     ir: &WordIr,
     m: WModuleId,
     ids: &BTreeMap<WModuleId, ModuleId>,
-    notes: &mut Vec<Diagnostic>,
-) -> Result<Module, Vec<Diagnostic>> {
+) -> Result<(Module, Vec<Diagnostic>), Vec<Diagnostic>> {
     let mut cx = Cx {
         ir,
-        m,
+        mname: ir.module_name(m).to_owned(),
         sigs: Vec::new(),
         nodes: Vec::new(),
         vmap: BTreeMap::new(),
         errs: Vec::new(),
+        notes: Vec::new(),
+        labels: BTreeMap::new(),
+        ports: Vec::new(),
+        regs: Vec::new(),
+        latches: Vec::new(),
+        clock_gates: Vec::new(),
+        insts: Vec::new(),
     };
     let ops = ir.ops_of(m);
     for op in &ops {
@@ -255,408 +717,100 @@ fn map_module(
             cx.vmap.insert(r, s);
         }
     }
-    let mname = ir.module_name(m).to_owned();
-    let mut ports = Vec::new();
-    let mut regs = Vec::new();
-    let mut clock_gates = Vec::new();
-    let mut insts = Vec::new();
-    let mut labels = Labels::default();
     for op in ops {
-        let kind = ir.op_kind(op);
-        let args: Vec<SigId> = ir.op_args(op).into_iter().map(|v| cx.sig(v)).collect();
-        let attr = ir.op_attr(op);
-        let results: Vec<SigId> = ir
-            .op_results(op)
-            .map(|r| cx.vmap.get(&r).copied().unwrap_or(SigId(0)))
-            .collect();
-        let out = results.first().copied();
-        let w = out.map_or(0, |o| cx.width(o));
-        match kind {
-            OpKind::Input => {
-                if let Some(o) = out {
-                    ports.push(Port {
-                        name: decl_name(str_of(ir, attr[0])),
-                        dir: Dir::In,
-                        sig: o,
-                    });
-                }
-            }
-            OpKind::Output => {
-                if let Some(a) = args.first() {
-                    ports.push(Port {
-                        name: decl_name(str_of(ir, attr[0])),
-                        dir: Dir::Out,
-                        sig: *a,
-                    });
-                }
-            }
-            OpKind::Const => {
-                if let Some(o) = out {
-                    cx.emit(Op::Const(bits4(ir, op)), Vec::new(), o);
-                }
-            }
-            OpKind::DontCare => {
-                if let Some(o) = out {
-                    cx.emit(Op::Free, Vec::new(), o);
-                }
-            }
-            OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor => {
-                let f = match kind {
-                    OpKind::Add => Op::Add,
-                    OpKind::And => Op::And,
-                    OpKind::Or => Op::Or,
-                    _ => Op::Xor,
-                };
-                if let Some(o) = out {
-                    cx.fold(&f, &args, o);
-                }
-            }
-            OpKind::Sub | OpKind::Mul | OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
-                let f = match kind {
-                    OpKind::Sub => Op::Sub,
-                    OpKind::Mul => Op::Mul,
-                    OpKind::Shl => Op::Shl,
-                    OpKind::ShrU => Op::Shr,
-                    _ => Op::AShr,
-                };
-                if let Some(o) = out {
-                    cx.emit(f, args, o);
-                }
-            }
-            OpKind::Neg | OpKind::Not | OpKind::AndR | OpKind::OrR | OpKind::XorR => {
-                let f = match kind {
-                    OpKind::Neg => Op::Neg,
-                    OpKind::Not => Op::Not,
-                    OpKind::AndR => Op::RedAnd,
-                    OpKind::OrR => Op::RedOr,
-                    _ => Op::RedXor,
-                };
-                if let Some(o) = out {
-                    cx.emit(f, args, o);
-                }
-            }
-            OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
-                let signed = matches!(kind, OpKind::DivS | OpKind::ModS);
-                let f = if matches!(kind, OpKind::DivU | OpKind::DivS) {
-                    Op::Div { signed }
-                } else {
-                    Op::Mod { signed }
-                };
-                if let Some(o) = out {
-                    let q = cx.tmp(f, args.clone(), w);
-                    let nonzero = cx.tmp(Op::RedOr, vec![args[1]], 1);
-                    let free = cx.tmp(Op::Free, Vec::new(), w);
-                    cx.emit(
-                        Op::Mux {
-                            form: SelectForm::Cond,
-                        },
-                        vec![nonzero, q, free],
-                        o,
-                    );
-                }
-            }
-            OpKind::Icmp => {
-                if let Some(o) = out {
-                    let p = Pred::from_code(attr[0]).unwrap_or(Pred::Eq);
-                    cx.emit(pred_op(p), args, o);
-                }
-            }
-            OpKind::Slice => {
-                if let Some(o) = out {
-                    cx.emit(
-                        Op::Slice {
-                            lo: attr[0],
-                            width: w,
-                        },
-                        args,
-                        o,
-                    );
-                }
-            }
-            OpKind::Concat => {
-                if let Some(o) = out {
-                    cx.emit(Op::Concat, args, o);
-                }
-            }
-            OpKind::Replicate => {
-                if let Some(o) = out {
-                    cx.emit(Op::Repl(attr[0]), args, o);
-                }
-            }
-            OpKind::Zext | OpKind::Sext => {
-                if let Some(o) = out {
-                    cx.emit(
-                        Op::Ext {
-                            signed: kind == OpKind::Sext,
-                            width: w,
-                        },
-                        args,
-                        o,
-                    );
-                }
-            }
-            OpKind::Mux => {
-                if let Some(o) = out {
-                    cx.emit(
-                        Op::Mux {
-                            form: SelectForm::Cond,
-                        },
-                        args,
-                        o,
-                    );
-                }
-            }
-            OpKind::OnehotMux => {
-                if let Some(o) = out {
-                    let sel = args[0];
-                    let n = args.len() - 1;
-                    let mut acc = cx.tmp(Op::Free, Vec::new(), w);
-                    for i in (0..n).rev() {
-                        let mut bits = vec![Bit4::Zero; n];
-                        bits[i] = Bit4::One;
-                        let c = cx.konst(Bits4::new(bits));
-                        let hit = cx.tmp(Op::Eq, vec![sel, c], 1);
-                        let mux = Op::Mux {
-                            form: SelectForm::Cond,
-                        };
-                        if i == 0 {
-                            cx.emit(mux, vec![hit, args[1], acc], o);
-                        } else {
-                            acc = cx.tmp(mux, vec![hit, args[i + 1], acc], w);
-                        }
-                    }
-                }
-            }
-            OpKind::Tristate => {
-                if let Some(o) = out {
-                    let free = cx.tmp(Op::Free, Vec::new(), w);
-                    cx.emit(
-                        Op::Mux {
-                            form: SelectForm::Cond,
-                        },
-                        vec![args[0], args[1], free],
-                        o,
-                    );
-                }
-            }
-            OpKind::Latch => cx.errs.push(Diagnostic::new(
-                EQV0211,
-                format!(
-                    "module {mname:?} has the latch {:?}; only a clock gate may hold a latch",
-                    str_of(ir, attr[1])
-                ),
-            )),
-            OpKind::ClockGate => {
-                if let Some(o) = out {
-                    seq_name(
-                        ir,
-                        &mname,
-                        "clock gate",
-                        str_of(ir, attr[1]),
-                        w,
-                        &mut labels,
-                        notes,
-                        &mut cx.errs,
-                    );
-                    clock_gates.push(ClockGate {
-                        clk: args[0],
-                        en: args[1],
-                        te: args[2],
-                        gclk: o,
-                    });
-                }
-            }
-            OpKind::Reg => {
-                if let Some(o) = out {
-                    let name = seq_name(
-                        ir,
-                        &mname,
-                        "register",
-                        str_of(ir, attr[1]),
-                        w,
-                        &mut labels,
-                        notes,
-                        &mut cx.errs,
-                    );
-                    map_reg(&mut cx, &mname, op, attr[0], &args, o, name, &mut regs);
-                }
-            }
-            OpKind::Inst => {
-                let callee = WModuleId::new(attr[0]);
-                let target = match ids.get(&callee) {
-                    Some(id) if !ir.is_library(callee) => InstTarget::Module(*id),
-                    _ => InstTarget::Cell(ir.module_name(callee).to_owned()),
-                };
-                let mut conns = Vec::new();
-                let mut inputs = args.iter();
-                let mut outputs = results.iter();
-                for p in ir.ops_of(callee) {
-                    let dir = match ir.op_kind(p) {
-                        OpKind::Input => Dir::In,
-                        OpKind::Output => Dir::Out,
-                        _ => continue,
-                    };
-                    let sig = if dir == Dir::In {
-                        inputs.next()
-                    } else {
-                        outputs.next()
-                    };
-                    if let Some(sig) = sig {
-                        conns.push(Conn {
-                            port: decl_name(str_of(ir, ir.op_attr(p)[0])).to_string(),
-                            dir,
-                            sig: *sig,
-                        });
-                    }
-                }
-                insts.push(Inst {
-                    name: str_of(ir, attr[1]).to_owned(),
-                    target,
-                    conns,
-                });
-            }
-        }
+        cx.map_op(op, ids);
     }
     if !cx.errs.is_empty() {
         return Err(cx.errs);
     }
-    Ok(Module {
-        name: mname,
-        ports,
-        sigs: cx.sigs,
-        nodes: cx.nodes,
-        regs,
-        latches: Vec::new(),
-        clock_gates,
-        insts,
-    })
+    Ok((
+        Module {
+            name: cx.mname,
+            ports: cx.ports,
+            sigs: cx.sigs,
+            nodes: cx.nodes,
+            regs: cx.regs,
+            latches: cx.latches,
+            clock_gates: cx.clock_gates,
+            insts: cx.insts,
+        },
+        cx.notes,
+    ))
 }
 
-/// Parses and checks the name of a register or clock gate. Returns the name when it parses
-/// and names `width` bits, else an empty name.
-#[allow(clippy::too_many_arguments, reason = "context of one diagnostic")]
-fn seq_name(
-    ir: &WordIr,
-    module: &str,
-    what: &str,
-    text: &str,
-    width: u32,
-    labels: &mut Labels,
-    notes: &mut Vec<Diagnostic>,
-    errs: &mut Vec<Diagnostic>,
-) -> RegName {
-    let _ = ir;
-    let bad = |why: String| {
-        Diagnostic::new(
-            WRD0121,
-            format!("module {module:?}: the name {text:?} of a {what} {why}"),
-        )
-    };
-    let name = match RegName::parse(text) {
-        Ok(n) => n,
-        Err(e) if e.message.starts_with("empty") => {
-            errs.push(bad(format!("is empty or has an empty identifier ({e})")));
-            return RegName(Vec::new());
-        }
-        Err(e) => {
-            notes.push(Diagnostic::new(
-                EQV0213,
-                format!(
-                    "module {module:?}: the name {text:?} of a {what} is not in the name grammar \
-                     ({e}); the {what} keeps an internal name"
-                ),
-            ));
-            return RegName(Vec::new());
-        }
-    };
-    if name.width() != Some(u64::from(width)) {
-        errs.push(bad(format!(
-            "does not name its {width} bits (it names {})",
-            name.width()
-                .map_or_else(|| "more than 2^64".to_owned(), |w| w.to_string())
-        )));
-        return RegName(Vec::new());
-    }
-    for i in 0..u64::from(width) {
-        let Some(label) = name.try_bit(i) else {
-            continue;
-        };
-        if let Some(first) = labels.seen.get(&label) {
-            errs.push(bad(format!(
-                "names the bit {label:?}, which the name {first:?} names too"
-            )));
-            return RegName(Vec::new());
-        }
-    }
-    for i in 0..u64::from(width) {
-        if let Some(label) = name.try_bit(i) {
-            labels.seen.insert(label, text.to_owned());
-        }
-    }
-    name
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read_text;
 
-#[allow(clippy::too_many_arguments, reason = "context of one register")]
-fn map_reg(
-    cx: &mut Cx<'_>,
-    mname: &str,
-    op: OpId,
-    flags: u32,
-    args: &[SigId],
-    q: SigId,
-    name: RegName,
-    regs: &mut Vec<Reg>,
-) {
-    let ir = cx.ir;
-    let (clk, mut d) = (args[0], args[1]);
-    let mut at = 2;
-    let mut en = None;
-    if flags & REG_ENABLE != 0 {
-        en = args.get(at).copied();
-        at += 1;
+    fn parse(text: &str) -> WordIr {
+        read_text(text, "t.wir")
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+            .0
     }
-    let mut sync_rst = None;
-    let mut async_rst = None;
-    if flags & REG_RESET != 0 {
-        let (r, rv) = (args[at], args[at + 1]);
-        let rv_value = ir.op_args(op)[at + 1];
-        let rv_op = ir.value_op(rv_value);
-        let konst = (ir.op_kind(rv_op) == OpKind::Const).then(|| bits4(ir, rv_op));
-        if flags & REG_ASYNC != 0 {
-            if let Some(bits) = konst {
-                async_rst = Some((r, Level::High, bits));
-            } else {
-                cx.errs.push(Diagnostic::new(
-                    EQV0215,
-                    format!(
-                        "module {mname:?}: the asynchronous reset value of a register is not a constant"
-                    ),
-                ));
+
+    /// `x` goes through `pass` and `z`, one bit of the result, is fed back as an operand of
+    /// the concat: a word cycle through an instance, where no bit reads itself.
+    fn word_cycle_without_bit_cycle() -> WordIr {
+        let mut ir = parse(
+            "sc.word 1\nmodule \"pass\" {\n  %0 = input \"a\" : i2\n  output \"y\" %0\n}\n\
+             module \"top\" {\n  %0 = input \"x\" : i1\n  %1 = input \"z\" : i1\n  \
+             %2 = concat %0, %1 : i2\n  %3 = inst \"pass\" \"u\" (%2) : i2\n  \
+             %4 = slice %3, 1 : i1\n  %5 = slice %3, 0 : i1\n  output \"hi\" %4\n  output \"lo\" %5\n}\n",
+        );
+        let top = ir
+            .modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap_or_else(|| panic!("no top"));
+        let ops = ir.ops_of(top);
+        let concat = *ops
+            .iter()
+            .find(|o| ir.op_kind(**o) == OpKind::Concat)
+            .unwrap_or_else(|| panic!("no concat"));
+        let slice = *ops
+            .iter()
+            .find(|o| ir.op_kind(**o) == OpKind::Slice)
+            .unwrap_or_else(|| panic!("no slice"));
+        let hi = ValueId::new(ir.op_results(slice).start);
+        ir.set_arg(concat, 1, hi)
+            .unwrap_or_else(|d| panic!("{d:?}"));
+        ir
+    }
+
+    #[test]
+    fn the_mapping_accepts_a_page_legal_design_before_the_verifier_of_the_model() {
+        let ir = word_cycle_without_bit_cycle();
+        let mapped = map_ir(&ir, "top").unwrap_or_else(|d| panic!("{d:#?}"));
+        assert_eq!(mapped.model.modules.len(), 2);
+        // `to_model` hands the model out only when the verifier of the model accepts it, and
+        // otherwise returns its diagnostics.
+        match verify(&mapped.model) {
+            Ok(()) => assert!(to_model(&ir, "top").is_ok()),
+            Err(d) => {
+                let e = to_model(&ir, "top").unwrap_err();
+                assert_eq!(e, d);
             }
-        } else if let Some(bits) = konst {
-            sync_rst = Some((r, bits));
-        } else {
-            // next = r ? rv : (en ? d : state), with a register that loads when r | en.
-            let w = cx.width(q);
-            d = cx.tmp(
-                Op::Mux {
-                    form: SelectForm::Cond,
-                },
-                vec![r, rv, d],
-                w,
-            );
-            en = en.map(|e| cx.tmp(Op::Or, vec![e, r], 1));
         }
     }
-    regs.push(Reg {
-        name,
-        clk,
-        edge: Edge::Pos,
-        d,
-        en,
-        sync_rst,
-        async_rst,
-        init: None,
-        q,
-    });
+
+    #[test]
+    fn empty_identifiers_are_found_by_the_grammar() {
+        for empty in [
+            "", ",", "a,", ",a", "a..b", ".a", "a.", "[3:0]", "a,[1]", "a.[1]",
+        ] {
+            assert!(has_empty_identifier(empty), "{empty:?}");
+        }
+        for fine in [
+            "a",
+            "a[3:0]",
+            "a\\,b[1:0]",
+            "a.b,c[1]",
+            "q[x",
+            "foo\\[3\\]",
+            "a\\",
+        ] {
+            assert!(!has_empty_identifier(fine), "{fine:?}");
+        }
+    }
 }

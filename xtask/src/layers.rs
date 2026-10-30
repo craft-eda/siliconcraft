@@ -381,6 +381,9 @@ fn scan_source(iso: &Isolated, krate: &str, rel: &Path, shown: &str, text: &str)
     }
     if let Some(g) = iso.grant.get(krate) {
         out.extend(scan_granted_paths(g, shown, text));
+        if rel.file_name().is_some_and(|n| n == "Cargo.toml") {
+            out.extend(scan_manifest_renames(g, shown, text));
+        }
     }
     if rel.extension().is_some_and(|x| x == "rs") {
         for (macro_name, is_attribute) in [
@@ -454,7 +457,9 @@ fn first_segments(rest: &str) -> Vec<String> {
 }
 
 /// The paths of the granted crate that a source names: each must be on the list of the grant.
-/// A `use` of the crate without a path (`use sc_word as w;`) is a violation too.
+/// Every other mention of the crate name is a violation: `use sc_word as w;`,
+/// `use ::sc_word as w;`, `use {sc_word as w};`, `extern crate sc_word as w;` and the name
+/// alone. A mention must be directly followed by `::` and a listed path.
 fn scan_granted_paths(g: &Grant, shown: &str, text: &str) -> Vec<String> {
     let name = g.krate.replace('-', "_");
     let mut out = Vec::new();
@@ -464,23 +469,71 @@ fn scan_granted_paths(g: &Grant, shown: &str, text: &str) -> Vec<String> {
         }
         let line = line_of(text, at);
         let rest = text[at + found.len()..].trim_start();
-        if let Some(after) = rest.strip_prefix("::") {
-            let segs = first_segments(after.trim_start());
-            if segs.is_empty() {
-                out.push(format!("{shown}:{line}: `{found}::` names no path"));
-            }
-            for seg in segs {
-                if !g.paths.contains(&seg) {
-                    out.push(format!(
-                        "{shown}:{line}: `{found}::{seg}` is not on the list of paths of the grant for `{found}`"
-                    ));
-                }
-            }
-        } else {
-            let before = text[..at].trim_end();
-            if before.ends_with("use") || before.ends_with("extern crate") {
+        let Some(after) = rest.strip_prefix("::") else {
+            out.push(format!(
+                "{shown}:{line}: `{found}` is used without a path of the grant"
+            ));
+            continue;
+        };
+        let segs = first_segments(after.trim_start());
+        if segs.is_empty() {
+            out.push(format!("{shown}:{line}: `{found}::` names no path"));
+        }
+        for seg in segs {
+            if !g.paths.contains(&seg) {
                 out.push(format!(
-                    "{shown}:{line}: `{found}` is used without a path of the grant"
+                    "{shown}:{line}: `{found}::{seg}` is not on the list of paths of the grant for `{found}`"
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The three dependency tables of a manifest table or a `target` table.
+fn dependency_tables<'t>(root: &'t toml::value::Table, out: &mut Vec<&'t toml::value::Table>) {
+    for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(t) = root.get(kind).and_then(toml::Value::as_table) {
+            out.push(t);
+        }
+    }
+}
+
+/// The dependencies of a manifest that name the granted crate under another name, by
+/// `package = "sc-word"` or by a path to its directory. Source paths then name the crate by
+/// the new name, which the source scan cannot see.
+fn scan_manifest_renames(g: &Grant, shown: &str, text: &str) -> Vec<String> {
+    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut tables: Vec<&toml::value::Table> = Vec::new();
+    if let Some(root) = doc.as_table() {
+        dependency_tables(root, &mut tables);
+        for target in root
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(toml::value::Table::values)
+            .filter_map(toml::Value::as_table)
+        {
+            dependency_tables(target, &mut tables);
+        }
+    }
+    let mut out = Vec::new();
+    for t in tables {
+        for (key, dep) in t {
+            let Some(dep) = dep.as_table() else { continue };
+            let package = dep.get("package").and_then(toml::Value::as_str);
+            let by_path = dep
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|n| n.to_str());
+            let is_granted = package.map_or(by_path == Some(g.krate.as_str()), |p| p == g.krate);
+            if is_granted && *key != g.krate {
+                out.push(format!(
+                    "{shown}: the dependency `{key}` renames `{}`; the grant is for the name `{}` only",
+                    g.krate, g.krate
                 ));
             }
         }
@@ -784,6 +837,12 @@ mod tests {
             "use sc_word::{OpKind, eval::{A, B}};",
             "use sc_word::*;",
             "use sc_word as w;",
+            "use ::sc_word as w;",
+            "use {sc_word as w};",
+            "use {sc_word::WordIr, sc_word as w};",
+            "extern crate sc_word as w;",
+            "pub use sc_word;",
+            "let t = sc_word :: eval::Evaluator;",
         ] {
             let v = scan("sc-equiv-word", "src/a.rs", banned);
             assert_eq!(v.len(), 1, "{banned}: {v:?}");
@@ -799,11 +858,30 @@ mod tests {
             scan("sc-equiv-model", "src/a.rs", "use sc_word::WordIr;").len(),
             1
         );
+        // A rename in a manifest hides the name from the source scan.
+        for renamed in [
+            "w = { package = \"sc-word\", path = \"../sc-word\" }",
+            "w = { path = \"../sc-word\" }",
+            "[dependencies.w]\npackage = \"sc-word\"\n",
+            "[target.'cfg(unix)'.dev-dependencies]\nw = { package = \"sc-word\", version = \"0\" }",
+            "[dev-dependencies]\nw.package = \"sc-word\"\n",
+        ] {
+            let text = if renamed.starts_with('[') {
+                renamed.to_owned()
+            } else {
+                format!("[dependencies]\n{renamed}\n")
+            };
+            let v = scan("sc-equiv-word", "Cargo.toml", &text);
+            assert!(
+                v.iter().any(|x| x.contains("renames `sc-word`")),
+                "{text}: {v:?}"
+            );
+        }
         // The name in a manifest.
         let manifest = scan(
             "sc-equiv-word",
             "Cargo.toml",
-            "sc-word = { path = \"../sc-word\" }",
+            "[dependencies]\nsc-word = { path = \"../sc-word\" }\n",
         );
         assert_eq!(manifest.len(), 0, "{manifest:?}");
         // A neighbour that is not granted is still refused.

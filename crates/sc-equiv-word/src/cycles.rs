@@ -9,29 +9,55 @@
 //! reach it in the bit graph of the callee, or every bit of the listed inputs for a library
 //! cell.
 //!
-//! The bounds are this reader's own and lower than the page's reference: a graph over them is
-//! reported as a cycle, which the page allows.
+//! The bounds follow the page: 2^27 nodes and 2^26 words of summary (the live bit sets of a
+//! callee and its lists of classes, two numbers to a word). The page sets no bound on edges;
+//! this reader stops at 2^27 and reports a cycle, which the page allows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
 use sc_word::codes::WRD0104;
-use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
+use sc_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
 
-/// The most nodes of one bit graph.
-const MAX_NODES: usize = 1 << 24;
-/// The most edges of one bit graph.
-const MAX_EDGES: usize = 1 << 26;
-/// The most 64-bit words of the bit sets of one summary.
-const MAX_SUMMARY_WORDS: usize = 1 << 24;
+/// The limits of one check. A graph over a limit is reported as a cycle.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bounds {
+    /// The most nodes of one bit graph.
+    pub nodes: usize,
+    /// The most edges of one bit graph.
+    pub edges: usize,
+    /// The most words of the live bit sets and class lists of one summary.
+    pub words: usize,
+}
 
-/// The input bits that reach each output bit of a module.
+/// The bounds of the page (and of the edges, this reader's own).
+pub(crate) const BOUNDS: Bounds = Bounds {
+    nodes: 1 << 27,
+    edges: 1 << 27,
+    words: 1 << 26,
+};
+
+/// A bound that a graph went over; the text names it.
+#[derive(Clone, Copy, Debug)]
+struct Over(&'static str);
+
+/// What the input bits of a module reach: the input bits that reach the same output bits form
+/// a class.
 struct Summary {
     /// The first input bit of each input port, in port order.
     in_off: Vec<u32>,
-    /// The bit sets, per output port and bit.
-    outs: Vec<Vec<Vec<u64>>>,
+    /// The first output bit of each output port, in port order.
+    out_off: Vec<u32>,
+    /// The classes, ordered by their first member. Input bits that reach no output are in none.
+    classes: Vec<Class>,
+}
+
+struct Class {
+    /// The input bits (numbered over all input ports) of the class, ascending.
+    members: Vec<u32>,
+    /// The output bits (numbered over all output ports) that these input bits reach, ascending.
+    outs: Vec<u32>,
 }
 
 fn diag(ir: &WordIr, m: WModuleId, why: &str) -> Diagnostic {
@@ -52,10 +78,6 @@ fn bound(ir: &WordIr, m: WModuleId, what: &str) -> Diagnostic {
             "the bit graph is over the bound of this reader ({what}), so it is reported as a cycle"
         ),
     )
-}
-
-fn port_name(ir: &WordIr, op: OpId) -> &str {
-    ir.str(StrId::new(ir.op_attr(op)[0]))
 }
 
 fn ports(ir: &WordIr, m: WModuleId, kind: OpKind) -> Vec<OpId> {
@@ -212,28 +234,25 @@ struct BitGraph {
     edges: Vec<(u32, u32)>,
 }
 
-enum Fail {
-    Bound(&'static str),
-}
-
 struct Builder<'a> {
     ir: &'a WordIr,
+    bounds: Bounds,
     g: BitGraph,
 }
 
 impl Builder<'_> {
-    fn node(&mut self) -> Result<u32, Fail> {
-        if self.g.nodes >= MAX_NODES {
-            return Err(Fail::Bound("nodes"));
+    fn node(&mut self) -> Result<u32, Over> {
+        if self.g.nodes >= self.bounds.nodes {
+            return Err(Over("nodes"));
         }
-        let n = u32::try_from(self.g.nodes).map_err(|_| Fail::Bound("nodes"))?;
+        let n = u32::try_from(self.g.nodes).map_err(|_| Over("nodes"))?;
         self.g.nodes += 1;
         Ok(n)
     }
 
-    fn edge(&mut self, from: u32, to: u32) -> Result<(), Fail> {
-        if self.g.edges.len() >= MAX_EDGES {
-            return Err(Fail::Bound("edges"));
+    fn edge(&mut self, from: u32, to: u32) -> Result<(), Over> {
+        if self.g.edges.len() >= self.bounds.edges {
+            return Err(Over("edges"));
         }
         self.g.edges.push((from, to));
         Ok(())
@@ -246,7 +265,7 @@ impl Builder<'_> {
     }
 
     /// A node that reads every bit of `v`.
-    fn all_of(&mut self, v: ValueId) -> Result<u32, Fail> {
+    fn all_of(&mut self, v: ValueId) -> Result<u32, Over> {
         let n = self.node()?;
         for b in 0..self.ir.value_width(v) {
             if let Some(t) = self.bit(v, b) {
@@ -257,7 +276,7 @@ impl Builder<'_> {
     }
 
     /// Chain nodes `c_j` that read bits `0..=j` (prefix) or `j..W` (suffix) of `v`.
-    fn chain(&mut self, v: ValueId, prefix: bool) -> Result<Vec<u32>, Fail> {
+    fn chain(&mut self, v: ValueId, prefix: bool) -> Result<Vec<u32>, Over> {
         let w = self.ir.value_width(v);
         let mut nodes = Vec::new();
         for _ in 0..w {
@@ -306,10 +325,9 @@ fn const_sat(ir: &WordIr, v: ValueId) -> Option<u64> {
 #[allow(clippy::too_many_lines, reason = "one arm per rule of the page")]
 fn op_edges(
     b: &mut Builder<'_>,
-    m: WModuleId,
     op: OpId,
-    summary_of: &mut dyn FnMut(WModuleId) -> Result<Rc<Summary>, Fail>,
-) -> Result<(), Fail> {
+    summary_of: &mut dyn FnMut(WModuleId) -> Result<Rc<Summary>, Over>,
+) -> Result<(), Over> {
     let ir = b.ir;
     let kind = ir.op_kind(op);
     let args = ir.op_args(op);
@@ -475,33 +493,42 @@ fn op_edges(
         OpKind::Inst => {
             let callee = WModuleId::new(ir.op_attr(op)[0]);
             let summary = summary_of(callee)?;
-            for (p, r) in results.iter().enumerate() {
-                let Some((base, w)) = b.result_bits(*r) else {
-                    continue;
-                };
-                for j in 0..w {
-                    let Some(set) = summary.outs.get(p).and_then(|o| o.get(j as usize)) else {
-                        continue;
-                    };
-                    for (word, bits) in set.iter().enumerate() {
-                        let mut bits = *bits;
-                        while bits != 0 {
-                            let low = bits.trailing_zeros();
-                            bits &= bits - 1;
-                            let idx = u32::try_from(word * 64).unwrap_or(u32::MAX) + low;
-                            let port = summary.in_off.partition_point(|o| *o <= idx) - 1;
-                            let Some(a) = args.get(port) else { continue };
-                            if let Some(t) = b.bit(*a, idx - summary.in_off[port]) {
-                                b.edge(base + j, t)?;
-                            }
-                        }
+            // The result bit node of output bit `o` of the callee.
+            let out_bit = |b: &Builder<'_>, o: u32| {
+                let port = summary
+                    .out_off
+                    .partition_point(|x| *x <= o)
+                    .checked_sub(1)?;
+                let r = *results.get(port)?;
+                let (base, w) = b.result_bits(r)?;
+                let j = o - summary.out_off[port];
+                (j < w).then_some(base + j)
+            };
+            for class in &summary.classes {
+                let readers: Vec<u32> = class.outs.iter().filter_map(|o| out_bit(b, *o)).collect();
+                let mut read = Vec::new();
+                for i in &class.members {
+                    let port = summary.in_off.partition_point(|x| *x <= *i) - 1;
+                    if let Some(a) = args.get(port)
+                        && let Some(t) = b.bit(*a, *i - summary.in_off[port])
+                    {
+                        read.push(t);
                     }
+                }
+                if readers.is_empty() || read.is_empty() {
+                    continue;
+                }
+                let class_node = b.node()?;
+                for t in read {
+                    b.edge(class_node, t)?;
+                }
+                for r in readers {
+                    b.edge(r, class_node)?;
                 }
             }
         }
         _ => all_rule = true,
     }
-    let _ = m;
     if all_rule || !equal_ok(kind, equal) {
         // The widths break the rule of the row, or the op reads every bit.
         let mut readers = Vec::new();
@@ -541,8 +568,9 @@ fn build(
     ir: &WordIr,
     m: WModuleId,
     only: Option<&BTreeSet<u32>>,
-    summary_of: &mut dyn FnMut(WModuleId) -> Result<Rc<Summary>, Fail>,
-) -> Result<BitGraph, Fail> {
+    bounds: Bounds,
+    summary_of: &mut dyn FnMut(WModuleId) -> Result<Rc<Summary>, Over>,
+) -> Result<BitGraph, Over> {
     let ops = ir.ops_of(m);
     let mut base = BTreeMap::new();
     let mut total = 0usize;
@@ -551,15 +579,16 @@ fn build(
             if only.is_some_and(|s| !s.contains(&v)) {
                 continue;
             }
-            base.insert(v, u32::try_from(total).map_err(|_| Fail::Bound("nodes"))?);
+            base.insert(v, u32::try_from(total).map_err(|_| Over("nodes"))?);
             total += ir.value_width(ValueId::new(v)) as usize;
-            if total > MAX_NODES {
-                return Err(Fail::Bound("nodes"));
+            if total > bounds.nodes {
+                return Err(Over("nodes"));
             }
         }
     }
     let mut b = Builder {
         ir,
+        bounds,
         g: BitGraph {
             base,
             nodes: total,
@@ -571,7 +600,7 @@ fn build(
         if ir.op_results(*o).all(|r| !b.g.base.contains_key(&r)) {
             continue;
         }
-        op_edges(&mut b, m, *o, summary_of)?;
+        op_edges(&mut b, *o, summary_of)?;
     }
     Ok(b.g)
 }
@@ -629,23 +658,89 @@ fn value_of(g: &BitGraph, node: u32) -> Option<u32> {
         .map(|(v, _)| *v)
 }
 
+/// The edges `(reader, read)` of a graph, grouped by reader: `start[n]..start[n+1]`
+/// indexes `targets` for node `n`.
+fn by_reader(g: &BitGraph) -> (Vec<u32>, Vec<u32>) {
+    let mut start = vec![0u32; g.nodes + 1];
+    for &(a, _) in &g.edges {
+        start[a as usize + 1] += 1;
+    }
+    for i in 0..g.nodes {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut targets = vec![0u32; g.edges.len()];
+    for &(a, t) in &g.edges {
+        let at = &mut fill[a as usize];
+        targets[*at as usize] = t;
+        *at += 1;
+    }
+    (start, targets)
+}
+
+/// Groups the input bits by the output bits that they reach: the bit sets
+/// `out_sets` (one per output bit, over `total_in` input bits) become classes.
+fn classes_of(
+    out_sets: &[Vec<u64>],
+    total_in: u32,
+    fixed: usize,
+    bounds: Bounds,
+) -> Result<Vec<Class>, Over> {
+    let mut columns: Vec<Vec<u32>> = vec![Vec::new(); total_in as usize];
+    let mut entries = 0usize;
+    for (o, set) in out_sets.iter().enumerate() {
+        let o = u32::try_from(o).map_err(|_| Over("summary words"))?;
+        for (word, bits) in set.iter().enumerate() {
+            let mut bits = *bits;
+            while bits != 0 {
+                let low = bits.trailing_zeros();
+                bits &= bits - 1;
+                let i = word * 64 + low as usize;
+                entries += 1;
+                // Two numbers to a word.
+                if fixed.saturating_add(entries.div_ceil(2)) > bounds.words {
+                    return Err(Over("summary words"));
+                }
+                if let Some(c) = columns.get_mut(i) {
+                    c.push(o);
+                }
+            }
+        }
+    }
+    let mut groups: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+    for (i, column) in columns.into_iter().enumerate() {
+        if !column.is_empty() {
+            let i = u32::try_from(i).map_err(|_| Over("summary words"))?;
+            groups.entry(column).or_default().push(i);
+        }
+    }
+    let mut classes: Vec<Class> = groups
+        .into_iter()
+        .map(|(outs, members)| Class { members, outs })
+        .collect();
+    classes.sort_by_key(|c| c.members[0]);
+    Ok(classes)
+}
+
 struct Checker<'a> {
     ir: &'a WordIr,
-    memo: BTreeMap<WModuleId, Result<Rc<Summary>, &'static str>>,
+    bounds: Bounds,
+    memo: BTreeMap<WModuleId, Result<Rc<Summary>, Over>>,
 }
 
 impl Checker<'_> {
-    fn summary(&mut self, c: WModuleId) -> Result<Rc<Summary>, Fail> {
+    fn summary(&mut self, c: WModuleId) -> Result<Rc<Summary>, Over> {
         if let Some(r) = self.memo.get(&c) {
-            return r.clone().map_err(Fail::Bound);
+            return r.clone();
         }
         let r = self.compute_summary(c);
         self.memo.insert(c, r.clone());
-        r.map_err(Fail::Bound)
+        r
     }
 
-    fn compute_summary(&mut self, module: WModuleId) -> Result<Rc<Summary>, &'static str> {
+    fn compute_summary(&mut self, module: WModuleId) -> Result<Rc<Summary>, Over> {
         let ir = self.ir;
+        let bounds = self.bounds;
         let mut in_off = Vec::new();
         let mut total_in = 0u32;
         let mut in_val: BTreeMap<u32, u32> = BTreeMap::new();
@@ -659,18 +754,30 @@ impl Checker<'_> {
         }
         let words = (total_in as usize).div_ceil(64).max(1);
         let outputs = ports(ir, module, OpKind::Output);
-        let mut outs = Vec::new();
-        let mut used = 0usize;
-        if ir.is_library(module) {
-            for o in &outputs {
-                let width = ir
-                    .op_results(*o)
+        let out_width = |o: &OpId| -> u32 {
+            if ir.is_library(module) {
+                ir.op_results(*o)
                     .next()
-                    .map_or(0, |r| ir.value_width(ValueId::new(r)));
-                used = used.saturating_add(width as usize * words);
-                if used > MAX_SUMMARY_WORDS {
-                    return Err("summary words");
-                }
+                    .map_or(0, |r| ir.value_width(ValueId::new(r)))
+            } else {
+                ir.op_args(*o).first().map_or(0, |v| ir.value_width(*v))
+            }
+        };
+        let mut out_off = Vec::new();
+        let mut total_out = 0usize;
+        for o in &outputs {
+            out_off.push(u32::try_from(total_out).map_err(|_| Over("summary words"))?);
+            total_out += out_width(o) as usize;
+        }
+        // The bit sets of the output bits stay to the end.
+        let fixed = total_out.saturating_mul(words);
+        if fixed > bounds.words {
+            return Err(Over("summary words"));
+        }
+        let mut out_sets: Vec<Vec<u64>> = Vec::with_capacity(total_out);
+        if ir.is_library(module) {
+            // A library output reads every bit of the inputs that it lists.
+            for o in &outputs {
                 let mut set = vec![0u64; words];
                 for dep in ir.op_args(*o) {
                     if let Some(off) = in_val.get(&dep.raw()) {
@@ -680,67 +787,100 @@ impl Checker<'_> {
                         }
                     }
                 }
-                outs.push(vec![set; width as usize]);
+                for _ in 0..out_width(o) {
+                    out_sets.push(set.clone());
+                }
             }
-            return Ok(Rc::new(Summary { in_off, outs }));
+        } else {
+            out_sets = self.reach_of_outputs(module, &outputs, &in_val, words, total_out)?;
         }
+        let classes = classes_of(&out_sets, total_in, fixed, bounds)?;
+        Ok(Rc::new(Summary {
+            in_off,
+            out_off,
+            classes,
+        }))
+    }
+
+    /// The input bits that reach each output bit of a module with a body. A bit set stays only
+    /// while a node that reads it is still to come.
+    fn reach_of_outputs(
+        &mut self,
+        module: WModuleId,
+        outputs: &[OpId],
+        in_val: &BTreeMap<u32, u32>,
+        words: usize,
+        total_out: usize,
+    ) -> Result<Vec<Vec<u64>>, Over> {
+        let ir = self.ir;
+        let bounds = self.bounds;
         let graph = {
             let mut f = |callee: WModuleId| self.summary(callee);
-            build(ir, module, None, &mut f).map_err(|Fail::Bound(w)| w)?
+            build(ir, module, None, bounds, &mut f)?
         };
-        let order = bit_topo(&graph).map_err(|_| "cycle in a callee")?;
-        let cells = graph
-            .nodes
-            .checked_mul(words)
-            .filter(|c| *c <= MAX_SUMMARY_WORDS)
-            .ok_or("summary words")?;
-        let mut reach = vec![0u64; cells];
-        for (v, off) in &in_val {
-            let Some(base) = graph.base.get(v) else {
-                continue;
-            };
-            for k in 0..ir.value_width(ValueId::new(*v)) {
-                let node = (base + k) as usize;
-                let bit = (off + k) as usize;
-                reach[node * words + bit / 64] |= 1 << (bit % 64);
-            }
+        let order = bit_topo(&graph).map_err(|_| Over("a callee has a cycle"))?;
+        let (start, targets) = by_reader(&graph);
+        let mut left = vec![0u32; graph.nodes];
+        for &(_, t) in &graph.edges {
+            left[t as usize] += 1;
         }
-        let mut reads: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for &(a, t) in &graph.edges {
-            reads.entry(a).or_default().push(t);
-        }
-        for node in order {
-            let at = node as usize * words;
-            for dep in reads.get(&node).map_or(&[][..], Vec::as_slice) {
-                for k in 0..words {
-                    let w = reach[*dep as usize * words + k];
-                    reach[at + k] |= w;
+        let mut input_bit: BTreeMap<u32, u32> = BTreeMap::new();
+        for (v, off) in in_val {
+            if let Some(base) = graph.base.get(v) {
+                for k in 0..ir.value_width(ValueId::new(*v)) {
+                    input_bit.insert(base + k, off + k);
                 }
             }
         }
-        for o in &outputs {
+        // The output bits that each node stands for.
+        let mut pinned: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut at = 0usize;
+        for o in outputs {
             let Some(value) = ir.op_args(*o).first().copied() else {
-                outs.push(Vec::new());
                 continue;
             };
-            let width = ir.value_width(value) as usize;
-            used = used.saturating_add(width * words);
-            if used > MAX_SUMMARY_WORDS {
-                return Err("summary words");
-            }
             let base = graph.base.get(&value.raw()).copied();
-            let sets = (0..width)
-                .map(|j| match base {
-                    Some(b) => {
-                        let node = b as usize + j;
-                        reach[node * words..(node + 1) * words].to_vec()
-                    }
-                    None => vec![0u64; words],
-                })
-                .collect();
-            outs.push(sets);
+            for j in 0..ir.value_width(value) {
+                if let Some(b) = base {
+                    pinned.entry(b + j).or_default().push(at);
+                }
+                at += 1;
+            }
         }
-        Ok(Rc::new(Summary { in_off, outs }))
+        let fixed = total_out.saturating_mul(words);
+        let mut out_sets: Vec<Vec<u64>> = vec![vec![0u64; words]; total_out];
+        let mut live: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+        for node in order {
+            let mut set = vec![0u64; words];
+            if let Some(bit) = input_bit.get(&node) {
+                set[*bit as usize / 64] |= 1 << (bit % 64);
+            }
+            let (lo, hi) = (
+                start[node as usize] as usize,
+                start[node as usize + 1] as usize,
+            );
+            for &t in &targets[lo..hi] {
+                if let Some(src) = live.get(&t) {
+                    for (d, s) in set.iter_mut().zip(src) {
+                        *d |= *s;
+                    }
+                }
+                left[t as usize] -= 1;
+                if left[t as usize] == 0 {
+                    live.remove(&t);
+                }
+            }
+            for idx in pinned.get(&node).map_or(&[][..], Vec::as_slice) {
+                out_sets[*idx].clone_from(&set);
+            }
+            if left[node as usize] > 0 {
+                live.insert(node, set);
+                if fixed.saturating_add(live.len().saturating_mul(words)) > bounds.words {
+                    return Err(Over("summary words"));
+                }
+            }
+        }
+        Ok(out_sets)
     }
 
     fn check(&mut self, m: WModuleId) -> Result<(), Diagnostic> {
@@ -765,9 +905,10 @@ impl Checker<'_> {
             return Ok(());
         };
         let on_cycle = cyclic_values(&full, &left);
+        let bounds = self.bounds;
         let g = {
             let mut f = |callee: WModuleId| self.summary(callee);
-            build(ir, m, Some(&on_cycle), &mut f).map_err(|Fail::Bound(w)| bound(ir, m, w))?
+            build(ir, m, Some(&on_cycle), bounds, &mut f).map_err(|Over(w)| bound(ir, m, w))?
         };
         match bit_topo(&g) {
             Ok(_) => Ok(()),
@@ -787,10 +928,239 @@ impl Checker<'_> {
 ///
 /// `WRD0104` for each module with a cycle.
 pub(crate) fn check(ir: &WordIr, order: &[WModuleId]) -> Vec<Diagnostic> {
+    check_with(ir, order, BOUNDS)
+}
+
+/// [`check`] with other bounds.
+pub(crate) fn check_with(ir: &WordIr, order: &[WModuleId], bounds: Bounds) -> Vec<Diagnostic> {
     let mut c = Checker {
         ir,
+        bounds,
         memo: BTreeMap::new(),
     };
-    let _ = port_name;
     order.iter().filter_map(|m| c.check(*m).err()).collect()
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "test builders use short names"
+)]
+mod tests {
+    use super::*;
+    use crate::read_text;
+    use sc_word::OpSpec;
+
+    fn codes_of(d: &[Diagnostic]) -> Vec<&str> {
+        d.iter().map(|d| d.code().as_str()).collect()
+    }
+
+    fn module(ir: &WordIr, name: &str) -> WModuleId {
+        ir.modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == name)
+            .unwrap_or_else(|| panic!("no module {name}"))
+    }
+
+    fn first_of(ir: &WordIr, m: WModuleId, kind: OpKind) -> OpId {
+        ir.ops_of(m)
+            .into_iter()
+            .find(|o| ir.op_kind(*o) == kind)
+            .unwrap_or_else(|| panic!("no {kind:?}"))
+    }
+
+    fn result(ir: &WordIr, op: OpId) -> ValueId {
+        ValueId::new(ir.op_results(op).start)
+    }
+
+    /// `f` maps `a[3:0]` to `y = {a[hi], a[lo]}`. `top` feeds `y` back into the low bits of `a`.
+    fn two_class_ir(hi: u32, lo: u32) -> WordIr {
+        let text = format!(
+            "sc.word 1\nmodule \"f\" {{\n  %0 = input \"a\" : i4\n  %1 = slice %0, {hi} : i1\n  \
+             %2 = slice %0, {lo} : i1\n  %3 = concat %1, %2 : i2\n  output \"y\" %3\n}}\n\
+             module \"top\" {{\n  %0 = input \"x\" : i2\n  %1 = input \"w\" : i2\n  \
+             %2 = concat %0, %1 : i4\n  %3 = inst \"f\" \"u\" (%2) : i2\n  output \"o\" %3\n}}\n"
+        );
+        let mut ir = read_text(&text, "t.wir")
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+            .0;
+        let top = module(&ir, "top");
+        let concat = first_of(&ir, top, OpKind::Concat);
+        let inst = first_of(&ir, top, OpKind::Inst);
+        let y = result(&ir, inst);
+        ir.set_arg(concat, 1, y).unwrap_or_else(|d| panic!("{d:?}"));
+        ir
+    }
+
+    fn run(ir: &WordIr, bounds: Bounds) -> Vec<Diagnostic> {
+        let order = [module(ir, "f"), module(ir, "top")];
+        check_with(ir, &order, bounds)
+    }
+
+    #[test]
+    fn classes_keep_which_input_bit_reaches_which_output_bit() {
+        // y = {a[3], a[1]}: a[1] and a[3] reach different output bits. y[0] = a[1] = y[1] =
+        // a[3] = x[1] is no cycle.
+        let ir = two_class_ir(3, 1);
+        assert_eq!(codes_of(&run(&ir, BOUNDS)), Vec::<&str>::new());
+        // y = {a[0], a[1]}: y[1] = a[0] = y[0] = a[1] = y[1].
+        let ir = two_class_ir(0, 1);
+        let e = run(&ir, BOUNDS);
+        assert_eq!(codes_of(&e), ["WRD0104"]);
+        assert!(
+            e[0].message.contains("depends on itself"),
+            "{}",
+            e[0].message
+        );
+        // y = {a[1], a[1]}: one class of input bits reaches two output bits, and y[1] = a[1]
+        // closes the loop through the second.
+        let ir = two_class_ir(1, 1);
+        assert_eq!(codes_of(&run(&ir, BOUNDS)), ["WRD0104"]);
+    }
+
+    #[test]
+    fn classes_group_input_bits_with_the_same_outputs() {
+        let ir = two_class_ir(3, 1);
+        let mut c = Checker {
+            ir: &ir,
+            bounds: BOUNDS,
+            memo: BTreeMap::new(),
+        };
+        let s = c
+            .summary(module(&ir, "f"))
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        // Bit 1 reaches output bit 0, bit 3 reaches output bit 1, bits 0 and 2 reach none.
+        let classes: Vec<(&[u32], &[u32])> = s
+            .classes
+            .iter()
+            .map(|c| (c.members.as_slice(), c.outs.as_slice()))
+            .collect();
+        assert_eq!(classes, [(&[1][..], &[0][..]), (&[3][..], &[1][..])]);
+    }
+
+    /// Adds an op and returns its first value.
+    fn add(ir: &mut WordIr, m: WModuleId, spec: OpSpec<'_>) -> ValueId {
+        let op = ir
+            .add_op(m, spec, None, None)
+            .unwrap_or_else(|d| panic!("{d:?}"));
+        result(ir, op)
+    }
+
+    /// `big` holds 64 chained `not` ops over `a[4095:0]`; `top` feeds `y[4094+lo:lo]` back into
+    /// the low 4095 bits of the input of `big`.
+    fn big_ir(lo: u32) -> WordIr {
+        let mut ir = WordIr::new();
+        let big = ir.add_module("big").unwrap_or_else(|d| panic!("{d:?}"));
+        let mut v = add(
+            &mut ir,
+            big,
+            OpSpec::Input {
+                name: "a",
+                width: 4096,
+            },
+        );
+        for _ in 0..64 {
+            let spec = OpSpec::Nary {
+                kind: OpKind::Not,
+                args: &[v],
+            };
+            v = add(&mut ir, big, spec);
+        }
+        let out = OpSpec::Output {
+            name: "y",
+            value: v,
+        };
+        add(&mut ir, big, out);
+        let top = ir.add_module("top").unwrap_or_else(|d| panic!("{d:?}"));
+        let input = |name, width| OpSpec::Input { name, width };
+        let x = add(&mut ir, top, input("x", 1));
+        let z = add(&mut ir, top, input("z", 4095));
+        let cat = OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[x, z],
+        };
+        let c = add(&mut ir, top, cat);
+        let concat = ir.value_op(c);
+        let inst = OpSpec::Inst {
+            callee: big,
+            name: "u",
+            args: &[c],
+        };
+        let y = add(&mut ir, top, inst);
+        let slice = OpSpec::Slice {
+            a: y,
+            low: lo,
+            width: 4095,
+        };
+        let s = add(&mut ir, top, slice);
+        ir.set_arg(concat, 1, s).unwrap_or_else(|d| panic!("{d:?}"));
+        ir
+    }
+
+    #[test]
+    fn a_big_callee_with_many_inputs_is_inside_the_bounds() {
+        // 4096 input bits and about 266 000 nodes: a summary that kept one bit set of 64 words
+        // for every node would need 17 million words and be refused by a bound of 2^24 words.
+        // The live bit sets of the sweep and the classes stay far below 2^26.
+        let ir = big_ir(1);
+        let order = [module(&ir, "big"), module(&ir, "top")];
+        assert_eq!(codes_of(&check(&ir, &order)), Vec::<&str>::new());
+        // A bit set is dropped when its last reader is done: 2^22 words are enough, where
+        // all the sets together would need 17 million.
+        let tight = Bounds {
+            words: 1 << 22,
+            ..BOUNDS
+        };
+        assert_eq!(
+            codes_of(&check_with(&ir, &order, tight)),
+            Vec::<&str>::new()
+        );
+        // The same callee with the slice at 0: z[i] = y[i] = a[i] = z[i].
+        let ir = big_ir(0);
+        let order = [module(&ir, "big"), module(&ir, "top")];
+        let e = check(&ir, &order);
+        assert_eq!(codes_of(&e), ["WRD0104"]);
+        assert!(
+            e[0].message.contains("depends on itself"),
+            "{}",
+            e[0].message
+        );
+    }
+
+    #[test]
+    fn a_bound_is_reported_as_a_cycle_with_its_name() {
+        let ir = big_ir(1);
+        let order = [module(&ir, "big"), module(&ir, "top")];
+        for (bounds, name) in [
+            (
+                Bounds {
+                    words: 1000,
+                    ..BOUNDS
+                },
+                "summary words",
+            ),
+            (
+                Bounds {
+                    nodes: 100_000,
+                    ..BOUNDS
+                },
+                "nodes",
+            ),
+            (
+                Bounds {
+                    edges: 100_000,
+                    ..BOUNDS
+                },
+                "edges",
+            ),
+        ] {
+            let e = check_with(&ir, &order, bounds);
+            assert_eq!(codes_of(&e), ["WRD0104"], "{name}");
+            assert!(
+                e[0].message.contains(&format!("({name})")),
+                "{name}: {}",
+                e[0].message
+            );
+        }
+    }
 }

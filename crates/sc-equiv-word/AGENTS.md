@@ -12,6 +12,15 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 - Two checks enforce it in `cargo xtask layers` (part of `cargo xtask ci`): the dependency closure of every `sc-equiv*` crate, dev-dependencies of the crate itself included, and a scan of the sources, tests, benches, examples and `Cargo.toml` of these crates (comments and strings too) for any `sc_` path, `sc-` name or `crates/sc-` path outside the allowed set, and for `include!` or `#[path]` that leave the crate.
 - Do not name a forbidden crate in a comment or a string either: the source scan reads those too.
 
+## Mapping
+
+- `to_model` returns a `Verified` model: the verifier of the model has accepted it. Tests that need the mapping before the verifier use the private `map_ir` (unit tests in `src/to_model.rs`).
+- A Word latch becomes a model `Latch` with a high enable. The decision on latches belongs to Task 18.
+- Selects are emitted as `Mux` with the condition form.
+- Register flags and the predicate of an `icmp` are read with `WordIr::reg_shape` and `WordIr::icmp_pred` of `sc-word`, not from the attribute words. A shape the verifier of the Word IR would refuse is `EQV0216`.
+- `cycles.rs` follows the bounds of the format page; `Bounds` is a parameter so tests can use small ones.
+- `read_text` takes a database transaction because the reader of `sc-word` creates the `dp_region` rows in one; it is never committed.
+
 ## Tests
 
 - `nix develop -c cargo nextest run -p sc-equiv-word`

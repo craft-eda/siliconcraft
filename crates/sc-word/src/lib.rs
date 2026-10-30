@@ -28,7 +28,7 @@ pub use eval::{
 };
 pub use ext::{WORD, WORD_GOLDEN};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-pub use ir::{Role, WordIr};
+pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use seqname::{Overlaps, bit_count, bit_names, overlap};

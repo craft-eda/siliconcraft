@@ -9,4 +9,4 @@ mod to_model;
 
 pub use read::read_text;
 pub use sc_equiv_model as model;
-pub use to_model::{Mapped, to_model};
+pub use to_model::{Verified, to_model};

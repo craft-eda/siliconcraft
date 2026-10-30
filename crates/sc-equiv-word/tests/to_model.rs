@@ -3,16 +3,21 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
     reason = "test code: a failed unwrap is the failure, and the builders use short names"
 )]
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Severity};
-use sc_equiv_model::ir::{Bit4, Bits4, Dir, InstTarget, Level, Model, Module, Op, SigId};
-use sc_equiv_model::verify::verify;
-use sc_equiv_word::codes::{EQV0211, EQV0212, EQV0213};
-use sc_equiv_word::{Mapped, read_text, to_model};
+use sc_equiv_model::ir::{
+    Bit4, Bits4, Dir, InstTarget, Level, Model, Module, ModuleId, Op, Reg, SigId,
+};
+use sc_equiv_word::codes::{EQV0212, EQV0213};
+use sc_equiv_word::{Verified, read_text, to_model};
 use sc_word::codes::{WRD0104, WRD0114, WRD0121};
 use sc_word::{OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -22,65 +27,197 @@ fn parse(text: &str) -> WordIr {
         .0
 }
 
-fn map(text: &str, top: &str) -> Mapped {
-    let m = to_model(&parse(text), top).unwrap_or_else(|d| panic!("{d:#?}"));
-    if let Err(d) = verify(&m.model) {
-        panic!("the model does not verify: {d:#?}");
-    }
-    m
+/// Maps a text; `to_model` has run the verifier of the model.
+fn map(text: &str, top: &str) -> Verified {
+    to_model(&parse(text), top).unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
-fn top_module(m: &Mapped) -> &Module {
-    &m.model.modules[m.model.top.index()]
+fn top_module(m: &Verified) -> &Module {
+    &m.model().modules[m.model().top.index()]
 }
 
 fn codes(d: &[Diagnostic]) -> Vec<&str> {
     d.iter().map(|d| d.code().as_str()).collect()
 }
 
-// ---- a small evaluator of the nodes the mapping builds -----------------------------------
+// ---- an evaluator of the nodes the mapping builds ----------------------------------------------
+//
+// It covers every op the mapping emits, follows module instances and takes the values of the
+// registers and latches from `state`. A library cell is not evaluated.
 
-struct Eval<'a> {
-    m: &'a Module,
-    inputs: BTreeMap<&'a str, u64>,
-    free: u64,
-    memo: BTreeMap<SigId, u64>,
+const MAX_WIDTH: u32 = 128;
+
+fn mask(w: u32) -> u128 {
+    if w >= MAX_WIDTH {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    }
 }
 
-impl Eval<'_> {
-    fn mask(&self, s: SigId) -> u64 {
-        let w = self.m.sigs[s.index()].width;
-        if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
+fn signed(v: u128, w: u32) -> i128 {
+    if w < MAX_WIDTH && v >> (w - 1) & 1 == 1 {
+        (v | !mask(w)) as i128
+    } else {
+        v as i128
+    }
+}
+
+struct Interp<'a> {
+    model: &'a Model,
+    /// The value of every free node.
+    free: u128,
+}
+
+struct Ctx<'a> {
+    m: &'a Module,
+    id: ModuleId,
+    inputs: &'a BTreeMap<String, u128>,
+    state: &'a BTreeMap<(ModuleId, SigId), u128>,
+    memo: BTreeMap<SigId, u128>,
+    insts: BTreeMap<usize, BTreeMap<String, u128>>,
+}
+
+impl Interp<'_> {
+    fn run(
+        &self,
+        id: ModuleId,
+        inputs: &BTreeMap<String, u128>,
+        state: &BTreeMap<(ModuleId, SigId), u128>,
+    ) -> BTreeMap<String, u128> {
+        let m = &self.model.modules[id.index()];
+        let mut cx = Ctx {
+            m,
+            id,
+            inputs,
+            state,
+            memo: BTreeMap::new(),
+            insts: BTreeMap::new(),
+        };
+        m.ports
+            .iter()
+            .filter(|p| p.dir == Dir::Out)
+            .map(|p| (p.name.to_string(), self.get(&mut cx, p.sig)))
+            .collect()
     }
 
-    fn get(&mut self, s: SigId) -> u64 {
-        if let Some(v) = self.memo.get(&s) {
+    fn get(&self, cx: &mut Ctx<'_>, s: SigId) -> u128 {
+        if let Some(v) = cx.memo.get(&s) {
             return *v;
         }
-        let v = self.compute(s) & self.mask(s);
-        self.memo.insert(s, v);
+        let w = cx.m.sigs[s.index()].width;
+        let v = self.compute(cx, s) & mask(w);
+        cx.memo.insert(s, v);
         v
     }
 
-    fn compute(&mut self, s: SigId) -> u64 {
-        if let Some(p) = self.m.ports.iter().find(|p| p.dir == Dir::In && p.sig == s) {
-            return self.inputs[p.name.to_string().as_str()];
+    fn compute(&self, cx: &mut Ctx<'_>, s: SigId) -> u128 {
+        let m = cx.m;
+        if let Some(p) = m.ports.iter().find(|p| p.dir == Dir::In && p.sig == s) {
+            return cx.inputs[p.name.to_string().as_str()];
         }
-        let node = self.m.nodes.iter().find(|n| n.out == s).unwrap().clone();
-        let a: Vec<u64> = node.args.iter().map(|x| self.get(*x)).collect();
-        match node.op {
+        if let Some(v) = cx.state.get(&(cx.id, s)) {
+            return *v;
+        }
+        if let Some(i) = m
+            .insts
+            .iter()
+            .position(|i| i.conns.iter().any(|c| c.dir == Dir::Out && c.sig == s))
+        {
+            let InstTarget::Module(callee) = m.insts[i].target else {
+                panic!("a library cell is not evaluated");
+            };
+            if !cx.insts.contains_key(&i) {
+                let mut inputs = BTreeMap::new();
+                for c in m.insts[i].conns.iter().filter(|c| c.dir == Dir::In) {
+                    inputs.insert(c.port.clone(), self.get(cx, c.sig));
+                }
+                let out = self.run(callee, &inputs, cx.state);
+                cx.insts.insert(i, out);
+            }
+            let c = m.insts[i]
+                .conns
+                .iter()
+                .find(|c| c.dir == Dir::Out && c.sig == s)
+                .unwrap();
+            return cx.insts[&i][&c.port];
+        }
+        let node = m.nodes.iter().find(|n| n.out == s).unwrap();
+        let widths: Vec<u32> = node.args.iter().map(|x| m.sigs[x.index()].width).collect();
+        let a: Vec<u128> = node.args.iter().map(|x| self.get(cx, *x)).collect();
+        let w = m.sigs[s.index()].width;
+        let cmp = |signed_cmp: bool| {
+            if signed_cmp {
+                signed(a[0], widths[0]).cmp(&signed(a[1], widths[1]))
+            } else {
+                a[0].cmp(&a[1])
+            }
+        };
+        match &node.op {
             Op::Const(b) => b
                 .bits()
                 .iter()
                 .enumerate()
-                .map(|(i, x)| u64::from(*x == Bit4::One) << i)
+                .map(|(i, x)| u128::from(*x == Bit4::One) << i)
                 .sum(),
             Op::Free => self.free,
-            Op::RedOr => u64::from(a[0] != 0),
-            Op::Eq => u64::from(a[0] == a[1]),
+            Op::Not => !a[0],
+            Op::And => a[0] & a[1],
             Op::Or => a[0] | a[1],
+            Op::Xor => a[0] ^ a[1],
+            Op::RedAnd => u128::from(a[0] == mask(widths[0])),
+            Op::RedOr => u128::from(a[0] != 0),
+            Op::RedXor => u128::from(a[0].count_ones() % 2),
+            Op::Add => a[0].wrapping_add(a[1]),
+            Op::Sub => a[0].wrapping_sub(a[1]),
+            Op::Neg => a[0].wrapping_neg(),
+            Op::Mul => a[0].wrapping_mul(a[1]),
             Op::Div { signed: false } => a[0].checked_div(a[1]).unwrap_or(0),
             Op::Mod { signed: false } => a[0].checked_rem(a[1]).unwrap_or(0),
+            Op::Div { signed: true } => signed(a[0], w)
+                .checked_div(signed(a[1], w))
+                .unwrap_or_else(|| signed(a[0], w).wrapping_neg())
+                as u128,
+            Op::Mod { signed: true } => {
+                signed(a[0], w).checked_rem(signed(a[1], w)).unwrap_or(0) as u128
+            }
+            Op::Lt { signed } => u128::from(cmp(*signed).is_lt()),
+            Op::Le { signed } => u128::from(cmp(*signed).is_le()),
+            Op::Gt { signed } => u128::from(cmp(*signed).is_gt()),
+            Op::Ge { signed } => u128::from(cmp(*signed).is_ge()),
+            Op::Eq => u128::from(a[0] == a[1]),
+            Op::Ne => u128::from(a[0] != a[1]),
+            Op::Shl => {
+                if a[1] >= u128::from(w) {
+                    0
+                } else {
+                    a[0] << a[1]
+                }
+            }
+            Op::Shr => {
+                if a[1] >= u128::from(w) {
+                    0
+                } else {
+                    a[0] >> a[1]
+                }
+            }
+            Op::AShr => {
+                let sh = a[1].min(u128::from(w) - 1) as u32;
+                (signed(a[0], w) >> sh) as u128
+            }
+            Op::Concat => a
+                .iter()
+                .zip(&widths)
+                .fold(0u128, |acc, (v, vw)| (acc << vw) | v),
+            Op::Repl(n) => (0..*n).fold(0u128, |acc, _| (acc << widths[0]) | a[0]),
+            Op::Slice { lo, .. } => a[0] >> lo,
+            Op::Ext { signed: sext, .. } => {
+                if *sext {
+                    signed(a[0], widths[0]) as u128
+                } else {
+                    a[0]
+                }
+            }
             Op::Mux { .. } => {
                 if a[0] == 1 {
                     a[1]
@@ -93,19 +230,17 @@ impl Eval<'_> {
     }
 }
 
-fn eval_out(m: &Module, out: &str, inputs: &[(&str, u64)], free: u64) -> u64 {
-    let port = m
-        .ports
-        .iter()
-        .find(|p| p.dir == Dir::Out && p.name.to_string() == out)
-        .unwrap();
-    let mut e = Eval {
-        m,
-        inputs: inputs.iter().copied().collect(),
+fn eval_all(m: &Verified, inputs: &[(&str, u128)], free: u128) -> BTreeMap<String, u128> {
+    let ins = inputs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    let i = Interp {
+        model: m.model(),
         free,
-        memo: BTreeMap::new(),
     };
-    e.get(port.sig)
+    i.run(m.model().top, &ins, &BTreeMap::new())
+}
+
+fn eval_out(m: &Verified, out: &str, inputs: &[(&str, u128)], free: u128) -> u128 {
+    eval_all(m, inputs, free)[out]
 }
 
 // ---- free values ---------------------------------------------------------------------------
@@ -133,62 +268,94 @@ fn div_text(op: &str) -> String {
 #[test]
 fn div_by_zero_is_free() {
     for (op, f) in [
-        ("divu", (|a: u64, b: u64| a / b) as fn(u64, u64) -> u64),
+        ("divu", (|a: u128, b: u128| a / b) as fn(u128, u128) -> u128),
         ("modu", |a, b| a % b),
     ] {
         let m = map(&div_text(op), "top");
-        let t = top_module(&m);
         for free in [0x0a, 0x05] {
             // A nonzero divisor gives the quotient or remainder, whatever the free value is.
             assert_eq!(
-                eval_out(t, "y", &[("a", 100), ("b", 7)], free),
+                eval_out(&m, "y", &[("a", 100), ("b", 7)], free),
                 f(100, 7),
                 "{op}"
             );
             // A zero divisor gives the free value.
             assert_eq!(
-                eval_out(t, "y", &[("a", 100), ("b", 0)], free),
+                eval_out(&m, "y", &[("a", 100), ("b", 0)], free),
                 free,
                 "{op} by zero"
             );
         }
     }
-    // The signed forms keep their signedness.
-    for (op, signed_div) in [("divs", true), ("mods", false)] {
+    // The signed forms: the page example values, and the free value for a zero divisor.
+    for (op, a, b, want) in [
+        ("divs", 0xf9, 0x02, 0xfd),
+        ("mods", 0xf9, 0x02, 0xff),
+        ("divs", 0x80, 0xff, 0x80),
+        ("mods", 0x80, 0xff, 0x00),
+        ("divs", 0xf9, 0xfe, 0x03),
+        ("mods", 0xf9, 0xfe, 0xff),
+    ] {
         let m = map(&div_text(op), "top");
-        let has = top_module(&m).nodes.iter().any(|n| {
-            if signed_div {
-                n.op == Op::Div { signed: true }
-            } else {
-                n.op == Op::Mod { signed: true }
-            }
-        });
-        assert!(has, "{op}");
+        assert_eq!(eval_out(&m, "y", &[("a", a), ("b", b)], 0x11), want, "{op}");
+        assert_eq!(
+            eval_out(&m, "y", &[("a", a), ("b", 0)], 0x11),
+            0x11,
+            "{op}/0"
+        );
     }
+}
+
+fn onehot_text(n: usize) -> String {
+    let inputs: String = (0..n)
+        .map(|i| format!("  %{} = input \"d{i}\" : i4\n", i + 1))
+        .collect::<Vec<_>>()
+        .concat();
+    let list: Vec<String> = (0..n).map(|i| format!("%{}", i + 1)).collect();
+    format!(
+        "sc.word 1\nmodule \"top\" {{\n  %0 = input \"s\" : i{n}\n{inputs}  \
+         %{r} = onehot_mux %0, {list} : i4\n  output \"y\" %{r}\n}}\n",
+        r = n + 1,
+        list = list.join(", ")
+    )
 }
 
 #[test]
 fn onehot_off_is_free() {
-    let m = map(
-        "sc.word 1\nmodule \"top\" {\n  %0 = input \"s\" : i3\n  %1 = input \"d0\" : i4\n  \
-         %2 = input \"d1\" : i4\n  %3 = input \"d2\" : i4\n  %4 = onehot_mux %0, %1, %2, %3 : i4\n  \
-         output \"y\" %4\n}\n",
-        "top",
-    );
-    let t = top_module(&m);
-    let data = [("d0", 3), ("d1", 9), ("d2", 12)];
-    for s in 0u64..8 {
-        let inputs = [("s", s), data[0], data[1], data[2]];
-        let (a, b) = (
-            eval_out(t, "y", &inputs, 0x5),
-            eval_out(t, "y", &inputs, 0xa),
-        );
-        if s.is_power_of_two() {
-            let i = s.trailing_zeros() as usize;
-            assert_eq!((a, b), (data[i].1, data[i].1), "s={s:03b}");
-        } else {
-            assert_eq!((a, b), (0x5, 0xa), "s={s:03b} is not one-hot");
+    for n in [2usize, 3, 5] {
+        let m = map(&onehot_text(n), "top");
+        let data: Vec<(String, u128)> = (0..n)
+            .map(|i| (format!("d{i}"), (3 + 5 * i as u128) & 15))
+            .collect();
+        for s in 0u128..(1 << n) {
+            let mut inputs: Vec<(&str, u128)> = vec![("s", s)];
+            inputs.extend(data.iter().map(|(k, v)| (k.as_str(), *v)));
+            let (a, b) = (
+                eval_out(&m, "y", &inputs, 0x5),
+                eval_out(&m, "y", &inputs, 0xa),
+            );
+            if s.is_power_of_two() {
+                let i = s.trailing_zeros() as usize;
+                assert_eq!((a, b), (data[i].1, data[i].1), "n={n} s={s:b}");
+            } else {
+                assert_eq!((a, b), (0x5, 0xa), "n={n} s={s:b} is not one-hot");
+            }
         }
+    }
+}
+
+#[test]
+fn onehot_nodes_grow_linearly() {
+    // A select of N bits used to need N constants of N bits. Now no constant is made, and the
+    // number of nodes is a small multiple of N.
+    for n in [16usize, 64, 256] {
+        let m = map(&onehot_text(n), "top");
+        let t = top_module(&m);
+        assert!(
+            t.nodes.iter().all(|x| !matches!(x.op, Op::Const(_))),
+            "n={n}"
+        );
+        assert!(t.nodes.len() <= 10 * n, "n={n}: {} nodes", t.nodes.len());
     }
 }
 
@@ -199,10 +366,9 @@ fn tristate_off_is_free() {
          %2 = tristate %0, %1 : i4\n  output \"y\" %2\n}\n",
         "top",
     );
-    let t = top_module(&m);
-    assert_eq!(eval_out(t, "y", &[("e", 1), ("d", 6)], 0xf), 6);
-    assert_eq!(eval_out(t, "y", &[("e", 0), ("d", 6)], 0xf), 0xf);
-    assert_eq!(eval_out(t, "y", &[("e", 0), ("d", 6)], 0x1), 0x1);
+    assert_eq!(eval_out(&m, "y", &[("e", 1), ("d", 6)], 0xf), 6);
+    assert_eq!(eval_out(&m, "y", &[("e", 0), ("d", 6)], 0xf), 0xf);
+    assert_eq!(eval_out(&m, "y", &[("e", 0), ("d", 6)], 0x1), 0x1);
 }
 
 // ---- registers -----------------------------------------------------------------------------
@@ -216,12 +382,65 @@ fn reg_text(name: &str, width: u32, tail: &str) -> String {
     )
 }
 
+/// The next state of a register by the rule of the model: a reset that is active loads its
+/// value, else the register holds without an enable.
+fn next_state(m: &Verified, reg: &Reg, inputs: &[(&str, u128)], q: u128) -> u128 {
+    let ins: BTreeMap<String, u128> = inputs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    let i = Interp {
+        model: m.model(),
+        free: 0,
+    };
+    let id = m.model().top;
+    let module = &m.model().modules[id.index()];
+    let state = BTreeMap::new();
+    let mut cx = Ctx {
+        m: module,
+        id,
+        inputs: &ins,
+        state: &state,
+        memo: BTreeMap::new(),
+        insts: BTreeMap::new(),
+    };
+    let value = |bits: &Bits4| {
+        bits.bits()
+            .iter()
+            .enumerate()
+            .map(|(k, x)| u128::from(*x == Bit4::One) << k)
+            .sum::<u128>()
+    };
+    if let Some((r, level, bits)) = &reg.async_rst {
+        assert_eq!(*level, Level::High);
+        if i.get(&mut cx, *r) == 1 {
+            return value(bits);
+        }
+    }
+    if let Some((r, bits)) = &reg.sync_rst
+        && i.get(&mut cx, *r) == 1
+    {
+        return value(bits);
+    }
+    match reg.en {
+        Some(e) if i.get(&mut cx, e) == 0 => q,
+        _ => i.get(&mut cx, reg.d),
+    }
+}
+
 #[test]
 fn unreset_reg_is_free_at_start() {
     let m = map(&reg_text("q[3:0]", 4, ""), "top");
     let r = &top_module(&m).regs[0];
     assert_eq!(r.init, None);
     assert!(r.sync_rst.is_none() && r.async_rst.is_none() && r.en.is_none());
+    // Without an enable and a reset the register loads `d`.
+    assert_eq!(
+        next_state(
+            &m,
+            r,
+            &[("clk", 0), ("d", 9), ("r", 1), ("e", 0), ("v", 4)],
+            3
+        ),
+        9
+    );
 }
 
 #[test]
@@ -237,51 +456,65 @@ fn async_reset_constant_maps() {
 }
 
 #[test]
+fn enable_with_async_reset_next_state() {
+    let m = map(&reg_text("q[3:0]", 4, " en %3 rst async %2, %5"), "top");
+    let reg = &top_module(&m).regs[0];
+    let ins = |r: u128, e: u128| [("clk", 0), ("d", 9), ("r", r), ("e", e), ("v", 4)];
+    // (reset, enable) -> next state, with the register at 3 and `d` at 9; the reset value is 1.
+    for ((r, e), want) in [((0, 0), 3), ((0, 1), 9), ((1, 0), 1), ((1, 1), 1)] {
+        assert_eq!(next_state(&m, reg, &ins(r, e), 3), want, "r={r} e={e}");
+    }
+    assert_eq!(reg.en, Some(port_sig(top_module(&m), "e")));
+}
+
+#[test]
+fn sync_reset_constant_without_enable_next_state() {
+    let m = map(&reg_text("q[3:0]", 4, " rst sync %2, %5"), "top");
+    let t = top_module(&m);
+    let reg = &t.regs[0];
+    assert_eq!(reg.sync_rst.clone().unwrap().1, Bits4::from_u64(4, 1));
+    assert_eq!(reg.en, None);
+    let ins = |r: u128| [("clk", 0), ("d", 9), ("r", r), ("e", 0), ("v", 4)];
+    assert_eq!(next_state(&m, reg, &ins(1), 3), 1);
+    assert_eq!(next_state(&m, reg, &ins(0), 3), 9);
+}
+
+#[test]
 fn sync_reset_constant_and_enable() {
     let m = map(&reg_text("q[3:0]", 4, " en %3 rst sync %2, %5"), "top");
     let t = top_module(&m);
     let reg = &t.regs[0];
     assert_eq!(reg.sync_rst.clone().unwrap().1, Bits4::from_u64(4, 1));
-    let e = t.ports.iter().find(|p| p.name.to_string() == "e").unwrap();
-    assert_eq!(reg.en, Some(e.sig));
+    assert_eq!(reg.en, Some(port_sig(t, "e")));
+    let ins = |r: u128, e: u128| [("clk", 0), ("d", 9), ("r", r), ("e", e), ("v", 4)];
+    for ((r, e), want) in [((0, 0), 3), ((0, 1), 9), ((1, 0), 1), ((1, 1), 1)] {
+        assert_eq!(next_state(&m, reg, &ins(r, e), 3), want, "r={r} e={e}");
+    }
+}
+
+fn port_sig(t: &Module, name: &str) -> SigId {
+    t.ports
+        .iter()
+        .find(|p| p.name.to_string() == name)
+        .unwrap()
+        .sig
 }
 
 #[test]
 fn sync_reset_non_constant_goes_into_d() {
     let m = map(&reg_text("q[3:0]", 4, " rst sync %2, %4"), "top");
-    let t = top_module(&m);
-    let reg = &t.regs[0];
+    let reg = &top_module(&m).regs[0];
     assert!(reg.sync_rst.is_none());
     assert_eq!(reg.en, None);
-    let ins = [("clk", 0), ("d", 3), ("v", 9)];
-    let eval = |r: u64| {
-        let mut e = Eval {
-            m: t,
-            inputs: ins.iter().copied().chain([("r", r), ("e", 0)]).collect(),
-            free: 0,
-            memo: BTreeMap::new(),
-        };
-        e.get(reg.d)
-    };
-    assert_eq!(eval(1), 9);
-    assert_eq!(eval(0), 3);
+    let ins = |r: u128, e: u128| [("clk", 0), ("d", 3), ("r", r), ("e", e), ("v", 9)];
+    assert_eq!(next_state(&m, reg, &ins(1, 0), 7), 9);
+    assert_eq!(next_state(&m, reg, &ins(0, 0), 7), 3);
     // With an enable the register loads when the reset or the enable is active.
     let m = map(&reg_text("q[3:0]", 4, " en %3 rst sync %2, %4"), "top");
-    let t = top_module(&m);
-    let en = t.regs[0].en.unwrap();
-    let eval_en = |r: u64, e: u64| {
-        let mut ev = Eval {
-            m: t,
-            inputs: ins.iter().copied().chain([("r", r), ("e", e)]).collect(),
-            free: 0,
-            memo: BTreeMap::new(),
-        };
-        ev.get(en)
-    };
-    assert_eq!(
-        [eval_en(0, 0), eval_en(0, 1), eval_en(1, 0), eval_en(1, 1)],
-        [0, 1, 1, 1]
-    );
+    let reg = &top_module(&m).regs[0];
+    for ((r, e), want) in [((0, 0), 7), ((0, 1), 3), ((1, 0), 9), ((1, 1), 9)] {
+        assert_eq!(next_state(&m, reg, &ins(r, e), 7), want, "r={r} e={e}");
+    }
 }
 
 // ---- names ---------------------------------------------------------------------------------
@@ -404,15 +637,14 @@ fn value(ir: &mut WordIr, m: WModuleId, spec: OpSpec<'_>) -> ValueId {
 fn unparsable_name_is_note_eqv0213() {
     let ir = built_reg(&[("q[x", 4)]);
     let m = to_model(&ir, "top").unwrap();
-    assert_eq!(codes(&m.notes), ["EQV0213"]);
-    let n = &m.notes[0];
+    assert_eq!(codes(m.notes()), ["EQV0213"]);
+    let n = &m.notes()[0];
     assert_eq!(n.code(), &EQV0213);
     assert_eq!(n.severity(), Severity::Note);
     assert!(n.message.contains("\"q[x\""), "{}", n.message);
     assert!(n.message.contains("\"top\""), "{}", n.message);
     // The register keeps no declared name and the model verifies.
     assert_eq!(top_module(&m).regs[0].name.0.len(), 0);
-    verify(&m.model).unwrap();
 }
 
 #[test]
@@ -432,10 +664,25 @@ fn register_name_bits_are_wrd0121() {
     assert!(e[0].message.contains("\"q[1]\""), "{}", e[0].message);
     // Disjoint names are fine.
     to_model(&built_reg(&[("q[1:0]", 2), ("q[3:2]", 2)]), "top").unwrap();
-    // An empty name.
-    let e = to_model(&built_reg(&[("", 2)]), "top").unwrap_err();
+    // An empty name, and an item or a piece with an empty identifier: the code does not depend
+    // on the words of the parser.
+    for empty in ["", "a,", ",a", "a..b", "[1:0]"] {
+        let e = to_model(&built_reg(&[(empty, 2)]), "top").unwrap_err();
+        assert_eq!(codes(&e), ["WRD0121"], "{empty:?}");
+        assert!(e[0].message.contains("empty"), "{}", e[0].message);
+    }
+}
+
+#[test]
+fn name_repeating_its_own_bit_is_wrd0121() {
+    // `q[0],q[0]` names two bits, with the same label.
+    let e = to_model(&built_reg(&[("q[0],q[0]", 2)]), "top").unwrap_err();
     assert_eq!(codes(&e), ["WRD0121"]);
-    assert!(e[0].message.contains("empty"), "{}", e[0].message);
+    assert!(e[0].message.contains("\"q[0]\""), "{}", e[0].message);
+    assert!(e[0].message.contains("more than once"), "{}", e[0].message);
+    // The same label in a vector.
+    let e = to_model(&built_reg(&[("q[1:0],q[1]", 3)]), "top").unwrap_err();
+    assert_eq!(codes(&e), ["WRD0121"]);
 }
 
 // ---- state and hierarchy ---------------------------------------------------------------------
@@ -448,33 +695,14 @@ fn word_clock_gate_maps_to_enable() {
         "top",
     );
     let t = top_module(&m);
-    let port = |n: &str| {
-        t.ports
-            .iter()
-            .find(|p| p.name.to_string() == n)
-            .unwrap()
-            .sig
-    };
     let g = &t.clock_gates[0];
-    assert_eq!(g.clk, port("clk"));
-    assert_eq!(g.en, port("en"));
-    assert_eq!(g.te, port("te"));
-    assert_eq!(g.gclk, port("gclk"));
-}
-
-#[test]
-fn word_clock_gate_te_enables() {
-    // The model gate opens on `en | te`: the test enable is its own operand, distinct from the
-    // enable, so a test enable alone opens it.
-    let m = map(
-        "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  \
-         %2 = input \"te\" : i1\n  %3 = clock_gate \"g\" %0, %1, %2 : i1\n  output \"gclk\" %3\n}\n",
-        "top",
-    );
-    let g = &top_module(&m).clock_gates[0];
+    assert_eq!(g.clk, port_sig(t, "clk"));
+    assert_eq!(g.en, port_sig(t, "en"));
+    assert_eq!(g.te, port_sig(t, "te"));
+    assert_eq!(g.gclk, port_sig(t, "gclk"));
+    // The test enable is its own operand, distinct from the enable.
     assert_ne!(g.en, g.te);
-    // The gate has one name per bit like a register; it parses as `g`.
-    assert_eq!(m.notes.len(), 0);
+    assert_eq!(m.notes().len(), 0);
 }
 
 const LIB: &str = "sc.word 1\nlibrary \"INVX1\" {\n  %0 = input \"A\" : i1\n  \
@@ -485,7 +713,7 @@ const LIB: &str = "sc.word 1\nlibrary \"INVX1\" {\n  %0 = input \"A\" : i1\n  \
 fn library_inst_is_blackbox() {
     let m = map(LIB, "top");
     // The library module has no model module.
-    assert_eq!(m.model.modules.len(), 1);
+    assert_eq!(m.model().modules.len(), 1);
     let inst = &top_module(&m).insts[0];
     assert_eq!(inst.name, "u0");
     assert_eq!(inst.target, InstTarget::Cell("INVX1".to_owned()));
@@ -499,31 +727,68 @@ fn library_inst_is_blackbox() {
 
 #[test]
 fn module_inst_keeps_hierarchy_and_reaches_only_used_modules() {
-    // `dead` holds a latch and is never instantiated: it is not mapped, so it is no error.
+    // `dead` is never instantiated: it is not mapped.
     let text = "sc.word 1\nmodule \"dead\" {\n  %0 = input \"e\" : i1\n  %1 = input \"d\" : i1\n  \
                 %2 = latch \"l\" %0, %1 : i1\n  output \"y\" %2\n}\nmodule \"sub\" {\n  \
                 %0 = input \"a\" : i1\n  %1 = not %0 : i1\n  output \"y\" %1\n}\nmodule \"top\" {\n  \
                 %0 = input \"a\" : i1\n  %1 = inst \"sub\" \"u\" (%0) : i1\n  output \"y\" %1\n}\n";
     let m = map(text, "top");
-    let names: Vec<&str> = m.model.modules.iter().map(|x| x.name.as_str()).collect();
+    let names: Vec<&str> = m.model().modules.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names, ["sub", "top"]);
     let inst = &top_module(&m).insts[0];
-    assert_eq!(
-        inst.target,
-        InstTarget::Module(sc_equiv_model::ir::ModuleId(0))
-    );
+    assert_eq!(inst.target, InstTarget::Module(ModuleId(0)));
     assert_eq!(inst.conns.len(), 2);
+    // The instance computes the inverse.
+    assert_eq!(eval_out(&m, "y", &[("a", 0)], 0), 1);
+    assert_eq!(eval_out(&m, "y", &[("a", 1)], 0), 0);
 }
 
 #[test]
-fn latch_is_eqv0211() {
-    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"e\" : i1\n  %1 = input \"d\" : i1\n  \
-                %2 = latch \"l\" %0, %1 : i1\n  output \"y\" %2\n}\n";
-    let e = to_model(&parse(text), "top").unwrap_err();
-    assert_eq!(codes(&e), ["EQV0211"]);
-    assert_eq!(e[0].code(), &EQV0211);
-    assert!(e[0].message.contains("latch \"l\""), "{}", e[0].message);
-    assert!(e[0].message.contains("\"top\""), "{}", e[0].message);
+fn latch_maps_to_a_high_enable_latch() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"e\" : i1\n  %1 = input \"d\" : i4\n  \
+                %2 = latch \"l[3:0]\" %0, %1 : i4\n  output \"y\" %2\n}\n";
+    let m = map(text, "top");
+    let t = top_module(&m);
+    assert_eq!(t.latches.len(), 1);
+    let l = &t.latches[0];
+    assert_eq!(l.en, port_sig(t, "e"));
+    assert_eq!(l.d, port_sig(t, "d"));
+    assert_eq!(l.q, port_sig(t, "y"));
+    assert_eq!(l.en_level, Level::High);
+    assert_eq!(l.name.width(), Some(4));
+    assert_eq!(l.name.bit(0), "l[0]");
+    assert_eq!(m.notes().len(), 0);
+    // A latch name outside the bit count is WRD0121 like a register name.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let e_in = value(
+        &mut ir,
+        m,
+        OpSpec::Input {
+            name: "e",
+            width: 1,
+        },
+    );
+    let d_in = value(
+        &mut ir,
+        m,
+        OpSpec::Input {
+            name: "d",
+            width: 4,
+        },
+    );
+    value(
+        &mut ir,
+        m,
+        OpSpec::Latch {
+            name: "l[1:0]",
+            en: e_in,
+            d: d_in,
+        },
+    );
+    let e = to_model(&ir, "top").unwrap_err();
+    assert_eq!(codes(&e), ["WRD0121"]);
+    assert!(e[0].message.contains("latch"), "{}", e[0].message);
 }
 
 #[test]
@@ -543,8 +808,6 @@ fn mapping_is_deterministic() {
     let b = map(LIB, "top");
     assert_eq!(a, b);
 }
-
-// ---- combinational cycles ----------------------------------------------------------------------
 
 fn find_op(ir: &WordIr, m: WModuleId, kind: OpKind) -> sc_word::OpId {
     ir.ops_of(m)
@@ -631,8 +894,12 @@ fn word_cycle_through_instance_without_bit_cycle_is_accepted() {
     // z = y[1] and y[1] = a[1] = x: a word cycle, no bit depends on itself.
     let mut ir = inst_cycle_ir();
     feed_back(&mut ir, 0);
-    let m = to_model(&ir, "top").unwrap();
-    assert_eq!(m.model.modules.len(), 2);
+    // The cycle rule of the page accepts it. The verifier of the model decides about the
+    // whole design, and `to_model` returns its answer.
+    match to_model(&ir, "top") {
+        Ok(m) => assert_eq!(m.model().modules.len(), 2),
+        Err(e) => assert!(!codes(&e).contains(&"WRD0104"), "{e:#?}"),
+    }
 }
 
 #[test]
@@ -663,10 +930,12 @@ fn bit_cycle_through_library_cell_uses_listed_inputs() {
         let inst = find_op(&ir, top, OpKind::Inst);
         let y = ValueId::new(ir.op_results(inst).start);
         ir.set_arg(inst, arg, y).unwrap();
-        let r = to_model(&ir, "top");
-        assert_eq!(r.is_err(), cyclic, "arg {arg}");
-        if let Err(e) = r {
-            assert_eq!(codes(&e), ["WRD0104"]);
+        // The cycle rule of the page decides about WRD0104; the verifier of the model may
+        // refuse the acyclic design for its own reason.
+        match to_model(&ir, "top") {
+            Ok(_) => assert!(!cyclic, "arg {arg}"),
+            Err(e) if cyclic => assert_eq!(codes(&e), ["WRD0104"], "arg {arg}"),
+            Err(e) => assert!(!codes(&e).contains(&"WRD0104"), "arg {arg}: {e:#?}"),
         }
     }
 }
@@ -676,19 +945,17 @@ fn recursive_hierarchy_is_wrd0114() {
     let mut ir = WordIr::new();
     let a = ir.add_module("a").unwrap();
     let b = ir.add_module("b").unwrap();
-    let ia = ir
-        .add_op(
-            a,
-            OpSpec::Inst {
-                callee: b,
-                name: "u",
-                args: &[],
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    let _ = ia;
+    ir.add_op(
+        a,
+        OpSpec::Inst {
+            callee: b,
+            name: "u",
+            args: &[],
+        },
+        None,
+        None,
+    )
+    .unwrap();
     ir.add_op(
         b,
         OpSpec::Inst {
@@ -707,7 +974,8 @@ fn recursive_hierarchy_is_wrd0114() {
 
 #[test]
 fn async_reset_value_through_the_api_is_constant() {
-    // The Word IR refuses a non-constant asynchronous reset value, so the mapping sees constants.
+    // The Word IR refuses a non-constant asynchronous reset value, so the mapping sees
+    // constants only (its own check, EQV0215, is a second line).
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = value(
@@ -761,49 +1029,247 @@ fn async_reset_value_through_the_api_is_constant() {
     assert!(e.is_err());
 }
 
-// ---- every example of the format page --------------------------------------------------------
+// ---- the table of operand counts agrees with the builder of the Word IR ---------------------------
 
 #[test]
-fn every_page_example_maps_and_verifies() {
+fn nary_operand_counts_agree_with_the_builder() {
+    // The mapping reads operands by position; it relies on the counts that the builder of
+    // the Word IR accepts. Two operands are the least for the n-ary ops, one for the unary.
+    let kinds = [
+        (OpKind::Add, 2),
+        (OpKind::And, 2),
+        (OpKind::Or, 2),
+        (OpKind::Xor, 2),
+        (OpKind::Concat, 2),
+        (OpKind::Sub, 2),
+        (OpKind::Mul, 2),
+        (OpKind::Shl, 2),
+        (OpKind::Not, 1),
+        (OpKind::Neg, 1),
+    ];
+    for (kind, least) in kinds {
+        for n in 1..=3usize {
+            let mut ir = WordIr::new();
+            let m = ir.add_module("top").unwrap();
+            let args: Vec<ValueId> = (0..n)
+                .map(|i| {
+                    value(
+                        &mut ir,
+                        m,
+                        OpSpec::Input {
+                            name: ["a", "b", "c"][i],
+                            width: 4,
+                        },
+                    )
+                })
+                .collect();
+            let fixed_two = matches!(kind, OpKind::Sub | OpKind::Mul | OpKind::Shl);
+            let ok = if fixed_two {
+                n == 2
+            } else if least == 1 {
+                n == 1
+            } else {
+                n >= 2
+            };
+            let r = ir.add_op(m, OpSpec::Nary { kind, args: &args }, None, None);
+            assert_eq!(r.is_ok(), ok, "{kind:?} with {n} operands");
+        }
+    }
+}
+
+// ---- every example of the format page --------------------------------------------------------
+
+/// The `sc.word` blocks of the page, each with the `expect` block that follows it.
+fn page_examples() -> Vec<(String, String)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/site/src/content/docs/formats/word-text.md");
     let page = std::fs::read_to_string(&path).unwrap();
-    let mut blocks = Vec::new();
-    let mut open: Option<String> = None;
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    let mut open: Option<(String, String)> = None;
     for line in page.lines() {
         match (&mut open, line) {
-            (None, "```sc.word") => open = Some(String::new()),
+            (None, "```sc.word" | "```expect") => {
+                open = Some((line[3..].to_owned(), String::new()));
+            }
             (Some(_), "```") => blocks.extend(open.take()),
-            (Some(b), l) => {
+            (Some((_, b)), l) => {
                 b.push_str(l);
                 b.push('\n');
             }
             (None, _) => {}
         }
     }
-    assert!(blocks.len() >= 20, "{} blocks", blocks.len());
-    for (i, text) in blocks.iter().enumerate() {
-        let top = text
-            .lines()
-            .filter_map(|l| l.strip_prefix("module \""))
-            .filter_map(|l| l.split('"').next())
-            .next_back()
-            .unwrap();
-        let ir = parse(text);
-        let mapped = to_model(&ir, top);
-        // A page example with a latch is outside the one-clock subset.
-        match mapped {
-            Ok(m) => {
-                let r: Result<(), Vec<Diagnostic>> = verify(&m.model);
-                assert!(r.is_ok(), "block {i}: {r:#?}\n{text}");
+    let mut out = Vec::new();
+    for pair in blocks.windows(2) {
+        if pair[0].0 == "sc.word" && pair[1].0 == "expect" {
+            out.push((pair[0].1.clone(), pair[1].1.clone()));
+        }
+    }
+    out
+}
+
+/// Reads an example; its top is the last module of the block that is not a library.
+fn read_example(text: &str) -> (WordIr, String) {
+    let ir = parse(text);
+    let top = ir
+        .modules()
+        .into_iter()
+        .rfind(|m| !ir.is_library(*m))
+        .map(|m| ir.module_name(m).to_owned())
+        .unwrap();
+    (ir, top)
+}
+
+#[test]
+fn every_page_example_maps() {
+    let examples = page_examples();
+    assert!(examples.len() >= 20, "{} examples", examples.len());
+    for (i, (text, _)) in examples.iter().enumerate() {
+        let (ir, top) = read_example(text);
+        let r = to_model(&ir, &top);
+        assert!(r.is_ok(), "example {i}: {r:#?}\n{text}");
+    }
+}
+
+/// Whether the model has only combinational logic and module instances, with widths the test
+/// evaluator holds.
+fn combinational(m: &Verified) -> bool {
+    m.model().modules.iter().all(|x| {
+        x.regs.is_empty()
+            && x.latches.is_empty()
+            && x.clock_gates.is_empty()
+            && x.insts
+                .iter()
+                .all(|i| matches!(i.target, InstTarget::Module(_)))
+            && x.sigs.iter().all(|s| s.width <= 64)
+    })
+}
+
+/// Checks the defined digits of `got` against the hex text `want` of a value of `width` bits.
+fn check_hex(want: &str, got: u128, width: u32, at: &str) {
+    let digits = width.div_ceil(4) as usize;
+    assert_eq!(want.len(), digits, "{at}: {want}");
+    for (k, c) in want.chars().rev().enumerate() {
+        if c == 'x' {
+            continue;
+        }
+        let digit = u128::from(c.to_digit(16).unwrap());
+        let shift = 4 * k as u32;
+        let bits = (width - shift).min(4);
+        assert_eq!(
+            (got >> shift) & mask(bits),
+            digit & mask(bits),
+            "{at}: digit {k} of {want}, got {got:#x}"
+        );
+    }
+}
+
+#[test]
+fn page_examples_hold_on_the_mapped_model() {
+    let (mut examples_run, mut steps_run) = (0, 0);
+    for (i, (text, expect)) in page_examples().iter().enumerate() {
+        let (ir, top) = read_example(text);
+        let m = to_model(&ir, &top).unwrap();
+        if !combinational(&m) {
+            continue;
+        }
+        examples_run += 1;
+        let top = top_module(&m);
+        let out_width = |name: &str| {
+            let p = top
+                .ports
+                .iter()
+                .find(|p| p.dir == Dir::Out && p.name.to_string() == name)
+                .unwrap();
+            top.sigs[p.sig.index()].width
+        };
+        for line in expect.lines() {
+            let (left, right) = line
+                .split_once(" -> ")
+                .unwrap_or_else(|| (line.strip_suffix(" ->").unwrap(), ""));
+            let (head, ins) = left.split_once(':').unwrap();
+            let inputs: Vec<(&str, u128)> = ins
+                .split_whitespace()
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    (k, u128::from_str_radix(v, 16).unwrap())
+                })
+                .collect();
+            // The values must not depend on the free values where the page states a digit.
+            for free in [0u128, u128::MAX] {
+                let got = eval_all(&m, &inputs, free);
+                for kv in right.split_whitespace() {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    check_hex(v, got[k], out_width(k), &format!("example {i} {head} {k}"));
+                }
             }
-            Err(e) => {
-                assert_eq!(codes(&e), ["EQV0211"], "block {i}: {e:#?}\n{text}");
-                assert!(text.contains(" = latch "), "block {i}");
-            }
+            steps_run += 1;
+        }
+    }
+    assert!(examples_run >= 10, "{examples_run} combinational examples");
+    assert!(steps_run >= 30, "{steps_run} steps");
+}
+
+// ---- the meaning of single ops ---------------------------------------------------------------
+
+#[test]
+fn op_semantics_at_one_point() {
+    // a = 0x9c (156, or -100 as 8 bits), b = 3. Each value is worked out by hand.
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n  \
+        %2 = sub %0, %1 : i8\n  %3 = sub %1, %0 : i8\n  %4 = shru %0, %1 : i8\n  \
+        %5 = shrs %0, %1 : i8\n  %6 = shl %0, %1 : i8\n  %7 = concat %0, %1 : i16\n  \
+        %8 = concat %1, %0 : i16\n  %9 = slice %0, 2 : i3\n  %10 = zext %0 : i12\n  \
+        %11 = sext %0 : i12\n  %12 = icmp ult %0, %1 : i1\n  %13 = icmp slt %0, %1 : i1\n  \
+        %14 = icmp ugt %0, %1 : i1\n  %15 = icmp sgt %0, %1 : i1\n  %16 = icmp ule %0, %1 : i1\n  \
+        %17 = icmp sle %0, %1 : i1\n  %18 = icmp uge %0, %1 : i1\n  %19 = icmp sge %0, %1 : i1\n  \
+        %20 = icmp eq %0, %1 : i1\n  %21 = icmp ne %0, %1 : i1\n  %22 = replicate %1, 2 : i16\n  \
+        output \"sub\" %2\n  output \"rsub\" %3\n  output \"shru\" %4\n  output \"shrs\" %5\n  \
+        output \"shl\" %6\n  output \"cat\" %7\n  output \"rcat\" %8\n  output \"slice\" %9\n  \
+        output \"zext\" %10\n  output \"sext\" %11\n  output \"ult\" %12\n  output \"slt\" %13\n  \
+        output \"ugt\" %14\n  output \"sgt\" %15\n  output \"ule\" %16\n  output \"sle\" %17\n  \
+        output \"uge\" %18\n  output \"sge\" %19\n  output \"eq\" %20\n  output \"ne\" %21\n  \
+        output \"rep\" %22\n}\n";
+    let m = map(text, "top");
+    let want: [(&str, u128); 21] = [
+        ("sub", 0x99),
+        ("rsub", 0x67),
+        ("shru", 0x13),
+        ("shrs", 0xf3),
+        ("shl", 0xe0),
+        ("cat", 0x9c03),
+        ("rcat", 0x039c),
+        ("slice", 7),
+        ("zext", 0x09c),
+        ("sext", 0xf9c),
+        ("ult", 0),
+        ("slt", 1),
+        ("ugt", 1),
+        ("sgt", 0),
+        ("ule", 0),
+        ("sle", 1),
+        ("uge", 1),
+        ("sge", 0),
+        ("eq", 0),
+        ("ne", 1),
+        ("rep", 0x0303),
+    ];
+    for free in [0, u128::MAX] {
+        let got = eval_all(&m, &[("a", 0x9c), ("b", 3)], free);
+        for (k, v) in want {
+            assert_eq!(got[k], v, "{k}");
         }
     }
 }
 
-#[allow(dead_code)]
-fn _model_type(_: &Model) {}
+#[test]
+fn mapping_keeps_the_signedness_of_a_predicate() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n  \
+        %2 = icmp slt %0, %1 : i1\n  output \"y\" %2\n}\n";
+    let m = map(text, "top");
+    assert!(
+        top_module(&m)
+            .nodes
+            .iter()
+            .any(|n| n.op == Op::Lt { signed: true })
+    );
+}

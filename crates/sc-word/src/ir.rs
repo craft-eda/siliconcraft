@@ -14,7 +14,7 @@ use crate::codes::{
     WRD0119,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
+use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
 
 /// Whether a value is the one a design is edited in, or a frozen copy of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -32,6 +32,16 @@ pub(crate) const REG_ENABLE: u32 = 1;
 pub(crate) const REG_RESET: u32 = 2;
 /// Register flag: the reset is asynchronous. Needs [`REG_RESET`].
 pub(crate) const REG_ASYNC: u32 = 4;
+
+/// The shape of a `reg` op. The operands are the clock, the data, then the enable if `enable`,
+/// then the reset signal and the reset value if `reset` is set.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RegShape {
+    /// Whether the register has an enable.
+    pub enable: bool,
+    /// The reset of the register, if it has one.
+    pub reset: Option<ResetKind>,
+}
 
 /// The Word IR of a design.
 ///
@@ -381,6 +391,37 @@ impl WordIr {
     #[must_use]
     pub fn op_attr(&self, op: OpId) -> [u32; 2] {
         *self.ops_attr.get(op.raw())
+    }
+
+    /// The shape of a `reg` op: whether it has an enable and which reset it has. `None` when
+    /// `op` is not a `reg` or its flags are not a combination that the verifier accepts.
+    #[must_use]
+    pub fn reg_shape(&self, op: OpId) -> Option<RegShape> {
+        if self.op_kind(op) != OpKind::Reg {
+            return None;
+        }
+        let flags = self.op_attr(op)[0];
+        if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
+            return None;
+        }
+        let reset = match (flags & REG_RESET != 0, flags & REG_ASYNC != 0) {
+            (false, false) => None,
+            (true, false) => Some(ResetKind::Sync),
+            (true, true) => Some(ResetKind::Async),
+            (false, true) => return None,
+        };
+        Some(RegShape {
+            enable: flags & REG_ENABLE != 0,
+            reset,
+        })
+    }
+
+    /// The predicate of an `icmp` op. `None` when `op` is not an `icmp` or its code is unknown.
+    #[must_use]
+    pub fn icmp_pred(&self, op: OpId) -> Option<Pred> {
+        (self.op_kind(op) == OpKind::Icmp)
+            .then(|| Pred::from_code(self.op_attr(op)[0]))
+            .flatten()
     }
 
     /// The datapath region tag of an op.
