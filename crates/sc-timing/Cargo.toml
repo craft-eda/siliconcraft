@@ -27,3 +27,7 @@ tempfile = "3.27.0"
 [[test]]
 name = "packed_layout_evidence"
 harness = false
+
+[[test]]
+name = "source_layout_evidence"
+harness = false

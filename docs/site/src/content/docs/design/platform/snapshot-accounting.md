@@ -19,25 +19,25 @@ An extension must explicitly opt in to cached accounting. Its retained allocatio
 
 ## Fresh container layouts
 
-`fresh_vec_layout` checks the requested array layout for a fresh exact reservation. `fresh_hash_map_layout` applies only to an empty standard-library `HashMap` reserved once, with no deletion, shrink, clone or later growth. It is used by admitted packed-library construction, not by an arbitrary retained map walk. The compiler commit is `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`; supported targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. Other compiler/target identities and Miri refuse before reservation.
+`fresh_vec_layout` checks the requested array layout for a fresh exact reservation. `fresh_hash_map_layout` applies only to an empty standard-library `HashMap` reserved once, with no deletion, shrink, clone or later growth. Admitted packed-library and borrowed prepared-netlist construction use it. It does not cover arbitrary retained map walks. The compiler commit is `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`; supported targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. Other compiler/target identities and Miri refuse before reservation.
 
 The pinned standard library selects hashbrown 0.17.1 with default features disabled and `rustc-dep-of-std` enabled [@rust-std-hashbrown]. Its map layout selects bucket tiers, pads payload to the control alignment, and appends one control byte per bucket plus one extra control group [@hashbrown-017-layout]. Control groups on the supported targets are 8 or 16 bytes [@hashbrown-017-groups]. The helper takes the maximum requested size and alignment over both source configurations, including their different small-item minimum tiers. This is a conservative union: application target features do not identify the features used to build the installed standard library. Nonempty reservation has a different growth and overlap policy and is outside this helper's contract.
 
 Default map seeding caches two integers in native thread-local storage [@rust-random-state]. The no-Drop lazy storage is inline and registers no destructor [@rust-native-tls]. The Apple seed wrapper calls its platform random function directly [@rust-apple-random]. Linux uses a stack buffer with `getrandom` or a static file descriptor for `/dev/urandom` [@rust-linux-random]; that 12-byte path takes the stack conversion branch below the 384-byte threshold [@rust-short-path]. These successful paths add no Rust-owned heap buffer. Platform random failures can panic. Runtime TLS/OS internals and the unwinder remain runtime state under the exclusions above.
 
-On `aarch64-apple-darwin`, a separate process measured its first main-thread `RandomState` creation with zero requested heap bytes. Fresh reserves of the packed table map and fit map measured the following requested sizes; insertion through the reserved entry bound added no allocation. Each measurement dropped all owners inside the window, was valid, and ended with zero live bytes. These are current-target observations, not Linux runtime measurements.
+On `aarch64-apple-darwin`, separate processes measured their first main-thread `RandomState` creation with zero requested heap bytes. Fresh reserves of the packed table map, fit map and hierarchy boundary-port map measured the following requested sizes; insertion through the reserved entry bound added no allocation. The boundary map uses `(ModuleId, u32, i32)` keys and `u32` values and is measured independently of the pointer-key fit map. Each measurement dropped all owners inside the window, was valid, and ended with zero live bytes. These are current-target observations, not Linux runtime measurements.
 
-| Reserved entries | Table map bytes | Fit map bytes |
-|---|---|---|
-| 0 | 0 | 0 |
-| 1, 3 | 620 | 76 |
-| 4, 7 | 1232 | 144 |
-| 8, 14 | 2456 | 280 |
-| 15, 16, 28 | 4904 | 552 |
-| 29, 56 | 9800 | 1096 |
-| 57, 112 | 19592 | 2184 |
-| 113 | 39176 | 4360 |
-| 896 | 156680 | 17416 |
-| 897 | 313352 | 34824 |
+| Reserved entries | Table map bytes | Fit map bytes | Boundary map bytes |
+|---|---|---|---|
+| 0 | 0 | 0 | 0 |
+| 1, 3 | 620 | 76 | 76 |
+| 4, 7 | 1232 | 144 | 144 |
+| 8, 14 | 2456 | 280 | 280 |
+| 15, 16, 28 | 4904 | 552 | 552 |
+| 29, 56 | 9800 | 1096 | 1096 |
+| 57, 112 | 19592 | 2184 | 2184 |
+| 113 | 39176 | 4360 | 4360 |
+| 896 | 156680 | 17416 | 17416 |
+| 897 | 313352 | 34824 | 34824 |
 
-The layout gate and these measurements must be revisited when the compiler, standard-library dependency/configuration, control-group policy or packed record ownership changes. Requested sizes do not measure allocator rounding, fragmentation or RSS.
+The layout gate and these measurements must be revisited when the compiler, standard-library dependency/configuration, control-group policy or packed/hierarchy record ownership changes. Requested sizes do not measure allocator rounding, fragmentation or RSS.

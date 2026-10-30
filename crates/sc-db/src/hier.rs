@@ -11,6 +11,62 @@ use sc_core::id::{InstId, ModuleId, PinId, PortId};
 use crate::design::Design;
 use crate::tables::MasterRef;
 
+/// Storage hooks for the existing hierarchy walk. A caller may pre-admit these
+/// named requests without adding a budget dependency to the database.
+pub trait HierarchyStorage<E> {
+    /// Create a fresh vector with room for the complete named extent.
+    ///
+    /// # Errors
+    /// The caller's allocation failure.
+    fn vector<T>(&self, n: usize, site: &'static str) -> Result<Vec<T>, E>;
+    /// Copy the concatenated parts into a fresh string.
+    ///
+    /// # Errors
+    /// The caller's allocation or capacity failure.
+    fn text(&self, parts: &[&str], site: &'static str) -> Result<String, E>;
+    /// Reserve the fresh boundary-port map once, before inserting any key.
+    ///
+    /// # Errors
+    /// The caller's allocation failure.
+    fn boundary_map(
+        &self,
+        map: &mut std::collections::HashMap<(ModuleId, u32, i32), u32>,
+        n: usize,
+    ) -> Result<(), E>;
+    /// Authorize a write before any collection could grow.
+    ///
+    /// # Errors
+    /// The caller's capacity failure.
+    fn room(
+        &self,
+        len: usize,
+        additional: usize,
+        limit: usize,
+        site: &'static str,
+    ) -> Result<(), E>;
+}
+
+/// Ordinary allocation for the legacy checked and unchecked entry points.
+pub struct UnboundedStorage;
+impl<E> HierarchyStorage<E> for UnboundedStorage {
+    fn vector<T>(&self, n: usize, _: &'static str) -> Result<Vec<T>, E> {
+        Ok(Vec::with_capacity(n))
+    }
+    fn text(&self, parts: &[&str], _: &'static str) -> Result<String, E> {
+        Ok(parts.concat())
+    }
+    fn boundary_map(
+        &self,
+        _: &mut std::collections::HashMap<(ModuleId, u32, i32), u32>,
+        _: usize,
+    ) -> Result<(), E> {
+        Ok(())
+    }
+    fn room(&self, _: usize, _: usize, _: usize, _: &'static str) -> Result<(), E> {
+        Ok(())
+    }
+}
+
 /// A module with a second instance, or an instance inside it, which makes the hierarchy not a
 /// tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,36 +114,130 @@ pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> 
 /// caller's error unchanged.
 pub fn module_prefixes_checked<E>(
     d: &Design,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<Option<String>>, PrefixError<E>> {
+    module_prefixes_with_storage(d, check, &UnboundedStorage)
+}
+
+/// The same prefix walk with explicit named storage requests.
+///
+/// # Errors
+/// A shared module, or the caller's check or storage error unchanged.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one ordered hierarchy walk with explicit storage and write checks"
+)]
+pub fn module_prefixes_with_storage<E>(
+    d: &Design,
     mut check: impl FnMut() -> Result<(), E>,
+    storage: &impl HierarchyStorage<E>,
 ) -> Result<Vec<Option<String>>, PrefixError<E>> {
     let mut check = || check().map_err(PrefixError::Check);
     check()?;
-    let mut prefix: Vec<Option<String>> = Vec::with_capacity(d.modules.len() as usize);
+    let modules = d.modules.len() as usize;
+    let mut prefix: Vec<Option<String>> = storage
+        .vector(modules, "hierarchy.prefix")
+        .map_err(PrefixError::Check)?;
     for _ in 0..d.modules.len() {
         check()?;
+        storage
+            .room(
+                prefix.len(),
+                1,
+                modules.min(prefix.capacity()),
+                "hierarchy.prefix",
+            )
+            .map_err(PrefixError::Check)?;
         prefix.push(None);
     }
     let Some(top) = d.top else {
         return Ok(prefix);
     };
     check()?;
-    let mut by_module: Vec<Vec<u32>> = Vec::with_capacity(d.modules.len() as usize);
+    let mut by_module: Vec<Vec<u32>> = storage
+        .vector(modules, "hierarchy.adjacency")
+        .map_err(PrefixError::Check)?;
+    let mut children = storage
+        .vector(modules, "hierarchy.child_counts")
+        .map_err(PrefixError::Check)?;
     for _ in 0..d.modules.len() {
         check()?;
+        storage
+            .room(
+                by_module.len(),
+                1,
+                modules.min(by_module.capacity()),
+                "hierarchy.adjacency",
+            )
+            .map_err(PrefixError::Check)?;
+        storage
+            .room(
+                children.len(),
+                1,
+                modules.min(children.capacity()),
+                "hierarchy.child_counts",
+            )
+            .map_err(PrefixError::Check)?;
         by_module.push(Vec::new());
+        children.push(0usize);
     }
     for i in 0..d.insts.len() {
         check()?;
         if d.insts.is_alive(InstId::new(i)) {
-            by_module[d.insts.parent.get(i).index()].push(i);
+            storage
+                .room(
+                    children[d.insts.parent.get(i).index()],
+                    1,
+                    d.insts.len() as usize,
+                    "hierarchy.child_counts",
+                )
+                .map_err(PrefixError::Check)?;
+            children[d.insts.parent.get(i).index()] += 1;
+        }
+    }
+    for (row, &n) in by_module.iter_mut().zip(&children) {
+        check()?;
+        *row = storage
+            .vector(n, "hierarchy.children")
+            .map_err(PrefixError::Check)?;
+    }
+    for i in 0..d.insts.len() {
+        check()?;
+        if d.insts.is_alive(InstId::new(i)) {
+            let parent = d.insts.parent.get(i).index();
+            storage
+                .room(
+                    by_module[parent].len(),
+                    1,
+                    children[parent].min(by_module[parent].capacity()),
+                    "hierarchy.children",
+                )
+                .map_err(PrefixError::Check)?;
+            by_module[parent].push(i);
         }
     }
     prefix[top.index()] = Some(String::new());
-    let mut stack = vec![top];
+    let mut stack = storage
+        .vector(modules, "hierarchy.stack")
+        .map_err(PrefixError::Check)?;
+    storage
+        .room(
+            stack.len(),
+            1,
+            modules.min(stack.capacity()),
+            "hierarchy.stack",
+        )
+        .map_err(PrefixError::Check)?;
+    stack.push(top);
     let mut shared: Option<SharedModule> = None;
     while let Some(m) = stack.pop() {
         check()?;
-        let base = prefix[m.index()].clone().unwrap_or_default();
+        let base = storage
+            .text(
+                &[prefix[m.index()].as_deref().unwrap_or_default()],
+                "hierarchy.base",
+            )
+            .map_err(PrefixError::Check)?;
         for &i in &by_module[m.index()] {
             check()?;
             let MasterRef::Module(sub) = *d.insts.master.get(i) else {
@@ -98,15 +248,34 @@ pub fn module_prefixes_checked<E>(
                 match &mut shared {
                     None => {
                         shared = Some(SharedModule {
-                            inst: format!("{base}{name}"),
-                            module: d.names.get(d.modules.name.get(sub.raw()).raw()).to_string(),
+                            inst: storage
+                                .text(&[&base, name], "hierarchy.shared_instance")
+                                .map_err(PrefixError::Check)?,
+                            module: storage
+                                .text(
+                                    &[d.names.get(d.modules.name.get(sub.raw()).raw())],
+                                    "hierarchy.shared_module",
+                                )
+                                .map_err(PrefixError::Check)?,
                             count: 1,
                         });
                     }
                     Some(s) => s.count += 1,
                 }
             } else {
-                prefix[sub.index()] = Some(format!("{base}{name}/"));
+                prefix[sub.index()] = Some(
+                    storage
+                        .text(&[&base, name, "/"], "hierarchy.prefix_text")
+                        .map_err(PrefixError::Check)?,
+                );
+                storage
+                    .room(
+                        stack.len(),
+                        1,
+                        modules.min(stack.capacity()),
+                        "hierarchy.stack",
+                    )
+                    .map_err(PrefixError::Check)?;
                 stack.push(sub);
             }
         }
@@ -133,10 +302,24 @@ impl NetClasses {
     }
 
     fn new_checked<E>(n: u32, check: &mut impl FnMut() -> Result<(), E>) -> Result<Self, E> {
+        Self::new_with_storage(n, check, &UnboundedStorage)
+    }
+
+    fn new_with_storage<E>(
+        n: u32,
+        check: &mut impl FnMut() -> Result<(), E>,
+        storage: &impl HierarchyStorage<E>,
+    ) -> Result<Self, E> {
         check()?;
-        let mut parent = Vec::with_capacity(n as usize);
+        let mut parent = storage.vector(n as usize, "hierarchy.parents")?;
         for row in 0..n {
             check()?;
+            storage.room(
+                parent.len(),
+                1,
+                (n as usize).min(parent.capacity()),
+                "hierarchy.parents",
+            )?;
             parent.push(row);
         }
         Ok(Self { parent })
@@ -203,12 +386,26 @@ pub fn join_nets(d: &Design, prefix: &[Option<String>]) -> NetClasses {
 pub fn join_nets_checked<E>(
     d: &Design,
     prefix: &[Option<String>],
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<NetClasses, E> {
+    join_nets_with_storage(d, prefix, check, &UnboundedStorage)
+}
+
+/// The same boundary joining and minimum-root union with named storage requests.
+///
+/// # Errors
+/// The caller's check or storage error unchanged.
+pub fn join_nets_with_storage<E>(
+    d: &Design,
+    prefix: &[Option<String>],
     mut check: impl FnMut() -> Result<(), E>,
+    storage: &impl HierarchyStorage<E>,
 ) -> Result<NetClasses, E> {
     check()?;
-    let mut classes = NetClasses::new_checked(d.nets.len(), &mut check)?;
+    let mut classes = NetClasses::new_with_storage(d.nets.len(), &mut check, storage)?;
     let mut ports: std::collections::HashMap<(ModuleId, u32, i32), u32> =
         std::collections::HashMap::new();
+    storage.boundary_map(&mut ports, d.ports.len() as usize)?;
     for p in 0..d.ports.len() {
         check()?;
         let id = PortId::new(p);
@@ -218,6 +415,14 @@ pub fn join_nets_checked<E>(
             && let Some(net) = d.ports.net_of(id)
         {
             let bit = d.ports.bit_of(id).unwrap_or(i32::MIN);
+            if !ports.contains_key(&(module, d.ports.name.get(p).raw(), bit)) {
+                storage.room(
+                    ports.len(),
+                    1,
+                    d.ports.len() as usize,
+                    "hierarchy.boundary_map",
+                )?;
+            }
             ports
                 .entry((module, d.ports.name.get(p).raw(), bit))
                 .or_insert(net.raw());

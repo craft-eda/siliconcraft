@@ -21,21 +21,20 @@ use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
-use sc_db::hier::{PrefixError, join_nets_checked, module_prefixes_checked};
+use sc_core::id::{LibCellId, NetId, PortId};
+use sc_db::hier::{HierarchyStorage, UnboundedStorage};
 use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
+use super::build::{Allocation, BuildFailure, FlatNetlist};
 use super::{
     CellModel, GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcCell,
     SrcNet, SrcPin, SrcPinRec, TimingSource,
 };
 use crate::build::checkpoint;
-use crate::codes::{
-    INVARIANT, LOOKUP_BUDGET, MULTI_DRIVER, NO_LIBRARY, NO_TOP, PIN_NOT_IN_CELL, SHARED_MODULE,
-};
+use crate::codes::{INVARIANT, LOOKUP_BUDGET, MULTI_DRIVER, PIN_NOT_IN_CELL};
 use crate::delay::PackedLib;
 
 const NONE: u32 = u32::MAX;
@@ -51,22 +50,8 @@ const KINDS: ObjKinds = ObjKinds::none()
 /// A flattened design as a [`TimingSource`].
 pub struct NetlistSource {
     d: Design,
-    /// The path prefix of each module reached from the top.
-    prefix: Vec<Option<String>>,
-    /// The instance of each cell, in ascending instance order.
-    cell_inst: Vec<u32>,
-    /// The cell of each instance, or `NONE`.
-    inst_cell: Vec<u32>,
-    /// The lowest design net of each flat net, ascending.
-    net_root: Vec<u32>,
-    /// The flat net of each design net, or `NONE`.
-    flat_net: Vec<u32>,
-    /// The ports of the top module in ascending order.
-    ports: Vec<u32>,
-    /// The first I/O pin of each port that has a placed one, or `NONE`; indexed by port.
-    port_io: Vec<u32>,
-    /// The ID of the first top port: the number of pin rows.
-    pin_base: u32,
+    /// Hierarchy and numbering built by the common borrowed materializer.
+    pub(super) flat: FlatNetlist,
     /// Exact names by kind, built on the first literal lookup.
     literal: [OnceLock<HashMap<String, Vec<ObjRef>>>; 5],
     /// The live design nets of each flat net, ascending, built on the first use.
@@ -75,18 +60,32 @@ pub struct NetlistSource {
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
 fn port_io(d: &Design) -> Vec<u32> {
-    match port_io_checked(d, |_| Ok::<(), std::convert::Infallible>(())) {
+    match port_io_checked(
+        d,
+        |_| Ok::<(), std::convert::Infallible>(()),
+        &UnboundedStorage,
+    ) {
         Ok(pins) => pins,
         Err(never) => match never {},
     }
 }
 
-fn port_io_checked<E>(
+pub(super) fn port_io_checked<E>(
     d: &Design,
     mut check: impl FnMut(&'static str) -> Result<(), E>,
+    storage: &impl HierarchyStorage<E>,
 ) -> Result<Vec<u32>, E> {
     check("source.io.entry")?;
-    let mut port_io = vec![NONE; d.ports.len() as usize];
+    let mut port_io = storage.vector(d.ports.len() as usize, "source.port_io")?;
+    for _ in 0..d.ports.len() {
+        storage.room(
+            port_io.len(),
+            1,
+            (d.ports.len() as usize).min(port_io.capacity()),
+            "source.port_io",
+        )?;
+        port_io.push(NONE);
+    }
     for p in 0..d.io_pins.len() {
         check("source.io")?;
         if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
@@ -127,85 +126,14 @@ impl NetlistSource {
         checkpoint(job, "source.entry")?;
         let d = snap.design.clone();
         checkpoint(job, "source.clone.after")?;
-        let top = d
-            .top
-            .ok_or_else(|| Diagnostic::new(NO_TOP, "the design has no top module"))?;
-        let prefix =
-            module_prefixes_checked(&d, || checkpoint(job, "source.hierarchy")).map_err(|e| {
-                let s = match e {
-                    PrefixError::Check(e) => return e,
-                    PrefixError::Shared(s) => s,
-                };
-                Diagnostic::new(
-                    SHARED_MODULE,
-                    format!(
-                        "instance `{}` is a second instance of module `{}`, or an instance inside \
-                     it ({} in all); run design.uniquify",
-                        s.inst, s.module, s.count
-                    ),
-                )
+        let flat =
+            FlatNetlist::build(&d, job, &Allocation { bounds: None }).map_err(|e| match e {
+                BuildFailure::Diagnostic(d) => d,
+                BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
             })?;
-        let mut classes = join_nets_checked(&d, &prefix, || checkpoint(job, "source.join"))?;
-
-        let mut inst_cell = vec![NONE; d.insts.len() as usize];
-        let mut cell_inst = Vec::new();
-        for i in 0..d.insts.len() {
-            checkpoint(job, "source.instance")?;
-            if d.insts.is_alive(InstId::new(i))
-                && prefix[d.insts.parent.get(i).index()].is_some()
-                && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
-            {
-                inst_cell[i as usize] = count(cell_inst.len());
-                cell_inst.push(i);
-            }
-        }
-
-        if !cell_inst.is_empty() && d.libs.is_none() {
-            return Err(Diagnostic::new(
-                NO_LIBRARY,
-                format!(
-                    "the design has {} instances of library cells and no library set",
-                    cell_inst.len()
-                ),
-            ));
-        }
-
-        let mut class_index = vec![NONE; d.nets.len() as usize];
-        let mut flat_net = vec![NONE; d.nets.len() as usize];
-        let mut net_root = Vec::new();
-        for n in 0..d.nets.len() {
-            checkpoint(job, "source.net")?;
-            if !d.nets.is_alive(NetId::new(n)) || prefix[d.nets.parent.get(n).index()].is_none() {
-                continue;
-            }
-            let root = classes.find_checked(n, &mut || checkpoint(job, "source.parent"))?;
-            if class_index[root as usize] == NONE {
-                class_index[root as usize] = count(net_root.len());
-                net_root.push(root);
-            }
-            flat_net[n as usize] = class_index[root as usize];
-        }
-
-        let mut ports = Vec::new();
-        for p in 0..d.ports.len() {
-            checkpoint(job, "source.port")?;
-            if *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)) {
-                ports.push(p);
-            }
-        }
-        let port_io = port_io_checked(&d, |stage| checkpoint(job, stage))?;
-        let pin_base = d.pins.len();
-        checkpoint(job, "source.done")?;
         Ok(NetlistSource {
             d,
-            prefix,
-            cell_inst,
-            inst_cell,
-            net_root,
-            flat_net,
-            ports,
-            port_io,
-            pin_base,
+            flat,
             literal: Default::default(),
             members: OnceLock::new(),
         })
@@ -218,13 +146,19 @@ impl NetlistSource {
 
     /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
     pub(crate) fn flat_net_of(&self, n: NetId) -> Option<u32> {
-        self.flat_net.get(n.index()).copied().filter(|&f| f != NONE)
+        self.flat
+            .flat_net
+            .get(n.index())
+            .copied()
+            .filter(|&f| f != NONE)
     }
 
     /// The flat net source pin `pin` is on, from the design: a leaf pin's net or a top port's.
     pub(crate) fn net_of(&self, pin: SrcPin) -> Option<u32> {
-        let n = if pin.0 >= self.pin_base {
-            self.d.ports.net_of(PortId::new(pin.0 - self.pin_base))?
+        let n = if pin.0 >= self.flat.pin_base {
+            self.d
+                .ports
+                .net_of(PortId::new(pin.0 - self.flat.pin_base))?
         } else {
             (*self.d.pins.net.get(pin.0))?
         };
@@ -237,7 +171,7 @@ impl NetlistSource {
     /// numbering and the name caches stay.
     pub(crate) fn refresh(&mut self, snap: &Snapshot) {
         self.d = snap.design.clone();
-        self.port_io = port_io(&self.d);
+        self.flat.port_io = port_io(&self.d);
     }
 
     fn libs(&self) -> Option<&Arc<sc_db::LibSet>> {
@@ -253,7 +187,7 @@ impl NetlistSource {
 
     /// The flat name of instance `i`.
     fn inst_name(&self, i: u32) -> String {
-        let base = self.prefix[self.d.insts.parent.get(i).index()]
+        let base = self.flat.prefix[self.d.insts.parent.get(i).index()]
             .as_deref()
             .unwrap_or_default();
         format!("{base}{}", self.d.names.get(self.d.insts.name.get(i).raw()))
@@ -273,13 +207,13 @@ impl NetlistSource {
         if !*self.d.pins.alive.get(p) {
             return None;
         }
-        let cell = self.inst_cell[inst.index()];
+        let cell = self.flat.inst_cell[inst.index()];
         (cell != NONE).then_some(cell)
     }
 
     fn pin_name(&self, pin: SrcPin) -> String {
-        if pin.0 >= self.pin_base {
-            return self.port_name(pin.0 - self.pin_base);
+        if pin.0 >= self.flat.pin_base {
+            return self.port_name(pin.0 - self.flat.pin_base);
         }
         let inst = self.d.pins.inst.get(pin.0).raw();
         format!(
@@ -290,7 +224,7 @@ impl NetlistSource {
     }
 
     fn is_register(&self, cell: u32) -> bool {
-        self.master_of(self.cell_inst[cell as usize])
+        self.master_of(self.flat.cell_inst[cell as usize])
             .and_then(|(_, m)| m.seq.as_ref())
             .is_some_and(|s| matches!(s.kind, SeqKind::Flop | SeqKind::Latch))
     }
@@ -298,19 +232,20 @@ impl NetlistSource {
     fn objects_of(&self, kind: QueryKind) -> Box<dyn Iterator<Item = ObjRef> + '_> {
         match kind {
             QueryKind::Port => Box::new(
-                self.ports
+                self.flat
+                    .ports
                     .iter()
-                    .map(|&p| ObjRef::Port(SrcPin(self.pin_base + p))),
+                    .map(|&p| ObjRef::Port(SrcPin(self.flat.pin_base + p))),
             ),
             QueryKind::Pin => Box::new(
-                (0..self.pin_base)
+                (0..self.flat.pin_base)
                     .filter(|&p| self.leaf_pin(p).is_some())
                     .map(|p| ObjRef::Pin(SrcPin(p))),
             ),
-            QueryKind::Cell => Box::new((0..count(self.cell_inst.len())).map(ObjRef::Cell)),
-            QueryKind::Net => Box::new((0..count(self.net_root.len())).map(ObjRef::Net)),
+            QueryKind::Cell => Box::new((0..count(self.flat.cell_inst.len())).map(ObjRef::Cell)),
+            QueryKind::Net => Box::new((0..count(self.flat.net_root.len())).map(ObjRef::Net)),
             QueryKind::Register => Box::new(
-                (0..count(self.cell_inst.len()))
+                (0..count(self.flat.cell_inst.len()))
                     .filter(|&c| self.is_register(c))
                     .map(ObjRef::Cell),
             ),
@@ -323,8 +258,13 @@ impl NetlistSource {
         if kind == QueryKind::Net {
             return Box::new(
                 (0..self.d.nets.len())
-                    .filter(|&n| self.flat_net[n as usize] != NONE)
-                    .map(|n| (Names::net(self, n), ObjRef::Net(self.flat_net[n as usize]))),
+                    .filter(|&n| self.flat.flat_net[n as usize] != NONE)
+                    .map(|n| {
+                        (
+                            Names::net(self, n),
+                            ObjRef::Net(self.flat.flat_net[n as usize]),
+                        )
+                    }),
             );
         }
         Box::new(self.objects_of(kind).map(|o| (self.name(o), o)))
@@ -347,7 +287,7 @@ impl Names for NetlistSource {
 
     fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
         let n = NetId::new(name_id);
-        let base = self.prefix[self.d.nets.parent.get(name_id).index()]
+        let base = self.flat.prefix[self.d.nets.parent.get(name_id).index()]
             .as_deref()
             .unwrap_or_default();
         let name = self.d.names.get(self.d.nets.name.get(name_id).raw());
@@ -409,8 +349,8 @@ impl ObjectIndex for NetlistSource {
     fn name(&self, obj: ObjRef) -> String {
         match obj {
             ObjRef::Port(p) | ObjRef::Pin(p) => self.pin_name(p),
-            ObjRef::Cell(c) => self.inst_name(self.cell_inst[c as usize]),
-            ObjRef::Net(n) => Names::net(self, self.net_root[n as usize]),
+            ObjRef::Cell(c) => self.inst_name(self.flat.cell_inst[c as usize]),
+            ObjRef::Net(n) => Names::net(self, self.flat.net_root[n as usize]),
         }
     }
 
@@ -419,9 +359,9 @@ impl ObjectIndex for NetlistSource {
             return vec![self.name(obj)];
         };
         let members = self.members.get_or_init(|| {
-            let mut m = vec![Vec::new(); self.net_root.len()];
+            let mut m = vec![Vec::new(); self.flat.net_root.len()];
             for d in 0..self.d.nets.len() {
-                let f = self.flat_net[d as usize];
+                let f = self.flat.flat_net[d as usize];
                 if f != NONE {
                     m[f as usize].push(d);
                 }
@@ -435,8 +375,8 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn port_kind(&self, pin: SrcPin) -> Option<PinKind> {
-        let p = pin.0.checked_sub(self.pin_base)?;
-        if self.ports.binary_search(&p).is_err() {
+        let p = pin.0.checked_sub(self.flat.pin_base)?;
+        if self.flat.ports.binary_search(&p).is_err() {
             return None;
         }
         Some(match *self.d.ports.dir.get(p) {
@@ -447,7 +387,7 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn lib_cell(&self, cell: u32) -> Option<LibCellId> {
-        let inst = *self.cell_inst.get(cell as usize)?;
+        let inst = *self.flat.cell_inst.get(cell as usize)?;
         self.master_of(inst).map(|(id, _)| id)
     }
 }
@@ -474,6 +414,7 @@ impl TimingSource for NetlistSource {
         }
         checkpoint(Some(job), "source.input.nets.before")?;
         let mut nets: Vec<SrcNet> = self
+            .flat
             .net_root
             .iter()
             .map(|&r| SrcNet {
@@ -486,7 +427,7 @@ impl TimingSource for NetlistSource {
         checkpoint(Some(job), "source.input.nets.after")?;
         for n in 0..d.nets.len() {
             checkpoint(Some(job), "source.input.net")?;
-            let f = self.flat_net[n as usize];
+            let f = self.flat.flat_net[n as usize];
             if f != NONE
                 && nets[f as usize].constant.is_none()
                 && let Some(v) = d.nets.constant_of(NetId::new(n))
@@ -501,7 +442,7 @@ impl TimingSource for NetlistSource {
         let mut drivers = vec![0_u32; nets.len()];
         let mut attach = |net: Option<NetId>, pin: SrcPin, kind: PinKind| {
             let Some(n) = net else { return };
-            let f = self.flat_net[n.index()];
+            let f = self.flat.flat_net[n.index()];
             if f == NONE {
                 return;
             }
@@ -522,12 +463,12 @@ impl TimingSource for NetlistSource {
 
         let mut pins = Vec::new();
         let mut by_name: HashMap<LibCellId, HashMap<&str, (u16, PinDirection)>> = HashMap::new();
-        for p in 0..self.pin_base {
+        for p in 0..self.flat.pin_base {
             checkpoint(Some(job), "source.input.pin")?;
             let Some(cell) = self.leaf_pin(p) else {
                 continue;
             };
-            let inst = self.cell_inst[cell as usize];
+            let inst = self.flat.cell_inst[cell as usize];
             let Some((cid, master)) = self.master_of(inst) else {
                 continue;
             };
@@ -570,15 +511,15 @@ impl TimingSource for NetlistSource {
             });
             attach(*d.pins.net.get(p), id, kind);
         }
-        job.charge(u64::from(self.pin_base))?;
-        for &p in &self.ports {
+        job.charge(u64::from(self.flat.pin_base))?;
+        for &p in &self.flat.ports {
             checkpoint(Some(job), "source.input.port")?;
             let kind = match *d.ports.dir.get(p) {
                 PortDir::Input => PinKind::InPort,
                 PortDir::Inout => PinKind::InOutPort,
                 PortDir::Output => PinKind::OutPort,
             };
-            let id = SrcPin(self.pin_base + p);
+            let id = SrcPin(self.flat.pin_base + p);
             pins.push(SrcPinRec {
                 id,
                 kind,
@@ -635,8 +576,8 @@ impl TimingSource for NetlistSource {
                 ),
             ));
         }
-        let mut cells = Vec::with_capacity(self.cell_inst.len());
-        for &i in &self.cell_inst {
+        let mut cells = Vec::with_capacity(self.flat.cell_inst.len());
+        for &i in &self.flat.cell_inst {
             checkpoint(Some(job), "source.input.cell")?;
             let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
                 unreachable!("a cell is an instance of a library cell")
@@ -667,8 +608,11 @@ impl TimingSource for NetlistSource {
 
     fn location(&self, pin: SrcPin) -> Option<Point> {
         let d = &self.d;
-        if pin.0 >= self.pin_base {
-            let io = *self.port_io.get((pin.0 - self.pin_base) as usize)?;
+        if pin.0 >= self.flat.pin_base {
+            let io = *self
+                .flat
+                .port_io
+                .get((pin.0 - self.flat.pin_base) as usize)?;
             if io == NONE {
                 return None;
             }
@@ -677,7 +621,7 @@ impl TimingSource for NetlistSource {
             return Self::shifted(*d.io_pins.at.get(io), off);
         }
         let cell = self.leaf_pin(pin.0)?;
-        let inst = self.cell_inst[cell as usize];
+        let inst = self.flat.cell_inst[cell as usize];
         if *d.insts.status.get(inst) == PlaceStatus::Unplaced {
             return None;
         }

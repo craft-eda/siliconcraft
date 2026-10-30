@@ -22,7 +22,7 @@ fn input(src: &NetlistSource) -> super::GraphInput {
 /// instance `u1` of a module `sub` that holds an inverter `g` from its input `p` to its output
 /// `q`. When `inner_first`, the nets of `sub` are numbered before those of `top`. Returns the
 /// design and `sub`.
-fn hierarchy(inner_first: bool) -> (Fixture, ModuleId) {
+pub(super) fn hierarchy(inner_first: bool) -> (Fixture, ModuleId) {
     let mut fx = Fixture::new();
     let inv = fx.cell("INV");
     let top = fx.top;

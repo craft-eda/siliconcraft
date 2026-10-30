@@ -27,6 +27,39 @@ A pin whose name is not a signal pin of its cell is `TIM0106`. A net with two dr
 
 `location` is the instance position plus the centre of the pin shapes, with the orientation applied (`sc_core::geom::oriented2`, shared with placement) and rounded down; a port of the top module uses its placed I/O pin.
 
+### Borrowed prepared construction
+
+`SourceBuildPlan::inspect(&Snapshot, &Job)` borrows the exact snapshot and computes a fixed-size requested-allocation ledger without cloning shared backing or building collections. Consuming the plan admits its complete peak before flattening. `PreparedNetlist` retains that borrow, either private flattened arrays or a construction failure, and the caller's admission guard. It exposes bounds, actual retained capacities and borrowed success/failure status. It has no timing-source traits, lookup, input, location, refresh or extraction API. The ordinary `NetlistSource` owns its design and lazy caches and uses the same private `FlatNetlist` materializer for hierarchy and numbering.
+
+The ledger uses raw table extents, including dead and unreachable rows. For M modules, I instances, N nets and P ports, H is all raw instance-name bytes plus I separators, and L is the largest raw module-name length. A reached hierarchy path visits each module once and uses at most H bytes. The plan checks the combined pin/port source-ID extent separately.
+
+| Owner | Planned backing |
+|---|---|
+| Prefixes | M `Option<String>` headers and at most M*H text bytes |
+| Source indices | `u32` capacities I, I, N, N, P, P |
+| Hierarchy preparation | M `Vec<u32>` headers, I child indices and M `usize` child counts |
+| DFS | M module IDs and one current-prefix copy of at most H bytes |
+| Joined nets | N union parents and a fresh boundary map for at most P keys |
+| Net numbering | N `u32` class-index scratch slots |
+| Errors | H+L shared-module text and the complete largest diagnostic message |
+
+Compiler-derived array layouts and checked arithmetic size every term. The conservative peak sums all terms simultaneously. Each prefix reserves its actual length once. A counted adjacency pass reserves each existing nested vector once and populates in instance order. Every growing write checks both its bound and reserved capacity. The union uses the existing minimum-ID root and path halving [@princeton-union-find]; no rank-balanced complexity bound is claimed. Fresh vector and map sizing uses the audited standard-library layouts [@rust-vec-layout] [@rust-rawvec-layout] [@hashbrown-017-layout]. Existing standard containers fit this factoring and require no new dependency.
+
+Inspection, pre-admission cancellation, refusal, overflow and storage failures use fixed records. Engine errors use the ordinary TIM0101, TIM0102, TIM0108 and KRN0003 messages. A counting formatting pass and checked writer create one fallibly reserved final message; shared-module text remains charged while that message is made. Returned payload drops before its guard, including on unwind. A later capacity walk checks retained arrays and strings; it never authorizes earlier allocations.
+
+On `aarch64-apple-darwin` with rustc 1.99.0, commit `b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`, the owning allocation probe measured these complete constructor windows. Inputs and jobs were prepared outside each window. Construction, observation and destruction ran on one thread with the allocating test trace disabled. All windows were valid and ended with zero live bytes. Inspection separately requested zero heap bytes. The fixtures use long Unicode instance names, raw dead/unreachable rows, a broad child list and a first shared-module revisit at the deepest level.
+
+| Fixture | Raw rows M/I/N/P/pins | H bytes | Peak bound | Measured peak | Returned backing |
+|---|---|---|---|---|---|
+| 24 levels, 2 leaf cells | 26/26/1/1/2 | 3340 | 98970 | 46495 | 42353 |
+| 1 level, 700 leaf cells | 3/701/1/113/700 | 6328 | 51976 | 6738 | 6730 |
+| 120 unused instance/port/net rows, half the instances and ports dead | 4/124/121/149/122 | 1500 | 19852 | 5354 | 3662 |
+| 24 levels, late shared module | 26/28/1/15/2 | 3352 | 99930 | 49843 | 3443 |
+
+The first three returned backings contain the prepared arrays and prefixes; the last contains only the complete TIM0101 message. An extension-bearing legacy `Design` clone separately requested 368 heap bytes for its map; equal shared-owner counts before and after a constructor alone do not prove absence of a temporary clone. The admitted path borrows its input, and its operation trace excludes the legacy clone stage. Isolated component windows detect missing prefix, adjacency, map-control and shared/final-error overlap terms without relying on the conservative global surplus. Underreserved nested adjacency gives a named capacity failure before growth. These are allocation-size observations on this target, with no deadline or thread-count timing claim.
+
+The snapshot and all backing reachable through its borrow remain caller owned and are excluded from these new owned allocations. Admission callback storage, runtime state, thread stacks, allocator internals and OS memory follow the [accounting exclusions](/design/platform/snapshot-accounting/). This owner supplies no persistent publication anchor, packed-library identity, complete source or Timer certificate. Ordinary source input and lazy caches remain outside admission. Positive bounded view timing remains unavailable.
+
 ### Arcs and vertices
 
 `Graph::build` makes the arcs in source order: for each cell its library arcs in `.sclib` order, then for each net its connections from the driver to the sinks in order. Arc IDs are those positions. A cell arc whose pins are not both in the graph (an unconnected pin) is left out. The kinds are:
