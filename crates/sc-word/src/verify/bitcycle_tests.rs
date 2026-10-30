@@ -10,26 +10,26 @@
 use super::{Ctx, Graph, Sink, run};
 use crate::{Bits, OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
-fn val(ir: &WordIr, op: OpId) -> ValueId {
+pub(super) fn val(ir: &WordIr, op: OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
-fn add(ir: &mut WordIr, m: WModuleId, spec: OpSpec<'_>) -> ValueId {
+pub(super) fn add(ir: &mut WordIr, m: WModuleId, spec: OpSpec<'_>) -> ValueId {
     let op = ir.add_op(m, spec, None, None).unwrap();
     val(ir, op)
 }
 
-fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+pub(super) fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
     add(ir, m, OpSpec::Nary { kind, args })
 }
 
-fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32) -> ValueId {
+pub(super) fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32) -> ValueId {
     add(ir, m, OpSpec::Slice { a, low, width: 1 })
 }
 
 /// A module with input `x` (2 bits, field `hi` is bit 1, field `lo` is bit 0) and output `y`
 /// (2 bits) whose field `hi` is `x.lo` (or `x.lo ^ x.hi` with `real`) and whose `lo` is 0.
-fn callee(ir: &mut WordIr, name: &str, real: bool) -> WModuleId {
+pub(super) fn callee(ir: &mut WordIr, name: &str, real: bool) -> WModuleId {
     let c = ir.add_module(name).unwrap();
     let x = add(
         ir,
@@ -62,7 +62,7 @@ fn callee(ir: &mut WordIr, name: &str, real: bool) -> WModuleId {
 
 /// A parent with input `a` and a ring through `n` instances of `c`: the `hi` field of the
 /// output of each is the `hi` field of the input of the next, and `a` is the `lo` field.
-fn ring(ir: &mut WordIr, c: WModuleId, n: usize) -> WModuleId {
+pub(super) fn ring(ir: &mut WordIr, c: WModuleId, n: usize) -> WModuleId {
     let m = ir.add_module("top").unwrap();
     let a = add(
         ir,
@@ -108,7 +108,7 @@ fn slice_of_last(ir: &mut WordIr, m: WModuleId, feed: &[ValueId]) -> ValueId {
 }
 
 /// The cycle diagnostics of the whole IR, and whether the word graph of any module has a cycle.
-fn run_cycles(ir: &WordIr) -> (Vec<String>, bool) {
+pub(super) fn run_cycles(ir: &WordIr) -> (Vec<String>, bool) {
     let ctx = Ctx::new(ir);
     let mut sink = Sink::default();
     run(&ctx, &mut sink, true, Graph::summary);

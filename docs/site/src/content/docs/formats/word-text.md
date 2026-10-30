@@ -101,7 +101,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 |---|---|
 | `WRD0101` | The widths of operands and result obey the table of the ops below. |
 | `WRD0102` | The operand count obeys the rule above. |
-| `WRD0104` | There is no combinational cycle of bits: a bit of a value does not depend on itself through ops and instances. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
+| `WRD0104` | There is no combinational cycle: the bit graph of [Combinational cycles](#combinational-cycles) has no cycle. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
 | `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
 | `WRD0107` | A region tag names a declared region, the ops of one region are in one module, and in a working IR (not a golden copy) the region is not dissolved. |
@@ -247,6 +247,53 @@ The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync
 `%r1, %r2 = inst "callee" "name" (%a1, %a2) : i8, i1` instantiates the module `callee`. The instance has the meaning of a copy of the callee with its inputs bound to the arguments and its outputs given as the results. Each instance has its own state. The callee is defined in the text, before or after the instance. The instance name is a string; it names the instance in its module.
 
 A **library module** (`library "cell" { ... }`) stands for a cell of a cell library. It has ports and no body, and its name is the name of the cell. The text form gives it no function: the result of an `inst` of a library module is a free value in every step, and the listed dependencies of its outputs only say which inputs the output can depend on (for the cycle rule). A reader gets the function of the cell from the library, not from the text.
+
+## Combinational cycles
+
+A module has a combinational cycle when its **bit graph** has a cycle (`WRD0104`). The bit graph has one node for every bit of every value of the module. For every result bit of every op it has an edge from each operand bit that the result bit reads, by the table below. The graph does not look at values: a `mux` with a constant select reads both data operands. A reader must report `WRD0104` for a module whose bit graph has a cycle and must not report it for a module whose bit graph has none, also when a vector as a whole depends on itself. `W` is the width of the first operand, `R` the width of the result, `j` a result bit.
+
+| Op | Rule | Result bit `j` reads |
+|---|---|---|
+| `input` | `none` | nothing |
+| `output` | `none` | nothing (a module output has no result) |
+| `output.lib` | `all` | every bit of the listed inputs of the library cell |
+| `const` | `none` | nothing |
+| `dontcare` | `none` | nothing |
+| `add` | `prefix` | bits `0` to `j` of every operand |
+| `sub` | `prefix` | bits `0` to `j` of both operands |
+| `mul` | `prefix` | bits `0` to `j` of both operands |
+| `neg` | `prefix` | bits `0` to `j` of the operand |
+| `divu` | `all` | every bit of both operands |
+| `divs` | `all` | every bit of both operands |
+| `modu` | `all` | every bit of both operands |
+| `mods` | `all` | every bit of both operands |
+| `and` | `same` | bit `j` of every operand |
+| `or` | `same` | bit `j` of every operand |
+| `xor` | `same` | bit `j` of every operand |
+| `not` | `same` | bit `j` of the operand |
+| `and_r` | `all` | every bit of the operand |
+| `or_r` | `all` | every bit of the operand |
+| `xor_r` | `all` | every bit of the operand |
+| `icmp` | `all` | every bit of both operands |
+| `shl` | `shift` | see below |
+| `shru` | `shift` | see below |
+| `shrs` | `shift` | see below |
+| `slice` | `slice` | bit `L + j` of the operand |
+| `concat` | `concat` | the bit of the operand that it comes from: with operand `i` of width `Wi`, result bit `j` is bit `j - (sum of the widths after i)` of the operand `i` that holds it |
+| `replicate` | `replicate` | bit `j mod W` of the operand |
+| `zext` | `zext` | bit `j` of the operand if `j < W`, else nothing |
+| `sext` | `sext` | bit `j` of the operand if `j < W`, else its bit `W - 1` |
+| `mux` | `mux` | bit 0 of the select and bit `j` of both data operands |
+| `onehot_mux` | `onehot_mux` | every bit of the select and bit `j` of every data operand |
+| `tristate` | `tristate` | the enable and bit `j` of the data |
+| `reg` | `none` | nothing: a register cuts every path |
+| `latch` | `none` | nothing: a latch cuts every path |
+| `clock_gate` | `clock_gate` | every bit of the clock; not `en`, not `te` |
+| `inst` | `inst` | the bits of the arguments that the callee reads, see below |
+
+- **Shifts.** If the amount is a `const` of value `k`, the amount is not read, and result bit `j` reads bit `j - k` of the first operand for `shl` (nothing if `j < k`), bit `j + k` for `shru` (nothing if `j + k >= W`) and bit `min(j + k, W - 1)` for `shrs`. Otherwise every bit of the amount is read, and `shl` reads bits `0` to `j` of the first operand, `shru` and `shrs` bits `j` to `W - 1`.
+- **Instances.** The callee has its own bit graph. Result bit `j` of the `inst` reads argument bit `i` if output bit `j` of the callee is reachable from input bit `i` in the bit graph of the callee, with its own instances replaced the same way. A library module has no body: its output bit reads every bit of each input listed for it.
+- **Widths that break the rules.** An op whose operand widths break the width rule of its row (`WRD0101`) has the rule `all`, except `clock_gate`, which keeps `clock_gate`.
 
 ## Names of registers
 

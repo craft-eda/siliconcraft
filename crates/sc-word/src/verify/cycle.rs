@@ -45,6 +45,7 @@ fn run(
 ) -> Vec<Option<Summary>> {
     let (order, is_callee) = hierarchy(ctx, sink);
     let mut summaries: Vec<Option<Summary>> = vec![None; ctx.mods as usize];
+    let mut memo = bitcycle::Memo::new(ctx.mods);
     for m in order {
         let graph = Graph::build(ctx, m, &summaries);
         let found = graph.find_cycle().map(|cycle| {
@@ -66,7 +67,7 @@ fn run(
             {
                 Verdict::Unknown
             } else {
-                bitcycle::refine(ctx, m, &graph.vals, &on_cycle)
+                bitcycle::refine(ctx, &mut memo, m, &graph.vals, &on_cycle)
             };
             match verdict {
                 Verdict::Acyclic => Vec::new(),
@@ -550,3 +551,7 @@ mod tests;
 #[cfg(test)]
 #[path = "bitcycle_tests.rs"]
 mod bit_tests;
+
+#[cfg(test)]
+#[path = "bitrule_tests.rs"]
+mod rule_tests;
