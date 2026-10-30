@@ -598,6 +598,13 @@ impl RegionSink for Detached {
     }
 }
 
+/// Reads the first line of `text` as the header, lexing only that line.
+fn check_header(text: &str, dialect: &sc_irtext::Dialect) -> Result<(), TextError> {
+    let end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let toks = lex(&text[..end], dialect)?;
+    Cursor::new(text, &toks, WRD0201).header("sc.word", 1, &WRD0204)
+}
+
 /// The text must not be longer than `MAX_TEXT_BYTES`.
 pub(super) fn check_size(len: usize, file: &str) -> Result<(), Vec<Diagnostic>> {
     if sc_irtext::text_too_long(len) {
@@ -650,6 +657,9 @@ pub fn parse_with(
     check_size(text.len(), file)?;
     let one = |e: TextError| vec![e.diag(file)];
     let dialect = dialect();
+    // The header is read before the rest is lexed, so a text that is not a Word IR text costs
+    // one line, not a token list of its whole size.
+    check_header(text, &dialect).map_err(one)?;
     let toks = lex(text, &dialect).map_err(one)?;
     let ast = P {
         c: Cursor::new(text, &toks, WRD0201),
@@ -667,6 +677,9 @@ pub fn parse_with(
     if !report.is_ok() {
         return Err(report.diags);
     }
+    // Only the verdict of the first build is needed from here on: free its rows before the
+    // second build, so that two IRs never exist together.
+    drop(ir);
     let ids = sink.create(
         &ast.regions
             .iter()

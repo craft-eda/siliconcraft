@@ -341,11 +341,13 @@ impl Sink for Collect {
 }
 
 /// Prints `ir` as text, reads the text back and compares: the IR must have the same live
-/// structure and print to the same bytes. The answer is the size of the text and the time, or the difference.
+/// structure and print to the same bytes. The answer is the size of the text and the time, or
+/// the difference.
 ///
-/// The cost is linear in the size of the text, plus `n log n` for the string pool of each copy.
-/// The memory is the text, the syntax tree of the reader, the IR it builds (twice, as it builds
-/// the rows again after the verifier passed) and the two copies of `structurally_equal`.
+/// The cost is linear in the size of the text, plus `n log n` for the string pools and `v log v`
+/// for the names of the reader. The memory is the text, the token list and syntax tree of the
+/// reader, the IR it builds (the first build is freed before the second) and the two copies
+/// of `structurally_equal`.
 #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
 fn text_round_trip(ir: &WordIr, design: &sc_db::Design) -> Result<(usize, Duration), String> {
     let start = Instant::now();

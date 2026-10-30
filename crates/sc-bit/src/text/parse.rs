@@ -683,6 +683,13 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
     ir
 }
 
+/// Reads the first line of `text` as the header, lexing only that line.
+fn check_header(text: &str, dialect: &sc_irtext::Dialect) -> Result<(), TextError> {
+    let end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let toks = lex(&text[..end], dialect)?;
+    Cursor::new(text, &toks, BIT0601).header("sc.bit", 1, &BIT0604)
+}
+
 /// The text must not be longer than `MAX_TEXT_BYTES`.
 pub(super) fn check_size(len: usize, file: &str) -> Result<(), Vec<Diagnostic>> {
     if sc_irtext::text_too_long(len) {
@@ -717,6 +724,9 @@ pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Dia
     check_size(text.len(), file)?;
     let one = |e: TextError| vec![e.diag(file)];
     let dialect = dialect();
+    // The header is read before the rest is lexed, so a text that is not a Bit IR text costs
+    // one line, not a token list of its whole size.
+    check_header(text, &dialect).map_err(one)?;
     let toks = lex(text, &dialect).map_err(one)?;
     let ast = P {
         c: Cursor::new(text, &toks, BIT0601),
@@ -734,6 +744,8 @@ pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<BitIr, Vec<Dia
     if !report.is_ok() {
         return Err(report.diags);
     }
+    // Free the rows of the first build before the second one.
+    drop(ir);
     let ids = regions::create(txn, &ast.regions);
     // The transaction may skip rows, so the tags come from the IDs it returns.
     Ok(build(&ast, &resolved, &ids))

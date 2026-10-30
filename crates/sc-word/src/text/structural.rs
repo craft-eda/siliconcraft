@@ -19,9 +19,12 @@ use crate::op::OpKind;
 /// its region among the regions that live ops use, in region ID order, as the printer numbers
 /// them, so two IRs compare equal whatever their region IDs are.
 ///
+/// The role is not part of a text, so a golden IR and a working IR with the same structure are
+/// equal.
+///
 /// The cost is linear in the rows of both, plus `n log n` for the string pool of each copy (an
-/// interned name is looked up in an ordered map). Each IR is copied once without its dead rows,
-/// so the peak memory is the two IRs and their two copies.
+/// interned name is looked up in an ordered map) and for the region ranks. Each IR is copied
+/// once without its dead rows, so the peak memory is the two IRs and their two copies.
 #[must_use]
 pub fn structurally_equal(a: &WordIr, b: &WordIr) -> bool {
     match (a.compacted(), b.compacted()) {
@@ -32,15 +35,15 @@ pub fn structurally_equal(a: &WordIr, b: &WordIr) -> bool {
 
 impl WordIr {
     /// A copy that holds only the live modules and ops, in the order the text form writes
-    /// them, with dense IDs, dense region tags and the port indexes of the live ports. `None`
-    /// when a module cannot be added.
+    /// them, with dense IDs, dense region tags and the port indexes of the live ports. The copy
+    /// is a working value whatever the role of `self` is, as the role is not in the text.
+    /// `None` when a module cannot be added.
     ///
     /// The values are numbered before any op is built, so an operand that is defined later in
     /// its module (the output of a register read by its own input) is mapped too.
     #[must_use]
     pub fn compacted(&self) -> Option<WordIr> {
         let mut out = WordIr::new();
-        out.role = self.role;
         let modules = self.modules();
         let mut module_map = vec![NONE; self.modules_alive.len() as usize];
         for m in &modules {
@@ -62,13 +65,18 @@ impl WordIr {
                 && let Some(list) = by_module.get_mut(self.op_module(op).index())
             {
                 list.push(op);
-                used.extend(self.op_dp_region(op).map(sc_core::id::DpRegionId::raw));
+                // Only the regions of live modules count, as the printer numbers them.
+                if module_map[self.op_module(op).index()] != NONE {
+                    used.extend(self.op_dp_region(op).map(sc_core::id::DpRegionId::raw));
+                }
             }
         }
         let rank: Vec<u32> = used.into_iter().collect();
         // Pass 1: number the values, module by module, in print order. The new IR gets its
         // values in this order, so the number is the new ID.
         let mut value_map = vec![NONE; self.value_count() as usize];
+        // The next port index of each module of the copy: inputs, then outputs.
+        let mut next_port = vec![[0u32; 2]; modules.len()];
         let mut n = 0u32;
         for m in &modules {
             for op in &by_module[m.index()] {
@@ -91,11 +99,10 @@ impl WordIr {
                 let attr = match kind {
                     OpKind::Input | OpKind::Output => {
                         let a = self.op_attr(op);
-                        let same = out.ports[new_module.index()]
-                            .iter()
-                            .filter(|p| *out.ops_kind.get(**p) == kind)
-                            .count();
-                        let index = u32::try_from(same).unwrap_or(NONE);
+                        let slot =
+                            &mut next_port[new_module.index()][usize::from(kind == OpKind::Output)];
+                        let index = *slot;
+                        *slot += 1;
                         [out.intern(self.str(StrId::new(a[0]))), index]
                     }
                     OpKind::Const => {
@@ -149,7 +156,7 @@ mod tests {
     fn build(dead_first: bool, width: u32) -> WordIr {
         let mut ir = WordIr::new();
         let m = ir.add_module("m").unwrap();
-        let junk = ir.add_module("junk").unwrap();
+        ir.add_module("junk").unwrap();
         let k = Bits::from_words(8, &[5]).unwrap();
         let dead = dead_first.then(|| ir.add_op(m, OpSpec::Const(&k), None, None).unwrap());
         let a = ir
@@ -169,7 +176,6 @@ mod tests {
         if let Some(d) = dead {
             ir.kill_op(d).unwrap();
         }
-        let _ = junk;
         ir
     }
 
@@ -213,9 +219,10 @@ mod tests {
         assert!(!structurally_equal(&build(false, 8), &other));
     }
 
-    /// Compacting an IR that the reader built (no dead rows, ops grouped by module) changes nothing, so a column that `compacted` drops
-    /// or changes (flags, names, constants, callees, regions, places) is seen here, and not
-    /// hidden by being dropped on both sides of `structurally_equal`.
+    /// Compacting an IR that the reader built (no dead rows, ops grouped by module) changes
+    /// nothing. A column that `compacted` drops or changes (flags, names, constants, callees,
+    /// regions, places, port indexes) is seen here, and is not hidden by being dropped on both
+    /// sides of `structurally_equal`.
     #[test]
     fn compacting_an_ir_without_dead_rows_keeps_every_column() {
         for seed in crate::fuzz::seeds() {
@@ -253,32 +260,28 @@ mod tests {
     fn with_regions(ids: [u32; 2]) -> WordIr {
         let mut ir = WordIr::new();
         let m = ir.add_module("m").unwrap();
-        let mut last = None;
         for (i, r) in ids.into_iter().enumerate() {
             let name = if i == 0 { "a" } else { "b" };
             let a = ir
                 .add_op(m, OpSpec::Input { name, width: 4 }, None, None)
                 .unwrap();
             let v = ValueId::new(ir.op_results(a).start);
-            let n = ir
-                .add_op(
-                    m,
-                    OpSpec::Nary {
-                        kind: OpKind::Not,
-                        args: &[v],
-                    },
-                    Some(sc_core::id::DpRegionId::new(r)),
-                    None,
-                )
-                .unwrap();
-            last = Some(n);
+            ir.add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[v],
+                },
+                Some(sc_core::id::DpRegionId::new(r)),
+                None,
+            )
+            .unwrap();
         }
-        let _ = last;
         ir
     }
 
-    /// Region tags count as their rank among the used regions, so IDs do not matter but the
-    /// order of first use does not either: the rank follows the region ID.
+    /// A region tag counts as the rank of its region among the used regions, in region ID
+    /// order: the IDs themselves do not matter, their order does.
     #[test]
     fn region_tags_are_compared_by_rank() {
         assert!(structurally_equal(
@@ -303,5 +306,38 @@ mod tests {
     fn the_same_ir_is_equal_to_itself_and_a_clone() {
         let ir = build(true, 8);
         assert!(structurally_equal(&ir, &ir.clone()));
+    }
+
+    /// Only the regions of live modules take a rank, as the printer numbers them.
+    #[test]
+    fn a_dead_module_does_not_take_a_region_rank() {
+        let clean = with_regions([5, 7]);
+        // The same ops, plus a module with a tagged op that is not live.
+        let mut with_dead = with_regions([5, 7]);
+        let dead = with_dead.add_module("dead").unwrap();
+        with_dead
+            .add_op(
+                dead,
+                OpSpec::Input {
+                    name: "x",
+                    width: 1,
+                },
+                Some(sc_core::id::DpRegionId::new(1)),
+                None,
+            )
+            .unwrap();
+        with_dead.modules_alive.set(dead.raw(), false);
+        assert_eq!(with_dead.modules().len(), 1);
+        assert!(structurally_equal(&clean, &with_dead));
+    }
+
+    /// The role is not in the text, so a golden copy equals the working value.
+    #[test]
+    fn a_golden_ir_equals_the_working_one() {
+        let ir = read(FEEDBACK);
+        let golden = ir.golden();
+        assert!(!ir.content_eq(&golden));
+        assert!(structurally_equal(&ir, &golden));
+        assert!(structurally_equal(&golden, &golden.clone()));
     }
 }

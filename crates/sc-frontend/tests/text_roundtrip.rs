@@ -113,8 +113,8 @@ fn every_lowered_exchange_keeps_its_ir_through_the_text() {
 }
 
 /// The text of a lowering that has dead ops and registers that read their own output, edited
-/// in one place, is a different IR to `structurally_equal`. Each edit is one mutation of the
-/// comparison: an operand, a flag, a constant, a callee, a name, a width.
+/// in one place, is a different IR to `structurally_equal`. The edits are a forward operand, a
+/// flag, a constant and a register name.
 #[test]
 fn one_change_in_a_lowered_ir_is_seen() {
     let ir = lowered(&dir().join("exchange/ff_reset_flow.json")).unwrap();
@@ -158,37 +158,17 @@ fn one_change_in_a_lowered_ir_is_seen() {
     }
 }
 
-/// A callee: an instance that calls another module of the same text.
+/// Two modules with the same ports: an instance of one reads back as an instance of the
+/// other, which is a different IR.
 #[test]
 fn a_changed_callee_is_seen() {
-    let path = files("exchange", "json")
-        .into_iter()
-        .find(|p| {
-            lowered(p).is_some_and(|ir| {
-                let text = print(&ir, &Db::new().snapshot().design);
-                text.matches("\nmodule ").count() >= 3 && text.contains(" = inst ")
-            })
-        })
-        .expect("a lowered case with an instance of one of two other modules");
-    let ir = lowered(&path).unwrap();
-    let text = print(&ir, &Db::new().snapshot().design);
-    let modules: Vec<&str> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("module \""))
-        .filter_map(|l| l.split('"').next())
-        .collect();
-    let line = text.lines().find(|l| l.contains(" = inst ")).unwrap();
-    let callee = line.split('"').nth(1).unwrap();
-    let other = modules.iter().find(|m| **m != callee).unwrap();
-    // A callee with other ports is refused by the verifier, which is a difference too.
-    let edited = text.replacen(
-        &format!("inst \"{callee}\""),
-        &format!("inst \"{other}\""),
-        1,
-    );
-    let mut db = Db::new();
-    let mut txn = db.begin();
-    if let Ok((changed, _)) = parse(&edited, "callee", &mut txn) {
-        assert!(!structurally_equal(&ir, &changed));
-    }
+    let text = "sc.word 1\n\
+        module \"a\" {\n  %0 = input \"x\" : i4\n  %1 = not %0 : i4\n  output \"y\" %1\n}\n\
+        module \"b\" {\n  %0 = input \"x\" : i4\n  %1 = neg %0 : i4\n  output \"y\" %1\n}\n\
+        module \"top\" {\n  %0 = input \"i\" : i4\n  %1 = inst \"a\" \"u\" (%0) : i4\n  output \"o\" %1\n}\n";
+    let (ir, _) = read_text(text, "callee");
+    assert!(structurally_equal(&ir, &read_text(text, "callee").0));
+    let edited = text.replace("inst \"a\"", "inst \"b\"");
+    let (changed, _) = read_text(&edited, "callee");
+    assert!(!structurally_equal(&ir, &changed));
 }
