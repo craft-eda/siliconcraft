@@ -12,13 +12,8 @@
 //! plus one popcount per target and step.
 
 use sc_equiv_aig::Aig;
-use sc_kernel::{Rng, TaskKey};
 
-use crate::sim::{Stimulus, simulate};
-
-fn round_seed(seed: u64, round: u32) -> u64 {
-    Rng::new(seed, "equiv-search.xrate", TaskKey(u64::from(round))).next_u64()
-}
+use crate::sim::{sample, word};
 
 /// Per target (bad property) of `cover`, in order: the number of sampled steps in which the
 /// target is 0 and the number of steps sampled. Each of `rounds` runs simulates `steps` steps
@@ -30,25 +25,19 @@ pub fn x_rate(cover: &Aig, rounds: u32, steps: u32, seed: u64) -> Vec<(u64, u64)
     let targets: Vec<_> = cover.bads().iter().map(|(_, l)| *l).collect();
     let mut zeros = vec![0u64; targets.len()];
     let mut total = 0u64;
-    for r in 0..rounds {
-        let stim = Stimulus::new(cover, round_seed(seed, r), steps as usize);
-        simulate(cover, &stim, |t, vals| {
-            if t == 0 {
-                return;
-            }
-            total += 64;
-            for (z, l) in zeros.iter_mut().zip(&targets) {
-                let w = vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 };
-                *z += u64::from((!w).count_ones());
-            }
-        });
-    }
+    sample(cover, rounds, steps, seed, |vals| {
+        total += 64;
+        for (z, l) in zeros.iter_mut().zip(&targets) {
+            *z += u64::from((!word(vals, *l)).count_ones());
+        }
+    });
     zeros.into_iter().map(|z| (z, total)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::{Stimulus, round_seed};
     use sc_equiv_aig::{Init, Lit};
 
     #[test]

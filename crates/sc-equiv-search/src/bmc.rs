@@ -1,24 +1,44 @@
 //! Bounded model checking for traces: counterexamples and cover traces.
 //!
-//! A target is a bad property of the AIG (by index in [`Aig::bads`]). [`bmc`] unrolls the AIG
-//! from the initial state one frame at a time and asks the solver, under one assumption, whether
-//! the target can hold in that frame. The first frame where it can gives a [`Trace`]: the
-//! initial values of the free latches and the inputs of every step, ready to be written with
-//! `sc_equiv_aig::write_trace` in the AIGER witness format.
+//! A target is a bad property of the AIG (by index in [`Aig::bads`]). The search unrolls the AIG
+//! from the initial state one frame at a time and asks the solver whether a target can hold in
+//! that frame. A hit gives a [`Trace`]: the value of every latch before step 0 (the reset value
+//! of a latch that has one, the model value of a free latch) and the inputs of every step, ready
+//! for `sc_equiv_aig::write_trace` in the AIGER witness format.
 //!
 //! The search is untrusted and never confirms its own traces. The caller replays each trace
 //! with `sc_equiv_aig::eval`; only a confirmed trace counts as a counterexample or a cover.
 //! A target that BMC finds nowhere up to the bound proves nothing about deeper frames: proving
 //! it unreachable is the job of induction.
 //!
-//! Cost. Frame `k` adds the clauses of the cones of the target and of the inputs in that frame
-//! that are not encoded yet: linear in the size of the AIG per frame, 3 clauses per AND gate,
-//! and none for latches. Each frame makes one SAT call under one assumption; the solver keeps
-//! what it learned from the earlier frames. A whole run is `O(depth * size)` clauses plus the
-//! SAT work. The result is deterministic: the same AIG, target, depth and conflict limit give
-//! the same trace on every machine (the wall-clock limit only decides whether the run is
-//! stopped).
+//! Frame by frame over all open targets. In frame `k` the search asks, under a fresh activation
+//! literal, for any open target at once (the clause `act -> OR(targets at k)`). A model gives one
+//! trace; every open target that holds in that model is hit with it and closed. The activation
+//! literal is then disabled and the question is asked again until it is unsatisfiable, and the
+//! search moves to frame `k + 1`. The trace of a target is therefore the shortest one: the
+//! target holds in no earlier frame.
+//!
+//! Cost, for `T` targets, depth `D` and an AIG of `V` variables:
+//! - SAT calls: at most `(D + 1) + T`, one per frame that has no hit plus one per group of hits.
+//!   Not `T * (D + 1)`: the targets share the frames, the clauses and what the solver learned.
+//! - Clauses: frame `k` adds the cones, not yet encoded, of the targets and of the inputs in
+//!   that frame: three clauses per gate, none for latches. A run is `O(D * V)` clauses.
+//! - Model copy: every SAT answer copies the model, `O(variables of the solver)`, so the
+//!   copies cost `O(((D + 1) + T) * D * V)` in the worst case; the traces read only the inputs.
+//! - Memory: the encoding keeps a dense table of `V + 1` solver literals (8 bytes each) for
+//!   every frame, `8 * V * D` bytes, plus the clauses.
+//!
+//! What bounds a run. The conflict limit bounds each SAT call and is deterministic. The time
+//! limit bounds the whole run: it is checked at the start of every frame, and a watcher thread
+//! cancels the solver at the deadline, so a call in progress stops too. The caller's [`Job`]
+//! ([`bmc_with_job`], [`covers_with_job`]) cancels the run in the same way. The results do not
+//! depend on the time except through where a run is stopped: the same AIG, targets, depth and
+//! conflict limit give the same traces on every machine.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use sc_equiv_aig::{Aig, Init, Lit as AigLit, Trace};
@@ -40,6 +60,84 @@ pub enum BmcResult {
     Stopped(SearchStop),
 }
 
+/// Cancels a run at its deadline or when the caller's job is cancelled, and says which.
+struct Watch {
+    /// The job the solver runs under.
+    job: Job,
+    caller: Job,
+    deadline: Instant,
+    timed_out: Arc<AtomicBool>,
+    done: Option<mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the time limit only decides where a run is stopped, never a result; the watcher thread only cancels and is joined on drop"
+    )]
+    fn start(time: Duration, caller: &Job) -> Watch {
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(time)
+            .unwrap_or_else(|| now + Duration::from_hours(24 * 365));
+        let job = Job::new(None);
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<()>();
+        let (j, t, c) = (job.clone(), Arc::clone(&timed_out), caller.clone());
+        let thread = thread::spawn(move || {
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    t.store(true, Ordering::Relaxed);
+                    j.cancel();
+                    return;
+                }
+                if c.is_cancelled() {
+                    j.cancel();
+                    return;
+                }
+                let wait = (deadline - now).min(Duration::from_millis(5));
+                if rx.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
+        Watch {
+            job,
+            caller: caller.clone(),
+            deadline,
+            timed_out,
+            done: Some(tx),
+            thread: Some(thread),
+        }
+    }
+
+    /// Why the run must stop now, if it must.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the time limit only decides where a run is stopped, never a result"
+    )]
+    fn stop(&self) -> Option<SearchStop> {
+        if self.timed_out.load(Ordering::Relaxed) || Instant::now() >= self.deadline {
+            Some(SearchStop::Time)
+        } else if self.job.is_cancelled() || self.caller.is_cancelled() {
+            Some(SearchStop::Cancelled)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// One unrolling of an AIG from the initial state, shared by the targets of a run.
 struct Unroll<'a> {
     aig: &'a Aig,
@@ -48,7 +146,6 @@ struct Unroll<'a> {
     inputs: Vec<Vec<Lit>>,
     /// The solver literal of each free latch in frame 0: `(latch index, literal)`.
     free: Vec<(usize, Lit)>,
-    job: Job,
 }
 
 impl<'a> Unroll<'a> {
@@ -58,7 +155,6 @@ impl<'a> Unroll<'a> {
             cnf: Cnf::new(aig, true, BatSolver::new()),
             inputs: Vec::new(),
             free: Vec::new(),
-            job: Job::new(None),
         }
     }
 
@@ -84,96 +180,159 @@ impl<'a> Unroll<'a> {
         }
     }
 
-    /// The first frame up to `max_depth` where bad property `target` can hold.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the time limit only decides whether a run is stopped"
-    )]
+    /// The trace of a model that ends in `frame`.
+    fn trace(&self, m: &sc_sat::Model, frame: usize) -> Trace {
+        let mut init: Vec<bool> = self
+            .aig
+            .latches()
+            .iter()
+            .map(|l| l.init == Init::One)
+            .collect();
+        for &(i, l) in &self.free {
+            init[i] = m.lit_value(l);
+        }
+        let steps = self.inputs[..=frame]
+            .iter()
+            .map(|row| row.iter().map(|&l| m.lit_value(l)).collect())
+            .collect();
+        Trace { init, steps }
+    }
+
+    /// The result for each of `targets` (indices of bad properties).
     fn run(
         &mut self,
-        target: usize,
+        targets: &[usize],
         max_depth: u32,
         conflicts: Option<u64>,
-        deadline: Instant,
-    ) -> BmcResult {
-        let Some(&(_, bad)) = self.aig.bads().get(target) else {
-            unreachable!("target {target} is checked by the caller")
+        watch: &Watch,
+    ) -> Vec<BmcResult> {
+        let bads: Vec<AigLit> = targets.iter().map(|&t| self.aig.bads()[t].1).collect();
+        let mut out: Vec<Option<BmcResult>> = vec![None; targets.len()];
+        let stopped = |out: Vec<Option<BmcResult>>, why: SearchStop| {
+            out.into_iter()
+                .map(|r| r.unwrap_or(BmcResult::Stopped(why)))
+                .collect()
         };
         for k in 0..=max_depth {
-            if Instant::now() >= deadline {
-                return BmcResult::Stopped(SearchStop::Time);
-            }
             let frame = k as usize;
             self.declare(frame);
-            let t = self.cnf.lit(frame, bad);
-            let r = self
-                .cnf
-                .solver_mut()
-                .solve(&[t], Budget { conflicts }, &self.job);
-            match r {
-                Err(_) => return BmcResult::Stopped(SearchStop::Cancelled),
-                Ok(SatResult::Exhausted) => return BmcResult::Stopped(SearchStop::Conflicts),
-                Ok(SatResult::Unsat(_)) => {}
-                Ok(SatResult::Sat(m)) => {
-                    let mut init = vec![false; self.aig.latches().len()];
-                    for &(i, l) in &self.free {
-                        init[i] = m.lit_value(l);
+            loop {
+                let open: Vec<usize> = (0..targets.len()).filter(|&i| out[i].is_none()).collect();
+                if open.is_empty() {
+                    return stopped(out, SearchStop::Cancelled);
+                }
+                if let Some(why) = watch.stop() {
+                    return stopped(out, why);
+                }
+                let act = Lit::pos(self.cnf.solver_mut().new_var());
+                let mut clause = vec![!act];
+                for &i in &open {
+                    clause.push(self.cnf.lit(frame, bads[i]));
+                }
+                self.cnf.solver_mut().add_clause(&clause);
+                let r = self
+                    .cnf
+                    .solver_mut()
+                    .solve(&[act], Budget { conflicts }, &watch.job);
+                self.cnf.solver_mut().add_clause(&[!act]);
+                match r {
+                    Err(_) => {
+                        let why = watch.stop().unwrap_or(SearchStop::Cancelled);
+                        return stopped(out, why);
                     }
-                    let steps = self.inputs[..=frame]
-                        .iter()
-                        .map(|row| row.iter().map(|&l| m.lit_value(l)).collect())
-                        .collect();
-                    return BmcResult::Trace(Trace { init, steps });
+                    Ok(SatResult::Exhausted) => return stopped(out, SearchStop::Conflicts),
+                    Ok(SatResult::Unsat(_)) => break,
+                    Ok(SatResult::Sat(m)) => {
+                        let trace = self.trace(&m, frame);
+                        for &i in &open {
+                            let l = self.cnf.lit(frame, bads[i]);
+                            if m.lit_value(l) {
+                                out[i] = Some(BmcResult::Trace(trace.clone()));
+                            }
+                        }
+                    }
                 }
             }
         }
-        BmcResult::NoneUpTo(max_depth)
+        out.into_iter()
+            .map(|r| r.unwrap_or(BmcResult::NoneUpTo(max_depth)))
+            .collect()
     }
 }
 
+fn search(
+    aig: &Aig,
+    targets: &[usize],
+    max_depth: u32,
+    budget: &SearchBudget,
+    caller: &Job,
+) -> Vec<BmcResult> {
+    let watch = Watch::start(budget.time, caller);
+    Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch)
+}
+
 /// Searches for a trace from the initial state that makes bad property `target` (an index into
-/// [`Aig::bads`]) hold in some step up to `max_depth`.
-///
-/// `budget.conflicts` limits each SAT call (one per frame) and `budget.time` the whole run;
-/// `budget.rounds` does not apply. See the module comment for the cost.
+/// [`Aig::bads`]) hold in some step up to `max_depth`. `budget.conflicts` limits each SAT call
+/// and `budget.time` the whole run; `budget.rounds` does not apply. See the module comment for
+/// the cost and for what bounds a run.
 ///
 /// # Panics
 ///
 /// When `target` is not an index of [`Aig::bads`].
 #[must_use]
 pub fn bmc(aig: &Aig, target: u32, max_depth: u32, budget: &SearchBudget) -> BmcResult {
+    bmc_with_job(aig, target, max_depth, budget, &Job::new(None))
+}
+
+/// [`bmc`] that also stops with `Stopped(Cancelled)` when `job` is cancelled.
+///
+/// # Panics
+///
+/// When `target` is not an index of [`Aig::bads`].
+#[must_use]
+pub fn bmc_with_job(
+    aig: &Aig,
+    target: u32,
+    max_depth: u32,
+    budget: &SearchBudget,
+    job: &Job,
+) -> BmcResult {
     assert!(
         (target as usize) < aig.bads().len(),
         "bmc target {target} out of range"
     );
-    let deadline = deadline(budget);
-    Unroll::new(aig).run(target as usize, max_depth, budget.conflicts, deadline)
+    let mut r = search(aig, &[target as usize], max_depth, budget, job);
+    r.remove(0)
 }
 
 /// [`bmc`] for every target of `cover`, in target order; the pair is the target and its result.
-/// The targets share one unrolling and one solver, so the cones are encoded once per frame for
-/// all of them. The time limit covers the whole run: once it passes, the remaining targets are
-/// `Stopped`.
+/// The targets share one unrolling and one solver and the search goes frame by frame over all
+/// open targets, so each trace is the shortest for its target. The time limit covers the whole
+/// run: once it passes, the targets still open are `Stopped(Time)`.
 #[must_use]
 pub fn covers(cover: &Aig, max_depth: u32, budget: &SearchBudget) -> Vec<(u32, BmcResult)> {
-    let deadline = deadline(budget);
-    let mut u = Unroll::new(cover);
-    (0..u32::try_from(cover.bads().len()).unwrap_or(u32::MAX))
-        .map(|t| (t, u.run(t as usize, max_depth, budget.conflicts, deadline)))
-        .collect()
+    covers_with_job(cover, max_depth, budget, &Job::new(None))
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the time limit only decides whether a run is stopped"
-)]
-fn deadline(budget: &SearchBudget) -> Instant {
-    let now = Instant::now();
-    now.checked_add(budget.time)
-        .unwrap_or_else(|| now + Duration::from_hours(24 * 365))
+/// [`covers`] that also stops with `Stopped(Cancelled)` when `job` is cancelled.
+#[must_use]
+pub fn covers_with_job(
+    cover: &Aig,
+    max_depth: u32,
+    budget: &SearchBudget,
+    job: &Job,
+) -> Vec<(u32, BmcResult)> {
+    let targets: Vec<usize> = (0..cover.bads().len()).collect();
+    let r = search(cover, &targets, max_depth, budget, job);
+    (0u32..).zip(r).collect()
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::disallowed_methods,
+    reason = "small test designs; the tests time a run and cancel it from a thread"
+)]
 mod tests {
     use super::*;
     use sc_equiv_aig::trace::read_witness;
@@ -181,7 +340,7 @@ mod tests {
 
     const BUDGET: SearchBudget = SearchBudget {
         conflicts: None,
-        time: Duration::from_secs(60),
+        time: Duration::from_mins(1),
         rounds: 0,
     };
 
@@ -224,16 +383,19 @@ mod tests {
         assert!(matches!(bmc(&aig, 0, 3, &BUDGET), BmcResult::Trace(_)));
     }
 
-    /// Input `a`, free latch `f`, latch `s` set by `a`. Targets: `s and f` (needs `a` in step
-    /// 0 and the free latch), `a and !a` (never), `a` (frame 0).
+    /// Input `a`, free latch `f`, latch `s` set by `a`, latch `o` that resets to 1 and holds.
+    /// Targets: `s and f` (needs `a` in step 0 and the free latch), `a and !a` (never), `a`
+    /// (frame 0).
     fn design() -> Aig {
         let mut b = Aig::builder();
         let a = b.input("a");
         let f = b.latch("f", Init::Free);
         let s = b.latch("s", Init::Zero);
-        let (fl, sl) = (b.latch_lit(f), b.latch_lit(s));
+        let o = b.latch("o", Init::One);
+        let (fl, sl, ol) = (b.latch_lit(f), b.latch_lit(s), b.latch_lit(o));
         b.set_next(f, fl);
         b.set_next(s, a);
+        b.set_next(o, ol);
         let sf = b.and(sl, fl);
         let never = b.and(a, !a);
         b.bad("sf", sf);
@@ -250,7 +412,7 @@ mod tests {
         assert_eq!(r[0].0, 0);
         let t0 = trace(r[0].1.clone());
         assert_eq!(t0.steps.len(), 2, "a in step 0, s and f in step 1");
-        assert_eq!(t0.init, vec![true, false]);
+        assert_eq!(t0.init, vec![true, false, true]);
         assert_eq!(t0.steps[0], vec![true]);
         assert_eq!(r[1], (1, BmcResult::NoneUpTo(4)));
         assert_eq!(trace(r[2].1.clone()).steps.len(), 1);
@@ -268,7 +430,7 @@ mod tests {
                 let (bads, back) = read_witness(std::str::from_utf8(&text).unwrap()).unwrap();
                 assert_eq!(bads, vec![target as usize]);
                 assert_eq!(back, t);
-                assert!(back.check_shape(&aig).is_ok());
+                assert_eq!(back.check_shape(&aig), Ok(()));
                 let ev = sc_equiv_aig::eval(&aig, &back);
                 assert!(ev.bad_at(target as usize, back.steps.len() - 1));
                 seen += 1;
@@ -277,24 +439,182 @@ mod tests {
         assert_eq!(seen, 2);
     }
 
-    #[test]
-    fn bmc_is_deterministic() {
-        let aig = design();
-        let a = covers(&aig, 4, &BUDGET);
-        let b = covers(&aig, 4, &BUDGET);
-        assert_eq!(a, b);
-        assert_eq!(bmc(&aig, 0, 4, &BUDGET), a[0].1);
+    /// A shift register `s0 <- a, s1 <- s0, ...` with the bad properties `s_i`, `s0 and s1`
+    /// and `a and !a`: targets that are hit in frames 1, 2, 3, two in the same frame, and never.
+    fn shifter() -> Aig {
+        let mut b = Aig::builder();
+        let a = b.input("a");
+        let ids: Vec<_> = (0..3)
+            .map(|i| b.latch(format!("s{i}"), Init::Zero))
+            .collect();
+        let l: Vec<AigLit> = ids.iter().map(|&i| b.latch_lit(i)).collect();
+        b.set_next(ids[0], a);
+        b.set_next(ids[1], l[0]);
+        b.set_next(ids[2], l[1]);
+        let both = b.and(l[0], l[1]);
+        let never = b.and(a, !a);
+        b.bad("s2", l[2]); // frame 3
+        b.bad("s0", l[0]); // frame 1
+        b.bad("s1", l[1]); // frame 2
+        b.bad("s0 and s1", both); // frame 2
+        b.bad("s1 again", l[1]); // frame 2, same frame as target 2
+        b.bad("never", never);
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
     }
 
     #[test]
-    fn stops_on_time() {
+    fn covers_find_the_shortest_trace_of_each_target() {
+        let aig = shifter();
+        let r = covers(&aig, 6, &BUDGET);
+        let want = [Some(4), Some(2), Some(3), Some(3), Some(3), None];
+        for ((t, res), w) in r.iter().zip(want) {
+            match (res, w) {
+                (BmcResult::Trace(tr), Some(len)) => {
+                    assert_eq!(tr.steps.len(), len, "target {t}");
+                    let ev = sc_equiv_aig::eval(&aig, tr);
+                    assert!(ev.bad_at(*t as usize, len - 1), "target {t}");
+                    assert!(
+                        !(0..len - 1).any(|s| ev.bad_at(*t as usize, s)),
+                        "target {t}"
+                    );
+                }
+                (BmcResult::NoneUpTo(6), None) => {}
+                other => panic!("target {t}: {other:?}"),
+            }
+            // The search of the target alone finds a trace of the same length (the inputs the
+            // target does not need may differ).
+            match (bmc(&aig, *t, 6, &BUDGET), res) {
+                (BmcResult::Trace(a), BmcResult::Trace(b)) => {
+                    assert_eq!(a.steps.len(), b.steps.len(), "target {t}");
+                }
+                (a, b) => assert_eq!(&a, b, "target {t}"),
+            }
+        }
+    }
+
+    /// The bad property `x1 != x2` for the two xors of two inputs: equal, but proving it takes
+    /// a conflict.
+    fn xor_two_ways() -> Aig {
+        let mut b = Aig::builder();
+        let (x, y) = (b.input("x"), b.input("y"));
+        let p = b.and(x, !y);
+        let q = b.and(!x, y);
+        let x1 = !b.and(!p, !q);
+        let o = b.and(x, y);
+        let n = b.and(!x, !y);
+        let x2 = b.and(!o, !n);
+        let d1 = b.and(x1, !x2);
+        let d2 = b.and(!x1, x2);
+        let d = !b.and(!d1, !d2);
+        b.bad("differ", d);
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn conflict_limit_stops_a_frame() {
+        let aig = xor_two_ways();
+        let limited = SearchBudget {
+            conflicts: Some(0),
+            ..BUDGET
+        };
+        assert_eq!(
+            bmc(&aig, 0, 3, &limited),
+            BmcResult::Stopped(SearchStop::Conflicts)
+        );
+        assert_eq!(bmc(&aig, 0, 3, &BUDGET), BmcResult::NoneUpTo(3));
+    }
+
+    #[test]
+    fn zero_time_stops_every_target() {
         let zero = SearchBudget {
             time: Duration::ZERO,
             ..BUDGET
         };
+        let r = covers(&shifter(), 6, &zero);
+        assert_eq!(r.len(), 6);
+        assert!(
+            r.iter()
+                .all(|(_, r)| *r == BmcResult::Stopped(SearchStop::Time))
+        );
         assert_eq!(
             bmc(&counter(), 0, 10, &zero),
             BmcResult::Stopped(SearchStop::Time)
+        );
+    }
+
+    /// `a * b != b * a` on `n`-bit inputs: unsatisfiable and hard for a solver.
+    fn multipliers(n: usize) -> Aig {
+        let mut b = Aig::builder();
+        let x: Vec<AigLit> = (0..n).map(|i| b.input(format!("x{i}"))).collect();
+        let y: Vec<AigLit> = (0..n).map(|i| b.input(format!("y{i}"))).collect();
+        let mul = |b: &mut sc_equiv_aig::AigBuilder, p: &[AigLit], q: &[AigLit]| {
+            let mut acc = vec![AigLit::FALSE; 2 * n];
+            for (i, &qi) in q.iter().enumerate() {
+                let mut carry = AigLit::FALSE;
+                for j in 0..2 * n - i {
+                    let pj = if j < n {
+                        b.and(p[j], qi)
+                    } else {
+                        AigLit::FALSE
+                    };
+                    let s = xor(b, acc[i + j], pj);
+                    let sum = xor(b, s, carry);
+                    let c1 = b.and(acc[i + j], pj);
+                    let c2 = b.and(s, carry);
+                    carry = !b.and(!c1, !c2);
+                    acc[i + j] = sum;
+                }
+            }
+            acc
+        };
+        let m1 = mul(&mut b, &x, &y);
+        let m2 = mul(&mut b, &y, &x);
+        let mut any = AigLit::FALSE;
+        for (p, q) in m1.iter().zip(&m2) {
+            let d = xor(&mut b, *p, *q);
+            any = !b.and(!any, !d);
+        }
+        b.bad("differ", any);
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn xor(b: &mut sc_equiv_aig::AigBuilder, p: AigLit, q: AigLit) -> AigLit {
+        let u = b.and(p, !q);
+        let v = b.and(!p, q);
+        !b.and(!u, !v)
+    }
+
+    #[test]
+    fn time_limit_stops_a_running_solver_call() {
+        let aig = multipliers(14);
+        let budget = SearchBudget {
+            time: Duration::from_millis(200),
+            ..BUDGET
+        };
+        let start = Instant::now();
+        let r = bmc(&aig, 0, 0, &budget);
+        assert_eq!(r, BmcResult::Stopped(SearchStop::Time));
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn caller_cancel_stops_a_running_solver_call() {
+        let aig = multipliers(14);
+        let job = Job::new(None);
+        let j = job.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            j.cancel();
+        });
+        let start = Instant::now();
+        let r = bmc_with_job(&aig, 0, 0, &BUDGET, &job);
+        canceller.join().unwrap();
+        assert_eq!(r, BmcResult::Stopped(SearchStop::Cancelled));
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // A job that is cancelled before the run stops it at once.
+        assert_eq!(
+            bmc_with_job(&counter(), 0, 10, &BUDGET, &job),
+            BmcResult::Stopped(SearchStop::Cancelled)
         );
     }
 }

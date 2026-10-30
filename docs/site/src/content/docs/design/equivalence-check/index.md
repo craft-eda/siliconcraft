@@ -14,7 +14,7 @@ The equivalence checker is a set of crates named `sc-equiv*`. It decides whether
 | [sc-equiv-rtl](/crates/sc-equiv-rtl/) | Stubs for the slang AST reader, the driver and the mapping modules; the construct table. |
 | [sc-equiv-word](/crates/sc-equiv-word/) | The mapping of the Word IR onto the model. |
 | [sc-equiv-model](/crates/sc-equiv-model/) | Stubs for the model IR, the x rules, bit-blasting, the miter and the cell models. |
-| [sc-equiv-search](/crates/sc-equiv-search/) | Stubs for the untrusted search. |
+| [sc-equiv-search](/crates/sc-equiv-search/) | The untrusted search: Tseitin encoding, simulation candidates, name pairs, bounded model checking for traces and the x rate ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
 | [sc-equiv-cert](/crates/sc-equiv-cert/) | Stubs for the certificate checker driver and the trace check. |
 
 The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299 and `sc-equiv-model` EQV 0300 to EQV 0399. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the four tables.

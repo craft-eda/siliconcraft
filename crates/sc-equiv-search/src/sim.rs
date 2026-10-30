@@ -144,7 +144,7 @@ impl Stimulus {
     }
 }
 
-fn word(vals: &[u64], l: Lit) -> u64 {
+pub(crate) fn word(vals: &[u64], l: Lit) -> u64 {
     vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 }
 }
 
@@ -179,12 +179,12 @@ pub fn simulate(aig: &Aig, stim: &Stimulus, mut sink: impl FnMut(usize, &[u64]))
     }
 }
 
-fn round_seed(seed: u64, round: u32) -> u64 {
+pub(crate) fn round_seed(seed: u64, round: u32) -> u64 {
     Rng::new(seed, "equiv-search.sim", TaskKey(u64::from(round))).next_u64()
 }
 
 /// Runs all rounds and calls `sink` on every sampled step (step 1 and later).
-fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[u64])) {
+pub(crate) fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[u64])) {
     for r in 0..rounds {
         let stim = Stimulus::new(aig, round_seed(seed, r), steps as usize);
         simulate(aig, &stim, |t, vals| {

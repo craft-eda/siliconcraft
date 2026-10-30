@@ -7,7 +7,7 @@ The search finds traces; the trace check decides. A trace that the search return
 
 ## Bounded model checking
 
-`bmc(aig, target, max_depth, budget)` unrolls the AIG from the initial state. A target is a bad property of the AIG, by index. Frame `k` is asked one question: can the target hold here? The first frame where the answer is yes gives a `Trace`, so the trace is the shortest one. The result is one of:
+`bmc(aig, target, max_depth, budget)` unrolls the AIG from the initial state. A target is a bad property of the AIG, by index. The result is one of:
 
 | Result | Meaning |
 |---|---|
@@ -15,17 +15,35 @@ The search finds traces; the trace check decides. A trace that the search return
 | `NoneUpTo(n)` | The target holds in none of the frames 0 to `n`. This proves nothing about deeper frames. |
 | `Stopped(reason)` | The conflict limit or the time limit was used, or the job was cancelled. |
 
-`covers(cover, max_depth, budget)` does this for every target of a cover AIG. The targets share one unrolling and one solver.
+`covers(cover, max_depth, budget)` does this for every target of a cover AIG. It goes frame by frame over all targets that are still open. In frame `k` it asks, under a fresh activation literal, for any open target at once. A model gives one trace, and every open target that holds in that model is closed with it. The activation literal is then disabled and the question is asked again until it is unsatisfiable; then the search moves to frame `k + 1`. The trace of a target is the shortest one. `bmc_with_job` and `covers_with_job` also take the caller's job.
 
-Cost. Each frame adds the clauses of the cones that are not encoded yet: linear in the AIG, three clauses per gate, none for latches. Each frame makes one SAT call under one assumption and the solver keeps what it learned. A run is `O(depth * size)` clauses plus the SAT work. The conflict limit applies to each call and is deterministic; the time limit only decides whether a run is stopped. `budget.rounds` does not apply.
+### Cost
+
+For `T` targets, depth `D` and an AIG of `V` variables:
+
+| Part | Cost |
+|---|---|
+| SAT calls | At most `(D + 1) + T`: one per frame without a hit, one per group of hits. Not `T * (D + 1)`. |
+| Clauses | Each frame adds the cones of the targets and inputs that are not encoded yet: three clauses per gate, none for latches. `O(D * V)` in all. |
+| Model copy | Every SAT answer copies the model, `O(variables)`. The traces read only the inputs. |
+| Memory | A dense table of `V + 1` solver literals (8 bytes each) per frame: `8 * V * D` bytes, plus the clauses. |
+
+### What bounds a run
+
+- The conflict limit bounds each SAT call and is deterministic. A call that uses it gives `Stopped(Conflicts)`.
+- The time limit bounds the whole run. It is checked at the start of every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. The result is `Stopped(Time)` for every target still open.
+- Cancelling the caller's job gives `Stopped(Cancelled)` in the same way.
+- `budget.rounds` does not apply.
+
+The traces do not depend on the time limit except through where a run is stopped.
 
 ## Trace format
 
-A trace holds the initial value of every free latch and the inputs of each step. It is written in the AIGER witness format by `sc_equiv_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`. Inputs the target does not depend on are 0.
+A trace holds the value of every latch before step 0 and the inputs of each step. A latch with a reset value carries that value; a free latch carries its value from the model. The trace is written in the AIGER witness format by `sc_equiv_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`.
 
 ## Confirmation and output
 
-The trace check evaluates the AIG on the trace and requires the target in the last step. A confirmed counterexample is written as a waveform with `write_vcd`. A cover target that BMC does not reach within the bound is reported as `NoneUpTo`; only a proof of unreachability by induction makes the bit vacuous.
+The trace check evaluates the AIG on the trace and requires the target in the last step. A confirmed counterexample is written as a waveform with `write_vcd`. A bit has a verdict only with a checked trace or a proof that its target is unreachable (induction). A cover target that BMC does not reach within the bound is reported as `NoneUpTo`; without a checked trace or an unreachability proof the bit is `undecided`.
 
 ## The x rate
 
