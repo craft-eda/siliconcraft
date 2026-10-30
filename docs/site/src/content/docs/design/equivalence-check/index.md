@@ -41,7 +41,7 @@ flowchart TD
 
 ## Dependency rule
 
-A crate of the group may depend on the other crates of the group that `xtask/layers.toml` lists for it, on external crates that pass `cargo deny`, and on `sc-api`, `sc-core`, `sc-io` and `sc-db`. `sc-mmap` is allowed only as a dependency of `sc-db`. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+A crate of the group may depend on the other crates of the group that `xtask/layers.toml` lists for it, on external crates that pass `cargo deny`, and on `sc-api`, `sc-core`, `sc-io`, `sc-db` and `sc-alloc-probe` (tests only). `sc-mmap` is allowed only as a dependency of `sc-db`. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
 
 Forbidden, directly or through any crate: the frontend and the slang worker, the Word IR, the Bit IR, synthesis, the checks and the SAT crate, the kernel and worker crates, the library build, timing, floorplan, placement, the application, the command line and the UI crates.
 

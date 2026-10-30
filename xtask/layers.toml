@@ -68,6 +68,6 @@
 # crate. A second check scans the sources of the group (see `src/layers.rs`).
 [isolated.equiv]
 match = "sc-equiv*"
-allow = ["sc-api", "sc-core", "sc-io", "sc-db"]
+allow = ["sc-api", "sc-core", "sc-io", "sc-db", "sc-alloc-probe"]
 through = { "sc-mmap" = "sc-db" }
 closed = ["sc-equiv-cert"]

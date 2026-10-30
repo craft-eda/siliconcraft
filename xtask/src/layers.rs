@@ -479,7 +479,7 @@ mod tests {
     /// The isolated group of the real table, on its own.
     const ISOLATED: &str = "[isolated.equiv]\n\
         match = \"sc-equiv*\"\n\
-        allow = [\"sc-api\", \"sc-core\", \"sc-io\", \"sc-db\"]\n\
+        allow = [\"sc-api\", \"sc-core\", \"sc-io\", \"sc-db\", \"sc-alloc-probe\"]\n\
         through = { \"sc-mmap\" = \"sc-db\" }\n\
         closed = [\"sc-equiv-cert\"]\n";
 
@@ -593,14 +593,18 @@ mod tests {
 
     #[test]
     fn dev_edges_count_from_root_only() {
-        // sc-db has a dev-dependency on sc-alloc-probe, which the group may not use. It does not
+        // sc-db has a dev-dependency on sc-kernel, which the group may not use. It does not
         // count when sc-db is reached from a group crate, and it does when it is the root.
-        let m = world(&[("sc-equiv-model", &["sc-db"])]);
+        let db: (&str, &[&str]) = ("sc-db", &["sc-core", "sc-api", "sc-mmap", "dev:sc-kernel"]);
+        let m = world(&[db, ("sc-equiv-model", &["sc-db"])]);
         assert_eq!(isolated(&m), Vec::<String>::new());
-        let m = world(&[("sc-equiv-model", &["dev:sc-db"])]);
+        let m = world(&[db, ("sc-equiv-model", &["dev:sc-db"])]);
         assert_eq!(isolated(&m), Vec::<String>::new());
-        let m = world(&[("sc-equiv-model", &["dev:sc-alloc-probe"])]);
+        let m = world(&[("sc-equiv-model", &["dev:sc-kernel"])]);
         assert_eq!(isolated(&m).len(), 1);
+        // The allocation probe has no dependency and is allowed, as a dev-dependency too.
+        let m = world(&[("sc-equiv-model", &["dev:sc-alloc-probe"])]);
+        assert_eq!(isolated(&m), Vec::<String>::new());
     }
 
     #[test]

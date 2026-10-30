@@ -3921,8 +3921,11 @@ dependencies = [
 name = "sc-equiv-word"
 version = "0.0.0"
 dependencies = [
+ "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-equiv-model",
+ "sc-equiv-word",
 ]
 
 [[package]]
