@@ -5,7 +5,9 @@
 //! reference pages print. The output is never typed: `--bless` writes it. A recorded output
 //! has the same filter as the guide examples (`examples::normalise`).
 //!
-//! Each example runs from the repository root with the built `sc` (`target/debug/sc`), with
+//! Each example runs from a private working directory of the run (`examples::Work`, below
+//! `target/xtask-work/`, with a link to `target/debug/sc`; `out/` in the text below is its own),
+//! with the built `sc`, with
 //! standard output and standard error merged:
 //!
 //! - A command example (`Example::command`) is `sc <args>`. The line `HD=$SC_SKY130_HD` comes
@@ -224,9 +226,11 @@ fn run_one(root: &Path, what: &str, script: &str) -> Result<String> {
         );
     }
     let out = examples::normalise(&raw, &root.to_string_lossy());
-    if code != Some(0) {
-        let got = code.map_or("none (killed or timed out)".to_owned(), |c| c.to_string());
-        bail!("{what}: exit status is {got}, expected 0; output:\n{out}");
+    if code.code() != Some(0) {
+        bail!(
+            "{what}: exit status is {code}, expected 0; output:\n{}",
+            examples::shown(&out)
+        );
     }
     Ok(out)
 }
@@ -265,7 +269,9 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let worker = std::env::var_os("SC_WORKERS").is_some();
     let old = read_recorded(root)?;
-    setup(root)?;
+    let work = examples::Work::new(root, "help-examples")?;
+    let w = work.dir();
+    setup(w)?;
     let mut new: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -283,10 +289,10 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
             }
             let (sh, flow) = script(meta.id, n, e.kind);
             if let Some((file, text)) = flow {
-                std::fs::write(root.join(file), text)?;
+                std::fs::write(w.join(file), text)?;
             }
             ran += 1;
-            let out = run_one(root, &format!("{key} ({})", e.title), &sh)?;
+            let out = run_one(w, &format!("{key} ({})", e.title), &sh)?;
             match old.get(&key) {
                 Some(want) if same_output(want, &out) => {}
                 Some(want) if !bless => failures.push(format!(
@@ -312,16 +318,19 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         let text = serde_json::to_string_pretty(&new)? + "\n";
         std::fs::write(root.join(RECORDED), text)?;
         eprintln!("blessed {RECORDED}: {} outputs", new.len());
+        work.finish()?;
         return Ok(());
     }
     if !failures.is_empty() {
         bail!(
             "{} help example(s) differ from their recorded output. Run `cargo xtask \
-             help-examples --bless` if the change is intended.\n\n{}",
+             help-examples --bless` if the change is intended (files of the run: {}).\n\n{}",
             failures.len(),
+            w.display(),
             failures.join("\n")
         );
     }
+    work.finish()?;
     eprintln!("help-examples: {ran} examples ran, outputs match");
     if !skipped.is_empty() {
         eprintln!(
