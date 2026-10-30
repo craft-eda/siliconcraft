@@ -12,7 +12,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt;
 
+use sc_api::diag::Diagnostic;
+
 use crate::aig::{AigBuilder, Lit};
+use crate::codes::{EQV0311, EQV0313};
 use crate::ir::{Bit4, Module, Op, SigId};
 use crate::rules::Rules;
 
@@ -134,6 +137,24 @@ impl Refusal {
             },
             other => other,
         }
+    }
+}
+
+impl Refusal {
+    /// The diagnostic of a refusal that is a property of the design, for the module `module`:
+    /// [`crate::codes::EQV0311`] for [`Refusal::ZOperand`] and [`Refusal::LabelXz`],
+    /// [`crate::codes::EQV0313`] for [`Refusal::SelectTooWide`]. The message is the module and
+    /// the text of the refusal. [`Refusal::Internal`] is a bug or a missing piece, not a
+    /// property of the design, so it has no diagnostic. This is the only place that maps a
+    /// refusal to a code.
+    #[must_use]
+    pub fn diagnostic(&self, module: &str) -> Option<Diagnostic> {
+        let code = match self {
+            Refusal::Internal { .. } => return None,
+            Refusal::ZOperand { .. } | Refusal::LabelXz { .. } => EQV0311,
+            Refusal::SelectTooWide { .. } => EQV0313,
+        };
+        Some(Diagnostic::new(code, format!("module `{module}`: {self}")))
     }
 }
 

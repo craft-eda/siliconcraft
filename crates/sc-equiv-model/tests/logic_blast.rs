@@ -753,8 +753,9 @@ fn an_overlapping_group_of_wildcard_labels_names_its_limit() {
     );
     // 12 bits are enumerated.
     assert_eq!(masked_select(12, &["000000000000", "0???????????"]), Ok(()));
-    // Only the overlapping labels count: the first group is refused, and two groups that test
-    // 7 bits each (13 bits together) are fine.
+    // Only overlapping labels count. In the first set the group of labels 0 and 1 and the group
+    // of labels 2 to 4 each test 14 bits, and the refusal names the first. In the second set two
+    // groups test 7 bits each (13 bits in all) and each is under the limit.
     assert_eq!(
         masked_select(
             14,
@@ -793,6 +794,51 @@ fn eqv0313_is_an_error_with_its_one_meaning() {
     assert!(info.explanation.ends_with("Severity: error."));
     assert_eq!(info.explanation.matches("Severity:").count(), 1);
     assert!(info.summary.contains("overlapping wildcard labels"));
+}
+
+#[test]
+fn a_refusal_maps_to_its_code_and_message() {
+    let z = Refusal::ZOperand {
+        node: 3,
+        op: "Add".to_owned(),
+        operand: 1,
+        bit: 2,
+    }
+    .diagnostic("m")
+    .unwrap();
+    assert_eq!(z.code(), &EQV0311);
+    assert_eq!(
+        z.message,
+        "module `m`: node 3 (Add) has an operand 1 that may be z at bit 2"
+    );
+    let l = Refusal::LabelXz {
+        node: 4,
+        item: 2,
+        bit: 5,
+    }
+    .diagnostic("m")
+    .unwrap();
+    assert_eq!(l.code(), &EQV0311);
+    assert_eq!(
+        l.message,
+        "module `m`: node 4 (Select) has a label 2 with an x or z at bit 5 that no wildcard covers"
+    );
+    let w = Refusal::SelectTooWide {
+        node: 6,
+        labels: 2,
+        bits: 13,
+        limit: 12,
+    }
+    .diagnostic("m")
+    .unwrap();
+    assert_eq!(w.code(), &EQV0313);
+    assert_eq!(
+        w.message,
+        "module `m`: node 6 (Select) has a group of 2 overlapping wildcard labels that test 13 \
+         possibly-x selector bits, more than the limit of 12"
+    );
+    // An internal refusal is not a property of the design: no diagnostic.
+    assert_eq!(Refusal::internal("comb", "x").diagnostic("m"), None);
 }
 
 #[test]

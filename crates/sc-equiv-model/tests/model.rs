@@ -705,7 +705,7 @@ fn verify_loop_through_an_instance_follows_the_callee() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 1, sig 2"
+        "module `top`: combinational loop through bits sig 1[0], sig 2[0]"
     );
     assert_eq!(verify(&top_with_feedback(leaf(true))), Ok(()));
 }
@@ -713,7 +713,7 @@ fn verify_loop_through_an_instance_follows_the_callee() {
 #[test]
 fn verify_cell_instance_depends_on_all_inputs() {
     let mut m = top_with_feedback(leaf(true));
-    m.modules[0].insts[0].target = InstTarget::Cell("buf".to_owned());
+    m.modules[0].insts[0].target = InstTarget::Cell(sc_equiv_model::ir::CellTarget::new("buf"));
     m.modules.pop();
     let d = err(&m);
     let d = single(&d);

@@ -56,9 +56,12 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0303,
         summary: "combinational loop in the model",
         explanation: "The signals of a module depend on each other through nodes, gated clocks \
-                      and instances without passing a register or a latch. The message lists the \
-                      signals of the loop. A loop has no value in a step, so the model is \
-                      refused. Severity: error.",
+                      and instances without passing a register or a latch. A cycle of signals \
+                      without instances is a loop; a cycle through an instance is a loop only \
+                      if a cycle of bits exists, by the bit dependencies of the callee (of a \
+                      library cell, its listed dependencies, else every input). The message \
+                      lists the signals of a word loop, or the bits of a bit loop. A loop has \
+                      no value in a step, so the model is refused. Severity: error.",
     },
     CodeInfo {
         code: EQV0304,

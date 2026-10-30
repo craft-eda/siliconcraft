@@ -450,8 +450,46 @@ pub struct ClockGate {
 pub enum InstTarget {
     /// A module of the model.
     Module(ModuleId),
-    /// A library cell, by name.
-    Cell(String),
+    /// A library cell.
+    Cell(CellTarget),
+}
+
+/// A library cell: its name and, from the library, the combinational input dependencies of its
+/// outputs.
+///
+/// The verifier reads the dependencies to find combinational loops through an instance of the
+/// cell. Without them it takes every output to read every input, which is safe but refuses a
+/// loop through a registered output.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CellTarget {
+    /// The cell name.
+    pub name: String,
+    /// For each output port, by the text of its name, the input ports that it reads
+    /// combinationally. A registered output lists none. `None` means the library gives no
+    /// dependencies; an output that the map does not name is taken to read every input as well.
+    /// A listed name that the instance does not bind reads nothing.
+    pub deps: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl CellTarget {
+    /// A cell without dependency data: every output reads every input.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> CellTarget {
+        CellTarget {
+            name: name.into(),
+            deps: None,
+        }
+    }
+
+    /// The cell with the input ports that `output` reads combinationally.
+    #[must_use]
+    pub fn with_dep(mut self, output: &str, inputs: &[&str]) -> CellTarget {
+        self.deps.get_or_insert_with(BTreeMap::new).insert(
+            output.to_owned(),
+            inputs.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        self
+    }
 }
 
 /// One connection of an instance: the callee port, its direction and the signal bound to it.
