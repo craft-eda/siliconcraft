@@ -23,6 +23,15 @@ pub struct SharedModule {
     pub count: u32,
 }
 
+/// A shared module or a caller's interrupted hierarchy walk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefixError<E> {
+    /// The hierarchy is not a tree.
+    Shared(SharedModule),
+    /// The caller stopped the walk.
+    Check(E),
+}
+
 /// The path prefix of each module reached from the top: `""` for the top module, `"u1/"` for the
 /// module of instance `u1`, `None` for a module the top does not reach. The vector is indexed by
 /// module.
@@ -34,12 +43,41 @@ pub struct SharedModule {
 /// [`SharedModule`] when a module is reached twice. It names the first instance in the walk that
 /// reaches an already reached module, and counts all of them.
 pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> {
-    let mut prefix: Vec<Option<String>> = vec![None; d.modules.len() as usize];
+    match module_prefixes_checked(d, || Ok::<(), std::convert::Infallible>(())) {
+        Ok(prefix) => Ok(prefix),
+        Err(PrefixError::Shared(shared)) => Err(shared),
+        Err(PrefixError::Check(never)) => match never {},
+    }
+}
+
+/// Reads module prefixes, checking before allocations and at each row and hierarchy edge.
+/// String copies and allocation are checked at their boundaries.
+///
+/// # Errors
+/// [`PrefixError::Shared`] for a shared module, or [`PrefixError::Check`] carrying the
+/// caller's error unchanged.
+pub fn module_prefixes_checked<E>(
+    d: &Design,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<Option<String>>, PrefixError<E>> {
+    let mut check = || check().map_err(PrefixError::Check);
+    check()?;
+    let mut prefix: Vec<Option<String>> = Vec::with_capacity(d.modules.len() as usize);
+    for _ in 0..d.modules.len() {
+        check()?;
+        prefix.push(None);
+    }
     let Some(top) = d.top else {
         return Ok(prefix);
     };
-    let mut by_module: Vec<Vec<u32>> = vec![Vec::new(); d.modules.len() as usize];
+    check()?;
+    let mut by_module: Vec<Vec<u32>> = Vec::with_capacity(d.modules.len() as usize);
+    for _ in 0..d.modules.len() {
+        check()?;
+        by_module.push(Vec::new());
+    }
     for i in 0..d.insts.len() {
+        check()?;
         if d.insts.is_alive(InstId::new(i)) {
             by_module[d.insts.parent.get(i).index()].push(i);
         }
@@ -48,8 +86,10 @@ pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> 
     let mut stack = vec![top];
     let mut shared: Option<SharedModule> = None;
     while let Some(m) = stack.pop() {
+        check()?;
         let base = prefix[m.index()].clone().unwrap_or_default();
         for &i in &by_module[m.index()] {
+            check()?;
             let MasterRef::Module(sub) = *d.insts.master.get(i) else {
                 continue;
             };
@@ -71,7 +111,8 @@ pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> 
             }
         }
     }
-    shared.map_or(Ok(prefix), Err)
+    check()?;
+    shared.map_or(Ok(prefix), |s| Err(PrefixError::Shared(s)))
 }
 
 /// Net classes: nets that a module boundary joins. The class of a set of nets is its lowest net
@@ -85,22 +126,53 @@ impl NetClasses {
     /// `n` nets, each in a class of its own.
     #[must_use]
     pub fn new(n: u32) -> Self {
-        NetClasses {
-            parent: (0..n).collect(),
+        match Self::new_checked(n, &mut || Ok::<(), std::convert::Infallible>(())) {
+            Ok(classes) => classes,
+            Err(never) => match never {},
         }
+    }
+
+    fn new_checked<E>(n: u32, check: &mut impl FnMut() -> Result<(), E>) -> Result<Self, E> {
+        check()?;
+        let mut parent = Vec::with_capacity(n as usize);
+        for row in 0..n {
+            check()?;
+            parent.push(row);
+        }
+        Ok(Self { parent })
     }
 
     /// The class of net `a`: the lowest net ID of the nets joined with it.
     ///
     /// # Panics
     /// Panics when `a` is not a net of the design.
-    pub fn find(&mut self, mut a: u32) -> u32 {
+    pub fn find(&mut self, a: u32) -> u32 {
+        match self.find_checked(a, &mut || Ok::<(), std::convert::Infallible>(())) {
+            Ok(root) => root,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Finds a class with a caller check at each parent traversal step.
+    ///
+    /// # Errors
+    /// The caller's check error unchanged.
+    ///
+    /// # Panics
+    /// Panics when `a` is not a net of the design.
+    pub fn find_checked<E>(
+        &mut self,
+        mut a: u32,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<u32, E> {
+        check()?;
         while self.parent[a as usize] != a {
+            check()?;
             let up = self.parent[a as usize];
             self.parent[a as usize] = self.parent[up as usize];
             a = self.parent[a as usize];
         }
-        a
+        Ok(a)
     }
 
     /// Joins the classes of nets `a` and `b`.
@@ -117,10 +189,28 @@ impl NetClasses {
 /// pin of the instance and the port of its module with the same name and bit.
 #[must_use]
 pub fn join_nets(d: &Design, prefix: &[Option<String>]) -> NetClasses {
-    let mut classes = NetClasses::new(d.nets.len());
+    match join_nets_checked(d, prefix, || Ok::<(), std::convert::Infallible>(())) {
+        Ok(classes) => classes,
+        Err(never) => match never {},
+    }
+}
+
+/// Joins hierarchy nets with caller checks before allocation, at each row and during
+/// union-find parent traversal. Copies and map growth are checked at their boundaries.
+///
+/// # Errors
+/// The caller's check error unchanged.
+pub fn join_nets_checked<E>(
+    d: &Design,
+    prefix: &[Option<String>],
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<NetClasses, E> {
+    check()?;
+    let mut classes = NetClasses::new_checked(d.nets.len(), &mut check)?;
     let mut ports: std::collections::HashMap<(ModuleId, u32, i32), u32> =
         std::collections::HashMap::new();
     for p in 0..d.ports.len() {
+        check()?;
         let id = PortId::new(p);
         let module = *d.ports.module.get(p);
         if d.ports.is_alive(id)
@@ -134,9 +224,11 @@ pub fn join_nets(d: &Design, prefix: &[Option<String>]) -> NetClasses {
         }
     }
     if ports.is_empty() {
-        return classes;
+        check()?;
+        return Ok(classes);
     }
     for p in 0..d.pins.len() {
+        check()?;
         let inst = *d.pins.inst.get(p);
         let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
             continue;
@@ -149,10 +241,13 @@ pub fn join_nets(d: &Design, prefix: &[Option<String>]) -> NetClasses {
         };
         let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
         if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
-            classes.join(outer.raw(), inner);
+            let a = classes.find_checked(outer.raw(), &mut check)?;
+            let b = classes.find_checked(inner, &mut check)?;
+            classes.parent[a.max(b) as usize] = a.min(b);
         }
     }
-    classes
+    check()?;
+    Ok(classes)
 }
 
 #[cfg(test)]
@@ -214,5 +309,66 @@ mod tests {
     fn no_top_reaches_nothing() {
         let d = Db::new().snapshot().design;
         assert_eq!(module_prefixes(&d).unwrap(), Vec::<Option<String>>::new());
+    }
+
+    #[test]
+    fn checked_hierarchy_preserves_outputs_and_errors_and_stops_on_the_chosen_row() {
+        let d = two_levels(&["u1"]).snapshot().design;
+        let prefix = module_prefixes(&d).unwrap();
+        assert_eq!(
+            module_prefixes_checked(&d, || Ok::<(), u32>(())).unwrap(),
+            prefix
+        );
+        let mut old = join_nets(&d, &prefix);
+        let mut checked = join_nets_checked(&d, &prefix, || Ok::<(), u32>(())).unwrap();
+        for n in 0..d.nets.len() {
+            assert_eq!(old.find(n), checked.find(n));
+        }
+        let shared = two_levels(&["u1", "u2"]).snapshot().design;
+        assert_eq!(
+            module_prefixes_checked(&shared, || Ok::<(), u32>(())),
+            Err(PrefixError::Shared(module_prefixes(&shared).unwrap_err()))
+        );
+        let mut visits = 0;
+        let e = module_prefixes_checked(&d, || {
+            visits += 1;
+            if visits == 4 { Err(73) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(e, PrefixError::Check(73));
+        assert_eq!(visits, 4);
+        visits = 0;
+        let e = join_nets_checked(&d, &prefix, || {
+            visits += 1;
+            if visits == 3 { Err(91) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(e, 91);
+        assert_eq!(visits, 3);
+    }
+
+    #[test]
+    fn checked_find_stops_inside_a_deep_parent_chain() {
+        let mut classes = NetClasses::new(32);
+        for n in (1..32).rev() {
+            classes.join(n, n - 1);
+        }
+        assert_eq!(classes.parent[31], 30);
+        let mut visits = 0;
+        let e = classes
+            .find_checked(31, &mut || {
+                visits += 1;
+                if visits == 5 {
+                    Err("stop at parent")
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert_eq!(e, "stop at parent");
+        assert_eq!(visits, 5);
+        // Three path-halving steps completed before the fifth check stopped the fourth.
+        assert_eq!(classes.parent[25], 24);
+        assert_eq!(classes.find(31), 0);
     }
 }

@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
-use sc_db::hier::{join_nets, module_prefixes};
+use sc_db::hier::{PrefixError, join_nets_checked, module_prefixes_checked};
 use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
@@ -32,6 +32,7 @@ use super::{
     CellModel, GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcCell,
     SrcNet, SrcPin, SrcPinRec, TimingSource,
 };
+use crate::build::checkpoint;
 use crate::codes::{
     INVARIANT, LOOKUP_BUDGET, MULTI_DRIVER, NO_LIBRARY, NO_TOP, PIN_NOT_IN_CELL, SHARED_MODULE,
 };
@@ -74,8 +75,20 @@ pub struct NetlistSource {
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
 fn port_io(d: &Design) -> Vec<u32> {
+    match port_io_checked(d, |_| Ok::<(), std::convert::Infallible>(())) {
+        Ok(pins) => pins,
+        Err(never) => match never {},
+    }
+}
+
+fn port_io_checked<E>(
+    d: &Design,
+    mut check: impl FnMut(&'static str) -> Result<(), E>,
+) -> Result<Vec<u32>, E> {
+    check("source.io.entry")?;
     let mut port_io = vec![NONE; d.ports.len() as usize];
     for p in 0..d.io_pins.len() {
+        check("source.io")?;
         if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
             let slot = &mut port_io[d.io_pins.port.get(p).index()];
             if *slot == NONE {
@@ -83,7 +96,7 @@ fn port_io(d: &Design) -> Vec<u32> {
             }
         }
     }
-    port_io
+    Ok(port_io)
 }
 
 fn count(n: usize) -> u32 {
@@ -98,25 +111,46 @@ impl NetlistSource {
     /// instance (or an instance inside it): the message names the first such instance and the
     /// module and tells to run `design.uniquify`.
     pub fn new(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
+        Self::new_checked(snap, None)
+    }
+
+    /// Flattens a design with cancellation checks within hierarchy and row traversals.
+    /// Copies, map growth and allocations are checked at their boundaries.
+    ///
+    /// # Errors
+    /// The errors of [`Self::new`], or `KRN0003` when cancelled.
+    pub fn new_with_job(snap: &Snapshot, job: &Job) -> Result<NetlistSource, Diagnostic> {
+        Self::new_checked(snap, Some(job))
+    }
+
+    fn new_checked(snap: &Snapshot, job: Option<&Job>) -> Result<NetlistSource, Diagnostic> {
+        checkpoint(job, "source.entry")?;
         let d = snap.design.clone();
+        checkpoint(job, "source.clone.after")?;
         let top = d
             .top
             .ok_or_else(|| Diagnostic::new(NO_TOP, "the design has no top module"))?;
-        let prefix = module_prefixes(&d).map_err(|s| {
-            Diagnostic::new(
-                SHARED_MODULE,
-                format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside \
+        let prefix =
+            module_prefixes_checked(&d, || checkpoint(job, "source.hierarchy")).map_err(|e| {
+                let s = match e {
+                    PrefixError::Check(e) => return e,
+                    PrefixError::Shared(s) => s,
+                };
+                Diagnostic::new(
+                    SHARED_MODULE,
+                    format!(
+                        "instance `{}` is a second instance of module `{}`, or an instance inside \
                      it ({} in all); run design.uniquify",
-                    s.inst, s.module, s.count
-                ),
-            )
-        })?;
-        let mut classes = join_nets(&d, &prefix);
+                        s.inst, s.module, s.count
+                    ),
+                )
+            })?;
+        let mut classes = join_nets_checked(&d, &prefix, || checkpoint(job, "source.join"))?;
 
         let mut inst_cell = vec![NONE; d.insts.len() as usize];
         let mut cell_inst = Vec::new();
         for i in 0..d.insts.len() {
+            checkpoint(job, "source.instance")?;
             if d.insts.is_alive(InstId::new(i))
                 && prefix[d.insts.parent.get(i).index()].is_some()
                 && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
@@ -140,10 +174,11 @@ impl NetlistSource {
         let mut flat_net = vec![NONE; d.nets.len() as usize];
         let mut net_root = Vec::new();
         for n in 0..d.nets.len() {
+            checkpoint(job, "source.net")?;
             if !d.nets.is_alive(NetId::new(n)) || prefix[d.nets.parent.get(n).index()].is_none() {
                 continue;
             }
-            let root = classes.find(n);
+            let root = classes.find_checked(n, &mut || checkpoint(job, "source.parent"))?;
             if class_index[root as usize] == NONE {
                 class_index[root as usize] = count(net_root.len());
                 net_root.push(root);
@@ -151,11 +186,16 @@ impl NetlistSource {
             flat_net[n as usize] = class_index[root as usize];
         }
 
-        let ports: Vec<u32> = (0..d.ports.len())
-            .filter(|&p| *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)))
-            .collect();
-        let port_io = port_io(&d);
+        let mut ports = Vec::new();
+        for p in 0..d.ports.len() {
+            checkpoint(job, "source.port")?;
+            if *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)) {
+                ports.push(p);
+            }
+        }
+        let port_io = port_io_checked(&d, |stage| checkpoint(job, stage))?;
         let pin_base = d.pins.len();
+        checkpoint(job, "source.done")?;
         Ok(NetlistSource {
             d,
             prefix,
@@ -432,6 +472,7 @@ impl TimingSource for NetlistSource {
                 ),
             ));
         }
+        checkpoint(Some(job), "source.input.nets.before")?;
         let mut nets: Vec<SrcNet> = self
             .net_root
             .iter()
@@ -442,7 +483,9 @@ impl TimingSource for NetlistSource {
                 constant: None,
             })
             .collect();
+        checkpoint(Some(job), "source.input.nets.after")?;
         for n in 0..d.nets.len() {
+            checkpoint(Some(job), "source.input.net")?;
             let f = self.flat_net[n as usize];
             if f != NONE
                 && nets[f as usize].constant.is_none()
@@ -480,6 +523,7 @@ impl TimingSource for NetlistSource {
         let mut pins = Vec::new();
         let mut by_name: HashMap<LibCellId, HashMap<&str, (u16, PinDirection)>> = HashMap::new();
         for p in 0..self.pin_base {
+            checkpoint(Some(job), "source.input.pin")?;
             let Some(cell) = self.leaf_pin(p) else {
                 continue;
             };
@@ -487,15 +531,18 @@ impl TimingSource for NetlistSource {
             let Some((cid, master)) = self.master_of(inst) else {
                 continue;
             };
-            let table = by_name.entry(cid).or_insert_with(|| {
+            if let std::collections::hash_map::Entry::Vacant(entry) = by_name.entry(cid) {
                 let mut t = HashMap::new();
                 for (i, mp) in master.pins.iter().enumerate() {
+                    checkpoint(Some(job), "source.input.library_pin")?;
                     if let Ok(i) = u16::try_from(i) {
                         t.entry(mp.name.as_str()).or_insert((i, mp.direction));
                     }
                 }
-                t
-            });
+                entry.insert(t);
+            }
+            let table = &by_name[&cid];
+            checkpoint(Some(job), "source.input.lookup")?;
             let port = d.names.get(d.pins.port.get(p).raw());
             let bad = |why: &str| {
                 Diagnostic::new(
@@ -525,6 +572,7 @@ impl TimingSource for NetlistSource {
         }
         job.charge(u64::from(self.pin_base))?;
         for &p in &self.ports {
+            checkpoint(Some(job), "source.input.port")?;
             let kind = match *d.ports.dir.get(p) {
                 PortDir::Input => PinKind::InPort,
                 PortDir::Inout => PinKind::InOutPort,
@@ -543,6 +591,7 @@ impl TimingSource for NetlistSource {
         // the lowest of them; otherwise it is a sink.
         let mut touched = Vec::new();
         for (f, pin) in weak {
+            checkpoint(Some(job), "source.input.weak")?;
             if nets[f].driver.is_none() {
                 nets[f].driver = Some(pin);
             } else {
@@ -551,9 +600,19 @@ impl TimingSource for NetlistSource {
             }
         }
         for f in touched {
+            checkpoint(Some(job), "source.input.sort.before")?;
             nets[f].sinks.sort_unstable();
+            checkpoint(Some(job), "source.input.sort.after")?;
         }
-        if let Some(n) = (0..nets.len()).find(|&n| drivers[n] > 1) {
+        let mut multiple = None;
+        for (n, &count) in drivers.iter().enumerate() {
+            checkpoint(Some(job), "source.input.driver")?;
+            if count > 1 {
+                multiple = Some(n);
+                break;
+            }
+        }
+        if let Some(n) = multiple {
             let (a, b) = (nets[n].driver, second[n]);
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(Diagnostic::new(
@@ -576,18 +635,16 @@ impl TimingSource for NetlistSource {
                 ),
             ));
         }
-        let cells = self
-            .cell_inst
-            .iter()
-            .map(|&i| {
-                let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
-                    unreachable!("a cell is an instance of a library cell")
-                };
-                SrcCell {
-                    model: CellModel::Lib(c),
-                }
-            })
-            .collect();
+        let mut cells = Vec::with_capacity(self.cell_inst.len());
+        for &i in &self.cell_inst {
+            checkpoint(Some(job), "source.input.cell")?;
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                unreachable!("a cell is an instance of a library cell")
+            };
+            cells.push(SrcCell {
+                model: CellModel::Lib(c),
+            });
+        }
         job.charge(nets.len() as u64)?;
         Ok(GraphInput { pins, nets, cells })
     }

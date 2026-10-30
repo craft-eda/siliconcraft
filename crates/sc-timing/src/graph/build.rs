@@ -13,6 +13,7 @@ use sc_kernel::{Job, csr_from_pairs, sort_by_key};
 use super::level::levelise;
 use super::loops::break_loops;
 use super::{ArcKind, ArcTable, Graph, NONE, NetTable};
+use crate::build::checkpoint;
 use crate::codes::{FLOATING_NET, INVARIANT};
 use crate::delay::{ArcModel, PackedLib};
 use crate::source::{CellModel, GraphInput, Names, SrcPin};
@@ -92,6 +93,7 @@ impl Graph {
 
         // Positions: a pin is at its index in `input.pins` until the vertices are renumbered.
         for w in input.pins.windows(2) {
+            checkpoint(Some(job), "graph.source_order")?;
             if w[0].id >= w[1].id {
                 return Err(bad(format!(
                     "source pins are not in ascending order: {} then {}",
@@ -99,10 +101,15 @@ impl Graph {
                 )));
             }
         }
-        let src: Vec<SrcPin> = input.pins.iter().map(|p| p.id).collect();
+        let mut src = Vec::with_capacity(n);
+        for p in &input.pins {
+            checkpoint(Some(job), "graph.source_pin")?;
+            src.push(p.id);
+        }
         let max_id = src.last().map_or(0, |p| p.0 as usize + 1);
         let mut pos_of = vec![NONE; max_id];
         for (i, p) in src.iter().enumerate() {
+            checkpoint(Some(job), "graph.position")?;
             pos_of[p.0 as usize] = to_u32(i, "pins")?;
         }
         let pos = |p: SrcPin| -> Result<u32, Diagnostic> {
@@ -121,6 +128,7 @@ impl Graph {
         // The pins of each cell by pin number.
         let mut cell_pairs = Vec::new();
         for (i, p) in input.pins.iter().enumerate() {
+            checkpoint(Some(job), "graph.cell_pair")?;
             if let (Some(c), Some(k)) = (p.cell, p.lib_pin) {
                 if c as usize >= input.cells.len() {
                     return Err(bad(format!(
@@ -131,16 +139,23 @@ impl Graph {
                 cell_pairs.push((c, (k, to_u32(i, "pins")?)));
             }
         }
+        checkpoint(Some(job), "graph.cell_csr.before")?;
         let mut cell_pins: Csr<(u16, u32)> = csr_from_pairs(input.cells.len(), &cell_pairs)?;
+        checkpoint(Some(job), "graph.cell_csr.after")?;
         for c in 0..cell_pins.rows() {
             let (lo, hi) = (
                 cell_pins.offsets[c] as usize,
                 cell_pins.offsets[c + 1] as usize,
             );
             let row = &mut cell_pins.items[lo..hi];
+            checkpoint(Some(job), "graph.cell_sort.before")?;
             row.sort_unstable_by_key(|&(k, _)| k);
-            if row.windows(2).any(|w| w[0].0 == w[1].0) {
-                return Err(bad(format!("cell {c} has two pins with the same number")));
+            checkpoint(Some(job), "graph.cell_sort.after")?;
+            for w in row.windows(2) {
+                checkpoint(Some(job), "graph.cell_unique")?;
+                if w[0].0 == w[1].0 {
+                    return Err(bad(format!("cell {c} has two pins with the same number")));
+                }
             }
         }
         let find = |c: usize, k: u16| -> Option<u32> {
@@ -162,6 +177,7 @@ impl Graph {
             arcs.cut.push(cut);
         };
         for (c, cell) in input.cells.iter().enumerate() {
+            checkpoint(Some(job), "graph.cell")?;
             match &cell.model {
                 CellModel::Lib(id) => {
                     let rec = lib.cells.get(id.raw() as usize).ok_or_else(|| {
@@ -171,6 +187,7 @@ impl Graph {
                         ))
                     })?;
                     for a in rec.arcs.clone() {
+                        checkpoint(Some(job), "graph.cell_arc")?;
                         let ar = &lib.arcs[a as usize];
                         let (Some(f), Some(t)) = (find(c, ar.from_pin), find(c, ar.to_pin)) else {
                             continue;
@@ -187,6 +204,7 @@ impl Graph {
                 }
                 CellModel::Arcs(list) => {
                     for &(from, to, model) in list {
+                        checkpoint(Some(job), "graph.model_arc")?;
                         let (Some(f), Some(t)) = (find(c, from), find(c, to)) else {
                             continue;
                         };
@@ -203,6 +221,7 @@ impl Graph {
         let mut floating = Vec::new();
         let mut ties = vec![false; input.nets.len()];
         for (i, net) in input.nets.iter().enumerate() {
+            checkpoint(Some(job), "graph.net")?;
             let idx = NetIdx(to_u32(i, "nets")?);
             let Some(driver) = net.driver else {
                 ties[i] = net.constant.is_some();
@@ -227,6 +246,7 @@ impl Graph {
                 };
             ties[i] = tie;
             for &s in &net.sinks {
+                checkpoint(Some(job), "graph.net_arc")?;
                 push(&mut arcs, f, pos(s)?, ArcKind::Net(idx), false);
                 if let Some(d) = arcs.disabled.last_mut() {
                     *d = tie;
@@ -256,35 +276,49 @@ impl Graph {
         diags.extend(break_loops(n, &mut arcs, &src, names, job)?);
         let level = levelise(n, &arcs, job)?;
         let mut order: Vec<u32> = (0..to_u32(n, "pins")?).collect();
+        checkpoint(Some(job), "graph.order.before")?;
         // The sort is stable and `order` starts in source order, so ties keep the source order.
         sort_by_key(&mut order, |&p| level[p as usize]);
+        checkpoint(Some(job), "graph.order.after")?;
         let mut vertex_of = vec![NONE; n];
         for (v, &p) in order.iter().enumerate() {
+            checkpoint(Some(job), "graph.remap")?;
             vertex_of[p as usize] = to_u32(v, "pins")?;
         }
-        let levels = level.iter().max().map_or(0, |&l| l as usize + 1);
+        let mut levels = 0;
+        for &l in &level {
+            checkpoint(Some(job), "graph.level_count")?;
+            levels = levels.max(l as usize + 1);
+        }
         let mut level_start = vec![0_u32; levels + 1];
         for &l in &level {
+            checkpoint(Some(job), "graph.level_size")?;
             level_start[l as usize + 1] += 1;
         }
         for l in 0..levels {
+            checkpoint(Some(job), "graph.level_start")?;
             level_start[l + 1] += level_start[l];
         }
 
         // Renumber the arcs' vertices and make fan-in and fan-out.
         for v in &mut arcs.from {
+            checkpoint(Some(job), "graph.remap_from")?;
             *v = vertex_of[*v as usize];
         }
         for v in &mut arcs.to {
+            checkpoint(Some(job), "graph.remap_to")?;
             *v = vertex_of[*v as usize];
         }
         let by_end = |ends: &[u32]| -> Result<Csr<ArcId>, Diagnostic> {
-            let pairs: Vec<(u32, ArcId)> = ends
-                .iter()
-                .enumerate()
-                .map(|(a, &v)| (v, ArcId(u32::try_from(a).unwrap_or(u32::MAX))))
-                .collect();
-            csr_from_pairs(n, &pairs)
+            let mut pairs = Vec::with_capacity(ends.len());
+            for (a, &v) in ends.iter().enumerate() {
+                checkpoint(Some(job), "graph.end_pair")?;
+                pairs.push((v, ArcId(u32::try_from(a).unwrap_or(u32::MAX))));
+            }
+            checkpoint(Some(job), "graph.end_csr.before")?;
+            let csr = csr_from_pairs(n, &pairs)?;
+            checkpoint(Some(job), "graph.end_csr.after")?;
+            Ok(csr)
         };
         let fanin = by_end(&arcs.to)?;
         let fanout = by_end(&arcs.from)?;
@@ -293,26 +327,42 @@ impl Graph {
         let mut sink_pairs: Vec<(u32, u32)> = Vec::new();
         let mut driver = Vec::with_capacity(input.nets.len());
         for (i, net) in input.nets.iter().enumerate() {
+            checkpoint(Some(job), "graph.net_remap")?;
             driver.push(match net.driver {
                 Some(d) => vertex_of[pos(d)? as usize],
                 None => NONE,
             });
             for &s in &net.sinks {
+                checkpoint(Some(job), "graph.sink_pair")?;
                 sink_pairs.push((to_u32(i, "nets")?, vertex_of[pos(s)? as usize]));
             }
         }
+        checkpoint(Some(job), "graph.sink_sort.before")?;
         sort_by_key(&mut sink_pairs, |&p| p);
+        checkpoint(Some(job), "graph.sink_sort.after")?;
+        checkpoint(Some(job), "graph.sink_csr.before")?;
         let sinks = csr_from_pairs(input.nets.len(), &sink_pairs)?;
+        checkpoint(Some(job), "graph.sink_csr.after")?;
+        let mut name_id = Vec::with_capacity(input.nets.len());
+        for net in &input.nets {
+            checkpoint(Some(job), "graph.net_name")?;
+            name_id.push(net.name_id);
+        }
         let nets = NetTable {
-            name_id: input.nets.iter().map(|x| x.name_id).collect(),
+            name_id,
             driver,
             sinks,
             tie: ties,
         };
 
-        let vertex_src: Vec<SrcPin> = order.iter().map(|&p| src[p as usize]).collect();
+        let mut vertex_src = Vec::with_capacity(order.len());
+        for &p in &order {
+            checkpoint(Some(job), "graph.vertex_source")?;
+            vertex_src.push(src[p as usize]);
+        }
         let mut src_vertex = vec![NONE; max_id];
         for (v, s) in vertex_src.iter().enumerate() {
+            checkpoint(Some(job), "graph.source_vertex")?;
             src_vertex[s.0 as usize] = to_u32(v, "pins")?;
         }
         job.charge(n as u64)?;

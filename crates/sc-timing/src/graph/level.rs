@@ -11,6 +11,7 @@ use sc_db::Csr;
 use sc_kernel::{Job, csr_from_pairs};
 
 use super::{ArcKind, ArcTable};
+use crate::build::checkpoint;
 use crate::codes::INVARIANT;
 
 /// Whether arc `a` takes part in the levels.
@@ -19,12 +20,23 @@ pub(super) fn counts(arcs: &ArcTable, a: usize) -> bool {
 }
 
 /// The arcs that count, by their start vertex, in arc order.
-pub(super) fn counting_fanout(n: usize, arcs: &ArcTable) -> Result<Csr<u32>, Diagnostic> {
-    let pairs: Vec<(u32, u32)> = (0..arcs.len())
-        .filter(|&a| counts(arcs, a))
-        .map(|a| (arcs.from[a], u32::try_from(a).unwrap_or(u32::MAX)))
-        .collect();
-    csr_from_pairs(n, &pairs)
+pub(super) fn counting_fanout(
+    n: usize,
+    arcs: &ArcTable,
+    job: &Job,
+) -> Result<Csr<u32>, Diagnostic> {
+    checkpoint(Some(job), "graph.counting.entry")?;
+    let mut pairs = Vec::new();
+    for a in 0..arcs.len() {
+        checkpoint(Some(job), "graph.counting.arc")?;
+        if counts(arcs, a) {
+            pairs.push((arcs.from[a], u32::try_from(a).unwrap_or(u32::MAX)));
+        }
+    }
+    checkpoint(Some(job), "graph.counting.csr.before")?;
+    let csr = csr_from_pairs(n, &pairs)?;
+    checkpoint(Some(job), "graph.counting.csr.after")?;
+    Ok(csr)
 }
 
 /// The level of each of `n` vertices.
@@ -35,18 +47,22 @@ pub(super) fn counting_fanout(n: usize, arcs: &ArcTable) -> Result<Csr<u32>, Dia
 /// `TIM0001` when the counting arcs have a cycle, which loop breaking rules out.
 /// `KRN0002` or `KRN0003` from the job.
 pub(super) fn levelise(n: usize, arcs: &ArcTable, job: &Job) -> Result<Vec<u32>, Diagnostic> {
-    let out = counting_fanout(n, arcs)?;
+    let out = counting_fanout(n, arcs, job)?;
     let mut indeg = vec![0_u32; n];
     for a in 0..arcs.len() {
+        checkpoint(Some(job), "graph.level.indegree")?;
         if counts(arcs, a) {
             indeg[arcs.to[a] as usize] += 1;
         }
     }
     let mut level = vec![0_u32; n];
-    let mut wave: Vec<u32> = (0..n)
-        .filter(|&v| indeg[v] == 0)
-        .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
-        .collect();
+    let mut wave = Vec::new();
+    for (v, &degree) in indeg.iter().enumerate() {
+        checkpoint(Some(job), "graph.level.initial")?;
+        if degree == 0 {
+            wave.push(u32::try_from(v).unwrap_or(u32::MAX));
+        }
+    }
     let mut done = 0_usize;
     let mut l = 0_u32;
     while !wave.is_empty() {
@@ -54,7 +70,9 @@ pub(super) fn levelise(n: usize, arcs: &ArcTable, job: &Job) -> Result<Vec<u32>,
         done += wave.len();
         let mut next = Vec::new();
         for &v in &wave {
+            checkpoint(Some(job), "graph.level.vertex")?;
             for &a in out.row(v as usize) {
+                checkpoint(Some(job), "graph.level.arc")?;
                 let w = arcs.to[a as usize] as usize;
                 level[w] = level[w].max(l + 1);
                 indeg[w] -= 1;

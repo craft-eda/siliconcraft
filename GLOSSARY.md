@@ -15,6 +15,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |
+| Build census | Checked row extents and conservative element and name-byte bounds for timing source, packed-library and graph construction. It counts inputs without reserving heap bytes. | `sc_timing::build::BuildCensus` |
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |

@@ -166,7 +166,8 @@ impl Timer {
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        let src = NetlistSource::new(snap)?;
+        crate::build::checkpoint(Some(job), "timer.entry")?;
+        let src = NetlistSource::new_with_job(snap, job)?;
         let libs = snap
             .design
             .libs
@@ -204,7 +205,7 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
-        let (lib, mut diags) = PackedLib::build(libs)?;
+        let (lib, mut diags) = PackedLib::build_with_job(libs, job)?;
         if mode == DelayMode::Estimate {
             diags.extend(lib.estimate_fallback_note());
         }

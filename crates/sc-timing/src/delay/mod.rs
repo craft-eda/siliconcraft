@@ -428,6 +428,85 @@ mod tests {
         (a - b).abs() <= 1e-12 * b.abs().max(1.0)
     }
 
+    #[test]
+    fn checked_packing_preserves_values_and_diagnostics_and_prechecks_cancellation() {
+        use crate::build::tests::{stopped, trace};
+        use sc_kernel::Job;
+        let libs = inv_set();
+        let job = Job::default();
+        assert_eq!(
+            PackedLib::build(&libs),
+            PackedLib::build_with_job(&libs, &job)
+        );
+        assert_eq!(job.progress().done, 0);
+        job.cancel();
+        let _trace = trace("never", 1, &job);
+        let e = PackedLib::build_with_job(&libs, &job).unwrap_err();
+        stopped(&e, "packed.entry", 1);
+    }
+
+    #[test]
+    fn cancellation_stops_inside_one_large_table_validation() {
+        use crate::build::tests::{stopped, trace};
+        use sc_kernel::Job;
+        let axis: Vec<_> = (1..=128).map(f64::from).collect();
+        let t = table(
+            TableVar::InputSlewPs,
+            &axis,
+            TableVar::LoadFf,
+            &[1.0],
+            &[2.0; 128],
+        );
+        let libs = one(vec![master(
+            "C",
+            a_y(1.0),
+            vec![arc(Sense::Positive, None, nldm(t.clone(), t), None)],
+        )]);
+        for stage in ["packed.axis.finite", "packed.axis.order", "packed.value"] {
+            let job = Job::default();
+            let _trace = trace(stage, 73, &job);
+            let e = PackedLib::build_with_job(&libs, &job).unwrap_err();
+            stopped(&e, stage, 73);
+            assert_eq!(job.progress().done, 0);
+        }
+    }
+
+    #[test]
+    fn checked_packing_keeps_complete_malformed_table_diagnostics() {
+        use sc_kernel::Job;
+        for t in [
+            Table {
+                var_1: None,
+                var_2: None,
+                index_1: vec![],
+                index_2: vec![],
+                values: vec![f64::NAN],
+            },
+            table(
+                TableVar::InputSlewPs,
+                &[2.0, 1.0],
+                TableVar::LoadFf,
+                &[1.0],
+                &[1.0, 2.0],
+            ),
+        ] {
+            let libs = set_unchecked(vec![library(
+                "test",
+                DelayKind::Liberty,
+                Thresholds::default(),
+                vec![master(
+                    "C",
+                    a_y(1.0),
+                    vec![arc(Sense::Positive, None, nldm(t.clone(), t), None)],
+                )],
+            )]);
+            assert_eq!(
+                PackedLib::build(&libs).unwrap_err(),
+                PackedLib::build_with_job(&libs, &Job::default()).unwrap_err()
+            );
+        }
+    }
+
     fn id(set: &sc_db::LibSet, name: &str) -> LibCellId {
         set.cell(name).unwrap()
     }
@@ -1186,6 +1265,10 @@ mod tests {
         a2.kind = sc_db::library::ArcKind::HoldRising;
         let set = one(vec![master("S", a_y(1.0), vec![a0, a1, a2])]);
         let (p, _) = PackedLib::build(&set).unwrap();
+        assert_eq!(
+            PackedLib::build(&set),
+            PackedLib::build_with_job(&set, &sc_kernel::Job::default())
+        );
         let arcs = p.arcs_of(id(&set, "S"));
         let kinds: Vec<_> = arcs.iter().map(|a| a.kind).collect();
         assert_eq!(

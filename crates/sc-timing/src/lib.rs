@@ -19,6 +19,7 @@
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
+pub mod build;
 pub mod checks;
 pub mod codes;
 pub mod cons;

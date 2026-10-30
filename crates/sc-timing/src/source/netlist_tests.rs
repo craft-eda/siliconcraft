@@ -103,6 +103,65 @@ fn flat_names_join_levels_with_a_slash() {
 }
 
 #[test]
+fn checked_source_matches_legacy_ids_names_diagnostics_and_work() {
+    for inner_first in [false, true] {
+        let (fx, _) = hierarchy(inner_first);
+        let legacy = NetlistSource::new(&fx.snap()).unwrap();
+        let job = Job::default();
+        let checked = NetlistSource::new_with_job(&fx.snap(), &job).unwrap();
+        assert_eq!(job.progress().done, 0);
+        let a = Job::default();
+        let b = Job::default();
+        let old = legacy.input(&packed(), &a).unwrap();
+        let new = checked.input(&packed(), &b).unwrap();
+        assert_eq!(old, new);
+        assert_eq!(names(&legacy, &old), names(&checked, &new));
+        assert_eq!(a.progress().done, 6);
+        assert_eq!(a.progress(), b.progress());
+        let (g, notes) = crate::Graph::build(&old, &packed(), &Job::default(), &legacy).unwrap();
+        let (cg, cn) = crate::Graph::build(&new, &packed(), &Job::default(), &checked).unwrap();
+        assert_eq!(g, cg);
+        assert_eq!(notes, cn);
+        b.cancel();
+        assert!(!a.is_cancelled() && !job.is_cancelled());
+    }
+}
+
+#[test]
+fn cancelled_timer_stops_before_source_and_packing_start() {
+    use crate::build::tests::{trace, visits};
+    let (fx, _) = hierarchy(false);
+    let snap = fx.snap();
+    let job = Job::default();
+    job.cancel();
+    let _trace = trace("never", 1, &job);
+    let Err(e) = crate::Timer::new(
+        &snap,
+        &crate::TimingKnobs::default(),
+        &crate::WireKnobs::default(),
+        &job,
+    ) else {
+        panic!("cancelled timer built")
+    };
+    assert_eq!(e.code().as_str(), "KRN0003");
+    assert_eq!(e.message, "job cancelled");
+    assert_eq!(visits(), ["timer.entry"]);
+}
+
+#[test]
+fn cancellation_stops_inside_source_pin_lookup() {
+    use crate::build::tests::{stopped, trace};
+    let (fx, _) = hierarchy(false);
+    let source = NetlistSource::new(&fx.snap()).unwrap();
+    let lib = packed();
+    let job = Job::default();
+    let _trace = trace("source.input.lookup", 2, &job);
+    let e = source.input(&lib, &job).unwrap_err();
+    stopped(&e, "source.input.lookup", 2);
+    assert_eq!(job.progress().done, 0);
+}
+
+#[test]
 fn hier_nets_join_to_lowest_net_id() {
     // The nets of `sub` are numbered first, so the joined net is named after `n`, with its path.
     let (fx, _) = hierarchy(true);
@@ -123,6 +182,12 @@ fn shared_module_is_tim0101() {
         t.add_inst("u2", top, MasterRef::Module(sub)).unwrap();
     });
     let e = NetlistSource::new(&fx.snap()).err().unwrap();
+    assert_eq!(
+        e,
+        NetlistSource::new_with_job(&fx.snap(), &Job::default())
+            .err()
+            .unwrap()
+    );
     assert_eq!(e.code().as_str(), SHARED_MODULE.as_str());
     assert_eq!(e.severity(), Severity::Error);
     assert!(
@@ -172,6 +237,8 @@ fn multi_driver_net_is_tim0104() {
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let e = src.input(&packed(), &Job::new(None)).unwrap_err();
+    let checked = NetlistSource::new_with_job(&fx.snap(), &Job::default()).unwrap();
+    assert_eq!(e, checked.input(&packed(), &Job::default()).unwrap_err());
     assert_eq!(e.code().as_str(), MULTI_DRIVER.as_str());
     assert_eq!(
         e.message,
@@ -211,6 +278,8 @@ fn pin_that_the_cell_lacks_is_tim0106() {
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let e = src.input(&packed(), &Job::new(None)).unwrap_err();
+    let checked = NetlistSource::new_with_job(&fx.snap(), &Job::default()).unwrap();
+    assert_eq!(e, checked.input(&packed(), &Job::default()).unwrap_err());
     assert_eq!(e.code().as_str(), PIN_NOT_IN_CELL.as_str());
     assert_eq!(e.message, "pin `u/Z` is not a pin of cell `INV`");
 }
@@ -425,6 +494,7 @@ fn inout_pins_alone_on_a_net_are_fine() {
     // No other driver: the lowest of the two inout pins, `pad/IO`, drives; the port is a sink.
     let src = pad_net(false);
     let inp = input(&src);
+    assert_eq!(inp, src.input(&packed(), &Job::default()).unwrap());
     let (pins, _) = names(&src, &inp);
     assert_eq!(pins, ["pad/IO", "p"]);
     assert_eq!(inp.pins[1].kind, PinKind::InOutPort);
@@ -436,12 +506,24 @@ fn inout_pins_alone_on_a_net_are_fine() {
 fn inout_pins_are_sinks_when_a_cell_output_drives() {
     let src = pad_net(true);
     let inp = input(&src);
+    assert_eq!(inp, src.input(&packed(), &Job::default()).unwrap());
     let (pins, _) = names(&src, &inp);
     assert_eq!(pins, ["pad/IO", "i/Y", "p"]);
     // The pad pin has the lowest ID, yet the output drives and both inout pins are sinks, in
     // ascending ID order.
     assert_eq!(inp.nets[0].driver, Some(SrcPin(1)));
     assert_eq!(inp.nets[0].sinks, [SrcPin(0), SrcPin(2)]);
+}
+
+#[test]
+fn weak_driver_sink_sort_observes_cancellation_after_returning() {
+    use crate::build::tests::{stopped, trace};
+    let source = pad_net(true);
+    let lib = packed();
+    let job = Job::default();
+    let _trace = trace("source.input.sort.after", 1, &job);
+    let e = source.input(&lib, &job).unwrap_err();
+    stopped(&e, "source.input.sort.after", 1);
 }
 
 #[test]

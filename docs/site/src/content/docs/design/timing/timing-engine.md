@@ -20,6 +20,38 @@ Parallel work is split into chunks of `timing.grain` items and uses only `sc-ker
 
 A cell arc given as a line in gain (`ArcModel::Line`) has no input capacitance to take the gain from; the timer refuses it (`TIM0109`). Library arcs are the only arcs it times.
 
+### Build counts and cancellation
+
+`BuildCensus::inspect(snapshot, job)` scans the immutable tables without building a source,
+flattened names, joined nets or a packed library. Its fixed-size result gives raw row extents,
+name bytes, all loaded master/pin/arc/fit counts, per-arc table axis/value upper counts, and
+graph vertex and arc upper counts. Dead rows remain in the source-ID extent; unused masters
+remain in packing counts; shared tables are counted for each arc. Live leaf instances each
+contribute their master's arc count, including instances outside the top hierarchy. Checked
+arithmetic reports `TIM0003` with the count name when an address range overflows.
+
+`Timer::new` checks cancellation before cloning source state, then uses
+`NetlistSource::new_with_job`; library packing uses `PackedLib::build_with_job`. Both legacy
+constructors use the same implementation with no cancellation callback. The checked builders
+check within source rows and library pin lookup, table axis/value validation, graph arc
+construction, strongly connected components, loop-path search, levels and remapping. Hierarchy
+walking uses fallible caller callbacks in `sc_db::hier`, keeping the database independent of
+`sc-kernel`. Checks use `Job::check` and preserve serial work charges, IDs and diagnostic order.
+
+Sorting and kernel CSR construction are checked immediately before and after each call.
+Cancellation during a primitive is observed after it returns. String copies, vector allocation,
+hash growth, table copies and kernel parallel scans are also uninterruptible intervals. These
+counts and checks do not admit a `Timer` by heap bytes or establish a deadline stride.
+Constraint resolution, clock tracing, propagation and reporting have separate memory and
+cancellation requirements.
+
+The unit tests use a three-instance design with dead pin rows and an unused master, two arcs
+sharing tables, a 128-point table, a three-cell loop and a 64-sink level. Deterministic
+cancellation traces assert the exact stopping visit and `KRN0003` message. These checks apply
+to the existing data structures and algorithms, so no new collection or solver dependency is
+needed. A bound on primitive scratch space or an interruptible kernel would change this
+cancellation boundary.
+
 ### Clock edges, latency and uncertainty
 
 The clock network is ideal. A register clock pin has the arrival `edge time + source latency + network latency` and slew 0; the pins between the clock source and the register carry no data arrival and add no delay. The one exception is a generated clock on register outputs: the pins between its pins and its first clock pins also carry the data that the register launches with its master (see "Clock network" on [Timing graph](/design/timing/timing-graph/)). Edge times come from the waveform: the even positions are rising edges, the odd positions falling edges, and the first edge of a kind is the launch time `t0` that arrivals start from. A clock whose period is not positive and finite, or whose waveform is not an even number of finite, strictly increasing times, is `TIM0277`; a waveform whose second edge is not before the first edge plus the period (a pulse with no width, such as `{0 1000}` at period 1000) is `TIM0277` too; a waveform with more than two edges (more than one pulse per period) is `TIM0278`, since the setup and hold relation below assumes one rising and one falling edge.

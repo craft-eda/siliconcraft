@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::build::checkpoint;
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
@@ -18,6 +19,7 @@ use sc_db::library::{
     ArcKind, DelayKind, FittedDelay, Line, Master, Nldm, PinThresholds, Sense, SeqKind, Table,
     TableVar, Thresholds, TimingArc,
 };
+use sc_kernel::Job;
 
 use crate::codes::{
     ARC_KIND_NOT_TIMED, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
@@ -210,15 +212,38 @@ impl PackedLib {
     /// increasing, `var_2` and `index_2` disagreeing, wrong value count, a value not finite),
     /// which a validated `LibSet` never has, or for a set too large for 32-bit offsets.
     pub fn build(libs: &LibSet) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
+        Self::build_checked(libs, None)
+    }
+
+    /// Packs a library with cancellation checks inside validation and packing traversals.
+    /// Table copies, hash growth and allocation are checked at their boundaries.
+    ///
+    /// # Errors
+    /// The errors of [`Self::build`], or `KRN0003` when cancelled.
+    pub fn build_with_job(
+        libs: &LibSet,
+        job: &Job,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
+        Self::build_checked(libs, Some(job))
+    }
+
+    fn build_checked(
+        libs: &LibSet,
+        job: Option<&Job>,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
+        checkpoint(job, "packed.entry")?;
         let mut p = PackedLib::default();
         let mut tables: HashMap<*const Nldm, Six> = HashMap::new();
         let mut fits: HashMap<*const FittedDelay, u32> = HashMap::new();
         let mut untimed = [0u64; UNTIMED.len()];
         for l in &libs.libs {
+            checkpoint(job, "packed.library")?;
             let lib = &*l.library;
             for m in &lib.masters {
+                checkpoint(job, "packed.master")?;
                 let pin_start = to_u32(p.pins.len())?;
                 for pin in &m.pins {
+                    checkpoint(job, "packed.pin")?;
                     p.pins.push(PinRec {
                         name: pin.name.clone(),
                         cap_ff: [
@@ -231,7 +256,8 @@ impl PackedLib {
                 }
                 let arc_start = to_u32(p.arcs.len())?;
                 for arc in &m.arcs {
-                    let rec = p.pack_arc(m, arc, &lib.delay, &mut tables, &mut fits)?;
+                    checkpoint(job, "packed.arc")?;
+                    let rec = p.pack_arc(m, arc, &lib.delay, &mut tables, &mut fits, job)?;
                     if let Some(i) = UNTIMED.iter().position(|(k, _)| *k == arc.kind) {
                         untimed[i] += 1;
                     }
@@ -257,6 +283,7 @@ impl PackedLib {
                 )
             })
             .collect();
+        checkpoint(job, "packed.done")?;
         Ok((p, notes))
     }
 
@@ -267,12 +294,13 @@ impl PackedLib {
         delay: &DelayKind,
         tables: &mut HashMap<*const Nldm, Six>,
         fits: &mut HashMap<*const FittedDelay, u32>,
+        job: Option<&Job>,
     ) -> Result<ArcRec, Diagnostic> {
         let key = std::sync::Arc::as_ptr(&arc.tables);
         let six = if let Some(s) = tables.get(&key) {
             s.clone()
         } else {
-            let s = self.pack_tables(m, arc)?;
+            let s = self.pack_tables(m, arc, job)?;
             tables.insert(key, s.clone());
             s
         };
@@ -318,7 +346,12 @@ impl PackedLib {
         })
     }
 
-    fn pack_tables(&mut self, m: &Master, arc: &TimingArc) -> Result<Six, Diagnostic> {
+    fn pack_tables(
+        &mut self,
+        m: &Master,
+        arc: &TimingArc,
+        job: Option<&Job>,
+    ) -> Result<Six, Diagnostic> {
         let n = &*arc.tables;
         let list: [(&Option<Table>, &str, Kind); 6] = [
             (&n.cell_rise, "cell_rise", Kind::Delay),
@@ -330,8 +363,9 @@ impl PackedLib {
         ];
         let mut out: Six = [None, None, None, None, None, None];
         for (slot, (t, name, kind)) in out.iter_mut().zip(list) {
+            checkpoint(job, "packed.table")?;
             if let Some(t) = t {
-                *slot = Some(self.pack_table(t, m, arc, name, kind)?);
+                *slot = Some(self.pack_table(t, m, arc, name, kind, job)?);
             }
         }
         // A delay table comes with the transition table of its edge (Liberty Reference Manual
@@ -361,6 +395,7 @@ impl PackedLib {
         arc: &TimingArc,
         name: &str,
         kind: Kind,
+        job: Option<&Job>,
     ) -> Result<TableRef, Diagnostic> {
         let at = || {
             format!(
@@ -371,17 +406,36 @@ impl PackedLib {
         };
         let bad = |why: &str| Diagnostic::new(INVARIANT, format!("{} {why}", at()));
         for (axis, what) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
-            if axis.iter().any(|v| !v.is_finite()) {
+            let mut nonfinite = false;
+            for v in axis {
+                checkpoint(job, "packed.axis.finite")?;
+                if !v.is_finite() {
+                    nonfinite = true;
+                    break;
+                }
+            }
+            if nonfinite {
                 return Err(bad(&format!("has a {what} point that is not finite")));
             }
-            if axis.windows(2).any(|w| w[0] >= w[1]) {
+            let mut unordered = false;
+            for w in axis.windows(2) {
+                checkpoint(job, "packed.axis.order")?;
+                if w[0] >= w[1] {
+                    unordered = true;
+                    break;
+                }
+            }
+            if unordered {
                 return Err(bad(&format!(
                     "has a {what} that is not strictly increasing"
                 )));
             }
         }
-        if t.values.iter().any(|v| !v.is_finite()) {
-            return Err(bad("has a value that is not finite"));
+        for v in &t.values {
+            checkpoint(job, "packed.value")?;
+            if !v.is_finite() {
+                return Err(bad("has a value that is not finite"));
+            }
         }
         if t.var_2.is_some() == t.index_2.is_empty() {
             return Err(bad("has a var_2 that disagrees with its index_2"));
@@ -392,7 +446,10 @@ impl PackedLib {
         let want = if t.var_1.is_none() {
             1
         } else {
-            t.index_1.len() * t.index_2.len().max(1)
+            t.index_1
+                .len()
+                .checked_mul(t.index_2.len().max(1))
+                .ok_or_else(|| bad("has a value count that disagrees with its axes"))?
         };
         if t.values.len() != want {
             return Err(bad("has a value count that disagrees with its axes"));
@@ -412,11 +469,15 @@ impl PackedLib {
             }
         }
         let s1 = to_u32(self.data.len())?;
+        checkpoint(job, "packed.copy.before")?;
         self.data.extend_from_slice(&t.index_1);
+        checkpoint(job, "packed.copy.after")?;
         let s2 = to_u32(self.data.len())?;
         self.data.extend_from_slice(&t.index_2);
+        checkpoint(job, "packed.copy.after")?;
         let v = to_u32(self.data.len())?;
         self.data.extend_from_slice(&t.values);
+        checkpoint(job, "packed.copy.after")?;
         to_u32(self.data.len())?;
         Ok(TableRef {
             var1: t.var_1,

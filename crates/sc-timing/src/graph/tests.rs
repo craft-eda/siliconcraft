@@ -449,14 +449,19 @@ fn build_is_deterministic() {
     assert!(t.input.pins.len() >= 50_000, "{}", t.input.pins.len());
     let build = || {
         let job = Job::new(None);
-        Graph::build(&t.input, &PackedLib::default(), &job, &t).unwrap()
+        let (graph, notes) = Graph::build(&t.input, &PackedLib::default(), &job, &t).unwrap();
+        (graph, notes, job.progress().done)
     };
-    let (base, base_diags) = run_at(1, build).unwrap();
+    let (base, base_diags, base_work) = run_at(1, build).unwrap();
+    // 50,000 pins charged three times; 32,000 cell arcs; 18,000 nets;
+    // one SCC pass over 50,000 vertices and 64,000 arcs.
+    assert_eq!(base_work, 314_000);
     assert!(base.levels() > 50, "only {} levels", base.levels());
     for threads in [8, 16] {
-        let (g, diags) = run_at(threads, build).unwrap();
+        let (g, diags, work) = run_at(threads, build).unwrap();
         assert!(g == base, "graph differs at {threads} threads");
         assert_eq!(diags, base_diags);
+        assert_eq!(work, base_work);
     }
     // The levels are a valid order: every counting arc goes up.
     let lv = levels(&base);
@@ -481,6 +486,66 @@ fn cancelled_job_stops_the_build() {
     job.cancel();
     let e = Graph::build(&t.input, &PackedLib::default(), &job, &t).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003");
+}
+
+fn cancel_in_loop(stage: &'static str) {
+    use crate::build::tests::{stopped, trace};
+    let t = ring(false);
+    let job = Job::default();
+    let _trace = trace(stage, 3, &job);
+    let e = Graph::build(&t.input, &PackedLib::default(), &job, &t)
+        .err()
+        .unwrap();
+    stopped(&e, stage, 3);
+}
+
+#[test]
+fn cancellation_stops_inside_scc() {
+    cancel_in_loop("graph.scc.step");
+}
+
+#[test]
+fn cancellation_stops_inside_loop_bfs() {
+    cancel_in_loop("graph.bfs.arc");
+}
+
+#[test]
+fn cancellation_stops_inside_one_broad_level() {
+    use crate::build::tests::{stopped, trace};
+    let mut t = Toy::default();
+    let input = t.in_port("in");
+    let sinks: Vec<_> = (0..64).map(|i| t.out_port(&format!("o{i}"))).collect();
+    t.add_net("n", Some(input), &sinks);
+    let job = Job::default();
+    let _trace = trace("graph.level.arc", 37, &job);
+    let e = Graph::build(&t.input, &PackedLib::default(), &job, &t)
+        .err()
+        .unwrap();
+    stopped(&e, "graph.level.arc", 37);
+    // Pin scan, zero cell arcs, one net, one SCC pass, then the one source vertex.
+    assert_eq!(job.progress().done, 65 + 1 + 65 + 64 + 1);
+}
+
+#[test]
+fn post_sort_and_csr_checks_stop_before_the_next_phase() {
+    use crate::build::tests::{stopped, trace};
+    let t = chain(4);
+    for stage in [
+        "graph.cell_csr.after",
+        "graph.cell_sort.after",
+        "graph.counting.csr.after",
+        "graph.order.after",
+        "graph.end_csr.after",
+        "graph.sink_sort.after",
+        "graph.sink_csr.after",
+    ] {
+        let job = Job::default();
+        let _trace = trace(stage, 1, &job);
+        let e = Graph::build(&t.input, &PackedLib::default(), &job, &t)
+            .err()
+            .unwrap();
+        stopped(&e, stage, 1);
+    }
 }
 
 #[test]
