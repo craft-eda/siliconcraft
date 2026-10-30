@@ -619,7 +619,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0213,
         summary: "operand must be constant here",
-        explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+        explanation: "The right side of `==?` and `!=?` is computed where the RTL needs a constant, because the x and z bits of the constant are the wildcards. The message names the operator. Rewrite the expression so that the right side is a constant. The operator `**` never raises this code: a computed exponent of any width is lowered, and base 2 with an unsigned exponent of any width is a shift. Severity: error.",
     },
     CodeInfo {
         code: RTL0215,

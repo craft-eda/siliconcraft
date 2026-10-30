@@ -18,6 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, Pred};
 
 use super::super::eval::{Built, Dc, OPTS, build, eval, signed};
+use super::pow_collapse_bit;
 use crate::codes::{CALL_ARGS, RTL0201, RTL0213, RTL0223, RTL0224, RTL0225, RTL0302, SYS_NAME};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, InsideItem, PartDir, Span, UnaryOp};
@@ -749,40 +750,6 @@ fn pow_forms() {
             }
         }
     }
-    // a ** b with both computed, and 2 ** e with a signed e, are RTL0213.
-    let d = one_err(&binary(
-        BinOp::Pow,
-        (4, false, false),
-        (4, false, false),
-        (4, false, false),
-    ));
-    assert_eq!(d.code(), RTL0213);
-    assert_eq!(
-        d.message,
-        "`**` with a computed exponent needs the constant base 2; the base is not that constant"
-    );
-    let ex = one_out(&[("e", (4, true, false))], (4, false, false), |m, v, ty| {
-        let two = m.konst(ty, "2");
-        let e = m.refv(v[0]);
-        bin(m, BinOp::Pow, two, e, ty)
-    });
-    let d = one_err(&ex);
-    assert_eq!(d.code(), RTL0213);
-    assert_eq!(
-        d.message,
-        "`**` with a computed exponent needs an unsigned exponent; this one is signed"
-    );
-    // A base 3 does not become a shift either.
-    let ex = one_out(
-        &[("e", (4, false, false))],
-        (4, false, false),
-        |m, v, ty| {
-            let three = m.konst(ty, "3");
-            let e = m.refv(v[0]);
-            bin(m, BinOp::Pow, three, e, ty)
-        },
-    );
-    assert_eq!(one_err(&ex).code(), RTL0213);
     // An exponent beyond 64 bits is RTL0224.
     let ex = one_out(
         &[("a", (4, false, false))],
@@ -2596,6 +2563,385 @@ fn composed_offsets_do_not_wrap_at_the_widest_terms() {
         ];
         for (name, want) in want {
             assert_eq!(signed(out[name], w), want, "{name}: a={va} b={vb} c={vc}");
+        }
+    }
+}
+
+/// Table 11-4 of IEEE 1800-2023, clause 11.4.3, written from the standard and not from the
+/// lowering: `base` and `exp` are the values (signed ones negative), `None` is x. The result
+/// is wrapped to `w` bits by the caller.
+fn naive_pow(base: i128, exp: u32) -> i128 {
+    let mut r: i128 = 1;
+    for _ in 0..exp {
+        r = r.wrapping_mul(base);
+    }
+    r
+}
+
+/// The same by square and multiply, for the exponents that are too large to count.
+fn big_pow(base: i128, mut e: u128) -> i128 {
+    let (mut r, mut sq) = (1i128, base);
+    while e > 0 {
+        if e & 1 == 1 {
+            r = r.wrapping_mul(sq);
+        }
+        sq = sq.wrapping_mul(sq);
+        e >>= 1;
+    }
+    r
+}
+
+/// Table 11-4 as a function.
+fn table_11_4(base: i128, exp: i128) -> Option<i128> {
+    if base == 1 {
+        return Some(1);
+    }
+    if base == -1 {
+        return Some(if exp % 2 == 0 { 1 } else { -1 });
+    }
+    if base == 0 {
+        return match exp {
+            e if e < 0 => None,
+            0 => Some(1),
+            _ => Some(0),
+        };
+    }
+    // |base| > 1
+    match exp {
+        e if e < 0 => Some(0),
+        0 => Some(1),
+        e => Some(if e <= 64 {
+            naive_pow(base, e as u32)
+        } else {
+            big_pow(base, e as u128)
+        }),
+    }
+}
+
+/// The value of the `w`-bit pattern `bits`, signed or not.
+fn val_of(bits: u128, w: u32, signed: bool) -> i128 {
+    if signed && (bits >> (w - 1)) & 1 == 1 {
+        bits as i128 - (1i128 << w)
+    } else {
+        bits as i128
+    }
+}
+
+/// Every base and exponent of the given widths against Table 11-4.
+fn sweep_pow((wb, sb, four): Ty, (we, se, four_e): Ty) -> Built {
+    let ex = binary(BinOp::Pow, (wb, sb, four), (we, se, four_e), (wb, sb, four));
+    let b = lower_ok(&ex);
+    let mask = (1u128 << wb) - 1;
+    for a in 0..(1u128 << wb) {
+        for e in 0..(1u128 << we) {
+            let want = table_11_4(val_of(a, wb, sb), val_of(e, we, se));
+            for dc in [Dc::Zero, Dc::Ones] {
+                let got = run(&b, &[("a", a), ("b", e)], dc);
+                let exp = match want {
+                    Some(v) => v as u128 & mask,
+                    None if four && dc == Dc::Ones => mask,
+                    None => 0,
+                };
+                assert_eq!(
+                    got, exp,
+                    "wb={wb} sb={sb} four={four} we={we} se={se}: {a} ** {e}"
+                );
+            }
+        }
+    }
+    b
+}
+
+#[test]
+fn pow_computed_exponent_sweeps_table_11_4() {
+    for (wb, we) in [
+        (1, 1),
+        (1, 3),
+        (2, 2),
+        (3, 3),
+        (3, 4),
+        (4, 1),
+        (4, 2),
+        (4, 4),
+    ] {
+        for sb in [false, true] {
+            for se in [false, true] {
+                for four in [false, true] {
+                    for four_e in [false, true] {
+                        sweep_pow((wb, sb, four), (we, se, four_e));
+                    }
+                }
+            }
+        }
+    }
+    // The widest exponent that is unrolled.
+    for se in [false, true] {
+        sweep_pow((3, true, true), (8, se, true));
+        sweep_pow((2, false, false), (8, se, false));
+    }
+}
+
+#[test]
+fn pow_computed_exponent_costs_at_most_two_k_minus_one_multipliers() {
+    // (base width, exponent width, exponent signed, multipliers): `K = max(w - 2, clog2 w)`
+    // squarings and products for the low bits and one product for the collapsed high bits.
+    for (wb, we, se, muls) in [
+        (4, 1, false, 0usize),
+        (4, 2, false, 2),
+        (4, 4, false, 3),
+        (4, 8, false, 3),
+        (4, 32, false, 3),
+        (4, 2, true, 0),
+        (4, 4, true, 3),
+        (4, 32, true, 3),
+        (8, 32, false, 11),
+        (8, 32, true, 11),
+        (1, 32, false, 0),
+        (2, 32, true, 1),
+    ] {
+        let ex = binary(
+            BinOp::Pow,
+            (wb, false, false),
+            (we, se, false),
+            (wb, false, false),
+        );
+        let b = lower_ok(&ex);
+        assert_eq!(
+            b.count(OpKind::Mul),
+            muls,
+            "wb={wb} we={we} se={se}\n{}",
+            b.text()
+        );
+    }
+}
+
+#[test]
+fn a_base_squared_k_times_is_its_lowest_bit_from_k_up() {
+    // The identity that the collapse of the high exponent bits relies on, by repeated
+    // squaring of every base: `a^(2^k) mod 2^w == a & 1` for `k >= K`.
+    for w in 1..=8u32 {
+        let m = (1u128 << w) - 1;
+        for a in 0..=m {
+            let mut p = a;
+            for k in 0..=40u32 {
+                if k >= pow_collapse_bit(w) {
+                    assert_eq!(p, a & 1, "w={w} a={a} k={k}");
+                }
+                p = (p * p) & m;
+            }
+        }
+    }
+    // And `K` is needed: one below it the identity fails for some base (for w >= 3).
+    for w in 3..=8u32 {
+        let k = pow_collapse_bit(w) - 1;
+        let m = (1u128 << w) - 1;
+        let bad = (0..=m).any(|a| {
+            let mut p = a;
+            for _ in 0..k {
+                p = (p * p) & m;
+            }
+            p != a & 1
+        });
+        assert!(bad, "w={w}: K={} is not minimal", k + 1);
+    }
+}
+
+#[test]
+fn the_reference_power_for_large_exponents_matches_the_definition() {
+    for base in [-7i128, -2, 2, 3, 5, 12, 15] {
+        for e in 0..700u32 {
+            assert_eq!(
+                big_pow(base, u128::from(e)),
+                naive_pow(base, e),
+                "{base} ** {e}"
+            );
+        }
+    }
+}
+
+/// Every base against a list of 32-bit exponents, for exponents too wide to sweep.
+#[test]
+fn pow_of_a_wide_exponent_follows_table_11_4() {
+    let exps: Vec<u128> = {
+        let mut v: Vec<u128> = (0..40).collect();
+        for k in 5..32 {
+            v.extend([1u128 << k, (1u128 << k) - 1, (1u128 << k) + 1]);
+        }
+        v.extend([
+            0xffff_ffff,
+            0xffff_fffe,
+            0x8000_0000,
+            0x7fff_ffff,
+            0xdead_beef,
+        ]);
+        v
+    };
+    for (wb, sb, four) in [
+        (1, false, false),
+        (1, true, true),
+        (2, true, false),
+        (3, false, false),
+        (3, true, true),
+        (4, true, false),
+        (5, false, false),
+        (6, true, false),
+    ] {
+        for se in [false, true] {
+            let b = lower_ok(&binary(
+                BinOp::Pow,
+                (wb, sb, four),
+                (32, se, false),
+                (wb, sb, four),
+            ));
+            let mask = (1u128 << wb) - 1;
+            for a in 0..=mask {
+                for &e in &exps {
+                    let want = table_11_4(val_of(a, wb, sb), val_of(e, 32, se));
+                    for dc in [Dc::Zero, Dc::Ones] {
+                        let got = run(&b, &[("a", a), ("b", e)], dc);
+                        let exp = match want {
+                            Some(v) => v as u128 & mask,
+                            None if four && dc == Dc::Ones => mask,
+                            None => 0,
+                        };
+                        assert_eq!(got, exp, "wb={wb} sb={sb} se={se}: {a} ** {e:#x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pow_of_the_constant_base_two_follows_table_11_4() {
+    // Base 2 with a signed or unsigned exponent of any width is a shift, `sign ? 0 : 1 << e`
+    // for a signed exponent.
+    for (wy, we) in [(4, 3), (4, 4), (8, 8), (8, 32), (2, 32)] {
+        for se in [false, true] {
+            for sy in [false, true] {
+                let ex = one_out(&[("e", (we, se, false))], (wy, sy, false), |m, v, ty| {
+                    let two = m.konst(ty, "2");
+                    let e = m.refv(v[0]);
+                    bin(m, BinOp::Pow, two, e, ty)
+                });
+                let b = lower_ok(&ex);
+                assert_eq!(b.count(OpKind::Mul), 0, "{}", b.text());
+                let mask = (1u128 << wy) - 1;
+                let es: Vec<u128> = if we <= 8 {
+                    (0..1u128 << we).collect()
+                } else {
+                    vec![
+                        0,
+                        1,
+                        2,
+                        3,
+                        7,
+                        8,
+                        31,
+                        32,
+                        33,
+                        0x7fff_ffff,
+                        0x8000_0000,
+                        0xffff_ffff,
+                    ]
+                };
+                for e in es {
+                    let base = val_of(2 & mask, wy, sy);
+                    let want = table_11_4(base, val_of(e, we, se)).unwrap_or(0) as u128 & mask;
+                    assert_eq!(
+                        run(&b, &[("e", e)], Dc::Zero),
+                        want,
+                        "wy={wy} sy={sy} we={we} se={se}: 2 ** {e:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pow_of_a_constant_base_and_a_constant_exponent_folds_and_follows_table_11_4() {
+    let exps: [i128; 18] = [
+        -70, -3, -2, -1, 0, 1, 2, 3, 4, 5, 7, 8, 31, 33, 63, 64, 100, 255,
+    ];
+    for w in 1..=4u32 {
+        for sb in [false, true] {
+            for four in [false, true] {
+                for a in 0..(1u128 << w) {
+                    for se in [false, true] {
+                        for e in exps {
+                            if e < 0 && !se {
+                                continue;
+                            }
+                            // The exponent as a literal, and as a sum of two literals that
+                            // only the ops above it make a constant.
+                            for sum in [false, true] {
+                                let ex = one_out(&[], (w, sb, four), |m, _, ty| {
+                                    let tb = m.bits(w, sb, four);
+                                    let base = m.konst(tb, &format!("{a:x}"));
+                                    let te = m.bits(32, se, false);
+                                    let lit = |m: &mut ModBuilder<'_>, v: i128| {
+                                        m.konst(te, &format!("{:x}", v as u32))
+                                    };
+                                    let ex = if sum {
+                                        let (x, y) = (lit(m, e - 1), lit(m, 1));
+                                        bin(m, BinOp::Add, x, y, te)
+                                    } else {
+                                        lit(m, e)
+                                    };
+                                    bin(m, BinOp::Pow, base, ex, ty)
+                                });
+                                let b = lower_ok(&ex);
+                                if e >= 0 {
+                                    assert_eq!(b.count(OpKind::Mul), 0, "{}", b.text());
+                                }
+                                let mask = (1u128 << w) - 1;
+                                let want = table_11_4(val_of(a, w, sb), e);
+                                for dc in [Dc::Zero, Dc::Ones] {
+                                    let exp = match want {
+                                        Some(v) => v as u128 & mask,
+                                        None if four && dc == Dc::Ones => mask,
+                                        None => 0,
+                                    };
+                                    assert_eq!(
+                                        run(&b, &[], dc),
+                                        exp,
+                                        "w={w} sb={sb} four={four} se={se} sum={sum}: {a} ** {e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pow_of_a_zero_extended_exponent_uses_the_narrow_width() {
+    // `2'(x) ** (32-bit zero-extension)`: the exponent is 32 bits wide but has 2 bits.
+    let ex = one_out(
+        &[("a", (4, false, false)), ("n", (2, false, false))],
+        (4, false, false),
+        |m, v, ty| {
+            let a = m.refv(v[0]);
+            let n = m.refv(v[1]);
+            let t32 = m.bits(32, true, false);
+            let wide = m.expr(Expr::Conv {
+                kind: ConvKind::Resize,
+                a: n,
+                ty: t32,
+                span: span(),
+            });
+            bin(m, BinOp::Pow, a, wide, ty)
+        },
+    );
+    let b = lower_ok(&ex);
+    for a in 0..16u128 {
+        for n in 0..4u128 {
+            let want = table_11_4(a as i128, n as i128).unwrap_or(0) as u128 & 0xf;
+            assert_eq!(run(&b, &[("a", a), ("n", n)], Dc::Zero), want, "{a} ** {n}");
         }
     }
 }

@@ -1581,6 +1581,26 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
         if n == 0 {
             return int_const(cx, w, 1, span);
         }
+        // A constant base is a constant power, modulo `2^w`.
+        if let Some((cw, base)) = support::const_cone(cx, a)
+            && cw == w
+            && w <= 128
+        {
+            let m = if w == 128 {
+                u128::MAX
+            } else {
+                (1u128 << w) - 1
+            };
+            let (mut r, mut sq, mut k) = (1u128, base, n);
+            while k > 0 {
+                if k & 1 == 1 {
+                    r = r.wrapping_mul(sq) & m;
+                }
+                sq = sq.wrapping_mul(sq) & m;
+                k >>= 1;
+            }
+            return int_const(cx, w, (r & m).cast_signed(), span);
+        }
         // Square and multiply, Knuth, TAOCP vol. 2, 4.6.3.
         let (mut result, mut sq) = (None, a);
         while n > 0 {
@@ -1597,16 +1617,32 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
         }
         return result.ok_or_else(|| range_err(cx, span));
     }
-    // A negative exponent: base 0 is x, base 1 is 1, base -1 is 1 or -1 by the parity of
-    // the exponent, and every other base is 0.
-    let odd = word_get(&c.v, 0);
+    pow_negative(cx, a, Parity::Const(word_get(&c.v, 0)), t, span)
+}
+
+/// The parity of a negative exponent: known, or a one-bit value (1 for odd).
+#[derive(Clone, Copy)]
+enum Parity {
+    Const(bool),
+    Value(ValueId),
+}
+
+/// `a ** n` for a negative exponent `n` (11.4.3, Table 11-4): base 0 is x, base 1 is 1, base
+/// -1 is -1 for an odd `n` and 1 for an even one, and every other base is 0. The base -1
+/// exists only for a signed base.
+fn pow_negative(cx: &mut Cx<'_>, a: ValueId, odd: Parity, t: Ty, span: &Span) -> R<ValueId> {
+    let w = width(cx, a);
     let zero = int_const(cx, w, 0, span)?;
     let one = int_const(cx, w, 1, span)?;
     let mut r = zero;
     if t.signed {
         let m1 = int_const(cx, w, -1, span)?;
         let is_m1 = icmp(cx, Pred::Eq, a, m1, span)?;
-        let val = if odd { m1 } else { one };
+        let val = match odd {
+            Parity::Const(true) => m1,
+            Parity::Const(false) => one,
+            Parity::Value(p) => mux(cx, p, m1, one, span)?,
+        };
         r = mux(cx, is_m1, val, r, span)?;
     }
     if !(t.signed && w == 1) {
@@ -1616,6 +1652,106 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
     let is0 = icmp(cx, Pred::Eq, a, zero, span)?;
     let x = unknown(cx, t, w, span)?;
     mux(cx, is0, x, r, span)
+}
+
+/// The first exponent bit `k` from which `a^(2^k) mod 2^w` is `a[0]` for every `w`-bit base:
+/// an even base has `2^k >= w` factors of two, and an odd base is 1 modulo `2^(k+2)`, which
+/// is `2^w` for `k + 2 >= w` (the odd part is the subgroup of exponent `2^(w-2)`). So
+/// `K = max(w - 2, ceil(log2 w))`.
+fn pow_collapse_bit(w: u32) -> u32 {
+    w.saturating_sub(2)
+        .max(w.next_power_of_two().trailing_zeros())
+}
+
+/// `a ** e` for a computed exponent `e`, self-determined, signed when `signed`. `two` says
+/// that the base is the constant 2.
+///
+/// An exponent that is a constant after the ops above it fold is lowered as a constant
+/// exponent. Base 2 with a signed exponent is `sign ? 0 : 1 << e` (Table 11-4: base 2 with a
+/// negative exponent is 0). Otherwise the value is the product over the magnitude bits `k` of
+/// the exponent of `e[k] ? a^(2^k) : 1`, the squares made by repeated squaring (Knuth,
+/// TAOCP vol. 2, 4.6.3). From `K = pow_collapse_bit(w)` up, `a^(2^k)` is `a[0]` modulo `2^w`,
+/// so the bits from `K` up are one term, `(any of them) ? a[0] : 1`: at most `2K - 1`
+/// multipliers of the width of the base for an exponent of any width. A signed exponent with
+/// the sign bit set is the negative case of the table. Zero-extensions above the exponent are
+/// dropped (the value is then unsigned); sign extensions are kept.
+fn pow_computed(
+    cx: &mut Cx<'_>,
+    a: ValueId,
+    e: ValueId,
+    (signed, two): (bool, bool),
+    t: Ty,
+    span: &Span,
+) -> R<ValueId> {
+    let ew = width(cx, e);
+    if let Some((cw, v)) = support::const_cone(cx, e)
+        && cw == ew
+    {
+        let n = ew.div_ceil(32) as usize;
+        let words: Vec<u32> = (0..n)
+            .map(|i| u32::try_from((v >> (32 * i)) & 0xffff_ffff).unwrap_or(0))
+            .collect();
+        let c = CVal {
+            width: ew,
+            signed,
+            v: words,
+            x: vec![0; n],
+            z: vec![0; n],
+        };
+        return pow_const(cx, a, &c, t, span);
+    }
+    let w = width(cx, a);
+    let one = int_const(cx, w, 1, span)?;
+    if two && signed {
+        let sign = slice(cx, e, ew - 1, 1, span)?;
+        let zero = int_const(cx, w, 0, span)?;
+        let sh = shift(cx, OpKind::Shl, one, e, span)?;
+        return mux(cx, sign, zero, sh, span);
+    }
+    let (mut src, mut sg) = (e, signed);
+    while cx.ir.op_kind(cx.ir.value_op(src)) == OpKind::Zext {
+        let Some(inner) = cx.ir.op_args(cx.ir.value_op(src)).first().copied() else {
+            break;
+        };
+        src = inner;
+        sg = false;
+    }
+    let bits = width(cx, src);
+    let mag = if sg { bits - 1 } else { bits };
+    let k_max = pow_collapse_bit(w);
+    let low = mag.min(k_max);
+    let mut result: Option<ValueId> = None;
+    let mut sq = a;
+    for k in 0..low {
+        let bit = slice(cx, src, k, 1, span)?;
+        let term = mux(cx, bit, sq, one, span)?;
+        result = Some(match result {
+            None => term,
+            Some(r) => nary(cx, OpKind::Mul, &[r, term], span)?,
+        });
+        if k + 1 < low {
+            sq = nary(cx, OpKind::Mul, &[sq, sq], span)?;
+        }
+    }
+    if mag > k_max {
+        let hi = slice(cx, src, k_max, mag - k_max, span)?;
+        let any = truth_at(cx, hi, span)?;
+        let a0 = slice(cx, a, 0, 1, span)?;
+        let a0 = resize_at(cx, a0, w, false, span)?;
+        let term = mux(cx, any, a0, one, span)?;
+        result = Some(match result {
+            None => term,
+            Some(r) => nary(cx, OpKind::Mul, &[r, term], span)?,
+        });
+    }
+    let pos = result.unwrap_or(one);
+    if !sg {
+        return Ok(pos);
+    }
+    let sign = slice(cx, src, bits - 1, 1, span)?;
+    let odd = slice(cx, src, 0, 1, span)?;
+    let neg = pow_negative(cx, a, Parity::Value(odd), t, span)?;
+    mux(cx, sign, neg, pos, span)
 }
 
 // ----- sets and system functions -----
@@ -1985,23 +2121,13 @@ fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
             Some(c) if c.has_xz() => Plan::Kids(Vec::new()),
             Some(_) => Plan::Kids(vec![a]),
             None => {
-                if ty_of(cx, b)?.signed {
-                    return Err(err(
-                        cx,
-                        RTL0213,
-                        span,
-                        "`**` with a computed exponent needs an unsigned exponent; this one is signed",
-                    ));
+                // Base 2 with an unsigned exponent is a shift of any width; every other
+                // computed exponent needs both operands.
+                if !ty_of(cx, b)?.signed && is_const_two(cx, a)? {
+                    Plan::Kids(vec![b])
+                } else {
+                    Plan::Kids(vec![a, b])
                 }
-                if !is_const_two(cx, a)? {
-                    return Err(err(
-                        cx,
-                        RTL0213,
-                        span,
-                        "`**` with a computed exponent needs the constant base 2; the base is not that constant",
-                    ));
-                }
-                Plan::Kids(vec![b])
             }
         },
         _ => Plan::Kids(vec![a, b]),
@@ -2316,9 +2442,18 @@ fn build_binary(
                 };
                 pow_const(cx, args[0], &c, t, span)
             }
-            None => {
+            None if args.len() == 1 => {
                 let one = int_const(cx, rt.width, 1, span)?;
                 shift(cx, OpKind::Shl, one, args[0], span)
+            }
+            None => {
+                let t = Ty {
+                    signed: ty_of(cx, a)?.signed,
+                    ..rt
+                };
+                let te = ty_of(cx, b)?;
+                let two = is_const_two(cx, a)?;
+                pow_computed(cx, args[0], args[1], (te.signed, two), t, span)
             }
         },
         BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {
