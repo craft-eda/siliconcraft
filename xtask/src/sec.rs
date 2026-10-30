@@ -44,6 +44,7 @@ mod readcheck;
 mod sim;
 mod verdict;
 
+pub use induct::Stats as DecompositionStats;
 pub use model_check::{Env as ModelCheckEnv, model_check};
 pub use readcheck::MARK as READER_REFUSAL;
 pub use verdict::{Outcome, SecRow};
@@ -81,6 +82,18 @@ pub struct Config {
     pub cone_group: usize,
     /// The time limit of one cone check, in seconds.
     pub cone_s: u64,
+    /// The engine that decides the step checks of the decomposition.
+    pub cone_engine: ConeEngine,
+}
+
+/// The external engine for the combinational checks of the decomposition (`induct.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConeEngine {
+    /// ABC (`strash; sat` on the miter, the `yosys-abc` next to Yosys).
+    Abc,
+    /// rIC3, the `kind` engine without its preprocessing.
+    Ric3,
 }
 
 /// Reads `[sec]` from the text of `bench/reference/synth.toml`.
@@ -149,6 +162,10 @@ pub struct Report {
     pub seconds: f64,
     /// The largest resident set of one process that the run started, in MiB.
     pub peak_child_mib: f64,
+    /// What the decomposition did (none for a negative control and for a refused run).
+    pub decomposition: Option<DecompositionStats>,
+    /// The output bits the decomposition proved.
+    pub decomposed: Vec<OutputBit>,
 }
 
 impl Report {
@@ -261,9 +278,9 @@ struct Model {
     n_proof: usize,
     /// The output bit of each bad-state property, in property order.
     prop_output: Vec<usize>,
-    /// The ports of the state pairs that are cut points of the decomposition (wires that both
+    /// The ports of the state pairs that are shared wires of the decomposition (wires that both
     /// sides carry under the same name), not registers: the whole-model run leaves them out.
-    cuts: BTreeSet<String>,
+    shared: BTreeSet<String>,
 }
 
 impl Model {
@@ -496,14 +513,14 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
     }
     let mut probes = names.clone();
     probes.extend(wires.names.iter().cloned());
-    // The cut points serve the decomposition, which a negative control skips: its model stays small
+    // The shared wires serve the decomposition, which a negative control skips: its model stays small
     // so that the whole-model run has the time to find the difference.
-    let cuts: Vec<String> = if job.control {
+    let shared: Vec<String> = if job.control {
         Vec::new()
     } else {
         wires.shared.clone()
     };
-    probes.extend(cuts.iter().cloned());
+    probes.extend(shared.iter().cloned());
     probes.sort();
     probes.dedup();
     let paired_il = job.work.join("gate-paired.il");
@@ -668,7 +685,7 @@ fn build(job: &Job, init: Init, clock: Clock) -> Result<Result<Model, String>> {
         n_outputs,
         n_proof,
         prop_output: labels,
-        cuts: cuts.into_iter().collect(),
+        shared: shared.into_iter().collect(),
     }))
 }
 
@@ -686,6 +703,9 @@ struct Checker<'a> {
     clock: Clock,
     per_output: Duration,
     jobs: usize,
+    /// Random simulation has already dropped the pairs it refutes (`simulate_pairs`), so the
+    /// run does not simulate the model again.
+    presimulated: bool,
 }
 
 impl Checker<'_> {
@@ -819,7 +839,7 @@ fn without_props(model: &Model, props: &[usize], tag: &str) -> Result<Model> {
         n_outputs: model.n_outputs,
         n_proof: model.n_proof,
         prop_output,
-        cuts: model.cuts.clone(),
+        shared: model.shared.clone(),
     })
 }
 
@@ -882,7 +902,7 @@ fn check(
     let mut free = free;
     let mut round = 0;
     let first = loop {
-        if round < PRUNE_ROUNDS && free.n_outputs < free.n_proof {
+        if !c.presimulated && round < PRUNE_ROUNDS && free.n_outputs < free.n_proof {
             let sim = std::fs::read(&free.aig)
                 .map_err(anyhow::Error::from)
                 .and_then(|b| sim::parse(&b));
@@ -1189,6 +1209,8 @@ fn refused(job: &Job, why: String, start: Instant) -> Report {
         reason: Some(why),
         seconds: start.elapsed().as_secs_f64(),
         peak_child_mib: proc::peak_child_mib(),
+        decomposition: None,
+        decomposed: Vec::new(),
     }
 }
 
@@ -1199,7 +1221,8 @@ fn refused(job: &Job, why: String, start: Instant) -> Report {
 /// names). A tool that refuses the model gives a `refused` row, not an error.
 #[allow(
     clippy::disallowed_methods,
-    reason = "wall time is printed, not stored"
+    clippy::too_many_lines,
+    reason = "wall time is printed, not stored; one sequence of stages"
 )]
 pub fn run(job: &Job) -> Result<Report> {
     let start = Instant::now();
@@ -1229,12 +1252,13 @@ pub fn run(job: &Job) -> Result<Report> {
     }
     std::fs::create_dir_all(&job.work)?;
     let clock = Clock::new(Duration::from_secs(job.config.timeout_s));
-    let checker = Checker {
+    let mut checker = Checker {
         ric3: &job.ric3,
         dir: job.work.clone(),
         clock,
         per_output: Duration::from_secs(job.config.per_output_s),
         jobs: job.config.jobs,
+        presimulated: false,
     };
     let resets = model::parse_resets(&job.resets)?;
     let all = match build(job, Init::Free, clock)? {
@@ -1266,29 +1290,36 @@ pub fn run(job: &Job) -> Result<Report> {
             |m| split(&m, "z").map(|(proof, _)| Ok(proof)),
         )
     };
-    // The decomposed proof first: outputs it proves leave the whole-model run.
-    // A negative control wants the difference and the decomposition only proves, so it skips it.
-    let proved = if job.control {
-        BTreeSet::new()
+    // Random simulation drops the pairs that are false in a run, once for the decomposition and
+    // the whole-model run. It counts against the share of time of the decomposition (a negative
+    // control has no decomposition and the whole time), and a stopped simulation drops fewer.
+    let aig = sim::parse(&std::fs::read(&free.aig)?)?;
+    let cone_clock = Clock::new(clock.remaining() * 2 / 5);
+    let sim_clock = if job.control { clock } else { cone_clock };
+    let (by_sim, sim_complete) =
+        simulate_pairs(&free, &aig, &resets, &|| sim_clock.remaining().is_zero());
+    checker.presimulated = sim_complete;
+    // The decomposed proof first: outputs it proves leave the whole-model run. A negative
+    // control wants the difference and the decomposition only proves, so it skips it.
+    let decomposed = if job.control {
+        None
     } else {
-        decompose(job, &free, &resets, clock)?
+        Some(decompose(job, &free, &aig, &by_sim, cone_clock)?)
     };
+    let proved = decomposed
+        .as_ref()
+        .map(|d| d.proved.clone())
+        .unwrap_or_default();
     let (mut row, mut failing, reason) = if proved.len() == free.n_outputs {
         (SecRow::tally(&job.name, &[], false), Vec::new(), None)
     } else {
-        let done = left_to_the_decomposition(&free, &proved);
+        let mut done = left_to_the_decomposition(&free, &proved);
+        done.extend(by_sim.iter().copied());
+        done.sort_unstable();
+        done.dedup();
         let rest = without_props(&free, &done, "rest")?;
         let (row, failing, reason) = check(&job.name, &resets, rest, &zero, &checker, job.control)?;
-        // An output the decomposition proved has no property in the model of the run.
-        let failing = failing
-            .into_iter()
-            .filter(|(b, _)| {
-                !free.bits[..free.n_outputs]
-                    .iter()
-                    .position(|x| x == b)
-                    .is_some_and(|i| proved.contains(&i))
-            })
-            .collect();
+        let failing = without_proved(failing, &free.bits, free.n_outputs, &proved);
         (row, failing, reason)
     };
     if reason.is_none() {
@@ -1300,47 +1331,52 @@ pub fn run(job: &Job) -> Result<Report> {
         reason,
         seconds: start.elapsed().as_secs_f64(),
         peak_child_mib: proc::peak_child_mib(),
+        decomposition: decomposed.map(|d| d.stats),
+        decomposed: proved
+            .iter()
+            .filter_map(|&i| free.bits.get(i).cloned())
+            .collect(),
     })
 }
 
-/// The properties that the whole-model run does not get: the outputs that the decomposition
-/// proved and the cut points (they make the model larger and are no registers of the design).
-fn left_to_the_decomposition(model: &Model, proved: &BTreeSet<usize>) -> Vec<usize> {
-    (0..model.prop_output.len())
-        .filter(|&p| {
-            let o = model.prop_output[p];
-            proved.contains(&o)
-                || (o >= model.n_outputs && model.cuts.contains(&model.bits[o].port))
+/// The entries of `failing` that do not name an output bit the decomposition proved. An output
+/// has no property in the model of the whole-model run when it was proved, so the run reports
+/// it as without a result; `proved` holds output bit indices (positions in `bits`), not
+/// property indices.
+fn without_proved(
+    failing: Vec<(OutputBit, Outcome)>,
+    bits: &[OutputBit],
+    n_outputs: usize,
+    proved: &BTreeSet<usize>,
+) -> Vec<(OutputBit, Outcome)> {
+    failing
+        .into_iter()
+        .filter(|(b, _)| {
+            !bits[..n_outputs]
+                .iter()
+                .position(|x| x == b)
+                .is_some_and(|i| proved.contains(&i))
         })
         .collect()
 }
 
-/// The outputs (bit indices) that the register correspondence proves (`induct.rs`). The state
-/// pairs that random simulation refutes are not candidates.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "wall time is printed, not stored"
-)]
-fn decompose(
-    job: &Job,
+/// The pairs (property indices) that random simulation refutes, and whether the simulation ran
+/// to its end. `stop` ends it early, which refutes fewer pairs.
+fn simulate_pairs(
     free: &Model,
+    aig: &sim::Aig,
     resets: &[model::Reset],
-    clock: Clock,
-) -> Result<BTreeSet<usize>> {
-    let begin = Instant::now();
-    let aig = sim::parse(&std::fs::read(&free.aig)?)?;
-    let mut candidates = pair_props(free, 0..free.prop_output.len());
-    let n0 = candidates.len();
+    stop: &dyn Fn() -> bool,
+) -> (Vec<usize>, bool) {
+    if free.n_outputs == free.n_proof {
+        return (Vec::new(), true);
+    }
     let held = held_inputs(&free.aig, resets);
-    let refuted = aig.refuted(SIM_CYCLES, SIM_ROUNDS, SIM_SEED, &held);
-    let by_sim: Vec<usize> = candidates
-        .iter()
-        .copied()
+    let (refuted, complete) = aig.refuted_until(SIM_CYCLES, SIM_ROUNDS, SIM_SEED, &held, stop);
+    let by_sim: Vec<usize> = pair_props(free, 0..free.prop_output.len())
+        .into_iter()
         .filter(|&p| refuted.get(p).copied().unwrap_or(false))
         .collect();
-    let sim_set: BTreeSet<usize> = by_sim.iter().copied().collect();
-    candidates.retain(|p| !sim_set.contains(p));
-    let sim_dropped = n0 - candidates.len();
     if !by_sim.is_empty() {
         println!(
             "  simulation refutes {} candidate pairs: {}",
@@ -1348,22 +1384,56 @@ fn decompose(
             pair_names(free, &by_sim)
         );
     }
+    (by_sim, complete)
+}
+
+/// The properties that the whole-model run does not get: the outputs that the decomposition
+/// proved and the shared wires (they make the model larger and are no registers of the design).
+fn left_to_the_decomposition(model: &Model, proved: &BTreeSet<usize>) -> Vec<usize> {
+    (0..model.prop_output.len())
+        .filter(|&p| {
+            let o = model.prop_output[p];
+            proved.contains(&o)
+                || (o >= model.n_outputs && model.shared.contains(&model.bits[o].port))
+        })
+        .collect()
+}
+
+/// The register correspondence (`induct.rs`) on the pairs that random simulation did not refute
+/// (`by_sim` are the ones it did). `cone_clock` is the share of time of the decomposition.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall time is printed, not stored"
+)]
+fn decompose(
+    job: &Job,
+    free: &Model,
+    aig: &sim::Aig,
+    by_sim: &[usize],
+    cone_clock: Clock,
+) -> Result<induct::Decomposed> {
+    let begin = Instant::now();
+    let mut candidates = pair_props(free, 0..free.prop_output.len());
+    let n0 = candidates.len();
+    let sim_set: BTreeSet<usize> = by_sim.iter().copied().collect();
+    candidates.retain(|p| !sim_set.contains(p));
+    let sim_dropped = n0 - candidates.len();
     let dir = job.work.join("cones");
     std::fs::create_dir_all(&dir)?;
-    // The decomposition may use two fifths of the time; the whole-model run gets the rest.
-    let cone_clock = Clock::new(clock.remaining() * 2 / 5);
-    let solve = induct::ric3_solver(
-        &job.ric3,
-        dir,
-        Duration::from_secs(job.config.cone_s),
-        cone_clock,
-    );
+    let limit = Duration::from_secs(job.config.cone_s);
+    let ric3 = induct::ric3_solver(&job.ric3, dir.clone(), limit, cone_clock);
+    let abc_path = job.yosys.with_file_name("yosys-abc");
+    let abc = induct::abc_solver(&abc_path, dir, limit, cone_clock);
+    let cone: &induct::Solver<'_> = match job.config.cone_engine {
+        ConeEngine::Abc => &abc,
+        ConeEngine::Ric3 => &ric3,
+    };
     let expired = || cone_clock.remaining().is_zero();
     let d = induct::decompose(
         free,
-        &aig,
+        aig,
         &candidates,
-        &solve,
+        (&ric3, cone),
         induct::Settings {
             jobs: job.config.cone_jobs,
             group: job.config.cone_group,
@@ -1422,7 +1492,7 @@ fn decompose(
             list.join(", ")
         );
     }
-    Ok(d.proved)
+    Ok(d)
 }
 
 #[cfg(test)]
@@ -1497,7 +1567,7 @@ mod tests {
             n_outputs: no,
             n_proof: no + np,
             prop_output: props.iter().map(|p| p.0).collect(),
-            cuts: BTreeSet::new(),
+            shared: BTreeSet::new(),
         }
     }
 
@@ -1514,6 +1584,7 @@ mod tests {
             clock: Clock::new(Duration::from_secs(secs)),
             per_output: Duration::from_secs(secs),
             jobs: 2,
+            presimulated: false,
         }
     }
 
@@ -1582,6 +1653,8 @@ mod tests {
             reason: None,
             seconds: 0.0,
             peak_child_mib: 0.0,
+            decomposition: None,
+            decomposed: Vec::new(),
         };
         assert!(report.finish().unwrap_err().to_string().contains("timeout"));
     }
@@ -1620,6 +1693,8 @@ mod tests {
             reason: None,
             seconds: 0.0,
             peak_child_mib: 0.0,
+            decomposition: None,
+            decomposed: Vec::new(),
         };
         assert!(
             report.finish().is_err(),
@@ -1789,6 +1864,24 @@ mod tests {
     }
 
     #[test]
+    fn the_simulation_runs_once_and_a_run_after_it_does_not_repeat_it() {
+        let d = tempfile::tempdir().unwrap();
+        let ric3 = stub(d.path(), &mini(false));
+        let m = model_with(d.path(), "m.aig", 2, 1, &[(0, 0), (1, 0), (2, 1)]);
+        let aig = sim::parse(&std::fs::read(&m.aig).unwrap()).unwrap();
+        // The pair (property 2) is refuted; a stopped simulation says it is not complete.
+        let (by_sim, complete) = simulate_pairs(&m, &aig, &[], &|| false);
+        assert_eq!((by_sim, complete), (vec![2], true));
+        let (by_sim, complete) = simulate_pairs(&m, &aig, &[], &|| true);
+        assert_eq!((by_sim, complete), (vec![], false));
+        // A run that is told the simulation is done does not simulate: the false pair stays.
+        let mut c = checker(&ric3, d.path(), 60);
+        c.presimulated = true;
+        check("d", &[], m, &no_second_model, &c, false).unwrap();
+        assert!(!d.path().join("model-s0.aig").exists());
+    }
+
+    #[test]
     fn after_the_most_rounds_the_outputs_are_still_decided() {
         let d = tempfile::tempdir().unwrap();
         // More failing pairs than rounds, and the witness names one at a time. When the rounds
@@ -1902,6 +1995,7 @@ mod tests {
                 cone_jobs: 1,
                 cone_group: 4,
                 cone_s: 60,
+                cone_engine: ConeEngine::Abc,
             },
             multiclock,
             control: false,
@@ -1960,24 +2054,66 @@ mod tests {
     }
 
     #[test]
+    fn proved_outputs_are_found_by_output_bit_and_never_by_property_index() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model_with(d.path(), "m.aig", 3, 0, &[(0, 0), (1, 0), (2, 0)]);
+        // The properties are in another order than the output bits.
+        m.prop_output = vec![2, 0, 1];
+        let proved = BTreeSet::from([0]);
+        // Output bit 0 is the property 1; the property 0 is the output bit 2.
+        assert_eq!(left_to_the_decomposition(&m, &proved), [1]);
+        let q = |bit| OutputBit {
+            port: "q".to_owned(),
+            bit,
+        };
+        let failing = vec![
+            (q(0), Outcome::Undecided("no result".to_owned())),
+            (q(1), Outcome::Differs),
+            (q(2), Outcome::TimedOut),
+        ];
+        // Output bit 0 was proved by the decomposition, so the run reports it without a result;
+        // the other two keep their result, in order.
+        let kept = without_proved(failing, &m.bits, m.n_outputs, &proved);
+        assert_eq!(
+            kept,
+            vec![(q(1), Outcome::Differs), (q(2), Outcome::TimedOut)]
+        );
+        // A state pair (another port, bit 0 too) is never matched with a proved output bit.
+        let pair = OutputBit {
+            port: "r0".to_owned(),
+            bit: 0,
+        };
+        let mut bits = m.bits.clone();
+        bits.push(pair.clone());
+        let kept = without_proved(
+            vec![(pair.clone(), Outcome::TimedOut)],
+            &bits,
+            m.n_outputs,
+            &BTreeSet::from([0]),
+        );
+        assert_eq!(kept, vec![(pair, Outcome::TimedOut)]);
+    }
+
+    #[test]
     fn the_whole_model_run_keeps_the_registers_and_the_unproved_outputs() {
         let d = tempfile::tempdir().unwrap();
-        // Outputs 0 and 1, pairs r0 (a register) and r1 (a cut point).
+        // Outputs 0 and 1, pairs r0 (a register) and r1 (a shared wire).
         let mut m = model_with(d.path(), "m.aig", 2, 2, &[(0, 0), (1, 0), (2, 0), (3, 0)]);
-        m.cuts.insert("r1".to_owned());
+        m.shared.insert("r1".to_owned());
         let proved = BTreeSet::from([0]);
         assert_eq!(left_to_the_decomposition(&m, &proved), [0, 3]);
     }
 
     #[test]
     fn the_config_is_read_and_checked() {
-        const CONE: &str = "cone_jobs = 3\ncone_group = 8\ncone_s = 9\n";
+        const CONE: &str = "cone_jobs = 3\ncone_group = 8\ncone_s = 9\ncone_engine = \"abc\"\n";
         let c = load_config(&format!(
             "[other]\nx = 1\n[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 2\n{CONE}"
         ))
         .unwrap();
         assert_eq!((c.timeout_s, c.per_output_s, c.jobs), (10, 5, 2));
         assert_eq!((c.cone_jobs, c.cone_group, c.cone_s), (3, 8, 9));
+        assert_eq!(c.cone_engine, ConeEngine::Abc);
         assert!(load_config("[sec]\ntimeout_s = 10\nper_output_s = 5\njobs = 1\n").is_err());
         assert!(
             load_config(&format!(

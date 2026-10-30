@@ -226,6 +226,21 @@ impl Aig {
         seed: u64,
         held: &[(usize, bool)],
     ) -> Vec<bool> {
+        self.refuted_until(cycles, rounds, seed, held, &|| false).0
+    }
+
+    /// As [`Aig::refuted`], stopping when `stop` says so (checked every cycle). The second
+    /// value is whether the simulation ran to its end; a stopped one has refuted fewer
+    /// properties, which only leaves more candidates standing.
+    #[must_use]
+    pub fn refuted_until(
+        &self,
+        cycles: usize,
+        rounds: usize,
+        seed: u64,
+        held: &[(usize, bool)],
+        stop: &dyn Fn() -> bool,
+    ) -> (Vec<bool>, bool) {
         let mut rng = Rng(seed);
         let mut hit = vec![false; self.bad.len()];
         let vars = 1 + self.inputs + self.latches.len() + self.ands.len();
@@ -246,6 +261,9 @@ impl Aig {
                 .collect();
             let mut valid = !0u64;
             for _ in 0..cycles {
+                if stop() {
+                    return (hit, false);
+                }
                 for x in v.iter_mut().skip(1).take(self.inputs) {
                     *x = rng.next();
                 }
@@ -279,7 +297,7 @@ impl Aig {
                 }
             }
         }
-        hit
+        (hit, true)
     }
 }
 
@@ -334,6 +352,16 @@ mod tests {
         let a = parse(&tiny(2)).unwrap();
         assert_eq!(a.refuted(8, 1, 1, &[(0, false)]), [false]);
         assert_eq!(a.refuted(8, 2, 1, &[(0, false)]), [true]);
+    }
+
+    #[test]
+    fn a_stopped_simulation_refutes_nothing_more_and_says_so() {
+        let a = parse(&tiny(2)).unwrap();
+        let (hit, complete) = a.refuted_until(10, 2, 1, &[], &|| true);
+        assert!(!complete);
+        assert!(hit.iter().all(|h| !h));
+        let (_, complete) = a.refuted_until(10, 2, 1, &[], &|| false);
+        assert!(complete);
     }
 
     #[test]

@@ -359,22 +359,28 @@ pub fn register_wires(
     for (name, bits) in regs {
         let shape = gold[&name];
         let mut conns = String::new();
+        // The bit of the register that each flop holds. Two flops on one bit (`foo_reg` and
+        // `foo__reg`, a scalar `foo_reg[1]` and an array element `foo_reg[0][1]`) would be two
+        // drivers of one wire bit: such a bit is not paired, and neither flop is.
+        let mut placed: BTreeMap<usize, Vec<&String>> = BTreeMap::new();
         for (decl, q) in &bits {
             let pos = if shape.upto {
                 shape.offset + i64::try_from(shape.width).unwrap_or(0) - 1 - decl
             } else {
                 decl - shape.offset
             };
-            let Ok(pos) = usize::try_from(pos) else {
-                out.unpaired += 1;
-                continue;
-            };
-            if pos >= shape.width {
-                out.unpaired += 1;
-                continue;
+            match usize::try_from(pos) {
+                Ok(pos) if pos < shape.width => placed.entry(pos).or_default().push(q),
+                _ => out.unpaired += 1,
             }
-            let _ = writeln!(conns, "  connect \\{name} [{pos}] \\{q}");
-            out.bits += 1;
+        }
+        for (pos, qs) in placed {
+            if let [q] = qs.as_slice() {
+                let _ = writeln!(conns, "  connect \\{name} [{pos}] \\{q}");
+                out.bits += 1;
+            } else {
+                out.unpaired += qs.len();
+            }
         }
         if conns.is_empty() {
             continue;
@@ -1267,6 +1273,39 @@ endmodule\n";
         );
         let w = register_wires(flat, "top", &gold);
         assert_eq!(w.shared, ["u.ok"]);
+    }
+
+    #[test]
+    fn two_flops_on_one_bit_of_a_register_are_not_paired() {
+        // `foo_reg[0]` and `foo__reg[0]` name the bit 0 of `a.foo`; the scalar `m_reg[1]` and the
+        // array element `m_reg[0][1]` both name the bit 1 of `a.m`. `ok_reg[0]` is alone.
+        let flat = "module \\top\n  wire \\a.foo_reg[0].Q\n  wire \\a.foo__reg[0].Q\n  \
+                    wire \\a.foo_reg[1].Q\n  wire \\a.m_reg[1].Q\n  wire \\a.m_reg[0][1].Q\n  \
+                    wire \\a.ok_reg[0].Q\nend\n";
+        let gold = wire_shapes(
+            "module \\top\n  wire width 2 \\a.foo\n  wire width 2 \\a.m\n  wire width 1 \\a.ok\nend\n",
+            "top",
+        );
+        let w = register_wires(flat, "top", &gold);
+        // Only the lone flops are wired: bit 1 of foo and the bit of ok.
+        assert_eq!(w.bits, 2, "{}", w.rtlil);
+        assert!(w.rtlil.contains("connect \\a.foo [1] \\a.foo_reg[1].Q"));
+        assert!(!w.rtlil.contains("foo__reg"));
+        assert!(!w.rtlil.contains("m_reg"));
+        assert!(w.rtlil.contains("connect \\a.ok [0] \\a.ok_reg[0].Q"));
+        // No bit of a wire has two connects.
+        let connects: Vec<&str> = w.rtlil.lines().filter(|l| l.contains("connect")).collect();
+        let targets: BTreeSet<&str> = connects
+            .iter()
+            .map(|l| l.split(" \\").nth(1).unwrap_or(""))
+            .collect();
+        let bits: BTreeSet<String> = connects
+            .iter()
+            .map(|l| l.split(" \\").take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(bits.len(), connects.len());
+        assert!(!targets.is_empty());
+        assert_eq!(w.unpaired, 4);
     }
 
     #[test]

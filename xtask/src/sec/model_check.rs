@@ -32,6 +32,13 @@
 //!    bit is undriven and read, differs from the RTL. It must not be proved: with the state pairs
 //!    (the register name is kept on the Q nets) the bit is a free value and the check finds the
 //!    difference; without them (the name is anonymous) the model builder refuses the undriven net.
+//! 9. **Decomposition.** A design whose register `c` takes `a & (d == 32'hdeadbeef)` is proved
+//!    by the register correspondence (`induct.rs`: all three pairs kept, the output proved by
+//!    the decomposition, not by the whole-model run). The same netlist with the constant
+//!    changed in the D cone of `c`, whose effect reaches the output only from the second step on
+//!    and only for one value of a 32 bit input, must not be proved: the pair of `c` is dropped by
+//!    the induction step (it holds in the first two steps), the output is not in the proved
+//!    set, and the whole-model run reports a difference. Shared wires and decomposition are on.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -226,6 +233,7 @@ fn x_clock(env: &Env) -> Result<Vec<String>> {
             cone_jobs: 1,
             cone_group: 4,
             cone_s: 60,
+            cone_engine: super::ConeEngine::Abc,
         },
         multiclock: true,
         control: false,
@@ -283,6 +291,7 @@ fn demo_job(
             cone_jobs: 1,
             cone_group: 4,
             cone_s: 60,
+            cone_engine: super::ConeEngine::Abc,
         },
         multiclock: clocks.len() > 1,
         control: false,
@@ -646,6 +655,79 @@ fn undriven_state_bit(env: &Env) -> Result<Vec<String>> {
     Ok(failed)
 }
 
+const DC_RTL: &str = "module dc(input clk, input rst_n, input [31:0] d, output q_o);\n  \
+    reg a, c, b;\n  always @(posedge clk or negedge rst_n)\n    \
+    if (!rst_n) begin a <= 1'b0; c <= 1'b0; b <= 1'b0; end\n    \
+    else begin a <= d[0]; c <= a & (d == 32'hdeadbeef); b <= c; end\n  \
+    assign q_o = b;\nendmodule\n";
+
+/// The netlist of `DC_RTL` with sky130 flops named after the registers, and the compare constant
+/// `k`.
+fn dc_netlist(k: &str) -> String {
+    let flop = |name: &str, d: &str, q: &str| {
+        format!(
+            "  sky130_fd_sc_hd__dfrtp_1 {name}_reg (\n    .CLK(clk),\n    .D({d}),\n    .RESET_B(rst_n),\n    .Q({q})\n  );\n"
+        )
+    };
+    format!(
+        "module dc(clk, rst_n, d, q_o);\n  input clk;\n  input rst_n;\n  input [31:0] d;\n  output q_o;\n  \
+         wire a_q, c_q, b_q, a_d, c_d;\n  assign a_d = d[0];\n  assign c_d = a_q & (d == 32'h{k});\n{}{}{}  \
+         assign q_o = b_q;\nendmodule\n",
+        flop("a", "a_d", "a_q"),
+        flop("c", "c_d", "c_q"),
+        flop("b", "c_q", "b_q"),
+    )
+}
+
+/// Part 9: the decomposition proves the equivalent netlist and does not prove the perturbed one.
+fn decomposition_control(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("decomposition");
+    let mut failed = Vec::new();
+    for (tag, k, equal) in [
+        ("equal", "deadbeef", true),
+        ("perturbed", "deadbeee", false),
+    ] {
+        let job = demo_job(
+            env,
+            &dir.join(tag),
+            "dc",
+            "dc",
+            (DC_RTL, &dc_netlist(k)),
+            &["clk"],
+        )?;
+        let r = super::run(&job)?;
+        let stats = r.decomposition.clone();
+        println!(
+            "model check, decomposition, {tag} netlist: {} (decomposition: {stats:?}, proved by it: {})",
+            r.row.line(),
+            r.decomposed.len()
+        );
+        let Some(st) = stats else {
+            failed.push(format!("the decomposition did not run, {tag}"));
+            continue;
+        };
+        if equal {
+            if !r.row.passes() || r.decomposed.len() != 1 || st.pairs_kept < 3 {
+                failed.push(format!(
+                    "the equal netlist is not proved by the decomposition: {}",
+                    r.row.line()
+                ));
+            }
+        } else if r.row.passes()
+            || !r.decomposed.is_empty()
+            || st.pairs_step_dropped == 0
+            || st.pairs_base_dropped != 0
+            || r.row.differs + r.row.differs_unreset == 0
+        {
+            failed.push(format!(
+                "the perturbed netlist was proved, or its pair was not dropped by the step, or no difference was found: {}",
+                r.row.line()
+            ));
+        }
+    }
+    Ok(failed)
+}
+
 /// Part 6, continued: assertions with the same inputs must not hide each other. Every
 /// `opt_merge` after `setattr -unset keep` (the one in `opt -fast` too) merges identical
 /// assertions unless they are kept (`sec-top.ys`), and a merged assertion has no result of its
@@ -835,6 +917,7 @@ pub fn model_check(env: &Env) -> Result<()> {
     failed.extend(undefined_outputs(env)?);
     failed.extend(dropped_register(env)?);
     failed.extend(undriven_state_bit(env)?);
+    failed.extend(decomposition_control(env)?);
     if failed.is_empty() {
         println!("model check: passed");
         Ok(())

@@ -473,7 +473,6 @@ pub struct Stats {
     pub uncovered: Vec<(usize, usize)>,
 }
 
-/// How a model for one check is decided.
 /// The values of the inputs of the model in its order, when the model is satisfiable.
 pub type Witness = Option<Vec<bool>>;
 
@@ -531,6 +530,63 @@ pub fn ric3_solver(
     }
 }
 
+/// The model of a check with its one bad-state property as the one output of a combinational
+/// network, the form ABC reads (`aig M I 0 1 A`).
+fn as_output_form(bytes: &[u8]) -> Vec<u8> {
+    let Some(end) = bytes.iter().position(|&b| b == b'\n') else {
+        return bytes.to_vec();
+    };
+    let head = String::from_utf8_lossy(&bytes[..end]);
+    let f: Vec<&str> = head.split_whitespace().collect();
+    if f.len() < 7 {
+        return bytes.to_vec();
+    }
+    let mut out = format!("aig {} {} {} 1 {}", f[1], f[2], f[3], f[5]).into_bytes();
+    out.extend_from_slice(&bytes[end..]);
+    out
+}
+
+/// The ABC solver: writes the model as a network with one output, runs `strash; sat` and reads the
+/// counterexample (`write_cex`: one character per input).
+pub fn abc_solver(
+    abc: &Path,
+    dir: PathBuf,
+    limit: Duration,
+    clock: Clock,
+) -> impl Fn(&[u8], &str) -> (Res, Witness) + Sync + '_ {
+    move |bytes, tag| {
+        let left = limit.min(clock.remaining());
+        if left.is_zero() {
+            return (Res::Unknown, None);
+        }
+        let file = dir.join(format!("cone-{tag}.aig"));
+        if std::fs::write(&file, as_output_form(bytes)).is_err() {
+            return (Res::Unknown, None);
+        }
+        let r = proc::abc_sat(abc, &dir, &file, tag, left);
+        let (res, witness) = match r {
+            Ok(Some(proc::Abc::Unsat)) => (Res::Holds, None),
+            Ok(Some(proc::Abc::Sat(cex))) => (
+                Res::Fails,
+                cex.and_then(|c| {
+                    c.chars()
+                        .map(|ch| match ch {
+                            '0' => Some(false),
+                            '1' => Some(true),
+                            _ => None,
+                        })
+                        .collect()
+                }),
+            ),
+            _ => (Res::Unknown, None),
+        };
+        if res != Res::Unknown {
+            let _ = std::fs::remove_file(&file);
+        }
+        (res, witness)
+    }
+}
+
 /// The outputs proved by the decomposition (indices of output bits) and what it did.
 #[derive(Debug, Clone)]
 pub struct Decomposed {
@@ -553,7 +609,10 @@ struct Ctx<'a> {
     aig: &'a Aig,
     expired: &'a (dyn Fn() -> bool + Sync),
     flags: BTreeMap<usize, bool>,
+    /// Decides the base checks.
     solve: &'a Solver<'a>,
+    /// Decides the step checks of the pairs and of the outputs.
+    cone: &'a Solver<'a>,
     count: AtomicUsize,
     cached: AtomicUsize,
     unknown: AtomicUsize,
@@ -570,13 +629,19 @@ impl Ctx<'_> {
 
     /// Runs a check. A failing one names the goals of `goals` (builder literals with their
     /// property) that its counterexample violates.
-    fn run(&self, job: &Job, b: &Builder, goals: &[(usize, u32)]) -> (Res, Vec<usize>) {
+    fn run(
+        &self,
+        solver: &Solver<'_>,
+        job: &Job,
+        b: &Builder,
+        goals: &[(usize, u32)],
+    ) -> (Res, Vec<usize>) {
         match job {
             Job::Constant(true) => (Res::Fails, Vec::new()),
             Job::Constant(false) => (Res::Holds, Vec::new()),
             Job::File(bytes, inputs) => {
                 let n = self.count.fetch_add(1, Ordering::SeqCst);
-                let (r, witness) = (self.solve)(bytes, &format!("{n}"));
+                let (r, witness) = solver(bytes, &format!("{n}"));
                 if r == Res::Unknown {
                     self.unknown.fetch_add(1, Ordering::SeqCst);
                 }
@@ -610,7 +675,7 @@ impl Ctx<'_> {
             lits.push((p, g));
             bad = u.b.or(bad, g);
         }
-        self.run(&Job::new(&u.b, bad), &u.b, &lits)
+        self.run(self.solve, &Job::new(&u.b, bad), &u.b, &lits)
     }
 
     /// The step: with the pairs of `s` that touch the cone as the hypothesis in frame 0, do the
@@ -654,7 +719,7 @@ impl Ctx<'_> {
             hyp = u.b.and(hyp, l ^ 1);
         }
         let bad = u.b.and(hyp, goal);
-        let r = self.run(&Job::new(&u.b, bad), &u.b, &lits);
+        let r = self.run(self.cone, &Job::new(&u.b, bad), &u.b, &lits);
         if r.0 == Res::Holds
             && let Ok(mut h) = self.held.lock()
         {
@@ -682,7 +747,7 @@ pub fn decompose(
     model: &Model,
     aig: &Aig,
     pairs: &[usize],
-    solve: &Solver<'_>,
+    (solve, cone): (&Solver<'_>, &Solver<'_>),
     settings: Settings,
 ) -> Decomposed {
     let outs: Vec<usize> = (0..model.prop_output.len())
@@ -693,6 +758,7 @@ pub fn decompose(
         expired: settings.expired,
         flags: constant_latches(aig),
         solve,
+        cone,
         count: AtomicUsize::new(0),
         cached: AtomicUsize::new(0),
         unknown: AtomicUsize::new(0),
@@ -907,7 +973,7 @@ mod tests {
                 })
                 .collect(),
             n_outputs,
-            cuts: BTreeSet::new(),
+            shared: BTreeSet::new(),
             n_proof: n,
             prop_output: (0..n).collect(),
         }
@@ -959,7 +1025,7 @@ mod tests {
     fn registers_that_follow_the_same_input_are_proved_by_their_pair() {
         let a = lockstep(false);
         let m = model_of(&a, 1);
-        let d = decompose(&m, &a, &[1], &brute, SET);
+        let d = decompose(&m, &a, &[1], (&brute, &brute), SET);
         assert_eq!(d.proved, BTreeSet::from([0]));
         assert_eq!(d.stats.pairs_kept, 1);
     }
@@ -968,7 +1034,7 @@ mod tests {
     fn a_pair_that_does_not_hold_is_dropped_and_the_output_is_not_proved() {
         let a = lockstep(true);
         let m = model_of(&a, 1);
-        let d = decompose(&m, &a, &[1], &brute, SET);
+        let d = decompose(&m, &a, &[1], (&brute, &brute), SET);
         assert!(d.proved.is_empty(), "{d:?}");
         assert_eq!(d.stats.pairs_kept, 0);
         assert_eq!(d.stats.pairs_step_dropped + d.stats.pairs_base_dropped, 1);
@@ -978,7 +1044,7 @@ mod tests {
     fn without_the_pair_the_output_is_not_proved() {
         let a = lockstep(false);
         let m = model_of(&a, 1);
-        let d = decompose(&m, &a, &[], &brute, SET);
+        let d = decompose(&m, &a, &[], (&brute, &brute), SET);
         assert!(d.proved.is_empty());
         // The output reads two registers that no pair covers: no step check is made for it (the base
         // is decided without a solver).
@@ -1004,7 +1070,7 @@ mod tests {
         ands.extend(pg);
         let a = aig(2, &[(gn, Some(false)), (en, Some(false))], &ands, &[dn, pn]);
         let m = model_of(&a, 1);
-        let d = decompose(&m, &a, &[1], &brute, SET);
+        let d = decompose(&m, &a, &[1], (&brute, &brute), SET);
         assert!(d.proved.is_empty(), "{d:?}");
     }
 
@@ -1013,7 +1079,7 @@ mod tests {
         let mut a = lockstep(false);
         a.latches[1].1 = Some(true);
         let m = model_of(&a, 1);
-        let d = decompose(&m, &a, &[1], &brute, SET);
+        let d = decompose(&m, &a, &[1], (&brute, &brute), SET);
         assert!(d.proved.is_empty());
         assert_eq!(d.stats.pairs_base_dropped, 1);
         assert_eq!(d.stats.outputs_base_failed, 1);
@@ -1041,6 +1107,78 @@ mod tests {
     }
 
     #[test]
+    fn a_model_is_written_as_a_network_with_one_output_for_abc() {
+        let mut b = Builder::default();
+        let (x, y) = (b.input(), b.input());
+        let g = b.and(x, y ^ 1);
+        let (bytes, _) = b.write(g);
+        let out = as_output_form(&bytes);
+        assert_eq!(
+            &bytes[..bytes.iter().position(|&c| c == b'\n').unwrap()],
+            b"aig 3 2 0 0 1 1"
+        );
+        assert_eq!(
+            &out[..out.iter().position(|&c| c == b'\n').unwrap()],
+            b"aig 3 2 0 1 1"
+        );
+        // The rest of the file is the same.
+        assert_eq!(
+            out[out.iter().position(|&c| c == b'\n').unwrap()..],
+            bytes[bytes.iter().position(|&c| c == b'\n').unwrap()..]
+        );
+    }
+
+    /// Variables: inputs i = 1 and j = 2, latches a = 3, a2 = 4, b = 5, b2 = 6, gates from 7.
+    /// Pair p0: `a == a2` with `a' = i`, `a2' = i ^ (a2 & j)`: it holds in the steps 0 and 1 and
+    /// fails in the step 2. Pair p1: `b == b2` with `b' = a`, `b2' = a2`. The output `b != b2`
+    /// fails in the step 3. p1 is inductive only while p0 is assumed.
+    fn chain() -> Aig {
+        let mut ands = vec![(8, 4)]; // var 7 = a2 & j
+        let (g, a2_next) = xor_gates(8, 2, 14);
+        ands.extend(g); // vars 8..10
+        let (g, p0) = xor_gates(11, 6, 8);
+        ands.extend(g); // vars 11..13
+        let (g, p1) = xor_gates(14, 10, 12);
+        ands.extend(g); // vars 14..16
+        aig(
+            2,
+            &[
+                (2, Some(false)),
+                (a2_next, Some(false)),
+                (6, Some(false)),
+                (8, Some(false)),
+            ],
+            &ands,
+            &[p1, p0, p1],
+        )
+    }
+
+    #[test]
+    fn a_pair_that_is_inductive_only_under_a_dropped_pair_is_dropped_too() {
+        let a = chain();
+        let m = model_of(&a, 1);
+        let d = decompose(&m, &a, &[1, 2], (&brute, &brute), SET);
+        // Round 1 keeps p1 (assumed with p0), round 2 drops it, round 3 drops nothing.
+        assert!(d.proved.is_empty(), "{d:?}");
+        assert_eq!(d.stats.pairs_step_dropped, 2, "{d:?}");
+        assert_eq!(d.stats.pairs_kept, 0);
+        assert!(d.stats.rounds >= 3, "{d:?}");
+    }
+
+    #[test]
+    fn a_first_step_flag_makes_the_base_two_steps_deep() {
+        // f: init 0, next 1. r: init 0, next !f. The property `r` holds in the step 0, fails in
+        // the step 1 (r = !f0 = 1) and holds from the step 2 on. The pair is the same
+        // property: the base of the step 0 alone would keep the pair and prove the output.
+        let a = aig(0, &[(1, Some(false)), (3, Some(false))], &[], &[4, 4]);
+        let m = model_of(&a, 1);
+        let d = decompose(&m, &a, &[1], (&brute, &brute), SET);
+        assert!(d.proved.is_empty(), "{d:?}");
+        assert_eq!(d.stats.pairs_base_dropped, 1);
+        assert_eq!(d.stats.outputs_base_failed, 1);
+    }
+
+    #[test]
     fn nothing_is_built_or_proved_when_the_time_is_over() {
         let a = lockstep(false);
         let m = model_of(&a, 1);
@@ -1053,7 +1191,7 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             brute(b, t)
         };
-        let d = decompose(&m, &a, &[1], &count, over);
+        let d = decompose(&m, &a, &[1], (&count, &count), over);
         assert!(d.proved.is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(d.stats.checks, 0);

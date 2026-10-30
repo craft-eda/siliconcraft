@@ -58,7 +58,7 @@ load_ff = 10.0
 # list the failing outputs after the run for all outputs has failed), `jobs` is the number of
 # such runs at the same time. The outputs are first proved by a register correspondence (src/sec/induct.rs):
 # `cone_jobs` combinational checks at the same time, `cone_group` goals in one check (a check that
-# fails is split), `cone_s` seconds for one check.
+# fails is split), `cone_s` seconds for one check, `cone_engine` the engine for the step checks (`abc`: ABC `sat` on the miter, `ric3`: rIC3 `kind`).
 [sec]
 timeout_s = 600
 per_output_s = 120
@@ -66,6 +66,7 @@ jobs = 2
 cone_jobs = 12
 cone_group = 8
 cone_s = 30
+cone_engine = "abc"
 
 # A design lists its sources (relative to the workspace root, or to the nix input named by
 # `root`; `BENCH/` is `bench/frontend`) or names an entry of a frontend corpus manifest.

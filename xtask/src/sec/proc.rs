@@ -169,6 +169,69 @@ pub fn ric3_engine(
     })
 }
 
+/// What ABC said about a combinational miter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Abc {
+    /// `UNSATISFIABLE`: the output of the miter is constant 0.
+    Unsat,
+    /// `SATISFIABLE`, with the input values of the counterexample (`write_cex`) when it wrote them.
+    Sat(Option<String>),
+    /// Anything else (`UNDECIDED`, an error, no answer).
+    Unknown,
+}
+
+/// Reads the answer of `sat` from the standard output of ABC.
+#[must_use]
+pub fn parse_abc(stdout: &str) -> Abc {
+    for l in stdout.lines() {
+        let t = l.trim_start();
+        if t.starts_with("UNSATISFIABLE") {
+            return Abc::Unsat;
+        }
+        if t.starts_with("SATISFIABLE") {
+            return Abc::Sat(None);
+        }
+    }
+    Abc::Unknown
+}
+
+/// ABC (`sat` on the structurally hashed miter) on `aig`, a combinational model with one output
+/// that is 1 where the check fails, within `limit`; `None` when the limit passed.
+///
+/// # Errors
+/// A tool that cannot start.
+pub fn abc_sat(
+    abc: &Path,
+    dir: &Path,
+    aig: &Path,
+    tag: &str,
+    limit: Duration,
+) -> Result<Option<Abc>> {
+    let cex = dir.join(format!("abc-{tag}.cex"));
+    let mut cmd = Command::new(abc);
+    cmd.current_dir(dir).arg("-c").arg(format!(
+        "read {}; strash; sat; write_cex {}",
+        aig.display(),
+        cex.display()
+    ));
+    let (out_f, err_f) = (
+        dir.join(format!("abc-{tag}.out")),
+        dir.join(format!("abc-{tag}.err")),
+    );
+    let out = run_limited(cmd, &out_f, &err_f, limit)?;
+    let _ = std::fs::remove_file(&out_f);
+    let _ = std::fs::remove_file(&err_f);
+    let text = std::fs::read_to_string(&cex).unwrap_or_default();
+    let _ = std::fs::remove_file(&cex);
+    Ok(match out.exit {
+        Exit::TimedOut => None,
+        Exit::Done(_) => Some(match parse_abc(&out.stdout) {
+            Abc::Sat(_) => Abc::Sat((!text.trim().is_empty()).then(|| text.trim().to_owned())),
+            other => other,
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
@@ -264,5 +327,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("the child {pid} of the killed process is still running");
+    }
+
+    #[test]
+    fn the_answer_of_abc_is_read() {
+        assert_eq!(
+            parse_abc("ABC command line \"sat\"\nUNSATISFIABLE  Time = 0.64 sec\n"),
+            Abc::Unsat
+        );
+        assert_eq!(
+            parse_abc("SATISFIABLE    Time =     0.01 sec\n"),
+            Abc::Sat(None)
+        );
+        assert_eq!(parse_abc("UNDECIDED      Time = 1 sec\n"), Abc::Unknown);
+        assert_eq!(parse_abc("Error: Empty network.\n"), Abc::Unknown);
     }
 }
