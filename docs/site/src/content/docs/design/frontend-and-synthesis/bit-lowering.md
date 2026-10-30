@@ -38,6 +38,72 @@ flowchart TD
   sc --> c["Commit"]
 ```
 
+## Architectures
+
+Each arithmetic architecture, by kind. `done` means the lowering builds it; `planned` means it is not provided.
+
+<!-- BEGIN architecture table (cargo xtask docs writes it) -->
+
+**Final adders**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Ripple carry | planned |  |
+| Brent-Kung | done | [@brentkung82] |
+| Kogge-Stone | planned |  |
+| Sklansky | planned | [@sklansky60] |
+| Han-Carlson | planned |  |
+| Ladner-Fischer | planned |  |
+| Carry-select | planned |  |
+| Conditional-sum | planned |  |
+| Ling | planned |  |
+| Hybrid | planned |  |
+
+**Compressor trees**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Dadda | done | [@dadda65] |
+| Wallace | planned |  |
+| Carry-save chain of 3:2 counters | planned |  |
+| Carry-save chain of 4:2 counters | planned |  |
+
+**Multipliers**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Unsigned array rows into the tree | done |  |
+| Baugh-Wooley signed | done | [@baughwooley73] |
+| Booth radix 4 | planned |  |
+| Booth radix 8 | planned |  |
+| Constant multiplication by canonical signed digits | done | [@reitwiesner60; @avizienis61] |
+| Shift for a power of two | done | [@bernstein86] |
+
+**Dividers and remainder**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Restoring array | done | [@parhami] |
+| Non-restoring | planned |  |
+| SRT radix 2 | planned |  |
+| SRT radix 4 | planned |  |
+| Power-of-two slice or shift | done |  |
+
+**Shifters**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Logarithmic barrel shifter | done | [@pillmeier02] |
+
+**Comparators**
+
+| Architecture | Status | Source |
+|---|---|---|
+| Equality by XOR and OR tree | done |  |
+| Ordering by the carry of a - b | done | [@parhami] |
+
+<!-- END architecture table -->
+
 ## The self-check
 
 With `synth.self_check` on (the default), `sc_synth::lower::check::self_check` draws random values for the free values of each Word IR module: its inputs and the results of its registers, latches, clock gates and instances. It gives the same bits to the matching inputs of the cut of the Bit IR module (`sc_check::comb_cut`), evaluates the Word IR with `sc_word::ParallelEvaluator` (64 patterns per word, with the value and care rules of `sc_word::Evaluator`) and the Bit IR with `sc_check::simulate`, and compares on the care bits of the evaluator, one word of 64 patterns at a time:

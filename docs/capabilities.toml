@@ -3846,3 +3846,196 @@ status = "planned"
 issues = [482]
 own = true
 note = "Expected impact: medium. Own design."
+
+# Arithmetic architectures. Each row names the capability above that it belongs to. A `done`
+# row lists the files that implement it; `source` lists keys of docs/references.toml and is left
+# out when no entry holds the source. `cargo xtask docs` writes these rows as a table into the
+# bit-lowering design page, and a test in xtask fails when the page is stale.
+
+[[architecture]]
+kind = "Final adders"
+name = "Ripple carry"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Brent-Kung"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "done"
+source = ["brentkung82"]
+evidence = ["crates/sc-synth/src/lower/arith.rs"]
+
+[[architecture]]
+kind = "Final adders"
+name = "Kogge-Stone"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Sklansky"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+source = ["sklansky60"]
+
+[[architecture]]
+kind = "Final adders"
+name = "Han-Carlson"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Ladner-Fischer"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Carry-select"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Conditional-sum"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Ling"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Hybrid"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Dadda"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "done"
+source = ["dadda65"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Wallace"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Carry-save chain of 3:2 counters"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Carry-save chain of 4:2 counters"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Unsigned array rows into the tree"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Baugh-Wooley signed"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["baughwooley73"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Booth radix 4"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Booth radix 8"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Constant multiplication by canonical signed digits"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["reitwiesner60", "avizienis61"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Shift for a power of two"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["bernstein86"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Restoring array"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["parhami"]
+evidence = ["crates/sc-synth/src/lower/div.rs"]
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Non-restoring"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "SRT radix 2"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "SRT radix 4"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Power-of-two slice or shift"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/div.rs"]
+
+[[architecture]]
+kind = "Shifters"
+name = "Logarithmic barrel shifter"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["pillmeier02"]
+evidence = ["crates/sc-synth/src/lower/shift.rs"]
+
+[[architecture]]
+kind = "Comparators"
+name = "Equality by XOR and OR tree"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/cmp.rs"]
+
+[[architecture]]
+kind = "Comparators"
+name = "Ordering by the carry of a - b"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["parhami"]
+evidence = ["crates/sc-synth/src/lower/cmp.rs"]

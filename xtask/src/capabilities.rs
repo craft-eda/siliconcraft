@@ -277,6 +277,144 @@ pub fn check_page(page: &str) -> Result<()> {
     Ok(())
 }
 
+/// One arithmetic architecture, with the capability it belongs to.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Architecture {
+    /// The group of the generated table (final adders, multipliers, ...).
+    pub kind: String,
+    pub name: String,
+    /// The `name` of the capability row this architecture belongs to.
+    pub capability: String,
+    pub status: String,
+    /// Keys of `docs/references.toml`; left out when no entry holds the source.
+    #[serde(default)]
+    pub source: Vec<String>,
+    /// Files that implement it; required for `done`.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ArchFile {
+    #[serde(default)]
+    architecture: Vec<Architecture>,
+}
+
+/// Parses and checks the `[[architecture]]` rows: a known status, a parent that is a capability,
+/// source keys that exist in `reference_keys`, no em dash, and for `done` at least one evidence
+/// file that exists under `root`.
+pub fn parse_architectures(
+    text: &str,
+    caps: &[Capability],
+    reference_keys: &[String],
+    root: &std::path::Path,
+) -> Result<Vec<Architecture>> {
+    let file: ArchFile = toml::from_str(text).context("docs/capabilities.toml is not valid")?;
+    let mut errors = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for a in &file.architecture {
+        if !seen.insert((a.kind.as_str(), a.name.as_str())) {
+            errors.push(format!("architecture `{}` is listed twice", a.name));
+        }
+        if !STATUSES.iter().any(|s| s.0 == a.status) {
+            errors.push(format!(
+                "architecture `{}`: unknown status `{}`",
+                a.name, a.status
+            ));
+        }
+        if !caps.iter().any(|c| c.name == a.capability) {
+            errors.push(format!(
+                "architecture `{}`: unknown capability `{}`",
+                a.name, a.capability
+            ));
+        }
+        for k in &a.source {
+            if !reference_keys.contains(k) {
+                errors.push(format!(
+                    "architecture `{}`: unknown reference key `{k}`",
+                    a.name
+                ));
+            }
+        }
+        if a.status == "done" && a.evidence.is_empty() {
+            errors.push(format!(
+                "architecture `{}` is `done` and names no evidence file",
+                a.name
+            ));
+        }
+        for e in &a.evidence {
+            if !root.join(e).is_file() {
+                errors.push(format!("architecture `{}`: no file `{e}`", a.name));
+            }
+        }
+        if a.kind.contains('\u{2014}') || a.name.contains('\u{2014}') {
+            errors.push(format!("architecture `{}` contains an em dash", a.name));
+        }
+    }
+    if !errors.is_empty() {
+        bail!("docs/capabilities.toml:\n  {}", errors.join("\n  "));
+    }
+    Ok(file.architecture)
+}
+
+/// The design page that holds the table.
+pub const BIT_LOWERING_PAGE: &str =
+    "docs/site/src/content/docs/design/frontend-and-synthesis/bit-lowering.md";
+pub const ARCH_BEGIN: &str = "<!-- BEGIN architecture table (cargo xtask docs writes it) -->";
+pub const ARCH_END: &str = "<!-- END architecture table -->";
+
+/// The table: one block per kind, in order of first appearance, with the columns architecture,
+/// status and source.
+pub fn architecture_table(archs: &[Architecture]) -> String {
+    let mut kinds: Vec<&str> = Vec::new();
+    for a in archs {
+        if !kinds.contains(&a.kind.as_str()) {
+            kinds.push(&a.kind);
+        }
+    }
+    let mut out = String::new();
+    for kind in kinds {
+        let _ = writeln!(out, "**{}**\n", cell(kind));
+        out.push_str("| Architecture | Status | Source |\n|---|---|---|\n");
+        for a in archs.iter().filter(|a| a.kind == kind) {
+            let source = if a.source.is_empty() {
+                String::new()
+            } else {
+                let keys: Vec<String> = a.source.iter().map(|k| format!("@{k}")).collect();
+                format!("[{}]", keys.join("; "))
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} |",
+                cell(&a.name),
+                label(&a.status),
+                source
+            );
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `page` with the text between the markers replaced by `table`.
+pub fn splice_architectures(page: &str, table: &str) -> Result<String> {
+    let begin = page
+        .find(ARCH_BEGIN)
+        .context("the page has no architecture table begin marker")?;
+    let end = page
+        .find(ARCH_END)
+        .context("the page has no architecture table end marker")?;
+    if end < begin {
+        bail!("the architecture table markers are in the wrong order");
+    }
+    Ok(format!(
+        "{}{ARCH_BEGIN}\n\n{table}{}",
+        &page[..begin],
+        &page[end..]
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +530,72 @@ mod tests {
         assert!(page.contains("</details>"), "{page}");
         let plain = format!("{ROW}status = \"done\"\nissues = []\n");
         assert!(!super::page(&parse(&plain).unwrap(), "MARK").contains("cap-own\""));
+    }
+
+    fn arch_text(extra: &str) -> String {
+        format!(
+            "{ROW}status = \"planned\"\nissues = [1]\n\n[[architecture]]\nkind = \"K\"\nname = \"X\"\ncapability = \"N\"\n{extra}"
+        )
+    }
+
+    fn arch_err(extra: &str) -> String {
+        let text = arch_text(extra);
+        let caps = parse(&text).unwrap();
+        let keys = vec!["key1".to_string()];
+        format!(
+            "{:#}",
+            parse_architectures(&text, &caps, &keys, &crate::workspace_root()).unwrap_err()
+        )
+    }
+
+    #[test]
+    fn architecture_rows_reject_bad_data() {
+        let root = crate::workspace_root();
+        let keys = vec!["key1".to_string()];
+        assert!(arch_err("status = \"done\"\n").contains("names no evidence file"));
+        assert!(
+            arch_err("status = \"done\"\nevidence = [\"nope.rs\"]\n").contains("no file `nope.rs`")
+        );
+        assert!(
+            arch_err("status = \"planned\"\nsource = [\"zzz\"]\n")
+                .contains("unknown reference key `zzz`")
+        );
+        assert!(arch_err("status = \"started\"\n").contains("unknown status"));
+        let bad =
+            arch_text("status = \"planned\"\n").replace("capability = \"N\"", "capability = \"Q\"");
+        let caps = parse(&bad).unwrap();
+        let err = parse_architectures(&bad, &caps, &keys, &root).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown capability `Q`"));
+        let ok = arch_text("status = \"done\"\nevidence = [\"Cargo.toml\"]\nsource = [\"key1\"]\n");
+        let caps = parse(&ok).unwrap();
+        let archs = parse_architectures(&ok, &caps, &keys, &root).unwrap();
+        let table = architecture_table(&archs);
+        assert!(table.contains("| X | done | [@key1] |"), "{table}");
+    }
+
+    #[test]
+    fn splice_replaces_only_the_region() {
+        let page = format!("a\n{ARCH_BEGIN}\nold\n{ARCH_END}\nb\n");
+        let out = splice_architectures(&page, "new\n").unwrap();
+        assert_eq!(out, format!("a\n{ARCH_BEGIN}\n\nnew\n{ARCH_END}\nb\n"));
+        assert_eq!(splice_architectures(&out, "new\n").unwrap(), out);
+        assert!(splice_architectures("none", "x").is_err());
+    }
+
+    #[test]
+    fn bit_lowering_table_is_fresh() {
+        let root = crate::workspace_root();
+        let text = std::fs::read_to_string(root.join("docs/capabilities.toml")).unwrap();
+        let caps = parse(&text).unwrap();
+        let refs = std::fs::read_to_string(root.join("docs/references.toml")).unwrap();
+        let keys: Vec<String> = crate::cite::parse(&refs).unwrap().into_keys().collect();
+        let archs = parse_architectures(&text, &caps, &keys, &root).unwrap();
+        let page = std::fs::read_to_string(root.join(BIT_LOWERING_PAGE)).unwrap();
+        let fresh = splice_architectures(&page, &architecture_table(&archs)).unwrap();
+        assert!(
+            page == fresh,
+            "{BIT_LOWERING_PAGE} is stale; run `cargo xtask docs`"
+        );
     }
 
     #[test]

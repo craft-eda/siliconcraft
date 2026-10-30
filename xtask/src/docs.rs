@@ -127,6 +127,18 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
     let caps_page = capabilities::page(&caps, MARKER);
     capabilities::check_page(&caps_page)?;
+    let keys: Vec<String> = references.keys().cloned().collect();
+    let archs =
+        capabilities::parse_architectures(&read("docs/capabilities.toml")?, &caps, &keys, root)?;
+    let lowering_path = root.join(capabilities::BIT_LOWERING_PAGE);
+    let lowering = std::fs::read_to_string(&lowering_path)
+        .with_context(|| format!("cannot read {}", lowering_path.display()))?;
+    let lowering_fresh =
+        capabilities::splice_architectures(&lowering, &capabilities::architecture_table(&archs))?;
+    if lowering_fresh != lowering {
+        std::fs::write(&lowering_path, lowering_fresh)
+            .with_context(|| format!("cannot write {}", lowering_path.display()))?;
+    }
     write_pages(&out, &pages)?;
     let command_files = command_pages(&reg);
     let command_refs: Vec<(&str, String)> = command_files
