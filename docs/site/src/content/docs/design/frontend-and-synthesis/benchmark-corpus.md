@@ -19,39 +19,37 @@ The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchma
 
 ## Results
 
-Sweep `20261029T224942Z-sc-elaborate`, commit `0e5a5b6c`, time limit 1800 s, memory cap 24 GiB, shared 16-core host with 61 GiB, load average 94.7 to 165. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Status is `ok` or the first error code; MiB is `max_rss_mib`, Ops are Word IR ops.
+Sweep `20261030T112531Z-sc-elaborate`, commit `f2e4edf1`, time limit 1800 s, memory cap 24 GiB, shared 16-core host with 61 GiB, load average 19 to 60. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Status is `ok` or the first error code; MiB is `max_rss_mib`, Ops are Word IR ops.
 
 | Variant | Estimate | Status | s | MiB | Ops |
 | --- | ---: | --- | ---: | ---: | ---: |
-| `ara.default` | 1M | `WRD0104` | 45.9 | 667 |  |
-| `cheshire.default` | 500k | `RTL0210` | 278.7 | 464 |  |
-| `cv32e40p.default` | 20k | `WRD0104` | 2.9 | 50 |  |
-| `cva6.default` | 200k | `RTL0210` | 51.3 | 243 |  |
-| `cvfpu.fp32_fma` | 10k | ok | 0.4 | 35 | 1072 |
-| `cvfpu.full` | 200k | ok | 6.5 | 222 | 74072 |
-| `ibex.minimal` | 20k | ok | 0.6 | 59 | 9943 |
-| `ibex.full` | 500k | `RTL0202` | 1.0 | 87 |  |
-| `ita.default` | 500k | ok | 13.7 | 295 | 1312256 |
-| `mempool.minpool` | 1M | `RTL0206` | 21.0 | 141 |  |
-| `nvdla.top` | 1M | `RTL0210` | 11.5 | 390 |  |
-| `opope.default` | 500k | `WRD0104` | 1.0 | 74 |  |
-| `pulp_c910.default` | 1M | `WRD0104` | 30.2 | 728 |  |
-| `redmule.default` | 5M | `RTL0210` | 28.5 | 372 |  |
-| `serial_link.default` | 10k | ok | 0.9 | 37 | 61920 |
-| `snitch_cluster.minimal` | 1M | `RTL0302` | 7.2 | 325 |  |
-| `snitch_cluster.default` | 2M | `RTL0302` | 13.5 | 356 |  |
-| `snitch_cluster.default_latch` | 2M | `RTL0302` | 11.8 | 355 |  |
-| `spatz.default` | 2M | `RTL0302` | 10.5 | 245 |  |
-| `spi_host.default` | 20k | ok | 6.2 | 70 | 215808 |
+| `ara.default` | 1M | `WRD0104` | 23.9 | 679 |  |
+| `cheshire.default` | 500k | `WRD0104` | 14.0 | 578 |  |
+| `cv32e40p.default` | 20k | ok | 0.5 | 63 | 49939 |
+| `cva6.default` | 200k | ok | 18.5 | 487 | 2411575 |
+| `cvfpu.fp32_fma` | 10k | ok | 0.3 | 35 | 1072 |
+| `cvfpu.full` | 200k | ok | 3.4 | 215 | 72779 |
+| `ibex.minimal` | 20k | ok | 0.8 | 59 | 9829 |
+| `ibex.full` | 500k | `RTL0202` | 1.1 | 83 |  |
+| `ita.default` | 500k | ok | 8.5 | 332 | 1311416 |
+| `mempool.minpool` | 1M | `WRD0104` | 3.6 | 155 |  |
+| `nvdla.top` | 1M | ok | 4.2 | 413 | 136035 |
+| `opope.default` | 500k | `WRD0104` | 0.4 | 85 |  |
+| `pulp_c910.default` | 1M | `WRD0104` | 10.8 | 720 |  |
+| `redmule.default` | 5M | `WRD0104` | 7.9 | 428 |  |
+| `serial_link.default` | 10k | ok | 0.7 | 37 | 61875 |
+| `snitch_cluster.minimal` | 1M | `WRD0104` | 18.2 | 492 |  |
+| `snitch_cluster.default` | 2M | `WRD0104` | 18.9 | 510 |  |
+| `snitch_cluster.default_latch` | 2M | `WRD0104` | 16.0 | 513 |  |
+| `spatz.default` | 2M | `RTL0213` | 7.1 | 332 |  |
+| `spi_host.default` | 20k | ok | 1.2 | 72 | 215808 |
 
-6 of 20 elaborate. No `worker_error`, `timeout`, `memory_cap` or `crash`.
+9 of 20 elaborate. No `worker_error`, `timeout`, `memory_cap` or `crash`.
 
 First errors:
 
-- `RTL0210`, a `for` loop whose condition is not constant: `cheshire.default`, `cva6.default`, `nvdla.top`, `redmule.default`.
-- `RTL0302` on a string literal (`dma_op_name = "DMSRC"` in `axi_dma_tc_snitch_fe.sv` and `idma_inst64_top.sv`): `snitch_cluster.minimal`, `snitch_cluster.default`, `snitch_cluster.default_latch`, `spatz.default`.
-- `WRD0104`, a combinational cycle: `cv32e40p.default` (`cv32e40p_if_stage`, through an `and` with the constant parameter `FALL_THROUGH = 0` that the Word IR keeps), `opope.default` (`opope_top`, between `i_streamer` and `i_control`), `ara.default` (`ara_sequencer`), `pulp_c910.default` (`c910_axi_wrap`).
-- `RTL0206`, a reset to a variable (`ro_cache_regions[i].start_addr`): `mempool.minpool`.
+- `WRD0104`, a combinational cycle, in `ara_sequencer` (`ara.default`), `axi_xbar` (`cheshire.default`), `axi_dw_upsizer` (`mempool.minpool`), `opope_top` (`opope.default`), `c910_axi_wrap` (`pulp_c910.default`), `redmule_top` (`redmule.default`) and `axi_mcast_xbar` (`snitch_cluster.minimal`, `snitch_cluster.default`, `snitch_cluster.default_latch`).
+- `RTL0213`, `**` with a computed signed exponent: `spatz.default`.
 - `RTL0202`, two continuous assigns to one variable (`icache_data_alert`, from a generate loop) [@ieee1800-2023, clause 6.5]: `ibex.full`.
 
 ## What would change it
