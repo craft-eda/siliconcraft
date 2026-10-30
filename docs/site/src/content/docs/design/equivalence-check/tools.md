@@ -41,4 +41,4 @@ The install check of the package runs `check` on three pairs of files in `nix/ce
                  "cadical":"3.0.1","lrat_trim":"0.2.1-rc2"}}}
 ```
 
-The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equivalence tools are in both shells because the frontend check needs the slang worker of `.#synth` and the nightly job runs that shell. The reference tools (Yosys, rIC3, OpenSTA, OpenROAD) stay in `.#ref` only. `cargo xtask cache --gcroots --synth` and `--ref` root the manifest and with it the closure of the tools, so nix garbage collection keeps them.
+The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equivalence tools are in both shells because the frontend check needs the slang worker of `.#synth` and the nightly job runs that shell. Yosys and rIC3 are also in `.#synth`, for the sign-off of our own netlists (`bench synth-area`); OpenSTA and OpenROAD are in `.#ref` only. `cargo xtask cache --gcroots --synth` and `--ref` root the manifest and with it the closure of the tools, so nix garbage collection keeps them.

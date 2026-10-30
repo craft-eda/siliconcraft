@@ -10,7 +10,7 @@
 //! never gated. Needs `nix develop .#synth` (the workers, `SC_IBEX`, `SC_COMMON_CELLS`) with the
 //! reference tools `SC_YOSYS` and `SC_RIC3`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
 use crate::ref_designs::{
-    Cells, Pinned, Timing, count_cells, parse_summary, pinned_designs, sc_binary, timing_notes,
+    Pinned, Timing, count_cells, parse_summary, pinned_designs, sc_binary, timing_notes,
 };
 use crate::ref_synth::{CONFIG, Config};
 use crate::sec::SecRow;
@@ -122,7 +122,8 @@ fn liberty_areas(lib: &str) -> BTreeMap<String, f64> {
     areas
 }
 
-/// The total area of the cells of a netlist: the instances that start with a library cell name.
+/// The area of the cells of a netlist (or of the text of one module): the instances that start
+/// with a library cell name.
 fn netlist_area(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<f64> {
     let mut total = 0.0;
     for l in netlist.lines() {
@@ -134,6 +135,141 @@ fn netlist_area(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<f64> {
         }
     }
     Ok(total)
+}
+
+/// Cells, flops, latches, clock gates and area of the design below the top module: a module
+/// that is instantiated N times counts N times (the count of the uniquified or flattened design).
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Totals {
+    cells: u64,
+    flops: u64,
+    latches: u64,
+    clock_gates: u64,
+    area: f64,
+}
+
+impl Totals {
+    fn add(&mut self, other: &Totals, times: u64) {
+        self.cells += other.cells * times;
+        self.flops += other.flops * times;
+        self.latches += other.latches * times;
+        self.clock_gates += other.clock_gates * times;
+        #[allow(clippy::cast_precision_loss, reason = "an instance count")]
+        let n = times as f64;
+        self.area += other.area * n;
+    }
+}
+
+/// The totals of the design of a hierarchical netlist, from its top (the one module that no
+/// module instantiates). An instance is a line that starts with the name of a module of the
+/// netlist; the modules are summed callee first with an explicit order, no recursion.
+fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals> {
+    // The text of each module, in file order.
+    let mut modules: Vec<(String, String)> = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for l in netlist.lines() {
+        let mut words = l.split_whitespace();
+        match (words.next(), &mut open) {
+            (Some("module"), None) => {
+                let name = words
+                    .next()
+                    .unwrap_or("")
+                    .split(['(', ';'])
+                    .next()
+                    .unwrap_or("");
+                open = Some((name.to_owned(), String::new()));
+            }
+            (Some("endmodule"), Some(_)) => modules.extend(open.take()),
+            (_, Some((_, text))) => {
+                text.push_str(l);
+                text.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
+    // Own totals and instance counts of the children.
+    let mut own: BTreeMap<&str, Totals> = BTreeMap::new();
+    let mut children: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
+    for (name, text) in &modules {
+        let c = count_cells(text);
+        own.insert(
+            name,
+            Totals {
+                cells: c.total,
+                flops: c.flops,
+                latches: c.latches,
+                clock_gates: c.clock_gates,
+                area: netlist_area(text, areas)?,
+            },
+        );
+        let kids = children.entry(name).or_default();
+        for l in text.lines() {
+            let first = l.split_whitespace().next().unwrap_or("");
+            if let Some(kid) = names.iter().find(|n| **n == first) {
+                *kids.entry(kid).or_default() += 1;
+            }
+        }
+    }
+    let called: BTreeSet<&str> = children.values().flat_map(|k| k.keys().copied()).collect();
+    let tops: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !called.contains(n))
+        .collect();
+    let [top] = tops[..] else {
+        bail!("the netlist has {} top modules: {tops:?}", tops.len());
+    };
+    // Instances of the top, then of the modules below it, each module once with its count.
+    let mut times: BTreeMap<&str, u64> = BTreeMap::from([(top, 1)]);
+    let mut order = vec![top];
+    let mut next = 0;
+    while next < order.len() {
+        let m = order[next];
+        next += 1;
+        let n = times[m];
+        for (kid, count) in &children[m] {
+            if !times.contains_key(kid) {
+                order.push(kid);
+            }
+            *times.entry(kid).or_default() += n * count;
+            if order.len() > names.len() * names.len() + 1 {
+                bail!("the netlist hierarchy has a loop at {kid}");
+            }
+        }
+    }
+    let mut total = Totals::default();
+    for (m, n) in &times {
+        total.add(&own[m], *n);
+    }
+    Ok(total)
+}
+
+/// The reference row of a design, `bench/reference/synth-area.toml`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    cells: u64,
+    flops: u64,
+    clock_gates: u64,
+    area_um2: f64,
+    endpoints: u64,
+    timed_setup: u64,
+    timed_hold: u64,
+}
+
+/// The reference row of `name`.
+fn reference_row(root: &Path, name: &str) -> Result<Reference> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        design: BTreeMap<String, Reference>,
+    }
+    let path = "bench/reference/synth-area.toml";
+    let mut f: File = toml::from_str(&std::fs::read_to_string(root.join(path))?)
+        .with_context(|| format!("bad {path}"))?;
+    f.design
+        .remove(name)
+        .with_context(|| format!("{path}: no design `{name}`"))
 }
 
 /// What one run of the flow left.
@@ -413,15 +549,26 @@ fn design(
     }
     let text = String::from_utf8_lossy(&first.netlist).into_owned();
     std::fs::write(dir.join("netlist.v"), &first.netlist)?;
-    let cells: Cells = count_cells(&text);
-    let area = netlist_area(&text, areas)?;
+    let totals = design_totals(&text, areas)?;
     println!(
-        "{name}: netlist out/synth-area/{name}/netlist.v, 2 runs byte-identical, {:.1} s and {:.1} s\n  \
-         {} cells ({} flip-flops, {} latches, {} clock gates), area {area:.6} um^2",
-        first.seconds, second.seconds, cells.total, cells.flops, cells.latches, cells.clock_gates
+        "{name}: netlist out/synth-area/{name}/netlist.v, 2 runs byte-identical, {:.1} s and {:.1} s",
+        first.seconds, second.seconds
     );
-    println!("  reference (Yosys 0.70) row: see design/frontend-and-synthesis/pinned-designs");
+    let reference = reference_row(root, name)?;
+    println!("  counts of the design with every module instance counted (uniquified):");
+    println!(
+        "  ours      {} cells ({} flip-flops, {} latches, {} clock gates), area {:.6} um^2",
+        totals.cells, totals.flops, totals.latches, totals.clock_gates, totals.area
+    );
+    println!(
+        "  reference {} cells ({} flip-flops, {} clock gates), area {:.6} um^2",
+        reference.cells, reference.flops, reference.clock_gates, reference.area_um2
+    );
     println!("  timing, no wires (ns):");
+    println!(
+        "  {:<14} reference endpoints {} timed setup/hold {}/{}",
+        "sc correlate", reference.endpoints, reference.timed_setup, reference.timed_hold
+    );
     println!("{}", timing_line("sc correlate", &first.correlate));
     println!("{}", timing_line("sc estimate", &first.estimate));
     for n in flow_notes(&first.log).iter().take(60) {
@@ -586,12 +733,15 @@ mod tests {
             let design = &cfg.design[&d.name];
             let lib = &cfg.library[&design.library];
             assert!(lib.dont_use.len() > 1);
-            assert_eq!(
-                dont_use_set(&lib.dont_use).unwrap(),
-                format!(
-                    "synth.dont_use={}",
-                    serde_json::to_string(&lib.dont_use).unwrap()
-                )
+            let set = dont_use_set(&lib.dont_use).unwrap();
+            let list = set.strip_prefix("synth.dont_use=").unwrap();
+            let back: Vec<String> = serde_json::from_str(list).unwrap();
+            assert_eq!(back, lib.dont_use, "{}", d.name);
+            let r = reference_row(&root(), &d.name).unwrap();
+            assert!(
+                r.cells > r.flops && r.endpoints >= r.timed_setup,
+                "{}",
+                d.name
             );
         }
     }
@@ -618,6 +768,24 @@ mod tests {
         assert!(require_proved(&SecRow::tally("stub", &late, false)).is_err());
         assert!(require_proved(&SecRow::refused("stub", 4)).is_err());
         assert!(require_proved(&SecRow::tally("stub", &[], false)).is_err());
+    }
+
+    #[test]
+    fn design_totals_count_every_instance() {
+        let lib = "cell (\"sky130_fd_sc_hd__dfxtp_1\") {\n  area : 20;\n}\ncell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n";
+        let areas = liberty_areas(lib);
+        // `leaf` (a flop and an inverter) is instantiated twice by `mid`, which `top` instantiates
+        // three times and which holds one inverter of its own: 3 * (1 + 2 * 2) + 1 = 16 cells.
+        let nl = "module leaf (a);\n  sky130_fd_sc_hd__dfxtp_1 q_reg (.D(a));\n  sky130_fd_sc_hd__inv_1 g0 (.A(a));\nendmodule\n\
+                  module mid (a);\n  leaf u0 (.a(a));\n  leaf u1 (.a(a));\n  sky130_fd_sc_hd__inv_1 g1 (.A(a));\nendmodule\n\
+                  module top (a);\n  mid m0 (.a(a));\n  mid m1 (.a(a));\n  mid m2 (.a(a));\n  sky130_fd_sc_hd__inv_1 g2 (.A(a));\nendmodule\n";
+        let t = design_totals(nl, &areas).unwrap();
+        assert_eq!((t.cells, t.flops), (16, 6));
+        assert!((t.area - (6.0 * 20.0 + 10.0 * 4.0)).abs() < 1e-9, "{t:?}");
+        // The count of the text, which sees each module once, is the number the old code printed.
+        assert_eq!(count_cells(nl).total, 4);
+        // Two tops are refused, not summed.
+        assert!(design_totals("module a;\nendmodule\nmodule b;\nendmodule\n", &areas).is_err());
     }
 
     #[test]

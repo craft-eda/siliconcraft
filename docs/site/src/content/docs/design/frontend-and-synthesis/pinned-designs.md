@@ -60,10 +60,10 @@ On the FIFO both timers read the full SDC, so no path between the two asynchrono
 
 | Design | Cells | Flip-flops | Clock gates | Area (um^2) | Reference area (um^2) | Flow time (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ibex-small` | 16949 | 1894 | 1 | 127633.660800 | 123990.166400 | 117 |
-| `cdc-fifo-gray` | 412 | 92 | 0 | 4046.380800 | 4638.198400 | 0.8 |
+| `ibex-small` | 17357 | 2093 | 1 | 134871.852800 | 123990.166400 | 78 |
+| `cdc-fifo-gray` | 444 | 106 | 0 | 4539.353600 | 4638.198400 | 0.5 |
 
-Timing of our netlist, no wires, same columns as the table above (`sc` only):
+Cells, flip-flops, clock gates and area are those of the design with every module instance counted (a module instantiated twice counts twice; the netlist keeps its modules, and the reference netlist is flat); the reference columns are `bench/reference/synth-area.toml`. The flow time is that of `lower` to the timing report. Timing of our netlist, no wires, same columns as the table above (`sc` only):
 
 | Design | Mode | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -72,14 +72,14 @@ Timing of our netlist, no wires, same columns as the table above (`sc` only):
 | `cdc-fifo-gray` | `sc` correlate | -1.1485 | -22.8862 | 77 | 0.3312 | 116 | 108 / 108 |
 | `cdc-fifo-gray` | `sc` estimate | 0.2395 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
 
-The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 57 flip-flops fewer than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
+The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 142 flip-flops more than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
 
 | Design | Outputs | Proved | Differs | Vacuous | Undecided | `place.check` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | not run: `FLP0006` |
-| `ibex-small` | 428 | 117 | 3 | 0 | 308 | not run: `FLP0006` |
+| `ibex-small` | 428 | 117 | 16 | 0 | 295 | not run: `FLP0006` |
 
-`cdc-fifo-gray` is proved in 30 s. On `ibex-small` the sign-off finds a difference in `crash_dump_o[61]`, `double_fault_seen_o` and `core_sleep_o`, and decides nothing for 308 outputs within the 600 s limit. `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
+`cdc-fifo-gray` is proved in 30 s. On `ibex-small` the sign-off finds a difference in `crash_dump_o[60]`, `crash_dump_o[147..=159]`, `double_fault_seen_o` and `core_sleep_o`, and decides nothing for 295 outputs within the 600 s limit. The set of outputs found to differ depends on how many single output runs finish within the limit (an earlier run on a more loaded host found `crash_dump_o[61]`, `double_fault_seen_o` and `core_sleep_o`). `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
 
 ### Equivalence
 

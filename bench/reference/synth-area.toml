@@ -1,0 +1,22 @@
+# The row of the reference synthesis (Yosys 0.70, `bench ref-synth --design`) that `bench synth-area`
+# prints next to our numbers: the counts of its flat netlist and the counts of `sc` in the
+# `correlate` delay mode on it with no wires. The values are the ones of the page
+# `design/frontend-and-synthesis/pinned-designs`.
+
+[design.ibex-small]
+cells = 14019
+flops = 1951
+clock_gates = 1
+area_um2 = 123990.1664
+endpoints = 2653
+timed_setup = 2482
+timed_hold = 2482
+
+[design.cdc-fifo-gray]
+cells = 306
+flops = 106
+clock_gates = 0
+area_um2 = 4638.1984
+endpoints = 116
+timed_setup = 108
+timed_hold = 108

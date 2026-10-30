@@ -146,7 +146,7 @@
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
           # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
-          # reference tools of the check stay in the `ref` shell.
+          # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
       });
