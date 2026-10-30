@@ -1653,11 +1653,16 @@ impl SetTable {
         id
     }
 
-    /// The id of the set of `elems` (sorted, no repeats, not empty), with one more holder.
-    fn intern(&mut self, elems: &[u32]) -> u32 {
+    /// The id of the set of `elems` (sorted, no repeats, not empty), with one more holder. A
+    /// set that is already live costs nothing; a new one is refused (`None`) when its words
+    /// would take the live words past `limit`.
+    fn intern(&mut self, elems: &[u32], limit: u64) -> Option<u32> {
         let hash = hash_elems(elems.iter().copied());
         if let Some(id) = self.find(hash, |s| s.matches(elems)) {
-            return id;
+            return Some(id);
+        }
+        if self.live + self.words_of(elems.len()) > limit {
+            return None;
         }
         let set = if elems.len().div_ceil(2) > self.dense_words {
             let mut w = vec![0u64; self.dense_words];
@@ -1668,21 +1673,24 @@ impl SetTable {
         } else {
             Set::Sparse(elems.to_vec())
         };
-        self.add(set, elems.len(), hash)
+        Some(self.add(set, elems.len(), hash))
     }
 
     /// The same for a bit set of `count` members, without a list of them when it is large.
-    fn intern_dense(&mut self, bits: &[u64], count: usize) -> u32 {
+    fn intern_dense(&mut self, bits: &[u64], count: usize, limit: u64) -> Option<u32> {
         let hash = hash_elems(bit_elems(bits));
         if let Some(id) = self.find(hash, |s| s.matches_bits(bits, count)) {
-            return id;
+            return Some(id);
+        }
+        if self.live + self.words_of(count) > limit {
+            return None;
         }
         let set = if count.div_ceil(2) > self.dense_words {
             Set::Dense(bits.to_vec())
         } else {
             Set::Sparse(bit_elems(bits).collect())
         };
-        self.add(set, count, hash)
+        Some(self.add(set, count, hash))
     }
 
     fn retain(&mut self, id: u32) {
@@ -1775,10 +1783,14 @@ struct Scratch {
     dense: Vec<u64>,
 }
 
-/// The union of the sets `ids` and the output bits `mine`, interned. A union of large or many
-/// sets is an OR into a dense scratch set, so its cost is the words of the result and not the
-/// sum of the sizes of the sets read; small ones merge sorted lists. Only the size of the
-/// result counts against the bound, never the sum of the operands.
+/// The union of the sets `ids` and the output bits `mine`, interned.
+///
+/// Time: the stored sizes of the operands added up (entries of a list, words of a bit set), plus
+/// `dense_words` to clear and scan the scratch set when the union is an OR; a union of large or
+/// many sets is an OR into a dense scratch set, small ones merge sorted lists.
+///
+/// Memory: the result only. The scratch set is reused, and only a set that is not live yet is
+/// charged against the bound, by the size of the result and never by the sum of the operands.
 fn union_of(
     table: &mut SetTable,
     s: &mut Scratch,
@@ -1798,10 +1810,7 @@ fn union_of(
             s.dense[k as usize / 64] |= 1 << (k % 64);
         }
         let count: usize = s.dense.iter().map(|w| w.count_ones() as usize).sum();
-        if table.live + table.words_of(count) > limit {
-            return None;
-        }
-        Some(table.intern_dense(&s.dense, count))
+        table.intern_dense(&s.dense, count, limit)
     } else {
         s.elems.clear();
         for id in &s.ids {
@@ -1810,10 +1819,7 @@ fn union_of(
         s.elems.extend(mine.map(Vec::as_slice).unwrap_or_default());
         s.elems.sort_unstable();
         s.elems.dedup();
-        if table.live + table.words_of(s.elems.len()) > limit {
-            return None;
-        }
-        Some(table.intern(&s.elems))
+        table.intern(&s.elems, limit)
     }
 }
 
@@ -1823,8 +1829,8 @@ fn union_of(
 /// Cost: the bit graph of the cone, linear in its bits, plus for every instance in the cone
 /// the size of the summary of its callee (the edges of its classes), so a module with `K`
 /// instances of a callee whose summary holds `P` pairs costs `K * P` edges; `Limits::edges`
-/// bounds it. Per strongly connected component the union of the sets of its successors costs
-/// the words of the result. The sets are sparse lists while small and interned, so a node that
+/// bounds it. Per strongly connected component the union of the sets of its successors takes
+/// time in the sizes of the operands and memory in the size of the result (see `union_of`). The sets are sparse lists while small and interned, so a node that
 /// only passes on the set of one successor costs nothing, and a set is dropped when the last
 /// component that reads it is done. Every live set counts against `Limits::summary_words`
 /// when it is made, so a summary that is too large is given up before it is built. The
@@ -2208,11 +2214,11 @@ mod tests {
     #[test]
     fn a_freed_slot_is_reused_and_its_words_are_given_back() {
         let mut t = SetTable::new(128);
-        let first = t.intern(&[1, 70]);
+        let first = t.intern(&[1, 70], u64::MAX).unwrap();
         assert_eq!(t.live, SET_OVERHEAD + 1);
         t.release(first);
         assert_eq!(t.live, 0);
-        let second = t.intern(&[2]);
+        let second = t.intern(&[2], u64::MAX).unwrap();
         assert_eq!(second, first);
         assert_eq!(t.entries.len(), 1);
     }
@@ -2220,12 +2226,25 @@ mod tests {
     #[test]
     fn a_list_and_a_bit_set_with_the_same_members_are_one_set() {
         let mut t = SetTable::new(128);
-        let small = t.intern(&[1, 70]);
-        assert_eq!(t.intern_dense(&[1 << 1, 1 << 6], 2), small);
+        let small = t.intern(&[1, 70], u64::MAX).unwrap();
+        assert_eq!(t.intern_dense(&[1 << 1, 1 << 6], 2, u64::MAX), Some(small));
         let all: Vec<u32> = (0..128).collect();
-        let big = t.intern(&all);
+        let big = t.intern(&all, u64::MAX).unwrap();
         assert!(t.is_dense(big));
-        assert_eq!(t.intern_dense(&[u64::MAX; 2], 128), big);
+        assert_eq!(t.intern_dense(&[u64::MAX; 2], 128, u64::MAX), Some(big));
         assert_ne!(small, big);
+    }
+
+    #[test]
+    fn a_set_that_is_already_live_is_not_charged_at_the_bound() {
+        let mut t = SetTable::new(128);
+        let first = t.intern(&[1, 70], u64::MAX).unwrap();
+        // The live words equal the limit: the same set is found, a new one is refused.
+        let limit = t.live;
+        assert_eq!(t.intern(&[1, 70], limit), Some(first));
+        assert_eq!(t.intern_dense(&[1 << 1, 1 << 6], 2, limit), Some(first));
+        assert_eq!(t.intern(&[3], limit), None);
+        assert_eq!(t.intern_dense(&[1 << 3, 0], 1, limit), None);
+        assert_eq!(t.live, limit);
     }
 }

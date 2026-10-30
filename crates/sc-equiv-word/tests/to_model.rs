@@ -730,6 +730,26 @@ fn library_inst_carries_the_listed_dependencies_of_its_outputs() {
     );
 }
 
+const LIB_TWICE: &str = "sc.word 1\nlibrary \"INVX1\" {\n  %0 = input \"A\" : i1\n  \
+                         %1 = output \"Y\" %0 : i1\n}\nmodule \"top\" {\n  %0 = input \"a\" : i1\n  \
+                         %1 = inst \"INVX1\" \"u0\" (%0) : i1\n  %2 = inst \"INVX1\" \"u1\" (%1) : i1\n  \
+                         output \"y\" %2\n}\n";
+
+#[test]
+fn instances_of_a_library_cell_share_one_table() {
+    let m = map(LIB_TWICE, "top");
+    let insts = &top_module(&m).insts;
+    let (InstTarget::Cell(first), InstTarget::Cell(second)) = (&insts[0].target, &insts[1].target)
+    else {
+        panic!("library instances are cells");
+    };
+    assert!(std::sync::Arc::ptr_eq(&first.name, &second.name));
+    assert!(std::sync::Arc::ptr_eq(
+        first.deps.as_ref().unwrap(),
+        second.deps.as_ref().unwrap()
+    ));
+}
+
 #[test]
 fn library_inst_is_blackbox() {
     let m = map(LIB, "top");

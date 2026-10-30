@@ -436,7 +436,7 @@ fn past_the_summary_bound_the_check_gives_up_with_eqv0321() {
 }
 
 #[test]
-fn a_nested_callee_that_overflowed_stops_the_check_of_every_caller() {
+fn a_cycle_through_a_nested_overflowed_callee_is_undecided_and_names_the_cause() {
     // top -> w1 -> up: the summary of `up` is past its bound, so the one of `w1` is too, and
     // the cycle of `top` is undecided, with the cause named.
     let m = model(vec![feedback(1), wrapper("w1", 2), two_bit("up", false)]);
@@ -1254,7 +1254,7 @@ fn memory_callee(words: u32) -> Module {
 }
 
 #[test]
-fn a_big_memory_off_the_combinational_path_is_not_summarised() {
+fn a_memory_behind_registers_is_summarised_over_an_empty_cone() {
     // The register cuts every path through it: nothing in the memory lies between an input
     // and an output, so the summary is made over an empty cone and fits a tiny node bound.
     let words = 100_000;
@@ -1460,4 +1460,75 @@ fn a_callee_with_an_approximate_summary_marks_its_hubs() {
          than 100000 words) and gave up on the cycle through bits sig 0[0]"
     );
     assert_eq!(verify(&top), Ok(()));
+}
+
+/// A callee with the single input `a` and the outputs `o` and `b`: `a` repeats `width` times
+/// into a carry chain that makes `o`, and `b` is the reduction of `o`. Its summary holds large
+/// sets while it is built, and the input reaches all of `o` and `b`.
+fn chain_callee(width: u32) -> Module {
+    let mut b = B::new("chain");
+    let pin = b.input("a", 1);
+    let rep = b.sig(width);
+    b.node(Op::Repl(width), &[pin], rep);
+    let sum = b.sig(width);
+    b.node(Op::Add, &[rep, rep], sum);
+    b.port("o", Dir::Out, sum);
+    let red = b.sig(1);
+    b.node(Op::RedXor, &[sum], red);
+    b.port("b", Dir::Out, red);
+    b.0
+}
+
+#[test]
+fn an_approximate_class_with_one_input_bit_is_still_approximate() {
+    // top -> w -> chain. The summary of `chain` is past its bound. The one of `w` fits and has a
+    // class with exactly one input bit (`a`), which reaches `o` and `b`: the loop from `b` back
+    // to `a` through `w` is real in the approximation, so it is undecided, not a loop.
+    let width = 3000;
+    let wrapper = {
+        let mut b = B::new("w");
+        let pin = b.input("a", 1);
+        let o = b.sig(width);
+        let bout = b.sig(1);
+        b.inst(
+            "inner",
+            InstTarget::Module(ModuleId(2)),
+            &[
+                ("a", Dir::In, pin),
+                ("o", Dir::Out, o),
+                ("b", Dir::Out, bout),
+            ],
+        );
+        b.port("o", Dir::Out, o);
+        b.port("b", Dir::Out, bout);
+        b.0
+    };
+    let top = {
+        let mut b = B::new("top");
+        let loopback = b.sig(1);
+        let o = b.sig(width);
+        b.inst(
+            "u",
+            InstTarget::Module(ModuleId(1)),
+            &[
+                ("a", Dir::In, loopback),
+                ("o", Dir::Out, o),
+                ("b", Dir::Out, loopback),
+            ],
+        );
+        b.port("o", Dir::Out, o);
+        model(vec![b.0, wrapper, chain_callee(width)])
+    };
+    let limits = Limits {
+        summary_words: 100_000,
+        ..Limits::default()
+    };
+    let d = verify_with(&top, limits).0.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0321);
+    assert_eq!(
+        d[0].message,
+        "module `top`: the loop check passed its bound (the summary of module `chain` needs \
+         more than 100000 words) and gave up on the cycle through bits sig 0[0]"
+    );
 }

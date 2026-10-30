@@ -7,6 +7,7 @@
 //! model has accepted it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{
@@ -103,8 +104,9 @@ fn map_ir(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
     let mut modules = Vec::new();
     let mut notes = Vec::new();
     let mut errors = Vec::new();
+    let mut cells = BTreeMap::new();
     for m in &reach {
-        match map_module(ir, *m, &ids) {
+        match map_module(ir, *m, &ids, &mut cells) {
             Ok((module, mut n)) => {
                 modules.push(module);
                 notes.append(&mut n);
@@ -291,6 +293,8 @@ struct Cx<'a> {
     latches: Vec<Latch>,
     clock_gates: Vec<ClockGate>,
     insts: Vec<Inst>,
+    /// The cell of each library module met so far, shared by all instances of all modules.
+    cells: &'a mut BTreeMap<WModuleId, CellTarget>,
 }
 
 impl Cx<'_> {
@@ -524,7 +528,13 @@ impl Cx<'_> {
 
     /// The library cell `callee`: its name and, from the inputs that each of its outputs lists,
     /// the combinational dependencies of the outputs. A registered output lists none.
-    fn cell_target(&self, callee: WModuleId) -> CellTarget {
+    ///
+    /// Cost: the table of a cell is built once, in time linear in its ports and listed inputs,
+    /// and kept for the whole mapping; an instance clones two `Arc`s.
+    fn cell_target(&mut self, callee: WModuleId) -> CellTarget {
+        if let Some(cell) = self.cells.get(&callee) {
+            return cell.clone();
+        }
         let ir = self.ir;
         let mut cell = CellTarget::new(ir.module_name(callee));
         if ir.is_library(callee) {
@@ -540,8 +550,9 @@ impl Cx<'_> {
                     deps.insert(port(p), inputs);
                 }
             }
-            cell.deps = Some(deps);
+            cell.deps = Some(Arc::new(deps));
         }
+        self.cells.insert(callee, cell.clone());
         cell
     }
 
@@ -717,6 +728,7 @@ fn map_module(
     ir: &WordIr,
     m: WModuleId,
     ids: &BTreeMap<WModuleId, ModuleId>,
+    cells: &mut BTreeMap<WModuleId, CellTarget>,
 ) -> Result<(Module, Vec<Diagnostic>), Vec<Diagnostic>> {
     let mut cx = Cx {
         ir,
@@ -732,6 +744,7 @@ fn map_module(
         latches: Vec::new(),
         clock_gates: Vec::new(),
         insts: Vec::new(),
+        cells,
     };
     let ops = ir.ops_of(m);
     for op in &ops {

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
 
@@ -463,21 +464,24 @@ pub enum InstTarget {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CellTarget {
     /// The cell name.
-    pub name: String,
+    pub name: Arc<str>,
     /// For each output port, by the text of its name, the input ports that it reads
     /// combinationally. A registered output lists none. `None` means the library gives no
     /// dependencies; an output that the map does not name is taken to read every input as well.
     /// An output whose list names an input that the instance does not bind is taken to read
     /// every input too: the names may not match, and a wrong match must not hide a loop.
-    pub deps: Option<BTreeMap<String, Vec<String>>>,
+    ///
+    /// The table is shared: a mapper builds one for each library cell and every instance of the
+    /// cell clones the `Arc`, so an instance costs two reference counts, not a copy of the table.
+    pub deps: Option<Arc<BTreeMap<String, Vec<String>>>>,
 }
 
 impl CellTarget {
     /// A cell without dependency data: every output reads every input.
     #[must_use]
-    pub fn new(name: impl Into<String>) -> CellTarget {
+    pub fn new(name: &str) -> CellTarget {
         CellTarget {
-            name: name.into(),
+            name: Arc::from(name),
             deps: None,
         }
     }
@@ -485,7 +489,7 @@ impl CellTarget {
     /// The cell with the input ports that `output` reads combinationally.
     #[must_use]
     pub fn with_dep(mut self, output: &str, inputs: &[&str]) -> CellTarget {
-        self.deps.get_or_insert_with(BTreeMap::new).insert(
+        Arc::make_mut(self.deps.get_or_insert_with(|| Arc::new(BTreeMap::new()))).insert(
             output.to_owned(),
             inputs.iter().map(|s| (*s).to_owned()).collect(),
         );
