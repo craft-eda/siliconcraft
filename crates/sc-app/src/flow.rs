@@ -139,7 +139,7 @@ impl HookDef {
 }
 
 /// A checked hook.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Hook {
     /// Runs a registered command.
     Command {
@@ -156,8 +156,15 @@ pub enum Hook {
 }
 
 /// A checked step path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StepPath(String);
+
+impl<'de> Deserialize<'de> for StepPath {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let path = String::deserialize(deserializer)?;
+        Self::parse(&path).map_err(|error| serde::de::Error::custom(error.message))
+    }
+}
 
 impl StepPath {
     /// Checks a step path: one or more dot-separated `[a-z][a-z0-9_]*` segments.
@@ -193,7 +200,8 @@ impl StepPath {
 }
 
 /// A checked step.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     /// The step path.
     pub path: StepPath,

@@ -25,4 +25,4 @@ pub use hash::{CheckpointHash, Digest, StepKey};
 pub use migrate::{Migration, migrate};
 pub use reader::{Reader, read, read_owned};
 pub use sections::{RawSection, SECTIONS, SectionDoc};
-pub use writer::{OwnedCheckpoint, Written, write};
+pub use writer::{FirstWriteError, OwnedCheckpoint, Written, state_seed, write, write_noclobber};

@@ -24,6 +24,12 @@ pub struct OwnedCheckpoint {
 }
 
 impl OwnedCheckpoint {
+    /// Completes durability of a first publication retained after a sync failure.
+    /// # Errors
+    /// Returns the directory open or sync error.
+    pub fn sync_parent(&self) -> std::io::Result<()> {
+        self.file.sync_parent()
+    }
     /// Where the file is.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -42,6 +48,67 @@ pub struct Written {
     pub manifest_hash: Digest,
     /// The file.
     pub file: OwnedCheckpoint,
+}
+
+/// A first-publication failure with exact partial-publication ownership.
+#[derive(Debug)]
+pub struct FirstWriteError {
+    /// The encoding, I/O or publication error.
+    pub error: CheckpointError,
+    /// The file created by this write, only if publication succeeded.
+    pub published: Option<OwnedCheckpoint>,
+}
+
+/// Hashes canonical serialized state, including allocator reservations and facts.
+/// Recipe hash, tool version, source identity, epochs and journal are excluded.
+/// # Errors
+/// Returns the same encoding and layout errors as [`write()`].
+pub fn state_seed(db: &Db, facts: FactSet) -> Result<CheckpointHash, CheckpointError> {
+    let snap = db.snapshot();
+    let sections = all_sections(&snap.design, db.names_column())?;
+    let (manifest, _) = layout(
+        &sections,
+        CheckpointHash(Digest([0; 32])),
+        "",
+        facts,
+        db.high_water(),
+        |_, _| Ok(()),
+    )?;
+    let mut hasher = blake3::Hasher::new_derive_key("siliconcraft checkpoint state seed v1");
+    hasher.update(&SCHEMA_VERSION.to_le_bytes());
+    hasher.update(&manifest.encode()?);
+    Ok(CheckpointHash(Digest(*hasher.finalize().as_bytes())))
+}
+
+/// Writes a first checkpoint without replacing any existing destination.
+/// # Errors
+/// Encoding and I/O failures retain an owner only after successful publication.
+pub fn write_noclobber(
+    db: &Db,
+    hash: CheckpointHash,
+    tool_version: &str,
+    facts: FactSet,
+    path: &Path,
+) -> Result<Written, FirstWriteError> {
+    let unpublished = |error| FirstWriteError {
+        error,
+        published: None,
+    };
+    let snap = db.snapshot();
+    let sections = all_sections(&snap.design, db.names_column()).map_err(unpublished)?;
+    let (writer, manifest_hash) =
+        encode_sections(&sections, hash, tool_version, facts, db.high_water(), path)
+            .map_err(unpublished)?;
+    match writer.finish_noclobber() {
+        Ok(file) => Ok(Written {
+            manifest_hash,
+            file: OwnedCheckpoint { file },
+        }),
+        Err(error) => Err(FirstWriteError {
+            error: io_error(path, &error.error),
+            published: error.published.map(|file| OwnedCheckpoint { file }),
+        }),
+    }
 }
 
 /// Writes `db` to `path` and replaces any file there in one step.
@@ -108,18 +175,34 @@ pub(crate) fn write_sections(
     hwm: HighWater,
     path: &Path,
 ) -> Result<Written, CheckpointError> {
-    let io = |e: std::io::Error| CheckpointError::Io {
+    let (writer, manifest_hash) = encode_sections(sections, hash, tool_version, facts, hwm, path)?;
+    let file = writer.finish().map_err(|e| io_error(path, &e))?;
+    Ok(Written {
+        manifest_hash,
+        file: OwnedCheckpoint { file },
+    })
+}
+
+fn io_error(path: &Path, e: &std::io::Error) -> CheckpointError {
+    CheckpointError::Io {
         path: path.to_string_lossy().into_owned(),
         kind: e.kind(),
         message: e.to_string(),
-    };
-    let mut w = BufWriter::new(OwnedWriter::create(path).map_err(io)?);
-    pad(&mut w, HEADER_LEN as u64).map_err(io)?;
+    }
+}
+
+fn layout(
+    sections: &[RawSection<'_>],
+    hash: CheckpointHash,
+    tool_version: &str,
+    facts: FactSet,
+    hwm: HighWater,
+    mut emit: impl FnMut(u64, &[u8]) -> Result<(), CheckpointError>,
+) -> Result<(Manifest, u64), CheckpointError> {
     let mut pos = HEADER_LEN as u64;
     let mut entries = Vec::with_capacity(sections.len());
     for s in sections {
         let offset = align_up(pos)?;
-        pad(&mut w, offset - pos).map_err(io)?;
         pos = offset;
         let count = usize::try_from(s.rows.div_ceil(u64::from(CHUNK_ROWS)))
             .map_err(|_| malformed("section is too large"))?;
@@ -133,7 +216,7 @@ pub(crate) fn write_sections(
                 )));
             }
             chunks.push(Digest(*blake3::hash(&bytes).as_bytes()));
-            w.write_all(&bytes).map_err(io)?;
+            emit(pos, &bytes)?;
             pos = pos
                 .checked_add(bytes.len() as u64)
                 .ok_or_else(|| malformed("file is too large"))?;
@@ -147,15 +230,37 @@ pub(crate) fn write_sections(
         });
     }
     let manifest_offset = align_up(pos)?;
-    pad(&mut w, manifest_offset - pos).map_err(io)?;
     let manifest = Manifest {
         hash,
         tool_version: tool_version.to_owned(),
         hwm,
         facts: facts.bits(),
         sections: entries,
-    }
-    .encode()?;
+    };
+    Ok((manifest, manifest_offset))
+}
+
+fn encode_sections(
+    sections: &[RawSection<'_>],
+    hash: CheckpointHash,
+    tool_version: &str,
+    facts: FactSet,
+    hwm: HighWater,
+    path: &Path,
+) -> Result<(OwnedWriter, Digest), CheckpointError> {
+    let io = |e| io_error(path, &e);
+    let mut w = BufWriter::new(OwnedWriter::create(path).map_err(io)?);
+    pad(&mut w, HEADER_LEN as u64).map_err(io)?;
+    let mut pos = HEADER_LEN as u64;
+    let (manifest, manifest_offset) =
+        layout(sections, hash, tool_version, facts, hwm, |offset, bytes| {
+            pad(&mut w, offset - pos).map_err(io)?;
+            w.write_all(bytes).map_err(io)?;
+            pos = offset + bytes.len() as u64;
+            Ok(())
+        })?;
+    pad(&mut w, manifest_offset - pos).map_err(io)?;
+    let manifest = manifest.encode()?;
     w.write_all(&manifest).map_err(io)?;
     let manifest_hash = Digest(*blake3::hash(&manifest).as_bytes());
     let header = Header {
@@ -167,11 +272,7 @@ pub(crate) fn write_sections(
     w.seek(SeekFrom::Start(0)).map_err(io)?;
     w.write_all(&header.encode()).map_err(io)?;
     let writer = w.into_inner().map_err(|e| io(e.into_error()))?;
-    let file = writer.finish().map_err(io)?;
-    Ok(Written {
-        manifest_hash,
-        file: OwnedCheckpoint { file },
-    })
+    Ok((writer, manifest_hash))
 }
 
 #[cfg(test)]
@@ -262,6 +363,113 @@ mod tests {
         write(&db, hash(), "t", FactSet::new(), &path).unwrap();
         write(&db, hash(), "t", FactSet::new(), &path2).unwrap();
         assert_eq!(file_bytes(&path), file_bytes(&path2));
+    }
+
+    #[test]
+    fn state_seed_covers_reservations_facts_and_canonical_manifest() {
+        let mut db = Db::new();
+        commit_x(&mut db);
+        let before = state_seed(&db, FactSet::new()).unwrap();
+        {
+            let mut txn = db.begin();
+            txn.add_module("rejected");
+        }
+        let reserved = state_seed(&db, FactSet::new()).unwrap();
+        assert_ne!(before, reserved);
+        let facts = [Fact::Netlist].into_iter().collect();
+        assert_ne!(reserved, state_seed(&db, facts).unwrap());
+        let tmp = dir();
+        let path = tmp.path().join("state");
+        write(&db, hash(), "arbitrary recipe metadata", facts, &path).unwrap();
+        let (_, mut manifest) = manifest_of(&file_bytes(&path));
+        manifest.hash = CheckpointHash(Digest([0; 32]));
+        manifest.tool_version.clear();
+        let mut expected = blake3::Hasher::new_derive_key("siliconcraft checkpoint state seed v1");
+        expected.update(&SCHEMA_VERSION.to_le_bytes());
+        expected.update(&manifest.encode().unwrap());
+        assert_eq!(
+            state_seed(&db, facts).unwrap(),
+            CheckpointHash(Digest(*expected.finalize().as_bytes()))
+        );
+        let r = crate::checkpoint::Reader::open_owned(
+            &write(&db, reserved, "t", FactSet::new(), &path)
+                .unwrap()
+                .file,
+        )
+        .unwrap();
+        let mut loaded = Db::from_checkpoint(&r, &crate::SectionRegistry::core()).unwrap();
+        assert_eq!(state_seed(&loaded, FactSet::new()).unwrap(), reserved);
+        assert_eq!(loaded.high_water(), db.high_water());
+        assert_eq!(loaded.name_count(), db.name_count());
+        let expected_module = db.high_water().modules;
+        let expected_name = db.name_count();
+        let mut transaction = loaded.begin();
+        let id = transaction.add_module("next_allocation");
+        assert_eq!(id.raw(), expected_module);
+        let _ = transaction.commit("next");
+        assert_eq!(
+            loaded.snapshot().design.modules.name.get(id.raw()).raw() as usize,
+            expected_name
+        );
+    }
+
+    #[test]
+    fn state_seed_and_writer_reject_the_same_malformed_extension_chunk() {
+        use crate::checkpoint::{ElemKind, SectionDoc};
+        use crate::{ExtReader, Extension, ExtensionDef};
+        use sc_core::id::DpRegionId;
+        #[derive(Debug)]
+        struct Broken;
+        static DEF: ExtensionDef = ExtensionDef {
+            name: "broken",
+            about: "Malformed encoding fixture.",
+            sections: &[SectionDoc {
+                name: "broken.word",
+                kind: ElemKind::U32,
+                doc: "One word.",
+            }],
+            load: |_: &ExtReader<'_>| Err(malformed("fixture is not loaded")),
+        };
+        impl Extension for Broken {
+            fn def(&self) -> &'static ExtensionDef {
+                &DEF
+            }
+            fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+                Ok(vec![RawSection {
+                    name: "broken.word",
+                    kind: ElemKind::U32,
+                    rows: 1,
+                    chunk: Box::new(|_| vec![0; 3]),
+                }])
+            }
+            fn content_eq(&self, _: &dyn Extension) -> bool {
+                false
+            }
+            fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+                None
+            }
+            fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+                Vec::new()
+            }
+            fn dp_region_tag_end(&self) -> u32 {
+                0
+            }
+        }
+        let mut db = Db::new();
+        let mut transaction = db.begin();
+        transaction.set_extension(Arc::new(Broken)).unwrap();
+        let _ = transaction.commit("broken");
+        let seed_error = state_seed(&db, FactSet::new()).unwrap_err();
+        let temp = dir();
+        let path = temp.path().join("broken");
+        let write_error = write(&db, hash(), "t", FactSet::new(), &path).unwrap_err();
+        assert_eq!(seed_error.to_string(), write_error.to_string());
+        assert!(
+            seed_error
+                .to_string()
+                .contains("section broken.word chunk 0 has the wrong length")
+        );
+        assert!(!path.exists());
     }
 
     #[test]

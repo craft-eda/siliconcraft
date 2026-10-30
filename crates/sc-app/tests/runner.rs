@@ -220,7 +220,8 @@ fn step_epochs_are_relative_to_the_step() {
 #[test]
 fn resume_loads_input_once() {
     let (store, probe) = spy();
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     let f = flow(&main_flow(""));
     let r = s.run_flow(&f, &opts(), &mut []).unwrap();
     assert!(r.ok);
@@ -334,7 +335,8 @@ fn disabled_step_passes_input() {
 #[test]
 fn checkpoint_records_contract_facts() {
     let (store, probe) = spy();
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     let text = flow_of(&[
         ("a", "t.grow", "params = { n = 3 }"),
         ("b", "t.shuffle", "params = { iters = 1 }"),
@@ -350,7 +352,8 @@ fn checkpoint_records_contract_facts() {
 fn fact_mismatch_is_a_bug() {
     let (store, probe) = spy();
     probe.alter.store(true, Ordering::SeqCst);
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     let sink = Shared::default();
     // `side` starts from the checkpoint of `grow`, which the store reports with other facts.
     let r = s
@@ -381,7 +384,8 @@ fn fact_mismatch_is_a_bug() {
 #[test]
 fn session_resume_checks_facts() {
     let (store, probe) = spy();
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     let f = flow(&main_flow(""));
     assert!(s.run_flow(&f, &opts(), &mut []).unwrap().ok);
     probe.alter.store(true, Ordering::SeqCst);
@@ -473,7 +477,8 @@ fn run_prepared_checks_start() {
 #[test]
 fn restore_failure_keeps_the_failed_state() {
     let (store, probe) = spy();
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     probe.fail_load.store(true, Ordering::SeqCst);
     let text = flow_of(&[("a", "t.grow", "params = { n = 3 }"), ("b", "t.panic", "")]);
     let sink = Shared::default();
@@ -502,7 +507,8 @@ fn restore_failure_keeps_the_failed_state() {
 #[test]
 fn save_failure_fails_the_step_and_restores() {
     let (store, probe) = spy();
-    let mut s = session().with_store(store);
+    let mut s = session();
+    s.replace_store(store).unwrap();
     *probe.fail_save.lock().unwrap() = Some("b".into());
     let text = flow_of(&[
         ("a", "t.grow", "params = { n = 3 }"),

@@ -10,12 +10,14 @@ use sc_worker::Workers;
 
 use crate::buildid::BuildId;
 use crate::codes;
-use crate::config::{Identity, StepHashes, step_hashes};
-use crate::contract::{Contracts, check_contracts};
+use crate::config::{Identity, StepHashes, step_hashes_seeded};
+use crate::contract::{Contracts, check_contracts_seeded};
 use crate::flow::{Flow, Hook};
 use crate::policy::Policy;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, resolve};
+use sc_api::fact::FactSet;
+use sc_db::checkpoint::CheckpointHash;
 
 /// The options of one run.
 #[derive(Debug, Clone)]
@@ -164,9 +166,26 @@ fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), D
 /// # Errors
 /// The errors of [`Flow::select`], [`resolve`], [`Policy::from_knobs`] (for every selected
 /// step), `APP0403` and `APP0404` for Python hooks, [`check_hermetic`] and `APP0307` for an
-/// unknown build id when hermetic, [`step_hashes`] and [`check_contracts`]. The contracts
+/// unknown build id when hermetic, [`step_hashes`](crate::config::step_hashes) and
+/// [`check_contracts`](crate::contract::check_contracts). The contracts
 /// are derived from the root of the flow, also with `from`.
 pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepared, Diagnostic> {
+    prepare_seeded(
+        reg,
+        flow,
+        opts,
+        FactSet::new(),
+        CheckpointHash::root(b"empty"),
+    )
+}
+
+pub(crate) fn prepare_seeded(
+    reg: &Registry,
+    flow: &Flow,
+    opts: &RunOptions,
+    facts: FactSet,
+    hash: CheckpointHash,
+) -> Result<Prepared, Diagnostic> {
     let steps = flow.select(opts.from.as_deref(), opts.to.as_deref())?;
     let res = resolve(reg, flow, &opts.set)?;
     let mut policies = Vec::new();
@@ -198,8 +217,8 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
             ));
         }
     }
-    let hashes = step_hashes(reg, flow, &res, &steps)?;
-    let contracts = check_contracts(reg, flow, &steps)?;
+    let hashes = step_hashes_seeded(reg, flow, &res, &steps, hash)?;
+    let contracts = check_contracts_seeded(reg, flow, &steps, facts)?;
     Ok(Prepared {
         steps,
         res,

@@ -686,9 +686,9 @@ fn rerun_in_one_store_replaces_the_alias_or_the_checkpoint() {
             &sc_worker::Workers::default(),
             false,
         )));
-        let mut s = Session::new(reg.clone(), common::build(), &sc_worker::Workers::default())
-            .unwrap()
-            .with_store(Box::new(Shared(store.clone())));
+        let mut s =
+            Session::new(reg.clone(), common::build(), &sc_worker::Workers::default()).unwrap();
+        s.replace_store(Box::new(Shared(store.clone()))).unwrap();
         for text in [first, second] {
             let flow = Flow::parse(text, "f.toml", &reg).unwrap();
             let r = s.run_flow(&flow, &opts(), &mut []).unwrap();

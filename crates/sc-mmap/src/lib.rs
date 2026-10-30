@@ -22,7 +22,8 @@
 //! the file in place from outside would fault the mapping. Callers outside this
 //! contract must use [`Mapped::copy_of`].
 //!
-//! [`OwnedFile`] has no public constructor other than [`OwnedWriter::finish`], so
+//! [`OwnedFile`] comes only from [`OwnedWriter::finish`] or
+//! [`OwnedWriter::finish_noclobber`], including its post-publication error owner, so
 //! `Mapped::owned` cannot be pointed at a file we did not write.
 
 use std::fs::File;
@@ -46,6 +47,15 @@ fn parent_dir(path: &Path) -> &Path {
 pub struct OwnedWriter {
     temp: NamedTempFile,
     path: PathBuf,
+}
+
+/// A failed first publication, retaining ownership if the destination was created.
+#[derive(Debug)]
+pub struct PublishError {
+    /// The failed flush, publication or directory sync.
+    pub error: io::Error,
+    /// Present only after this writer successfully created the destination.
+    pub published: Option<OwnedFile>,
 }
 
 impl OwnedWriter {
@@ -78,6 +88,50 @@ impl OwnedWriter {
             path: self.path,
         })
     }
+
+    /// Publishes a new destination without replacing an existing file.
+    ///
+    /// # Errors
+    /// A collision owns no destination. A later directory sync failure retains the
+    /// created file in [`PublishError::published`].
+    pub fn finish_noclobber(self) -> Result<OwnedFile, PublishError> {
+        let parent = parent_dir(&self.path).to_path_buf();
+        self.finish_first_with(|| sync_directory(&parent))
+    }
+
+    fn finish_first_with(
+        self,
+        sync: impl FnOnce() -> io::Result<()>,
+    ) -> Result<OwnedFile, PublishError> {
+        let unpublished = |error| PublishError {
+            error,
+            published: None,
+        };
+        self.temp.as_file().sync_all().map_err(unpublished)?;
+        let file = self
+            .temp
+            .persist_noclobber(&self.path)
+            .map_err(|e| unpublished(e.error))?;
+        let owned = OwnedFile {
+            file,
+            path: self.path,
+        };
+        match sync() {
+            Ok(()) => Ok(owned),
+            Err(error) => Err(PublishError {
+                error,
+                published: Some(owned),
+            }),
+        }
+    }
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 impl Write for OwnedWriter {
@@ -104,6 +158,13 @@ pub struct OwnedFile {
 }
 
 impl OwnedFile {
+    /// Retries durability of an already published directory entry.
+    ///
+    /// # Errors
+    /// Returns the directory open or sync failure.
+    pub fn sync_parent(&self) -> io::Result<()> {
+        sync_directory(parent_dir(&self.path))
+    }
     /// The path the file was moved to.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -263,6 +324,35 @@ mod tests {
         w.write_all(b"partial").unwrap();
         drop(w);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn first_publication_never_replaces_a_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline");
+        let mut writer = OwnedWriter::create(&path).unwrap();
+        writer.write_all(b"ours").unwrap();
+        std::fs::write(&path, b"foreign").unwrap();
+        let error = writer.finish_noclobber().unwrap_err();
+        assert!(error.published.is_none());
+        assert_eq!(error.error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"foreign");
+    }
+
+    #[test]
+    fn directory_sync_failure_retains_the_published_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline");
+        let mut writer = OwnedWriter::create(&path).unwrap();
+        writer.write_all(b"ours").unwrap();
+        let error = writer
+            .finish_first_with(|| Err(io::Error::other("sync fault")))
+            .unwrap_err();
+        assert_eq!(error.error.to_string(), "sync fault");
+        let owned = error.published.unwrap();
+        assert_eq!(owned.path(), path);
+        assert_eq!(Mapped::owned(&owned).unwrap().bytes(), b"ours");
+        owned.sync_parent().unwrap();
     }
 
     #[test]

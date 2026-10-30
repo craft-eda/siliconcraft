@@ -306,6 +306,12 @@ pub trait ErasedCommand<C>: Send + Sync {
     /// JSON schema of the output, with sorted keys.
     fn output_schema(&self) -> serde_json::Value;
 
+    /// Checks typed parameters without running the command.
+    ///
+    /// # Errors
+    /// Returns `API0001` with the same decoder detail as execution.
+    fn validate_json(&self, params: &serde_json::Value) -> Result<(), Diagnostic>;
+
     /// Runs the command on JSON parameters.
     ///
     /// # Errors
@@ -331,16 +337,25 @@ impl<C, T: Command<C>> ErasedCommand<C> for T {
         crate::json::sorted(&schemars::schema_for!(T::Output).to_value())
     }
 
+    fn validate_json(&self, params: &serde_json::Value) -> Result<(), Diagnostic> {
+        decode_params::<T::Params>(params.clone()).map(|_| ())
+    }
+
     fn run_json(
         &self,
         ctx: &mut C,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, Diagnostic> {
-        let params = serde_json::from_value(params)
-            .map_err(|e| Diagnostic::new(crate::diag::API0001, e.to_string()))?;
+        let params = decode_params(params)?;
         let out = self.run(ctx, params)?;
         serde_json::to_value(out).map_err(|e| Diagnostic::new(crate::diag::API0002, e.to_string()))
     }
+}
+
+fn decode_params<T: serde::de::DeserializeOwned>(
+    params: serde_json::Value,
+) -> Result<T, Diagnostic> {
+    serde_json::from_value(params).map_err(|e| Diagnostic::new(crate::diag::API0001, e.to_string()))
 }
 
 /// A place to register commands.
@@ -453,6 +468,17 @@ mod tests {
         let err = Add.run_json(&mut ctx, json!({"by": "x"})).unwrap_err();
         assert_eq!(err.code(), crate::diag::API0001);
         assert_eq!(ctx.0, 0);
+    }
+
+    #[test]
+    fn validation_uses_the_execution_decoder_without_running() {
+        let bad = json!({"by": "x"});
+        let expected = Add.run_json(&mut Counter(0), bad.clone()).unwrap_err();
+        let actual = Add.validate_json(&bad).unwrap_err();
+        assert_eq!(actual.code(), expected.code());
+        assert_eq!(actual.message, expected.message);
+        assert!(actual.message.contains("invalid type"));
+        Add.validate_json(&json!({"by": 2})).unwrap();
     }
 
     #[test]

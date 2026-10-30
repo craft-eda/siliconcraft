@@ -40,7 +40,7 @@ use crate::Io;
 
 /// The most lines a session keeps. Each line that changes the design keeps a full checkpoint
 /// in the temporary folder, so this bounds the disk use at this many designs.
-pub(crate) const MAX_LINES: usize = 200;
+pub(crate) const MAX_LINES: usize = sc_app::session::DEFAULT_MAX_ACCEPTED_COMMANDS;
 
 /// What the loop does after a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,12 +89,12 @@ impl Engine {
         })?;
         let run = RunDir::create(&root.path().join("run"))?;
         let cancel = CancelHandle::default();
-        let session = Session::new(Arc::clone(&reg), build.clone(), &workers)?
-            .with_store(Box::new(CheckpointStore::new(
-                &run, None, &build, &workers, false,
-            )))
+        let mut session = Session::new(Arc::clone(&reg), build.clone(), &workers)?
             .with_work_dir(run.work())
             .with_cancel(cancel.clone());
+        session.replace_store(Box::new(CheckpointStore::new(
+            &run, None, &build, &workers, false,
+        )))?;
         Ok(Engine {
             reg,
             cat,
@@ -448,67 +448,7 @@ pub(crate) fn absolutize<'a>(
     params: &mut serde_json::Value,
     paths: impl Iterator<Item = &'a &'a str>,
 ) {
-    for p in paths {
-        let segs: Vec<&str> = p.split('.').collect();
-        walk(params, &segs, &mut |s| {
-            if let Some(abs) = absolute(s) {
-                *s = abs;
-            }
-        });
-    }
-}
-
-fn walk(v: &mut serde_json::Value, segs: &[&str], f: &mut dyn FnMut(&mut String)) {
-    use serde_json::Value;
-    let Some((first, rest)) = segs.split_first() else {
-        return;
-    };
-    let (name, each) = first
-        .strip_suffix("[]")
-        .map_or((*first, false), |n| (n, true));
-    let Some(child) = v.get_mut(name) else {
-        return;
-    };
-    if !rest.is_empty() {
-        match child {
-            Value::Array(items) if each => {
-                for item in items {
-                    walk(item, rest, f);
-                }
-            }
-            other => walk(other, rest, f),
-        }
-        return;
-    }
-    match child {
-        Value::String(s) => f(s),
-        Value::Array(items) => {
-            for item in items {
-                if let Value::String(s) = item {
-                    f(s);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn absolute(s: &str) -> Option<String> {
-    if s.is_empty() {
-        return None;
-    }
-    let p = Path::new(s);
-    let full = std::fs::canonicalize(p).ok().or_else(|| {
-        let dir = p
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let name = p.file_name()?;
-        std::fs::canonicalize(dir).ok().map(|d| d.join(name))
-    });
-    full.or_else(|| std::path::absolute(p).ok())?
-        .to_str()
-        .map(str::to_owned)
+    sc_app::normalize::absolutize(params, paths);
 }
 
 /// Writes `text` to a new file `path`: to a temporary file in the same folder first, then
@@ -947,29 +887,6 @@ mod tests {
         // The saved flow means the same as the session, so it has the same hashes.
         let loaded = Flow::parse(&text, &file, &r.eng.reg).unwrap();
         assert_eq!(r.hashes(&loaded), r.hashes(&r.eng.flow()));
-    }
-
-    #[test]
-    fn walk_reaches_nested_and_list_paths() {
-        let mut v = serde_json::json!({
-            "path": "a", "none": null,
-            "design": {"sdc": "b"},
-            "libs": [{"path": "c"}, {"path": "d"}],
-            "files": ["e", "f"],
-        });
-        let mut seen = Vec::new();
-        for p in [
-            "path",
-            "none",
-            "design.sdc",
-            "libs[].path",
-            "files",
-            "missing.x",
-        ] {
-            let segs: Vec<&str> = p.split('.').collect();
-            walk(&mut v, &segs, &mut |s| seen.push(s.clone()));
-        }
-        assert_eq!(seen, ["a", "b", "c", "d", "e", "f"]);
     }
 
     #[test]

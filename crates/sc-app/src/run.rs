@@ -237,16 +237,16 @@ fn execute_inner(
         write_json(&run.config_lock(), &lock)?;
         write_json(&run.config_local(), &config_local(reg, &p.res))?;
         session = session.with_work_dir(run.work());
-        session = session.with_store(Box::new(CheckpointStore::new(
+        session.replace_store(Box::new(CheckpointStore::new(
             run,
             inv.input_run.clone(),
             &inv.opts.build,
             &inv.opts.workers,
             inv.opts.hermetic,
-        )));
+        )))?;
     }
     if let Some(store) = store {
-        session = session.with_store(Box::new(store));
+        session.replace_store(Box::new(store))?;
     }
     file_sinks(reg, &inv, run.as_ref(), &mut sinks)?;
     if !notes.is_empty() {

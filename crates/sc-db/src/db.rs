@@ -186,6 +186,15 @@ impl Default for Db {
 }
 
 impl Db {
+    /// Current generation, published epoch and last issued epoch, without a snapshot owner.
+    #[must_use]
+    pub fn command_revision(&self) -> (u32, Epoch, Epoch) {
+        (
+            self.current.design.generation,
+            self.current.epoch,
+            Epoch(self.last_epoch),
+        )
+    }
     /// Capture accepted state before executing a serialized command, then set its
     /// diagnostic epoch base without clearing journal, redo or change log.
     ///

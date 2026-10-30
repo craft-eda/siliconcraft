@@ -2,6 +2,35 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// The selected store does not support recovery baselines.
+pub const RECOVERY_UNSUPPORTED: Code = Code::error("APP1101");
+/// A recovery baseline identity is not owned by this store.
+pub const RECOVERY_OWNERSHIP: Code = Code::error("APP1102");
+/// Interactive history policy has a zero or unrepresentable bound.
+pub const HISTORY_POLICY: Code = Code::error("APP1103");
+/// Interactive execution has no trusted accepted seed.
+pub const INTERACTIVE_UNAVAILABLE: Code = Code::error("APP1104");
+/// An assembled interactive step has an invalid boundary or reserved path.
+pub const INTERACTIVE_STEP: Code = Code::error("APP1105");
+/// Accepted-command recovery failed.
+pub const COMMAND_RECOVERY: Code = Code::error("APP1106");
+/// The explicit interactive history policy selected at startup.
+pub const HISTORY_POLICY_NOTE: Code = Code::note("APP1107");
+/// The checked Session recovery identity counter is exhausted.
+pub const RECOVERY_SEQUENCE: Code = Code::error("APP1108");
+/// The accepted record metadata allocation could not be reserved.
+pub const HISTORY_RESERVATION: Code = Code::error("APP1109");
+/// The accepted input path exceeds the explicit retained record limit.
+pub const HISTORY_ORIGIN_LIMIT: Code = Code::error("APP1110");
+/// An enabled Session history cannot replace its explicit policy.
+pub const HISTORY_POLICY_CHANGED: Code = Code::error("APP1111");
+/// Store replacement would discard a persistent Session ownership lifetime.
+pub const SESSION_STORE_LIFETIME: Code = Code::error("APP1112");
+/// Interactive options name a different constructor build.
+pub const REPLAY_BUILD_MISMATCH: Code = Code::error("APP1113");
+/// Interactive options name worker pins that will not execute.
+pub const REPLAY_WORKERS_MISMATCH: Code = Code::error("APP1114");
+
 /// Command ID is not valid.
 pub(crate) const COMMAND_ID: Code = Code::error("APP0001");
 /// Command ID registered twice.
@@ -218,6 +247,76 @@ pub const VIEW_OPTION: Code = Code::error("APP1021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: REPLAY_BUILD_MISMATCH,
+        summary: "Interactive build identity differs from the Session.",
+        explanation: "The requested build text or known flag differs from the Session constructor build. Use the actual Session build when preparing a persistent command. Severity: error.",
+    },
+    CodeInfo {
+        code: REPLAY_WORKERS_MISMATCH,
+        summary: "Interactive worker identity differs from the Session.",
+        explanation: "The requested worker versions or digests differ from the actual Session worker pins. Supply matching verified worker configuration before executing or reconstructing replay. Severity: error.",
+    },
+    CodeInfo {
+        code: SESSION_STORE_LIFETIME,
+        summary: "Persistent Session store cannot be replaced.",
+        explanation: "Enabled persistent history or retained recovery ownership fixes the store for this Session lifetime. A replacement would discard owned files or transfer identities to a foreign store. Start a new Session to select another store. Severity: error.",
+    },
+    CodeInfo {
+        code: RECOVERY_SEQUENCE,
+        summary: "Recovery identity counter exhausted.",
+        explanation: "A new checked Session recovery baseline identity cannot be represented. Start a new Session. Severity: error.",
+    },
+    CodeInfo {
+        code: HISTORY_RESERVATION,
+        summary: "History metadata reservation failed.",
+        explanation: "The allocator could not reserve the explicit accepted record metadata capacity. No interactive execution starts. Severity: error.",
+    },
+    CodeInfo {
+        code: HISTORY_ORIGIN_LIMIT,
+        summary: "Accepted input path exceeds history backing limit.",
+        explanation: "The existing accepted input path cannot fit the explicit per-record backing limit. Select a larger limit before enabling history. Severity: error.",
+    },
+    CodeInfo {
+        code: HISTORY_POLICY_CHANGED,
+        summary: "Retained history policy cannot change.",
+        explanation: "A Session with enabled history keeps its original explicit policy and accepted record lifetime. Start a new Session to choose another policy. Severity: error.",
+    },
+    CodeInfo {
+        code: RECOVERY_UNSUPPORTED,
+        summary: "Store cannot retain recovery baselines.",
+        explanation: "Interactive execution requires a store with explicit recovery baseline ownership. Select a supporting store before enabling execution. Severity: error.",
+    },
+    CodeInfo {
+        code: RECOVERY_OWNERSHIP,
+        summary: "Recovery identity is not owned.",
+        explanation: "A recovery operation names a path or hash that this store does not own for that purpose, or collides with another file. Existing file contents never authorize ownership. Severity: error.",
+    },
+    CodeInfo {
+        code: HISTORY_POLICY,
+        summary: "Interactive history policy is invalid.",
+        explanation: "The accepted command count and encoded record byte limit must be positive and representable. Choose explicit bounds that fit the host. Severity: error.",
+    },
+    CodeInfo {
+        code: INTERACTIVE_UNAVAILABLE,
+        summary: "Interactive execution is unavailable.",
+        explanation: "The Session has no eligible trusted accepted input or has not enabled persistent history. Start a new Session or load a valid input. Severity: error.",
+    },
+    CodeInfo {
+        code: INTERACTIVE_STEP,
+        summary: "Interactive step boundary is invalid.",
+        explanation: "An interactive step must have no historical input or selected range and must use a command path outside the reserved session_recovery namespace. Severity: error.",
+    },
+    CodeInfo {
+        code: COMMAND_RECOVERY,
+        summary: "Command recovery failed.",
+        explanation: "The accepted command checkpoint could not restore the database. Further interactive execution is unavailable until an explicit valid input reset. Severity: error.",
+    },
+    CodeInfo {
+        code: HISTORY_POLICY_NOTE,
+        summary: "Interactive history bounds selected.",
+        explanation: "The message records the explicit maximum accepted commands and canonical encoded bytes per command selected for this Session. Severity: note.",
+    },
     CodeInfo {
         code: VIEW_PARSE,
         summary: "view input cannot be parsed",

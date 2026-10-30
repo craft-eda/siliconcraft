@@ -10,7 +10,7 @@ Layer 1, see `xtask/layers.toml`. Owns read-only memory-mapped file access. It h
 ## Invariants
 
 - Two constructors, and each rules out a file shrinking under a live mapping: `Mapped::copy_of` maps a private unlinked copy; `Mapped::owned` maps a file this process wrote through `OwnedWriter`.
-- `OwnedFile` has no public constructor other than `OwnedWriter::finish`, so `Mapped::owned` cannot point at a file we did not write.
+- `OwnedFile` comes only from `OwnedWriter::finish` or `finish_noclobber`, including the latter's owner on a post-publication directory-sync error. `Mapped::owned` cannot point at a file we did not write. A no-clobber collision owns no destination.
 - Owned files live in a directory no other process writes. Other callers use `Mapped::copy_of`.
 - The lint table equals the workspace table, except `unsafe_code` is `deny` and three unsafe lints are added. `xtask/src/lints.rs` checks this in the gate.
 - The workspace sets `unsafe_code = "forbid"`. No other crate uses `unsafe`.

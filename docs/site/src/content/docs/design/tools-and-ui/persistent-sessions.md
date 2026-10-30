@@ -1,0 +1,82 @@
+---
+title: Persistent checked sessions
+description: Trusted live execution, bounded accepted replay and owned recovery provenance.
+---
+
+`Session::run_interactive` runs an assembled step against the accepted live database. It shares command preparation, the run pool, environment, hooks, guarded registry calls, diagnostic projection, severity policy and checkpoint save with the ordinary flow runner. Ordinary flows still acquire their input, call `start_step` and reload after failure. Persistent execution keeps the journal and uses the explicit [command checkpoint](/design/platform/command-recovery/) boundary.
+
+## Admission and acceptance
+
+The Session owns accepted facts, an input hash and an optional exact store origin. A new empty Session has known empty facts and the ordinary empty root hash. Successful ordinary loads and saves update this seed. Failed ordinary recovery invalidates it. Callers cannot supply a fact set or turn an arbitrary database into a trusted input.
+
+Enabling persistent history requires a store that explicitly supports recovery baselines. The caller selects positive accepted-command and record-byte limits. The shared normal command limit is 200, matching the terminal shell. The record limit comes from resolved JSON policy at the calling boundary. `SessionHistoryPolicy::startup_note` supplies both selected numbers as `APP1107`. Enabling history again preserves the same policy, records and capacity.
+
+`Session::replace_store` installs a store during fresh ordinary construction. Once persistent history is enabled or recovery owns state, replacement refuses with `APP1112` before dropping the original store or changing its origin. The same Session, temporary files, baseline owners, history and capacity remain usable after refusal.
+
+An attached Session publisher supplies expected-key authority. The actual canonical key reads the current database generation and epoch and the Session design identity without cloning a snapshot. Publication admission and execution eligibility are separate: a refused publication does not erase this key.
+
+```mermaid
+flowchart TD
+  request["Expected key and assembled step"] --> gates["Eligibility, exact key and record capacity"]
+  gates --> typed["Typed main and hook parameters"]
+  typed --> record["Normalize declared paths and reserve canonical replay backing"]
+  record --> baseline["Finish pending recovery provenance"]
+  baseline --> prepare["Prepare with trusted facts and actual input hash"]
+  prepare --> capture["Capture accepted command checkpoint"]
+  capture --> execute["Shared hooks, command and severity policy"]
+  execute --> save["Save or exact-origin alias"]
+  save --> accept["Accept checkpoint and retain replay record"]
+  accept --> publish["Publish Accepted"]
+  execute --> reject["Restore accepted data and full journal"]
+  save --> reject
+  reject --> seed["Invalidate exact origin and derive actual-state seed"]
+  seed --> restored["Publish Restored or revoke execution authority"]
+```
+
+Stale requests, invalid typed parameters and full record capacity refuse before scratch access, checkpoint capture, baseline writes or command effects. Normalization can expand a relative file path, so admission checks the complete normalized representation. Typed validation uses the same serde decoder as execution and preserves `API0001` detail. Preparation uses the accepted facts and input hash in the existing contracts and StepKey calculation. It hashes only the new step's declared files, rather than re-preparing earlier accepted commands.
+
+Only successful command execution, policy and save or alias accept the checkpoint and record. An alias requires the exact current stored origin and unchanged live database marker. Sink and publisher failures after save do not reject an accepted command. Rejection restores the earlier facts and complete journal, keeps the original diagnostic first and retains no failed record. Failed database recovery keeps its restore owner, invalidates latest publication and prevents further execution.
+
+## Actual-state recovery provenance
+
+Same-source recovery keeps names and high-water reservations used by rejected work. Therefore its old recipe hash no longer certifies the current allocator state. Every recovered command invalidates exact store origin and derives `checkpoint::state_seed` from the actual restored database and facts.
+
+The seed and checkpoint writer share sorted section enumeration, aligned offsets, chunk-length checks and chunk digests. The seed encodes the existing Manifest with a zero recipe hash and empty tool version. BLAKE3 derive-key context `siliconcraft checkpoint state seed v1` hashes the little-endian schema version followed by those canonical Manifest bytes. The seed includes full names, high-water marks, facts and serialized sections. It excludes source identity, generation, epoch and journal, as the checkpoint format does. It introduces no second file format or dependency.
+
+Before another command executes, the Session saves a real baseline under a checked `session_recovery.rN` path. Command paths cannot use that namespace. Saving does not reload the database, clear the journal or advance its epoch. A failed save retries the same path and hash after the next matching-key, typed-valid, capacity-admitted request. Encoding or save failure leaves restored data, history and canonical key inspectable.
+
+Only one unreferenced baseline can be materialized. Rejection moves it to the single cleanup owner. Cleanup must succeed before a successor identity is allocated or published. Pending state may hold its hash while cleanup is blocked, but has no successor file. Accepted records retain their before-origin baseline references, so referenced baseline bytes remain unchanged.
+
+`CheckpointStore` has recovery-specific Pending and Ready owners bound to exact path and hash. Ordinary checkpoint or alias ownership does not authorize recovery overwrite or removal. Existing unowned files, including matching bytes and hashes, remain foreign. First publication uses the existing tempfile no-clobber primitive. A directory-sync failure after publication returns the created file owner; retry completes durability without rewriting the file. A pre-publication failure owns no destination. Cleanup removes only a retained matching recovery owner in the validated run directory. Failed cleanup retains that owner; successful cleanup removes it without a permanent tombstone.
+
+## Replay and undo evidence
+
+History owns one pre-reserved metadata vector, canonical encoded replay envelope byte boxes and exact path boxes. It retains no decoded Step, execution settings, Identity or JSON value tree. Each envelope contains the normalized Step and the original ordered typed `set` list, including duplicates, plus hermetic/Python policy flags, constructor build text/known and complete actual tool/architecture/ISA/worker-pin identity. Override ordering and precedence stay intact; run-scoped `run.threads` is not rewritten into Step knobs. Typed values retain their variants, including integral floats; non-finite floats refuse encoding and signed zero is normalized.
+
+Interactive admission requires the requested build text/known and worker identity to match the actual Session constructor and workers before baseline, scratch or command effects (`APP1113`, `APP1114`). Build, architecture, ISA and worker pins are replay prerequisites. A replay caller supplies matching verified binaries and configuration externally; identity metadata does not reconstruct executables. Host worker executable and manifest paths are absent from the envelope. `encoded_replay` exposes the complete retained representation for explicitly admitted caller decoding.
+
+Per-record admission includes the complete envelope bytes and both origin path backings. Fixed record metadata and actual vector capacity are counted separately. `interactive_retained_bytes` also includes the actual optional history/seed field slots, current accepted seed path, fixed recovery state and constructor BuildId metadata plus its actual text capacity. Temporary parameter decoding, normalization, replay-envelope construction, state encoding and command checkpoint journal copies are ordinary engine execution storage. Existing checkpoint store maps and file handles remain store storage, separate from this replay ownership count. This is not a GUI view-budget certificate or an allocation-failure recovery promise.
+
+Each record keeps sequence and parent, current replay disposition, before and after facts, hashes and origins, fixed Session design namespaces, generations and undo evidence. It retains no source Weak handle. Records survive source replacement and count toward the same explicit command limit. Queries consume records without creating journal groups. Zero-group fact transitions remain recorded.
+
+`NoGroups` records a command with no newly issued epoch. A `DenseEpochSpan` requires the same exact source and generation and every applied `Group.epoch` in the issued interval, in order. Matching counts alone do not certify a span. Missing or trimmed epochs and internal undo or redo make a fixed barrier. Source or generation replacement makes a source barrier. An action consumer must revalidate a dense span after later pruning. This API records evidence; whole-command undo, redo, replay export action policy, wire command dispatch and live GUI swaps are unavailable.
+
+## Evidence and choice
+
+The implementation reuses maintained workspace dependencies `serde`, `serde_json`, `blake3` and `tempfile`, plus ordinary standard library vectors and exact boxed backing. A separate schema engine, journal container, checkpoint format or storage framework would duplicate existing decoding, layout and ownership boundaries. Vector ownership uses the pinned standard library layout [@rust-vec-layout]. Reconsider this choice if measured retained replay or temporary checkpoint cost dominates a command, or an existing maintained crate can preserve the same exact admission and recovery guarantees with less code.
+
+On the pinned compiler and `aarch64-apple-darwin`, `retained_history_owns_only_canonical_bytes_and_exact_path_backing` uses cap=2, one `t.grow n=1` command at path `a`, then one query at path `q`. Both are accepted. Its exact layout and backing measurements are:
+
+| Owner | Bytes |
+| --- | ---: |
+| One inline accepted record | 272 |
+| Inline optional SessionHistory field | 40 |
+| Reserved record vector backing, capacity 2 | 544 |
+| Empty enabled replay ownership, including optional seed, recovery and constructor build ownership | 874 |
+| Two complete canonical replay envelopes and their three exact origin path backings | 615 |
+| Current accepted seed path backing | 1 |
+| Total replay ownership after both commands | 1,490 |
+
+The byte-box and path-box count measures actual retained requested backing. It excludes the database, store maps/file handles, result objects, temporary decoding and command checkpoint copies, as well as allocator rounding, fragmentation and RSS. These inputs set no new engine or GUI limit.
+
+Real Session witnesses compare ordinary and persistent hook output, events, metrics, work and hashes; reconstruct complete replay with ordered overrides and matching input; retain prior records/settings through source replacement; reject identity mismatches and stale exports before effects; preserve redo through policy, panic and save failures; distinguish reservation-dependent seeds and next StepKeys; and keep acceptance after publication or sink refusal. Storage witnesses cover matching foreign targets, partial publication, retry, failed cleanup, immutable referenced baselines and refused replacement that preserves the original store. A middle commit epoch mutation with unchanged group count makes a barrier.

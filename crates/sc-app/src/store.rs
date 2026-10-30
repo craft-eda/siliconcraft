@@ -51,6 +51,40 @@ pub struct Loaded {
 
 /// Saves and loads the output design of each step.
 pub trait StepStore: Send {
+    /// Whether this store supports explicit owned recovery baselines. Pure capability check.
+    fn supports_recovery_baselines(&self) -> bool {
+        false
+    }
+
+    /// Saves a Session recovery baseline without adopting or replacing another file.
+    /// # Errors
+    /// `APP1101` for unsupported stores, or an ownership, encoding or I/O error.
+    fn save_recovery_baseline(
+        &mut self,
+        _step: &StepPath,
+        _hash: CheckpointHash,
+        _facts: FactSet,
+        _db: &Db,
+    ) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(
+            crate::codes::RECOVERY_UNSUPPORTED,
+            "store does not support recovery baselines",
+        ))
+    }
+
+    /// Removes only the matching recovery owner created by this store.
+    /// # Errors
+    /// `APP1101` for unsupported stores, or an ownership or I/O error.
+    fn discard_recovery_baseline(
+        &mut self,
+        _step: &StepPath,
+        _hash: CheckpointHash,
+    ) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(
+            crate::codes::RECOVERY_UNSUPPORTED,
+            "store does not support recovery baselines",
+        ))
+    }
     /// Writes the output of `step`.
     ///
     /// # Errors
@@ -423,12 +457,30 @@ pub struct CheckpointStore {
     hermetic: bool,
     owned: BTreeMap<String, OwnedCheckpoint>,
     aliases: BTreeMap<String, Alias>,
+    recovery: BTreeMap<String, RecoveryOwner>,
     /// Keeps the folder of [`CheckpointStore::temp`] alive.
     #[allow(
         dead_code,
         reason = "held only so that dropping the store removes the folder"
     )]
     _held_temp: Option<tempfile::TempDir>,
+}
+
+#[derive(Debug)]
+struct RecoveryOwner {
+    hash: CheckpointHash,
+    file: Option<OwnedCheckpoint>,
+    ready: bool,
+}
+
+fn recovery_conflict(step: &StepPath) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::RECOVERY_OWNERSHIP,
+        format!(
+            "recovery baseline `{}` has no matching exclusive owner",
+            step.as_str()
+        ),
+    )
 }
 
 impl CheckpointStore {
@@ -450,6 +502,7 @@ impl CheckpointStore {
             hermetic,
             owned: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            recovery: BTreeMap::new(),
             _held_temp: None,
         }
     }
@@ -534,6 +587,86 @@ impl CheckpointStore {
 }
 
 impl StepStore for CheckpointStore {
+    fn supports_recovery_baselines(&self) -> bool {
+        true
+    }
+
+    fn save_recovery_baseline(
+        &mut self,
+        step: &StepPath,
+        hash: CheckpointHash,
+        facts: FactSet,
+        db: &Db,
+    ) -> Result<(), Diagnostic> {
+        let path = self.owned_path(step)?;
+        if self.owned.contains_key(step.as_str()) || self.aliases.contains_key(step.as_str()) {
+            return Err(recovery_conflict(step));
+        }
+        if let Some(owner) = self.recovery.get_mut(step.as_str()) {
+            if owner.hash != hash {
+                return Err(recovery_conflict(step));
+            }
+            if owner.ready {
+                return Ok(());
+            }
+            if let Some(file) = &owner.file {
+                file.sync_parent()
+                    .map_err(|e| io_error("sync", &path, &e))?;
+                owner.ready = true;
+                return Ok(());
+            }
+        } else {
+            if std::fs::symlink_metadata(&path).is_ok()
+                || std::fs::symlink_metadata(alias_file_of(&self.owned_dir(step)?, step)).is_ok()
+            {
+                return Err(recovery_conflict(step));
+            }
+            self.recovery.insert(
+                step.as_str().to_owned(),
+                RecoveryOwner {
+                    hash,
+                    file: None,
+                    ready: false,
+                },
+            );
+        }
+        match checkpoint::write_noclobber(db, hash, &self.tool, facts, &path) {
+            Ok(written) => {
+                if let Some(owner) = self.recovery.get_mut(step.as_str()) {
+                    owner.file = Some(written.file);
+                    owner.ready = true;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(owner) = self.recovery.get_mut(step.as_str()) {
+                    owner.file = error.published;
+                }
+                Err(error.error.into())
+            }
+        }
+    }
+
+    fn discard_recovery_baseline(
+        &mut self,
+        step: &StepPath,
+        hash: CheckpointHash,
+    ) -> Result<(), Diagnostic> {
+        let path = self.owned_path(step)?;
+        let owner = self
+            .recovery
+            .get(step.as_str())
+            .filter(|owner| owner.hash == hash)
+            .ok_or_else(|| recovery_conflict(step))?;
+        // A pre-publication failure owns no destination, even if another writer now
+        // placed matching bytes there. Ownership is never inferred from contents.
+        if owner.file.is_some() {
+            remove_file(&path)?;
+        }
+        self.recovery.remove(step.as_str());
+        Ok(())
+    }
+
     fn save(
         &mut self,
         step: &StepPath,
@@ -541,6 +674,9 @@ impl StepStore for CheckpointStore {
         facts: FactSet,
         db: &Db,
     ) -> Result<(), Diagnostic> {
+        if self.recovery.contains_key(step.as_str()) {
+            return Err(recovery_conflict(step));
+        }
         let path = self.owned_path(step)?;
         let written = checkpoint::write(db, hash, &self.tool, facts, &path)?;
         self.owned.insert(step.as_str().to_owned(), written.file);
@@ -556,8 +692,15 @@ impl StepStore for CheckpointStore {
         input: &StepPath,
         input_hash: CheckpointHash,
     ) -> Result<bool, Diagnostic> {
+        if self.recovery.contains_key(step.as_str()) {
+            return Err(recovery_conflict(step));
+        }
         // The design must be in this run: a run directory is read alone by a later resume.
-        let (source, source_hash) = if self.owned.contains_key(input.as_str()) {
+        let recovery_input = self
+            .recovery
+            .get(input.as_str())
+            .is_some_and(|owner| owner.ready && owner.hash == input_hash);
+        let (source, source_hash) = if self.owned.contains_key(input.as_str()) || recovery_input {
             (input.clone(), input_hash)
         } else if let Some(a) = self.aliases.get(input.as_str()) {
             (a.source.clone(), a.source_hash)
@@ -586,6 +729,19 @@ impl StepStore for CheckpointStore {
     }
 
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
+        if let Some(owner) = self.recovery.get(step.as_str()) {
+            if owner.hash != hash || !owner.ready {
+                return Err(recovery_conflict(step));
+            }
+            let file = owner.file.as_ref().ok_or_else(|| recovery_conflict(step))?;
+            let r = Reader::open_owned(file)?;
+            check_hash(&r, hash, step)?;
+            return Ok(Loaded {
+                db: Db::from_checkpoint(&r, &section_registry())?,
+                facts: r.facts(),
+                notes: Vec::new(),
+            });
+        }
         if let Some(a) = self.aliases.get(step.as_str()) {
             if a.hash != hash {
                 return Err(wrong_hash(step, a.hash, hash));
@@ -648,6 +804,135 @@ mod tests {
         let mut f = FactSet::new();
         f.insert(Fact::ALL[0]);
         f
+    }
+
+    #[test]
+    fn recovery_ownership_cannot_adopt_matching_foreign_or_ordinary_files() {
+        let mut store = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
+        let path = StepPath::parse("session_recovery.r1").unwrap();
+        let db = design();
+        let h = hash("recovery");
+        store.save(&path, h, facts(), &db).unwrap();
+        let file = store.owned_path(&path).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            store
+                .save_recovery_baseline(&path, h, facts(), &db)
+                .is_err()
+        );
+        assert!(store.discard_recovery_baseline(&path, h).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        store.owned.clear();
+        assert!(
+            store
+                .save_recovery_baseline(&path, h, facts(), &db)
+                .is_err()
+        );
+        assert!(store.discard_recovery_baseline(&path, h).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let source = StepPath::parse("ordinary.source").unwrap();
+        store.save(&source, h, facts(), &db).unwrap();
+        assert!(store.alias(&path, h, &source, h).unwrap());
+        let alias = alias_file_of(&store.owned_dir(&path).unwrap(), &path);
+        let bytes = std::fs::read(&alias).unwrap();
+        assert!(
+            store
+                .save_recovery_baseline(&path, h, facts(), &db)
+                .is_err()
+        );
+        assert!(store.discard_recovery_baseline(&path, h).is_err());
+        assert_eq!(std::fs::read(alias).unwrap(), bytes);
+    }
+
+    #[test]
+    fn recovery_owns_exact_identity_and_protects_ordinary_writes() {
+        let mut store = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
+        let path = StepPath::parse("session_recovery.r1").unwrap();
+        let db = design();
+        let h = hash("recovery");
+        assert!(store.supports_recovery_baselines());
+        store
+            .save_recovery_baseline(&path, h, facts(), &db)
+            .unwrap();
+        let file = store.owned_path(&path).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        store
+            .save_recovery_baseline(&path, h, facts(), &db)
+            .unwrap();
+        assert!(store.save(&path, h, facts(), &db).is_err());
+        assert!(store.alias(&path, h, &path, h).is_err());
+        assert!(
+            store
+                .discard_recovery_baseline(&path, hash("wrong"))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let loaded = store.load(&path, h).unwrap();
+        assert_eq!(insts(&loaded.db), insts(&db));
+        std::fs::remove_file(&file).unwrap();
+        store.discard_recovery_baseline(&path, h).unwrap();
+        assert!(store.recovery.is_empty());
+        assert!(store.discard_recovery_baseline(&path, h).is_err());
+    }
+
+    #[test]
+    fn recovery_retries_a_retained_post_publication_owner_without_rewriting() {
+        let mut store = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
+        let path = StepPath::parse("session_recovery.r1").unwrap();
+        let file = store.owned_path(&path).unwrap();
+        let h = hash("recovery");
+        let written = checkpoint::write_noclobber(&design(), h, &tool(), facts(), &file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        store.recovery.insert(
+            path.as_str().to_owned(),
+            RecoveryOwner {
+                hash: h,
+                file: Some(written.file),
+                ready: false,
+            },
+        );
+        assert!(store.load(&path, h).is_err());
+        // The same ownership state is installed when directory sync fails after publish.
+        store
+            .save_recovery_baseline(&path, h, FactSet::new(), &Db::new())
+            .unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+        assert_eq!(store.load(&path, h).unwrap().facts, facts());
+        assert!(store.recovery[&path.as_str().to_owned()].ready);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_cleanup_failure_retains_one_owner_and_prepublication_failure_owns_no_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut store = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
+        let path = StepPath::parse("session_recovery.r1").unwrap();
+        let h = hash("recovery");
+        let db = design();
+        store
+            .save_recovery_baseline(&path, h, facts(), &db)
+            .unwrap();
+        let dir = store.owned_dir(&path).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.discard_recovery_baseline(&path, h);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = failed.unwrap_err();
+        assert_eq!(error.code().as_str(), "IO0002");
+        assert_eq!(store.recovery.len(), 1);
+        assert!(store.recovery[path.as_str()].file.is_some());
+        store.discard_recovery_baseline(&path, h).unwrap();
+        assert!(store.recovery.is_empty());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.save_recovery_baseline(&path, h, facts(), &db);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.unwrap_err().code().as_str(), "DB0101");
+        assert!(store.recovery[path.as_str()].file.is_none());
+        let file = store.owned_path(&path).unwrap();
+        let foreign = checkpoint::write(&db, h, &tool(), facts(), &file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        store.discard_recovery_baseline(&path, h).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+        drop(foreign);
     }
 
     /// A finished run directory holding the step, written by `tool`.

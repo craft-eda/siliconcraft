@@ -170,6 +170,15 @@ pub fn check_contracts(
     flow: &Flow,
     steps: &[usize],
 ) -> Result<Contracts, Diagnostic> {
+    check_contracts_seeded(reg, flow, steps, FactSet::new())
+}
+
+pub(crate) fn check_contracts_seeded(
+    reg: &Registry,
+    flow: &Flow,
+    steps: &[usize],
+    root: FactSet,
+) -> Result<Contracts, Diagnostic> {
     let n = flow.steps.len();
     let mut needed = vec![false; n];
     for &i in steps {
@@ -181,7 +190,7 @@ pub fn check_contracts(
     let mut out: Vec<Option<FactSet>> = vec![None; n];
     for i in (0..n).filter(|&i| needed[i]) {
         let step = &flow.steps[i];
-        let before = step.input.and_then(|j| out[j]).unwrap_or_default();
+        let before = step.input.and_then(|j| out[j]).unwrap_or(root);
         out[i] = Some(if step.enabled {
             apply(reg, step, before).map_err(|d| explain(reg, flow, i, &d))?
         } else {

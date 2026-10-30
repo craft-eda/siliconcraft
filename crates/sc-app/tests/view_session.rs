@@ -627,7 +627,8 @@ fn failure_case(
         catalog: catalog.clone(),
         probe: probe.clone(),
     };
-    let mut session = session.with_store(Box::new(store));
+    let mut session = session;
+    session.replace_store(Box::new(store)).unwrap();
     let sink = CaptureA {
         catalog: catalog.clone(),
         held: Held::default(),

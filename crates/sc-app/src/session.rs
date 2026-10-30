@@ -30,6 +30,15 @@ use crate::view::{PublicationKind, PublishOutcome, ViewPublisher};
 use sc_view::SessionId;
 use sc_worker::Workers;
 
+mod interactive;
+mod interactive_history;
+pub use interactive::{InteractiveAdmissionError, InteractiveDisposition, InteractiveResult};
+pub use interactive_history::{
+    AcceptedRecord, DEFAULT_MAX_ACCEPTED_COMMANDS, RecordedBuild, ReplayDisposition,
+    ReplayEnvelope, ReplayExecution, SessionHistory, SessionHistoryPolicy, StoredOrigin,
+    UndoBarrier, UndoEvidence,
+};
+
 /// Transient in-process publication status. It never enters deterministic command events.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionViewStatus {
@@ -153,6 +162,7 @@ impl CancelHandle {
 
 /// A command context, a step store and the registry they work with.
 pub struct Session {
+    build: BuildId,
     cancel: Option<CancelHandle>,
     reg: Arc<Registry>,
     ctx: Ctx,
@@ -160,6 +170,10 @@ pub struct Session {
     workers: Arc<Workers>,
     scratch: Scratch,
     views: Option<SessionViews>,
+    accepted: Option<interactive::AcceptedSeed>,
+    interactive: Option<SessionHistory>,
+    recovery: interactive::RecoveryState,
+    failed_checkpoint: Option<sc_db::CommandCheckpoint>,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -201,6 +215,14 @@ struct StepOut {
     output: Option<Value>,
 }
 
+struct CheckedExecution {
+    diags: Vec<SeqDiag>,
+    metrics: Vec<Metric>,
+    backends: BTreeMap<String, String>,
+    failed: bool,
+    output: Option<Value>,
+}
+
 /// The settings of one run: the pool is built once from the global knobs.
 struct RunCx {
     pool: rayon::ThreadPool,
@@ -208,6 +230,7 @@ struct RunCx {
 }
 
 /// The `run.*` settings of one step, read from the knobs the step sees.
+#[derive(Clone, Copy)]
 struct StepCx {
     seed: u64,
     budget: Option<u64>,
@@ -478,9 +501,14 @@ impl Session {
             reg,
             ctx: Ctx::new(Db::new()),
             store: Box::new(CheckpointStore::temp(&build, workers)?),
+            build,
             workers: Arc::new(workers.clone()),
             scratch: Scratch::Temp(None),
             views: None,
+            accepted: Some(interactive::AcceptedSeed::empty()),
+            interactive: None,
+            recovery: interactive::RecoveryState::default(),
+            failed_checkpoint: None,
         })
     }
 
@@ -503,10 +531,24 @@ impl Session {
         }
     }
 
-    /// The same session with another step store.
-    #[must_use]
-    pub fn with_store(self, store: Box<dyn StepStore>) -> Session {
-        Session { store, ..self }
+    /// Installs a store before a persistent Session lifetime starts.
+    /// # Errors
+    /// `APP1112` if persistent history or recovery owns the current store.
+    pub fn replace_store(&mut self, store: Box<dyn StepStore>) -> Result<(), Diagnostic> {
+        if self.interactive.is_some()
+            || self.recovery.retained()
+            || self.failed_checkpoint.is_some()
+        {
+            return Err(Diagnostic::new(
+                codes::SESSION_STORE_LIFETIME,
+                "store replacement is unavailable during a persistent Session lifetime",
+            ));
+        }
+        if let Some(seed) = &mut self.accepted {
+            seed.origin = None;
+        }
+        self.store = store;
+        Ok(())
     }
 
     /// Attach a fresh metadata-enabled publisher and publish the current accepted database.
@@ -733,7 +775,9 @@ impl Session {
         last: Option<usize>,
     ) -> Result<(FactSet, Vec<Diagnostic>), Diagnostic> {
         let Some(j) = flow.steps[i].input else {
+            self.reset_recovery_input();
             self.ctx.db = Db::new();
+            self.accepted = Some(interactive::AcceptedSeed::empty());
             return Ok((FactSet::new(), Vec::new()));
         };
         let want = contract_of(p, flow, j)?;
@@ -759,7 +803,16 @@ impl Session {
                 ),
             ));
         }
+        self.reset_recovery_input();
         self.ctx.db = loaded.db;
+        self.accepted = Some(interactive::AcceptedSeed {
+            facts: loaded.facts,
+            hash: hash_of(p, flow, j)?,
+            origin: Some(StoredOrigin {
+                path: input.as_str().into(),
+                hash: hash_of(p, flow, j)?,
+            }),
+        });
         Ok((loaded.facts, loaded.notes))
     }
 
@@ -778,7 +831,7 @@ impl Session {
     fn marker(&self) -> Marker {
         Marker {
             source: self.ctx.db.source(),
-            epoch: self.ctx.db.snapshot().epoch,
+            epoch: self.ctx.db.command_revision().1,
             hwm: self.ctx.db.high_water(),
             names: self.ctx.db.name_count(),
         }
@@ -793,6 +846,7 @@ impl Session {
         i: usize,
         in_facts: FactSet,
         pass: bool,
+        origin: Option<&StoredOrigin>,
     ) -> Result<(), Diagnostic> {
         let step = &flow.steps[i];
         let facts = if step.enabled {
@@ -812,6 +866,18 @@ impl Session {
             ));
         }
         if pass
+            && let Some(origin) = origin
+            && self.store.alias(
+                &step.path,
+                hash_of(p, flow, i)?,
+                &crate::flow::StepPath::parse(&origin.path)?,
+                origin.hash,
+            )?
+        {
+            self.record_saved_seed(step, hash_of(p, flow, i)?, facts);
+            return Ok(());
+        }
+        if pass
             && let Some(j) = step.input
             && self.store.alias(
                 &step.path,
@@ -820,24 +886,53 @@ impl Session {
                 hash_of(p, flow, j)?,
             )?
         {
+            self.record_saved_seed(step, hash_of(p, flow, i)?, facts);
             return Ok(());
         }
         self.store
-            .save(&step.path, hash_of(p, flow, i)?, facts, &self.ctx.db)
+            .save(&step.path, hash_of(p, flow, i)?, facts, &self.ctx.db)?;
+        self.record_saved_seed(step, hash_of(p, flow, i)?, facts);
+        Ok(())
+    }
+
+    fn record_saved_seed(
+        &mut self,
+        step: &Step,
+        hash: sc_db::checkpoint::CheckpointHash,
+        facts: FactSet,
+    ) {
+        self.accepted = Some(interactive::AcceptedSeed {
+            facts,
+            hash,
+            origin: Some(StoredOrigin {
+                path: step.path.as_str().into(),
+                hash,
+            }),
+        });
     }
 
     /// Puts the input of step `i` back into the database. A command may have committed
     /// before it failed, and a dropped transaction still uses up names and IDs.
     fn restore(&mut self, flow: &Flow, p: &Prepared, i: usize) -> Result<(), Diagnostic> {
         match flow.steps[i].input {
-            None => self.ctx.db = Db::new(),
+            None => {
+                self.ctx.db = Db::new();
+                self.accepted = Some(interactive::AcceptedSeed::empty());
+            }
             Some(j) => {
-                self.ctx.db = self
-                    .store
-                    .load(&flow.steps[j].path, hash_of(p, flow, j)?)?
-                    .db;
+                let loaded = self.store.load(&flow.steps[j].path, hash_of(p, flow, j)?)?;
+                self.accepted = Some(interactive::AcceptedSeed {
+                    facts: loaded.facts,
+                    hash: hash_of(p, flow, j)?,
+                    origin: Some(StoredOrigin {
+                        path: flow.steps[j].path.as_str().into(),
+                        hash: hash_of(p, flow, j)?,
+                    }),
+                });
+                self.ctx.db = loaded.db;
             }
         }
+        self.reset_recovery_input();
         if let Some(views) = &mut self.views {
             views.source_changed(&mut self.ctx.db);
             views.publish(&self.ctx.db, PublicationKind::Restored);
@@ -891,6 +986,64 @@ impl Session {
             views.source_changed(&mut self.ctx.db);
             views.publish(&self.ctx.db, PublicationKind::InputReset);
         }
+        let mut result = self.checked_execution(
+            cx,
+            flow,
+            p,
+            k,
+            i,
+            in_facts,
+            notes,
+            knobs,
+            scx,
+            &scratch_dir,
+            None,
+        );
+        if result.failed {
+            if let Err(d) = self.restore(flow, p, i) {
+                self.accepted = None;
+                push_late(&mut result.diags, d, path);
+                if let Some(views) = &mut self.views {
+                    views.invalidate();
+                }
+            }
+            result.output = None;
+        } else {
+            if let Some(views) = &mut self.views {
+                views.publish(&self.ctx.db, PublicationKind::Accepted);
+            }
+            let _ = std::fs::remove_dir_all(&scratch_dir);
+        }
+        out_of(
+            step,
+            result.diags,
+            result.metrics,
+            result.backends,
+            result.failed,
+            result.output,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared checked step body, with boundary owned by the caller"
+    )]
+    fn checked_execution(
+        &mut self,
+        cx: &RunCx,
+        flow: &Flow,
+        p: &Prepared,
+        k: usize,
+        i: usize,
+        in_facts: FactSet,
+        notes: Vec<Diagnostic>,
+        knobs: KnobValues,
+        scx: StepCx,
+        scratch_dir: &Path,
+        origin: Option<&StoredOrigin>,
+    ) -> CheckedExecution {
+        let step = &flow.steps[i];
+        let path = step.path.as_str();
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
         let job = Job::new(scx.budget);
         if let Some(c) = &self.cancel {
@@ -903,7 +1056,7 @@ impl Session {
             seed: scx.seed,
             hermetic: cx.hermetic,
             workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
-            scratch: Some(scratch_dir.clone()),
+            scratch: Some(scratch_dir.to_path_buf()),
             ..Env::default()
         };
         for n in notes {
@@ -936,27 +1089,17 @@ impl Session {
             .collect();
         failed |= diags.iter().any(|x| x.2.severity() == Severity::Error);
         let pass = before.is_some_and(|b| b.same_as(&self.marker()));
-        if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass) {
+        if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass, origin) {
             push_late(&mut diags, d, path);
             failed = true;
         }
-        if failed {
-            if let Err(d) = self.restore(flow, p, i) {
-                push_late(&mut diags, d, path);
-                if let Some(views) = &mut self.views {
-                    views.invalidate();
-                }
-            }
-            output = None;
-        } else if let Some(views) = &mut self.views {
-            views.publish(&self.ctx.db, PublicationKind::Accepted);
+        CheckedExecution {
+            diags,
+            metrics,
+            backends,
+            failed,
+            output,
         }
-        if !failed {
-            // The folder is only scratch; a failed step keeps it for debugging. A folder that
-            // cannot be removed is left, and the next run of the step removes it.
-            let _ = std::fs::remove_dir_all(&scratch_dir);
-        }
-        out_of(step, diags, metrics, backends, failed, output)
     }
 }
 

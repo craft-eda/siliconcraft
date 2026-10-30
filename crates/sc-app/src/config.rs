@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::json::canonical_bytes;
 use sc_api::knob::{KnobValue, KnobValues};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::buildid::BuildId;
@@ -26,7 +26,7 @@ use sc_db::checkpoint::{CheckpointHash, StepKey};
 use sc_worker::Workers;
 
 /// The tuple that, with the inputs, knobs and seed, fixes the deterministic outputs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Identity {
     /// The tool version, the build id.
     pub tool: String,
@@ -424,6 +424,16 @@ pub fn step_hashes(
     res: &Resolution,
     needed: &[usize],
 ) -> Result<StepHashes, Diagnostic> {
+    step_hashes_seeded(reg, flow, res, needed, CheckpointHash::root(b"empty"))
+}
+
+pub(crate) fn step_hashes_seeded(
+    reg: &Registry,
+    flow: &Flow,
+    res: &Resolution,
+    needed: &[usize],
+    root: CheckpointHash,
+) -> Result<StepHashes, Diagnostic> {
     let n = flow.steps.len();
     let mut marked = vec![false; n];
     for &i in needed {
@@ -445,7 +455,7 @@ pub fn step_hashes(
         let step = &flow.steps[i];
         let input = match step.input {
             Some(p) => out.hashes[p].unwrap_or_else(|| CheckpointHash::root(b"empty")),
-            None => CheckpointHash::root(b"empty"),
+            None => root,
         };
         if !step.enabled {
             out.hashes[i] = Some(input);
