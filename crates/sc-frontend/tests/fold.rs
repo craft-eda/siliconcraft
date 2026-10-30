@@ -624,6 +624,86 @@ fn a_write_guarded_by_a_loop_net_that_stores_the_same_value_is_no_loop() {
     }
 }
 
+/// A request register whose low field is rewritten under a valid that depends on its high
+/// field:
+///
+/// ```text
+/// always_comb begin r = d; if (valid) r[1:0] = ~d[1:0]; end   // (`hi_too`: r[3:0])
+/// assign stall = (r[3:2] == 2'b01) & x;
+/// assign valid = x & ~stall;
+/// assign y = valid;
+/// ```
+///
+/// The merge of the `if` is one `mux` on `valid` over the whole of `r`; with `hi_too` false
+/// the high field has the same bits in both arms, so no bit of it depends on `valid`.
+fn merged_field(hi_too: bool) -> Exchange {
+    use sc_frontend::exchange::model::Expr;
+    let mut b = ExBuilder::new();
+    let (t1, t2, t4) = (b.bits(1, false, false), b.bits(2, false, false), b.bits(4, false, false));
+    let mut m = b.module("core");
+    let d = m.input("d", t4);
+    let x = m.input("x", t1);
+    let y = m.output("y", t1);
+    let r = m.var("r", VarKind::Variable, t4);
+    let stall = m.var("stall", VarKind::Wire, t1);
+    let valid = m.var("valid", VarKind::Wire, t1);
+    let member = |m: &mut ModBuilder<'_>, base: u32, lo: u32, width: u32, ty: u32| {
+        m.expr(Expr::Member { base, lo, width, ty, span: span() })
+    };
+    let (lr, rd) = (m.refv(r), m.refv(d));
+    let first = m.stmt_assign(lr, rd, false);
+    let (width, ty) = if hi_too { (4, t4) } else { (2, t2) };
+    let (lr, rd) = (m.refv(r), m.refv(d));
+    let lhs = member(&mut m, lr, 0, width, ty);
+    let src = member(&mut m, rd, 0, width, ty);
+    let inv = m.unary(UnaryOp::Not, src);
+    let write = m.stmt_assign(lhs, inv, false);
+    let rv = m.refv(valid);
+    let guarded = m.stmt_if(rv, write, None);
+    let body = m.stmt_block(&[first, guarded]);
+    m.proc_comb(body);
+    let rr = m.refv(r);
+    let hi = member(&mut m, rr, 2, 2, t2);
+    let one = m.konst(t2, "1");
+    let is_one = m.binary(BinOp::Eq, hi, one);
+    let rx = m.refv(x);
+    let both = m.binary(BinOp::And, is_one, rx);
+    let ls = m.refv(stall);
+    m.assign(ls, both);
+    let (rx, rs) = (m.refv(x), m.refv(stall));
+    let ns = m.unary(UnaryOp::Not, rs);
+    let v = m.binary(BinOp::And, rx, ns);
+    let lv = m.refv(valid);
+    m.assign(lv, v);
+    let (ly, rv) = (m.refv(y), m.refv(valid));
+    m.assign(ly, rv);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn a_field_that_a_guarded_write_leaves_alone_does_not_depend_on_the_guard() {
+    let (ir, text, codes) = lowered(&merged_field(false));
+    assert_eq!(codes, Vec::<String>::new(), "{text}");
+    // `r[3:2] = d[3:2]`, so `y = x & !(d[3:2] == 1)`.
+    for d in 0..16u128 {
+        for x in 0..2u128 {
+            let want = u128::from(x == 1 && (d >> 2) & 3 != 1);
+            assert_eq!(
+                outputs(&ir, &[("d", d), ("x", x)]),
+                [("y".to_owned(), want)],
+                "d {d} x {x}\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_field_that_a_guarded_write_changes_and_the_guard_reads_is_a_loop() {
+    let (_, text, codes) = lowered(&merged_field(true));
+    assert_eq!(codes, vec!["WRD0104".to_owned()], "{text}");
+}
+
 #[test]
 fn a_write_guarded_by_a_loop_net_that_stores_another_constant_is_a_loop() {
     for (t, f) in [("0", "1"), ("1", "0"), ("c", "0"), ("0", "c")] {
