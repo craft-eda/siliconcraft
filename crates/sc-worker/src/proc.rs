@@ -9,11 +9,15 @@
 //! before it runs the real tool). The tree of a process is therefore found through the
 //! parent links, not through the group: the children of a process are read from
 //! `/proc/<pid>/task/<tid>/children`, and from a scan of `/proc` where the kernel does not
-//! offer that file. Processes of the tree are frozen with `SIGSTOP` before they are killed,
-//! so none can start another process while the tree is being killed. A process whose parent
-//! has already exited is no longer in the tree; the group kill still reaches it if it stayed
-//! in the group. The workspace forbids `unsafe`, so the child cannot be put in a session of
-//! its own (that needs a call between `fork` and `exec`).
+//! offer that file. Every process seen in the tree at a sample (and at the start) is held
+//! through a pidfd. A kill freezes the held processes with `SIGSTOP`, so none can start
+//! another process, then sends `SIGKILL` through the pidfds and to the group. The pidfds
+//! survive the exit of the parent, which reparents its children out of the tree, and they
+//! cannot name a process that reused a pid. A helper that is born and loses its parent
+//! between two samples is not held: it dies only if it stayed in the group. The workspace
+//! forbids `unsafe`, so the child cannot be put in a session of its own (that needs a call
+//! between `fork` and `exec`), and a subreaper would take the statuses of other children
+//! of the program.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -49,6 +53,8 @@ const FREEZE_ROUNDS: usize = 8;
 pub struct Process {
     child: Child,
     ended: bool,
+    /// The processes of the tree seen so far, by pid and pidfd.
+    held: Vec<(i32, OwnedFd)>,
 }
 
 impl Process {
@@ -81,6 +87,7 @@ impl Process {
         Ok(Process {
             child,
             ended: false,
+            held: Vec::new(),
         })
     }
 
@@ -96,30 +103,57 @@ impl Process {
         self.ended = true;
     }
 
-    /// Freezes the tree until it is stable, then kills every process in it, then the group.
-    /// The child must not be reaped yet, so its pid cannot belong to anyone else.
-    fn kill_tree(&self) {
+    /// Reads the tree of the child and holds a pidfd for each process not held yet. Returns
+    /// the pids of the tree as read now.
+    fn track(&mut self) -> Vec<i32> {
+        let Some(pid) = self.pid() else {
+            return Vec::new();
+        };
+        let tree = process_tree(pid.as_raw_nonzero().get());
+        for p in &tree {
+            if self.held.iter().any(|(q, _)| q == p) {
+                continue;
+            }
+            if let Some(raw) = Pid::from_raw(*p)
+                && let Ok(fd) =
+                    rustix::process::pidfd_open(raw, rustix::process::PidfdFlags::empty())
+            {
+                self.held.push((*p, fd));
+            }
+        }
+        tree
+    }
+
+    /// Sends `sig` through the pidfd of every held process and forgets those that are gone.
+    fn signal_held(&mut self, sig: Signal) {
+        self.held.retain(|(_, fd)| {
+            !matches!(
+                rustix::process::pidfd_send_signal(fd, sig),
+                Err(rustix::io::Errno::SRCH)
+            )
+        });
+    }
+
+    /// Freezes the held processes until no new one shows up, then kills them and the group.
+    /// The child must not be reaped yet, so the group id cannot belong to anyone else.
+    fn kill_tree(&mut self) {
         let Some(pid) = self.pid() else { return };
-        let root = pid.as_raw_nonzero().get();
         let mut frozen: Vec<i32> = Vec::new();
         for _ in 0..FREEZE_ROUNDS {
-            let now = process_tree(root);
-            let new: Vec<i32> = now
-                .iter()
-                .copied()
-                .filter(|p| !frozen.contains(p))
-                .collect();
-            if new.is_empty() {
+            self.track();
+            let mut any = false;
+            for (p, fd) in &self.held {
+                if !frozen.contains(p) {
+                    any = true;
+                    let _ = rustix::process::pidfd_send_signal(fd, Signal::STOP);
+                    frozen.push(*p);
+                }
+            }
+            if !any {
                 break;
             }
-            for p in &new {
-                signal(*p, Signal::STOP);
-            }
-            frozen.extend(new);
         }
-        for p in &frozen {
-            signal(*p, Signal::KILL);
-        }
+        self.signal_held(Signal::KILL);
         let _ = rustix::process::kill_process_group(pid, Signal::KILL);
     }
 
@@ -145,12 +179,6 @@ impl Drop for Process {
     }
 }
 
-fn signal(pid: i32, sig: Signal) {
-    if let Some(p) = Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(p, sig);
-    }
-}
-
 /// The limits [`watch`] enforces.
 #[derive(Clone, Copy, Debug)]
 pub struct Watch<'a> {
@@ -160,8 +188,11 @@ pub struct Watch<'a> {
     pub wall: Duration,
     /// The cap on the sum of the resident sets of the process tree, in bytes, or `None`.
     pub memory_bytes: Option<u64>,
-    /// Kill what the child left behind when it exits by itself: its tree and its group.
-    /// The kill comes before the child is reaped, so its pid cannot have been reused.
+    /// Kill what the child left behind when it exits by itself: the processes of its tree
+    /// that were seen at a sample (the tree is read every [`MEMORY_POLL`], with or without a
+    /// memory cap, while this is set), and its group. A helper that was born and lost its
+    /// parent between two samples is reached only through the group. The kill comes before
+    /// the child is reaped, so the group id cannot have been reused.
     pub kill_leftovers: bool,
 }
 
@@ -223,15 +254,18 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
             p.kill();
             break Watched::TimedOut;
         }
-        if let (Some(cap), Some(pid)) = (w.memory_bytes, p.pid())
+        if (w.memory_bytes.is_some() || w.kill_leftovers)
             && last_sample.is_none_or(|t| t.elapsed() >= MEMORY_POLL)
         {
             last_sample = Some(std::time::Instant::now());
-            let rss = tree_rss(pid.as_raw_nonzero().get());
-            peak = Some(peak.map_or(rss, |q| q.max(rss)));
-            if rss > cap {
-                p.kill();
-                break Watched::OverMemory;
+            let tree = p.track();
+            if let Some(cap) = w.memory_bytes {
+                let rss = rss_of(&tree);
+                peak = Some(peak.map_or(rss, |q| q.max(rss)));
+                if rss > cap {
+                    p.kill();
+                    break Watched::OverMemory;
+                }
             }
         }
         std::thread::sleep(POLL);
@@ -242,11 +276,10 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
     })
 }
 
-/// The sum of the resident sets, in bytes, of `root` and every process below it.
-fn tree_rss(root: i32) -> u64 {
+/// The sum of the resident sets, in bytes, of the processes `pids`.
+fn rss_of(pids: &[i32]) -> u64 {
     let page = rustix::param::page_size() as u64;
-    process_tree(root)
-        .into_iter()
+    pids.iter()
         .filter_map(|pid| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             parse_stat(&stat).map(|s| s.rss_pages.saturating_mul(page))
@@ -363,7 +396,7 @@ fn parse_stat(stat: &str) -> Option<Stat> {
 /// never fills memory or disk: the thread keeps at most the cap and drops the rest.
 #[derive(Debug)]
 pub struct Collector {
-    thread: JoinHandle<(Vec<u8>, bool)>,
+    thread: Option<JoinHandle<(Vec<u8>, bool)>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -413,7 +446,10 @@ pub fn capture(cap: usize) -> std::io::Result<(File, Collector)> {
     });
     Ok((
         File::from(OwnedFd::from(writer)),
-        Collector { thread, stop },
+        Collector {
+            thread: Some(thread),
+            stop,
+        },
     ))
 }
 
@@ -421,9 +457,19 @@ impl Collector {
     /// Waits for the end of the stream (or, once the process has ended, for the data that is
     /// already in the pipe) and returns the bytes kept and whether more was written.
     #[must_use]
-    pub fn finish(self) -> (Vec<u8>, bool) {
+    pub fn finish(mut self) -> (Vec<u8>, bool) {
         self.stop.store(true, Ordering::Release);
-        self.thread.join().unwrap_or_default()
+        self.thread
+            .take()
+            .map_or_else(Default::default, |t| t.join().unwrap_or_default())
+    }
+}
+
+impl Drop for Collector {
+    /// Stops the reader thread, so a caller that leaves early (an error from [`watch`]) does
+    /// not leave it polling a pipe.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
 
@@ -453,7 +499,7 @@ mod tests {
     #[test]
     fn own_tree_has_resident_memory() {
         let me = rustix::process::getpid().as_raw_nonzero().get();
-        assert!(tree_rss(me) > 0);
+        assert!(rss_of(&process_tree(me)) > 0);
         assert!(process_tree(me).contains(&me));
         assert!(tree_by_scan(me).contains(&me));
     }
@@ -663,7 +709,7 @@ mod tests {
                 assert!(gone(kid), "the leftover child was not killed");
             } else {
                 assert!(alive(kid), "the leftover child was killed");
-                signal(kid, Signal::KILL);
+                let _ = rustix::process::kill_process(Pid::from_raw(kid).unwrap(), Signal::KILL);
             }
         }
     }
@@ -701,6 +747,55 @@ mod tests {
         let (kept, truncated) = c.finish();
         assert_eq!(kept, b"aaaaaaaaaa");
         assert!(truncated);
+    }
+
+    #[test]
+    fn dropping_the_collector_stops_its_thread() {
+        let (_w, c) = capture(10).unwrap();
+        // The writer stays open, so the thread would poll for ever without the stop flag.
+        let flag = Arc::clone(&c.stop);
+        drop(c);
+        assert!(flag.load(Ordering::Acquire));
+        // The thread has let go of its clone of the flag once it has ended.
+        for _ in 0..400 {
+            if Arc::strong_count(&flag) == 1 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the reader thread is still running");
+    }
+
+    #[test]
+    fn a_helper_in_another_group_dies_when_the_leader_has_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = Job::default();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let helper = dir.path().join("helper.sh");
+        std::fs::write(
+            &helper,
+            format!("#!/bin/sh\nexport PATH='{path}'\nsleep 120\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The leader starts the helper in a group of its own, lets a few samples go by,
+        // and exits without waiting for it.
+        let body = format!(
+            "bash -c 'set -m; {} & echo $! > {}; sleep 1'",
+            helper.display(),
+            dir.path().join("helper.pid").display()
+        );
+        let mut p = start(dir.path(), &body);
+        let w = Watch {
+            kill_leftovers: true,
+            ..limits(&job, None)
+        };
+        let r = watch(&mut p, &w).unwrap();
+        assert!(matches!(r.ended, Watched::Exited(_)), "{:?}", r.ended);
+        assert!(
+            gone(read_pid(&dir.path().join("helper.pid"))),
+            "the helper outlived its leader"
+        );
     }
 
     #[test]

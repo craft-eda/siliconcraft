@@ -15,8 +15,8 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - The worker starts with a cleared environment plus `LC_ALL=C` and `TZ=UTC`, in its own process group and in the job directory.
 - Budgets are semantic and placed by the exchange. Running out of one is `Outcome::Exhausted`, not an error. This crate never invents a budget.
 - The hang guard is wall-clock time and non-semantic. It fails the step (`WRK0103`) and never reaches a result.
-- Cancellation is polled. A cancelled job kills the process group and returns `KRN0003`.
-- `proc.rs` is the one place that starts and watches a child: `Process` (own process group, the tree below it found by parent links and killed frozen-then-`SIGKILL`, also on drop), `watch` (wall limit, memory cap over the tree sampled every `MEMORY_POLL`, cancellation) and `capture` (a pipe whose reader keeps at most a cap). `run.rs` and the equivalence `Runner` in `sc-app` both use it; `pin::digest_file` is the shared digest check. Nothing here may use `unsafe`, so a child cannot be put in a session of its own.
+- Cancellation is polled. A cancelled job freezes and kills the process tree (the processes seen at a sample, through pidfds) and the process group, and returns `KRN0003`.
+- `proc.rs` is the one place that starts and watches a child: `Process` (own process group; the tree below it is found by parent links, held through pidfds and killed frozen-then-`SIGKILL`, also on drop; a helper born and orphaned between two samples escapes unless it is in the group), `watch` (wall limit, memory cap over the tree sampled every `MEMORY_POLL`, cancellation) and `capture` (a pipe whose reader keeps at most a cap). `run.rs` and the equivalence `Runner` in `sc-app` both use it; `pin::digest_file` is the shared digest check. Nothing here may use `unsafe`, so a child cannot be put in a session of its own.
 - Names of workers, tasks, files and outputs use only `A-Za-z0-9._-` and are not `.` or `..`.
 
 ## Recurring mistakes
