@@ -1061,7 +1061,18 @@ fn generate_instance_names_are_unique() {
     let ex = fixture("gen_instances");
     let top = ex.modules.last().expect("modules");
     let names: Vec<&str> = top.insts.iter().map(|i| i.name.as_str()).collect();
-    for want in ["g[0].u", "g[1].u", "genblk2[0].u", "genblk2[1].u", "cond.u"] {
+    for want in [
+        "g[0].u",
+        "g[1].u",
+        "genblk2[0].u",
+        "genblk2[1].u",
+        "cond.u",
+        "genblk4.u",
+        "outer.a\\.b",
+        "outer.a.b",
+        "outer.a.deep.u",
+        "top",
+    ] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
     let mut sorted = names.clone();

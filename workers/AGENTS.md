@@ -4,7 +4,7 @@
 
 Worker binaries: pinned programs that run as separate processes, one job each, built by nix. Not Cargo crates. `slang/` is the slang worker: C++20 against slang v12.1 (`nix/slang.nix`), it reads a request bundle and writes a slang exchange (`crates/sc-frontend/src/exchange/format.md`).
 
-- Build: `nix build .#sc-slang-worker`. `nix build .#sc-workers` writes the manifest `workers.json` (path, version, blake3) that `sc_worker::Workers::from_manifest` reads. `nix develop .#synth` is the default shell plus `SC_WORKERS`.
+- Build: `nix build .#sc-slang-worker`. `nix build .#sc-workers` writes the manifest `workers.json` (path, version, blake3) that `sc_worker::Workers::from_manifest` reads. `nix develop .#synth` is the default shell plus `SC_WORKERS`, the RTL inputs, the equivalence tools, and `SC_YOSYS` and `SC_RIC3` for the sign-off of our own netlists.
 - `cargo xtask ci` never builds or runs a worker. `cargo xtask frontend record|check|corpus` need `.#synth`.
 - `slang/VERSION` is one line, `slang-<12-hex> worker-<n>`. It is compiled in, is the `slang` field of every exchange and the `version` of the manifest.
 - `slang/kinds-list.txt` is `sc-slang-worker --list-kinds` (every slang kind the worker classifies, sorted). `slang/kinds.tsv` maps each line to a construct of `sc_frontend::CONSTRUCTS` and says whether exchange version 1 carries it (`yes`) or sends a construct record (`no`). `slang/src/kinds.inc` is generated from it by `cargo xtask frontend kinds`.

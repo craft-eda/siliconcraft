@@ -3487,10 +3487,10 @@ void Emitter::emitInstance(const InstanceSymbol& inst, const std::string& prefix
     w.beginObject();
     w.key("name");
     {
-        auto n = instName_.find(&inst);
-        // The name is unique in the module: the path of the generate blocks leads it, as it
-        // leads the name of a variable.
-        w.str(prefix + (n == instName_.end() ? std::string(inst.name) : n->second));
+        auto n = instEsc_.find(&inst);
+        // The name is unique in the module: the path of the generate blocks leads it and the
+        // name is escaped, as the name of a variable is.
+        w.str(prefix + (n == instEsc_.end() ? escName(inst.name) : n->second));
     }
     w.key("module");
     w.u64(it->second);
@@ -3634,7 +3634,7 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u, const std::strin
     JsonWriter w;
     w.beginObject();
     w.key("name");
-    w.str(prefix + std::string(u.name));
+    w.str(prefix + escName(u.name));
     w.key("module");
     w.null();
     w.key("library_cell");
