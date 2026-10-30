@@ -18,9 +18,9 @@
 //! - an instance of a module is an instance (or, flattened, the module inlined under the path
 //!   of the instance names joined with `/`).
 //!
-//! The ports of a module are read in the order of their first appearance by name, the bits of a
-//! name ascending, so the position of a pin of an instance is the one of the Bit IR the writer
-//! started from. Nets are followed lazily from their readers with an explicit stack, so the
+//! The ports of a module are read in the order of the Bit IR module of the same name when it is
+//! at hand ([`check_netlist`]), else in the order of their first appearance by name with the bits
+//! of a name ascending, so the position of a pin of an instance is the one of the Bit IR. Nets are followed lazily from their readers with an explicit stack, so the
 //! import costs time linear in the size of the design and needs no recursion for a deep cone.
 //! The sources that the logic reads (flop outputs, outputs of cells kept as they are and of
 //! instances) are placeholders that one call to `resolve_placeholders` replaces at the end.
@@ -35,11 +35,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, SetReset};
+use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
 use sc_check::{CHK0001, CHK0002, CHK0101, CheckOpts, Cut, CutPoint, SeqPin, check_comb, comb_cut};
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
-use sc_db::library::{FnVar, Function, Master, PinDirection, SeqKind};
+use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
 use sc_db::{Design, LibSet, MasterRef, PortDir};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
@@ -48,52 +48,85 @@ use super::netlist::{TriShape, split_selectors, tri_shape};
 use super::seq::{
     FlopShape, GateShape, LatchShape, Level, Load, flop_shape, gate_shape, latch_shape,
 };
-use crate::codes::{SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519};
-use crate::matchlib::{SeqCell, q_pin_of};
+use crate::codes::{
+    SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
+    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529,
+};
+use crate::matchlib::{SeqCell, comb_function, comb_pins, q_pin_of};
 
 type Res<T> = Result<T, Diagnostic>;
 
 // ---- what a cell is ----------------------------------------------------------------------------
 
-/// The function of a combinational cell: the output pin and the pins of the variables.
+/// The function of a combinational cell: the output pin, the pins of the variables and the
+/// truth table.
 struct CombFn {
     out: u16,
     vars: Vec<u16>,
-    f: Function,
+    bits: u64,
 }
 
+/// Reads a cell as a gate exactly when `matchlib::comb_function` does: one signal output that
+/// is not three-state, a truth table of 1 to 6 variables, every signal input a variable, no
+/// signal inout pin.
 fn comb_fn(m: &Master) -> Result<CombFn, String> {
-    let (out, pin) = m
+    if comb_function(m).is_none() {
+        return Err(not_a_gate(m));
+    }
+    let (out, vars) = comb_pins(m).ok_or("its function reads a state variable")?;
+    let Some(Function::TruthTable { bits, .. }) = &m.pins[usize::from(out)].function else {
+        return Err("its output function is not a truth table".to_owned());
+    };
+    Ok(CombFn {
+        out,
+        vars,
+        bits: *bits,
+    })
+}
+
+/// Why `comb_function` refuses a cell.
+fn not_a_gate(m: &Master) -> String {
+    if m.pins
+        .iter()
+        .any(|p| p.direction == PinDirection::Inout && p.use_ == PinUse::Signal)
+    {
+        return "it has a signal inout pin".to_owned();
+    }
+    let outs: Vec<_> = m
         .pins
         .iter()
-        .enumerate()
-        .find(|(_, p)| p.direction == PinDirection::Output)
-        .ok_or("it has no output pin")?;
-    let f = pin
-        .function
-        .clone()
-        .ok_or("its output pin has no function")?;
-    let vars = match &f {
-        Function::TruthTable { vars, .. } => vars,
-        Function::Aig(a) => &a.vars,
+        .filter(|p| p.direction == PinDirection::Output)
+        .collect();
+    let Some(out) = outs.first() else {
+        return "it has no output pin".to_owned();
     };
-    let vars = vars
-        .iter()
-        .map(|v| match v {
-            FnVar::Pin(p) => Ok(*p),
-            FnVar::State(_) => Err("its function reads a state variable"),
-        })
-        .collect::<Result<Vec<u16>, _>>()?;
-    if let Function::TruthTable { .. } = &f
-        && vars.len() > 6
-    {
-        return Err(format!(
-            "its function has {} variables, more than 6",
-            vars.len()
-        ));
+    if outs.len() > 1 {
+        return format!("it has {} output pins, and a gate has one", outs.len());
     }
-    let out = u16::try_from(out).map_err(|_| "its output pin index is too large")?;
-    Ok(CombFn { out, vars, f })
+    if out.three_state.is_some() {
+        return "its output is three-state".to_owned();
+    }
+    if out.use_ != PinUse::Signal {
+        return "its output pin is not a signal".to_owned();
+    }
+    let Some(Function::TruthTable { vars, .. }) = &out.function else {
+        return "its output pin has no function that is a truth table".to_owned();
+    };
+    if !(1..=6).contains(&vars.len()) {
+        return format!("its function has {} variables, outside 1 to 6", vars.len());
+    }
+    let signal_inputs = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+        .count();
+    if signal_inputs != vars.len() {
+        return format!(
+            "it has {signal_inputs} signal input pins, and its function reads {}",
+            vars.len()
+        );
+    }
+    "its function reads a state variable or a pin that is not an input".to_owned()
 }
 
 /// A flop, latch or clock gate cell as the import reads it.
@@ -205,17 +238,15 @@ fn roots(d: &Design, ix: &Index) -> Vec<String> {
 // ---- the import --------------------------------------------------------------------------------
 
 struct GateDef {
-    cell: LibCellId,
-    f: Arc<Result<CombFn, String>>,
-    ins: Vec<Option<NetId>>,
-    name: String,
+    f: Arc<CombFn>,
+    ins: Vec<NetId>,
 }
 
 struct SeqWork {
     name: String,
     inst: String,
     cell: LibCellId,
-    shape: Arc<Result<SeqShape, String>>,
+    shape: Arc<SeqShape>,
     nets: Vec<Option<NetId>>,
     q: Option<NodeId>,
 }
@@ -260,14 +291,56 @@ struct Inlined {
     outputs: Vec<((String, Option<i32>), Lit)>,
 }
 
+/// What the Bit IR knows about a module and the import must not guess: the names of the cells
+/// kept as they are (a cell of the RTL can be called `g0`, `x_tri` or `sync_reg[0]`) and the
+/// order of the ports (the position of an instance pin).
+struct ModHint {
+    fixed: BTreeSet<String>,
+    ports: Vec<(String, u32, BitPortDir)>,
+}
+
+/// The hints of the Bit IR a netlist was written from, by module name.
+#[derive(Default)]
+struct Hints {
+    modules: BTreeMap<String, ModHint>,
+}
+
+impl Hints {
+    fn new(ir: &BitIr) -> Hints {
+        let mut modules = BTreeMap::new();
+        for m in ir.modules() {
+            let fixed = ir
+                .cells_of(m)
+                .into_iter()
+                .filter(|&c| ir.cell_kind(c) == CellKind::Fixed)
+                .map(|c| ir.str(ir.cell_name(c)).to_owned())
+                .collect();
+            let ports = port_list(ir, m);
+            modules.insert(ir.module_name(m).to_owned(), ModHint { fixed, ports });
+        }
+        Hints { modules }
+    }
+}
+
+fn port_list(ir: &BitIr, m: BModuleId) -> Vec<(String, u32, BitPortDir)> {
+    ir.ports_of(m)
+        .into_iter()
+        .map(|p| {
+            let i = ir.port_info(p);
+            (ir.str(i.name).to_owned(), i.bit, i.dir)
+        })
+        .collect()
+}
+
 struct Imp<'a> {
+    hints: Option<&'a Hints>,
     d: &'a Design,
     libs: &'a LibSet,
     ix: Index,
     flatten: bool,
     ir: BitIr,
-    combs: BTreeMap<u32, Arc<Result<CombFn, String>>>,
-    seqs: BTreeMap<u32, Arc<Result<SeqShape, String>>>,
+    combs: BTreeMap<u32, Result<Arc<CombFn>, String>>,
+    seqs: BTreeMap<u32, Result<Arc<SeqShape>, String>>,
     tris: BTreeMap<u32, Option<TriShape>>,
     ports: BTreeMap<u32, Arc<Vec<PortRow>>>,
     built: BTreeMap<u32, BModuleId>,
@@ -287,18 +360,24 @@ struct Imp<'a> {
 ///
 /// # Errors
 /// `SYN0514` for a cell that cannot be read, `SYN0515` for a net, pin or port with no driver,
-/// `SYN0516` for a net with several drivers, `SYN0517` for a combinational loop, `SYN0519` for
-/// a construct the Bit IR cannot hold, `SYN0507` when the design holds no library set, and the
-/// errors of the Bit IR builders (`BIT0002` at the node limit).
+/// `SYN0516` for a net with several drivers (a constant net included), `SYN0517` for a
+/// combinational loop, `SYN0519` to `SYN0525` for a construct the Bit IR cannot hold, `SYN0507`
+/// when the design holds no library set, and the errors of the Bit IR builders (`BIT0002` at the
+/// node limit).
 pub fn import(
     d: &Design,
     top: ModuleId,
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
-    import_one(d, top, flatten).map_err(|e| vec![e])
+    import_one(d, top, flatten, None).map_err(|e| vec![e])
 }
 
-fn import_one(d: &Design, top: ModuleId, flatten: bool) -> Res<(BitIr, BModuleId)> {
+fn import_one(
+    d: &Design,
+    top: ModuleId,
+    flatten: bool,
+    hints: Option<&Hints>,
+) -> Res<(BitIr, BModuleId)> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
             SYN0507,
@@ -306,6 +385,7 @@ fn import_one(d: &Design, top: ModuleId, flatten: bool) -> Res<(BitIr, BModuleId
         ));
     };
     let mut imp = Imp {
+        hints,
         d,
         libs,
         ix: Index::new(d),
@@ -361,7 +441,7 @@ impl Imp<'_> {
                 None => 0,
                 Some(b) => u32::try_from(b).map_err(|_| {
                     Diagnostic::new(
-                        SYN0519,
+                        SYN0520,
                         format!(
                             "module {}: port {name}[{b}] has a negative bit index",
                             self.mname(dm)
@@ -382,7 +462,27 @@ impl Imp<'_> {
                 },
             ));
         }
-        rows.sort_by_key(|(first, r)| (*first, r.bit_u32));
+        // The order of the Bit IR the netlist was written from, when it is known; else the
+        // order of the first appearance of the name and ascending bits.
+        let hint_pos: Option<BTreeMap<(String, u32, bool), usize>> = self
+            .hints
+            .and_then(|h| h.modules.get(&self.mname(dm)))
+            .map(|m| {
+                m.ports
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, b, dir))| ((n.clone(), *b, *dir == BitPortDir::In), i))
+                    .collect()
+            });
+        rows.sort_by_key(|(first, r)| {
+            let key = (r.name.clone(), r.bit_u32, r.dir == PortDir::Input);
+            let at = hint_pos
+                .as_ref()
+                .and_then(|h| h.get(&key))
+                .copied()
+                .unwrap_or(usize::MAX);
+            (at, *first, r.bit_u32)
+        });
         let rows = Arc::new(rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
         self.ports.insert(dm.raw(), Arc::clone(&rows));
         Ok(rows)
@@ -404,6 +504,17 @@ impl Imp<'_> {
     }
 
     fn set_driver(&self, sc: &mut Scope, net: NetId, lit: Option<Lit>, what: String) -> Res<()> {
+        if let Some(v) = self.d.nets.constant_of(net) {
+            return Err(Diagnostic::new(
+                SYN0516,
+                format!(
+                    "module {}: net {} is tied to {} and is driven by {what}",
+                    sc.module,
+                    self.net_text(net),
+                    u8::from(v)
+                ),
+            ));
+        }
         if let Some(prev) = sc.driven.get(&net.raw()) {
             return Err(Diagnostic::new(
                 SYN0516,
@@ -421,22 +532,20 @@ impl Imp<'_> {
         Ok(())
     }
 
-    fn comb_of(&mut self, cell: LibCellId) -> Arc<Result<CombFn, String>> {
+    fn comb_of(&mut self, cell: LibCellId) -> Result<Arc<CombFn>, String> {
         let libs = self.libs;
-        Arc::clone(
-            self.combs
-                .entry(cell.raw())
-                .or_insert_with(|| Arc::new(comb_fn(libs.master(cell)))),
-        )
+        self.combs
+            .entry(cell.raw())
+            .or_insert_with(|| comb_fn(libs.master(cell)).map(Arc::new))
+            .clone()
     }
 
-    fn seq_of(&mut self, cell: LibCellId) -> Arc<Result<SeqShape, String>> {
+    fn seq_of(&mut self, cell: LibCellId) -> Result<Arc<SeqShape>, String> {
         let libs = self.libs;
-        Arc::clone(
-            self.seqs
-                .entry(cell.raw())
-                .or_insert_with(|| Arc::new(seq_shape(cell, libs.master(cell)))),
-        )
+        self.seqs
+            .entry(cell.raw())
+            .or_insert_with(|| seq_shape(cell, libs.master(cell)).map(Arc::new))
+            .clone()
     }
 
     fn tri_of(&mut self, cell: LibCellId) -> Option<TriShape> {
@@ -458,7 +567,7 @@ impl Imp<'_> {
         for (name, _, net) in pins {
             let Some(k) = master.pins.iter().position(|p| &p.name == name) else {
                 return Err(Diagnostic::new(
-                    SYN0519,
+                    SYN0521,
                     format!(
                         "module {}: instance {iname} has a pin {name}, which cell {} lacks",
                         sc.module, master.name
@@ -483,7 +592,7 @@ impl Imp<'_> {
     ) -> Res<Inlined> {
         if !self.active.insert(dm.raw()) {
             return Err(Diagnostic::new(
-                SYN0519,
+                SYN0522,
                 format!("module {} instantiates itself", self.mname(dm)),
             ));
         }
@@ -539,8 +648,22 @@ impl Imp<'_> {
                 .collect();
             match *d.insts.master.get(inst.raw()) {
                 MasterRef::Module(cm) => {
+                    let cports = self.ports_of(cm)?;
+                    let known: BTreeSet<(String, Option<i32>)> =
+                        cports.iter().map(|p| (p.name.clone(), p.bit)).collect();
                     let pinmap: BTreeMap<(String, Option<i32>), Option<NetId>> =
                         pins.into_iter().map(|(n, b, net)| ((n, b), net)).collect();
+                    if let Some(extra) = pinmap.keys().find(|k| !known.contains(*k)) {
+                        return Err(Diagnostic::new(
+                            SYN0521,
+                            format!(
+                                "module {}: instance {iname} has a pin {}, which module {} lacks",
+                                sc.module,
+                                pin_text(extra),
+                                self.mname(cm)
+                            ),
+                        ));
+                    }
                     if self.flatten {
                         let path = format!("{prefix}{iname}/");
                         let out = self.run_scope(cm, bm, &path, true)?;
@@ -557,7 +680,6 @@ impl Imp<'_> {
                         }
                     } else {
                         let callee = self.module(cm)?;
-                        let cports = self.ports_of(cm)?;
                         let mut outs = Vec::new();
                         for p in cports.iter().filter(|p| p.dir == PortDir::Output) {
                             let ph = self.placeholder(bm)?;
@@ -588,15 +710,33 @@ impl Imp<'_> {
                     let master = self.libs.master(cell);
                     let nets = Self::cell_nets(&sc, &iname, master, &pins)?;
                     let is_seq = master.seq.is_some();
-                    if is_seq && let Some(elem) = element_name(&iname) {
-                        let shape = self.seq_of(cell);
+                    // With the Bit IR at hand, a cell of the RTL is known by its name; else the
+                    // names the writer makes decide.
+                    let rtl = self
+                        .hints
+                        .and_then(|h| h.modules.get(&sc.module))
+                        .is_some_and(|m| m.fixed.contains(&iname));
+                    let element = if is_seq && !rtl {
+                        element_name(&iname)
+                    } else {
+                        None
+                    };
+                    let tri = if !is_seq && !rtl && is_tri_name(&iname) {
+                        self.tri_of(cell)
+                    } else {
+                        None
+                    };
+                    if let Some(elem) = element {
+                        let shape = self
+                            .seq_of(cell)
+                            .map_err(|why| unreadable(&sc, &iname, master, &why))?;
                         let q = match &*shape {
-                            Err(why) => return Err(unreadable(&sc, &iname, master, why)),
-                            Ok(SeqShape::Flop(s)) => s.q,
-                            Ok(SeqShape::Latch(s)) => s.q,
-                            Ok(SeqShape::Clock(s)) => s.cg.out,
+                            SeqShape::Flop(s) => s.q,
+                            SeqShape::Latch(s) => s.q,
+                            SeqShape::Clock(s) => s.cg.out,
                         };
-                        let qph = match nets.get(usize::from(q)).copied().flatten() {
+                        check_pins(&sc, &iname, master, &nets, q)?;
+                        let qph = match nets[usize::from(q)] {
                             Some(net) => {
                                 let ph = self.placeholder(bm)?;
                                 let what = format!(
@@ -616,14 +756,9 @@ impl Imp<'_> {
                             nets,
                             q: qph,
                         });
-                    } else if !is_seq && is_tri_name(&iname) && self.tri_of(cell).is_some() {
-                        let shape = self.tri_of(cell).unwrap_or(TriShape {
-                            data: 0,
-                            en: 0,
-                            out: 0,
-                            en_high: true,
-                        });
-                        if let Some(net) = nets.get(usize::from(shape.out)).copied().flatten() {
+                    } else if let Some(shape) = tri {
+                        check_pins(&sc, &iname, master, &nets, shape.out)?;
+                        if let Some(net) = nets[usize::from(shape.out)] {
                             let what = format!(
                                 "instance {iname} pin {}",
                                 master.pins[usize::from(shape.out)].name
@@ -637,30 +772,26 @@ impl Imp<'_> {
                             shape,
                             nets,
                         });
-                    } else if !is_seq && is_gate_name(&iname) {
-                        let f = self.comb_of(cell);
-                        let cf = match &*f {
-                            Err(why) => return Err(unreadable(&sc, &iname, master, why)),
-                            Ok(cf) => cf,
-                        };
-                        if let Some(net) = nets.get(usize::from(cf.out)).copied().flatten() {
+                    } else if !is_seq && !rtl && is_gate_name(&iname) {
+                        let cf = self
+                            .comb_of(cell)
+                            .map_err(|why| unreadable(&sc, &iname, master, &why))?;
+                        check_pins(&sc, &iname, master, &nets, cf.out)?;
+                        if let Some(net) = nets[usize::from(cf.out)] {
                             let what = format!(
                                 "instance {iname} pin {}",
                                 master.pins[usize::from(cf.out)].name
                             );
                             self.set_driver(&mut sc, net, None, what)?;
+                            // `check_pins` found every signal input connected, and each
+                            // variable of a gate is one.
                             let ins = cf
                                 .vars
                                 .iter()
-                                .map(|&v| nets.get(usize::from(v)).copied().flatten())
+                                .filter_map(|&v| nets[usize::from(v)])
                                 .collect();
                             sc.gate_of.insert(net.raw(), sc.gates.len());
-                            sc.gates.push(GateDef {
-                                cell,
-                                f: Arc::clone(&f),
-                                ins,
-                                name: iname,
-                            });
+                            sc.gates.push(GateDef { f: cf, ins });
                         }
                     } else {
                         let mut outs = Vec::new();
@@ -677,7 +808,7 @@ impl Imp<'_> {
                                 }
                                 PinDirection::Inout | PinDirection::Internal => {
                                     return Err(Diagnostic::new(
-                                        SYN0519,
+                                        SYN0525,
                                         format!(
                                             "module {}: pin {} of instance {iname} (cell {}) is neither an input nor an output",
                                             sc.module, p.name, master.name
@@ -733,7 +864,7 @@ impl Imp<'_> {
             if let Some(&k) = sc.tri_of.get(&net.raw()) {
                 if inline {
                     return Err(Diagnostic::new(
-                        SYN0519,
+                        SYN0524,
                         format!(
                             "module {}: port {} is driven by a three-state cell, and the module is flattened into its parent",
                             sc.module,
@@ -804,15 +935,7 @@ impl Imp<'_> {
         let name = format!("{}{}", sc.prefix, w.name);
         let bm = sc.bm;
         let drive = |l: Lit, lv: Level| if lv.high { l } else { l.not() };
-        let Ok(shape) = &*w.shape else {
-            return Err(unreadable(
-                sc,
-                &w.inst,
-                master,
-                "its sequential data is not readable",
-            ));
-        };
-        let q = match shape {
+        let q = match &*w.shape {
             SeqShape::Flop(s) => {
                 let clk = self.pin_lit(sc, &w.inst, master, &w.nets, s.clk.pin)?;
                 let clk = drive(clk, s.clk);
@@ -915,18 +1038,9 @@ impl Imp<'_> {
             lits.push(self.lit_of(sc, *net)?);
         }
         let (_, outs) = self.ir.inst(sc.bm, w.callee, &w.name, &lits)?;
-        if outs.len() != w.outs.len() {
-            return Err(Diagnostic::new(
-                SYN0519,
-                format!(
-                    "module {}: instance {} has {} output ports, and the Bit IR instance has {}",
-                    sc.module,
-                    w.name,
-                    w.outs.len(),
-                    outs.len()
-                ),
-            ));
-        }
+        // The callee has no three-state port (`inst` refuses it), so every output port of
+        // the netlist module is an output of the instance.
+        debug_assert_eq!(outs.len(), w.outs.len());
         for (ph, l) in w.outs.iter().zip(outs) {
             self.holders.push((*ph, l));
         }
@@ -934,7 +1048,8 @@ impl Imp<'_> {
     }
 
     /// The literal of a net: a constant, a known source, or the logic of the gate that drives
-    /// it, built with an explicit stack.
+    /// it, built with an explicit stack. The stack never holds more nets than the module has
+    /// gates (plus the net asked for), so a loop that the `open` set misses ends in an error.
     fn lit_of(&mut self, sc: &mut Scope, net: NetId) -> Res<Lit> {
         if let Some(v) = self.d.nets.constant_of(net) {
             return Ok(if v { Lit::TRUE } else { Lit::FALSE });
@@ -950,10 +1065,20 @@ impl Imp<'_> {
                 open.remove(&n.raw());
                 continue;
             }
+            if stack.len() > sc.gates.len() + 1 {
+                return Err(Diagnostic::new(
+                    SYN0517,
+                    format!(
+                        "module {}: the cone of net {} is deeper than the module has gates",
+                        sc.module,
+                        self.net_text(net)
+                    ),
+                ));
+            }
             let Some(&gi) = sc.gate_of.get(&n.raw()) else {
                 return Err(if sc.tri_of.contains_key(&n.raw()) {
                     Diagnostic::new(
-                        SYN0519,
+                        SYN0523,
                         format!(
                             "module {}: net {} is driven by a three-state cell and read as a signal",
                             sc.module,
@@ -972,25 +1097,9 @@ impl Imp<'_> {
                 });
             };
             let f = Arc::clone(&sc.gates[gi].f);
-            let ins = sc.gates[gi].ins.clone();
-            let mut lits = Vec::with_capacity(ins.len());
+            let mut lits = Vec::with_capacity(sc.gates[gi].ins.len());
             let mut waiting = None;
-            for (k, inet) in ins.iter().enumerate() {
-                let Some(inet) = *inet else {
-                    let pin = match &*f {
-                        Ok(cf) => self.libs.master(sc.gates[gi].cell).pins[usize::from(cf.vars[k])]
-                            .name
-                            .clone(),
-                        Err(_) => String::new(),
-                    };
-                    return Err(Diagnostic::new(
-                        SYN0515,
-                        format!(
-                            "module {}: pin {pin} of instance {} is not connected",
-                            sc.module, sc.gates[gi].name
-                        ),
-                    ));
-                };
+            for &inet in &sc.gates[gi].ins {
                 if let Some(v) = self.d.nets.constant_of(inet) {
                     lits.push(if v { Lit::TRUE } else { Lit::FALSE });
                 } else if let Some(&l) = sc.known.get(&inet.raw()) {
@@ -1015,8 +1124,7 @@ impl Imp<'_> {
                 open.insert(w.raw());
                 continue;
             }
-            let Ok(cf) = &*f else { continue };
-            let l = self.build_fn(sc.bm, &cf.f, &lits)?;
+            let l = self.table(sc.bm, f.bits, lits.len(), &lits)?;
             sc.known.insert(n.raw(), l);
             stack.pop();
             open.remove(&n.raw());
@@ -1061,27 +1169,6 @@ impl Imp<'_> {
             return Ok(a.not());
         }
         self.ir.xor(m, a, b, None)
-    }
-
-    /// The logic of a cell function over the literals of its variables.
-    fn build_fn(&mut self, m: BModuleId, f: &Function, lits: &[Lit]) -> Res<Lit> {
-        match f {
-            Function::TruthTable { bits, .. } => self.table(m, *bits, lits.len(), lits),
-            Function::Aig(a) => {
-                let mut node = vec![Lit::FALSE];
-                node.extend_from_slice(lits);
-                let get = |node: &[Lit], l: u32| -> Lit {
-                    let v = node.get((l >> 1) as usize).copied().unwrap_or(Lit::FALSE);
-                    if l & 1 == 1 { v.not() } else { v }
-                };
-                for [x, y] in &a.ands {
-                    let (x, y) = (get(&node, *x), get(&node, *y));
-                    let v = self.and(m, x, y)?;
-                    node.push(v);
-                }
-                Ok(get(&node, a.output))
-            }
-        }
     }
 
     /// A truth table of `n` variables, split on the highest variable.
@@ -1136,6 +1223,44 @@ fn pin_text(key: &(String, Option<i32>)) -> String {
 
 fn port_text(name: &str, bit: Option<i32>) -> String {
     bit.map_or(name.to_owned(), |b| format!("{name}[{b}]"))
+}
+
+/// The pins of a cell that the import turns into one thing (a gate, an element, a three-state
+/// buffer): every signal input is connected, and no output but `out` is.
+fn check_pins(
+    sc: &Scope,
+    inst: &str,
+    master: &Master,
+    nets: &[Option<NetId>],
+    out: u16,
+) -> Res<()> {
+    for (k, p) in master.pins.iter().enumerate() {
+        match (p.direction, nets[k]) {
+            (PinDirection::Input, None) if p.use_ == PinUse::Signal => {
+                return Err(Diagnostic::new(
+                    SYN0515,
+                    format!(
+                        "module {}: pin {} of instance {inst} (cell {}) is not connected",
+                        sc.module, p.name, master.name
+                    ),
+                ));
+            }
+            (PinDirection::Output, Some(_)) if usize::from(out) != k => {
+                return Err(unreadable(
+                    sc,
+                    inst,
+                    master,
+                    &format!(
+                        "its output pin {} is connected, and the import reads only pin {}",
+                        p.name,
+                        master.pins[usize::from(out)].name
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn unreadable(sc: &Scope, inst: &str, master: &Master, why: &str) -> Diagnostic {
@@ -1203,31 +1328,114 @@ fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
     })
 }
 
-/// The verdict of [`check_netlist`].
-#[derive(Debug, Default)]
-pub struct NetlistCheck {
-    /// The outputs the solver did not decide within its budget (`CHK0002`).
-    pub warnings: Vec<Diagnostic>,
+fn port_text3(p: &(String, u32, BitPortDir)) -> String {
+    format!("{} bit {} ({:?})", p.0, p.1, p.2)
+}
+
+/// Compares what a name does not decide: the ports of a module, the master of each cell kept
+/// as it is and the module of each instance. Names that have no partner are left to the
+/// pairing of the cut points.
+fn compare_structure(
+    gold: &BitIr,
+    gm: BModuleId,
+    imp: &BitIr,
+    im: BModuleId,
+    libs: &LibSet,
+) -> Res<()> {
+    let module = gold.module_name(gm);
+    let (gp, ip) = (port_list(gold, gm), port_list(imp, im));
+    if gp != ip {
+        let at = gp
+            .iter()
+            .zip(&ip)
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| gp.len().min(ip.len()));
+        let show =
+            |l: &[(String, u32, BitPortDir)]| l.get(at).map_or("no port".to_owned(), port_text3);
+        return Err(Diagnostic::new(
+            SYN0528,
+            format!(
+                "synth.map: module {module}: the Bit IR has {} ports and the netlist {}; port {at} is {} in the Bit IR and {} in the netlist",
+                gp.len(),
+                ip.len(),
+                show(&gp),
+                show(&ip)
+            ),
+        ));
+    }
+    let cells = |ir: &BitIr, m| -> BTreeMap<String, LibCellId> {
+        ir.cells_of(m)
+            .into_iter()
+            .filter(|&c| ir.cell_kind(c) == CellKind::Fixed)
+            .map(|c| (ir.str(ir.cell_name(c)).to_owned(), ir.cell_libcell(c)))
+            .collect()
+    };
+    let (gc, ic) = (cells(gold, gm), cells(imp, im));
+    for (name, cell) in &gc {
+        if let Some(other) = ic.get(name)
+            && other != cell
+        {
+            return Err(Diagnostic::new(
+                SYN0526,
+                format!(
+                    "synth.map: module {module}: cell {name} is {} in the Bit IR and {} in the netlist",
+                    libs.master(*cell).name,
+                    libs.master(*other).name
+                ),
+            ));
+        }
+    }
+    let insts = |ir: &BitIr, m| -> BTreeMap<String, String> {
+        ir.insts_of(m)
+            .into_iter()
+            .map(|i| {
+                (
+                    ir.str(ir.inst_name(i)).to_owned(),
+                    ir.module_name(ir.inst_callee(i)).to_owned(),
+                )
+            })
+            .collect()
+    };
+    let (gi, ii) = (insts(gold, gm), insts(imp, im));
+    for (name, callee) in &gi {
+        if let Some(other) = ii.get(name)
+            && other != callee
+        {
+            return Err(Diagnostic::new(
+                SYN0527,
+                format!(
+                    "synth.map: module {module}: instance {name} is of module {callee} in the Bit IR and of module {other} in the netlist"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Imports the netlist of `design` (below its top, hierarchy kept) and compares each module
 /// with the module of `gold` of the same name, paired by `sc_bit::name_key`. A register is
 /// compared by its next-state value (see `folded_cut`).
 ///
+/// The names of the cells kept as they are and the order of the ports come from `gold`, so a
+/// cell of the RTL called `g0` or `x_tri` is read as the cell it is. Before the cut points are
+/// paired, the ports of each module, the master of each cell kept as it is and the module of
+/// each instance are compared, because a pairing key does not carry them.
+///
 /// This is a self-check of the mapping, never the sign-off. A failure leaves everything as it
 /// was: `gold` is cloned for the fold, and the design is only read.
 ///
 /// # Errors
-/// `SYN0518` when the design has no top; the errors of [`import`]; `CHK0001` (the pass is
+/// `SYN0518` when the design has no top; the errors of [`import`]; `SYN0526`, `SYN0527` and
+/// `SYN0528` for another master, another module or other ports; `CHK0001` (the pass is
 /// `synth.map`, with the module, the output and a counterexample) for an output that differs;
-/// `CHK0101` for a module or cut point without a partner, and the other errors of
-/// `sc_check::check_comb`.
+/// `SYN0529` for an output that is not decided; `CHK0101` for a module or cut point without a
+/// partner, and the other errors of `sc_check::check_comb`.
 pub fn check_netlist(
     gold: &BitIr,
     design: &Design,
     opts: &CheckOpts,
     job: &Job,
-) -> Result<NetlistCheck, Vec<Diagnostic>> {
+) -> Result<(), Vec<Diagnostic>> {
     let Some(top) = design.top else {
         let ix = Index::new(design);
         let r = roots(design, &ix);
@@ -1244,14 +1452,26 @@ pub fn check_netlist(
             },
         )]);
     };
-    let (mut imp, _) = import(design, top, false)?;
+    let hints = Hints::new(gold);
+    let (mut imp, _) = import_one(design, top, false, Some(&hints)).map_err(|e| vec![e])?;
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(vec![Diagnostic::new(
+            SYN0507,
+            "the design holds no library set: run `lib.load` first",
+        )]);
+    };
     let by_name: BTreeMap<String, BModuleId> = imp
         .modules()
         .into_iter()
         .map(|m| (imp.module_name(m).to_owned(), m))
         .collect();
     let mut gold = gold.clone();
-    let mut out = NetlistCheck::default();
+    // What a name does not decide, in every module, before any cut point is paired.
+    for gm in gold.modules() {
+        if let Some(&im) = by_name.get(gold.module_name(gm)) {
+            compare_structure(&gold, gm, &imp, im, libs).map_err(|e| vec![e])?;
+        }
+    }
     for gm in gold.modules() {
         let name = gold.module_name(gm).to_owned();
         let Some(&im) = by_name.get(&name) else {
@@ -1279,28 +1499,25 @@ pub fn check_netlist(
         .map_err(|e| vec![e])?;
         let mut errors = Vec::new();
         for d in rep.diagnostics(&kg) {
-            let is_diff = *d.code() == CHK0001;
             let msg = format!("synth.map: module {name}: {}", d.message);
-            let nd = if is_diff {
+            errors.push(if *d.code() == CHK0001 {
                 Diagnostic::new(CHK0001, msg).with_payload(serde_json::json!({
                     "pass": "synth.map",
                     "module": name,
                 }))
             } else {
                 debug_assert_eq!(*d.code(), CHK0002);
-                Diagnostic::new(CHK0002, msg)
-            };
-            if is_diff {
-                errors.push(nd);
-            } else {
-                out.warnings.push(nd);
-            }
+                Diagnostic::new(
+                    SYN0529,
+                    format!("{msg}; the netlist is not committed; raise `sat.inproc_conflicts`"),
+                )
+            });
         }
         if !errors.is_empty() {
             return Err(errors);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

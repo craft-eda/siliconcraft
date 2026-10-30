@@ -119,6 +119,26 @@ pub const SYN0517: Code = Code::error("SYN0517");
 pub const SYN0518: Code = Code::error("SYN0518");
 /// A construct of the netlist that the Bit IR cannot hold.
 pub const SYN0519: Code = Code::error("SYN0519");
+/// A port of the netlist has a negative bit index.
+pub const SYN0520: Code = Code::error("SYN0520");
+/// An instance has a pin that its cell or module lacks.
+pub const SYN0521: Code = Code::error("SYN0521");
+/// A module instantiates itself.
+pub const SYN0522: Code = Code::error("SYN0522");
+/// A three-state output of the netlist is read as a signal.
+pub const SYN0523: Code = Code::error("SYN0523");
+/// A three-state port in a module that is flattened.
+pub const SYN0524: Code = Code::error("SYN0524");
+/// A connected pin of a cell that is neither an input nor an output.
+pub const SYN0525: Code = Code::error("SYN0525");
+/// A cell kept as it is has another master in the netlist.
+pub const SYN0526: Code = Code::error("SYN0526");
+/// An instance has another module in the netlist.
+pub const SYN0527: Code = Code::error("SYN0527");
+/// A module of the netlist has other ports than the Bit IR.
+pub const SYN0528: Code = Code::error("SYN0528");
+/// The self-check of the netlist cannot decide an output.
+pub const SYN0529: Code = Code::error("SYN0529");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -383,7 +403,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0513,
         summary: "several modules are not instantiated, so the netlist has no top",
-        explanation: "The Bit IR has more than one module that no other module instantiates, as when `synth.elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. The message names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
+        explanation: "The Bit IR has more than one module that no other module instantiates, as when `synth.elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `synth.self_check` on, `synth.map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
     },
     CodeInfo {
         code: SYN0506,
@@ -422,7 +442,57 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0519,
-        summary: "the netlist has a construct the Bit IR cannot hold",
-        explanation: "The netlist has an inout port, a negative bit index, a pin that the cell or module lacks, a pin of a cell that is neither input nor output but connected, a module that instantiates itself, a module with a three-state port inside a hierarchy that is kept, a three-state port inside a module that is flattened, or a three-state output that is read as a signal. The message names the module and the construct. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+        summary: "a port of the netlist is an inout port",
+        explanation: "The netlist has an inout port. The Bit IR has only input, output and three-state output ports, so the netlist is not imported. The message names the module and the port. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0520,
+        summary: "a port of the netlist has a negative bit index",
+        explanation: "A port of a vector in the netlist has a negative bit index, and the Bit IR numbers port bits from 0. The message names the module and the port bit. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0521,
+        summary: "an instance has a pin its master lacks",
+        explanation: "An instance in the netlist has a pin that the library cell, or the module it instantiates, does not have. The pin is not skipped, because it could carry a signal. The message names the module, the instance, the pin and the master. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0522,
+        summary: "a module instantiates itself",
+        explanation: "Following the instances of the netlist from the top reaches a module again. The Bit IR has no recursion, so the netlist is not imported. The message names the module. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0523,
+        summary: "a three-state output is read as a signal",
+        explanation: "The output of a three-state cell drives a net that a gate, a flop or a pin reads. The Bit IR holds a three-state output only as a port, so the netlist is not imported. The message names the module and the net. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0524,
+        summary: "a three-state port in a flattened module",
+        explanation: "A module that is flattened into its parent has an output port driven by a three-state cell. A three-state port cannot be inlined, so the netlist is not imported flat. The message names the module and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0525,
+        summary: "a connected pin of a cell is neither an input nor an output",
+        explanation: "A cell kept as it is has an inout or internal pin with a net. The Bit IR has input and output pins of cells only, so the netlist is not imported. The message names the module, the instance, the cell and the pin. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0526,
+        summary: "a cell kept as it is has another master",
+        explanation: "The cell that the RTL instantiated by name is paired with the instance of the same name in the netlist, and the two are instances of different library cells. A cell kept as it is must stay what it was, whatever its pins are. The message names the module, the instance and both cells. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0527,
+        summary: "an instance has another module",
+        explanation: "An instance of the Bit IR is paired with the instance of the same name in the netlist, and the two instantiate different modules. The message names the module, the instance and both modules. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0528,
+        summary: "a module of the netlist has other ports than the Bit IR",
+        explanation: "The ports of a module of the netlist (name, bit and direction) are not the ports of the Bit IR module of the same name. The import reads instance pins by the port names of the module, so the lists must agree. The message names the module and the first port that differs. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0529,
+        summary: "the self-check of the netlist cannot decide an output",
+        explanation: "The solver used all the conflicts of `sat.inproc_conflicts` on an output of the netlist and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `sat.inproc_conflicts`. The design is as it was. Severity: error.",
     },
 ];

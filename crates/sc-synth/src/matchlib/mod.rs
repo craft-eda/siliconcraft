@@ -129,7 +129,7 @@ pub struct MatchLib {
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
 /// of its signal input pins a variable of the function.
-fn comb_function(m: &Master) -> Option<(u8, u64)> {
+pub(crate) fn comb_function(m: &Master) -> Option<(u8, u64)> {
     // The supply pins are `inout` pins with the use power or ground; any other `inout` pin
     // makes the cell not a plain gate.
     if m.pins

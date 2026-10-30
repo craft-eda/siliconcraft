@@ -20,7 +20,10 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
 use sc_sat::Budget;
-use sc_synth::codes::{CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519};
+use sc_synth::codes::{
+    CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0521, SYN0522, SYN0526,
+    SYN0527, SYN0528, SYN0529,
+};
 use sc_synth::{MapOpts, check_netlist, import, map_design};
 
 mod common;
@@ -66,15 +69,14 @@ fn mapped(ir: &BitIr) -> Db {
     db
 }
 
-fn check(ir: &BitIr, d: &Design) -> Result<sc_synth::NetlistCheck, Vec<Diagnostic>> {
+fn check(ir: &BitIr, d: &Design) -> Result<(), Vec<Diagnostic>> {
     check_netlist(ir, d, &opts(), &Job::default())
 }
 
 fn ok(ir: &BitIr) {
     let db = mapped(ir);
     let snap = db.snapshot();
-    let out = check(ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
-    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    check(ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
 }
 
 /// An 8-bit counter with an enable and an asynchronous reset, and a register with a
@@ -143,8 +145,7 @@ fn import_round_trip_is_equal() {
         .collect();
     assert_eq!(got, names);
     // Every output is proved equal, none is left undecided.
-    let out = check(&ir, d).unwrap_or_else(|d| panic!("{d:#?}"));
-    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    check(&ir, d).unwrap_or_else(|d| panic!("{d:#?}"));
 }
 
 #[test]
@@ -582,6 +583,7 @@ fn a_missing_module_has_no_partner() {
     let small = {
         let mut s = BitIr::new();
         let m = s.add_module("top");
+        let _clk = input(&mut s, m, "clk", 0);
         let a = input(&mut s, m, "a", 0);
         s.add_output(m, "o", 0, a.not()).unwrap();
         s
@@ -760,7 +762,7 @@ fn a_floating_gate_pin_is_syn0515() {
     });
     assert_eq!(
         expect(h.import(false), &SYN0515),
-        "module top: pin B of instance g0 is not connected"
+        "module top: pin B of instance g0 (cell sky130_fd_sc_hd__and2_1) is not connected"
     );
 }
 
@@ -813,7 +815,7 @@ fn a_loop_through_gates_is_syn0517() {
 }
 
 #[test]
-fn a_pin_the_cell_lacks_is_syn0519() {
+fn a_pin_the_cell_lacks_is_syn0521() {
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
@@ -822,7 +824,7 @@ fn a_pin_the_cell_lacks_is_syn0519() {
         inst(t, m, "g0", "inv_1", &[("Q", Some(a))]);
     });
     assert_eq!(
-        expect(h.import(false), &SYN0519),
+        expect(h.import(false), &SYN0521),
         "module top: instance g0 has a pin Q, which cell sky130_fd_sc_hd__inv_1 lacks"
     );
 }
@@ -842,14 +844,14 @@ fn an_inout_port_is_syn0519() {
 }
 
 #[test]
-fn a_module_that_instantiates_itself_is_syn0519() {
+fn a_module_that_instantiates_itself_is_syn0522() {
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
         t.add_inst("u", m, MasterRef::Module(m)).unwrap();
     });
     assert_eq!(
-        expect(h.import(false), &SYN0519),
+        expect(h.import(false), &SYN0522),
         "module top instantiates itself"
     );
 }
@@ -900,13 +902,441 @@ fn a_long_chain_imports_without_recursion() {
 
 #[test]
 fn every_new_code_is_registered_once() {
-    for code in [
-        "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
-    ] {
+    for n in 514..=529 {
+        let code = format!("SYN0{n}");
         assert_eq!(
             CODES.iter().filter(|c| c.code.as_str() == code).count(),
             1,
             "{code}"
         );
     }
+}
+
+// ---- what a name does not decide ----------------------------------------------------------------
+
+/// Replaces the instance `name` by an instance of `new_cell` with the same net on each pin; a
+/// pin called `from` in `renames` gets the name `to`.
+fn replace_cell(db: &mut Db, name: &str, new_cell: &str, renames: &[(&str, &str)]) {
+    let mut t = db.begin();
+    let d = t.design();
+    let i = (0..d.insts.len())
+        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .map_or_else(|| panic!("no instance {name}"), sc_core::id::InstId::new);
+    let parent = *d.insts.parent.get(i.raw());
+    let pins: Vec<(String, Option<NetId>)> = d
+        .pins_of(i)
+        .into_iter()
+        .map(|p| {
+            (
+                d.name(*d.pins.port.get(p.raw())).to_owned(),
+                *d.pins.net.get(p.raw()),
+            )
+        })
+        .collect();
+    t.delete_inst(i).unwrap();
+    let n = t
+        .add_inst(name, parent, MasterRef::LibCell(cell(new_cell)))
+        .unwrap();
+    for (pin, net) in pins {
+        let pin = renames
+            .iter()
+            .find(|r| r.0 == pin)
+            .map_or(pin.as_str(), |r| r.1)
+            .to_owned();
+        let p = t.add_pin(n, &pin).unwrap();
+        t.connect(p, net).unwrap();
+    }
+    let _ = t.commit("replace");
+}
+
+fn pin(ir_cell: &str, name: &str) -> u16 {
+    pin_index(cell(ir_cell), name)
+}
+
+/// Cells of the RTL called like the names the mapper makes: a gate `g0`, a register
+/// `sync_reg[0]` and a three-state buffer `x_tri`, beside logic that is mapped.
+fn rtl_names() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let en = input(&mut ir, m, "en", 0);
+    let (_, o) = ir
+        .fixed_cell(
+            m,
+            cell("and2_1"),
+            "g0",
+            &[(pin("and2_1", "A"), a), (pin("and2_1", "B"), b)],
+            &[pin("and2_1", "X")],
+            None,
+        )
+        .unwrap();
+    let (_, q) = ir
+        .fixed_cell(
+            m,
+            cell("dfxtp_1"),
+            "sync_reg[0]",
+            &[(pin("dfxtp_1", "CLK"), clk), (pin("dfxtp_1", "D"), o[0])],
+            &[pin("dfxtp_1", "Q")],
+            None,
+        )
+        .unwrap();
+    let (_, z) = ir
+        .fixed_cell(
+            m,
+            cell("ebufn_1"),
+            "x_tri",
+            &[(pin("ebufn_1", "A"), q[0]), (pin("ebufn_1", "TE_B"), en)],
+            &[pin("ebufn_1", "Z")],
+            None,
+        )
+        .unwrap();
+    let x = ir.xor(m, a, b, None).unwrap();
+    let y = ir.and(m, x, z[0], None).unwrap();
+    let r = ir.dff(m, dff_spec(clk, y), "r", None).unwrap().1;
+    ir.add_output(m, "o0", 0, y).unwrap();
+    ir.add_output(m, "o1", 0, z[0]).unwrap();
+    ir.add_output(m, "o2", 0, r).unwrap();
+    ir
+}
+
+#[test]
+fn cells_of_the_rtl_called_like_mapped_names_are_cells() {
+    // `g0` is a cell kept as it is and the gate of the mapper is `g0_`; `sync_reg[0]` is a
+    // cell, not the register `sync[0]`; `x_tri` is a cell, not a three-state port.
+    let ir = rtl_names();
+    let db = mapped(&ir);
+    let names: BTreeSet<String> = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .filter(|&i| *d.insts.alive.get(i))
+            .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+            .collect()
+    };
+    for n in ["g0", "sync_reg[0]", "x_tri", "r_reg"] {
+        assert!(names.contains(n), "{n} in {names:?}");
+    }
+    assert!(names.contains("g0_"), "{names:?}");
+    ok(&ir);
+}
+
+#[test]
+fn a_cell_kept_as_it_is_with_another_master_is_syn0526() {
+    let ir = rtl_names();
+    let mut db = mapped(&ir);
+    replace_cell(&mut db, "g0", "or2_1", &[]);
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "or2 for and2 passed");
+    assert_eq!(*errs[0].code(), SYN0526, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "synth.map: module top: cell g0 is sky130_fd_sc_hd__and2_1 in the Bit IR and sky130_fd_sc_hd__or2_1 in the netlist"
+    );
+}
+
+#[test]
+fn a_library_clock_gate_with_another_master_is_syn0526() {
+    let ir = everything();
+    let mut db = mapped(&ir);
+    replace_cell(&mut db, "u_icg", "dlclkp_2", &[]);
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "dlclkp_2 for dlclkp_1 passed");
+    assert_eq!(*errs[0].code(), SYN0526, "{errs:?}");
+    assert!(
+        errs[0].message.ends_with(
+            "cell u_icg is sky130_fd_sc_hd__dlclkp_1 in the Bit IR and sky130_fd_sc_hd__dlclkp_2 in the netlist"
+        ),
+        "{}",
+        errs[0].message
+    );
+}
+
+#[test]
+fn an_instance_of_another_module_is_syn0527() {
+    // `leaf` and `leaf2` have the same ports.
+    let mut ir = BitIr::new();
+    let mut leaves = Vec::new();
+    for name in ["leaf", "leaf2"] {
+        let l = ir.add_module(name);
+        let x = input(&mut ir, l, "x", 0);
+        ir.add_output(l, "y", 0, x.not()).unwrap();
+        leaves.push(l);
+    }
+    let top = ir.add_module("top");
+    let a = input(&mut ir, top, "a", 0);
+    let (_, y0) = ir.inst(top, leaves[0], "u0", &[a]).unwrap();
+    let (_, y1) = ir.inst(top, leaves[1], "u1", &[a]).unwrap();
+    ir.add_output(top, "o", 0, y0[0]).unwrap();
+    ir.add_output(top, "o", 1, y1[0]).unwrap();
+    ok(&ir);
+    let mut db = mapped(&ir);
+    {
+        let mut t = db.begin();
+        let d = t.design();
+        let leaf = module_id(d, "leaf");
+        let u1 = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u1")
+            .map(sc_core::id::InstId::new)
+            .unwrap();
+        t.set_master(u1, MasterRef::Module(leaf)).unwrap();
+        let _ = t.commit("edit");
+    }
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "the wrong module passed");
+    assert_eq!(*errs[0].code(), SYN0527, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "synth.map: module top: instance u1 is of module leaf2 in the Bit IR and of module leaf in the netlist"
+    );
+}
+
+#[test]
+fn a_swapped_sequential_master_fails() {
+    // The register that resets asynchronously becomes one that sets: same pins but one.
+    let ir = everything();
+    let mut db = mapped(&ir);
+    replace_cell(&mut db, "areset_reg[1]", "dfstp_1", &[("RESET_B", "SET_B")]);
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "dfstp for dfrtp passed");
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+}
+
+// ---- the ports of a module ---------------------------------------------------------------------
+
+type Row = (u32, String, Option<i32>, PortDir, Option<NetId>);
+
+/// Deletes the ports of `module` and adds them again, in reverse order, then `extra` output
+/// ports on the net of its first output.
+fn rebuild_ports(db: &mut Db, module: &str, extra: &[&str]) {
+    let mut t = db.begin();
+    let d = t.design();
+    let m = module_id(d, module);
+    let rows: Vec<Row> = (0..d.ports.len())
+        .filter(|&p| *d.ports.alive.get(p) && *d.ports.module.get(p) == m)
+        .map(|p| {
+            let id = sc_core::id::PortId::new(p);
+            (
+                p,
+                d.name(*d.ports.name.get(p)).to_owned(),
+                d.ports.bit_of(id),
+                *d.ports.dir.get(p),
+                d.ports.net_of(id),
+            )
+        })
+        .collect();
+    for r in &rows {
+        t.delete_port(sc_core::id::PortId::new(r.0)).unwrap();
+    }
+    for (_, name, bit, dir, net) in rows.iter().rev() {
+        let p = t.add_port(m, name, *bit, *dir).unwrap();
+        t.connect_port(p, *net).unwrap();
+    }
+    let out_net = rows
+        .iter()
+        .find(|r| r.3 == PortDir::Output)
+        .and_then(|r| r.4);
+    for name in extra {
+        let p = t.add_port(m, name, None, PortDir::Output).unwrap();
+        t.connect_port(p, out_net).unwrap();
+    }
+    let _ = t.commit("ports");
+}
+
+#[test]
+fn instance_pins_are_read_by_port_name_not_by_the_order_of_the_ports() {
+    // The ports of `mix` are declared in the opposite order; the instance connects each by
+    // name, so the netlist is still the Bit IR.
+    let ir = everything();
+    let mut db = mapped(&ir);
+    rebuild_ports(&mut db, "mix", &[]);
+    let snap = db.snapshot();
+    check(&ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
+fn another_port_list_is_syn0528() {
+    let ir = everything();
+    let mut db = mapped(&ir);
+    rebuild_ports(&mut db, "mix", &["extra"]);
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "an extra port passed");
+    assert_eq!(*errs[0].code(), SYN0528, "{errs:?}");
+    assert!(
+        errs[0]
+            .message
+            .starts_with("synth.map: module mix: the Bit IR has 7 ports and the netlist 8;"),
+        "{}",
+        errs[0].message
+    );
+}
+
+#[test]
+fn an_extra_instance_pin_is_syn0521() {
+    let ir = everything();
+    let mut db = mapped(&ir);
+    {
+        let mut t = db.begin();
+        let d = t.design();
+        let u = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u_mix")
+            .map(sc_core::id::InstId::new)
+            .unwrap();
+        let top = module_id(t.design(), "top");
+        let n = net(&mut t, top, "spare");
+        let p = t.add_pin(u, "spare").unwrap();
+        t.connect(p, Some(n)).unwrap();
+        let _ = t.commit("edit");
+    }
+    let snap = db.snapshot();
+    let errs = failed(check(&ir, &snap.design), "an extra pin passed");
+    assert_eq!(*errs[0].code(), SYN0521, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "module top: instance u_mix has a pin spare, which module mix lacks"
+    );
+}
+
+// ---- cells the import reads as exactly what they are --------------------------------------------
+
+#[test]
+fn a_three_state_cell_called_like_a_gate_is_syn0514() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        inst(t, m, "g0", "ebufn_1", &[]);
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0514),
+        "module top: the import cannot read instance g0 of cell sky130_fd_sc_hd__ebufn_1: its output is three-state"
+    );
+}
+
+#[test]
+fn a_cell_with_two_outputs_called_like_a_gate_is_syn0514() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        inst(t, m, "g0", "ha_1", &[]);
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0514),
+        "module top: the import cannot read instance g0 of cell sky130_fd_sc_hd__ha_1: it has 2 output pins, and a gate has one"
+    );
+}
+
+#[test]
+fn a_second_output_of_a_register_is_syn0514() {
+    // `Q` and `Q_N` on one net: the second output is not read, and a short is not skipped.
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let clk = net(t, m, "clk");
+        let d = net(t, m, "d");
+        let q = net(t, m, "q");
+        port(t, m, "clk", PortDir::Input, Some(clk));
+        port(t, m, "d", PortDir::Input, Some(d));
+        port(t, m, "q", PortDir::Output, Some(q));
+        inst(
+            t,
+            m,
+            "q_reg",
+            "dfxbp_1",
+            &[
+                ("CLK", Some(clk)),
+                ("D", Some(d)),
+                ("Q", Some(q)),
+                ("Q_N", Some(q)),
+            ],
+        );
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0514),
+        "module top: the import cannot read instance q_reg of cell sky130_fd_sc_hd__dfxbp_1: its output pin Q_N is connected, and the import reads only pin Q"
+    );
+}
+
+#[test]
+fn an_open_enable_of_a_three_state_buffer_is_syn0515() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        let z = net(t, m, "z");
+        port(t, m, "a", PortDir::Input, Some(a));
+        port(t, m, "z", PortDir::Output, Some(z));
+        inst(
+            t,
+            m,
+            "z_tri",
+            "ebufn_1",
+            &[("A", Some(a)), ("TE_B", None), ("Z", Some(z))],
+        );
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0515),
+        "module top: pin TE_B of instance z_tri (cell sky130_fd_sc_hd__ebufn_1) is not connected"
+    );
+}
+
+#[test]
+fn a_cell_output_on_a_constant_net_is_syn0516() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        port(t, m, "a", PortDir::Input, Some(a));
+        let zero = t.add_const_net(m, false).unwrap();
+        port(t, m, "y", PortDir::Output, Some(zero));
+        inst(t, m, "g5", "inv_1", &[("A", Some(a)), ("Y", Some(zero))]);
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0516),
+        "module top: net <const0> is tied to 0 and is driven by instance g5 pin Y"
+    );
+}
+
+#[test]
+fn an_output_the_solver_cannot_decide_is_syn0529() {
+    // No conflict is allowed, so the equality of the two forms of the counter cannot be proved.
+    let ir = counter();
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let tight = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let errs = failed(
+        check_netlist(&ir, &snap.design, &tight, &Job::default()),
+        "an undecided output passed",
+    );
+    assert_eq!(*errs[0].code(), SYN0529, "{errs:?}");
+    assert!(
+        errs[0].message.starts_with("synth.map: module top: output `")
+            && errs[0].message.ends_with(
+                "is undecided within the conflict budget; the netlist is not committed; raise `sat.inproc_conflicts`"
+            ),
+        "{}",
+        errs[0].message
+    );
+}
+
+#[test]
+fn ports_declared_in_any_order_keep_their_positions() {
+    // Inputs `a[0]`, `b`, `a[1]` in that order: a name-grouped order would put `b` last and
+    // pair the pins of the instance with the wrong signals.
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a0 = input(&mut ir, leaf, "a", 0);
+    let b = input(&mut ir, leaf, "b", 0);
+    let a1 = input(&mut ir, leaf, "a", 1);
+    let and = ir.and(leaf, a0, b.not(), None).unwrap();
+    let y = ir.xor(leaf, and, a1, None).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    let top = ir.add_module("top");
+    let x: Vec<Lit> = (0..3).map(|i| input(&mut ir, top, "x", i)).collect();
+    let (_, out) = ir.inst(top, leaf, "u", &[x[0], x[1], x[2]]).unwrap();
+    ir.add_output(top, "o", 0, out[0]).unwrap();
+    ok(&ir);
 }

@@ -106,8 +106,8 @@ impl Command<Ctx> for MapCmd {
         .with_description(
             "Maps the Bit IR of the design to the cells of the loaded libraries for minimum area and writes the netlist. Each module of the Bit IR becomes a module of the design with the same name, and the module hierarchy is kept (`hier.mode = keep`).\n\n\
             Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and two exact-area passes choose a cell, a wire or an inverter for each demanded signal. A constant stays a constant net; `synth.insert_ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
-            Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port. The module that no other module instantiates is the top; with several such modules the top stays unset (`SYN0513`).\n\n\
-            With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts, paired by name (`sc_bit::name_key`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0519`. An output the solver does not decide is `CHK0002`. This is a check of our own work; sign-off is the external checker.\n\n\
+            Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `synth.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
+            With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts, paired by name (`sc_bit::name_key`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output the solver does not decide within the budget is `SYN0529`: the netlist is not committed. This is a check of our own work; sign-off is the external checker.\n\n\
             The command fails on any error and leaves the design as it was. It does not change the Bit IR.",
         )
         .with_examples(const { &[
@@ -153,7 +153,8 @@ command = "synth.map"
             "SYN0406", "SYN0407", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
-            "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
+            "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
+            "SYN0527", "SYN0528", "SYN0529", "CHK0001", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -212,7 +213,6 @@ command = "synth.map"
                 return Err(fail(ctx, diags, "mapping"));
             }
         };
-        let mut warnings = Vec::new();
         if synth.self_check {
             let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
             let opts = CheckOpts {
@@ -229,12 +229,13 @@ command = "synth.map"
                 drop(t);
                 return Err(e);
             }
-            match check_netlist(bit, t.design(), &opts, &ctx.env.job) {
-                Ok(c) => warnings = c.warnings,
-                Err(diags) => {
-                    drop(t);
-                    return Err(fail(ctx, diags, "checking the netlist"));
+            if let Err(diags) = check_netlist(bit, t.design(), &opts, &ctx.env.job) {
+                drop(t);
+                // The notes of the mapping (`SYN0513`) are not lost with the netlist.
+                for note in mapped.notes {
+                    ctx.env.emit(note);
                 }
+                return Err(fail(ctx, diags, "checking the netlist"));
             }
         } else {
             ctx.env.emit(Diagnostic::new(
@@ -259,7 +260,7 @@ command = "synth.map"
         };
         let _ = t.commit("synth.map");
         record(ctx, &out);
-        for note in mapped.notes.into_iter().chain(warnings) {
+        for note in mapped.notes {
             ctx.env.emit(note);
         }
         Ok(out)
