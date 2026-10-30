@@ -183,12 +183,35 @@ fn file_sinks(
     clippy::needless_pass_by_value,
     reason = "the signature takes the registry by value as the plan fixes"
 )]
-pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Diagnostic> {
-    let p = prepare(&reg, &inv.flow, &inv.opts)?;
+pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnostic> {
+    execute_inner(&reg, inv, None)
+}
+
+/// Execute the same checked flow with Session-owned accepted publication.
+/// # Errors
+/// Returns the errors of [`execute`] or view attachment.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "matches execute's owned registry API"
+)]
+pub fn execute_with_views(
+    reg: Arc<Registry>,
+    inv: Invocation,
+    publisher: crate::view::ViewPublisher,
+) -> Result<RunReport, Diagnostic> {
+    execute_inner(&reg, inv, Some(publisher))
+}
+
+fn execute_inner(
+    reg: &Arc<Registry>,
+    mut inv: Invocation,
+    publisher: Option<crate::view::ViewPublisher>,
+) -> Result<RunReport, Diagnostic> {
+    let p = prepare(reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
-    let notes = start_notes(&reg, &inv, &p, start.is_some())?;
-    let lock = config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
+    let notes = start_notes(reg, &inv, &p, start.is_some())?;
+    let lock = config_lock(reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
     let store = match &inv.run_dir {
         Some(_) => None,
         None => Some(CheckpointStore::temp_resuming(
@@ -198,7 +221,10 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
             inv.opts.hermetic,
         )?),
     };
-    let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone(), &inv.opts.workers)?;
+    let mut session = Session::new(Arc::clone(reg), inv.opts.build.clone(), &inv.opts.workers)?;
+    if let Some(publisher) = publisher {
+        session = session.with_views(publisher)?;
+    }
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
     if let Some((out, color)) = inv.terminal.take() {
         sinks.push(Box::new(TerminalSink::new(out, color)));
@@ -209,7 +235,7 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     };
     if let Some(run) = &run {
         write_json(&run.config_lock(), &lock)?;
-        write_json(&run.config_local(), &config_local(&reg, &p.res))?;
+        write_json(&run.config_local(), &config_local(reg, &p.res))?;
         session = session.with_work_dir(run.work());
         session = session.with_store(Box::new(CheckpointStore::new(
             run,
@@ -222,7 +248,7 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     if let Some(store) = store {
         session = session.with_store(Box::new(store));
     }
-    file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
+    file_sinks(reg, &inv, run.as_ref(), &mut sinks)?;
     if !notes.is_empty() {
         for s in &mut sinks {
             if let Err(e) = s.events(&notes) {

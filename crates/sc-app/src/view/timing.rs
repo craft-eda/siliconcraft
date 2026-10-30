@@ -106,6 +106,14 @@ fn validate_analysis(
     }
     Ok(())
 }
+fn configuration_for(view: &super::PublishedView, legacy: Option<Digest32>) -> Option<Digest32> {
+    match view.metadata() {
+        super::metadata::FrozenMetadataRef::NotCaptured => legacy,
+        super::metadata::FrozenMetadataRef::Captured { configuration, .. } => {
+            configuration.map(|config| config.digest)
+        }
+    }
+}
 pub(super) fn query(
     catalog: &ViewCatalog,
     q: &TimingQuery,
@@ -116,6 +124,7 @@ pub(super) fn query(
     q.validate(limits)?;
     check(job)?;
     let view = catalog.get(q.lease, q.key)?;
+    let configuration = configuration_for(&view, configuration);
     let d = &view.snapshot().design;
     validate_analysis(d, q, configuration)?;
     let library = d.libs.as_ref();
@@ -217,6 +226,137 @@ mod tests {
     use super::*;
     use crate::view::{PublicationKind, PublishOutcome, SystemClock, ViewConfig};
     use std::{sync::Arc, time::Duration};
+    #[test]
+    fn leased_configuration_wins_and_only_legacy_views_use_the_external_digest() {
+        let resolved = crate::view::timing_config::ResolvedTimingConfig::parse(br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap();
+        let digest = resolved.digest();
+        let mut db = sc_db::Db::new();
+        db.configure_view_accounting(100_000);
+        let limits = Limits::default();
+        let config = ViewConfig {
+            handoff_slots: 1,
+            anchors: 2,
+            poll_interval: Duration::from_millis(1),
+        };
+        for metadata in [false, true] {
+            let (catalog, mut publisher) = if metadata {
+                ViewCatalog::new_with_metadata(
+                    &limits,
+                    config,
+                    Arc::new(SystemClock::default()),
+                    crate::view::metadata::FrozenMetadataPolicy::from_limits(&limits, 100_000)
+                        .unwrap(),
+                    Some(&resolved),
+                )
+                .unwrap()
+            } else {
+                ViewCatalog::new(&limits, config, Arc::new(SystemClock::default())).unwrap()
+            };
+            let session = sc_view::SessionId([4; 16]);
+            let outcome = if metadata {
+                publisher.try_publish_metadata(&db, session, 1, PublicationKind::Accepted)
+            } else {
+                publisher.try_publish(&db, session, 1, PublicationKind::Accepted)
+            };
+            assert_eq!(outcome, PublishOutcome::Queued);
+            catalog.synchronize();
+            let lease = catalog
+                .acquire_latest(catalog.allocate_client().unwrap())
+                .unwrap();
+            let q = TimingQuery {
+                lease: lease.id,
+                key: lease.key,
+                query: TimingRequest::Availability,
+            };
+            let out = query(
+                &catalog,
+                &q,
+                Some(Digest32([9; 32])),
+                &limits,
+                &Job::new(None),
+            )
+            .unwrap();
+            assert_eq!(
+                out.data.data.configuration,
+                Some(if metadata { digest } else { Digest32([9; 32]) })
+            );
+            assert!(
+                !out.data
+                    .data
+                    .reasons
+                    .contains(&TimingUnavailable::MissingConfiguration)
+            );
+            if metadata {
+                let error = super::super::server::ReadOnlyServer::new(
+                    Arc::new(catalog),
+                    session,
+                    limits.clone(),
+                    super::super::server::ServerConfig {
+                        poll_interval: Duration::from_millis(1),
+                        cancel_requests: 1,
+                    },
+                )
+                .err()
+                .unwrap();
+                assert_eq!(error.kind, ErrorKind::InvalidParams);
+                assert!(
+                    error.message.contains("configuration") && error.message.contains("frozen")
+                );
+            }
+        }
+        drop(resolved);
+    }
+    #[test]
+    fn captured_absence_never_uses_legacy_external_configuration_digest() {
+        let mut db = sc_db::Db::new();
+        db.configure_view_accounting(100_000);
+        let limits = Limits::default();
+        let (catalog, mut publisher) = ViewCatalog::new_with_metadata(
+            &limits,
+            ViewConfig {
+                handoff_slots: 1,
+                anchors: 2,
+                poll_interval: Duration::from_millis(1),
+            },
+            Arc::new(SystemClock::default()),
+            crate::view::metadata::FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            publisher.try_publish_metadata(
+                &db,
+                sc_view::SessionId([3; 16]),
+                1,
+                PublicationKind::Accepted
+            ),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog
+            .acquire_latest(catalog.allocate_client().unwrap())
+            .unwrap();
+        let query_value = TimingQuery {
+            lease: lease.id,
+            key: lease.key,
+            query: TimingRequest::Availability,
+        };
+        let out = query(
+            &catalog,
+            &query_value,
+            Some(Digest32([9; 32])),
+            &limits,
+            &Job::new(None),
+        )
+        .unwrap();
+        assert!(
+            out.data
+                .data
+                .reasons
+                .contains(&TimingUnavailable::MissingConfiguration)
+        );
+        assert_eq!(out.data.data.configuration, None);
+    }
     #[test]
     fn negative_availability_retains_credit_and_obeys_job_budget_and_cancel() {
         let mut db = sc_db::Db::new();

@@ -20,3 +20,31 @@ fn bound_and_capture_allocate_nothing() {
     assert_eq!(bytes, 0);
     assert_eq!(view.design.modules.len(), 1);
 }
+
+#[test]
+fn source_identity_retains_exact_root_layout_until_last_token_drop() {
+    let layout = sc_db::accounting::source_identity_retained_layout()
+        .unwrap()
+        .size();
+    let (retained, measurement) = sc_alloc_probe::measure_peak(|| {
+        let first = Db::new();
+        let second = Db::new();
+        let old = first.source_identity();
+        let new = second.source_identity();
+        assert!(!old.same_db(&new));
+        drop(first);
+        drop(second);
+        let overlap = sc_alloc_probe::current_live_bytes().unwrap();
+        drop(old);
+        let one = sc_alloc_probe::current_live_bytes().unwrap();
+        drop(new);
+        (overlap, one)
+    });
+    assert!(measurement.valid, "{measurement:?}");
+    assert_eq!(measurement.live_bytes, 0);
+    assert_eq!(retained, (2 * layout, layout));
+    println!(
+        "SOURCE_IDENTITY retained_root={layout} replacement_overlap={} peak={} live={}",
+        retained.0, measurement.peak_bytes, measurement.live_bytes
+    );
+}

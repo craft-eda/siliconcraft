@@ -18,6 +18,79 @@ pub struct ResolvedTimingConfig {
     wire: WireKnobs,
     digest: Digest32,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenDelayCalculation {
+    Estimate,
+    Correlate,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenNetModel {
+    Lumped,
+    Ceff,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenWireMode {
+    None,
+    Steiner,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenTimingBackend {
+    Cpu,
+}
+
+/// Complete resolved analysis policy, with no owned allocations or execution-knob defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrozenTimingConfig {
+    pub grain: i64,
+    pub delay_calc: FrozenDelayCalculation,
+    pub pd_degree: i64,
+    pub pd_alpha: f64,
+    pub net_model: FrozenNetModel,
+    pub ceff_iterations: i64,
+    pub wire: FrozenWireMode,
+    pub paths_per_endpoint: i64,
+    pub latch_iterations: i64,
+    pub exc_states: i64,
+    pub check_full: bool,
+    pub wire_layers: i64,
+    pub backend: FrozenTimingBackend,
+    pub digest: Digest32,
+}
+impl FrozenTimingConfig {
+    #[must_use]
+    pub fn from_resolved(config: &ResolvedTimingConfig) -> Self {
+        let t = config.timing();
+        Self {
+            grain: t.grain,
+            delay_calc: match t.delay_calc.as_str() {
+                "estimate" => FrozenDelayCalculation::Estimate,
+                "correlate" => FrozenDelayCalculation::Correlate,
+                _ => unreachable!("validated delay_calc"),
+            },
+            pd_degree: t.pd_degree,
+            pd_alpha: t.pd_alpha,
+            net_model: match t.net_model.as_str() {
+                "lumped" => FrozenNetModel::Lumped,
+                "ceff" => FrozenNetModel::Ceff,
+                _ => unreachable!("validated net_model"),
+            },
+            ceff_iterations: t.ceff_iterations,
+            wire: match t.wire.as_str() {
+                "none" => FrozenWireMode::None,
+                "steiner" => FrozenWireMode::Steiner,
+                _ => unreachable!("validated wire mode"),
+            },
+            paths_per_endpoint: t.paths_per_endpoint,
+            latch_iterations: t.latch_iterations,
+            exc_states: t.exc_states,
+            check_full: t.check_full,
+            wire_layers: config.wire().layers,
+            backend: FrozenTimingBackend::Cpu,
+            digest: config.digest(),
+        }
+    }
+}
 fn definitions() -> Vec<KnobDef> {
     let mut defs = TimingKnobs::defs();
     defs.extend(WireKnobs::defs());
@@ -25,7 +98,7 @@ fn definitions() -> Vec<KnobDef> {
     defs
 }
 fn invalid(message: impl Into<String>) -> Diagnostic {
-    super::serving::service_diagnostic(&ViewError::new(ErrorKind::InvalidParams, message))
+    super::service_diagnostic(&ViewError::new(ErrorKind::InvalidParams, message))
 }
 struct Fields;
 impl<'de> serde::de::Visitor<'de> for Fields {
@@ -53,7 +126,7 @@ impl ResolvedTimingConfig {
     /// Missing/unknown fields, unsupported backends and invalid knob values fail explicitly.
     pub fn parse(bytes: &[u8]) -> Result<Self, Diagnostic> {
         if bytes.len() > 65_536 {
-            return Err(super::serving::service_diagnostic(&ViewError::new(
+            return Err(super::service_diagnostic(&ViewError::new(
                 ErrorKind::ResourceExhausted,
                 "timing configuration exceeds 65536 bytes",
             )));
@@ -119,6 +192,115 @@ mod tests {
     use super::*;
     fn fields() -> BTreeMap<String, KnobValue> {
         serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
+    }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "roundtrip coverage enumerates every current resolved field and finite mode"
+    )]
+    fn frozen_configuration_roundtrips_every_registered_field_without_owner() {
+        fn fields_of(f: FrozenTimingConfig) -> BTreeMap<String, KnobValue> {
+            [
+                ("timing.grain", KnobValue::Int(f.grain)),
+                (
+                    "timing.delay_calc",
+                    KnobValue::Str(
+                        match f.delay_calc {
+                            FrozenDelayCalculation::Estimate => "estimate",
+                            FrozenDelayCalculation::Correlate => "correlate",
+                        }
+                        .into(),
+                    ),
+                ),
+                ("timing.pd_degree", KnobValue::Int(f.pd_degree)),
+                ("timing.pd_alpha", KnobValue::Float(f.pd_alpha)),
+                (
+                    "timing.net_model",
+                    KnobValue::Str(
+                        match f.net_model {
+                            FrozenNetModel::Lumped => "lumped",
+                            FrozenNetModel::Ceff => "ceff",
+                        }
+                        .into(),
+                    ),
+                ),
+                ("timing.ceff_iterations", KnobValue::Int(f.ceff_iterations)),
+                (
+                    "timing.wire",
+                    KnobValue::Str(
+                        match f.wire {
+                            FrozenWireMode::None => "none",
+                            FrozenWireMode::Steiner => "steiner",
+                        }
+                        .into(),
+                    ),
+                ),
+                (
+                    "timing.paths_per_endpoint",
+                    KnobValue::Int(f.paths_per_endpoint),
+                ),
+                (
+                    "timing.latch_iterations",
+                    KnobValue::Int(f.latch_iterations),
+                ),
+                ("timing.exc_states", KnobValue::Int(f.exc_states)),
+                ("timing.check_full", KnobValue::Bool(f.check_full)),
+                ("wire.layers", KnobValue::Int(f.wire_layers)),
+                (
+                    "kernel.backend.sta",
+                    KnobValue::Str(
+                        match f.backend {
+                            FrozenTimingBackend::Cpu => "cpu",
+                        }
+                        .into(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
+            .collect()
+        }
+        for alternate in [false, true] {
+            let mut input = fields();
+            if alternate {
+                for (name, value) in [
+                    ("timing.grain", KnobValue::Int(7)),
+                    ("timing.delay_calc", KnobValue::Str("correlate".into())),
+                    ("timing.pd_degree", KnobValue::Int(19)),
+                    ("timing.pd_alpha", KnobValue::Float(0.123_456_789)),
+                    ("timing.net_model", KnobValue::Str("lumped".into())),
+                    ("timing.ceff_iterations", KnobValue::Int(17)),
+                    ("timing.wire", KnobValue::Str("steiner".into())),
+                    ("timing.paths_per_endpoint", KnobValue::Int(5)),
+                    ("timing.latch_iterations", KnobValue::Int(23)),
+                    ("timing.exc_states", KnobValue::Int(1023)),
+                    ("timing.check_full", KnobValue::Bool(true)),
+                    ("wire.layers", KnobValue::Int(3)),
+                ] {
+                    input.insert(name.into(), value);
+                }
+            }
+            let resolved = ResolvedTimingConfig::resolve(input.clone()).unwrap();
+            let frozen = FrozenTimingConfig::from_resolved(&resolved);
+            let digest = resolved.digest();
+            drop(resolved);
+            let output = fields_of(frozen);
+            assert_eq!(output, input);
+            assert_eq!(
+                output.keys().cloned().collect::<Vec<_>>(),
+                definitions()
+                    .into_iter()
+                    .map(|d| d.name)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(frozen.digest, digest);
+            assert_eq!(
+                ResolvedTimingConfig::resolve(output).unwrap().digest(),
+                digest
+            );
+        }
     }
     #[test]
     fn complete_configuration_has_no_implicit_or_unknown_fields() {

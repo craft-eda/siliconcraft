@@ -61,28 +61,7 @@ impl ServeError {
     }
 }
 /// Preserve typed wire error details at a registered diagnostic boundary.
-#[must_use]
-pub fn service_diagnostic(error: &ViewError) -> Diagnostic {
-    use crate::codes;
-    let code = match error.kind {
-        ErrorKind::Parse => codes::VIEW_PARSE,
-        ErrorKind::InvalidRequest => codes::VIEW_INVALID_REQUEST,
-        ErrorKind::MethodNotFound => codes::VIEW_METHOD,
-        ErrorKind::InvalidParams => codes::VIEW_PARAMS,
-        ErrorKind::IncompatibleProtocol => codes::VIEW_PROTOCOL,
-        ErrorKind::StaleView => codes::VIEW_STALE,
-        ErrorKind::LeaseExpired => codes::VIEW_LEASE,
-        ErrorKind::ResourceExhausted => codes::VIEW_RESOURCE,
-        ErrorKind::Cancelled => codes::VIEW_CANCELLED,
-        ErrorKind::ReadOnly => codes::VIEW_READ_ONLY,
-        ErrorKind::Busy => codes::VIEW_BUSY,
-        ErrorKind::Unavailable => codes::VIEW_UNAVAILABLE,
-        ErrorKind::Internal => codes::VIEW_INTERNAL,
-    };
-    let mut diagnostic = Diagnostic::new(code, error.message.clone());
-    diagnostic.payload = serde_json::json!({"code":error.kind.code(), "error":error});
-    diagnostic
-}
+pub use super::service_diagnostic;
 
 /// All policy is explicit. The CLI resolves and reports its published defaults.
 pub struct ServeConfig {
@@ -120,6 +99,14 @@ impl ServeConfig {
         notes.push(
             "handoff_slots=2, anchors=4, accounting_work=100000, bootstrap_timeout_ms=5000".into(),
         );
+        let metadata =
+            super::metadata::FrozenMetadataPolicy::from_limits(&resolved.limits, 100_000)?;
+        notes.push(format!(
+            "complete_history_entries={}, history_label_bytes={}, history_total_bytes={}",
+            metadata.entries(),
+            metadata.label_bytes(),
+            metadata.total_bytes()
+        ));
         let poll_interval = std::time::Duration::from_millis(poll_ms);
         Ok((
             Self {
@@ -206,12 +193,16 @@ pub fn serve_checkpoint(
     let mut db = sc_db::Db::from_checkpoint(&reader, &crate::sections::section_registry())?;
     db.configure_view_accounting(config.accounting_work);
     let session = fresh_session()?;
-    let (catalog, mut publisher) = ViewCatalog::new(
+    let metadata =
+        super::metadata::FrozenMetadataPolicy::from_limits(&config.limits, config.accounting_work)?;
+    let (catalog, mut publisher) = ViewCatalog::new_with_metadata(
         &config.limits,
         config.publication,
         Arc::new(SystemClock::default()),
+        metadata,
+        config.timing.as_ref(),
     )?;
-    let outcome = publisher.try_publish(&db, session, 1, PublicationKind::InputReset);
+    let outcome = publisher.try_publish_metadata(&db, session, 1, PublicationKind::InputReset);
     if outcome != PublishOutcome::Queued {
         return Err(discovery::error(
             ErrorKind::ResourceExhausted,

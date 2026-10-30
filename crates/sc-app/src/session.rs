@@ -25,7 +25,67 @@ use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, StepStore};
+use crate::view::metadata::FrozenMetadataPolicy;
+use crate::view::{PublicationKind, PublishOutcome, ViewPublisher};
+use sc_view::SessionId;
 use sc_worker::Workers;
+
+/// Transient in-process publication status. It never enters deterministic command events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionViewStatus {
+    Detached,
+    Publication(PublishOutcome),
+    Ineligible,
+    Ended,
+}
+
+struct SessionViews {
+    publisher: ViewPublisher,
+    session: SessionId,
+    design: u64,
+    source: sc_db::DbSourceIdentity,
+    policy: FrozenMetadataPolicy,
+    kind: PublicationKind,
+    status: SessionViewStatus,
+}
+impl SessionViews {
+    fn source_changed(&mut self, db: &mut Db) {
+        if self.status == SessionViewStatus::Ended {
+            return;
+        }
+        let source = db.source_identity();
+        if self.source.same_db(&source) {
+            return;
+        }
+        let Some(design) = self.design.checked_add(1) else {
+            self.publisher.finish();
+            self.status = SessionViewStatus::Ended;
+            return;
+        };
+        self.design = design;
+        self.source = source;
+        db.configure_view_accounting(self.policy.accounting_work());
+    }
+    fn publish(&mut self, db: &Db, kind: PublicationKind) {
+        if self.status == SessionViewStatus::Ended {
+            return;
+        }
+        self.kind = kind;
+        self.status = SessionViewStatus::Publication(self.publisher.try_publish_metadata(
+            db,
+            self.session,
+            self.design,
+            kind,
+        ));
+    }
+    fn invalidate(&mut self) {
+        if self.status == SessionViewStatus::Ended {
+            return;
+        }
+        self.publisher.invalidate_current();
+        self.status = SessionViewStatus::Ineligible;
+    }
+}
 
 /// What a run did.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +159,7 @@ pub struct Session {
     store: Box<dyn StepStore>,
     workers: Arc<Workers>,
     scratch: Scratch,
+    views: Option<SessionViews>,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -419,6 +480,7 @@ impl Session {
             store: Box::new(CheckpointStore::temp(&build, workers)?),
             workers: Arc::new(workers.clone()),
             scratch: Scratch::Temp(None),
+            views: None,
         })
     }
 
@@ -445,6 +507,69 @@ impl Session {
     #[must_use]
     pub fn with_store(self, store: Box<dyn StepStore>) -> Session {
         Session { store, ..self }
+    }
+
+    /// Attach a fresh metadata-enabled publisher and publish the current accepted database.
+    /// # Errors
+    /// Rejects reused, closed or metadata-free publishers, a second attachment or unavailable OS entropy.
+    pub fn with_views(mut self, publisher: ViewPublisher) -> Result<Session, Diagnostic> {
+        if self.views.is_some() {
+            return Err(Diagnostic::new(
+                codes::VIEW_PARAMS,
+                "Session already owns a view publisher",
+            ));
+        }
+        let policy = publisher
+            .session_policy()
+            .map_err(|e| Diagnostic::new(codes::VIEW_PARAMS, e.message))?;
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| Diagnostic::new(codes::VIEW_UNAVAILABLE, "session entropy unavailable"))?;
+        self.ctx
+            .db
+            .configure_view_accounting(policy.accounting_work());
+        let mut views = SessionViews {
+            publisher,
+            session: SessionId(bytes),
+            design: 1,
+            source: self.ctx.db.source_identity(),
+            policy,
+            kind: PublicationKind::InputReset,
+            status: SessionViewStatus::Ineligible,
+        };
+        views.publish(&self.ctx.db, PublicationKind::InputReset);
+        self.views = Some(views);
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn view_session(&self) -> Option<SessionId> {
+        self.views.as_ref().map(|views| views.session)
+    }
+
+    #[must_use]
+    pub fn view_status(&self) -> SessionViewStatus {
+        self.views
+            .as_ref()
+            .map_or(SessionViewStatus::Detached, |views| views.status.clone())
+    }
+
+    /// Retry only the current eligible accepted state, without execution or a new identity.
+    pub fn retry_views(&mut self) -> SessionViewStatus {
+        if let Some(views) = &mut self.views
+            && matches!(views.status, SessionViewStatus::Publication(_))
+        {
+            views.publish(&self.ctx.db, views.kind);
+        }
+        self.view_status()
+    }
+
+    /// End publication without waiting for the reclamation worker. Drop is the fallback.
+    pub fn end_views(&mut self) {
+        if let Some(views) = &mut self.views {
+            views.publisher.finish();
+            views.status = SessionViewStatus::Ended;
+        }
     }
 
     /// The database after the last run.
@@ -713,6 +838,10 @@ impl Session {
                     .db;
             }
         }
+        if let Some(views) = &mut self.views {
+            views.source_changed(&mut self.ctx.db);
+            views.publish(&self.ctx.db, PublicationKind::Restored);
+        }
         Ok(())
     }
 
@@ -758,6 +887,10 @@ impl Session {
             }
         };
         self.ctx.db.start_step();
+        if let Some(views) = &mut self.views {
+            views.source_changed(&mut self.ctx.db);
+            views.publish(&self.ctx.db, PublicationKind::InputReset);
+        }
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
         let job = Job::new(scx.budget);
         if let Some(c) = &self.cancel {
@@ -787,6 +920,9 @@ impl Session {
                 }
             }
         }
+        if let Some(views) = &mut self.views {
+            views.source_changed(&mut self.ctx.db);
+        }
         let (diags, metrics) = self.ctx.env.events.take_sorted();
         let backends = std::mem::take(&mut self.ctx.env.backends);
         let mut diags: Vec<SeqDiag> = diags
@@ -807,8 +943,13 @@ impl Session {
         if failed {
             if let Err(d) = self.restore(flow, p, i) {
                 push_late(&mut diags, d, path);
+                if let Some(views) = &mut self.views {
+                    views.invalidate();
+                }
             }
             output = None;
+        } else if let Some(views) = &mut self.views {
+            views.publish(&self.ctx.db, PublicationKind::Accepted);
         }
         if !failed {
             // The folder is only scratch; a failed step keeps it for debugging. A folder that

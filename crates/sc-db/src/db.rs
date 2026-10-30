@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use sc_core::id::{Epoch, NameId};
 use sc_core::names::NameInterner;
@@ -33,6 +33,18 @@ pub struct Snapshot {
 #[derive(Clone, Debug)]
 pub struct SnapshotSource {
     current: Arc<RwLock<Snapshot>>,
+}
+
+/// Equality-only witness of a database source allocation. It cannot read or retain its value.
+#[derive(Debug)]
+pub struct DbSourceIdentity(Weak<RwLock<Snapshot>>);
+
+impl DbSourceIdentity {
+    /// True only for witnesses created from the same source root.
+    #[must_use]
+    pub fn same_db(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
 }
 
 impl SnapshotSource {
@@ -245,6 +257,12 @@ impl Db {
     #[must_use]
     pub fn source(&self) -> SnapshotSource {
         self.source.clone()
+    }
+
+    /// An equality-only weak source witness. It retains no Snapshot or nested Design value.
+    #[must_use]
+    pub fn source_identity(&self) -> DbSourceIdentity {
+        DbSourceIdentity(Arc::downgrade(&self.source.current))
     }
 
     /// Starts a transaction.
@@ -583,6 +601,30 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weak_source_identity_distinguishes_equal_roots_without_retaining_design() {
+        let mut first = super::Db::new();
+        let old = first.source_identity();
+        assert!(old.same_db(&first.source_identity()));
+        assert!(!old.same_db(&super::Db::new().source_identity()));
+        let mut txn = first.begin();
+        txn.add_module("first");
+        let _ = txn.commit("first");
+        assert!(old.same_db(&first.source_identity()));
+        let backing = std::sync::Arc::downgrade(&first.current.design.constraints);
+        drop(first);
+        assert!(
+            backing.upgrade().is_none(),
+            "identity must not retain Snapshot value"
+        );
+        assert!(!old.same_db(&super::Db::new().source_identity()));
+        let layout = crate::accounting::source_identity_retained_layout().unwrap();
+        assert!(
+            layout.size()
+                >= std::mem::size_of::<std::sync::RwLock<super::Snapshot>>()
+                    + 2 * std::mem::size_of::<usize>()
+        );
+    }
     #[test]
     fn capture_does_not_take_source_lock() {
         let mut db = super::Db::new();

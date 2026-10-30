@@ -498,6 +498,10 @@ url = "https://www.jsonrpc.org/specification"
 title = "Arc in std::sync"
 url = "https://doc.rust-lang.org/std/sync/struct.Arc.html"
 
+[rust-weak]
+title = "Weak in std::sync"
+url = "https://doc.rust-lang.org/std/sync/struct.Weak.html"
+
 [rust-mutex]
 title = "Mutex in std::sync"
 url = "https://doc.rust-lang.org/std/sync/struct.Mutex.html"

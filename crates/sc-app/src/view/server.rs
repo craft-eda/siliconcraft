@@ -201,6 +201,12 @@ impl ReadOnlyServer {
         timing: Option<&super::timing_config::ResolvedTimingConfig>,
     ) -> Result<Self, ViewError> {
         limits.validate_config()?;
+        if !catalog.matches_configuration(timing) {
+            return Err(error(
+                ErrorKind::InvalidParams,
+                "server analysis configuration does not match frozen publication configuration",
+            ));
+        }
         output::control_bytes(&limits, config.cancel_requests)?;
         if !catalog.matches_policy(&limits) {
             return Err(error(

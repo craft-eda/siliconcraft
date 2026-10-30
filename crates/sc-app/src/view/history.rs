@@ -7,6 +7,52 @@ use sc_view::{
     limits::Limits,
 };
 
+/// An epoch and UTF-8 byte range in a preallocated publication buffer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FrozenHistoryEntry {
+    pub epoch: Epoch,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A borrowed complete current-step history. No journal group or snapshot escapes.
+#[derive(Clone, Copy, Debug)]
+pub struct FrozenHistoryRef<'a> {
+    entries: &'a [FrozenHistoryEntry],
+    labels: &'a [u8],
+    applied: usize,
+}
+impl<'a> FrozenHistoryRef<'a> {
+    pub(super) fn new(entries: &'a [FrozenHistoryEntry], labels: &'a [u8], applied: usize) -> Self {
+        Self {
+            entries,
+            labels,
+            applied,
+        }
+    }
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.entries.len()
+    }
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.entries.is_empty()
+    }
+    #[must_use]
+    pub fn applied(self) -> usize {
+        self.applied
+    }
+    #[must_use]
+    pub fn entry(self, index: usize) -> Option<HistoryEntry<'a>> {
+        let entry = self.entries.get(index)?;
+        Some(HistoryEntry {
+            label: std::str::from_utf8(self.labels.get(entry.start..entry.end)?).ok()?,
+            epoch: entry.epoch,
+            applied: index < self.applied,
+        })
+    }
+}
+
 /// Metadata for one committed transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry<'a> {

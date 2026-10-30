@@ -44,6 +44,21 @@ pub fn fresh_vec_layout<T>(capacity: usize) -> Result<Layout, AccountingError> {
     Layout::array::<T>(capacity).map_err(|_| AccountingError::Overflow)
 }
 
+/// Complete source Arc allocation retained by an equality-only weak identity token.
+/// This includes the inline `RwLock` and `Snapshot` storage, padding and `Arc` counters.
+/// The weak token retains no nested `Snapshot` value or its allocations.
+/// # Errors
+/// Refuses an unaudited compiler/target or an overflowing layout.
+pub fn source_identity_retained_layout() -> Result<Layout, AccountingError> {
+    if !supported_layout() || cfg!(miri) {
+        return Err(AccountingError::UnsupportedLayout);
+    }
+    Layout::new::<[usize; 2]>()
+        .extend(Layout::new::<std::sync::RwLock<Snapshot>>())
+        .map(|(layout, _)| layout.pad_to_align())
+        .map_err(|_| AccountingError::Overflow)
+}
+
 /// Conservative requested layout for one reserve on a fresh empty `HashMap`.
 ///
 /// This is the pinned std hashbrown 0.17.1 layout, taking the maximum over its
