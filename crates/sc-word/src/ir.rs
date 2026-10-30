@@ -1,6 +1,6 @@
 //! The Word IR model: modules of ops over values, stored in columns.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use crate::codes::{
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
+use crate::rank::IdSet;
 
 /// Whether a value is the one a design is edited in, or a frozen copy of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1238,31 +1239,31 @@ impl WordIr {
     /// `WRD0001` when a live op outside the list still reads a result of an op of the list.
     pub fn kill_ops(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
         self.check_editable()?;
-        let mut dying: HashSet<u32> = HashSet::with_capacity(ops.len());
-        let mut dead_value: HashSet<u32> = HashSet::new();
+        let mut dying_ids: Vec<u32> = Vec::with_capacity(ops.len());
+        let mut dead_ids: Vec<u32> = Vec::new();
         let mut owners: BTreeSet<u32> = BTreeSet::new();
         for op in ops {
             if op.raw() >= self.ops_alive.len() || !self.is_alive(*op) {
                 return Err(err(WRD0103, format!("{op} does not exist or was killed")));
             }
             self.check_not_port(*op)?;
-            dying.insert(op.raw());
+            dying_ids.push(op.raw());
             owners.insert(self.op_module(*op).raw());
-            for r in self.op_results(*op) {
-                dead_value.insert(r);
-            }
+            dead_ids.extend(self.op_results(*op));
         }
+        let dying = IdSet::new(&dying_ids);
+        let dead_value = IdSet::new(&dead_ids);
         for o in owners
             .iter()
             .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
         {
-            if dying.contains(&o) || !*self.ops_alive.get(o) {
+            if dying.contains(o) || !*self.ops_alive.get(o) {
                 continue;
             }
             let [start, count] = *self.ops_args.get(o);
             for j in 0..count {
                 let a = *self.args_value.get(start + j);
-                if dead_value.contains(&a) {
+                if dead_value.contains(a) {
                     let owner = self.value_op(ValueId::new(a));
                     return Err(err(
                         WRD0001,

@@ -16,6 +16,7 @@ pub mod ids;
 pub mod ir;
 pub mod knobs;
 pub mod op;
+pub mod rank;
 pub mod seqname;
 pub mod text;
 pub mod verify;
@@ -31,6 +32,9 @@ pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
+pub use rank::ValueRank;
+#[cfg(any(test, feature = "testing"))]
+pub use rank::sparse_lookups;
 pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
