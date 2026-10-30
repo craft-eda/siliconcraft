@@ -771,6 +771,17 @@ pub fn decompose(
         ..Stats::default()
     };
     let group = settings.group;
+    let mut proved = BTreeSet::new();
+    // The work of this function that is not a check (the supports of the cones, the closure) is
+    // bounded by the time too: when it is over, what is proved so far is the result.
+    macro_rules! finish {
+        () => {{
+            stats.checks = ctx.count.load(Ordering::SeqCst);
+            stats.cached = ctx.cached.load(Ordering::SeqCst);
+            stats.unknown = ctx.unknown.load(Ordering::SeqCst);
+            return Decomposed { proved, stats };
+        }};
+    }
     // The base, for pairs and outputs together.
     let mut all: Vec<usize> = pairs.iter().chain(&outs).copied().collect();
     all.sort_unstable();
@@ -780,6 +791,9 @@ pub fn decompose(
     let mut base_ok: BTreeSet<usize> = BTreeSet::new();
     for (holds, _) in results {
         base_ok.extend(holds);
+    }
+    if (settings.expired)() {
+        finish!();
     }
     let outs_checked: Vec<usize>;
     let mut s: BTreeSet<usize> = pairs
@@ -813,11 +827,13 @@ pub fn decompose(
             .all(|j| ctx.flags.contains_key(j))
     });
     let none = BTreeSet::new();
-    let mut proved = BTreeSet::new();
     for (holds, _) in par_map(&chunks(&comb, group), settings.jobs, |c| {
         peel(c, &|g| ctx.step(g, 0, &none, &by_latch))
     }) {
         proved.extend(holds.into_iter().map(|p| model.prop_output[p]));
+    }
+    if (settings.expired)() {
+        finish!();
     }
     // The cone closure: a pair is checked only when every register that its next-state cone
     // reads is read by a pair of `S`, and an output only when every register of its cone is. A
@@ -827,6 +843,9 @@ pub fn decompose(
     let mut next_sup: HashMap<usize, BTreeSet<usize>> = HashMap::new();
     let mut deps: HashMap<usize, BTreeSet<usize>> = HashMap::new();
     for &q in &s {
+        if (settings.expired)() {
+            finish!();
+        }
         let mut d = BTreeSet::new();
         for &j in &pair_sup[&q] {
             let n = next_sup
@@ -838,6 +857,9 @@ pub fn decompose(
     }
     let mut left_out: BTreeMap<usize, usize> = BTreeMap::new();
     loop {
+        if (settings.expired)() {
+            finish!();
+        }
         let covered: HashSet<usize> = s.iter().flat_map(|q| pair_sup[q].iter().copied()).collect();
         let open = |d: &BTreeSet<usize>| -> Vec<usize> {
             d.iter()
@@ -889,6 +911,9 @@ pub fn decompose(
     let all_pairs: Vec<usize> = s.iter().copied().collect();
     let groups = chunks(&all_pairs, group);
     loop {
+        if (settings.expired)() {
+            finish!();
+        }
         stats.rounds += 1;
         let snapshot = s.clone();
         let results = par_map(&groups, settings.jobs, |c| {
@@ -921,10 +946,7 @@ pub fn decompose(
         proved.extend(holds.into_iter().map(|p| model.prop_output[p]));
     }
     stats.outputs_step_failed = comb.len() + outs_checked.len() - proved.len();
-    stats.checks = ctx.count.load(Ordering::SeqCst);
-    stats.cached = ctx.cached.load(Ordering::SeqCst);
-    stats.unknown = ctx.unknown.load(Ordering::SeqCst);
-    Decomposed { proved, stats }
+    finish!();
 }
 
 #[cfg(test)]
@@ -1195,6 +1217,24 @@ mod tests {
         assert!(d.proved.is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(d.stats.checks, 0);
+    }
+
+    #[test]
+    fn a_decomposition_stopped_midway_proves_only_what_it_finished() {
+        // The time is over after k calls of the check of the time, for every k: nothing that is
+        // proved may be unsound (here the chain model has no proof at all) and nothing panics.
+        let a = chain();
+        let m = model_of(&a, 1);
+        for k in 0..60 {
+            let calls = AtomicUsize::new(0);
+            let expired = || calls.fetch_add(1, Ordering::SeqCst) >= k;
+            let set = Settings {
+                expired: &expired,
+                ..SET
+            };
+            let d = decompose(&m, &a, &[1, 2], (&brute, &brute), set);
+            assert!(d.proved.is_empty(), "k = {k}: {d:?}");
+        }
     }
 
     #[test]
