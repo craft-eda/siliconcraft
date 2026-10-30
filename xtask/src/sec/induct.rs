@@ -41,8 +41,11 @@
 //! stays with the whole-model run. Registers that are in no pair stay free inputs of the step
 //! model: an output or a pair that depends on one of them fails the step and is not decided here.
 //!
-//! The decision of every check is made by rIC3 (`proc::ric3_engine`, the `kind` engine) on a model with no latch and
-//! one bad-state property; this module only builds the models.
+//! The decision of every check is made by an external engine on a model with no latch and one
+//! bad-state property; this module only builds the models. The step checks of the pairs and of
+//! the outputs are decided by ABC (`proc::abc_sat`: `strash; sat` on the miter, `[sec] cone_engine`);
+//! the base checks, the whole-model run and the runs for single outputs are decided by rIC3
+//! (`proc::ric3_engine`, the `kind` engine for the base).
 
 #![allow(
     clippy::many_single_char_names,
@@ -58,6 +61,9 @@ use std::time::Duration;
 use super::sim::Aig;
 use super::verdict::Ric3;
 use super::{Clock, Model, par_map, proc};
+
+/// Set when ABC could not be started, so that the message is printed once.
+static ABC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A check that takes longer than this keeps its model in the work folder.
 const SLOW: Duration = Duration::from_secs(10);
@@ -564,6 +570,11 @@ pub fn abc_solver(
             return (Res::Unknown, None);
         }
         let r = proc::abc_sat(abc, &dir, &file, tag, left);
+        if let Err(e) = &r
+            && !ABC_FAILED.swap(true, Ordering::SeqCst)
+        {
+            eprintln!("  the engine of the cone checks cannot run: {e:#}");
+        }
         let (res, witness) = match r {
             Ok(Some(proc::Abc::Unsat)) => (Res::Holds, None),
             Ok(Some(proc::Abc::Sat(cex))) => (

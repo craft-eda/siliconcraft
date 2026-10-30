@@ -28,6 +28,9 @@
 //!    constant false clocked branch by a constant x (`readcheck.rs`). A netlist that resets that
 //!    register to another value must be refused, never proved, for a plain register, one bit of a
 //!    register and a register in a generate block; a variable that nothing reads and nothing drives must not be refused.
+//! 10. **ABC format.** The answer line (`UNSATISFIABLE` / `SATISFIABLE`) and the counterexample
+//!     file of `write_cex` (one character per input) of the real `yosys-abc` are read on two
+//!     miters of two inputs, one that is satisfiable (`x & !y`: `10`) and one that is not.
 //! 8. **Undriven state bit.** A netlist in which one bit of a register has lost its flop, so the
 //!    bit is undriven and read, differs from the RTL. It must not be proved: with the state pairs
 //!    (the register name is kept on the Q nets) the bit is a free value and the check finds the
@@ -679,6 +682,38 @@ fn dc_netlist(k: &str) -> String {
     )
 }
 
+/// Part 10: the real ABC prints what `proc::parse_abc` and `abc_sat` read.
+fn abc_format(env: &Env) -> Result<Vec<String>> {
+    let dir = env.work.join("abc-format");
+    std::fs::create_dir_all(&dir)?;
+    let abc = env.yosys.with_file_name("yosys-abc");
+    let mut failed = Vec::new();
+    // `aig 3 2 0 1 1`: inputs x, y, one output, the gate 6 = a & b.
+    for (name, bytes, want) in [
+        (
+            "sat",
+            b"aig 3 2 0 1 1\n6\n\x01\x03".as_slice(),
+            super::proc::Abc::Sat(Some("10".to_owned())),
+        ),
+        (
+            "unsat",
+            b"aig 3 2 0 1 1\n6\n\x03\x01".as_slice(),
+            super::proc::Abc::Unsat,
+        ),
+    ] {
+        let file = dir.join(format!("{name}.aig"));
+        std::fs::write(&file, bytes)?;
+        let got = super::proc::abc_sat(&abc, &dir, &file, name, env.timeout)?;
+        println!("model check, ABC `sat` on a {name} miter: {got:?}");
+        if got.as_ref() != Some(&want) {
+            failed.push(format!(
+                "ABC answered {got:?} for the {name} miter, not {want:?}"
+            ));
+        }
+    }
+    Ok(failed)
+}
+
 /// Part 9: the decomposition proves the equivalent netlist and does not prove the perturbed one.
 fn decomposition_control(env: &Env) -> Result<Vec<String>> {
     let dir = env.work.join("decomposition");
@@ -918,6 +953,7 @@ pub fn model_check(env: &Env) -> Result<()> {
     failed.extend(dropped_register(env)?);
     failed.extend(undriven_state_bit(env)?);
     failed.extend(decomposition_control(env)?);
+    failed.extend(abc_format(env)?);
     if failed.is_empty() {
         println!("model check: passed");
         Ok(())

@@ -1423,6 +1423,12 @@ fn decompose(
     let limit = Duration::from_secs(job.config.cone_s);
     let ric3 = induct::ric3_solver(&job.ric3, dir.clone(), limit, cone_clock);
     let abc_path = job.yosys.with_file_name("yosys-abc");
+    if job.config.cone_engine == ConeEngine::Abc && !abc_path.is_file() {
+        bail!(
+            "the cone checks of the decomposition need ABC, and `{}` is not there (it sits next to Yosys, `SC_YOSYS`); set `[sec] cone_engine = \"ric3\"` to use rIC3 instead",
+            abc_path.display()
+        );
+    }
     let abc = induct::abc_solver(&abc_path, dir, limit, cone_clock);
     let cone: &induct::Solver<'_> = match job.config.cone_engine {
         ConeEngine::Abc => &abc,

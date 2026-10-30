@@ -342,4 +342,56 @@ mod tests {
         assert_eq!(parse_abc("UNDECIDED      Time = 1 sec\n"), Abc::Unknown);
         assert_eq!(parse_abc("Error: Empty network.\n"), Abc::Unknown);
     }
+
+    /// A stand-in for ABC: a script that gets `-c "read F; strash; sat; write_cex C"`.
+    fn abc_stub(dir: &Path, body: &str) -> std::path::PathBuf {
+        let p = dir.join("yosys-abc");
+        let script = format!("#!/bin/sh\ncmd=\"$2\"\ncex=${{cmd##*write_cex }}\n{body}\n");
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn abc_answers_are_read_with_the_counterexample_file() {
+        let d = tempfile::tempdir().unwrap();
+        let aig = d.path().join("m.aig");
+        std::fs::write(&aig, b"x").unwrap();
+        let sat = abc_stub(
+            d.path(),
+            "printf 'SATISFIABLE  Time = 0.01 sec\\n'; printf '10\\n' > \"$cex\"",
+        );
+        let got = abc_sat(&sat, d.path(), &aig, "a", Duration::from_secs(30)).unwrap();
+        assert_eq!(got, Some(Abc::Sat(Some("10".to_owned()))));
+        // The cex file is removed, and a SAT without one is a SAT without a witness.
+        let sat = abc_stub(d.path(), "printf 'SATISFIABLE\\n'");
+        let got = abc_sat(&sat, d.path(), &aig, "b", Duration::from_secs(30)).unwrap();
+        assert_eq!(got, Some(Abc::Sat(None)));
+        let unsat = abc_stub(d.path(), "printf 'UNSATISFIABLE\\n'");
+        let got = abc_sat(&unsat, d.path(), &aig, "c", Duration::from_secs(30)).unwrap();
+        assert_eq!(got, Some(Abc::Unsat));
+        let undecided = abc_stub(d.path(), "printf 'UNDECIDED\\n'");
+        let got = abc_sat(&undecided, d.path(), &aig, "d", Duration::from_secs(30)).unwrap();
+        assert_eq!(got, Some(Abc::Unknown));
+    }
+
+    #[test]
+    fn abc_over_the_limit_is_killed_and_has_no_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let aig = d.path().join("m.aig");
+        std::fs::write(&aig, b"x").unwrap();
+        let slow = abc_stub(d.path(), "sleep 300");
+        let got = abc_sat(&slow, d.path(), &aig, "t", Duration::from_secs(1)).unwrap();
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_missing_abc_is_an_error_that_names_the_path() {
+        let d = tempfile::tempdir().unwrap();
+        let aig = d.path().join("m.aig");
+        std::fs::write(&aig, b"x").unwrap();
+        let missing = d.path().join("no-such-dir").join("yosys-abc");
+        let err = abc_sat(&missing, d.path(), &aig, "m", Duration::from_secs(5)).unwrap_err();
+        assert!(format!("{err:#}").contains("no-such-dir"), "{err:#}");
+    }
 }
