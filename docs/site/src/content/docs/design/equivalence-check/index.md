@@ -54,6 +54,10 @@ Forbidden, directly or through any crate: the frontend and the slang worker, the
 
 Tests seed a forbidden dependency, a dev-dependency, a path through an allowed crate and a forbidden `sc_` path, and require the check to fail.
 
+## Values
+
+The model has two rails and no z rail. A run-time value is 0, 1 or x, with the operator semantics of IEEE 1800-2023 [@ieee1800-2023]. The synthesis reading of IEEE 1364.1-2002 clause 5.5 [@ieee1364-1-2002, p. 14] decides the rest: x as a primary on the right side of an assignment is a don't care, `===` and `!==` are `==` and `!=`, and `casez`, `casex`, `case inside` and `==?` with a constant right operand take their wildcards as constant masks. A z may only come from a three-state driver, and a z that reaches other logic, or an x or z in a label of a plain `case`, is refused.
+
 ## Pages, in reading order
 
 1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.

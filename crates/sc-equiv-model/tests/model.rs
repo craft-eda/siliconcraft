@@ -831,7 +831,8 @@ fn op_classes_route_to_the_blasters() {
         OpClass::Logic
     );
     assert_eq!(OpClass::of(&Op::Add), OpClass::Arith);
-    assert_eq!(OpClass::of(&Op::Shl), OpClass::Arith);
+    assert_eq!(OpClass::of(&Op::Shl), OpClass::Logic);
+    assert_eq!(OpClass::of(&Op::AShr), OpClass::Logic);
     assert_eq!(OpClass::of(&Op::Lt { signed: true }), OpClass::Arith);
     assert_eq!(OpClass::of(&Op::Eq), OpClass::Logic);
     let t = Op::Tristate {
@@ -866,7 +867,7 @@ fn one_node(
 
 #[test]
 fn comb_dispatches_to_the_stub_of_each_class() {
-    let cases = [(Op::And, "logic"), (Op::Add, "arith")];
+    let cases = [(Op::Add, "arith")];
     for (op, stage) in cases {
         let (m, inputs) = one_node(
             op.clone(),
@@ -874,7 +875,14 @@ fn comb_dispatches_to_the_stub_of_each_class() {
             &[(SigId(0), 1), (SigId(1), 1)],
         );
         let mut aig = AigBuilder::new();
-        let r = blast::comb(&m, Encoding::Dual, &Rules::exact(), &mut aig, &inputs);
+        let r = blast::comb(
+            &m,
+            Encoding::Dual,
+            &Rules::exact(),
+            &mut aig,
+            &inputs,
+            false,
+        );
         assert_eq!(
             r,
             Err(Refusal::internal(
@@ -892,7 +900,7 @@ fn comb_dispatches_to_the_stub_of_each_class() {
         &[(SigId(0), 1), (SigId(1), 1)],
     );
     let mut aig = AigBuilder::new();
-    let r = blast::comb(&m, Encoding::Two, &Rules::exact(), &mut aig, &inputs);
+    let r = blast::comb(&m, Encoding::Two, &Rules::exact(), &mut aig, &inputs, false);
     assert_eq!(
         r.unwrap_err().to_string(),
         "internal refusal in tristate: the tristate blaster does not handle Tristate { en: SigId(0), d: SigId(1) } yet"
@@ -904,7 +912,14 @@ fn comb_refuses_a_missing_input_and_a_loop() {
     let (m, mut inputs) = one_node(Op::Not, &[SigId(0)], &[(SigId(0), 1)]);
     inputs.clear();
     let mut aig = AigBuilder::new();
-    let r = blast::comb(&m, Encoding::Dual, &Rules::exact(), &mut aig, &inputs);
+    let r = blast::comb(
+        &m,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    );
     assert_eq!(
         r,
         Err(Refusal::internal("comb", "sig 0 has no value for node 0"))
@@ -920,6 +935,7 @@ fn comb_refuses_a_missing_input_and_a_loop() {
         &Rules::exact(),
         &mut aig,
         &BTreeMap::new(),
+        false,
     );
     assert_eq!(
         r,
@@ -936,7 +952,15 @@ fn comb_of_no_nodes_returns_the_inputs() {
     let mut inputs = BTreeMap::new();
     let mut aig = AigBuilder::new();
     inputs.insert(SigId(0), vec![XLit::defined(aig.input("a"))]);
-    let r = blast::comb(&b.0, Encoding::Two, &Rules::exact(), &mut aig, &inputs).unwrap();
+    let r = blast::comb(
+        &b.0,
+        Encoding::Two,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .unwrap();
     assert_eq!(r.sigs, inputs);
 }
 

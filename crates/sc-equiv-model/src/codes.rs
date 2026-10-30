@@ -23,6 +23,11 @@ pub const EQV0308: Code = Code::error("EQV0308");
 pub const EQV0309: Code = Code::error("EQV0309");
 /// A declared name holds another number of bits than its signal, register or latch.
 pub const EQV0310: Code = Code::error("EQV0310");
+/// An x or z is used where IEEE 1364.1-2002 clause 5.5 does not allow it.
+pub const EQV0311: Code = Code::error("EQV0311");
+
+/// A select form does not fit its op.
+pub const EQV0312: Code = Code::error("EQV0312");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -104,5 +109,29 @@ pub const CODES: &[CodeInfo] = &[
                       bits that differs from the width of the item, or more than 2^64 bits. The \
                       message names the module, the item, its width and the number of bits of \
                       the name. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0311,
+        summary: "x or z used where IEEE 1364.1-2002 clause 5.5 does not allow it",
+        explanation: "The model has no z rail (IEEE 1364.1-2002 5.5, p. 14): a run-time value \
+                      is 0, 1 or x, x as a primary on the right side of an assignment is a \
+                      don't care, and a z may only be a primary that infers a three-state \
+                      driver or, as a wildcard, a bit of a `casez`, `casex` or `case inside` \
+                      label or of the constant right operand of `==?` and `!=?`. A z value (a \
+                      constant with a z bit, a three-state driver output, or any input of a \
+                      design that has a three-state driver) reaches an operator, a condition \
+                      or a dynamic slice index, or a label of a plain `case` has an x or z bit \
+                      that no wildcard covers. The message names the module node, the op, the \
+                      operand or the label and the lowest bit. Rewrite the source without the \
+                      x or z use. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0312,
+        summary: "select form does not fit the op",
+        explanation: "A two-way mux has the Case form, or an n-way select has the Cond or If \
+                      form. A `case` is one n-way select, never a chain of two-way muxes: the \
+                      chain merges branches that the selector cannot reach. The message names \
+                      the module, the node and the form. Fix the mapping that built the model. \
+                      Severity: error.",
     },
 ];

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt;
 
 use crate::aig::{AigBuilder, Lit};
-use crate::ir::{Module, Op, SigId};
+use crate::ir::{Bit4, Module, Op, SigId};
 use crate::rules::Rules;
 
 pub mod arith;
@@ -64,6 +64,29 @@ pub enum Refusal {
         /// What happened.
         message: String,
     },
+    /// An operand of real logic may be z: IEEE 1364.1-2002 5.5 allows a z only as a primary
+    /// that infers a three-state driver ([`Op::Tristate`]) or, as a wildcard, in a label or a
+    /// pattern. The caller raises [`crate::codes::EQV0311`].
+    ZOperand {
+        /// The position of the node in [`Module::nodes`].
+        node: usize,
+        /// The op, by name.
+        op: String,
+        /// The position of the operand.
+        operand: usize,
+        /// The lowest bit of the operand that may be z.
+        bit: u32,
+    },
+    /// A label of a plain `case` has an x or z bit that no wildcard mask covers (IEEE
+    /// 1364.1-2002 5.5). The caller raises [`crate::codes::EQV0311`].
+    LabelXz {
+        /// The position of the node in [`Module::nodes`].
+        node: usize,
+        /// The position of the item.
+        item: usize,
+        /// The lowest bit of the label that is x or z.
+        bit: u32,
+    },
 }
 
 impl Refusal {
@@ -83,6 +106,20 @@ impl fmt::Display for Refusal {
             Refusal::Internal { stage, message } => {
                 write!(f, "internal refusal in {stage}: {message}")
             }
+            Refusal::ZOperand {
+                node,
+                op,
+                operand,
+                bit,
+            } => write!(
+                f,
+                "node {node} ({op}) has an operand {operand} that may be z at bit {bit}"
+            ),
+            Refusal::LabelXz { node, item, bit } => write!(
+                f,
+                "node {node} (Select) has a label {item} with an x or z at bit {bit} that no \
+                 wildcard covers"
+            ),
         }
     }
 }
@@ -92,11 +129,10 @@ impl std::error::Error for Refusal {}
 /// Which blaster handles an op.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpClass {
-    /// Bitwise, reduction, logical, comparison by equality, structural and selection ops, and
-    /// constants and free values: [`logic`].
+    /// Bitwise, reduction, logical, comparison by equality, shifts, structural and selection
+    /// ops, and constants and free values: [`logic`].
     Logic,
-    /// Addition, subtraction, multiplication, division, ordering comparisons and shifts:
-    /// [`arith`].
+    /// Addition, subtraction, multiplication, division and ordering comparisons: [`arith`].
     Arith,
     /// Tristate drivers: [`tristate`].
     Tristate,
@@ -116,10 +152,7 @@ impl OpClass {
             | Op::Lt { .. }
             | Op::Le { .. }
             | Op::Gt { .. }
-            | Op::Ge { .. }
-            | Op::Shl
-            | Op::Shr
-            | Op::AShr => OpClass::Arith,
+            | Op::Ge { .. } => OpClass::Arith,
             Op::Tristate { .. } => OpClass::Tristate,
             _ => OpClass::Logic,
         }
@@ -133,16 +166,63 @@ impl OpClass {
 /// dependency order, the lowest node index first among the ready ones, so the AIG does not
 /// depend on any map order.
 ///
+/// `design_has_z` is [`crate::ir::Model::has_z_source`] of the whole design. When it is true,
+/// or the module has a z source of its own, every input counts as possibly z (all bits): a z
+/// can enter a module through a port, a register or an instance, and no caller tracks it yet.
+/// [`comb_z`] is the precise form.
+///
 /// # Errors
 ///
 /// A [`Refusal`] when a signal has no value, the nodes have a loop (the verifier rules both
-/// out) or a blaster is not ready for an op.
+/// out) or a blaster is not ready for an op, [`Refusal::ZOperand`] when an operand of real
+/// logic may be z, and [`Refusal::LabelXz`] for a plain case label with an x or z bit.
 pub fn comb(
     m: &Module,
     enc: Encoding,
     rules: &Rules,
     aig: &mut AigBuilder,
     inputs: &BTreeMap<SigId, Vec<XLit>>,
+    design_has_z: bool,
+) -> Result<Blasted, Refusal> {
+    comb_inner(
+        m,
+        enc,
+        *rules,
+        aig,
+        inputs,
+        &BTreeMap::new(),
+        design_has_z || m.has_z_source(),
+    )
+}
+
+/// The precise form of [`comb`]: `input_z` holds the bits of the inputs that may be z (bit 0
+/// first; a missing entry or bit means the bit is never z). Nothing is assumed beyond it, so
+/// the caller must know every z source that reaches the module. A z constant or a tristate
+/// node inside the module is tracked through the nodes.
+///
+/// # Errors
+///
+/// As [`comb`].
+pub fn comb_z(
+    m: &Module,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    inputs: &BTreeMap<SigId, Vec<XLit>>,
+    input_z: &BTreeMap<SigId, Vec<bool>>,
+) -> Result<Blasted, Refusal> {
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false)
+}
+
+#[allow(clippy::too_many_lines, reason = "one pass over the nodes")]
+fn comb_inner(
+    m: &Module,
+    enc: Encoding,
+    rules: Rules,
+    aig: &mut AigBuilder,
+    inputs: &BTreeMap<SigId, Vec<XLit>>,
+    input_z: &BTreeMap<SigId, Vec<bool>>,
+    z_source: bool,
 ) -> Result<Blasted, Refusal> {
     let mut values: BTreeMap<SigId, Vec<XLit>> = inputs.clone();
     let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
@@ -182,6 +262,16 @@ pub fn comb(
             queue.push(Reverse(i));
         }
     }
+    let mut zmap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    for (s, bits) in inputs {
+        let mut z = input_z.get(s).cloned().unwrap_or_default();
+        z.resize(bits.len(), false);
+        if z_source {
+            z = vec![true; bits.len()];
+        }
+        zmap.insert(*s, z);
+    }
+    let mut umap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
     let mut done = 0usize;
     while let Some(Reverse(i)) = queue.pop() {
         let n = &m.nodes[i];
@@ -190,10 +280,32 @@ pub fn comb(
             .map(|s| values.get(s).map(Vec::as_slice).unwrap_or_default())
             .collect();
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
+        let arg_z: Vec<Vec<bool>> = n
+            .args
+            .iter()
+            .map(|a| zmap.get(a).cloned().unwrap_or_default())
+            .collect();
+        let arg_u: Vec<Vec<bool>> = n
+            .args
+            .iter()
+            .map(|a| umap.get(a).cloned().unwrap_or_default())
+            .collect();
+        check_x_z_use(i, n, &arg_z, &arg_u)?;
+        zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
+        umap.insert(
+            n.out,
+            taint(
+                &n.op,
+                &arg_u,
+                width,
+                |b| matches!(b, Bit4::X | Bit4::Z),
+                false,
+            ),
+        );
         let bits = match OpClass::of(&n.op) {
-            OpClass::Logic => logic::blast(&n.op, &args, width, enc, rules, aig)?,
-            OpClass::Arith => arith::blast(&n.op, &args, width, enc, rules, aig)?,
-            OpClass::Tristate => tristate::blast(&n.op, &args, width, enc, rules, aig)?,
+            OpClass::Logic => logic::blast(&n.op, &args, width, enc, &rules, aig)?,
+            OpClass::Arith => arith::blast(&n.op, &args, width, enc, &rules, aig)?,
+            OpClass::Tristate => tristate::blast(&n.op, &args, width, enc, &rules, aig)?,
         };
         values.insert(n.out, bits);
         done += 1;
@@ -211,4 +323,116 @@ pub fn comb(
         ));
     }
     Ok(Blasted { sigs: values })
+}
+
+/// The name of an op, without its fields.
+fn op_name(op: &Op) -> String {
+    let text = format!("{op:?}");
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The operands of an op that real logic reads. The ops that pass bits through unchanged
+/// (concatenation, replication, slices, extension, the data of a mux, select or dynamic slice)
+/// do not use their data as logic; every other operand does.
+fn logic_operands(op: &Op, count: usize) -> Vec<usize> {
+    match op {
+        Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => Vec::new(),
+        Op::Mux { .. } | Op::Select { .. } => vec![0],
+        Op::DynSlice { .. } => vec![1],
+        _ => (0..count).collect(),
+    }
+}
+
+/// IEEE 1364.1-2002 5.5: a z may not reach real logic, and a plain case label has no x or z.
+fn check_x_z_use(
+    node: usize,
+    n: &crate::ir::Node,
+    arg_z: &[Vec<bool>],
+    arg_u: &[Vec<bool>],
+) -> Result<(), Refusal> {
+    let z_refusal = |k: usize, bit: usize| Refusal::ZOperand {
+        node,
+        op: op_name(&n.op),
+        operand: k,
+        bit: u32::try_from(bit).unwrap_or(u32::MAX),
+    };
+    for k in logic_operands(&n.op, arg_z.len()) {
+        if let Some(bit) = arg_z[k].iter().position(|b| *b) {
+            return Err(z_refusal(k, bit));
+        }
+    }
+    if let Op::Select { wild, .. } = &n.op {
+        // The labels sit at the odd positions before the default.
+        for k in (1..arg_z.len().saturating_sub(1)).step_by(2) {
+            let item = k / 2;
+            let covered = |bit: usize| wild.get(item).is_some_and(|w| w.get(bit) == Some(&true));
+            let width = arg_z[k].len().max(arg_u[k].len());
+            for bit in (0..width).filter(|b| !covered(*b)) {
+                if arg_u[k].get(bit) == Some(&true) {
+                    return Err(Refusal::LabelXz {
+                        node,
+                        item,
+                        bit: u32::try_from(bit).unwrap_or(u32::MAX),
+                    });
+                }
+                if arg_z[k].get(bit) == Some(&true) {
+                    return Err(z_refusal(k, bit));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which bits of the result of an op come from a source bit: a constant bit for which `src`
+/// holds, or, with `tristate`, a tristate driver. `args` has the same for the operands (bit 0
+/// first; a signal with no entry has none). Only the ops that pass bits through unchanged keep
+/// it; every other op reads the bit as x.
+fn taint(
+    op: &Op,
+    args: &[Vec<bool>],
+    width: u32,
+    src: fn(Bit4) -> bool,
+    tristate: bool,
+) -> Vec<bool> {
+    let w = width as usize;
+    let at = |v: &Vec<bool>, i: usize| v.get(i).copied().unwrap_or(false);
+    match op {
+        Op::Const(b) => b.bits().iter().map(|x| src(*x)).collect(),
+        Op::Tristate { .. } => vec![tristate; w],
+        Op::Concat => args.iter().rev().flat_map(|z| z.iter().copied()).collect(),
+        Op::Repl(k) => {
+            let one = args.first().cloned().unwrap_or_default();
+            (0..*k).flat_map(|_| one.clone()).collect()
+        }
+        Op::Slice { lo, width } => (0..*width as usize)
+            .map(|i| at(&args[0], *lo as usize + i))
+            .collect(),
+        Op::Ext { signed, .. } => {
+            let a = args.first().cloned().unwrap_or_default();
+            let fill = *signed && a.last().copied().unwrap_or(false);
+            (0..w)
+                .map(|i| if i < a.len() { a[i] } else { fill })
+                .collect()
+        }
+        Op::DynSlice { .. } => {
+            let any = args.first().is_some_and(|a| a.iter().any(|b| *b));
+            vec![any; w]
+        }
+        Op::Mux { .. } => (0..w).map(|i| at(&args[1], i) || at(&args[2], i)).collect(),
+        Op::Select { .. } => {
+            let values = args.iter().skip(2).step_by(2).chain(args.last());
+            let mut out = vec![false; w];
+            for v in values {
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o |= at(v, i);
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }

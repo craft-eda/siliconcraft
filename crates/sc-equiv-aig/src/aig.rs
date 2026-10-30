@@ -293,6 +293,12 @@ impl AigBuilder {
         u32::try_from(self.nodes.len() + 1).unwrap_or(u32::MAX >> 1)
     }
 
+    /// The number of inputs added so far.
+    #[must_use]
+    pub fn num_inputs(&self) -> usize {
+        self.input_names.len()
+    }
+
     /// Adds an input.
     pub fn input(&mut self, name: impl Into<String>) -> Lit {
         let var = self.next_var();

@@ -36,7 +36,22 @@ impl ModuleId {
     }
 }
 
-/// One bit of a four-state value.
+/// One bit of a constant: 0, 1, x or z.
+///
+/// The model has two rails and no z rail (IEEE 1364.1-2002 5.5, with the operator semantics of
+/// IEEE 1800-2023): a run-time value is 0, 1 or x. A constant keeps its z so that the
+/// consumers can tell the three uses apart:
+///
+/// - x as a primary on the right side of an assignment is a don't care: the gold side reads it
+///   as x, the implementation side as a free value;
+/// - x, z or `?` in a `casez`, `casex` or `case inside` label, or in the constant right operand
+///   of `==?` and `!=?`, is a wildcard: the mapper records it in the mask of the op
+///   ([`Op::Select`], [`Op::WildEq`]) and the label or pattern bit is never read as a value;
+/// - z as a primary on the right side of an assignment infers a three-state driver: the mapper
+///   builds an [`Op::Tristate`], and a z constant that reaches any other logic is refused
+///   (`blast::comb`, code `EQV0311`).
+///
+/// A plain `case` label with an x or z bit is refused as well.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Bit4 {
     /// 0.
@@ -255,14 +270,22 @@ pub enum Op {
     Eq,
     /// Logical inequality `!=`.
     Ne,
-    /// Case equality `===`.
+    /// Case equality `===`: the same as `==`, because a run-time value is never a real x.
     CaseEq,
-    /// Case inequality `!==`.
+    /// Case inequality `!==`: the same as `!=`.
     CaseNe,
-    /// Wildcard equality `==?`; the second operand holds the wildcards.
-    WildEq,
-    /// Wildcard inequality `!=?`.
-    WildNe,
+    /// Wildcard equality `a ==? pattern` (1 operand). The right operand is a constant: its x
+    /// and z bits are wildcards. A right operand that is not a constant is refused by the
+    /// mapper.
+    WildEq {
+        /// The constant right operand, as wide as the operand.
+        pattern: Bits4,
+    },
+    /// Wildcard inequality `!=?` (1 operand).
+    WildNe {
+        /// The constant right operand, as wide as the operand.
+        pattern: Bits4,
+    },
     /// Shift left (operands: value, amount; the amount has any width; result of the value width).
     Shl,
     /// Logical shift right (operands: value, amount).
@@ -300,7 +323,23 @@ pub enum Op {
         /// The source form.
         form: SelectForm,
     },
-    /// A tristate driver: the value `d` while `en` is 1. It has no operands; the signals `en`
+    /// An n-way selection, a `case`, `casez`, `casex` or `case inside` (operands: the selector
+    /// of any width, then for each item its label (the width of the selector) and its value,
+    /// then the default value; all values have equal width, at least one item). A label bit
+    /// that `wild` marks matches both values of the selector bit and is never read. With a
+    /// defined selector the first item whose label matches wins, else the default. With an x
+    /// bit in the selector the result merges the values of the items that some value of the x
+    /// bits takes (the first item that matches it), and the default value only if some value
+    /// of the x bits matches no label. A label bit that is not a wildcard must be 0 or 1.
+    Select {
+        /// The source form.
+        form: SelectForm,
+        /// The wildcard mask of each item's label, bit 0 first, or empty when no label has a
+        /// wildcard. Otherwise one entry per item, as wide as the selector.
+        wild: Vec<Vec<bool>>,
+    },
+    /// A tristate driver: the value `d` while `en` is 1, else z. This is the only op that
+    /// makes a z, and a z may not reach any other logic (see [`Bit4`]). It has no operands; the signals `en`
     /// (1 bit) and `d` are named in the op.
     Tristate {
         /// The enable.
@@ -464,4 +503,53 @@ pub struct Model {
     pub modules: Vec<Module>,
     /// The top module.
     pub top: ModuleId,
+}
+
+impl Model {
+    /// Whether any module has a z source, see [`Module::has_z_source`]. The bit-blasters use it
+    /// as the safe default for the inputs of a module (see `blast::comb`): a z can travel
+    /// through ports, registers and instances.
+    #[must_use]
+    pub fn has_z_source(&self) -> bool {
+        self.modules.iter().any(Module::has_z_source)
+    }
+}
+
+impl Module {
+    /// Whether the module has a z source: a tristate driver, or a constant with a z bit that
+    /// something other than a select label reads (a label is where a wildcard z is allowed).
+    #[must_use]
+    pub fn has_z_source(&self) -> bool {
+        self.nodes.iter().any(|n| match &n.op {
+            Op::Tristate { .. } => true,
+            Op::Const(b) if b.bits().contains(&Bit4::Z) => self.read_outside_labels(n.out),
+            _ => false,
+        })
+    }
+
+    fn read_outside_labels(&self, s: SigId) -> bool {
+        let by_node = self.nodes.iter().any(|n| {
+            let label =
+                |k: usize| matches!(n.op, Op::Select { .. }) && k % 2 == 1 && k + 1 < n.args.len();
+            let tri = matches!(n.op, Op::Tristate { en, d } if en == s || d == s);
+            tri || n.args.iter().enumerate().any(|(k, a)| *a == s && !label(k))
+        });
+        by_node
+            || self.ports.iter().any(|p| p.dir == Dir::Out && p.sig == s)
+            || self.regs.iter().any(|r| {
+                [r.clk, r.d].contains(&s)
+                    || r.en == Some(s)
+                    || r.sync_rst.as_ref().is_some_and(|x| x.0 == s)
+                    || r.async_rst.as_ref().is_some_and(|x| x.0 == s)
+            })
+            || self.latches.iter().any(|l| l.en == s || l.d == s)
+            || self
+                .clock_gates
+                .iter()
+                .any(|c| [c.clk, c.en, c.te].contains(&s))
+            || self
+                .insts
+                .iter()
+                .any(|i| i.conns.iter().any(|c| c.dir == Dir::In && c.sig == s))
+    }
 }

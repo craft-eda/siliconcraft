@@ -19,8 +19,9 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     EQV0301, EQV0302, EQV0303, EQV0304, EQV0305, EQV0306, EQV0307, EQV0308, EQV0309, EQV0310,
+    EQV0312,
 };
-use crate::ir::{Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SigId};
+use crate::ir::{Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SelectForm, SigId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UseKind {
@@ -233,6 +234,7 @@ fn stage_one(m: &Model, diags: &mut Vec<Diagnostic>) -> Vec<usize> {
 }
 
 enum Problem {
+    Form(String),
     Arity(String),
     Width(String),
 }
@@ -251,9 +253,11 @@ fn arity_of(op: &Op) -> Option<usize> {
         | Op::Neg
         | Op::Repl(_)
         | Op::Slice { .. }
-        | Op::Ext { .. } => Some(1),
+        | Op::Ext { .. }
+        | Op::WildEq { .. }
+        | Op::WildNe { .. } => Some(1),
         Op::Mux { .. } => Some(3),
-        Op::Concat => None,
+        Op::Concat | Op::Select { .. } => None,
         _ => Some(2),
     }
 }
@@ -329,10 +333,18 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
         | Op::Eq
         | Op::Ne
         | Op::CaseEq
-        | Op::CaseNe
-        | Op::WildEq
-        | Op::WildNe => {
+        | Op::CaseNe => {
             equal(&mut out);
+            result_is(&mut out, 1);
+        }
+        Op::WildEq { pattern } | Op::WildNe { pattern } => {
+            if u64::from(pattern.width()) != u64::from(aw[0]) {
+                out.push(Problem::Width(format!(
+                    "{label} compares an operand of width {} with a pattern of width {}",
+                    aw[0],
+                    pattern.width()
+                )));
+            }
             result_is(&mut out, 1);
         }
         Op::Concat => result_is(&mut out, aw.iter().map(|x| u64::from(*x)).sum()),
@@ -366,7 +378,13 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
             }
             result_is(&mut out, u64::from(*width));
         }
-        Op::Mux { .. } => {
+        Op::Mux { form } => {
+            if *form == SelectForm::Case {
+                out.push(Problem::Form(format!(
+                    "{label} is a two-way mux in the Case form; a case is one Select, never a \
+                     chain of muxes"
+                )));
+            }
             if aw[1] != aw[2] {
                 out.push(Problem::Width(format!(
                     "{label} has branch widths {} and {}, which must be equal",
@@ -374,6 +392,51 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
                 )));
             }
             result_is(&mut out, u64::from(aw[1]));
+        }
+        Op::Select { form, wild } => {
+            if matches!(form, SelectForm::Cond | SelectForm::If) {
+                out.push(Problem::Form(format!(
+                    "{label} is a Select in the {form:?} form; only Case, Unique and Priority \
+                     select by labels"
+                )));
+            }
+            // Selector, items of (label, value), default.
+            let items = aw.len().saturating_sub(2) / 2;
+            if !wild.is_empty()
+                && (wild.len() != items
+                    || wild
+                        .iter()
+                        .any(|w| u64::try_from(w.len()) != Ok(u64::from(aw[0]))))
+            {
+                out.push(Problem::Width(format!(
+                    "{label} has wildcard masks that are not one per item of the selector width {}",
+                    aw[0]
+                )));
+            }
+            if aw.len() < 4 || !aw.len().is_multiple_of(2) {
+                out.push(Problem::Arity(format!(
+                    "{label} has {} operands, but a select takes a selector, one or more \
+                     (label, value) pairs and a default",
+                    aw.len()
+                )));
+                return out;
+            }
+            let dw = aw[aw.len() - 1];
+            for (k, pair) in aw[1..aw.len() - 1].chunks(2).enumerate() {
+                if pair[0] != aw[0] {
+                    out.push(Problem::Width(format!(
+                        "{label} has label {k} of width {}, but the selector has width {}",
+                        pair[0], aw[0]
+                    )));
+                }
+                if pair[1] != dw {
+                    out.push(Problem::Width(format!(
+                        "{label} has value {k} of width {}, but the default has width {dw}",
+                        pair[1]
+                    )));
+                }
+            }
+            result_is(&mut out, u64::from(dw));
         }
         Op::Tristate { en, d } => {
             if w(*en) != 1 {
@@ -433,6 +496,7 @@ fn check_widths(m: &Model, module: &Module, diags: &mut Vec<Diagnostic>) {
     for (i, n) in module.nodes.iter().enumerate() {
         for p in node_problems(module, i, n) {
             match p {
+                Problem::Form(msg) => diags.push(diag(EQV0312, module, msg)),
                 Problem::Arity(msg) => diags.push(diag(EQV0307, module, msg)),
                 Problem::Width(msg) => diags.push(diag(EQV0301, module, msg)),
             }
