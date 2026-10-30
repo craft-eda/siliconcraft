@@ -41,28 +41,45 @@ flowchart TD
 
 ## Dependency rule
 
-The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and external crates that pass `cargo deny`; a workspace crate that no list names is forbidden. `sc-alloc-probe` is allowed everywhere as a dev-dependency only. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and external crates that pass `cargo deny`; a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+
+`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Verilog and Liberty parse models come from `sc-io`, and the Word IR text from `sc-word`.
 
 | Crate | May use outside the group |
 |---|---|
-| `sc-equiv-aig`, `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
-| `sc-equiv-word` | the same and `sc-word` |
-| `sc-equiv-rtl` | the same and `sc-slang`, `sc-worker` |
-| `sc-equiv-search` | the same and `sc-sat`, `sc-check`, `sc-kernel` |
+| `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
+| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
+| `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
+| `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
+| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |
 | `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
-Forbidden, directly, through any crate or as a dev-dependency: `sc-synth`, `sc-libbuild` (its function module builds the cell AIGs that mapping uses), `sc-frontend`, `sc-floorplan`, `sc-place`, and `sc-app` and every crate above it. `sc-timing` analyses only and is on no list.
+As a dev-dependency only: `sc-alloc-probe`.
 
-Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. The scan is one token scan for every such crate: each mention of the name, in code, comments and strings, must be directly followed by `::` and a listed path, and a `use` tree is read item by item. A rename (`use sc_word as w;`, `extern crate`), a glob, `self`, the bare name, a root re-export that is not listed and the import of a module that only leads to a listed path (`use sc_io::verilog;`) all fail, and so does a manifest dependency that renames the crate. A crate with an empty list may not be named at all.
+Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, and every crate on layer 4 or above (`sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
 
-- `sc-word`: the text reader (`text`), the IR data types (`WordIr`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind` and the ids) and the codes. The evaluators, the verifier, the register name helpers and their root re-exports are not listed.
-- `sc-db` is read only: `Design` and the `design`, `view` and `tables` modules. `Db`, `Txn`, the journal, `flatten`, `unflatten`, `uniquify` and the library function model are not listed.
-- `sc-check`: `patterns` and `Patterns`. The two-valued comparison (`check_comb`, `OutStatus`, `sweep`), the simulation and the encoder are not listed.
-- `sc-sat`: the solver interface and its types. The benchmark sets and the backend module are not listed.
-- `sc-kernel`: the job runner (`Job`, `Progress`, `guard`) and its context (`Ctx`, `Env`, `TaskKey`). The data-parallel helpers, commit rounds, random streams and backends are not listed.
-- `sc-io`: spans and the Verilog and Liberty readers with their parse models, spelled out (`verilog::read`, `verilog::Netlist`, `liberty::expr`). The Verilog loader, the writers and the other formats are not listed.
-- `sc-frontend` and `sc-bit`: no path at all. The search reaches the Bit IR only through `sc-check`.
+Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
+
+- `sc-word`: `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text`.
+- `sc-frontend`: no path at all.
+- `sc-bit`: no path at all.
+- `sc-db`: no path at all.
+- `sc-check`: `Patterns`, `patterns`.
+- `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
+- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`.
+- `sc-io`: `Span`, `Spanned`, `liberty::Bus`, `liberty::BusKind`, `liberty::BusType`, `liberty::Cell`, `liberty::Library`, `liberty::PgPin`, `liberty::Pin`, `liberty::PinThresholds`, `liberty::Seq`, `liberty::SeqKind`, `liberty::Table`, `liberty::TableKind`, `liberty::Template`, `liberty::Thresholds`, `liberty::Timing`, `liberty::expr`, `liberty::model`, `liberty::read`, `span`, `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
+
+Why:
+
+- `sc-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
+- `sc-frontend`: the frontend is the code under check.
+- `sc-bit`: the Bit IR is reached through sc-check inside the search only.
+- `sc-db`: no equivalence crate reads the database: it gets the Verilog and Liberty parse models from sc-io and the Word IR text from sc-word.
+- `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
+- `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
+- `sc-kernel`: the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers.
+- `sc-io`: the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
 
 Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`), so `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
 
@@ -70,11 +87,11 @@ Edges are judged where they are reached, per crate, not as one closure of the gr
 
 `cargo xtask layers`, part of `cargo xtask ci`, enforces the rule three times.
 
-1. The edges. For each `sc-equiv*` crate it takes the crate's own normal, build and dev dependencies and judges them against the crate's list; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself, so the dev-dependencies of `sc-db` do not. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all.
-2. The source scan of names. It reads the `Cargo.toml` and every `.rs` file under `src`, `tests`, `benches` and `examples` of each group crate, comments and strings included. Every name of the form `sc_...` must be a group crate or on the list of the crate (in `sc-equiv-cert` only `sc_equiv_cert`). Every name of the form `sc-...`, which covers paths such as `crates/sc-...`, must be too. An `include!`, `include_str!`, `include_bytes!` or `#[path]` must name a plain string literal that stays inside the crate.
-3. The token scan of paths. It reads every file of the group crates, expands the `use` trees, and fails on every mention of a crate with a `paths` rule that is not an allowed path, and on every manifest rename of such a crate. The scan reads text, so the manifest edges are the hard gate.
+1. The edges. For each package of the group (found by its manifest path in `cargo metadata`, not by folder name) it takes the normal, build and dev dependencies and judges them against the list of the crate; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all. A dependency that renames a workspace crate (also one inherited from `[workspace.dependencies]`) is refused, and so is a path dependency that is not the directory of the workspace crate of that name. A package that has the name of a workspace crate but is no member (a registry or repository package) is reported.
+2. The names. `syn` parses every `.rs` file under the directory of each group package (symbolic links are refused, `target` is skipped; a file that does not parse is a finding). Every path, `use` tree, `extern crate`, macro body, macro call and attribute argument that names a workspace crate must name one that the group crate may use. The files that a crate pulls in with `#[path]` (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, in any delimiter, must stay inside the directory of the crate.
+3. The paths. One scan, the same parse. Every mention of a crate with a `paths` rule must be a listed path. A rename (`use sc_word as w;`, `extern crate`), a glob, `self`, the bare name, a root re-export that is not listed and the import of a module that only leads to a listed path (`use sc_io::verilog;`) fail. Macro bodies and attribute arguments are read as tokens: every identifier that names a workspace crate starts a path, and a form that does not read fails closed. Comments and strings are not code and are not read.
 
-Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `sc-word` outside `sc-equiv-word`, `sc-sat`, `sc-check` and `sc-bit` outside the search, `sc-equiv` to `sc-check`, the shared crates growing forbidden edges, `sc-equiv-cert` on a workspace crate, each path rule, a package that has a workspace crate's name but is no member, and a new crate that no list names.
+Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `sc-word` outside `sc-equiv-word`, `sc-sat`, `sc-check` and `sc-bit` outside the search, `sc-equiv` to `sc-check`, the shared crates growing forbidden edges, `sc-equiv-cert` on a workspace crate, a rename of any workspace crate, a path dependency shim, a package that is no member, each path rule and each listed path, `include` and `#[path]` in every form, a renamed folder, a symbolic link, and a test that compares the lists of this page and of the crate pages with `layers.toml`.
 
 ## Values
 

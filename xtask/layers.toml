@@ -58,21 +58,24 @@
   "sc-equiv-search",
   "sc-equiv-word",
 ]
-"sc-equiv-rtl" = ["sc-equiv-model", "sc-db"]
-"sc-equiv-word" = ["sc-equiv-model", "sc-db"]
-"sc-equiv-model" = ["sc-equiv-aig", "sc-db"]
-"sc-equiv-search" = ["sc-equiv-aig", "sc-db"]
+"sc-equiv-rtl" = ["sc-equiv-model"]
+"sc-equiv-word" = ["sc-equiv-model"]
+"sc-equiv-model" = ["sc-equiv-aig"]
+"sc-equiv-search" = ["sc-equiv-aig"]
 
 # The equivalence checker owns the meaning of its verdict and shares only plumbing. Default
 # deny: a crate whose name matches `match` may use only what its own list names, and a crate
 # that no list names is forbidden. The lists are per crate, and an edge is judged where it is
 # reached: a crate that is allowed for one group crate is not allowed for another by that.
+# `sc-api` (diagnostics, knobs, json) is plumbing that every group crate but `sc-equiv-cert`
+# may use, with no path rule.
 # The check has three parts (see `src/layers.rs`): the dependency edges of every group crate
-# (its own normal, build and dev edges against its `allow` list, then the normal and build
-# edges of each crate outside the group that it reaches against the `shared` list of that
-# crate; a crate of the group is not entered, its own list judges it), a scan of the sources
-# for crate names, and a scan of the paths named in the partly allowed crates (`paths`). A `closed` crate depends on no workspace
-# crate.
+# (its own normal, build and dev edges against its `allow` list, a rename of a workspace crate
+# and a path dependency that is not the workspace crate; then the normal and build edges of
+# each crate outside the group that it reaches against the `shared` list of that crate; a
+# crate of the group is not entered, its own list judges it), the scan of every Rust file of
+# every group package for crate names, and the scan of the paths named in the partly allowed
+# crates (`paths`). A `closed` crate depends on no workspace crate.
 [isolated.equiv]
 match = "sc-equiv*"
 # Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
@@ -85,16 +88,15 @@ closed = ["sc-equiv-cert"]
 # Per group crate: the crates outside the group that it may depend on directly. The group
 # crates a crate may use are limited by `same-layer` above.
 [isolated.equiv.allow]
-"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db"]
-"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db"]
-"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db", "sc-word"]
-"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-db", "sc-slang", "sc-worker"]
+"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
+"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
+"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
+"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
 "sc-equiv-search" = [
   "sc-api",
   "sc-core",
   "sc-aiger",
   "sc-io",
-  "sc-db",
   "sc-sat",
   "sc-check",
   "sc-kernel",
@@ -122,13 +124,13 @@ closed = ["sc-equiv-cert"]
 "sc-alloc-probe" = []
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after
-# `crate::`, that the sources may use, in code, comments and strings. One scan for every such
-# crate: each mention of the crate name must be directly followed by `::` and a listed path
-# (a `use` tree is read item by item), so a glob, `self`, a rename (`use sc_word as w;`,
-# `extern crate`), the bare name, a root re-export that is not listed and the import of a module
-# that only leads to a listed path (`use sc_io::verilog;`) all fail. A manifest dependency that
-# renames the crate by `package` or by a path to it fails too. An empty list bans the crate.
-# The crate also has to be on the allow list of the group crate that names it (the edge check).
+# `crate::`, that the sources may use. One scan on the syntax tree of every Rust file: each
+# mention of the crate (in a path, a `use` tree, an `extern crate`, a macro or an attribute
+# argument) must be followed by `::` and a listed path, so a glob, `self`, a rename
+# (`use sc_word as w;`, `extern crate`), the bare name, a root re-export that is not listed and
+# the import of a module that only leads to a listed path (`use sc_io::verilog;`) all fail. An
+# empty list bans the crate. The crate also has to be on the allow list of the group crate that
+# names it (the edge check).
 [isolated.equiv.paths.sc-word]
 allow = [
   "OpId",
@@ -155,8 +157,8 @@ allow = []
 why = "the Bit IR is reached through sc-check inside the search only"
 
 [isolated.equiv.paths.sc-db]
-allow = ["Design", "design", "tables", "view"]
-why = "the database is read only here: no Db, no transaction, journal, flatten or uniquify, and no library function model"
+allow = []
+why = "no equivalence crate reads the database: it gets the Verilog and Liberty parse models from sc-io and the Word IR text from sc-word"
 
 [isolated.equiv.paths.sc-check]
 allow = ["Patterns", "patterns"]
@@ -164,6 +166,7 @@ why = "sc-check may suggest patterns, never decide or rewrite: its comparison is
 
 [isolated.equiv.paths.sc-sat]
 allow = [
+  "BatSolver",
   "Budget",
   "Lit",
   "Model",
@@ -172,15 +175,16 @@ allow = [
   "SatSolver",
   "SatStats",
   "Var",
+  "batsat_backend",
   "knobs",
   "solver",
   "types",
 ]
-why = "the search uses the solver interface and its types; the benchmark sets and the backend module are not part of it"
+why = "the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it"
 
 [isolated.equiv.paths.sc-kernel]
-allow = ["Ctx", "Env", "Job", "Progress", "TaskKey", "ctx", "guard", "job"]
-why = "the checker uses the job runner and its context; the data-parallel helpers, the commit rounds, the random streams and the backends belong to the placers"
+allow = ["Job", "Progress", "Rng", "TaskKey", "guard", "job", "rng"]
+why = "the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers"
 
 [isolated.equiv.paths.sc-io]
 allow = [

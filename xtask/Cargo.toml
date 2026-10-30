@@ -13,6 +13,7 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
 parquet = { version = "60.0.0", default-features = false }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-api = { path = "../crates/sc-api" }
@@ -34,5 +35,6 @@ schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11.0"
+syn = { version = "2", features = ["full", "visit"] }
 tempfile = "3.27.0"
 toml = "1.1.7"
