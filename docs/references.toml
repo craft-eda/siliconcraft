@@ -546,6 +546,38 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 title = "The Rust standard library: RawVec implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs"
 
+[rust-std-hashbrown]
+title = "The Rust standard library: dependency configuration"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/Cargo.toml"
+
+[hashbrown-017-layout]
+title = "hashbrown 0.17.1: raw table layout and reservation"
+url = "https://github.com/rust-lang/hashbrown/blob/c62a63a61b7caf2de8f9ecb7b06a66b0ab6bdf3d/src/raw.rs"
+
+[hashbrown-017-groups]
+title = "hashbrown 0.17.1: control group selection"
+url = "https://github.com/rust-lang/hashbrown/blob/c62a63a61b7caf2de8f9ecb7b06a66b0ab6bdf3d/src/control/group/mod.rs"
+
+[rust-random-state]
+title = "The Rust standard library: RandomState implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/hash/random.rs"
+
+[rust-native-tls]
+title = "The Rust standard library: native lazy thread-local storage"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/thread_local/native/lazy.rs"
+
+[rust-linux-random]
+title = "The Rust standard library: Linux random source"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/random/linux.rs"
+
+[rust-apple-random]
+title = "The Rust standard library: Apple random source"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/random/apple.rs"
+
+[rust-short-path]
+title = "The Rust standard library: short C string conversion"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/helpers/small_c_string.rs"
+
 [rust-smallsort]
 title = "The Rust standard library: small slice sorting"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/sort/shared/smallsort.rs"

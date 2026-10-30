@@ -3977,6 +3977,7 @@ dependencies = [
  "blake3",
  "libm",
  "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-db",

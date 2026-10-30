@@ -1,5 +1,21 @@
 use sc_alloc_probe::{Counting, measure_peak};
 
+#[test]
+fn active_live_bytes_are_available_only_in_a_valid_window() {
+    assert_eq!(sc_alloc_probe::current_live_bytes(), None);
+    let ((), valid) = measure_peak(|| {
+        assert_eq!(sc_alloc_probe::current_live_bytes(), Some(0));
+        let value = Box::new(7u64);
+        assert_eq!(sc_alloc_probe::current_live_bytes(), Some(8));
+        drop(value);
+        assert_eq!(sc_alloc_probe::current_live_bytes(), Some(0));
+        let _ = measure_peak(|| {});
+        assert_eq!(sc_alloc_probe::current_live_bytes(), None);
+    });
+    assert!(!valid.valid);
+    assert_eq!(sc_alloc_probe::current_live_bytes(), None);
+}
+
 #[global_allocator]
 static ALLOC: Counting = Counting::new();
 

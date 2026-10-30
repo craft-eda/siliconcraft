@@ -5,7 +5,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::InstId;
-use sc_db::{MasterRef, Snapshot};
+use sc_db::{LibSet, MasterRef, Snapshot};
 use sc_kernel::Job;
 
 use crate::codes::BUILD_COUNT_OVERFLOW;
@@ -84,6 +84,114 @@ fn narrow(n: usize, name: &str) -> Result<u32, Diagnostic> {
 fn accumulate(slot: &mut u32, n: usize, name: &str) -> Result<(), Diagnostic> {
     *slot = narrow(add(*slot as usize, n, name)?, name)?;
     Ok(())
+}
+
+/// Shared fixed-size library walk. The caller chooses allocation-free failures
+/// or rendered legacy diagnostics without changing the visits or counted input.
+pub(crate) fn inspect_libraries<E>(
+    libs: &LibSet,
+    mut visit: impl FnMut(&'static str) -> Result<(), E>,
+    overflow: impl Fn(&'static str) -> E,
+) -> Result<BuildCensus, E> {
+    fn plus<E>(
+        slot: &mut u32,
+        n: usize,
+        name: &'static str,
+        overflow: &impl Fn(&'static str) -> E,
+    ) -> Result<(), E> {
+        *slot = (*slot as usize)
+            .checked_add(n)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| overflow(name))?;
+        Ok(())
+    }
+    let mut c = BuildCensus::default();
+    for loaded in &libs.libs {
+        visit("census.library")?;
+        for master in &loaded.library.masters {
+            visit("census.master")?;
+            plus(&mut c.library_masters, 1, "library_masters", &overflow)?;
+            plus(
+                &mut c.library_pins,
+                master.pins.len(),
+                "library_pins",
+                &overflow,
+            )?;
+            plus(
+                &mut c.library_arcs,
+                master.arcs.len(),
+                "library_arcs",
+                &overflow,
+            )?;
+            c.library_name_bytes = c
+                .library_name_bytes
+                .checked_add(master.name.len())
+                .ok_or_else(|| overflow("library_name_bytes"))?;
+            for pin in &master.pins {
+                visit("census.library_pin")?;
+                c.library_name_bytes = c
+                    .library_name_bytes
+                    .checked_add(pin.name.len())
+                    .ok_or_else(|| overflow("library_name_bytes"))?;
+            }
+            for arc in &master.arcs {
+                visit("census.arc")?;
+                plus(
+                    &mut c.library_fits,
+                    usize::from(arc.fit.is_some()),
+                    "library_fits",
+                    &overflow,
+                )?;
+                let tables = &arc.tables;
+                for table in [
+                    &tables.cell_rise,
+                    &tables.cell_fall,
+                    &tables.rise_transition,
+                    &tables.fall_transition,
+                    &tables.rise_constraint,
+                    &tables.fall_constraint,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    visit("census.table")?;
+                    for axis in [&table.index_1, &table.index_2] {
+                        for _ in axis {
+                            visit("census.axis")?;
+                        }
+                        plus(
+                            &mut c.table_axis_elements,
+                            axis.len(),
+                            "table_axis_elements",
+                            &overflow,
+                        )?;
+                    }
+                    for _ in &table.values {
+                        visit("census.value")?;
+                    }
+                    plus(
+                        &mut c.table_value_elements,
+                        table.values.len(),
+                        "table_value_elements",
+                        &overflow,
+                    )?;
+                }
+            }
+        }
+    }
+    plus(
+        &mut c.table_elements,
+        c.table_axis_elements as usize,
+        "table_elements",
+        &overflow,
+    )?;
+    plus(
+        &mut c.table_elements,
+        c.table_value_elements as usize,
+        "table_elements",
+        &overflow,
+    )?;
+    Ok(c)
 }
 
 impl BuildCensus {
@@ -169,62 +277,14 @@ impl BuildCensus {
             }
         }
         if let Some(libs) = &d.libs {
-            for l in &libs.libs {
-                checkpoint(Some(job), "census.library")?;
-                for m in &l.library.masters {
-                    checkpoint(Some(job), "census.master")?;
-                    accumulate(&mut c.library_masters, 1, "library_masters")?;
-                    accumulate(&mut c.library_pins, m.pins.len(), "library_pins")?;
-                    accumulate(&mut c.library_arcs, m.arcs.len(), "library_arcs")?;
-                    c.library_name_bytes =
-                        add(c.library_name_bytes, m.name.len(), "library_name_bytes")?;
-                    for p in &m.pins {
-                        checkpoint(Some(job), "census.library_pin")?;
-                        c.library_name_bytes =
-                            add(c.library_name_bytes, p.name.len(), "library_name_bytes")?;
-                    }
-                    for a in &m.arcs {
-                        checkpoint(Some(job), "census.arc")?;
-                        accumulate(
-                            &mut c.library_fits,
-                            usize::from(a.fit.is_some()),
-                            "library_fits",
-                        )?;
-                        let t = &a.tables;
-                        for t in [
-                            &t.cell_rise,
-                            &t.cell_fall,
-                            &t.rise_transition,
-                            &t.fall_transition,
-                            &t.rise_constraint,
-                            &t.fall_constraint,
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            checkpoint(Some(job), "census.table")?;
-                            for axis in [&t.index_1, &t.index_2] {
-                                for _ in axis {
-                                    checkpoint(Some(job), "census.axis")?;
-                                }
-                                accumulate(
-                                    &mut c.table_axis_elements,
-                                    axis.len(),
-                                    "table_axis_elements",
-                                )?;
-                            }
-                            for _ in &t.values {
-                                checkpoint(Some(job), "census.value")?;
-                            }
-                            accumulate(
-                                &mut c.table_value_elements,
-                                t.values.len(),
-                                "table_value_elements",
-                            )?;
-                        }
-                    }
-                }
-            }
+            let library = inspect_libraries(libs, |stage| checkpoint(Some(job), stage), overflow)?;
+            c.library_masters = library.library_masters;
+            c.library_pins = library.library_pins;
+            c.library_arcs = library.library_arcs;
+            c.library_fits = library.library_fits;
+            c.library_name_bytes = library.library_name_bytes;
+            c.table_axis_elements = library.table_axis_elements;
+            c.table_value_elements = library.table_value_elements;
         }
         c.table_elements = narrow(
             add(
@@ -281,6 +341,13 @@ pub(crate) fn checkpoint(job: Option<&Job>, stage: &'static str) -> Result<(), D
     tests::visit(stage);
     let _ = stage;
     job.map_or(Ok(()), Job::check)
+}
+
+pub(crate) fn cancelled_at(job: &Job, stage: &'static str) -> bool {
+    #[cfg(test)]
+    tests::visit(stage);
+    let _ = stage;
+    job.is_cancelled()
 }
 
 #[cfg(test)]

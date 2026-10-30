@@ -24,6 +24,28 @@ Arcs that share one table record or one fit in the library share one packed copy
 
 `TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that M1a does not time: recovery and removal (#123), minimum pulse width and non-sequential checks (#124). They stay in the arc list.
 
+### Admitted packed construction
+
+`PackedBuildPlan::inspect(&LibSet, &Job)` borrows one immutable input and computes a fixed byte ledger without allocation. It shares the build census's library walk, including unused masters and per-arc upper counts of shared tables and fits. `materialize` asks a caller callback to reserve the complete peak before creating output. The returned `AdmittedPacked<G>` keeps that guard until its packed arrays, notes or failure diagnostic have been destroyed. It exposes immutable borrows and retains no library `Arc`.
+
+The ledger covers five fresh vector backings, copied cell and pin names, both temporary pointer maps, seven possible note headers and their formatted count messages, and the largest possible error message. Each fresh backing is reserved once with a fallible operation; writes check their inspected limits. Name buffers use exact source lengths. Error locations use borrowed formatting, followed by a checked counting pass and one reserved message buffer. Diagnostic fields other than the message start empty. Cancellation before admission and allocation failures use fixed error records, so refusing memory does not allocate a diagnostic. A failure after admission keeps the same guard as successful output.
+
+Vector reservation uses the pinned standard-library implementation [@rust-rawvec-layout]. The restricted fresh-map layout includes bucket payload, padding, control bytes and a control group [@hashbrown-017-layout]. It uses a source-backed upper bound over the supported control groups, independent of the application's target features [@hashbrown-017-groups]. The compiler and target gate and random-seed ownership are described in [Snapshot retained-size accounting](/design/platform/snapshot-accounting/). Existing standard-library containers remain the chosen maintained primitives; this constructor adds no collection dependency or packing algorithm.
+
+This accounts for requested application heap layouts during packed construction and the returned ownership. Callback allocations, allocations a caller initiates through a borrowed `PackedLib`, allocator overhead, runtime state and operating-system storage are outside that ledger. In particular, `estimate_fallback_note` is a separate caller operation. `Timer` construction, its caches and positive bounded view timing have no certificate from this API. Cancellation checks retain the checked builder's stages and zero added work charges; allocation, map probes and bulk copies still have noninterruptible intervals and no negotiated deadline or visit stride.
+
+The same-thread allocation probe measures the complete inspect, materialize, borrowed-output inspection and drop on `aarch64-apple-darwin` with the pinned compiler. Fixtures have two masters (one unused), four pins, 5008 UTF-8 name bytes, and one shared usable fit; the reserved fit capacity counts each arc. `elements` is the number of axis points and values in each of four tables per table record. Each window is valid and ends with zero live bytes.
+
+| Arcs | Table records | Elements | Notes | Peak bound (bytes) | Measured peak (bytes) | Retained capacities (bytes) |
+|---|---|---|---|---|---|---|
+| 7 | shared | 1 | all seven kinds | 17620 | 12424 | 11048 |
+| 29 | distinct | 3 | none | 41108 | 35912 | 25016 |
+| 57 | distinct | 1 | none | 61940 | 56744 | 34968 |
+| 113 | shared | 1 | none | 111028 | 105832 | 62296 |
+| 1 | distinct | 4096 | none | 275612 | 270416 | 269720 |
+
+The error-message allowance stays in the peak even on success. Note scratch deliberately reserves seven diagnostic headers even when no note is emitted: an empty library construction requests 1568 bytes, with a peak bound of 1581 bytes including cancellation text. Cancellation before admission and a refused admission request allocate zero packed bytes. The tests also measure late malformed-table failures and every fallible reservation site, and check that the guard releases credit only after success notes or a failure diagnostic have been freed.
+
 ### Table lookup (correlate)
 
 Inside the axes the value is the bilinear interpolation of the four neighbouring points. Outside an axis the value follows the line through the two edge points of that axis; it is never clipped to the table. A one-point axis is flat along it, and a constant table returns its value. A grid point returns the stored value bit for bit. The meaning of an axis comes from `TableVar`, so a table with the load on the first axis and one with the slew on the first axis agree.

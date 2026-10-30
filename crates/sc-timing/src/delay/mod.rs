@@ -13,6 +13,7 @@ pub mod fit;
 pub mod load;
 pub mod nldm;
 pub mod packed;
+mod packed_build;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,6 +21,10 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::Sense;
 
 pub use packed::{ArcRec, CellRec, PackedLib, PinRec, PinThr, TableRef};
+pub use packed_build::{
+    AdmittedPacked, PackedAdmissionError, PackedBuildBounds, PackedBuildPlan, PackedFailureRef,
+    PackedPlanError, PackedStorageError,
+};
 
 use crate::codes::OUT_OF_FIT_RANGE;
 use crate::types::{El, Rf};

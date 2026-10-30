@@ -12,7 +12,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod peak;
-pub use peak::{PeakMeasurement, measure_peak};
+pub use peak::{PeakMeasurement, current_live_bytes, measure_peak};
 
 /// A global allocator that records the largest single allocation.
 ///

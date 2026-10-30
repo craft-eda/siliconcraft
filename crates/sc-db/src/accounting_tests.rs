@@ -9,6 +9,44 @@ use crate::libset::{LibSet, LoadedLib};
 use crate::{Column, Design};
 
 #[test]
+fn fresh_layouts_cover_small_tiers_alignment_and_checked_limits() {
+    use crate::accounting::{fresh_hash_map_layout, fresh_vec_layout};
+    assert_eq!(fresh_vec_layout::<u64>(0).unwrap().size(), 0);
+    assert_eq!(fresh_vec_layout::<u64>(17).unwrap().size(), 136);
+    assert_eq!(
+        fresh_vec_layout::<u64>(usize::MAX),
+        Err(AccountingError::Overflow)
+    );
+    assert_eq!(fresh_hash_map_layout::<usize, u32>(0).unwrap().size(), 0);
+    for (n, bytes) in [
+        (1, 84),
+        (3, 84),
+        (4, 152),
+        (7, 152),
+        (8, 288),
+        (14, 288),
+        (15, 560),
+        (16, 560),
+        (28, 560),
+        (29, 1104),
+    ] {
+        let layout = fresh_hash_map_layout::<usize, u32>(n).unwrap();
+        assert_eq!(layout.size(), bytes);
+        assert_eq!(layout.align(), 16);
+    }
+    assert_eq!(fresh_hash_map_layout::<(), u8>(1).unwrap().size(), 48);
+    assert_eq!(fresh_hash_map_layout::<(), u16>(1).unwrap().size(), 40);
+    assert_eq!(
+        fresh_hash_map_layout::<usize, u32>(usize::MAX),
+        Err(AccountingError::Overflow)
+    );
+    assert_eq!(
+        fresh_hash_map_layout::<usize, [u8; 1024]>(isize::MAX as usize / 1024),
+        Err(AccountingError::Overflow)
+    );
+}
+
+#[test]
 fn column_charges_reserved_capacity_and_shared_chunks() {
     let mut values = Vec::with_capacity(128);
     values.push(7u32);

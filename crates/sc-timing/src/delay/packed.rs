@@ -9,9 +9,9 @@
 //! (for example two threshold-voltage variants) mixes them without a global choice.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::ops::Range;
 
-use crate::build::checkpoint;
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
@@ -21,6 +21,9 @@ use sc_db::library::{
 };
 use sc_kernel::Job;
 
+use super::packed_build::{
+    Allocation, BuildFailure, Counts, PackedBuildBounds, PackedPlanError, formatted_len,
+};
 use crate::codes::{
     ARC_KIND_NOT_TIMED, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
 };
@@ -173,10 +176,10 @@ pub struct PackedLib {
 
 /// The six tables of an `Nldm` after packing: `cell_rise`, `cell_fall`, `rise_transition`,
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
-type Six = [Option<TableRef>; 6];
+pub(super) type Six = [Option<TableRef>; 6];
 
 /// The kinds that M1a does not time, with the issue that tracks each.
-const UNTIMED: [(ArcKind, &str); 7] = [
+pub(super) const UNTIMED: [(ArcKind, &str); 7] = [
     (ArcKind::RecoveryRising, "#123"),
     (ArcKind::RecoveryFalling, "#123"),
     (ArcKind::RemovalRising, "#123"),
@@ -231,21 +234,59 @@ impl PackedLib {
         libs: &LibSet,
         job: Option<&Job>,
     ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
-        checkpoint(job, "packed.entry")?;
+        Self::build_allocated(libs, job, &Allocation { bounds: None }).map_err(|failure| {
+            match failure {
+                BuildFailure::Diagnostic(d) => d,
+                BuildFailure::Storage(_) => {
+                    Diagnostic::new(INVARIANT, "packed library capacity mismatch")
+                }
+            }
+        })
+    }
+
+    pub(super) fn build_bounded(
+        libs: &LibSet,
+        job: &Job,
+        bounds: PackedBuildBounds,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), BuildFailure> {
+        Self::build_allocated(
+            libs,
+            Some(job),
+            &Allocation {
+                bounds: Some(bounds),
+            },
+        )
+    }
+
+    fn build_allocated(
+        libs: &LibSet,
+        job: Option<&Job>,
+        allocation: &Allocation,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), BuildFailure> {
+        allocation.checkpoint(job, "packed.entry")?;
         let mut p = PackedLib::default();
+        let counts = allocation.bounds.map_or(Counts::default(), |b| b.counts);
+        allocation.reserve(&mut p.cells, counts.cells, "cells")?;
+        allocation.reserve(&mut p.pins, counts.pins, "pins")?;
+        allocation.reserve(&mut p.arcs, counts.arcs, "arcs")?;
+        allocation.reserve(&mut p.fits, counts.fits, "fits")?;
+        allocation.reserve(&mut p.data, counts.data, "data")?;
         let mut tables: HashMap<*const Nldm, Six> = HashMap::new();
         let mut fits: HashMap<*const FittedDelay, u32> = HashMap::new();
+        allocation.map(&mut tables, counts.arcs, "table_map")?;
+        allocation.map(&mut fits, counts.fits, "fit_map")?;
         let mut untimed = [0u64; UNTIMED.len()];
         for l in &libs.libs {
-            checkpoint(job, "packed.library")?;
+            allocation.checkpoint(job, "packed.library")?;
             let lib = &*l.library;
             for m in &lib.masters {
-                checkpoint(job, "packed.master")?;
+                allocation.checkpoint(job, "packed.master")?;
                 let pin_start = to_u32(p.pins.len())?;
                 for pin in &m.pins {
-                    checkpoint(job, "packed.pin")?;
+                    allocation.checkpoint(job, "packed.pin")?;
+                    allocation.room(p.pins.len(), 1, counts.pins, "pins")?;
                     p.pins.push(PinRec {
-                        name: pin.name.clone(),
+                        name: allocation.name(&pin.name)?,
                         cap_ff: [
                             pin.rise_cap_ff.unwrap_or(pin.cap_ff),
                             pin.fall_cap_ff.unwrap_or(pin.cap_ff),
@@ -256,15 +297,18 @@ impl PackedLib {
                 }
                 let arc_start = to_u32(p.arcs.len())?;
                 for arc in &m.arcs {
-                    checkpoint(job, "packed.arc")?;
-                    let rec = p.pack_arc(m, arc, &lib.delay, &mut tables, &mut fits, job)?;
+                    allocation.checkpoint(job, "packed.arc")?;
+                    let rec =
+                        p.pack_arc(m, arc, &lib.delay, &mut tables, &mut fits, job, allocation)?;
                     if let Some(i) = UNTIMED.iter().position(|(k, _)| *k == arc.kind) {
                         untimed[i] += 1;
                     }
+                    allocation.room(p.arcs.len(), 1, counts.arcs, "arcs")?;
                     p.arcs.push(rec);
                 }
+                allocation.room(p.cells.len(), 1, counts.cells, "cells")?;
                 p.cells.push(CellRec {
-                    name: m.name.clone(),
+                    name: allocation.name(&m.name)?,
                     arcs: arc_start..to_u32(p.arcs.len())?,
                     pins: pin_start..to_u32(p.pins.len())?,
                     latch: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Latch),
@@ -272,21 +316,23 @@ impl PackedLib {
                 });
             }
         }
-        let notes = UNTIMED
-            .iter()
-            .zip(untimed)
-            .filter(|(_, n)| *n > 0)
-            .map(|((kind, issue), n)| {
-                Diagnostic::new(
-                    ARC_KIND_NOT_TIMED,
-                    format!("{n} arcs of kind {kind:?} are not timed in M1a (tracked in {issue})"),
-                )
-            })
-            .collect();
-        checkpoint(job, "packed.done")?;
+        let mut notes = Vec::new();
+        allocation.reserve(&mut notes, UNTIMED.len(), "notes")?;
+        for ((kind, issue), n) in UNTIMED.iter().zip(untimed).filter(|(_, n)| *n > 0) {
+            allocation.room(notes.len(), 1, UNTIMED.len(), "notes")?;
+            notes.push(allocation.diagnostic(
+                ARC_KIND_NOT_TIMED,
+                format_args!("{n} arcs of kind {kind:?} are not timed in M1a (tracked in {issue})"),
+            )?);
+        }
+        allocation.checkpoint(job, "packed.done")?;
         Ok((p, notes))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared packer receives borrowed input, maps, job and allocation policy"
+    )]
     fn pack_arc(
         &mut self,
         m: &Master,
@@ -295,12 +341,15 @@ impl PackedLib {
         tables: &mut HashMap<*const Nldm, Six>,
         fits: &mut HashMap<*const FittedDelay, u32>,
         job: Option<&Job>,
-    ) -> Result<ArcRec, Diagnostic> {
+        allocation: &Allocation,
+    ) -> Result<ArcRec, BuildFailure> {
+        let counts = allocation.bounds.map_or(Counts::default(), |b| b.counts);
         let key = std::sync::Arc::as_ptr(&arc.tables);
         let six = if let Some(s) = tables.get(&key) {
             s.clone()
         } else {
-            let s = self.pack_tables(m, arc, job)?;
+            let s = self.pack_tables(m, arc, job, allocation)?;
+            allocation.room(tables.len(), 1, counts.arcs, "table_map")?;
             tables.insert(key, s.clone());
             s
         };
@@ -321,7 +370,9 @@ impl PackedLib {
                     Some(*i)
                 } else {
                     let i = to_u32(self.fits.len())?;
+                    allocation.room(self.fits.len(), 1, counts.fits, "fits")?;
                     self.fits.push((**f).clone());
+                    allocation.room(fits.len(), 1, counts.fits, "fit_map")?;
                     fits.insert(key, i);
                     Some(i)
                 }
@@ -351,7 +402,8 @@ impl PackedLib {
         m: &Master,
         arc: &TimingArc,
         job: Option<&Job>,
-    ) -> Result<Six, Diagnostic> {
+        allocation: &Allocation,
+    ) -> Result<Six, BuildFailure> {
         let n = &*arc.tables;
         let list: [(&Option<Table>, &str, Kind); 6] = [
             (&n.cell_rise, "cell_rise", Kind::Delay),
@@ -363,9 +415,9 @@ impl PackedLib {
         ];
         let mut out: Six = [None, None, None, None, None, None];
         for (slot, (t, name, kind)) in out.iter_mut().zip(list) {
-            checkpoint(job, "packed.table")?;
+            allocation.checkpoint(job, "packed.table")?;
             if let Some(t) = t {
-                *slot = Some(self.pack_table(t, m, arc, name, kind, job)?);
+                *slot = Some(self.pack_table(t, m, arc, name, kind, job, allocation)?);
             }
         }
         // A delay table comes with the transition table of its edge (Liberty Reference Manual
@@ -375,12 +427,16 @@ impl PackedLib {
             (&out[1], &out[3], "cell_fall", "fall_transition"),
         ] {
             if d.is_some() && t.is_none() {
-                return Err(Diagnostic::new(
+                return Err(allocation.failure(
                     TRANSITION_MISSING,
-                    format!(
-                        "arc {} of cell {} has a {dn} table but no {tn} table",
-                        arc_label(m, arc),
-                        m.name
+                    format_args!(
+                        "{}",
+                        MissingTransition {
+                            master: m,
+                            arc,
+                            delay: dn,
+                            transition: tn
+                        }
                     ),
                 ));
             }
@@ -388,6 +444,10 @@ impl PackedLib {
         Ok(out)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared table validation retains borrowed diagnostic context and allocation policy"
+    )]
     fn pack_table(
         &mut self,
         t: &Table,
@@ -396,52 +456,49 @@ impl PackedLib {
         name: &str,
         kind: Kind,
         job: Option<&Job>,
-    ) -> Result<TableRef, Diagnostic> {
-        let at = || {
-            format!(
-                "table {name} of arc {} of cell {}",
-                arc_label(m, arc),
-                m.name
-            )
+        allocation: &Allocation,
+    ) -> Result<TableRef, BuildFailure> {
+        let at = TableAt {
+            master: m,
+            arc,
+            name,
         };
-        let bad = |why: &str| Diagnostic::new(INVARIANT, format!("{} {why}", at()));
+        let bad = |why| allocation.failure(INVARIANT, format_args!("{}", TableMessage { at, why }));
         for (axis, what) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
             let mut nonfinite = false;
             for v in axis {
-                checkpoint(job, "packed.axis.finite")?;
+                allocation.checkpoint(job, "packed.axis.finite")?;
                 if !v.is_finite() {
                     nonfinite = true;
                     break;
                 }
             }
             if nonfinite {
-                return Err(bad(&format!("has a {what} point that is not finite")));
+                return Err(bad(TableProblem::NonFiniteAxis(what)));
             }
             let mut unordered = false;
             for w in axis.windows(2) {
-                checkpoint(job, "packed.axis.order")?;
+                allocation.checkpoint(job, "packed.axis.order")?;
                 if w[0] >= w[1] {
                     unordered = true;
                     break;
                 }
             }
             if unordered {
-                return Err(bad(&format!(
-                    "has a {what} that is not strictly increasing"
-                )));
+                return Err(bad(TableProblem::UnorderedAxis(what)));
             }
         }
         for v in &t.values {
-            checkpoint(job, "packed.value")?;
+            allocation.checkpoint(job, "packed.value")?;
             if !v.is_finite() {
-                return Err(bad("has a value that is not finite"));
+                return Err(bad(TableProblem::NonFiniteValue));
             }
         }
         if t.var_2.is_some() == t.index_2.is_empty() {
-            return Err(bad("has a var_2 that disagrees with its index_2"));
+            return Err(bad(TableProblem::SecondAxis));
         }
         if t.var_1.is_none() != t.index_1.is_empty() || (t.var_1.is_none() && t.var_2.is_some()) {
-            return Err(bad("has a var_1 that disagrees with its index_1"));
+            return Err(bad(TableProblem::FirstAxis));
         }
         let want = if t.var_1.is_none() {
             1
@@ -449,35 +506,39 @@ impl PackedLib {
             t.index_1
                 .len()
                 .checked_mul(t.index_2.len().max(1))
-                .ok_or_else(|| bad("has a value count that disagrees with its axes"))?
+                .ok_or_else(|| bad(TableProblem::ValueCount))?
         };
         if t.values.len() != want {
-            return Err(bad("has a value count that disagrees with its axes"));
+            return Err(bad(TableProblem::ValueCount));
         }
         for v in [t.var_1, t.var_2].into_iter().flatten() {
             if !kind.allows(v) {
-                return Err(Diagnostic::new(
+                return Err(allocation.failure(
                     TABLE_VAR_NOT_ALLOWED,
-                    format!(
-                        "{} uses the variable {}, which a {} table does not allow (Liberty \
-                         Reference Manual R-2020.09 p67)",
-                        at(),
-                        liberty_name(v),
-                        kind.name()
+                    format_args!(
+                        "{}",
+                        TableMessage {
+                            at,
+                            why: TableProblem::Variable(v, kind)
+                        }
                     ),
                 ));
             }
         }
         let s1 = to_u32(self.data.len())?;
-        checkpoint(job, "packed.copy.before")?;
+        allocation.checkpoint(job, "packed.copy.before")?;
+        let limit = allocation.bounds.map_or(0, |b| b.counts.data);
+        allocation.room(self.data.len(), t.index_1.len(), limit, "data")?;
         self.data.extend_from_slice(&t.index_1);
-        checkpoint(job, "packed.copy.after")?;
+        allocation.checkpoint(job, "packed.copy.after")?;
         let s2 = to_u32(self.data.len())?;
+        allocation.room(self.data.len(), t.index_2.len(), limit, "data")?;
         self.data.extend_from_slice(&t.index_2);
-        checkpoint(job, "packed.copy.after")?;
+        allocation.checkpoint(job, "packed.copy.after")?;
         let v = to_u32(self.data.len())?;
+        allocation.room(self.data.len(), t.values.len(), limit, "data")?;
         self.data.extend_from_slice(&t.values);
-        checkpoint(job, "packed.copy.after")?;
+        allocation.checkpoint(job, "packed.copy.after")?;
         to_u32(self.data.len())?;
         Ok(TableRef {
             var1: t.var_1,
@@ -636,9 +697,156 @@ fn liberty_name(v: TableVar) -> &'static str {
 }
 
 /// `from -> to` by pin name, for messages.
-fn arc_label(m: &Master, arc: &TimingArc) -> String {
-    let name = |p: u16| m.pins.get(usize::from(p)).map_or("?", |p| p.name.as_str());
-    format!("{} -> {}", name(arc.from), name(arc.to))
+fn arc_label<'a>(m: &'a Master, arc: &'a TimingArc) -> impl fmt::Display + 'a {
+    struct Label<'a>(&'a Master, &'a TimingArc);
+    impl fmt::Display for Label<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let name = |p: u16| {
+                self.0
+                    .pins
+                    .get(usize::from(p))
+                    .map_or("?", |p| p.name.as_str())
+            };
+            write!(f, "{} -> {}", name(self.1.from), name(self.1.to))
+        }
+    }
+    Label(m, arc)
+}
+
+#[derive(Clone, Copy)]
+struct TableAt<'a> {
+    master: &'a Master,
+    arc: &'a TimingArc,
+    name: &'a str,
+}
+impl fmt::Display for TableAt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "table {} of arc {} of cell {}",
+            self.name,
+            arc_label(self.master, self.arc),
+            self.master.name
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TableProblem {
+    NonFiniteAxis(&'static str),
+    UnorderedAxis(&'static str),
+    NonFiniteValue,
+    SecondAxis,
+    FirstAxis,
+    ValueCount,
+    Variable(TableVar, Kind),
+}
+struct TableMessage<'a> {
+    at: TableAt<'a>,
+    why: TableProblem,
+}
+impl fmt::Display for TableMessage<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ", self.at)?;
+        match self.why {
+            TableProblem::NonFiniteAxis(axis) => write!(f, "has a {axis} point that is not finite"),
+            TableProblem::UnorderedAxis(axis) => {
+                write!(f, "has a {axis} that is not strictly increasing")
+            }
+            TableProblem::NonFiniteValue => f.write_str("has a value that is not finite"),
+            TableProblem::SecondAxis => f.write_str("has a var_2 that disagrees with its index_2"),
+            TableProblem::FirstAxis => f.write_str("has a var_1 that disagrees with its index_1"),
+            TableProblem::ValueCount => {
+                f.write_str("has a value count that disagrees with its axes")
+            }
+            TableProblem::Variable(variable, kind) => write!(
+                f,
+                "uses the variable {}, which a {} table does not allow (Liberty \
+                 Reference Manual R-2020.09 p67)",
+                liberty_name(variable),
+                kind.name()
+            ),
+        }
+    }
+}
+struct MissingTransition<'a> {
+    master: &'a Master,
+    arc: &'a TimingArc,
+    delay: &'static str,
+    transition: &'static str,
+}
+impl fmt::Display for MissingTransition<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "arc {} of cell {} has a {} table but no {} table",
+            arc_label(self.master, self.arc),
+            self.master.name,
+            self.delay,
+            self.transition
+        )
+    }
+}
+
+pub(super) fn error_text_bound(m: &Master, arc: &TimingArc) -> Result<usize, PackedPlanError> {
+    let mut maximum = 0;
+    for name in [
+        "cell_rise",
+        "cell_fall",
+        "rise_transition",
+        "fall_transition",
+        "rise_constraint",
+        "fall_constraint",
+    ] {
+        let at = TableAt {
+            master: m,
+            arc,
+            name,
+        };
+        for why in [
+            TableProblem::NonFiniteAxis("index_1"),
+            TableProblem::NonFiniteAxis("index_2"),
+            TableProblem::UnorderedAxis("index_1"),
+            TableProblem::UnorderedAxis("index_2"),
+            TableProblem::NonFiniteValue,
+            TableProblem::SecondAxis,
+            TableProblem::FirstAxis,
+            TableProblem::ValueCount,
+        ] {
+            maximum = maximum.max(formatted_len(format_args!("{}", TableMessage { at, why }))?);
+        }
+        for variable in [
+            TableVar::InputSlewPs,
+            TableVar::LoadFf,
+            TableVar::RelatedSlewPs,
+            TableVar::ConstrainedSlewPs,
+        ] {
+            for kind in [Kind::Delay, Kind::Constraint] {
+                maximum = maximum.max(formatted_len(format_args!(
+                    "{}",
+                    TableMessage {
+                        at,
+                        why: TableProblem::Variable(variable, kind)
+                    }
+                ))?);
+            }
+        }
+    }
+    for (dn, tn) in [
+        ("cell_rise", "rise_transition"),
+        ("cell_fall", "fall_transition"),
+    ] {
+        maximum = maximum.max(formatted_len(format_args!(
+            "{}",
+            MissingTransition {
+                master: m,
+                arc,
+                delay: dn,
+                transition: tn
+            }
+        ))?);
+    }
+    Ok(maximum)
 }
 
 fn to_u32(n: usize) -> Result<u32, Diagnostic> {

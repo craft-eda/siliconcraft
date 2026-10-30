@@ -37,6 +37,21 @@ pub struct PeakMeasurement {
     pub live_bytes: usize,
 }
 
+/// Current requested live bytes on this thread, only inside a valid active
+/// measurement. Returns `None` outside a window, after invalidation, or while
+/// the fixed ledger is borrowed by an allocator callback. Allocates nothing.
+#[must_use]
+pub fn current_live_bytes() -> Option<usize> {
+    STATE
+        .try_with(|state| {
+            state.try_borrow().ok().and_then(|state| {
+                (state.active && state.valid && !REENTERED.with(Cell::get)).then_some(state.live)
+            })
+        })
+        .ok()
+        .flatten()
+}
+
 /// Measure allocations made and freed entirely inside `operation` on this thread.
 ///
 /// Use with [`crate::Counting`] installed as the global allocator. The closure
