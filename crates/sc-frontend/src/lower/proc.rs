@@ -24,10 +24,10 @@
     reason = "bits a and b, a value v and a select c, as in the IR rules"
 )]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 
 use super::Cx;
 use super::driver::{DriverKind, Drivers};
@@ -1374,66 +1374,40 @@ fn pure_op(kind: OpKind) -> bool {
 }
 
 /// The number of readers of each value of a module. The table has one slot per result of the
-/// module's own ops, found by search over their result ranges, so its size is the size of the
-/// module whatever the IDs of its ops are, and the cost of a pass does not depend on the rest
-/// of the design.
+/// module's own ops (`ValueRank`: a subtraction when their IDs are dense, a search when they
+/// are not), so its size is the size of the module whatever the IDs of its ops are, and the
+/// cost of a pass does not depend on the rest of the design.
 pub(super) struct Users {
-    /// The first result value of each op that has results, in increasing order.
-    starts: Vec<u32>,
-    /// The slot of the first result of the same op.
-    slots: Vec<u32>,
-    /// The number of results of the same op.
-    lens: Vec<u32>,
+    rank: ValueRank,
     counts: Vec<u32>,
 }
 
 impl Users {
     /// Counts the operands of `ops`, the ops of one module in ID order.
     pub(super) fn new(cx: &Cx<'_>, ops: &[sc_word::OpId]) -> Users {
-        let mut u = Users {
-            starts: Vec::new(),
-            slots: Vec::new(),
-            lens: Vec::new(),
-            counts: Vec::new(),
-        };
-        let mut total = 0u32;
-        for o in ops {
-            let r = cx.ir.op_results(*o);
-            if r.start < r.end {
-                u.starts.push(r.start);
-                u.slots.push(total);
-                u.lens.push(r.end - r.start);
-                total += r.end - r.start;
-            }
-        }
-        u.counts = vec![0; total as usize];
+        let rank = ValueRank::of_results(cx.ir, ops);
+        let mut counts = vec![0u32; rank.len()];
         for o in ops {
             for a in cx.ir.op_args(*o) {
-                if let Some(k) = u.slot(a.raw()) {
-                    u.counts[k] += 1;
+                if let Some(k) = rank.rank(a.raw()) {
+                    counts[k as usize] += 1;
                 }
             }
         }
-        u
-    }
-
-    /// The slot of value `v`, none for a value outside the module.
-    fn slot(&self, v: u32) -> Option<usize> {
-        let k = self.starts.partition_point(|s| *s <= v).checked_sub(1)?;
-        let off = v - self.starts[k];
-        (off < self.lens[k]).then(|| (self.slots[k] + off) as usize)
+        Users { rank, counts }
     }
 
     /// One reader less, saturating at zero.
     pub(super) fn dec(&mut self, v: u32) {
-        if let Some(k) = self.slot(v) {
-            self.counts[k] = self.counts[k].saturating_sub(1);
+        if let Some(k) = self.rank.rank(v) {
+            let c = &mut self.counts[k as usize];
+            *c = c.saturating_sub(1);
         }
     }
 
     /// The readers of `v`; a value outside the module has none.
     pub(super) fn count(&self, v: u32) -> u32 {
-        self.slot(v).map_or(0, |k| self.counts[k])
+        self.rank.rank(v).map_or(0, |k| self.counts[k as usize])
     }
 }
 
@@ -1455,9 +1429,14 @@ pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
         .filter(|o| unused(cx, &users, *o))
         .collect();
     let mut dead: Vec<sc_word::OpId> = Vec::new();
-    let mut gone: HashSet<u32> = HashSet::new();
+    // An op is found by its rank among the ops of the module.
+    let op_rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let mut gone = vec![false; ops.len()];
     while let Some(o) = work.pop() {
-        if !gone.insert(o.raw()) {
+        let Some(k) = op_rank.rank(o.raw()) else {
+            continue;
+        };
+        if std::mem::replace(&mut gone[k as usize], true) {
             continue;
         }
         dead.push(o);

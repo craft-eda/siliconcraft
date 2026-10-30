@@ -118,3 +118,24 @@ fn scaling_vars_report() {
 fn scaling_bits_report() {
     series("bits", bits, 2000);
 }
+
+/// The lowering and the verification of one module of `n` writes find every value and op of the
+/// module by its rank in a table over their IDs, never by a search or a hash: a lookup that is
+/// answered by search costs a step per level of the module, and one that is hashed costs a
+/// random access. The count is a work unit, so the test is deterministic.
+#[test]
+fn passes_find_values_in_a_table() {
+    for n in [64, 1024] {
+        let ex = vars(n);
+        let before = sc_word::sparse_lookups();
+        let l = lower(&ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
+        let r = sc_word::verify(
+            &l.ir,
+            &sc_db::Design::new().dp_regions,
+            &sc_word::VerifyOptions::structural(0),
+        );
+        assert!(r.diags.is_empty(), "{:?}", r.diags);
+        let sparse = sc_word::sparse_lookups() - before;
+        assert_eq!(sparse, 0, "{sparse} lookups by search or hash at n = {n}");
+    }
+}

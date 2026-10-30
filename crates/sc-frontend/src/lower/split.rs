@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, WordIr};
+use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, ValueRank, WordIr};
 
 use super::Cx;
 use crate::codes::RTL0233;
@@ -543,12 +543,9 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .into_iter()
         .filter(|o| bitwise(cx.ir, *o) || opaque(cx.ir, *o))
         .collect();
-    // The ops are in ID order, so an op finds its index by search.
-    let raws: Vec<u32> = ops.iter().map(|o| o.raw()).collect();
-    let index = |o: OpId| {
-        raws.binary_search(&o.raw())
-            .map_or(u32::MAX, |i| u32::try_from(i).unwrap_or(u32::MAX))
-    };
+    // The ops are in ID order, so an op finds its index by its rank.
+    let rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let index = |o: OpId| rank.rank(o.raw()).unwrap_or(u32::MAX);
     // The edges run from the op that makes a value to the op that reads it.
     let mut edges: Vec<(u32, u32)> = Vec::new();
     for (i, o) in ops.iter().enumerate() {
