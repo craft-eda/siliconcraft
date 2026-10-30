@@ -2524,3 +2524,51 @@ fn a_bit_that_reaches_itself_through_an_add_is_a_loop() {
     let l = through_add(1);
     assert_eq!(cycle_diags(&l).len(), 1, "{}", text(&l));
 }
+
+#[test]
+fn a_path_through_one_instance_several_times_settles_in_the_harness() {
+    // The callee shifts its input left by one: y = {x[2], x[1], x[0], 0}. The parent feeds the
+    // outputs back, w = {y[3], y[2], y[1], a}, so a travels through the instance four times and
+    // the result is {a, a, a, 0}. The word graph has a cycle through the instance and no bit
+    // does.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut c = b.module("shift");
+    let x = c.input("x", t4);
+    let y = c.output("y", t4);
+    let xs: Vec<u32> = (0..3).rev().map(|i| bit(&mut c, x, 4, i, false)).collect();
+    let zero = c.konst(t1, "0");
+    let cat = c.expr(Expr::Concat {
+        items: vec![xs[0], xs[1], xs[2], zero],
+        ty: t4,
+        span: span(),
+    });
+    let ly = c.refv(y);
+    c.assign(ly, cat);
+    let callee = c.done();
+    let mut top = b.module("top");
+    let a = top.input("a", t1);
+    let o = top.output("o", t4);
+    let w = top.var("w", VarKind::Wire, t4);
+    let yv = top.var("yv", VarKind::Wire, t4);
+    let (rw, ryv) = (top.refv(w), top.refv(yv));
+    top.inst("u", callee, &[Some(rw), Some(ryv)]);
+    let ys: Vec<u32> = (1..4)
+        .rev()
+        .map(|i| bit(&mut top, yv, 4, i, false))
+        .collect();
+    let ra = top.refv(a);
+    let joined = top.expr(Expr::Concat {
+        items: vec![ys[0], ys[1], ys[2], ra],
+        ty: t4,
+        span: span(),
+    });
+    let lw = top.refv(w);
+    top.assign(lw, joined);
+    copy(&mut top, o, yv);
+    top.done();
+    let l = lowered(&b.finish(&[1]));
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    assert_eq!(run(&l, &[("a", 0)])["o"], 0);
+    assert_eq!(run(&l, &[("a", 1)])["o"], 0b1110);
+}

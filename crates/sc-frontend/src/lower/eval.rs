@@ -303,13 +303,13 @@ fn eval_module(
             }
             OpKind::Reg | OpKind::Latch => {
                 free.insert(result(*op), held);
-                sources += 1;
+                sources += ir.value_width(result(*op)) as usize;
             }
             OpKind::Inst => {
                 for v in ir.op_results(*op) {
                     free.insert(ValueId::new(v), 0);
+                    sources += ir.value_width(ValueId::new(v)) as usize;
                 }
-                sources += 1;
             }
             k @ OpKind::ClockGate => panic!("the harness does not know {}", k.name()),
             _ => {}
@@ -379,6 +379,8 @@ fn eval_module(
             break vals;
         }
         rounds += 1;
+        // Each round settles at least one more bit of the free values: they follow each other
+        // through the logic without a cycle, and a path may pass one instance several times.
         assert!(rounds <= sources + 1, "the free values do not settle");
         free = again;
     };

@@ -1776,3 +1776,86 @@ fn self_check_reports_in_pattern_order_and_stops_at_sixteen() {
         .collect();
     assert_eq!(whats.len(), 16, "each difference once: {whats:?}");
 }
+
+#[test]
+fn a_ring_of_fields_through_two_instances_lowers_without_a_bit_loop() {
+    // Each leaf maps field 0 of its 2-bit input to field 1 of its output: y = {x[0], 0}. The
+    // parent feeds field 1 of the output of each leaf to field 1 of the input of the other, so
+    // the Word IR has a cycle through the instances and no bit depends on itself. The Bit IR
+    // must verify (no BIT0103) and `self_check` must agree with the evaluator.
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let x = input(&mut ir, leaf, "x", 2);
+    let x0 = slice(&mut ir, leaf, x, 0, 1);
+    let zero = konst(&mut ir, leaf, 1, 0);
+    let y = nary(&mut ir, leaf, OpKind::Concat, &[x0, zero]);
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 1);
+    let b = input(&mut ir, top, "b", 1);
+    let args0 = nary(&mut ir, top, OpKind::Concat, &[a, a]);
+    let args1 = nary(&mut ir, top, OpKind::Concat, &[b, b]);
+    let inst = |ir: &mut WordIr, name: &str, arg: ValueId| {
+        ir.add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name,
+                args: &[arg],
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let u0 = inst(&mut ir, "u0", args0);
+    let u1 = inst(&mut ir, "u1", args1);
+    let (y0, y1) = (value(&ir, u0), value(&ir, u1));
+    let (h0, h1) = (slice(&mut ir, top, y0, 1, 1), slice(&mut ir, top, y1, 1, 1));
+    let into0 = nary(&mut ir, top, OpKind::Concat, &[h1, a]);
+    let into1 = nary(&mut ir, top, OpKind::Concat, &[h0, b]);
+    ir.set_arg(u0, 0, into0).unwrap();
+    ir.set_arg(u1, 0, into1).unwrap();
+    output(&mut ir, top, "p", y0);
+    output(&mut ir, top, "q", y1);
+    // `lowered` verifies the Word IR and the Bit IR (BIT0103 would be reported there) and runs
+    // `self_check`.
+    let l = lowered(&ir);
+    assert!(l.diags.iter().all(|d| d.code().as_str() != "BIT0103"));
+}
+
+#[test]
+fn a_ring_where_a_field_reads_itself_through_an_instance_is_refused_before_the_lowering() {
+    // y = {x[0] ^ x[1], 0} and the parent feeds y[1] to x[1]: field 1 reads itself.
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let x = input(&mut ir, leaf, "x", 2);
+    let (x0, x1) = (slice(&mut ir, leaf, x, 0, 1), slice(&mut ir, leaf, x, 1, 1));
+    let both = nary(&mut ir, leaf, OpKind::Xor, &[x0, x1]);
+    let zero = konst(&mut ir, leaf, 1, 0);
+    let y = nary(&mut ir, leaf, OpKind::Concat, &[both, zero]);
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 1);
+    let args = nary(&mut ir, top, OpKind::Concat, &[a, a]);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[args],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let yv = value(&ir, u);
+    let h = slice(&mut ir, top, yv, 1, 1);
+    let into = nary(&mut ir, top, OpKind::Concat, &[h, a]);
+    ir.set_arg(u, 0, into).unwrap();
+    output(&mut ir, top, "p", yv);
+    let report = verify(&ir, &regions(4), &VerifyOptions::structural(1000));
+    let found: Vec<&str> = report.diags.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(found, ["WRD0104"], "{:#?}", report.diags);
+}
