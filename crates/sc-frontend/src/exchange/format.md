@@ -246,6 +246,11 @@ and `UnsupportedByWorker` (a node that has no form in the exchange and no row). 
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.
 
+The worker adds one warning of its own, `UnknownCondition`: the condition of an `if` statement or of a
+generate `if` is a constant with no known 1 bit and an x or z bit (the parameter or the expression, its
+value and the kind of `if` are in the message, the span is the condition). The exchange holds only the
+branch that is taken, which is the `else` branch (IEEE 1800-2023 12.4, 27.5).
+
 # Request
 
 The worker reads a request in the same canonical form: `{"format":"sc-slang-request",

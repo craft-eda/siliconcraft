@@ -1105,6 +1105,18 @@ pub(crate) fn z_const(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(true)
 }
 
+/// The truth of expression `e` when it is a constant with an x or z bit, as a condition: true
+/// when a bit is a known 1, else false (IEEE 1800-2023 12.4: an x or z condition takes the
+/// `else` branch; 27.5 for a generate `if`). `None` for any other expression.
+pub(crate) fn unknown_cond(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    Ok(cval(cx, e)?.filter(CVal::has_xz).map(|c| {
+        c.v.iter()
+            .zip(&c.x)
+            .zip(&c.z)
+            .any(|((v, x), z)| v & !x & !z != 0)
+    }))
+}
+
 fn has_xz(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(cval(cx, e)?.is_some_and(|c| c.has_xz()))
 }

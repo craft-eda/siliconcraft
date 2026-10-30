@@ -6,7 +6,7 @@ use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{
-    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
+    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, COND_UNKNOWN, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
     IFACE_IN_IFACE, IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
     SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, SYNTHESIS_DEFINE_APPLIED,
     TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, USE_BEFORE_DECLARE, WORKER_CANNOT,
@@ -100,7 +100,7 @@ impl sc_worker::Exchange for SlangExchange {
             .map(|d| {
                 let code = match d.severity {
                     DiagSeverity::Error => error_code(&d.name),
-                    DiagSeverity::Warning => SLANG_WARNING,
+                    DiagSeverity::Warning => warning_code(&d.name),
                     DiagSeverity::Note => note_code(&d.name),
                 };
                 let mut diag =
@@ -145,6 +145,15 @@ fn error_code(name: &str) -> sc_api::diag::Code {
         "InterfaceOfInterface" => IFACE_OF_IFACE,
         "InterfaceInInterface" => IFACE_IN_IFACE,
         _ => SLANG_ERROR,
+    }
+}
+
+/// The code of a warning of the exchange: the warning of the worker about an unknown condition,
+/// or a warning of slang.
+fn warning_code(name: &str) -> sc_api::diag::Code {
+    match name {
+        "UnknownCondition" => COND_UNKNOWN,
+        _ => SLANG_WARNING,
     }
 }
 

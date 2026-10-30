@@ -42,7 +42,7 @@ use super::expr::support::{
     loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
     value_width,
 };
-use super::expr::{BitSel, Extent, Level, static_window};
+use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
 use super::lvalue::{Target, targets};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
@@ -736,6 +736,11 @@ impl<'e> Exec<'e> {
 
     /// The truth of expression `e` as a condition.
     fn cond_of(&mut self, cx: &mut Cx<'_>, e: u32) -> R<Cond> {
+        // A constant condition with an x or z bit takes the `else` branch unless a known bit
+        // is 1 (IEEE 1800-2023 12.4), not a mux on a don't-care; the worker warns (`RTL0422`).
+        if let Some(t) = unknown_cond(cx, e)? {
+            return Ok(if t { Cond::Always } else { Cond::Never });
+        }
         self.set_known(cx, &[e])?;
         let k = kval(cx, e);
         cx.known.clear();

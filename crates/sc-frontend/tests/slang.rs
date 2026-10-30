@@ -221,6 +221,26 @@ fn the_notes_of_the_options_have_their_own_codes() {
     }
 }
 
+/// The warning of the worker about an unknown condition has its own code; any other warning
+/// stays a slang warning (`RTL0402`).
+#[test]
+fn the_unknown_condition_warning_has_its_own_code() {
+    for (name, code) in [("UnknownCondition", "RTL0422"), ("IntBoolConv", "RTL0402")] {
+        let mut ex = good_exchange();
+        ex.diags.push(SlangDiag {
+            severity: DiagSeverity::Warning,
+            name: name.to_owned(),
+            msg: "m".to_owned(),
+            span: None,
+        });
+        let mut keep = None;
+        let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
+        assert_eq!(got.diags.len(), 1, "{name}");
+        assert_eq!(got.diags[0].code().as_str(), code, "{name}");
+        assert_eq!(got.diags[0].payload["slang"], name);
+    }
+}
+
 #[test]
 fn fake_wrong_argument_exits_2() {
     let dir = tempfile::tempdir().unwrap();

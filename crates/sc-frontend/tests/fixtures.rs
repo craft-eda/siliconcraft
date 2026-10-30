@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 173] = [
+const CASES: [&str; 176] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -23,6 +23,9 @@ const CASES: [&str; 173] = [
     "concat_repl",
     "cond_const_arms",
     "cond_dead_arm",
+    "cond_defined_if",
+    "cond_unknown_if",
+    "cond_unknown_ternary",
     "const_xz",
     "dpi",
     "enum_default_pattern",
@@ -1200,6 +1203,42 @@ fn diag(case: &str, name: &str) -> Option<(sc_frontend::exchange::model::DiagSev
         .into_iter()
         .find(|d| d.name == name)
         .map(|d| (d.severity, d.msg))
+}
+
+/// The worker warns for each `if` and generate `if` whose condition is unknown (IEEE 1800-2023
+/// 12.4, 27.5), naming the parameter and its value at the condition. A condition with a known 1
+/// bit, a defined condition and a conditional expression raise nothing.
+#[test]
+fn an_unknown_if_condition_is_warned_at_the_condition() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let src = fs::read_to_string(crate_dir().join("tests/rtl/cond_unknown_if.sv")).unwrap();
+    let warns: Vec<_> = fixture("cond_unknown_if")
+        .diags
+        .into_iter()
+        .filter(|d| d.name == "UnknownCondition")
+        .collect();
+    assert_eq!(warns.len(), 2, "{warns:?}");
+    let want = [
+        (
+            "the parameter `Cfg` of this `if` is 1'bx, an unknown value, so the condition is \
+             false and the else branch is taken (IEEE 1800-2023 12.4)",
+            src.find("if (Cfg) y_proc").unwrap() + 4,
+        ),
+        (
+            "the parameter `Cfg` of this generate `if` is 1'bx, an unknown value, so the \
+             condition is false and the else branch is taken (IEEE 1800-2023 27.5)",
+            src.find("if (Cfg) begin").unwrap() + 4,
+        ),
+    ];
+    for (w, (msg, at)) in warns.iter().zip(want) {
+        assert_eq!(w.severity, DiagSeverity::Warning);
+        assert_eq!(w.msg, msg);
+        let s = w.span.as_ref().expect("span");
+        assert_eq!((s.start as usize, s.end as usize), (at, at + 3), "{msg}");
+    }
+    for case in ["cond_unknown_ternary", "cond_defined_if"] {
+        assert!(diag(case, "UnknownCondition").is_none(), "{case}");
+    }
 }
 
 /// A hierarchical name into another instance, down or up, in logic that is synthesised is an

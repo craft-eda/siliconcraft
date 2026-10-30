@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <set>
+#include <tuple>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -592,6 +594,11 @@ private:
     bool anyError() const;
     std::set<std::string> nestedReported_;
     void addError(const char* name, std::string msg, const Sp& sp);
+    void addWarning(const char* name, std::string msg, const Sp& sp);
+    // The warning `UnknownCondition` for a condition of an `if` that is x or z (IEEE 1800-2023
+    // 12.4, 27.5), once for each place and text.
+    void warnUnknownCondition(const Expression& cond, const char* what);
+    void warnGenerateConditions(const Scope& scope);
     std::string diagsJson();
 
     Compilation& comp_;
@@ -604,6 +611,7 @@ private:
     const std::vector<SourceLocation>& suppressed_;
     // The last diagnostic, when slang stopped before it visited the whole design.
     std::optional<D> cut_;
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t, std::string>> warned_;
 
     std::vector<std::string> constructs_;
     std::vector<std::string> types_;
@@ -2564,6 +2572,7 @@ uint32_t Emitter::stmt(const Statement& s) {
         auto& c = s.as<ConditionalStatement>();
         for (auto& cond : c.conditions)
             if (cond.pattern) return unsupStmt(useAttr("pattern:if", sp), sp);
+        for (auto& cond : c.conditions) warnUnknownCondition(*cond.expr, "`if`");
         uint32_t cnd = exprRoot(*c.conditions[0].expr);
         uint32_t one = bitsType(1, false, false);
         for (size_t i = 1; i < c.conditions.size(); i++) {
@@ -3750,6 +3759,7 @@ std::string Emitter::emitModule(uint32_t index) {
         registerVar(s, name, true);
         declared.push_back(&s);
     };
+    warnGenerateConditions(body);
     walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
         if (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) {
             declare(s, prefix + escName(s.name));
@@ -3980,6 +3990,58 @@ void Emitter::addError(const char* name, std::string msg, const Sp& sp) {
     x.start = sp.start;
     x.end = sp.end;
     diags_.push_back(std::move(x));
+}
+
+void Emitter::addWarning(const char* name, std::string msg, const Sp& sp) {
+    if (!warned_.emplace(sp.file, sp.start, sp.end, msg).second) return;
+    D x;
+    x.sev = "warning";
+    x.name = name;
+    x.msg = std::move(msg);
+    x.hasSpan = true;
+    x.file = sp.file;
+    x.start = sp.start;
+    x.end = sp.end;
+    diags_.push_back(std::move(x));
+}
+
+void Emitter::warnUnknownCondition(const Expression& cond, const char* what) {
+    if (!cond.type->isIntegral() || !constTree(cond)) return;
+    auto v = tryEval(cond);
+    // The truth of a value is the reduction or of its bits: a known 1 bit makes it true, so
+    // only a value with no known 1 bit and an x or z bit is unknown.
+    if (!v || !v->hasUnknown() || !v->reductionOr().isUnknown()) return;
+    std::string text;
+    if (cond.syntax) text = cond.syntax->toString();
+    auto b = text.find_first_not_of(" \t\r\n");
+    auto e = text.find_last_not_of(" \t\r\n");
+    text = b == std::string::npos ? std::string() : text.substr(b, e - b + 1);
+    const Expression* inner = &cond;
+    while (inner->kind == ExpressionKind::Conversion) inner = &inner->as<ConversionExpression>().operand();
+    std::string subject = "the condition `" + text + "`";
+    if (inner->kind == ExpressionKind::NamedValue &&
+        inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
+        subject = "the parameter `" + text + "`";
+    addWarning("UnknownCondition",
+               subject + " of this " + what + " is " + v->toString(LiteralBase::Binary) +
+                   ", an unknown value, so the condition is false and the else branch is taken "
+                   "(IEEE 1800-2023 " + (std::string(what) == "`if`" ? "12.4" : "27.5") + ")",
+               spanOf(cond.sourceRange));
+}
+
+void Emitter::warnGenerateConditions(const Scope& scope) {
+    for (auto& m : scope.members()) {
+        if (m.kind == SymbolKind::GenerateBlock) {
+            auto& g = m.as<GenerateBlockSymbol>();
+            if (g.branchKind == GenerateBranchKind::IfTrue && g.conditionExpression)
+                warnUnknownCondition(*g.conditionExpression, "generate `if`");
+            // A branch that is not taken has no members, and one that is taken is walked.
+            if (!g.isUninstantiated) warnGenerateConditions(g);
+        } else if (m.kind == SymbolKind::GenerateBlockArray) {
+            for (auto* g : m.as<GenerateBlockArraySymbol>().entries)
+                if (!g->isUninstantiated) warnGenerateConditions(*g);
+        }
+    }
 }
 
 std::string Emitter::diagsJson() {

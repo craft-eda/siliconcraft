@@ -1,0 +1,7 @@
+sc.word 1
+module "cond_defined_if" {
+  %0 = input "a" : i4 loc "cond_defined_if.sv" 177..178
+  %1 = input "b" : i4 loc "cond_defined_if.sv" 203..204
+  output "y_proc" %0 loc "cond_defined_if.sv" 229..235
+  output "y_gen" %0 loc "cond_defined_if.sv" 260..265
+}

@@ -1,0 +1,8 @@
+sc.word 1
+module "cond_unknown_if" {
+  %0 = input "a" : i4 loc "cond_unknown_if.sv" 400..401
+  %1 = input "b" : i4 loc "cond_unknown_if.sv" 426..427
+  output "y_proc" %1 loc "cond_unknown_if.sv" 452..458
+  output "y_gen" %1 loc "cond_unknown_if.sv" 483..488
+  output "y_mix" %0 loc "cond_unknown_if.sv" 513..518
+}

@@ -266,6 +266,8 @@ pub const IFACE_ALIAS: Code = Code::error("RTL0419");
 pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
 /// An interface instance is declared inside an interface.
 pub const IFACE_IN_IFACE: Code = Code::error("RTL0421");
+/// The condition of an `if` or a generate `if` is x or z.
+pub const COND_UNKNOWN: Code = Code::warning("RTL0422");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -998,6 +1000,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An interface declares an instance of another interface (IEEE 1800-2023 25.3, page 781). An interface instance is part of the module that declares it, with the signals of the interface as variables named after the instance; an interface inside an interface would need those names to nest, which the frontend does not do. The message names the outer interface and the inner instance. Declare both interfaces in the module. Severity: error.",
     },
     CodeInfo {
+        code: COND_UNKNOWN,
+        summary: "condition of an if is x or z",
+        explanation: "The condition of an `if` statement or of a generate `if` is a constant whose truth value is unknown: it has no bit that is 1 and at least one x or z bit, as a parameter set to `1'bx` has. IEEE 1800-2023 evaluates such a condition as false, so the `else` branch is taken (12.4 for a statement, 27.5 for a generate construct, which uses its constant expression the same way), and the frontend does the same. The configuration of the design is then chosen by an unknown value, which is rarely meant. The message names the parameter or the condition expression, its value and the kind of `if`; the location is the condition. A conditional expression `c ? a : b` with an unknown condition is another rule (11.4.11 merges the two operands) and raises nothing here. Give the parameter a defined value. Severity: warning.",
+    },
+    CodeInfo {
         code: DUP_VAR_NAME,
         summary: "two variables of a module have one name",
         explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
@@ -1171,6 +1178,7 @@ mod tests {
             (IFACE_ALIAS, "error"),
             (IFACE_OF_IFACE, "error"),
             (IFACE_IN_IFACE, "error"),
+            (COND_UNKNOWN, "warning"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),
