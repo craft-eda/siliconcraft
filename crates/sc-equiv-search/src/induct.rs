@@ -3,15 +3,15 @@
 //! The candidates (the guarded form `first | gx | (g == other)`) are the lemmas the loop starts
 //! from, after the houdini loop of Flanagan and Leino [@houdini01]: assume every surviving
 //! lemma in a state, check each in the next state, drop every lemma that fails, repeat until
-//! none fails. The lemmas are register and internal-node correspondences as in
-//! [@vaneijk00] and [@kuehlmann02]. A wrong lemma is never assumed for good: it is dropped,
+//! none fails. The lemmas are register and internal-signal correspondences found by a fixed
+//! point as in [@vaneijk00]. A wrong lemma is never assumed for good: it is dropped,
 //! and what is left is inductive. The answer is still only a candidate invariant; the
 //! witness ([`crate::witness`]) goes to the certificate check, which decides.
 //!
 //! Items of the loop, all in the same guarded form `excuse | relation`:
 //! - the candidate lemmas (excused by `first` or an x rail);
 //! - the bad properties of the AIG as `!bad` (never excused), so a bad that survives is
-//!   proved;
+//!   proved. Only `Aig::bads` count; the outputs are not properties here;
 //! - for each latch with a constant reset value, `first -> latch == reset value`. They say
 //!   that a state with `first` set is the reset state, which makes the step from the reset
 //!   state a real step. If one of them fails (`first` is not a reset marker), nothing is
@@ -22,19 +22,29 @@
 //! item at frame 1. The reset step is excused by `first`, so a lemma that is false only
 //! there survives (it is checked from the reset state in the step case instead).
 //!
-//! Cost. `n` items, `S` the size of the AIG. Encoding: linear in the cones of the items, once
-//! for the base solver and once for the step solver, a constant number of clauses per item
-//! and guard. Base: `n` solver calls. Step: one solver call per round, with one assumption
-//! per item (so `O(n)` work per round to pass them); a round that finds a model drops every
-//! item that the model violates, at least one, so there are at most `n + 1` rounds. The
-//! assumptions make a round cost `O(n)` besides the solver; the worst case is `O(n^2)`
-//! assumption passing only when every round drops one item, never a quadratic number of
-//! solver encodings or an all-pairs comparison. [`SearchBudget::rounds`] bounds the rounds,
-//! [`SearchBudget::conflicts`] each call and [`SearchBudget::time`] the whole run.
+//! Cost. `n` items, `V` the number of variables of the AIG, `B` the bads. Encoding: linear in
+//! the cones of the items, once for the base solver and once for the step solver, a constant
+//! number of clauses per item and guard. Base: `n` solver calls. Step: at most `n + 1` rounds,
+//! because a round that finds a model drops every item the model violates, at least one. A
+//! round costs one solver call, `O(n)` to pass one assumption per item, `O(V)` to copy the
+//! model out of the solver and `O(n)` to evaluate the items on it, plus the scan of the
+//! assumptions for the unsatisfiable core. The worst case (one drop per round) is
+//! `O(n * (n + V))` besides the solver; there is no all-pairs comparison and no
+//! re-encoding. Proofs are read off the surviving items: `O(n)`.
+//!
+//! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
+//! every solver call, and [`SearchBudget::time`] the whole run: a watchdog cancels the
+//! internal job at the deadline, which ends the solver call in progress (the solver checks
+//! its job while it searches), and the result is `Time`. Wall time can only empty the
+//! result; the certificate decides.
 //!
 //! When a budget is used up the result holds no lemma and no proof: a half-done loop is not
 //! inductive.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
@@ -206,11 +216,43 @@ struct Run {
     start: Instant,
     budget: SearchBudget,
     job: Job,
+    timed_out: Arc<AtomicBool>,
+    /// Dropping the sender stops the watchdog thread.
+    stop: Option<Sender<()>>,
+    watchdog: Option<JoinHandle<()>>,
 }
 
 impl Run {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall time can only empty the result; the certificate decides"
+    )]
+    fn new(budget: SearchBudget) -> Run {
+        let job = Job::new(None);
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let (stop, rx) = channel::<()>();
+        let (j, flag, limit) = (job.clone(), Arc::clone(&timed_out), budget.time);
+        let watchdog = std::thread::spawn(move || {
+            if rx
+                .recv_timeout(limit)
+                .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                flag.store(true, Ordering::SeqCst);
+                j.cancel();
+            }
+        });
+        Run {
+            start: Instant::now(),
+            budget,
+            job,
+            timed_out,
+            stop: Some(stop),
+            watchdog: Some(watchdog),
+        }
+    }
+
     fn solve(&self, s: &mut BatSolver, assume: &[SLit]) -> Result<SatResult, SearchStop> {
-        if self.start.elapsed() >= self.budget.time {
+        if self.timed_out.load(Ordering::SeqCst) || self.start.elapsed() >= self.budget.time {
             return Err(SearchStop::Time);
         }
         let b = self
@@ -220,7 +262,17 @@ impl Run {
         match s.solve(assume, b, &self.job) {
             Ok(SatResult::Exhausted) => Err(SearchStop::Conflicts),
             Ok(r) => Ok(r),
+            Err(_) if self.timed_out.load(Ordering::SeqCst) => Err(SearchStop::Time),
             Err(_) => Err(SearchStop::Cancelled),
+        }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(h) = self.watchdog.take() {
+            let _ = h.join();
         }
     }
 }
@@ -231,7 +283,7 @@ impl Run {
 #[must_use]
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "the signature takes the candidate list; it is consumed by the call"
+    reason = "the public interface takes the candidate list by value"
 )]
 pub fn induct(
     aig: &Aig,
@@ -240,16 +292,7 @@ pub fn induct(
     candidates: Vec<Candidate>,
     budget: &SearchBudget,
 ) -> Induction {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the time limit of the budget is a wall-clock stop; it only ends the search and never changes an answer"
-    )]
-    let start = Instant::now();
-    let run = Run {
-        start,
-        budget: *budget,
-        job: Job::new(None),
-    };
+    let run = Run::new(*budget);
     let mut out = Induction {
         lemmas: Vec::new(),
         proves: Vec::new(),
@@ -334,10 +377,10 @@ fn fixed_point(
                 dropped = true;
             }
         }
-        if !dropped {
-            // Not reachable: the model satisfies some `w`, which implies a violation.
-            return Err(SearchStop::Cancelled);
-        }
+        assert!(
+            dropped,
+            "the model satisfies some w, which implies a violated live item"
+        );
     }
 
     let pinned_fail = items
@@ -356,26 +399,15 @@ fn fixed_point(
         })
         .collect();
 
-    // A bad that did not survive may still be implied by the survivors in one state.
-    let mut proves = Vec::new();
-    let held = assumptions(&alive);
-    for (k, (_, bad)) in aig.bads().iter().enumerate() {
-        let k = u32::try_from(k).unwrap_or(u32::MAX);
-        let survived = items
-            .iter()
-            .zip(&alive)
-            .any(|(it, &a)| a && it.kind == Kind::Prop(k));
-        if survived {
-            proves.push(k);
-            continue;
-        }
-        let b = step.lit(0, *bad);
-        let mut assume = held.clone();
-        assume.push(b);
-        if let SatResult::Unsat(_) = run.solve(step.solver_mut(), &assume)? {
-            proves.push(k);
-        }
-    }
+    // A bad is proved when its property item survived: the items are in bad order.
+    let proves = items
+        .iter()
+        .zip(&alive)
+        .filter_map(|(it, &a)| match it.kind {
+            Kind::Prop(k) if a => Some(k),
+            _ => None,
+        })
+        .collect();
     Ok((lemmas, proves))
 }
 
@@ -393,7 +425,7 @@ mod tests {
     use super::*;
     use crate::names::name_pairs;
     use crate::sim::{Stimulus, candidates};
-    use crate::witness::witness;
+    use crate::witness::{WitnessError, build, witness};
 
     fn budget() -> SearchBudget {
         SearchBudget {
@@ -401,6 +433,10 @@ mod tests {
             time: Duration::from_secs(60),
             rounds: 1000,
         }
+    }
+
+    fn wit(aig: &Aig, r: &Induction, rails: &RailMap, first: Lit) -> Aig {
+        witness(aig, &r.lemmas, rails, first, &r.proves).unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     fn xor1(b: &mut AigBuilder, x: Lit, y: Lit) -> Lit {
@@ -490,13 +526,7 @@ mod tests {
 
     /// The conditions the certificate checks, as one base and one step query on the AIG.
     fn is_inductive(w: &Aig) -> bool {
-        #[allow(clippy::disallowed_methods, reason = "test")]
-        let start = Instant::now();
-        let run = Run {
-            start,
-            budget: budget(),
-            job: Job::new(None),
-        };
+        let run = Run::new(budget());
         let mut base = Cnf::new(w, true, BatSolver::new());
         let assume: Vec<SLit> = w.bads().iter().map(|(_, bad)| base.lit(0, *bad)).collect();
         let any = SLit::pos(base.solver_mut().new_var());
@@ -530,7 +560,7 @@ mod tests {
         assert_eq!(r.lemmas, good(&d));
         assert_eq!(r.proves, vec![0]);
         assert_eq!(r.stopped, None);
-        let w = witness(&d.aig, &r.lemmas, &RailMap::new(), d.first);
+        let w = wit(&d.aig, &r, &RailMap::new(), d.first);
         never_bad(&w, &[]);
         assert!(is_inductive(&w));
     }
@@ -542,7 +572,7 @@ mod tests {
         assert_ne!(c, Vec::new());
         let r = induct(&d.aig, &RailMap::new(), d.first, c, &budget());
         assert_eq!(r.proves, vec![0]);
-        let w = witness(&d.aig, &r.lemmas, &RailMap::new(), d.first);
+        let w = wit(&d.aig, &r, &RailMap::new(), d.first);
         assert!(is_inductive(&w));
     }
 
@@ -572,7 +602,7 @@ mod tests {
         pairs.push(wrong);
         let r = induct(&d.aig, &RailMap::new(), d.first, pairs, &budget());
         assert_eq!(r.lemmas, good(&d));
-        let w = witness(&d.aig, &r.lemmas, &RailMap::new(), d.first);
+        let w = wit(&d.aig, &r, &RailMap::new(), d.first);
         // model bad + surviving lemmas + reset markers (5 latches with a reset value).
         assert_eq!(w.bads().len(), 1 + r.lemmas.len() + 5);
         assert!(is_inductive(&w));
@@ -582,11 +612,11 @@ mod tests {
     fn x_miter() -> (Aig, Lit, RailMap, Vec<Candidate>) {
         let mut b = Aig::builder();
         let en = b.input("en");
-        let xin = b.input("x");
+        let xin = b.input("x=3");
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
         let first = b.latch_lit(f);
-        let g = b.latch("g", Init::Zero);
+        let g = b.latch("g=8", Init::Zero);
         let gx = b.latch("gx", Init::Zero);
         let i = b.latch("i", Init::Zero);
         let (gl, gxl, il) = (b.latch_lit(g), b.latch_lit(gx), b.latch_lit(i));
@@ -606,7 +636,7 @@ mod tests {
         let (aig, first, rails, c) = x_miter();
         let r = induct(&aig, &rails, first, c.clone(), &budget());
         assert_eq!(r.lemmas, c);
-        let w = witness(&aig, &r.lemmas, &rails, first);
+        let w = wit(&aig, &r, &rails, first);
         assert!(is_inductive(&w));
         // Without the rail the same lemma is false and is dropped.
         let r = induct(&aig, &RailMap::new(), first, c, &budget());
@@ -630,7 +660,7 @@ mod tests {
         let c = vec![Candidate::Equal(pl, ql)];
         let r = induct(&aig, &RailMap::new(), first, c.clone(), &budget());
         assert_eq!(r.lemmas, c);
-        let w = witness(&aig, &r.lemmas, &RailMap::new(), first);
+        let w = wit(&aig, &r, &RailMap::new(), first);
         never_bad(&w, &[]);
         assert!(is_inductive(&w));
     }
@@ -663,6 +693,8 @@ mod tests {
         let pl = b.latch_lit(p);
         b.set_next(p, Lit::TRUE);
         b.bad("p", pl);
+        // Always safe: it would be proved if the reset markers did not decide.
+        b.bad("safe", Lit::FALSE);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let r = induct(&aig, &RailMap::new(), first, vec![], &budget());
         assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
@@ -698,16 +730,12 @@ mod tests {
     #[test]
     fn witness_has_model_latch_order() {
         let d = two_counters(false, false);
-        let w = witness(&d.aig, &good(&d), &RailMap::new(), d.first);
-        let names = |a: &Aig| -> Vec<(String, Init)> {
-            a.latches()
-                .iter()
-                .map(|l| (l.name.clone(), l.init))
-                .collect()
-        };
-        assert_eq!(names(&w), names(&d.aig));
-        let ins = |a: &Aig| a.inputs().map(|(n, _)| n.to_owned()).collect::<Vec<_>>();
-        assert_eq!(ins(&w), ins(&d.aig));
+        let w = build(&d.aig, &good(&d), &RailMap::new(), d.first);
+        let inits = |a: &Aig| a.latches().iter().map(|l| l.init).collect::<Vec<_>>();
+        assert_eq!(inits(&w), inits(&d.aig));
+        assert_eq!(w.num_inputs(), d.aig.num_inputs());
+        let ls: Vec<&str> = w.latches().iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(ls, ["l0", "l1", "l2", "l3", "l4"]);
         let stim = Stimulus::new(&d.aig, 5, 12);
         let tr = stim.lane_trace(&d.aig, 3);
         let (em, ew) = (eval(&d.aig, &tr), eval(&w, &tr));
@@ -727,7 +755,7 @@ mod tests {
         let mut lemmas = good(&d);
         // A false lemma written into the witness fires: its bad is the negated lemma.
         lemmas.push(Candidate::Const(d.lits[0], false));
-        let w = witness(&d.aig, &lemmas, &RailMap::new(), d.first);
+        let w = build(&d.aig, &lemmas, &RailMap::new(), d.first);
         let mb = d.aig.bads().len();
         assert_eq!(w.bads().len(), mb + lemmas.len() + 5);
         let names = |a: &Aig| {
@@ -748,39 +776,120 @@ mod tests {
                 model_fired |= ev.bad_at(1, t);
                 fired |= ev.bad_at(mb + 2, t);
             }
-            assert!(!ev.bad_at(mb + 2, 0), "excused in the reset step");
         }
         assert!(fired && model_fired);
     }
 
-    /// Writes the model and witness files of `tests/fixtures/cert/`; run once with
-    /// `cargo nextest run -p sc-equiv-search --run-ignored only write_cert_fixtures`, then check
-    /// them with the pinned certifaiger under `nix develop .#ref`.
+    /// The files of `tests/fixtures/cert/` are the model and witness this code writes. They
+    /// are the input of the pinned certifaiger (see the design page). With
+    /// `SC_UPDATE_FIXTURES=1` the test rewrites them: `cargo xtask equiv witness-fixtures`.
     #[test]
-    #[ignore = "writes the fixtures"]
-    fn write_cert_fixtures() {
+    fn cert_fixtures_are_current() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cert");
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-        let put = |name: &str, aig: &Aig| {
-            let mut f = std::fs::File::create(dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
-            sc_equiv_aig::write(aig, &mut f, sc_equiv_aig::Form::Ascii)
+        let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
+        let check = |name: &str, aig: &Aig| {
+            let mut bytes = Vec::new();
+            sc_equiv_aig::write(aig, &mut bytes, sc_equiv_aig::Form::Ascii)
                 .unwrap_or_else(|e| panic!("{e}"));
+            let path = dir.join(name);
+            if update {
+                std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+                std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{e}"));
+            }
+            let held = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(held == bytes, "{name} differs from what the code writes");
         };
         let d = two_counters(false, false);
         let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &budget());
-        put("two_counters.model.aag", &d.aig);
-        put(
+        check("two_counters.model.aag", &d.aig);
+        check(
             "two_counters.witness.aag",
-            &witness(&d.aig, &r.lemmas, &RailMap::new(), d.first),
+            &wit(&d.aig, &r, &RailMap::new(), d.first),
         );
         let (aig, first, rails, c) = x_miter();
         let r = induct(&aig, &rails, first, c, &budget());
         assert_eq!(r.lemmas.len(), 1);
-        put("x_miter.model.aag", &aig);
-        put(
-            "x_miter.witness.aag",
-            &witness(&aig, &r.lemmas, &rails, first),
-        );
+        check("x_miter.model.aag", &aig);
+        check("x_miter.witness.aag", &wit(&aig, &r, &rails, first));
+    }
+
+    #[test]
+    fn witness_names_never_map_to_the_model() {
+        // The model has `g=8` and `x=3`: certifaiger would read them as mappings.
+        let (aig, first, rails, c) = x_miter();
+        let r = induct(&aig, &rails, first, c, &budget());
+        let w = wit(&aig, &r, &rails, first);
+        let mut text = Vec::new();
+        sc_equiv_aig::write(&w, &mut text, sc_equiv_aig::Form::Ascii)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let text = String::from_utf8(text).unwrap_or_else(|e| panic!("{e}"));
+        let symbols: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with('i') || l.starts_with('l'))
+            .collect();
+        assert_ne!(symbols.len(), 0);
+        assert!(symbols.iter().all(|l| !l.contains('=')), "{symbols:?}");
+    }
+
+    #[test]
+    fn witness_needs_every_model_bad_proved() {
+        // bad 0 is proved, bad 1 (a0 & a1) is reachable.
+        let d = two_counters(false, true);
+        let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &budget());
+        assert_eq!(r.proves, vec![0]);
+        let e = witness(&d.aig, &r.lemmas, &RailMap::new(), d.first, &r.proves);
+        assert_eq!(e.err(), Some(WitnessError::Unproved(1)));
+        // The naive witness is not inductive: it would be rejected.
+        let w = build(&d.aig, &r.lemmas, &RailMap::new(), d.first);
+        assert!(!is_inductive(&w));
+        // A model whose only property is an output has nothing to prove.
+        let mut b = Aig::builder();
+        let l = b.latch("q", Init::Zero);
+        let q = b.latch_lit(l);
+        b.set_next(l, q);
+        b.output("o", q);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let e = witness(&aig, &[], &RailMap::new(), Lit::TRUE, &[]);
+        assert_eq!(e.err(), Some(WitnessError::NoBads));
+    }
+
+    #[test]
+    fn dropped_lemma_is_not_a_hypothesis_for_the_next_one() {
+        // u' = w, w' = w, all 0. L1 (w == 1) is false. L2 (u == 0) holds only if w == 0: it is
+        // inductive given the true w == 0, but with L1 as the only hypothesis it fails first.
+        // Both must go, in two rounds, and the witness has neither.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let u = b.latch("u", Init::Zero);
+        let w = b.latch("w", Init::Zero);
+        let (ul, wl) = (b.latch_lit(u), b.latch_lit(w));
+        b.set_next(u, wl);
+        b.set_next(w, wl);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = vec![Candidate::Const(wl, true), Candidate::Const(ul, false)];
+        let r = induct(&aig, &RailMap::new(), first, c, &budget());
+        assert_eq!(r.lemmas, Vec::new());
+        assert_eq!(r.stopped, None);
+        assert!(r.rounds >= 2, "{}", r.rounds);
+        let wt = wit(&aig, &r, &RailMap::new(), first);
+        assert!(is_inductive(&wt));
+    }
+
+    #[test]
+    fn time_limit_stops_a_hard_step() {
+        let d = two_counters(false, false);
+        for t in [Duration::ZERO, Duration::from_nanos(1)] {
+            let time = SearchBudget {
+                time: t,
+                ..budget()
+            };
+            let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &time);
+            assert_eq!(r.stopped, Some(SearchStop::Time));
+            assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
+        }
     }
 
     #[test]

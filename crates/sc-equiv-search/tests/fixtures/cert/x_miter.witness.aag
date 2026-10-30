@@ -21,12 +21,12 @@ aag 16 2 4 0 10 6
 28 8 6
 30 10 6
 32 12 6
-i0 en
-i1 x
-l0 first
-l1 g
-l2 gx
-l3 i
+i0 i0
+i1 i1
+l0 l0
+l1 l1
+l2 l2
+l3 l3
 b0 never
 b1 lemma0
 b2 reset0

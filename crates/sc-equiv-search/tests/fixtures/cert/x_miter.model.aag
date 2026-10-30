@@ -8,9 +8,9 @@ aag 7 2 4 0 1 1
 0
 14 5 2
 i0 en
-i1 x
+i1 x=3
 l0 first
-l1 g
+l1 g=8
 l2 gx
 l3 i
 b0 never

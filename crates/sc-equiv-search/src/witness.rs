@@ -7,11 +7,20 @@
 //! implied by the witness's (the simulation obligations) and that the witness's bad outputs
 //! are never set (base case in the reset state, one induction step). The bad outputs are:
 //!
-//! 1. the model's bads, in order (the model's outputs when it has no bad), so index `k` is
+//! 1. the model's bads, in order, so index `k` is
 //!    the same property;
 //! 2. one per lemma: the negated guarded lemma, `!first & !gx & (g != other)`;
 //! 3. one per latch with a constant reset value: `first & latch != reset value`, the markers
 //!    that [`crate::induct`] assumes.
+//!
+//! Names. The checker reads `=<n>` anywhere in the name of an input or latch of the witness
+//! as a mapping to the model literal `n`, so the witness does not copy the model's names:
+//! inputs are `i<k>` and latches `l<k>`, in the model's order.
+//!
+//! The witness is valid only if every model bad is proved: the checker requires all the
+//! witness's bads to hold. [`witness`] refuses a model with an unproved bad, and a model
+//! without bads (outputs are not properties here, as in [`crate::induct`]); the caller
+//! restricts the model to the proved bads first.
 //!
 //! This function accepts nothing: the run sends the witness to the check. Cost: linear in the
 //! model plus a constant number of gates per lemma.
@@ -20,17 +29,50 @@ use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 
 use crate::sim::Candidate;
 
-/// The witness of `lemmas` for `model`, see the module description.
-#[must_use]
-pub fn witness(model: &Aig, lemmas: &[Candidate], rails: &RailMap, first: Lit) -> Aig {
+/// Why no witness can be made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WitnessError {
+    /// The model has no bad property.
+    NoBads,
+    /// This bad of the model is not in the proved list.
+    Unproved(u32),
+}
+
+/// The witness of `lemmas` for `model`, see the module description. `proves` is
+/// [`crate::induct::Induction::proves`].
+///
+/// # Errors
+///
+/// [`WitnessError`] when the model has no bad or a bad of the model is not in `proves`.
+pub fn witness(
+    model: &Aig,
+    lemmas: &[Candidate],
+    rails: &RailMap,
+    first: Lit,
+    proves: &[u32],
+) -> Result<Aig, WitnessError> {
+    if model.bads().is_empty() {
+        return Err(WitnessError::NoBads);
+    }
+    for k in 0..model.bads().len() {
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        if !proves.contains(&k) {
+            return Err(WitnessError::Unproved(k));
+        }
+    }
+    Ok(build(model, lemmas, rails, first))
+}
+
+/// The witness without the check that the model's bads are proved.
+pub(crate) fn build(model: &Aig, lemmas: &[Candidate], rails: &RailMap, first: Lit) -> Aig {
     let mut b = Aig::builder();
     let mut map = vec![Lit::FALSE; model.num_vars() as usize + 1];
-    for (name, var) in model.inputs() {
-        map[var as usize] = b.input(name);
+    for (k, (_, var)) in model.inputs().enumerate() {
+        map[var as usize] = b.input(format!("i{k}"));
     }
     let mut ids = Vec::with_capacity(model.latches().len());
-    for l in model.latches() {
-        let id = b.latch(l.name.clone(), l.init);
+    for (k, l) in model.latches().iter().enumerate() {
+        let id = b.latch(format!("l{k}"), l.init);
         map[l.var as usize] = b.latch_lit(id);
         ids.push(id);
     }
@@ -41,12 +83,7 @@ pub fn witness(model: &Aig, lemmas: &[Candidate], rails: &RailMap, first: Lit) -
         b.set_next(*id, mapped(&map, l.next));
     }
 
-    let model_bads = if model.bads().is_empty() {
-        model.outputs()
-    } else {
-        model.bads()
-    };
-    for (name, lit) in model_bads {
+    for (name, lit) in model.bads() {
         b.bad(name.clone(), mapped(&map, *lit));
     }
     let first = mapped(&map, first);

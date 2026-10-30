@@ -6,6 +6,9 @@
 //! - `cert-real` runs the tests of the certificate check that need the real pinned tools
 //!   (certifaiger, `CaDiCaL`, lrat-trim). They are `#[ignore]`d in `cargo xtask ci`, which has no
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
+//! - `witness-fixtures` rewrites the model and witness files of
+//!   `crates/sc-equiv-search/tests/fixtures/cert/` from the code that writes them. The pinned
+//!   certifaiger must then be run on them by hand (`nix develop .#ref`).
 //!
 //! Tests (part of CI) check that every AST kind the slang worker emits is in the checked-in
 //! inventory, so the inventory and the worker list cannot drift apart.
@@ -33,6 +36,9 @@ pub enum Action {
     /// tool manifest is missing instead of skipping. Needs `SC_EQUIV_TOOLS` (run inside
     /// `nix develop .#synth`).
     CertReal,
+    /// Rewrite the model and witness files of `crates/sc-equiv-search/tests/fixtures/cert/`
+    /// (the test `cert_fixtures_are_current` fails when they differ from the code).
+    WitnessFixtures,
 }
 
 /// Run an action.
@@ -40,6 +46,18 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
     match action {
         Action::Kinds { check } => kinds::run(root, *check),
         Action::CertReal => cert_real(),
+        Action::WitnessFixtures => crate::cmd::run_with(
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "-p",
+                "sc-equiv-search",
+                "cert_fixtures_are_current",
+            ],
+            None,
+            &[("SC_UPDATE_FIXTURES", "1")],
+        ),
     }
 }
 

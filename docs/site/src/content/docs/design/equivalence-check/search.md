@@ -56,18 +56,19 @@ A gold latch and an impl latch with the same absolute declared bit name are pair
 
 ## Induction and the witness
 
-`induct` runs a houdini loop [@houdini01] over three kinds of item, all in the guarded form `excuse | relation`: the candidate lemmas (register and node correspondences [@vaneijk00] [@kuehlmann02]), the bad properties as `!bad`, and for each latch with a constant reset value the marker `first -> latch == reset value`, which makes a state with `first` set the reset state. A wrong lemma is dropped, never assumed.
+`induct` runs a houdini loop [@houdini01] over three kinds of item, all in the guarded form `excuse | relation`: the candidate lemmas (register and internal-signal correspondences found by a fixed point [@vaneijk00]), the bad properties of the AIG as `!bad` (the outputs are not properties), and for each latch with a constant reset value the marker `first -> latch == reset value`, which makes a state with `first` set the reset state. A wrong lemma is dropped, never assumed.
 
 - Base case: every item holds in the reset state. `first` excuses the lemmas there, so a lemma that is false only in the reset step survives.
 - Step case: all surviving items hold at frame 0 (free latches); each item must hold at frame 1. One solver call asks for a violation of any surviving item; a model drops every item it violates, so there are at most `n + 1` calls for `n` items.
-- A bad that survives is proved. A bad that was dropped is still proved when the survivors imply it in one state.
-- A used-up budget (`Conflicts` per call, `Time`, `Rounds`) returns no lemma and no proof. A failing reset marker also returns none.
+- A bad is proved exactly when its property item survives: it is 0 in the reset state and stays 0 for one step from any state where it and all other survivors hold.
+- A used-up budget (`Conflicts` per call, `Time`, `Rounds`) returns no lemma and no proof. A failing reset marker also returns none. `Time` is a watchdog that cancels the internal solver job at the deadline, so it ends the call in progress; wall time can only empty the result.
 
-`witness` copies the model (inputs and latches in the same order, the same gates) and adds bad outputs in this order: the model's bads (its outputs when it has no bad), the negated guarded lemmas, and the negated reset markers. certifaiger [@certifaiger-repo] checks that the model's bads are implied and that the witness's bads hold in the reset state and after one step. The fixtures in `tests/fixtures/cert/` are two models with witnesses (`two_counters`, and a dual-rail miter with an x-guarded lemma) and the output of the pinned `check` on them.
+`witness` copies the model (inputs and latches in the same order, the same gates; the names are `i<k>` and `l<k>`, because certifaiger reads `=<n>` in a name as a mapping) and adds bad outputs in this order: the model's bads, the negated guarded lemmas, and the negated reset markers. certifaiger [@certifaiger-repo] checks that the model's bads are implied and that the witness's bads hold in the reset state and after one step. It requires every bad of the witness to hold, so `witness` refuses a model with a bad that is not proved; the caller restricts the model to the proved bads first. The fixtures in `tests/fixtures/cert/` are two models with witnesses (`two_counters`, and a dual-rail miter with an x-guarded lemma and names that hold `=`) and the output of the pinned `check` on them; a test compares them with what the code writes, and `cargo xtask equiv witness-fixtures` rewrites them.
 
 | Step | Time | Memory |
 |---|---|---|
 | Encoding, base and step | linear in the cones of the items, a constant number of clauses per item and guard | one literal per variable and frame |
 | Base case | `n` solver calls | |
-| Step case | at most `n + 1` solver calls, `O(n)` assumptions each | one activation literal per item |
+| Step case | at most `n + 1` rounds; a round is one solver call, `O(n)` assumptions, `O(V)` to copy the model out and the scan of the assumptions for the core | one activation literal per item |
+| Proved bads | `O(n)` | |
 | Witness | linear in the model, a constant number of gates per lemma | the copy |
