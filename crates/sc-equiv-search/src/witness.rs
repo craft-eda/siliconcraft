@@ -39,7 +39,7 @@ pub enum WitnessError {
 }
 
 /// The witness of `lemmas` for `model`, see the module description. `proves` is
-/// [`crate::induct::Induction::proves`].
+/// [`crate::induct::Induction::proves`] (increasing).
 ///
 /// # Errors
 ///
@@ -54,9 +54,12 @@ pub fn witness(
     if model.bads().is_empty() {
         return Err(WitnessError::NoBads);
     }
+    // `proves` is increasing (as `Induction::proves` is): one walk, O(B + P).
+    let mut rest = proves.iter().copied().peekable();
     for k in 0..model.bads().len() {
         let k = u32::try_from(k).unwrap_or(u32::MAX);
-        if !proves.contains(&k) {
+        while rest.next_if(|&p| p < k).is_some() {}
+        if rest.next_if_eq(&k).is_none() {
             return Err(WitnessError::Unproved(k));
         }
     }

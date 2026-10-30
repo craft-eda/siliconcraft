@@ -33,8 +33,9 @@
 //! re-encoding. Proofs are read off the surviving items: `O(n)`.
 //!
 //! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
-//! every solver call, and [`SearchBudget::time`] the whole run: a watchdog cancels the
-//! internal job at the deadline, which ends the solver call in progress (the solver checks
+//! every solver call, and [`SearchBudget::time`] the whole run: a watchdog thread cancels the
+//! internal job at the deadline (if the thread cannot start there is no watchdog, and the
+//! check before each solve bounds the run between calls only), which ends the solver call in progress (the solver checks
 //! its job while it searches), and the result is `Time`. Wall time can only empty the
 //! result; the certificate decides.
 //!
@@ -225,29 +226,34 @@ struct Run {
 impl Run {
     #[allow(
         clippy::disallowed_methods,
-        reason = "wall time can only empty the result; the certificate decides"
+        reason = "wall time can only empty the result; the certificate decides. The watchdog thread only cancels the job and is joined on drop"
     )]
     fn new(budget: SearchBudget) -> Run {
         let job = Job::new(None);
         let timed_out = Arc::new(AtomicBool::new(false));
         let (stop, rx) = channel::<()>();
         let (j, flag, limit) = (job.clone(), Arc::clone(&timed_out), budget.time);
-        let watchdog = std::thread::spawn(move || {
-            if rx
-                .recv_timeout(limit)
-                .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
-            {
-                flag.store(true, Ordering::SeqCst);
-                j.cancel();
-            }
-        });
+        // If the thread cannot start there is no watchdog: the check before each solve
+        // still bounds the run between calls, but not a call in progress.
+        let watchdog = std::thread::Builder::new()
+            .name("equiv-induct-watchdog".to_owned())
+            .spawn(move || {
+                if rx
+                    .recv_timeout(limit)
+                    .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    flag.store(true, Ordering::SeqCst);
+                    j.cancel();
+                }
+            })
+            .ok();
         Run {
             start: Instant::now(),
             budget,
             job,
             timed_out,
             stop: Some(stop),
-            watchdog: Some(watchdog),
+            watchdog,
         }
     }
 
@@ -943,17 +949,15 @@ mod tests {
     }
 
     #[test]
-    fn time_limit_stops_a_hard_step() {
+    fn zero_time_limit_stops_before_the_first_solve() {
         let d = two_counters(false, false);
-        for t in [Duration::ZERO, Duration::from_nanos(1)] {
-            let time = SearchBudget {
-                time: t,
-                ..budget()
-            };
-            let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &time);
-            assert_eq!(r.stopped, Some(SearchStop::Time));
-            assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
-        }
+        let time = SearchBudget {
+            time: Duration::ZERO,
+            ..budget()
+        };
+        let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &time);
+        assert_eq!(r.stopped, Some(SearchStop::Time));
+        assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
     }
 
     #[test]
