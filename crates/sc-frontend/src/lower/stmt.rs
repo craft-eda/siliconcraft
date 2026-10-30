@@ -275,6 +275,8 @@ struct Env<'a> {
     ext_reads: &'a mut BTreeSet<u32>,
     undef: &'a mut Vec<Undef>,
     local_x: bool,
+    /// Reads of the variables of `Cx::known` are their constants.
+    subst: bool,
 }
 
 fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
@@ -325,6 +327,13 @@ impl Env<'_> {
 
 impl Reads for Env<'_> {
     fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
+        if self.subst && lo == 0 {
+            if let Some(k) = cx.known.get(&var).copied() {
+                if k.width == width {
+                    return const_value(cx, k.width, k.bits, span);
+                }
+            }
+        }
         let hi = lo + width;
         let st = self.st;
         let segs: Vec<Seg> = st.cur.overlap(var, lo, hi);
@@ -664,6 +673,7 @@ impl<'e> Exec<'e> {
             ext_reads: &mut self.ext_reads,
             undef: &mut self.undef,
             local_x: false,
+            subst: false,
         }
     }
 
@@ -1938,6 +1948,24 @@ impl<'e> Exec<'e> {
         Ok(())
     }
 
+    /// The truth of the condition `e` of a loop as ops that are not a constant. With `subst`
+    /// (a bounded loop) the known constants stand for the reads of their variables: the value
+    /// only matters on the live paths, where the constants hold, because the result is ANDed
+    /// with `live`.
+    fn lowered_cond(&mut self, cx: &mut Cx<'_>, e: u32, subst: bool) -> R<Cond> {
+        self.set_known(cx, &[e])?;
+        let v = {
+            let mut env = self.env();
+            env.subst = subst;
+            expr(cx, &mut env, e)
+        };
+        cx.known.clear();
+        let v = v?;
+        let span = expr_span(expr_node(cx, e)?);
+        let t = truth_value(cx, v, &span)?;
+        Ok(Cond::of(cx, t))
+    }
+
     /// Whether the loop goes on, from its condition `e`. A constant condition decides. A
     /// condition that is not constant but has a static bound (see [`loop_bound`]) is a break
     /// at the top of the iteration: the paths where it is false leave the loop with the
@@ -1947,27 +1975,28 @@ impl<'e> Exec<'e> {
     fn loop_condition(&mut self, cx: &mut Cx<'_>, e: u32) -> R<bool> {
         self.set_known(cx, &[e])?;
         let known = kval(cx, e);
-        let bound = if matches!(known, Ok(None)) {
-            loop_bound(cx, e)
-        } else {
-            Ok(LoopBound::Bounded)
+        let bound = match &known {
+            Ok(None) => loop_bound(cx, e),
+            _ => Ok(LoopBound::Bounded),
         };
         cx.known.clear();
-        known?;
+        if let Some(k) = known? {
+            return Ok(k.bits != 0);
+        }
         let bound = bound?;
         if bound == LoopBound::Over {
             return Ok(false);
         }
-        let c = self.cond_of(cx, e)?;
+        let c = self.lowered_cond(cx, e, bound == LoopBound::Bounded)?;
         match c {
             Cond::Always => Ok(true),
             Cond::Never => Ok(false),
             Cond::Val(_) if bound == LoopBound::Bounded => {
+                // The paths where the condition is false leave the loop: they are in `live`
+                // before this and not after it, so `brk` (the paths of `break`) needs no
+                // change and only their constants are kept.
                 let span = expr_span(expr_node(cx, e)?);
                 let live = self.st.live;
-                let not = c.not(cx, &span)?;
-                let leave = live.and(not, cx, &span)?;
-                self.st.brk = self.st.brk.or(leave, cx, &span)?;
                 let snap = Some(self.st.ctl.fork());
                 self.st.brk_ctl = meet_opt(self.st.brk_ctl.take(), snap);
                 self.st.live = live.and(c, cx, &span)?;

@@ -16,7 +16,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use sc_api::diag::Severity;
+use sc_api::diag::{Location, Severity};
 use sha2::{Digest as _, Sha256};
 
 use super::filelist;
@@ -155,7 +155,14 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
         if d.severity() != Severity::Note {
             let mut places = String::new();
             for l in &d.locations {
-                let _ = write!(places, " [{l:?}]");
+                match l {
+                    Location::Span { file, start, end } => {
+                        let _ = write!(places, " [{file}:{start}..{end}]");
+                    }
+                    other => {
+                        let _ = write!(places, " [{other:?}]");
+                    }
+                }
             }
             eprintln!(
                 "{} {}: {}{places}",

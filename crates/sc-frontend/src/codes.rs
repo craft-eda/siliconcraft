@@ -604,7 +604,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0210,
         summary: "loop bound not constant",
-        explanation: "The condition or the count of a loop is not a constant after the lowering has propagated the constants of the loop variables, so the loop cannot be unrolled, and no conjunct of the condition bounds it: a `for`, `while` or `do while` loop whose condition is a conjunction is unrolled with the data dependent part as a guard when one conjunct is a constant, or compares a constant with a value narrower than the compare. The message names the loop. Make the bound depend only on constants and on loop variables that the loop itself updates with constants, or add a conjunct that bounds the loop. Severity: error.",
+        explanation: "The condition or the count of a loop is not a constant after the lowering has propagated the constants of the loop variables, so the loop cannot be unrolled, and no conjunct of the condition bounds it: a `for`, `while` or `do while` loop whose condition is a conjunction is unrolled with the data dependent part as a guard when one conjunct reads a loop variable and is a constant, or compares a constant with a value narrower than the compare. The message names the loop. Make the bound depend only on constants and on loop variables that the loop itself updates with constants, or add a conjunct that bounds the loop. Severity: error.",
     },
     CodeInfo {
         code: RTL0211,

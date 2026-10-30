@@ -268,10 +268,26 @@ fn range_compare(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
     }))
 }
 
+/// Whether expression `e` reads a variable of `Cx::known`.
+fn reads_known(cx: &Cx<'_>, e: u32) -> R<bool> {
+    let mut todo = vec![e];
+    while let Some(i) = todo.pop() {
+        let n = node(cx, i)?;
+        if let Expr::Ref { var, .. } = n {
+            if cx.known.contains_key(var) {
+                return Ok(true);
+            }
+        }
+        todo.extend(expr_kids(cx, n));
+    }
+    Ok(false)
+}
+
 /// What the conjuncts of loop condition `e` say about the end of the loop, with the variables
-/// of `Cx::known` as constants. A conjunct that is a constant, or that compares a constant with
-/// a value narrower than the compare (a bound whose static maximum is the largest value of
-/// those bits), limits the loop; one that is false for every such value ends it.
+/// of `Cx::known` as constants. A conjunct that reads such a variable and is a constant, or that
+/// compares a constant with a value narrower than the compare (a bound whose static maximum is
+/// the largest value of those bits), limits the loop; one that is false for every such value
+/// ends it.
 ///
 /// # Errors
 /// A diagnostic when the exchange is malformed.
@@ -296,15 +312,17 @@ pub(crate) fn loop_bound(cx: &Cx<'_>, e: u32) -> R<LoopBound> {
             }
             _ => {}
         }
+        // A conjunct bounds the loop only when it reads a variable that the loop itself
+        // keeps constant: one that no iteration changes never ends the loop.
         if let Some(k) = kval(cx, i)? {
             if k.bits == 0 {
                 return Ok(LoopBound::Over);
             }
-            bounded = true;
+            bounded |= reads_known(cx, i)?;
         } else {
             match range_compare(cx, i)? {
                 Some(true) => return Ok(LoopBound::Over),
-                Some(false) => bounded = true,
+                Some(false) => bounded |= reads_known(cx, i)?,
                 None => {}
             }
         }
