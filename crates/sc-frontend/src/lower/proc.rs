@@ -781,12 +781,34 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
     }
 }
 
+// The bits folded by `fold_bits`, counted per thread: tests check that the work does not
+// repeat for every reader of one constant table.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FOLD_BITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A value that `fold_bits` has already folded, in this call or an earlier one.
+fn folded<'a>(
+    vals: &'a BTreeMap<ValueId, Bits>,
+    cache: &'a BTreeMap<ValueId, Bits>,
+    x: ValueId,
+) -> Option<&'a Bits> {
+    vals.get(&x).or_else(|| cache.get(&x))
+}
+
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
 /// extension or slice of constants, or a `mux` or `onehot_mux` whose data inputs are all the
-/// same constant (the select is not looked at). The read of a variable that one continuous
+/// same constant (the select is not looked at). The read of bits that exactly one continuous
 /// assignment drives is the value of that assignment (`Drivers::assigned_value`), also through
-/// a chain of such variables.
-fn fold_bits(cx: &Cx<'_>, d: &Drivers<'_>, v: ValueId) -> Option<Bits> {
+/// a chain of such reads. `cache` holds the bits of each such read already followed in the
+/// module, so the readers of one constant table fold it once.
+fn fold_bits(
+    cx: &Cx<'_>,
+    d: &Drivers<'_>,
+    cache: &mut BTreeMap<ValueId, Bits>,
+    v: ValueId,
+) -> Option<Bits> {
     enum Step {
         Enter(ValueId),
         Exit(ValueId),
@@ -801,7 +823,7 @@ fn fold_bits(cx: &Cx<'_>, d: &Drivers<'_>, v: ValueId) -> Option<Bits> {
     while let Some(s) = steps.pop() {
         match s {
             Step::Enter(x) => {
-                if vals.contains_key(&x) {
+                if folded(&vals, cache, x).is_some() {
                     continue;
                 }
                 let o = ir.value_op(x);
@@ -836,22 +858,24 @@ fn fold_bits(cx: &Cx<'_>, d: &Drivers<'_>, v: ValueId) -> Option<Bits> {
             }
             Step::Alias(x, y) => {
                 open.remove(&x);
-                let b = vals.get(&y)?.clone();
-                vals.insert(x, b);
+                let b = folded(&vals, cache, y)?.clone();
+                #[cfg(test)]
+                FOLD_BITS.with(|c| c.set(c.get() + u64::from(b.width())));
+                cache.insert(x, b);
             }
             Step::Exit(x) => {
                 let o = ir.value_op(x);
                 let args = ir.op_args(o);
                 let w = ir.value_width(x);
                 let attr = ir.op_attr(o);
-                let get = |i: usize| vals.get(&args[i]);
+                let get = |i: usize| folded(&vals, cache, args[i]);
                 let bits_of =
                     |b: &Bits| -> Vec<bool> { (0..b.width()).map(|i| b.bit(i)).collect() };
                 let out: Vec<bool> = match ir.op_kind(o) {
                     OpKind::Concat => {
                         let mut lsb_first: Vec<bool> = Vec::new();
                         for a in args.iter().rev() {
-                            lsb_first.extend(bits_of(vals.get(a)?));
+                            lsb_first.extend(bits_of(folded(&vals, cache, *a)?));
                         }
                         lsb_first
                     }
@@ -875,20 +899,21 @@ fn fold_bits(cx: &Cx<'_>, d: &Drivers<'_>, v: ValueId) -> Option<Bits> {
                         b.resize(w as usize, fill);
                         b
                     }
+                    // Only the bits of the slice are read, so a slice of a large table costs
+                    // its own width.
                     _ => {
-                        let b = bits_of(get(0)?);
-                        b.iter()
-                            .skip(attr[0] as usize)
-                            .take(w as usize)
-                            .copied()
-                            .collect()
+                        let b = get(0)?;
+                        let lo = attr[0];
+                        (lo..(lo + w).min(b.width())).map(|i| b.bit(i)).collect()
                     }
                 };
+                #[cfg(test)]
+                FOLD_BITS.with(|c| c.set(c.get() + out.len() as u64));
                 vals.insert(x, bits_from(&out)?);
             }
         }
     }
-    vals.remove(&v)
+    folded(&vals, cache, v).cloned()
 }
 
 /// `Bits` from bits, least significant first.
@@ -1057,6 +1082,8 @@ fn ff(
     // The reset branch, run on an empty state.
     let limit = cx.opts.unroll_limit;
     let mut reset_state = None;
+    // The constant of each segment of the reset branch, folded once.
+    let mut reset_bits: BTreeMap<ValueId, Bits> = BTreeMap::new();
     if let Some(rs) = reset_stmt {
         let mut ex = Exec::new(&mut *d, layouts, limit, false);
         ex.run(cx, rs)?;
@@ -1084,7 +1111,12 @@ fn ff(
                     ),
                 ));
             }
-            if fold_bits(cx, d, s.value).is_none() {
+            let mut cache = std::mem::take(&mut d.folded);
+            let bits = fold_bits(cx, d, &mut cache, s.value);
+            d.folded = cache;
+            if let Some(b) = bits {
+                reset_bits.insert(s.value, b);
+            } else {
                 return Err(err(
                     cx,
                     RTL0206,
@@ -1240,7 +1272,7 @@ fn ff(
                             let Some(sg) = rs else {
                                 continue;
                             };
-                            let whole = fold_bits(cx, d, sg.value).ok_or_else(|| {
+                            let whole = reset_bits.get(&sg.value).ok_or_else(|| {
                                 err(cx, RTL0206, &span, "the reset value is not a constant")
                             })?;
                             bits.extend((a - sg.lo..b - sg.lo).map(|i| whole.bit(i)));

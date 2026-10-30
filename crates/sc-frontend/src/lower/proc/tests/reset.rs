@@ -5,6 +5,7 @@
 //! not a constant (`RTL0206`), and a variable that only some paths assign is `RTL0262`.
 
 use super::*;
+use crate::codes::RTL0203;
 
 /// `if (!rst_n) <reset> else q <= d;` with the reset branch built by `reset`.
 fn reset_with(reset: impl FnOnce(&mut ModBuilder<'_>, &Ff) -> u32) -> Exchange {
@@ -227,9 +228,15 @@ fn reset_from(prep: impl FnOnce(&mut ModBuilder<'_>, &Ff) -> u32) -> Exchange {
 
 /// The procedure with the reset branch `q <= value`.
 fn reset_to(m: &mut ModBuilder<'_>, v: &Ff, value: u32) {
+    let next = rd(m, v.d);
+    reset_var(m, v, (v.q, value), next);
+}
+
+/// `always_ff @(posedge clk or negedge rst_n) if (!rst_n) target <= value; else target <= next;`
+fn reset_var(m: &mut ModBuilder<'_>, v: &Ff, (target, value): (u32, u32), next: u32) {
     let c = not_of(m, v.rst_n);
-    let r = nba(m, v.q, value);
-    let n = q_next_d(m, v);
+    let r = nba(m, target, value);
+    let n = nba(m, target, next);
     let body = m.stmt_if(c, r, Some(n));
     let (ck, rn) = (rd(m, v.clk), rd(m, v.rst_n));
     m.proc_events(
@@ -380,10 +387,217 @@ fn async_reset_value_of_a_variable_that_is_not_constant_is_rtl0206() {
         chain(m, &[(a, Some(b)), (b, Some(a))]);
         a
     });
-    let errs = errors(&ex);
+    let errs = errors_within(ex);
     let d = of(&errs, &RTL0206);
     assert_eq!(d.len(), 1, "{errs:?}");
     assert_eq!(d[0].message, MSG);
+}
+
+/// The errors of a lowering that must fail, from a thread that is given 30 seconds: a fold
+/// that does not end on a loop of assignments fails the test instead of hanging it.
+fn errors_within(ex: Exchange) -> Vec<Diagnostic> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // One watchdog thread that only reports its own result, so no order of threads is involved.
+    std::thread::Builder::new()
+        .name("assign-loop".to_owned())
+        .spawn(move || {
+            let _ = tx.send(lower(&ex, &OPTS, None).err());
+        })
+        .expect("the thread starts");
+    match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(Some(d)) => d,
+        Ok(None) => panic!("the lowering worked"),
+        Err(e) => panic!("the lowering did not end: {e}"),
+    }
+}
+
+/// `s` of 8 bits with `s[3:0] = 4'h3`, and the register `p` of 8 bits that resets to `s`.
+fn reset_p_from_s(high: impl FnOnce(&mut ModBuilder<'_>, u32)) -> Exchange {
+    ff_module_with(&[("p", 8)], |m, v| {
+        let ty = m.bits(8, false, false);
+        let s = m.var("s", VarKind::Variable, ty);
+        let (l, k) = (field(m, s, 0, 4), kw(m, 4, "3"));
+        m.assign(l, k);
+        high(m, s);
+        let (value, next) = (rd(m, s), rd(m, v.dw));
+        reset_var(m, v, (v.extra[0], value), next);
+    })
+}
+
+#[test]
+fn async_reset_value_across_two_assigned_pieces_folds() {
+    // assign s[3:0] = 4'h3; assign s[7:4] = 4'hc; p <= s;
+    let ex = reset_p_from_s(|m, s| {
+        let (l, k) = (field(m, s, 4, 4), kw(m, 4, "c"));
+        m.assign(l, k);
+    });
+    let l = lowered(&ex);
+    // The only note is the undriven output `q` of the shared module.
+    assert_eq!(of(&l.diags, &RTL0203).len(), l.diags.len(), "{:?}", l.diags);
+    assert_clean(&l);
+    assert!(text(&l).contains("const 0xc3 : i8"), "{}", text(&l));
+    let r = only_reg(&l);
+    let (out, _) = run_state(&l, &[("rst_n", 0)], &Storage::from([(r, 1)]));
+    assert_eq!(out["p"], 0xc3);
+}
+
+#[test]
+fn async_reset_value_with_bits_from_a_procedure_is_rtl0206() {
+    // assign s[3:0] = 4'h3; always_comb s[7:4] = 4'h5; p <= s;
+    let ex = reset_p_from_s(|m, s| {
+        let (l, k) = (field(m, s, 4, 4), kw(m, 4, "5"));
+        let a = m.stmt_assign(l, k, false);
+        m.proc_comb(a);
+    });
+    let d = one_error(&ex);
+    assert_eq!(
+        (d.code(), d.message.as_str()),
+        (
+            &RTL0206,
+            "the reset branch assigns bits [7:0] of `p` a value that is not a constant"
+        )
+    );
+}
+
+#[test]
+fn async_reset_value_from_an_instance_output_is_rtl0206() {
+    // module c(output [3:0] y); assign y = 4'h5; ... c u0 (.y(r)); if (!rst_n) q <= r;
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, false);
+    let t1 = b.bits(1, false, false);
+    let mut c = b.module("c");
+    let y = c.output("y", t4);
+    let (l, k) = (rd(&mut c, y), kw(&mut c, 4, "5"));
+    c.assign(l, k);
+    let mc = c.done();
+    let mut m = b.module("t");
+    let (clk, rst_n, d) = (m.input("clk", t1), m.input("rst_n", t1), m.input("d", t4));
+    let q = m.output("q", t4);
+    let r = m.var("r", VarKind::Variable, t4);
+    let rr = rd(&mut m, r);
+    m.inst("u0", mc, &[Some(rr)]);
+    let (c0, value, next) = (not_of(&mut m, rst_n), rd(&mut m, r), rd(&mut m, d));
+    let (t, f) = (nba(&mut m, q, value), nba(&mut m, q, next));
+    let body = m.stmt_if(c0, t, Some(f));
+    let (ck, rn) = (rd(&mut m, clk), rd(&mut m, rst_n));
+    m.proc_events(
+        ProcKind::AlwaysFf,
+        &[(Edge::Pos, ck), (Edge::Neg, rn)],
+        body,
+    );
+    m.done();
+    let d = one_error(&b.finish(&[1]));
+    assert_eq!(
+        (d.code(), d.message.as_str()),
+        (
+            &RTL0206,
+            "the reset branch assigns bits [3:0] of `q` a value that is not a constant"
+        )
+    );
+}
+
+#[test]
+fn async_reset_value_from_a_tristate_driver_is_rtl0206() {
+    // wire [3:0] r; assign r = en ? 4'h5 : 4'bz; if (!rst_n) q <= r;
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, true);
+    let t1 = b.bits(1, false, true);
+    let mut m = b.module("t");
+    let (clk, rst_n, en) = (m.input("clk", t1), m.input("rst_n", t1), m.input("en", t1));
+    let d = m.input("d", t4);
+    let q = m.output("q", t4);
+    let r = m.var("r", VarKind::Wire, t4);
+    let (l, c, five, z) = (
+        rd(&mut m, r),
+        rd(&mut m, en),
+        m.konst(t4, "5"),
+        m.xconst(t4, "0", "0", "f"),
+    );
+    let drv = m.cond(c, five, z);
+    m.assign(l, drv);
+    let (c0, value, next) = (not_of(&mut m, rst_n), rd(&mut m, r), rd(&mut m, d));
+    let (t, f) = (nba(&mut m, q, value), nba(&mut m, q, next));
+    let body = m.stmt_if(c0, t, Some(f));
+    let (ck, rn) = (rd(&mut m, clk), rd(&mut m, rst_n));
+    m.proc_events(
+        ProcKind::AlwaysFf,
+        &[(Edge::Pos, ck), (Edge::Neg, rn)],
+        body,
+    );
+    m.done();
+    let d = one_error(&b.finish(&[0]));
+    assert_eq!(
+        (d.code(), d.message.as_str()),
+        (
+            &RTL0206,
+            "the reset branch assigns bits [3:0] of `q` a value that is not a constant"
+        )
+    );
+}
+
+/// `n` registers `o_i`, each resetting to its byte of one constant table `tab` of `8 n` bits.
+fn table_readers(n: u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+    let tt = b.bits(8 * n, false, false);
+    let mut m = b.module("t");
+    let (clk, rst_n, d) = (m.input("clk", t1), m.input("rst_n", t1), m.input("d", t8));
+    let outs: Vec<u32> = (0..n).map(|i| m.output(&format!("o{i}"), t8)).collect();
+    let tab = m.var("tab", VarKind::Variable, tt);
+    let items: Vec<u32> = (0..n)
+        .map(|i| m.konst(t8, &format!("{:x}", i + 1)))
+        .collect();
+    let (l, table) = (
+        rd(&mut m, tab),
+        m.expr(Expr::Concat {
+            items,
+            ty: tt,
+            span: span(),
+        }),
+    );
+    m.assign(l, table);
+    for (i, o) in (0..n).zip(outs) {
+        let value = field(&mut m, tab, 8 * i, 8);
+        let (c, next) = (not_of(&mut m, rst_n), rd(&mut m, d));
+        let (t, f) = (nba(&mut m, o, value), nba(&mut m, o, next));
+        let body = m.stmt_if(c, t, Some(f));
+        let (ck, rn) = (rd(&mut m, clk), rd(&mut m, rst_n));
+        m.proc_events(
+            ProcKind::AlwaysFf,
+            &[(Edge::Pos, ck), (Edge::Neg, rn)],
+            body,
+        );
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn registers_that_read_one_constant_table_fold_it_once() {
+    // The bits that the folds make do not grow with the readers times the table: the table is
+    // folded once, and each reader folds its own byte.
+    let n = 128u32;
+    let ex = table_readers(n);
+    super::super::FOLD_BITS.with(|c| c.set(0));
+    let l = lowered(&ex);
+    let work = super::super::FOLD_BITS.with(std::cell::Cell::get);
+    assert_clean(&l);
+    let table = u64::from(8 * n);
+    assert!(
+        work <= 3 * table,
+        "{work} bits folded for a table of {table} bits"
+    );
+    // Each register has its own byte.
+    let regs = storage(&l, OpKind::Reg);
+    assert_eq!(regs.len(), n as usize);
+    let (out, _) = run_state(
+        &l,
+        &[("rst_n", 0)],
+        &regs.iter().map(|r| (*r, 0)).collect::<Storage>(),
+    );
+    for i in 0..n {
+        assert_eq!(out[&format!("o{i}")], u128::from(n - i), "o{i}");
+    }
 }
 
 #[test]

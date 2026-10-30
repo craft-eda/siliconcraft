@@ -208,6 +208,8 @@ pub(crate) struct Drivers<'a> {
     current: u32,
     /// The `tristate` ops of the drivers that were merged: nothing reads them any more.
     merged_ops: Vec<OpId>,
+    /// The bits of each placeholder that `proc::fold_bits` has followed to constants.
+    pub(super) folded: BTreeMap<ValueId, Bits>,
 }
 
 /// The text of a span for a message: `file:start..end`.
@@ -260,6 +262,7 @@ impl<'a> Drivers<'a> {
             sources: BTreeMap::new(),
             current: 0,
             merged_ops: Vec::new(),
+            folded: BTreeMap::new(),
         };
         let mut errors: Vec<Diagnostic> = Vec::new();
         // (variable, low, high, unit)
@@ -1050,9 +1053,10 @@ impl<'a> Drivers<'a> {
 
     /// The value that a continuous assignment gives the placeholder `v`, when `v` is the
     /// placeholder of a piece that exactly one continuous assignment drives (a net declaration
-    /// assignment counts as one). A piece of a procedure, a port, an instance output or a
-    /// merge of tri-state drivers has no such value, and neither has a piece that nothing
-    /// drives or that is not yet driven. The value may hold placeholders itself.
+    /// assignment counts as one). A piece of a procedure, a port or an instance output has no
+    /// such value, and neither has a piece that nothing drives or that is not yet driven. The
+    /// value may hold placeholders itself. A tri-state driver is an assignment too, but its
+    /// value is a `tristate` op, which the fold of constants refuses.
     pub(crate) fn assigned_value(&self, v: ValueId) -> Option<ValueId> {
         let i = self
             .phs
@@ -1061,7 +1065,7 @@ impl<'a> Drivers<'a> {
         let (_, var, k) = self.phs[i];
         let piece = &self.vars[var as usize].as_ref()?.pieces[k as usize];
         let unit = &self.units[piece.owner? as usize];
-        if piece.merge.is_some() || unit.kind != DriverKind::Assign || unit.tri {
+        if unit.kind != DriverKind::Assign {
             return None;
         }
         piece.value
