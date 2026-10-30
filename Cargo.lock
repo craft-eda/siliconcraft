@@ -3994,10 +3994,14 @@ dependencies = [
  "eframe",
  "egui",
  "png 0.18.1",
+ "rustix 1.1.5",
+ "sc-core",
  "sc-craft-adapter",
  "sc-render",
+ "sc-view",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

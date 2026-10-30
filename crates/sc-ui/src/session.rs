@@ -1,0 +1,703 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "session deadlines and process lifetime are runtime state"
+)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn viewport_guard_rejects_an_already_delivered_old_reply() {
+        let mut guard = LatestRequest::default();
+        guard.replace(RequestId(2));
+        guard.replace(RequestId(3));
+        assert!(!guard.take(RequestId(2)));
+        assert!(guard.take(RequestId(3)));
+        assert!(!guard.take(RequestId(3)));
+    }
+    #[test]
+    fn cancelled_b_busy_c_then_b_submits_fresh_query_and_accepts_only_fresh_b() {
+        use test_support::{key, reply};
+        let mut session =
+            Session::open("test.sckpt".into(), Some("/missing/test-sc".into())).unwrap();
+        let lease = Lease {
+            lease: sc_view::LeaseId(1),
+            key: key(),
+            idle_ms: 60000,
+        };
+        session.bounds_done = true;
+        session.lease = Some(lease.clone());
+        let a = rect([0, 0, 100, 100]);
+        let b = rect([100, 0, 200, 100]);
+        let c = rect([200, 0, 300, 100]);
+        session.scene = Some(Scene::from_tile(key(), reply([0, 0, 100, 100], false)).unwrap());
+        session.requested = Some(wire_rect(a));
+        session.request_view(b);
+        assert_eq!(session.next_tile_query(&lease).unwrap().rect, wire_rect(b));
+        session.tile_request.replace(RequestId(2));
+        session.requested = Some(wire_rect(b));
+        let old_b = reply([100, 0, 200, 100], false);
+        session.request_view(c);
+        assert_eq!(session.next_tile_query(&lease).unwrap().rect, wire_rect(c));
+        session.drive(); // No client admission: this models a Busy replacement without inventing an ID.
+        assert!(session.tile_request.0.is_none());
+        session.request_view(b);
+        let fresh = session
+            .next_tile_query(&lease)
+            .expect("returning to canceled B must require a new query");
+        assert_eq!(fresh.rect, wire_rect(b));
+        assert!(!session.promote_tile(RequestId(2), key(), old_b));
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [0, 0, 100, 100]
+        );
+        session.tile_request.replace(RequestId(4));
+        session.requested = Some(fresh.rect);
+        assert!(!session.promote_tile(RequestId(3), key(), reply([200, 0, 300, 100], false)));
+        assert!(session.promote_tile(RequestId(4), key(), reply([100, 0, 200, 100], false)));
+        assert_eq!(session.scene.as_ref().unwrap().key(), key());
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [100, 0, 200, 100]
+        );
+    }
+    #[test]
+    fn absent_die_bootstrap_never_schedules_a_design_fit() {
+        let mut session =
+            Session::open("test.sckpt".into(), Some("/missing/test-sc".into())).unwrap();
+        session.apply_bounds(&test_support::decode(vec![], false));
+        assert!(session.die.is_none());
+        assert!(!session.fit_pending, "absent die scheduled an inferred fit");
+        assert_eq!(
+            session.design_fit_message(),
+            Some("Fit design unavailable: checkpoint has no stored die bounds.")
+        );
+        assert!(session.status.contains("Fit design unavailable"));
+    }
+    #[test]
+    fn serve_argv_preserves_option_like_checkpoint_and_literal_paths() {
+        let command = serve_command(
+            Path::new("/a b/sc"),
+            Path::new("--a b';$().sckpt"),
+            Path::new("/tmp/s a"),
+        );
+        assert_eq!(command.get_program(), "/a b/sc");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["serve", "--run", "/tmp/s a", "--", "--a b';$().sckpt"]
+        );
+        assert!(command.get_current_dir().is_none());
+    }
+}
+mod managed;
+use crate::inspection::{Browse, Inspection};
+use managed::{Managed, ManagedEvent};
+use sc_core::geom::{Point, Rect as CoreRect};
+use sc_render::{Rect, Scene, SceneVisibility, Viewport};
+use sc_view::{
+    ObjectRef, RequestId,
+    client::{Client, ClientEvent, DisplayRequest, ViewReply},
+    limits::{LimitConfig, Limits},
+    request::{
+        AcquireLatest, HierarchyQuery, LayerKind, PropertiesQuery, Request, SearchQuery, TileQuery,
+    },
+    response::Lease,
+};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Default)]
+struct LatestRequest(Option<RequestId>);
+impl LatestRequest {
+    fn replace(&mut self, id: RequestId) {
+        self.0 = Some(id);
+    }
+    fn take(&mut self, id: RequestId) -> bool {
+        if self.0 != Some(id) {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+fn serve_command(executable: &Path, checkpoint: &Path, run: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg("serve")
+        .arg("--run")
+        .arg(run)
+        .arg("--")
+        .arg(checkpoint);
+    command
+}
+pub fn rect(bounds: [i32; 4]) -> Rect {
+    let [x, y, right, top] = bounds.map(f64::from);
+    Rect {
+        x,
+        y,
+        width: right - x,
+        height: top - y,
+    }
+}
+fn wire_rect(bounds: Rect) -> CoreRect {
+    #[allow(clippy::cast_possible_truncation)] // Explicit clamp to the protocol's exact coordinate domain.
+    fn coord(value: f64) -> i32 {
+        value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    }
+    CoreRect {
+        lo: Point {
+            x: coord(bounds.x.floor()),
+            y: coord(bounds.y.floor()),
+        },
+        hi: Point {
+            x: coord((bounds.x + bounds.width).ceil()),
+            y: coord((bounds.y + bounds.height).ceil()),
+        },
+    }
+}
+fn domain() -> CoreRect {
+    CoreRect {
+        lo: Point {
+            x: i32::MIN,
+            y: i32::MIN,
+        },
+        hi: Point {
+            x: i32::MAX,
+            y: i32::MAX,
+        },
+    }
+}
+const LAYERS: [LayerKind; 7] = [
+    LayerKind::Die,
+    LayerKind::Core,
+    LayerKind::Rows,
+    LayerKind::Instances,
+    LayerKind::Pins,
+    LayerKind::Blockages,
+    LayerKind::Labels,
+];
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    pub fn key() -> sc_view::ViewKey {
+        sc_view::ViewKey {
+            session: sc_view::SessionId([7; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 0,
+            revision: 0,
+        }
+    }
+    pub fn absent_die_session() -> Session {
+        let mut session =
+            Session::open("test.sckpt".into(), Some("/missing/test-sc".into())).unwrap();
+        session.apply_bounds(&decode(vec![], false));
+        session.scene =
+            Some(Scene::from_tile(key(), reply([10000, 20000, 10100, 20300], true)).unwrap());
+        session
+    }
+    pub fn connected_session() -> Session {
+        let mut session =
+            Session::open("test.sckpt".into(), Some("/missing/test-sc".into())).unwrap();
+        session.bounds_done = true;
+        session.die = Some(rect([0, 0, 100, 100]));
+        session.fit_pending = true;
+        session.lease = Some(Lease {
+            lease: sc_view::LeaseId(1),
+            key: key(),
+            idle_ms: 60000,
+        });
+        session.display = Some(DisplayRequest {
+            generation: 1,
+            key: key(),
+        });
+        session.scene = Some(Scene::from_tile(key(), reply([10, 10, 20, 20], false)).unwrap());
+        session
+    }
+    pub fn pending_rect(session: &Session) -> Option<CoreRect> {
+        session.wanted
+    }
+    pub fn reply(
+        bounds: [i32; 4],
+        truncated: bool,
+    ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
+        decode(
+            vec![sc_view::tile::TileRecord {
+                layer: LayerKind::Instances,
+                object: Some(sc_view::ObjectId {
+                    kind: sc_view::ObjectKind::Instance,
+                    raw: 0,
+                }),
+                coordinates: bounds,
+                value: sc_view::tile::RecordValue::Rectangle,
+            }],
+            truncated,
+        )
+    }
+    pub fn decode(
+        records: Vec<sc_view::tile::TileRecord>,
+        truncated: bool,
+    ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
+        use sc_view::{
+            client::ResponseDecoder,
+            frame::{Frame, FrameKind, encode_frame},
+            response::{QueryResult, TileMetadata},
+            tile::{Tile, encode_tile},
+        };
+        let limits = Limits::default();
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(
+                RequestId(1),
+                &Request::TileQuery(TileQuery {
+                    lease: sc_view::LeaseId(1),
+                    key: key(),
+                    rect: domain(),
+                    lod: 3,
+                    layers: LAYERS.to_vec(),
+                    max_records: 128,
+                }),
+            )
+            .unwrap();
+        let meta = QueryResult {
+            key: key(),
+            data: TileMetadata {
+                tile_id: 1,
+                unavailable_layers: vec![],
+            },
+            truncated,
+            next: None,
+        };
+        let frame = |kind, payload| {
+            encode_frame(
+                &Frame {
+                    kind,
+                    request_id: 1,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap()
+        };
+        let encoded = frame(
+            FrameKind::Json,
+            serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"1","result":meta}))
+                .unwrap(),
+        );
+        assert_eq!(
+            decoder.feed(&encoded).unwrap().len(),
+            0,
+            "metadata alone must not be displayable"
+        );
+        let tile = Tile {
+            key: key(),
+            tile_id: 1,
+            lod: 3,
+            records,
+            label_pool: vec![],
+        };
+        let encoded = frame(FrameKind::Tile, encode_tile(&tile, &limits).unwrap());
+        let mut replies = decoder.feed(&encoded).unwrap();
+        let ViewReply::Tile(reply) = replies.pop().unwrap().1.unwrap() else {
+            panic!("expected correlated tile")
+        };
+        reply
+    }
+}
+
+/// One fixed-checkpoint session. Its owner never blocks the UI on a process or file.
+pub struct Session {
+    managed: Managed,
+    client: Option<Client>,
+    limits: Limits,
+    lease: Option<Lease>,
+    display: Option<DisplayRequest>,
+    acquiring: Option<RequestId>,
+    bounds_request: Option<RequestId>,
+    bounds_done: bool,
+    tile_request: LatestRequest,
+    wanted: Option<CoreRect>,
+    requested: Option<CoreRect>,
+    proof: Option<(RequestId, ViewReply)>,
+    pub checkpoint: PathBuf,
+    pub scene: Option<Scene>,
+    pub die: Option<Rect>,
+    pub viewport: Viewport,
+    pub visibility: SceneVisibility,
+    pub inspection: Inspection,
+    pub fit_pending: bool,
+    pub fit_target: Option<Rect>,
+    pub canvas: Option<egui::Rect>,
+    pub canvas_layer: Option<egui::LayerId>,
+    pub pointer: Option<[f64; 2]>,
+    pub status: String,
+    pub diagnostics: Vec<String>,
+    pub disconnected: bool,
+}
+impl Session {
+    /// Observe background server reaping and directory cleanup without joining.
+    #[must_use]
+    pub fn shutdown_observer(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.managed.finished.clone()
+    }
+    /// Schedule a local checkpoint open without waiting for process or filesystem work.
+    /// # Errors
+    /// Reports invalid policy limits or failure to start the owner thread.
+    pub fn open(checkpoint: PathBuf, executable: Option<PathBuf>) -> Result<Self, String> {
+        let policy = LimitConfig::default()
+            .resolve()
+            .map_err(|e| e.to_string())?;
+        let managed = Managed::start(checkpoint.clone(), executable, policy.limits.clone())?;
+        Ok(Self {
+            managed,
+            client: None,
+            limits: policy.limits,
+            lease: None,
+            display: None,
+            acquiring: None,
+            bounds_request: None,
+            bounds_done: false,
+            tile_request: LatestRequest::default(),
+            wanted: None,
+            requested: None,
+            proof: None,
+            checkpoint,
+            scene: None,
+            die: None,
+            viewport: Viewport::physical(),
+            visibility: SceneVisibility::default(),
+            inspection: Inspection::default(),
+            fit_pending: false,
+            fit_target: None,
+            canvas: None,
+            canvas_layer: None,
+            pointer: None,
+            status: "Connecting to local checkpoint…".into(),
+            diagnostics: policy.startup_note.into_iter().chain(Some("Local owner policy: startup_timeout_ms=15000, poll_ms=10, diagnostic_bytes=65536.".into())).collect(),
+            disconnected: false,
+        })
+    }
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.scene.is_some() && !self.disconnected
+    }
+    /// Retain the last coherent view while stopping unavailable local inspection actions.
+    pub fn disconnect(&mut self) {
+        self.fail("Inspection disconnected. Reopen the checkpoint to reconnect.".into());
+    }
+    pub fn poll(&mut self) {
+        while let Some(event) = self.managed.poll() {
+            match event {
+                ManagedEvent::Started(client) => self.client = Some(*client),
+                ManagedEvent::Failed(error) => self.fail(error),
+            }
+        }
+        let events = self.client.as_mut().map_or_else(Vec::new, Client::poll);
+        for event in events {
+            match event {
+                ClientEvent::Disconnected(error) => self.fail(error.to_string()),
+                ClientEvent::Response {
+                    request,
+                    reply: Err(error),
+                } => {
+                    if matches!(
+                        error.kind,
+                        sc_view::error::ErrorKind::LeaseExpired
+                            | sc_view::error::ErrorKind::StaleView
+                    ) {
+                        self.fail(error.to_string());
+                    } else if self.inspection.property_request == Some(request)
+                        || self.inspection.rows_request == Some(request)
+                    {
+                        self.inspection.property_request =
+                            self.inspection.property_request.filter(|id| *id != request);
+                        self.inspection.rows_request =
+                            self.inspection.rows_request.filter(|id| *id != request);
+                        self.inspection.error = Some(error.to_string());
+                    } else if self.tile_request.take(request) {
+                        self.requested = None;
+                        self.status = format!("Geometry unavailable: {error}");
+                    } else {
+                        self.fail(error.to_string());
+                    }
+                }
+                ClientEvent::Response {
+                    request,
+                    reply: Ok(reply),
+                } => self.apply(request, reply),
+            }
+        }
+        if !self.disconnected
+            && let (Some(client), Some(display), Some((id, reply))) =
+                (&self.client, &self.display, &self.proof)
+            && !client.accept(display, *id, reply)
+        {
+            self.fail(
+                "Checkpoint lease expired; reopen the checkpoint to inspect it again.".into(),
+            );
+        }
+        if !self.disconnected {
+            self.drive();
+        }
+    }
+    fn fail(&mut self, message: String) {
+        self.status = if self.scene.is_some() {
+            format!("Stale / disconnected: {message}")
+        } else {
+            format!("Cannot open checkpoint: {message}")
+        };
+        self.diagnostics.push(message);
+        self.disconnected = true;
+        self.client = None;
+        self.managed.stop();
+    }
+    fn apply(&mut self, id: RequestId, reply: ViewReply) {
+        if let ViewReply::Hello(hello) = &reply {
+            if let Err(error) = self.limits.negotiate(&hello.limits) {
+                self.fail(error.to_string());
+            }
+            return;
+        }
+        if let ViewReply::Lease(lease) = &reply {
+            if self.acquiring != Some(id) {
+                return;
+            }
+            if let Some(client) = self.client.as_mut() {
+                self.display = Some(client.begin_view((**lease).clone()));
+                self.lease = Some((**lease).clone());
+            }
+            return;
+        }
+        let Some(display) = &self.display else { return };
+        if !self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.accept(display, id, &reply))
+        {
+            return;
+        }
+        match reply {
+            ViewReply::Tile(tile) if self.bounds_request == Some(id) => {
+                self.apply_bounds(&tile);
+            }
+            ViewReply::Tile(tile) => {
+                self.promote_tile(id, display.key, tile);
+            }
+            ViewReply::Properties(page)
+                if self
+                    .inspection
+                    .wants_property(id, page.key, page.data.object) =>
+            {
+                self.inspection.property_request = None;
+                self.inspection.properties = Some(page);
+            }
+            ViewReply::Hierarchy(page) | ViewReply::Search(page)
+                if self.inspection.rows_request == Some(id) =>
+            {
+                self.inspection.rows_request = None;
+                self.inspection.rows = Some(page);
+                self.inspection.refresh_bounds();
+            }
+            _ => {}
+        }
+    }
+    fn apply_bounds(&mut self, tile: &sc_view::client::TileReply) {
+        self.bounds_request = None;
+        self.bounds_done = true;
+        self.die = tile
+            .records
+            .iter()
+            .find(|record| record.layer == LayerKind::Die)
+            .map(|record| rect(record.coordinates));
+        self.wanted = Some(self.die.map_or_else(domain, wire_rect));
+        self.fit_pending = self.die.is_some();
+        self.fit_target = None;
+        if let Some(message) = self.design_fit_message() {
+            self.status = message.into();
+        }
+    }
+    #[must_use]
+    pub fn design_fit_message(&self) -> Option<&'static str> {
+        (self.bounds_done && self.die.is_none())
+            .then_some("Fit design unavailable: checkpoint has no stored die bounds.")
+    }
+    fn promote_tile(
+        &mut self,
+        id: RequestId,
+        key: sc_view::ViewKey,
+        tile: sc_view::cache::ReplyHandle<sc_view::client::TileReply>,
+    ) -> bool {
+        if !self.tile_request.take(id) {
+            return false;
+        }
+        let proof = ViewReply::Tile(tile.clone());
+        match Scene::from_tile(key, tile) {
+            Ok(scene) => {
+                let metadata = scene.metadata();
+                self.status = if metadata.truncated {
+                    "Ready · geometry truncated".into()
+                } else if metadata.data.unavailable_layers.is_empty() {
+                    "Ready · local checkpoint".into()
+                } else {
+                    "Ready · some layers unavailable".into()
+                };
+                if let Some(message) = self.design_fit_message() {
+                    self.status.push_str(" · ");
+                    self.status.push_str(message);
+                }
+                self.scene = Some(scene);
+                self.proof = Some((id, proof));
+                true
+            }
+            Err(error) => {
+                self.fail(error.to_string());
+                false
+            }
+        }
+    }
+    fn next_tile_query(&self, lease: &Lease) -> Option<TileQuery> {
+        if !self.bounds_done || self.tile_request.0.is_some() || self.wanted == self.requested {
+            return None;
+        }
+        Some(TileQuery {
+            lease: lease.lease,
+            key: lease.key,
+            rect: self.wanted?,
+            lod: 3,
+            layers: LAYERS.to_vec(),
+            max_records: u32::try_from(self.limits.tile_records).unwrap_or(65536),
+        })
+    }
+    fn drive(&mut self) {
+        if self.lease.is_none() {
+            if self.acquiring.is_none()
+                && let Some(client) = self.client.as_mut()
+                && let Ok(id) = client.submit(&Request::AcquireLatest(AcquireLatest {}))
+            {
+                self.acquiring = Some(id);
+            }
+            return;
+        }
+        let lease = self.lease.clone();
+        let Some(lease) = lease else { return };
+        if !self.bounds_done && self.bounds_request.is_none() {
+            let query = Request::TileQuery(TileQuery {
+                lease: lease.lease,
+                key: lease.key,
+                rect: domain(),
+                lod: 2,
+                layers: vec![LayerKind::Die],
+                max_records: 1,
+            });
+            self.bounds_request = self.submit(&query);
+            return;
+        }
+        if let Some(query) = self.next_tile_query(&lease) {
+            let bounds = query.rect;
+            if let Some(id) = self.submit(&Request::TileQuery(query)) {
+                self.tile_request.replace(id);
+                self.requested = Some(bounds);
+            }
+        }
+        if self.inspection.need_rows && self.inspection.rows_request.is_none() {
+            let limit = u32::try_from(self.limits.page_client_request).unwrap_or(256);
+            let cursor = self.inspection.cursor.clone();
+            let query = match &self.inspection.browse {
+                Browse::Hierarchy(parent) => Request::HierarchyQuery(HierarchyQuery {
+                    lease: lease.lease,
+                    key: lease.key,
+                    limit,
+                    cursor,
+                    parent: *parent,
+                }),
+                Browse::Search(text) => Request::SearchQuery(SearchQuery {
+                    lease: lease.lease,
+                    key: lease.key,
+                    limit,
+                    cursor,
+                    text: text.clone(),
+                }),
+            };
+            if let Some(id) = self.submit(&query) {
+                self.inspection.rows_request = Some(id);
+                self.inspection.need_rows = false;
+            }
+        }
+        if self.inspection.need_properties
+            && self.inspection.property_request.is_none()
+            && let Some(object) = self.inspection.selected.first().map(|o| o.object)
+        {
+            let query = Request::PropertiesQuery(PropertiesQuery {
+                lease: lease.lease,
+                key: lease.key,
+                limit: u32::try_from(self.limits.page_client_request).unwrap_or(256),
+                cursor: self.inspection.property_cursor.clone(),
+                object,
+            });
+            if let Some(id) = self.submit(&query) {
+                self.inspection.property_request = Some(id);
+                self.inspection.need_properties = false;
+            }
+        }
+    }
+    fn submit(&mut self, request: &Request) -> Option<RequestId> {
+        match self.client.as_mut()?.submit(request) {
+            Ok(id) => Some(id),
+            Err(error)
+                if matches!(
+                    error.kind,
+                    sc_view::error::ErrorKind::Busy | sc_view::error::ErrorKind::ResourceExhausted
+                ) =>
+            {
+                None
+            }
+            Err(error) => {
+                self.fail(error.to_string());
+                None
+            }
+        }
+    }
+    pub fn request_view(&mut self, bounds: Rect) {
+        let bounds = wire_rect(bounds);
+        if self.wanted == Some(bounds) {
+            return;
+        }
+        self.wanted = Some(bounds);
+        if let Some(id) = self.tile_request.0.take() {
+            self.requested = None;
+            if let Some(client) = self.client.as_mut() {
+                client.cancel(id);
+            }
+        }
+    }
+    pub fn select(&mut self, objects: Vec<ObjectRef>) {
+        let Some(display) = &self.display else { return };
+        if let Some(id) = self.inspection.property_request
+            && let Some(client) = self.client.as_mut()
+        {
+            client.cancel(id);
+        }
+        self.inspection.select(display.key, objects);
+    }
+    pub fn browse(&mut self, browse: Browse) {
+        if let Some(id) = self.inspection.rows_request
+            && let Some(client) = self.client.as_mut()
+        {
+            client.cancel(id);
+        }
+        self.inspection.browse(browse);
+    }
+    pub fn fit_design(&mut self) {
+        self.fit_target = self.die;
+        self.fit_pending = self.die.is_some();
+        if let Some(message) = self.design_fit_message() {
+            self.status = message.into();
+        }
+    }
+    pub fn fit_selected(&mut self) {
+        self.fit_target = self.inspection.full_bounds.map(rect);
+        self.fit_pending = self.fit_target.is_some();
+    }
+}

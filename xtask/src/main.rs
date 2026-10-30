@@ -70,6 +70,20 @@ enum Command {
         system_theme: String,
         #[arg(long)]
         settings: Option<PathBuf>,
+        /// Open a real local checkpoint instead of the explicit sample.
+        #[arg(long, conflicts_with_all = ["empty","settings"])]
+        checkpoint: Option<PathBuf>,
+        #[arg(long, requires = "checkpoint")]
+        sc: Option<PathBuf>,
+        /// Verify the maintained 20-instance source checkpoint before capture.
+        #[arg(long, requires = "checkpoint")]
+        verify_local: bool,
+        /// Capture the end-user empty startup surface.
+        #[arg(long, conflicts_with = "settings")]
+        empty: bool,
+        /// Compare an existing capture PNG with its recorded raw outline evidence; opens no window.
+        #[arg(long,conflicts_with_all=["checkpoint","sc","verify_local","empty","input","settings"])]
+        verify_existing: bool,
     },
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
@@ -178,17 +192,33 @@ fn main() -> Result<()> {
             brightness,
             system_theme,
             settings,
+            checkpoint,
+            sc,
+            verify_local,
+            empty,
+            verify_existing,
         } => {
             let output = output
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("Output path must be UTF-8"))?;
-            let settings = settings
-                .as_deref()
-                .map(|path| {
-                    path.to_str()
-                        .ok_or_else(|| anyhow::anyhow!("Settings path must be UTF-8"))
-                })
-                .transpose()?;
+            if verify_existing {
+                return cmd::run(
+                    "cargo",
+                    &[
+                        "run",
+                        "-p",
+                        "sc-ui",
+                        "--example",
+                        "review",
+                        "--",
+                        "--verify-existing",
+                        output,
+                    ],
+                );
+            }
+            let settings = review_path(settings.as_deref(), "Settings")?;
+            let checkpoint = review_path(checkpoint.as_deref(), "Checkpoint")?;
+            let sc = review_path(sc.as_deref(), "Executable")?;
             cmd::run(
                 "cargo",
                 &[
@@ -206,6 +236,10 @@ fn main() -> Result<()> {
                     &brightness,
                     &system_theme,
                     settings.unwrap_or(""),
+                    checkpoint.unwrap_or(""),
+                    sc.unwrap_or(""),
+                    if verify_local { "verify" } else { "" },
+                    if empty { "empty" } else { "" },
                 ],
             )
         }
@@ -248,6 +282,13 @@ fn main() -> Result<()> {
 }
 
 /// The workspace root: the parent of the xtask crate.
+fn review_path<'a>(path: Option<&'a std::path::Path>, kind: &str) -> Result<Option<&'a str>> {
+    path.map(|path| {
+        path.to_str()
+            .ok_or_else(|| anyhow::anyhow!("{kind} path must be UTF-8"))
+    })
+    .transpose()
+}
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -257,6 +298,29 @@ fn workspace_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_source_options_cannot_silently_fall_back_to_samples() {
+        let base = ["xtask", "ui-review", "--output", "/tmp/capture.png"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()));
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "/a b/place.sckpt",
+                "--sc",
+                "/a b/sc",
+                "--verify-local"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["--verify-local"]).is_err());
+        assert!(parse(&["--checkpoint", "x", "--empty"]).is_err());
+        assert!(parse(&["--sc", "x"]).is_err());
+        assert!(parse(&["--checkpoint", "x", "--settings", "preferences.json"]).is_err());
+        assert!(parse(&["--empty", "--settings", "preferences.json"]).is_err());
+        assert!(parse(&["--verify-existing"]).is_ok());
+        assert!(parse(&["--verify-existing", "--checkpoint", "x"]).is_err());
+    }
 
     #[test]
     fn cache_modes_conflict() {

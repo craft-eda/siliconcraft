@@ -1,6 +1,6 @@
 ---
 title: Native workstation
-description: Shared native interface components, fixture panels and visual review.
+description: Local checkpoint inspection, explicit samples and native visual review.
 ---
 
 ## Decision
@@ -12,10 +12,14 @@ flyouts and native floating windows for every arrangement. There is no separate
 default dock renderer. The toolbar supports column switching, floating and
 redocking. A tool hint strip sits above the status bar.
 
-`sc-ui` owns fixture selection, report data and UI preferences. `sc-render` owns
-world-to-screen transforms, drawing, layer visibility and picking. The current
-app uses deterministic illustrative data. It has no engine or live-session
-connection, and unavailable routing controls remain disabled.
+`sc-ui` owns local checkpoint sessions, selection and UI preferences. `sc-render`
+owns world-to-screen transforms, drawing, layer visibility and picking. Startup
+is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
+sample separately chooses the illustrative layout and reports. Connected
+inspection has actual geometry, properties, paged hierarchy and name search.
+Timing, metrics, routed geometry and command execution remain unavailable in
+that mode. The canvas document title names the displayed checkpoint, sample or
+empty state through the shared panel-content interface.
 
 The initial chrome uses the shared Medium Dark palette. Stored brightness is
 explicit; all four shared brightness modes are available. The selected brightness
@@ -38,6 +42,54 @@ hover tooltips and the result table, without a duplicate top summary. Table-row
 delay bars remain separate from the overview.
 
 ## Evidence
+
+### Local checkpoint ownership
+
+`sc-ui --checkpoint PATH` opens locally. `--sc PATH` selects the matching service
+executable; otherwise the companion `sc` beside `sc-ui` is required. A worker
+creates a short private `tempfile` directory under `/tmp`, then launches literal
+argv `sc serve --run RUN -- CHECKPOINT`. It preserves the inherited working
+directory. It does not infer a library root from the checkpoint's location.
+Checkpoint diagnostics, including missing or mismatched library DB0107, retain
+their original text and code in the UI. Diagnostic storage is capped at 64 KiB.
+Server stdout is discarded; the client's proxy stdout carries protocol frames.
+
+The owner polls at 10 ms, bounds initial discovery readiness to 15 seconds and
+checks process exit while draining diagnostics. These are reported local owner
+policy values. A discovery file starts the reviewed client's owner-checked
+proxy handshake; its presence alone never makes a scene ready. Client calls,
+UI polling and drop do not read files, wait for processes or join workers.
+Closing, replacing or disconnecting a session signals background termination,
+reaping and temporary-directory cleanup. Existing standard process/atomic/channel
+types, rustix nonblocking descriptors and the repository's tempfile dependency
+meet this boundary without another process framework [@rustix-115]. Reconsider
+the owner policy if measured checkpoint load times need another explicit limit.
+
+Hello and one acquired lease establish the inspection identity. A Die-only
+LOD 2 tile over the full i32 domain supplies exact fit-design bounds, or explicit
+unavailability. A missing die never triggers a fit of the returned scene envelope,
+including when that scene is nonempty or truncated. The canvas and status state
+that design fit is unavailable. Ordinary geometry requests use the visible viewport and LOD 3.
+One desired viewport replaces superseded pending requests. Complete correlated
+tiles are validated by the client and renderer before promotion; scene data
+is retained through charged handles. A failed open keeps the displayed scene.
+Disconnect or lease expiry keeps explicitly stale geometry with inspection
+actions disabled. The fixed lease renews through sc-view; there is no live-view
+handoff or remote GUI target.
+
+Canvas, hierarchy and search share complete ObjectRef selection. Properties
+display returned name, master, location, orientation and status fields. Paged
+results retain truncation and continuation controls. Fit selected requires the
+same-key SelectionObject's full geometry; a clipped tile rectangle is insufficient.
+Unplaced objects remain inspectable without invented geometry. The canvas and
+properties use DBU because the wire does not carry verified unit metadata.
+
+The native source check uses the imported 20-instance sky130_flat design: die
+`[0,0,29900,10880]`, four rows and ten physical I/O pins. Search, canvas selection
+and properties agree on the real b0 identity and bounds `[460,0,1840,2720]`,
+master `sky130_fd_sc_hd__buf_1`, location `[460,0]`, N and Placed. Its f0 case
+checks FS at `[460,2720]`. These inputs exercise local inspection, not
+large-design performance or timing qualification.
 
 ### Snapshot scene renderer
 
@@ -124,6 +176,25 @@ application with fresh preferences, captures a settled frame and closes.
 JSON injects bounded pointer and text events. `--system-theme light` or
 `--system-theme dark` supplies OS appearance independently of `--brightness`.
 `--settings PATH` reviews existing preferences JSON without modifying it.
+Default review captures explicitly choose the sample; `--empty` captures startup.
+`--checkpoint PATH --sc PATH` waits for local readiness. `--verify-local` runs
+the source assertions above, checks failed-open retention, disconnect/reopen,
+old-reference rejection and background server cleanup before capture. Pointer
+and text events begin after real readiness. Connected capture metadata includes
+the actual ViewKey, ObjectId, returned properties and source bounds.
+The local source check also requires final readback pixels for the gray die and
+coral selection in regions projected from their actual source bounds. An empty
+outline region fails the helper, even when the submitted paint list is correct.
+The 1512 by 982 light capture of the 20-instance input contains 2,266 qualifying
+die pixels and 652 selection pixels; the presence check requires at least 16 of
+each to allow antialiasing and pixel alignment. Tests reject an empty image and
+prove that PNG encoding preserves opaque outline colors. This checks the captured
+native frame; it does not establish long-running raster reliability or other GPU
+backends.
+`cargo xtask ui-review --output CAPTURE.png --verify-existing` opens no window.
+It decodes the saved PNG and requires its source-region outline counts to match
+the recorded raw capture counts, reporting exact pixel coordinates and RGBA
+values. This separates file evidence from an image preview's presentation.
 The adjacent capture metadata records native viewport names and rectangles.
 The image captures the main viewport only, not detached native windows.
 Captures establish visual evidence; model tests establish arithmetic and

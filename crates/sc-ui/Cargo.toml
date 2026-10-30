@@ -16,6 +16,10 @@ serde.workspace = true
 serde_json.workspace = true
 sc-craft-adapter = { path = "../sc-craft-adapter" }
 sc-render = { path = "../sc-render" }
+sc-view = { path = "../sc-view" }
+sc-core = { path = "../sc-core" }
+tempfile = "3.27.0"
+rustix = { version = "=1.1.5", features = ["fs"] }
 
 [dev-dependencies]
 craft-ui.workspace = true

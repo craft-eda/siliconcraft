@@ -5,6 +5,7 @@ use sc_render::{Fixture, LayerVisibility, ObjectId, Viewport};
 
 #[allow(clippy::struct_excessive_bools)] // Independent local view and interaction flags.
 pub struct Model {
+    pub sample: bool,
     pub tool: crate::app::Tool,
     pub selected_many: Vec<ObjectId>,
     pub scenario: String,
@@ -38,38 +39,75 @@ pub struct Model {
 
 impl Default for Model {
     fn default() -> Self {
+        Self::build(false)
+    }
+}
+
+impl Model {
+    pub fn sample() -> Self {
+        Self::build(true)
+    }
+    fn build(sample: bool) -> Self {
         Self {
+            sample,
             tool: crate::app::Tool::Select,
-            selected_many: vec![ObjectId(22)],
-            scenario: "func_ss".into(),
-            timing: timing::path(timing::Check::Setup),
-            endpoints: timing::endpoints(),
-            selected_endpoint: Some(0),
-            report_row: Some(16),
-            detail_available: true,
+            selected_many: if sample { vec![ObjectId(22)] } else { vec![] },
+            scenario: if sample { "func_ss" } else { "" }.into(),
+            timing: if sample {
+                timing::path(timing::Check::Setup)
+            } else {
+                timing::TimingPath {
+                    check: timing::Check::Setup,
+                    scenario: "",
+                    startpoint: "",
+                    endpoint: "",
+                    period_ps: 0,
+                    rows: vec![],
+                    arrival_ps: 0,
+                    required_ps: 0,
+                    slack_ps: 0,
+                }
+            },
+            endpoints: if sample { timing::endpoints() } else { vec![] },
+            selected_endpoint: sample.then_some(0),
+            report_row: sample.then_some(16),
+            detail_available: sample,
             path_filter: String::new(),
             hierarchy_filter: String::new(),
             show_nets: true,
-            histogram_selection: Some(0),
+            histogram_selection: sample.then_some(0),
             histogram_counts: false,
             histogram_log: false,
             histogram_filter: None,
             histogram_drilldown: false,
-            fixture: Fixture::sample(),
-            selected: Some(ObjectId(22)),
+            fixture: if sample {
+                Fixture::sample()
+            } else {
+                Fixture::empty()
+            },
+            selected: sample.then_some(ObjectId(22)),
             viewport: Viewport::default(),
             layers: LayerVisibility::default(),
-            fit_pending: true,
+            fit_pending: sample,
             last_canvas: None,
             canvas_interacted: false,
             canvas_occlusion_width: 0.0,
             fit_target: None,
             pointer: None,
-            history: vec!["Opened local placement fixture".into()],
+            history: if sample {
+                vec!["Opened local placement fixture".into()]
+            } else {
+                vec![]
+            },
             console: String::new(),
-            output: vec![
-                "Local fixture commands: help, select <id>, clear, fit. No engine attached.".into(),
-            ],
+            output: if sample {
+                vec![
+                    "Local fixture commands: help, select <id>, clear, fit. No engine attached."
+                        .into(),
+                ]
+            } else {
+                vec![]
+            },
         }
     }
 }
@@ -308,8 +346,23 @@ impl Model {
 mod tests {
     use super::*;
     #[test]
+    fn startup_is_empty_and_sample_requires_an_explicit_choice() {
+        let empty = Model::default();
+        assert!(!empty.sample);
+        assert_eq!(empty.selected_many, []);
+        assert!(empty.endpoints.is_empty());
+        assert!(!empty.detail_available);
+        assert_eq!(empty.scenario, "");
+        assert_eq!(empty.fixture.objects().len(), 0);
+        assert_eq!(empty.fixture.background_cells().len(), 0);
+        let sample = Model::sample();
+        assert!(sample.sample);
+        assert_eq!(sample.selected, Some(ObjectId(22)));
+        assert!(!sample.endpoints.is_empty());
+    }
+    #[test]
     fn selection_resolves_one_object_for_every_panel() -> Result<(), String> {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         model.command("select 3")?;
         assert_eq!(model.selected, Some(ObjectId(3)));
         let object = model.fixture.object(ObjectId(3)).ok_or("Missing fixture")?;
@@ -331,7 +384,7 @@ mod tests {
     }
     #[test]
     fn engine_like_commands_are_not_simulated() {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         assert_eq!(
             model.command("place.run"),
             Err("Unknown local command. Enter help.".into())
@@ -344,7 +397,7 @@ mod tests {
     }
     #[test]
     fn unsupported_and_geometry_selection_clear_stale_path_state() -> Result<(), String> {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         assert_eq!(model.selected_many, vec![ObjectId(22)]);
         model.select_endpoint(1);
         assert_eq!(model.selected_endpoint, Some(1));
@@ -369,7 +422,7 @@ mod tests {
     }
     #[test]
     fn histogram_interval_does_not_silently_select_an_endpoint() {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         model.select_bin(0);
         assert_eq!(model.histogram_filter, Some(0));
         assert!(model.histogram_drilldown);
@@ -385,7 +438,7 @@ mod tests {
     }
     #[test]
     fn hold_preserves_real_report_and_disables_unmapped_canvas_path() {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         model.choose_fixture(timing::Check::Hold);
         assert_eq!(model.timing.slack_ps, 287);
         assert_eq!(model.scenario, "func_ff");
@@ -401,7 +454,7 @@ mod tests {
     fn explicit_path_fit_keeps_all_mapped_cells_before_the_flyout() {
         let mut model = Model {
             canvas_occlusion_width: 640.0,
-            ..Model::default()
+            ..Model::sample()
         };
         model.fit_path();
         assert!(model.fit_target.is_some());

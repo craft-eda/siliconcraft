@@ -1,3 +1,4 @@
+mod connected;
 #[path = "reports.rs"]
 mod reports;
 
@@ -12,13 +13,62 @@ fn singleline(text: &mut String) -> egui::TextEdit<'_> {
 pub struct Panels<'a> {
     pub model: &'a mut Model,
     pub diagnostics: &'a [String],
+    pub local: Option<&'a mut crate::session::Session>,
 }
 
 impl PanelContent<Panel> for Panels<'_> {
     fn logical_label(&self, panel: &Panel) -> String {
-        panel.label().into()
+        if *panel != Panel::Canvas {
+            return panel.label().into();
+        }
+        if let Some(local) = &self.local {
+            local.checkpoint.file_name().map_or_else(
+                || local.checkpoint.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        } else if self.model.sample {
+            "placed.scdb · sample".into()
+        } else {
+            "No checkpoint open".into()
+        }
     }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "explicit routing keeps sample and connected content separate"
+    )]
     fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
+        if let Some(local) = self.local.as_deref_mut() {
+            connected::body(
+                ui,
+                *panel,
+                local,
+                self.model.tool,
+                self.model.canvas_occlusion_width,
+                self.diagnostics,
+            );
+            return;
+        }
+        if !self.model.sample {
+            if *panel == Panel::Canvas {
+                let rect = ui.available_rect_before_wrap();
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Open a checkpoint from the File menu",
+                    egui::FontId::proportional(15.0),
+                    egui::Color32::LIGHT_GRAY,
+                );
+                ui.allocate_rect(rect, egui::Sense::hover());
+            } else if *panel == Panel::Diagnostics {
+                for diagnostic in self.diagnostics {
+                    ui.label(diagnostic);
+                }
+            } else {
+                ui.weak("No checkpoint open.");
+            }
+            return;
+        }
         match panel {
             Panel::Canvas => {
                 let rect = ui.available_rect_before_wrap();
@@ -554,6 +604,52 @@ fn console(ui: &mut egui::Ui, model: &mut Model) {
 mod tests {
     use super::property_fields;
     use crate::model::{Model, timing::Kind};
+    #[test]
+    fn empty_panels_never_paint_sample_content() {
+        use sc_craft_adapter::docking::{Panel, PanelContent};
+        fn texts(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        texts(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for panel in [
+            Panel::TimingPaths,
+            Panel::PathInspector,
+            Panel::SlackHistogram,
+            Panel::Metrics,
+            Panel::Layers,
+            Panel::Hierarchy,
+            Panel::Properties,
+            Panel::Console,
+        ] {
+            let ctx = egui::Context::default();
+            let mut model = Model::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::Panels {
+                    model: &mut model,
+                    diagnostics: &[],
+                    local: None,
+                }
+                .body(ui, &panel);
+            });
+            output.textures_delta.clear();
+            let mut labels = Vec::new();
+            for shape in output.shapes {
+                texts(&shape.shape, &mut labels);
+            }
+            assert_eq!(
+                labels,
+                vec!["No checkpoint open."],
+                "sample content entered {panel:?}"
+            );
+        }
+    }
 
     #[test]
     fn singleline_text_and_placeholder_are_centered_at_panel_field_heights() {
@@ -580,7 +676,7 @@ mod tests {
 
     #[test]
     fn properties_follow_the_probed_net_instead_of_the_endpoint() {
-        let mut model = Model::default();
+        let mut model = Model::sample();
         let index = model
             .timing
             .rows
@@ -602,7 +698,7 @@ mod tests {
 
     #[test]
     fn placement_properties_expose_actual_geometry_without_invented_library_facts() {
-        let model = Model::default();
+        let model = Model::sample();
         let fields = property_fields(&model);
         assert!(fields.iter().any(|(key, _)| key == "Location · µm"));
         assert!(

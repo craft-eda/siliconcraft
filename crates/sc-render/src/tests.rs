@@ -311,3 +311,9 @@ fn first_drag_move_paints_nonzero_marquee_and_release_selects() {
             .is_some_and(|ids| ids.contains(&ObjectId(0)))
     );
 }
+#[test]
+fn empty_fixture_has_no_selectable_or_passive_sample_geometry() {
+    let fixture = Fixture::empty();
+    assert!(fixture.objects().is_empty());
+    assert_eq!(fixture.background_cells().len(), 0);
+}

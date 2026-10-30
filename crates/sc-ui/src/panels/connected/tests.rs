@@ -1,0 +1,103 @@
+use super::*;
+
+#[test]
+fn connected_pointer_selection_and_wheel_refresh_use_source_identity_and_viewport() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut session = crate::session::test_support::connected_session();
+    let ctx = egui::Context::default();
+    let frame = |session: &mut Session, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| canvas(ui, session, crate::app::Tool::Select, 0.0),
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut session, vec![]);
+    let pointer = session.viewport.world_to_screen([15.0, 15.0]);
+    assert!(session.canvas.unwrap().contains(pointer));
+    frame(
+        &mut session,
+        vec![
+            Event::PointerMoved(pointer),
+            Event::PointerButton {
+                pos: pointer,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame(
+        &mut session,
+        vec![Event::PointerButton {
+            pos: pointer,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        session.inspection.selected,
+        vec![ObjectRef {
+            key: crate::session::test_support::key(),
+            object: sc_view::ObjectId {
+                kind: sc_view::ObjectKind::Instance,
+                raw: 0
+            }
+        }]
+    );
+    let before_scale = session.viewport.scale();
+    let before_request = crate::session::test_support::pending_rect(&session);
+    frame(
+        &mut session,
+        vec![
+            Event::PointerMoved(pointer),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                delta: egui::vec2(0.0, 120.0),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        session.viewport.scale() > before_scale,
+        "wheel event did not reach the connected viewport"
+    );
+    assert_ne!(
+        crate::session::test_support::pending_rect(&session),
+        before_request,
+        "wheel navigation did not refresh the visible query bounds"
+    );
+}
+
+#[test]
+fn absent_die_with_nonempty_truncated_geometry_does_not_infer_design_fit() {
+    let mut session = crate::session::test_support::absent_die_session();
+    session.fit_pending = true; // An old generic fit request must not activate a scene-envelope fallback.
+    let before = session.viewport.screen_to_world(egui::pos2(500.0, 300.0));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        canvas(ui, &mut session, crate::app::Tool::Select, 0.0);
+    });
+    output.textures_delta.clear();
+    let after = session.viewport.screen_to_world(egui::pos2(500.0, 300.0));
+    assert!(
+        (after[0] - before[0]).abs() < 1e-12 && (after[1] - before[1]).abs() < 1e-12,
+        "truncated record envelope silently changed the design fit: {before:?} -> {after:?}"
+    );
+    assert!(session.scene.as_ref().unwrap().metadata().truncated);
+    assert_eq!(
+        session.scene.as_ref().unwrap().records()[0].coordinates,
+        [10000, 20000, 10100, 20300]
+    );
+    assert!(session.status.contains("Fit design unavailable"));
+}

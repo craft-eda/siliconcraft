@@ -497,7 +497,7 @@ impl<C: DockContent<Panel>> DockContent<Panel> for IconContent<'_, C> {
 
     fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
         if *panel == Panel::Canvas {
-            document_strip(ui, self.brightness);
+            document_strip(ui, self.brightness, &self.inner.logical_label(panel));
             self.inner.body(ui, panel);
             return;
         }
@@ -516,7 +516,11 @@ impl<C: DockContent<Panel>> DockContent<Panel> for IconContent<'_, C> {
             });
     }
     fn logical_label(&self, panel: &Panel) -> String {
-        panel.label().into()
+        if *panel == Panel::Canvas {
+            self.inner.logical_label(panel)
+        } else {
+            panel.label().into()
+        }
     }
     fn permissions(&self, panel: &Panel) -> Permissions {
         permissions(panel)
@@ -589,7 +593,7 @@ fn panel_group_header_width(active: Panel) -> f32 {
 }
 
 /// The active document tab inside the protected, stripless canvas frame.
-fn document_strip(ui: &mut egui::Ui, brightness: Brightness) {
+fn document_strip(ui: &mut egui::Ui, brightness: Brightness, title: &str) {
     let t = theme::tokens(brightness);
     let (strip, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 35.0), egui::Sense::hover());
@@ -604,16 +608,26 @@ fn document_strip(ui: &mut egui::Ui, brightness: Brightness) {
         [tab.right_top(), tab.right_bottom()],
         egui::Stroke::new(1.0, t.border),
     );
-    let label =
-        ui.painter()
-            .layout_no_wrap("placed.scdb".into(), theme::semibold(12.5), t.text_strong);
+    let label = ui
+        .painter()
+        .layout_no_wrap(title.into(), theme::semibold(12.5), t.text_strong);
     let close_before_title = cfg!(target_os = "macos");
     let (close_x, title_left) = document_tab_positions(tab, close_before_title);
-    ui.painter().galley(
-        egui::pos2(title_left, tab.center().y - label.size().y / 2.0),
-        label,
-        t.text_strong,
-    );
+    let title_right = if close_before_title {
+        tab.right() - 8.0
+    } else {
+        close_x - 12.0
+    };
+    ui.painter()
+        .with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(title_left, tab.top()),
+            egui::pos2(title_right.max(title_left), tab.bottom()),
+        ))
+        .galley(
+            egui::pos2(title_left, tab.center().y - label.size().y / 2.0),
+            label,
+            t.text_strong,
+        );
     let close =
         egui::Rect::from_center_size(egui::pos2(close_x, tab.center().y), egui::vec2(12.0, 12.0));
     let response = ui.interact(
@@ -651,6 +665,48 @@ fn document_tab_positions(tab: egui::Rect, close_before_title: bool) -> (f32, f3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn document_strip_uses_the_current_panel_document_title() {
+        struct Current;
+        impl DockContent<Panel> for Current {
+            fn body(&mut self, _ui: &mut egui::Ui, _panel: &Panel) {}
+            fn logical_label(&self, _panel: &Panel) -> String {
+                "source-place.sckpt".into()
+            }
+        }
+        fn texts(shape: &egui::Shape, output: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => output.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        texts(shape, output);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        icons::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            IconContent {
+                inner: &mut Current,
+                brightness: Brightness::default(),
+                view: DockView::default(),
+            }
+            .body(ui, &Panel::Canvas);
+        });
+        output.textures_delta.clear();
+        let mut labels = Vec::new();
+        for shape in output.shapes {
+            texts(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels.iter().any(|label| label == "source-place.sckpt"),
+            "actual labels: {labels:?}"
+        );
+        assert!(!labels.iter().any(|label| label == "placed.scdb"));
+    }
 
     #[test]
     fn detached_close_shortcut_is_consumed_in_its_viewport() {

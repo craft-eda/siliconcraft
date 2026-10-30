@@ -1,7 +1,13 @@
-//! Native fixture workstation. No engine or live session is attached.
+//! Native workstation for local checkpoint inspection and explicit samples.
 mod app;
+mod inspection;
 mod model;
 mod panels;
+mod session;
 mod settings;
+mod startup;
 mod toolbar;
 pub use app::{Workstation, native_options};
+pub use inspection::Browse;
+pub use session::Session;
+pub use startup::Startup;

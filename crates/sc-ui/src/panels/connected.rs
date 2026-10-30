@@ -1,0 +1,361 @@
+//! Local inspection in the incumbent native panels.
+use crate::{inspection::Browse, session::Session};
+use sc_craft_adapter::docking::Panel;
+use sc_view::{
+    ObjectRef,
+    request::LayerKind,
+    response::{ObjectGeometry, ObjectPath, Property, PropertyMaster},
+};
+#[cfg(test)]
+mod tests;
+
+pub(super) fn body(
+    ui: &mut egui::Ui,
+    panel: Panel,
+    session: &mut Session,
+    tool: crate::app::Tool,
+    occlusion: f32,
+    diagnostics: &[String],
+) {
+    match panel {
+        Panel::Canvas => canvas(ui, session, tool, occlusion),
+        Panel::Layers => layers(ui, session),
+        Panel::Hierarchy => hierarchy(ui, session),
+        Panel::Properties => properties(ui, session),
+        Panel::Diagnostics => {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for message in diagnostics.iter().chain(&session.diagnostics) {
+                    ui.label(message);
+                }
+                if let Some(scene) = &session.scene {
+                    for unavailable in &scene.metadata().data.unavailable_layers {
+                        ui.label(format!(
+                            "{:?}: {}{}",
+                            unavailable.layer,
+                            unavailable.reason,
+                            if unavailable.partial {
+                                " (partial)"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                }
+            });
+        }
+        Panel::History => {
+            ui.label(format!("Opened {}", session.checkpoint.display()));
+            ui.weak("Checkpoint inspection is read-only.");
+        }
+        Panel::Console => {
+            ui.weak("Commands are unavailable during checkpoint inspection.");
+        }
+        Panel::Metrics => {
+            ui.weak("Metrics are unavailable for this checkpoint view.");
+        }
+        Panel::TimingPaths | Panel::SlackHistogram | Panel::PathInspector => {
+            ui.weak("Timing is unavailable for this checkpoint view.");
+        }
+    }
+}
+fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occlusion: f32) {
+    let screen = ui.available_rect_before_wrap();
+    session.canvas = Some(screen);
+    session.canvas_layer = Some(ui.layer_id());
+    if session.fit_pending {
+        let fit_screen = egui::Rect::from_min_max(
+            screen.min,
+            egui::pos2(
+                (screen.right() - occlusion).max(screen.left() + 80.0),
+                screen.bottom(),
+            ),
+        );
+        if let Some(target) = session.fit_target.take().or(session.die) {
+            session.viewport.fit(target, fit_screen);
+        }
+        session.fit_pending = false;
+    }
+    let Some(scene) = &session.scene else {
+        ui.weak(&session.status);
+        return;
+    };
+    let response = sc_render::draw_scene(
+        ui,
+        scene,
+        &mut session.viewport,
+        &session.inspection.selected,
+        &session.visibility,
+        match tool {
+            crate::app::Tool::Select => sc_render::CanvasTool::Select,
+            crate::app::Tool::Pan => sc_render::CanvasTool::Pan,
+            crate::app::Tool::Zoom => sc_render::CanvasTool::Zoom,
+        },
+    );
+    session.pointer = response.pointer;
+    if let Some(message) = session.design_fit_message() {
+        ui.painter().with_clip_rect(screen).text(
+            screen.left_top() + egui::vec2(10.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            message,
+            egui::FontId::proportional(12.0),
+            egui::Color32::LIGHT_GRAY,
+        );
+    }
+    if !session.disconnected {
+        if let Some(objects) = response.picked_many {
+            session.select(objects);
+        } else if response.picked.is_some() || response.clear_selection {
+            session.select(response.picked.into_iter().collect());
+        }
+        session.request_view(session.viewport.visible_bounds(screen));
+    }
+}
+fn layers(ui: &mut egui::Ui, session: &mut Session) {
+    ui.label("Display");
+    ui.weak("Source geometry · DBU");
+    for (layer, label, color, outline) in [
+        (
+            LayerKind::Instances,
+            "Instances",
+            egui::Color32::from_rgb(210, 140, 240),
+            false,
+        ),
+        (
+            LayerKind::Pins,
+            "Pins and I/O pins",
+            egui::Color32::CYAN,
+            false,
+        ),
+        (LayerKind::Die, "Die boundary", egui::Color32::GRAY, true),
+        (LayerKind::Core, "Core boundary", egui::Color32::GRAY, true),
+        (
+            LayerKind::Rows,
+            "Placement rows",
+            egui::Color32::from_rgb(136, 68, 68),
+            true,
+        ),
+        (
+            LayerKind::Blockages,
+            "Blockages",
+            egui::Color32::YELLOW,
+            true,
+        ),
+        (
+            LayerKind::Labels,
+            "Instance labels",
+            egui::Color32::LIGHT_GRAY,
+            false,
+        ),
+    ] {
+        let mut visible = session.visibility.show(layer);
+        super::layer(ui, &mut visible, label, color, outline);
+        session.visibility.set(layer, visible);
+        if let Some(unavailable) = session.scene.as_ref().and_then(|s| {
+            s.metadata()
+                .data
+                .unavailable_layers
+                .iter()
+                .find(|u| u.layer == layer)
+        }) {
+            ui.weak(format!(
+                "{}{}",
+                unavailable.reason,
+                if unavailable.partial {
+                    " · partial"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    ui.separator();
+    ui.weak("Routed geometry, timing overlays and quantitative density are unavailable.");
+    if session
+        .scene
+        .as_ref()
+        .is_some_and(|s| s.metadata().truncated)
+    {
+        ui.label("Geometry is truncated by the record limit.");
+    }
+}
+fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
+    let mut browse = None;
+    ui.add_sized(
+        [ui.available_width(), 28.0],
+        super::singleline(&mut session.inspection.filter).hint_text("Search names…"),
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!session.disconnected, egui::Button::new("Search"))
+            .clicked()
+        {
+            browse = Some(Browse::Search(session.inspection.filter.clone()));
+        }
+        if ui
+            .add_enabled(!session.disconnected, egui::Button::new("Top hierarchy"))
+            .clicked()
+        {
+            browse = Some(Browse::Hierarchy(None));
+        }
+    });
+    let mut selected = None;
+    let mut next = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        if let Some(page) = &session.inspection.rows {
+            for row in &page.data {
+                ui.horizontal(|ui| {
+                    let reference = ObjectRef {
+                        key: page.key,
+                        object: row.object,
+                    };
+                    let response = ui.add_enabled(
+                        !session.disconnected,
+                        egui::Button::selectable(
+                            session.inspection.selected.contains(&reference),
+                            egui::RichText::new(&row.name).monospace(),
+                        ),
+                    );
+                    let response = response.on_hover_text(match &row.path {
+                        ObjectPath::Available { path } => path.clone(),
+                        ObjectPath::Unavailable { reason } => {
+                            format!("Path unavailable: {reason:?}")
+                        }
+                    });
+                    if response.clicked() {
+                        selected = Some(reference);
+                    }
+                    if matches!(
+                        row.object.kind,
+                        sc_view::ObjectKind::Module | sc_view::ObjectKind::Instance
+                    ) && ui
+                        .add_enabled(!session.disconnected, egui::Button::new("Children").small())
+                        .clicked()
+                    {
+                        browse = Some(Browse::Hierarchy(Some(row.object)));
+                    }
+                });
+                if let ObjectGeometry::Unavailable { reason } = row.geometry {
+                    ui.weak(format!("Geometry unavailable: {reason:?}"));
+                }
+            }
+            if page.data.is_empty() {
+                ui.weak("No matching objects.");
+            }
+            if page.truncated {
+                ui.weak("Partial page.");
+            }
+            if page.next.is_some()
+                && ui
+                    .add_enabled(!session.disconnected, egui::Button::new("Next page"))
+                    .clicked()
+            {
+                next.clone_from(&page.next);
+            }
+        } else {
+            ui.weak("Loading objects…");
+        }
+        if let Some(error) = &session.inspection.error {
+            ui.label(error);
+        }
+    });
+    if let Some(browse) = browse {
+        session.browse(browse);
+    }
+    if let Some(object) = selected {
+        session.select(vec![object]);
+    }
+    if next.is_some() {
+        session.inspection.cursor = next;
+        session.inspection.need_rows = true;
+    }
+}
+fn fields(property: &Property) -> (String, String) {
+    match property {
+        Property::Name(name) => ("Name".into(), name.clone()),
+        Property::Master(
+            PropertyMaster::Module { name, .. } | PropertyMaster::LibraryCell { name, .. },
+        ) => ("Master".into(), name.clone()),
+        Property::Location { x, y } => ("Location · DBU".into(), format!("{x}, {y}")),
+        Property::Orientation(orientation) => (
+            "Orientation".into(),
+            format!("{orientation:?}").to_uppercase(),
+        ),
+        Property::Status(status) => ("Status".into(), format!("{status:?}")),
+    }
+}
+fn properties(ui: &mut egui::Ui, session: &mut Session) {
+    let mut fit = false;
+    let mut next = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        if let Some(selected) = session.inspection.selected.first() {
+            ui.monospace(format!(
+                "{:?} {}",
+                selected.object.kind, selected.object.raw
+            ));
+        } else {
+            ui.label("No object selected.");
+            return;
+        }
+        if let Some(page) = &session.inspection.properties {
+            egui::Grid::new("source-properties")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    for property in &page.data.properties {
+                        let (name, value) = fields(property);
+                        ui.label(name);
+                        ui.monospace(value);
+                        ui.end_row();
+                    }
+                });
+            if page.truncated {
+                ui.weak("Partial property page.");
+            }
+            if page.next.is_some()
+                && ui
+                    .add_enabled(!session.disconnected, egui::Button::new("Next properties"))
+                    .clicked()
+            {
+                next.clone_from(&page.next);
+            }
+        } else if let Some(error) = &session.inspection.error {
+            ui.label(error);
+        } else {
+            ui.weak("Loading properties…");
+        }
+        ui.separator();
+        if ui
+            .add_enabled(
+                session.inspection.full_bounds.is_some() && !session.disconnected,
+                egui::Button::new("Fit selected"),
+            )
+            .clicked()
+        {
+            fit = true;
+        }
+        if session.inspection.full_bounds.is_none() {
+            ui.weak(
+                "Full geometry unavailable. Search or browse this object to retrieve its bounds.",
+            );
+        }
+        if let Some(bounds) = session.inspection.full_bounds {
+            ui.monospace(format!(
+                "Bounds · DBU\n{}, {}\n{}, {}",
+                bounds[0], bounds[1], bounds[2], bounds[3]
+            ));
+        }
+        let count = session.inspection.selected.len();
+        ui.label(if count == 1 {
+            "1 object selected".into()
+        } else {
+            format!("{count} objects selected")
+        });
+    });
+    if fit {
+        session.fit_selected();
+    }
+    if next.is_some() {
+        session.inspection.property_cursor = next;
+        session.inspection.need_properties = true;
+    }
+}

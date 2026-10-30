@@ -30,7 +30,10 @@ fn shortcuts_matching(
             .with_default(Binding::new(Chord::new(Mods::default(), Key::F))),
     ];
     if !native_installed {
-        for (action, key) in [(Action::OpenSample, Key::O), (Action::CloseWindow, Key::W)] {
+        for (action, key) in [
+            (Action::OpenCheckpoint, Key::O),
+            (Action::CloseWindow, Key::W),
+        ] {
             catalog.push(
                 Bindable::new(action.id(), action.id(), Scope::app())
                     .with_default(Binding::new(Chord::new(Mods::CMD, key))),
@@ -69,6 +72,7 @@ pub(crate) fn close_detached_window(ctx: &egui::Context) {
 /// Commands local to the fixture workstation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    OpenCheckpoint,
     OpenSample,
     CloseWindow,
     Quit,
@@ -82,6 +86,7 @@ impl Action {
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
+            Self::OpenCheckpoint => "file.openCheckpoint",
             Self::OpenSample => "file.openSample",
             Self::CloseWindow => "file.closeWindow",
             Self::Quit => "app.quit",
@@ -112,6 +117,7 @@ pub fn decode(command: &CommandRef) -> Option<Action> {
         return None;
     }
     let action = match command.id.as_str() {
+        "file.openCheckpoint" => Action::OpenCheckpoint,
         "file.openSample" => Action::OpenSample,
         "file.closeWindow" => Action::CloseWindow,
         "app.quit" => Action::Quit,
@@ -154,7 +160,8 @@ pub fn bar(workspace: &Workspace, brightness: Brightness) -> MenuBar {
     let file = Menu::new(
         "File",
         vec![
-            shortcut_item(Action::OpenSample, "Open sample", Key::O),
+            shortcut_item(Action::OpenCheckpoint, "Open checkpoint…", Key::O),
+            item(Action::OpenSample, "Open sample"),
             Node::Separator,
             shortcut_item(Action::CloseWindow, "Close Window", Key::W),
             Node::Item(Item::new(Action::Quit.id(), "Quit SiliconCraft").role(ItemRole::Quit)),
@@ -343,7 +350,7 @@ mod shortcut_tests {
             );
             assert_eq!(
                 shortcuts(&mut input, typing, false),
-                vec![Action::OpenSample, Action::CloseWindow]
+                vec![Action::OpenCheckpoint, Action::CloseWindow]
             );
             assert_eq!(
                 input.events,
@@ -376,6 +383,6 @@ mod shortcut_tests {
             },
         );
         output.textures_delta.clear();
-        assert_eq!(actions, vec![Action::OpenSample]);
+        assert_eq!(actions, vec![Action::OpenCheckpoint]);
     }
 }

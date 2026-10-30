@@ -1,0 +1,251 @@
+//! Verify final readback pixels in regions projected from the actual source geometry.
+use egui::{ColorImage, Pos2, Rect};
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineCheck {
+    pub content: Rect,
+    pub canvas: Rect,
+    pub die: Rect,
+    pub selected: Rect,
+}
+#[derive(Debug, serde::Serialize)]
+pub struct Evidence {
+    pub die_pixels: usize,
+    pub selected_pixels: usize,
+    pub die_sample: Option<Sample>,
+    pub selected_sample: Option<Sample>,
+}
+#[derive(Debug, serde::Serialize)]
+pub struct Sample {
+    pub pixel: [usize; 2],
+    pub rgba: [u8; 4],
+}
+impl Evidence {
+    pub fn verify(&self) -> Result<(), String> {
+        if self.die_pixels < 16 || self.selected_pixels < 16 {
+            return Err(format!(
+                "Native pixel acceptance failed: die outline pixels={}, selected b0 outline pixels={} (each requires at least 16)",
+                self.die_pixels, self.selected_pixels
+            ));
+        }
+        Ok(())
+    }
+}
+impl OutlineCheck {
+    pub fn from_session(session: &sc_ui::Session, content: Rect) -> Result<Self, String> {
+        let die = session
+            .die
+            .ok_or("Pixel check requires actual source die bounds")?;
+        let selected = session
+            .inspection
+            .full_bounds
+            .ok_or("Pixel check requires full selected source bounds")?;
+        let screen = |bounds: sc_render::Rect| {
+            Rect::from_two_pos(
+                session.viewport.world_to_screen([bounds.x, bounds.y]),
+                session
+                    .viewport
+                    .world_to_screen([bounds.x + bounds.width, bounds.y + bounds.height]),
+            )
+        };
+        let [x, y, right, top] = selected.map(f64::from);
+        Ok(Self {
+            content,
+            canvas: session.canvas.ok_or("Pixel check requires native canvas")?,
+            die: screen(die),
+            selected: screen(sc_render::Rect {
+                x,
+                y,
+                width: right - x,
+                height: top - y,
+            }),
+        })
+    }
+    pub fn measure(&self, image: &ColorImage) -> Evidence {
+        self.measure_pixels(image.size, image.pixels.iter().map(egui::Color32::to_array))
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "native image dimensions are bounded by the capture byte cap"
+    )]
+    fn measure_pixels(
+        &self,
+        size: [usize; 2],
+        pixels: impl IntoIterator<Item = [u8; 4]>,
+    ) -> Evidence {
+        let sx = size[0] as f32 / self.content.width();
+        let sy = size[1] as f32 / self.content.height();
+        let mut evidence = Evidence {
+            die_pixels: 0,
+            selected_pixels: 0,
+            die_sample: None,
+            selected_sample: None,
+        };
+        if size[0] == 0 || size[1] == 0 {
+            return evidence;
+        }
+        for (index, rgba) in pixels.into_iter().enumerate() {
+            let point = Pos2::new(
+                self.content.left() + ((index % size[0]) as f32 + 0.5) / sx,
+                self.content.top() + ((index / size[0]) as f32 + 0.5) / sy,
+            );
+            if !self.canvas.contains(point) {
+                continue;
+            }
+            let [r, g, b, a] = rgba;
+            if a < 200 {
+                continue;
+            }
+            if self.die.expand(3.0).contains(point)
+                && !self.die.shrink(3.0).contains(point)
+                && (48..=200).contains(&r)
+                && r.abs_diff(g) <= 4
+                && r.abs_diff(b) <= 4
+            {
+                evidence.die_pixels += 1;
+                evidence.die_sample.get_or_insert(Sample {
+                    pixel: [index % size[0], index / size[0]],
+                    rgba,
+                });
+            }
+            if self.selected.expand(8.0).contains(point)
+                && !self.selected.shrink(2.0).contains(point)
+                && r >= 170
+                && (45..=150).contains(&g)
+                && b <= 150
+                && r.saturating_sub(g) > 50
+            {
+                evidence.selected_pixels += 1;
+                evidence.selected_sample.get_or_insert(Sample {
+                    pixel: [index % size[0], index / size[0]],
+                    rgba,
+                });
+            }
+        }
+        evidence
+    }
+}
+
+/// Inspect an existing owned capture without starting a window or service.
+pub fn verify_existing(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    use std::io::{BufReader, Read};
+    let mut metadata = Vec::new();
+    std::fs::File::open(path.with_extension("json"))
+        .map_err(|e| e.to_string())?
+        .take(262_145)
+        .read_to_end(&mut metadata)
+        .map_err(|e| e.to_string())?;
+    if metadata.len() > 262_144 {
+        return Err("Capture metadata exceeds 256 KiB".into());
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&metadata).map_err(|e| e.to_string())?;
+    let check: OutlineCheck = serde_json::from_value(metadata["raw_pixels"]["expectation"].clone())
+        .map_err(|e| e.to_string())?;
+    let decoder = png::Decoder::new(BufReader::new(
+        std::fs::File::open(path).map_err(|e| e.to_string())?,
+    ));
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    if reader.info().color_type != png::ColorType::Rgba
+        || reader.info().bit_depth != png::BitDepth::Eight
+    {
+        return Err("Native capture must be 8-bit RGBA PNG".into());
+    }
+    // A fixed policy buffer, never an allocation sized by file dimensions.
+    let mut bytes = vec![0; 128 * 1024 * 1024];
+    let info = reader.next_frame(&mut bytes).map_err(|e| e.to_string())?;
+    let size = [
+        usize::try_from(info.width).map_err(|e| e.to_string())?,
+        usize::try_from(info.height).map_err(|e| e.to_string())?,
+    ];
+    let evidence = check.measure_pixels(
+        size,
+        bytes[..info.buffer_size()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied(),
+    );
+    evidence.verify()?;
+    let raw = &metadata["raw_pixels"]["evidence"];
+    if raw["die_pixels"].as_u64()
+        != Some(u64::try_from(evidence.die_pixels).map_err(|e| e.to_string())?)
+        || raw["selected_pixels"].as_u64()
+            != Some(u64::try_from(evidence.selected_pixels).map_err(|e| e.to_string())?)
+    {
+        return Err("Decoded PNG outline pixels differ from captured raw evidence".into());
+    }
+    Ok(
+        serde_json::json!({"file":path,"decoded_png":evidence,"recorded_raw":raw,"outline_counts_equal":true}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pixel_gate_rejects_missing_outlines_and_accepts_source_region_strokes() {
+        let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
+        let check = OutlineCheck {
+            content: all,
+            canvas: all,
+            die: Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(140.0, 140.0)),
+            selected: Rect::from_min_max(Pos2::new(40.0, 40.0), Pos2::new(80.0, 80.0)),
+        };
+        let mut image = ColorImage::filled([160, 160], egui::Color32::BLACK);
+        assert_eq!(
+            check.measure(&image).verify().unwrap_err(),
+            "Native pixel acceptance failed: die outline pixels=0, selected b0 outline pixels=0 (each requires at least 16)"
+        );
+        for x in 20..140 {
+            image.pixels[20 * 160 + x] = egui::Color32::from_gray(128);
+        }
+        for x in 36..84 {
+            image.pixels[36 * 160 + x] = egui::Color32::from_rgb(240, 106, 82);
+        }
+        let evidence = check.measure(&image);
+        assert_eq!(evidence.die_pixels, 120);
+        assert_eq!(evidence.selected_pixels, 48);
+        assert!(evidence.verify().is_ok());
+    }
+    #[test]
+    fn decoded_png_must_match_recorded_raw_outline_pixels() {
+        let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
+        let check = OutlineCheck {
+            content: all,
+            canvas: all,
+            die: Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(140.0, 140.0)),
+            selected: Rect::from_min_max(Pos2::new(40.0, 40.0), Pos2::new(80.0, 80.0)),
+        };
+        let mut image = ColorImage::filled([160, 160], egui::Color32::BLACK);
+        for x in 20..140 {
+            image.pixels[20 * 160 + x] = egui::Color32::from_gray(128);
+        }
+        for x in 36..84 {
+            image.pixels[36 * 160 + x] = egui::Color32::from_rgb(240, 106, 82);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("capture.png");
+        super::super::save(&path, &image).unwrap();
+        let metadata = serde_json::json!({"raw_pixels":{"expectation":check,"evidence":check.measure(&image)}});
+        std::fs::write(
+            path.with_extension("json"),
+            serde_json::to_vec(&metadata).unwrap(),
+        )
+        .unwrap();
+        let decoded = verify_existing(&path).unwrap();
+        assert_eq!(decoded["decoded_png"]["die_pixels"], 120);
+        assert_eq!(decoded["decoded_png"]["selected_pixels"], 48);
+        assert_eq!(
+            decoded["decoded_png"]["selected_sample"]["rgba"],
+            serde_json::json!([240, 106, 82, 255])
+        );
+        image.pixels[20 * 160 + 20] = egui::Color32::BLACK;
+        super::super::save(&path, &image).unwrap();
+        assert_eq!(
+            verify_existing(&path).unwrap_err(),
+            "Decoded PNG outline pixels differ from captured raw evidence"
+        );
+    }
+}

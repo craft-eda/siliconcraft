@@ -1330,7 +1330,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "Native Craft workstation with fixture layout, path inspector and histogram panels; shared renderer accepts charged real geometry tiles with scoped picking; no live GUI connection"
+note = "Native Craft workstation opens local checkpoints with managed serving, actual layout, DBU properties, paged hierarchy and search with scoped selection; empty startup and explicit sample reports; connected timing, metrics and routed geometry unavailable"
 
 [[capability]]
 area = "GUI and visualisation"
@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Read-only checkpoint server with owner-checked local discovery, framed proxy, SSH transport and bounded asynchronous local client, snapshot leases, real geometry tiles, instance properties, hierarchy, name search and joined-net endpoints; no GUI connection"
+note = "Read-only checkpoint server with owner-checked local discovery, framed proxy, SSH transport and bounded asynchronous local client; native local checkpoint inspection uses snapshot leases, real geometry tiles, instance properties, hierarchy and search; joined-net endpoints available through the protocol"
 
 [[capability]]
 area = "GUI and visualisation"

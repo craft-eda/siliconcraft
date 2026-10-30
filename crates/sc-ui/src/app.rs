@@ -175,6 +175,12 @@ pub struct Workstation {
     open_flyout: Option<Panel>,
     titlebar_movable: Option<bool>,
     toolbar: toolbar::State,
+    local: Option<crate::session::Session>,
+    opening: Option<crate::session::Session>,
+    executable: Option<std::path::PathBuf>,
+    open_path: String,
+    open_dialog: bool,
+    open_error: Option<String>,
 }
 
 impl Workstation {
@@ -188,13 +194,90 @@ impl Workstation {
 
     #[must_use]
     pub fn new_for_review(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::initialize(cc, None)
+        let mut app = Self::initialize(cc, None);
+        app.open_sample();
+        app
     }
 
     /// Review saved preferences without persisting any changes.
     #[must_use]
     pub fn new_for_review_with_settings(cc: &eframe::CreationContext<'_>, saved: &str) -> Self {
-        Self::initialize(cc, Some(saved))
+        let mut app = Self::initialize(cc, Some(saved));
+        app.open_sample();
+        app
+    }
+
+    /// Start with explicit local paths. Process and file work runs on the session worker.
+    #[must_use]
+    pub fn with_startup(cc: &eframe::CreationContext<'_>, startup: crate::Startup) -> Self {
+        let mut app = Self::new(cc);
+        app.executable = startup.executable;
+        if let Some(path) = startup.checkpoint {
+            app.open_checkpoint(path);
+        }
+        app
+    }
+    fn open_sample(&mut self) {
+        self.opening = None;
+        self.local = None;
+        self.open_error = None;
+        self.model = Model::sample();
+    }
+    /// Open another checkpoint while retaining the last coherent scene until promotion.
+    pub fn open_checkpoint(&mut self, path: std::path::PathBuf) {
+        self.open_error = None;
+        self.opening = None;
+        match crate::session::Session::open(path, self.executable.clone()) {
+            Ok(session) => self.opening = Some(session),
+            Err(error) => self.open_error = Some(error),
+        }
+    }
+    /// Fresh local review, without loading or writing saved preferences.
+    #[must_use]
+    pub fn new_local_for_review(
+        cc: &eframe::CreationContext<'_>,
+        checkpoint: std::path::PathBuf,
+        executable: Option<std::path::PathBuf>,
+    ) -> Self {
+        let mut app = Self::initialize(cc, None);
+        app.executable = executable;
+        app.open_checkpoint(checkpoint);
+        app
+    }
+    /// Inspect the actual connected session for maintained native acceptance.
+    pub fn local_for_review(&mut self) -> Option<&mut crate::Session> {
+        self.local.as_mut()
+    }
+    /// An open failure is actionable for both the native status and review helper.
+    #[must_use]
+    pub fn local_error(&self) -> Option<&str> {
+        self.open_error.as_deref()
+    }
+    /// Fresh empty native surface for acceptance of startup state.
+    #[must_use]
+    pub fn new_empty_for_review(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::initialize(cc, None)
+    }
+    fn poll_local(&mut self) {
+        if let Some(local) = &mut self.local {
+            local.poll();
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.poll();
+        }
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(crate::session::Session::ready)
+        {
+            self.local = self.opening.take();
+            self.model = Model::default();
+        } else if self.opening.as_ref().is_some_and(|s| s.disconnected) {
+            self.open_error = self.opening.take().map(|s| s.status);
+            if let Some(error) = &self.open_error {
+                self.diagnostics.push(error.clone());
+            }
+        }
     }
 
     fn initialize(cc: &eframe::CreationContext<'_>, saved: Option<&str>) -> Self {
@@ -222,6 +305,12 @@ impl Workstation {
             open_flyout: None,
             titlebar_movable: None,
             toolbar: toolbar::State::default(),
+            local: None,
+            opening: None,
+            executable: None,
+            open_path: String::new(),
+            open_dialog: false,
+            open_error: None,
         };
         if let Some(text) = saved {
             match settings::decode(text) {
@@ -242,11 +331,18 @@ impl Workstation {
 
     fn dispatch(&mut self, action: menu::Action, ctx: &egui::Context) {
         match action {
-            menu::Action::OpenSample => self.model = Model::default(),
+            menu::Action::OpenCheckpoint => self.open_dialog = true,
+            menu::Action::OpenSample => self.open_sample(),
             menu::Action::CloseWindow | menu::Action::Quit => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            menu::Action::FitView => self.model.fit_pending = true,
+            menu::Action::FitView => {
+                if let Some(local) = &mut self.local {
+                    local.fit_design();
+                } else if self.model.sample {
+                    self.model.fit_pending = true;
+                }
+            }
             menu::Action::ShowPanel(panel) => {
                 if let Err(error) = self.workspace.set_visible(panel, true) {
                     self.diagnostics.push(error.to_string());
@@ -312,6 +408,25 @@ impl eframe::App for Workstation {
     )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_local();
+        if self.local.is_some() || self.opening.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+        if self.open_dialog {
+            let mut open = true;
+            let mut chosen = None;
+            egui::Window::new("Open checkpoint").collapsible(false).resizable(true).default_width(550.0).open(&mut open).show(&ctx,|ui| {
+                ui.label("Checkpoint path");
+                let response = ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.open_path).hint_text("/path/to/design.sckpt"));
+                ui.weak("Uses the companion sc executable. Library paths resolve from the application's launch directory.");
+                if (ui.button("Open").clicked() || response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter))) && !self.open_path.is_empty() {chosen=Some(std::path::PathBuf::from(&self.open_path));}
+            });
+            self.open_dialog = open;
+            if let Some(path) = chosen {
+                self.open_dialog = false;
+                self.open_checkpoint(path);
+            }
+        }
         let mut actions = Vec::new();
         if let Some(native) = self.native_menu.as_mut() {
             menu::sync_native(
@@ -422,7 +537,13 @@ impl eframe::App for Workstation {
                 ui.horizontal_centered(|ui| {
                     let response = menu_trigger(
                         ui,
-                        &format!("{:.0}%", self.model.viewport.scale() * 100.0),
+                        &format!(
+                            "{:.2}%",
+                            self.local
+                                .as_ref()
+                                .map_or(self.model.viewport.scale(), |s| s.viewport.scale())
+                                * 100.0
+                        ),
                         72.0,
                         &tokens,
                     );
@@ -435,22 +556,45 @@ impl eframe::App for Workstation {
                     ui.separator();
                     ui.weak(self.model.tool.label());
                     ui.separator();
-                    ui.weak("Sample fixture");
-                    if self.model.selected_many.len() > 1 {
+                    if let Some(opening) = &self.opening {
+                        ui.weak(&opening.status);
+                    } else if let Some(error) = &self.open_error {
+                        ui.add(egui::Label::new("Open failed · see Diagnostics").truncate())
+                            .on_hover_text(error);
+                    } else if let Some(local) = &self.local {
+                        ui.weak(&local.status);
+                        ui.label(format!("{} selected", local.inspection.selected.len()));
+                    } else if self.model.sample {
+                        ui.weak("Sample fixture");
+                    } else {
+                        ui.weak("No checkpoint open · File > Open checkpoint");
+                    }
+                    if self.local.is_none()
+                        && self.model.sample
+                        && self.model.selected_many.len() > 1
+                    {
                         ui.label(format!(
                             "{} objects selected",
                             self.model.selected_many.len()
                         ));
-                    } else if let Some(name) = self
-                        .model
-                        .selected
-                        .and_then(|id| self.model.fixture.object(id))
-                        .map(|object| object.name.as_str())
+                    } else if self.local.is_none()
+                        && self.model.sample
+                        && let Some(name) = self
+                            .model
+                            .selected
+                            .and_then(|id| self.model.fixture.object(id))
+                            .map(|object| object.name.as_str())
                     {
                         ui.label(name);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some([x, y]) = self.model.pointer {
+                        if let Some(local) = &self.local {
+                            if let Some([x, y]) = local.pointer {
+                                ui.monospace(format!("x {x:.0} DBU · y {y:.0} DBU"));
+                            }
+                        } else if self.model.sample
+                            && let Some([x, y]) = self.model.pointer
+                        {
                             ui.monospace(format!("x {x:.3} µm · y {y:.3} µm"));
                         }
                     });
@@ -528,7 +672,7 @@ impl eframe::App for Workstation {
             self.model.tool = tool;
         }
         if toolbar_output.fit {
-            self.model.fit_pending = true;
+            self.dispatch(menu::Action::FitView, &ctx);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(tokens.app_bar))
@@ -539,6 +683,7 @@ impl eframe::App for Workstation {
                     &mut Panels {
                         model: &mut self.model,
                         diagnostics: &self.diagnostics,
+                        local: self.local.as_mut(),
                     },
                     self.brightness,
                     self.dock_view,
@@ -670,6 +815,7 @@ mod tests {
     #[test]
     fn panel_open_and_theme_change_keep_selection() -> Result<(), String> {
         let mut app = Workstation::from_saved(None);
+        app.open_sample();
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
         app.model.select(Some(sc_render::ObjectId(4)))?;

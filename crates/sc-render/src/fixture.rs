@@ -55,6 +55,14 @@ pub struct Fixture {
 }
 
 impl Fixture {
+    /// Empty startup data, with no sample geometry allocated.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            objects: Vec::new(),
+            background_cells: Vec::new(),
+        }
+    }
     #[must_use]
     #[allow(
         clippy::too_many_lines,

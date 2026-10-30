@@ -1,8 +1,16 @@
-fn main() -> eframe::Result {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let startup = sc_ui::Startup::parse(std::env::args_os().skip(1))?;
+    if startup.help {
+        println!(
+            "SiliconCraft native workstation\nUsage: sc-ui [--checkpoint PATH] [--sc PATH]\nOpen a local checkpoint with the matching companion sc executable."
+        );
+        return Ok(());
+    }
     let options = sc_ui::native_options();
     eframe::run_native(
         "SiliconCraft",
         options,
-        Box::new(|cc| Ok(Box::new(sc_ui::Workstation::new(cc)))),
-    )
+        Box::new(move |cc| Ok(Box::new(sc_ui::Workstation::with_startup(cc, startup)))),
+    )?;
+    Ok(())
 }

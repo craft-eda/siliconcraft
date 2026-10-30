@@ -8,6 +8,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[path = "review/pixels.rs"]
+mod pixels;
+#[path = "review/probe.rs"]
+mod probe;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -91,6 +95,13 @@ struct Review {
     started: Instant,
     capture: Option<CaptureSlot>,
     outcome: Outcome,
+    local: bool,
+    probe: Option<probe::LocalProbe>,
+    input_frame: usize,
+    ready_frames: usize,
+    shutdown: Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>>,
+    outline_check: Option<pixels::OutlineCheck>,
+    capture_metadata: Option<serde_json::Value>,
 }
 
 fn save(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
@@ -112,6 +123,54 @@ fn save(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> 
     writer.finish().map_err(|e| e.to_string())
 }
 
+fn inspect_paint(
+    shape: &egui::Shape,
+    colors: &mut std::collections::BTreeMap<String, usize>,
+    labels: &mut Vec<String>,
+) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+            *colors
+                .entry(format!("{:?}", rect.stroke.color.to_array()))
+                .or_default() += 1;
+        }
+        egui::Shape::Text(text) if ["b0", "f0"].contains(&text.galley.job.text.as_str()) => {
+            labels.push(text.galley.job.text.clone());
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                inspect_paint(shape, colors, labels);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    #[test]
+    fn png_save_preserves_opaque_native_outline_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("outlines.png");
+        let image = egui::ColorImage::new(
+            [2, 1],
+            vec![
+                egui::Color32::from_gray(128),
+                egui::Color32::from_rgb(240, 106, 82),
+            ],
+        );
+        save(&path, &image).unwrap();
+        let decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut bytes = [0; 8];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!(
+            &bytes[..info.buffer_size()],
+            &[128, 128, 128, 255, 240, 106, 82, 255]
+        );
+    }
+}
 impl eframe::App for Review {
     fn persist_egui_memory(&self) -> bool {
         false
@@ -121,11 +180,9 @@ impl eframe::App for Review {
             input.system_theme = Some(theme);
         }
         self.app.raw_input_hook(ctx, input);
-        for event in self
-            .inputs
-            .iter()
-            .filter(|event| event.frame() == self.frames)
-        {
+        for event in self.inputs.iter().filter(|event| {
+            event.frame() == self.input_frame && (!self.local || self.ready_frames > 0)
+        }) {
             if !matches!(event, Input::Text { .. }) {
                 input
                     .events
@@ -134,8 +191,15 @@ impl eframe::App for Review {
             input.events.push(event.event());
         }
         self.frames += 1;
+        if !self.local || self.ready_frames > 0 {
+            self.input_frame += 1;
+        }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one ordered native render/readiness/capture boundary"
+    )]
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.frames == 2 {
@@ -147,10 +211,83 @@ impl eframe::App for Review {
             }
         }
         self.app.ui(ui, frame);
-        if self.frames >= 20
+        let mut source = serde_json::Value::Null;
+        let ready = if self.local {
+            if self.probe.is_none()
+                && let Some(error) = self.app.local_error()
+            {
+                if let Ok(mut outcome) = self.outcome.lock() {
+                    *outcome = Some(Err(error.to_owned()));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if let Some(probe) = &mut self.probe {
+                match probe.poll(&mut self.app) {
+                    Ok(Some(metadata)) => {
+                        source = metadata;
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(error) => {
+                        if let Ok(mut outcome) = self.outcome.lock() {
+                            *outcome = Some(Err(error));
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+                }
+            } else {
+                self.app
+                    .local_for_review()
+                    .is_some_and(|session| session.ready())
+            }
+        } else {
+            true
+        };
+        if ready {
+            self.ready_frames += 1;
+        }
+        if self.ready_frames >= 20
             && self.started.elapsed() >= Duration::from_millis(1500)
             && self.capture.is_none()
         {
+            if let Some(local) = self.app.local_for_review() {
+                if let Ok(mut shutdown) = self.shutdown.lock() {
+                    shutdown.push(local.shutdown_observer());
+                }
+                if self.probe.is_some() {
+                    self.outline_check =
+                        pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok();
+                }
+                source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
+                if let Some(scene) = &local.scene {
+                    source["displayed"]["labels"]=serde_json::json!(scene.records().iter().filter_map(|record| {
+                        if let sc_view::tile::RecordValue::Label(offset)=record.value {Some(serde_json::json!({"text":scene.label(offset),"bounds":record.coordinates}))}else {None}
+                    }).take(20).collect::<Vec<_>>());
+                    source["displayed"]["die_records"] = serde_json::json!(
+                        scene
+                            .records()
+                            .iter()
+                            .filter(|r| r.layer == sc_view::request::LayerKind::Die)
+                            .map(|r| r.coordinates)
+                            .collect::<Vec<_>>()
+                    );
+                }
+                if let Some(layer) = local.canvas_layer {
+                    let mut colors = std::collections::BTreeMap::<String, usize>::new();
+                    let mut labels = Vec::new();
+                    ctx.graphics(|graphics| {
+                        if let Some(paint) = graphics.get(layer) {
+                            for shape in paint.all_entries() {
+                                inspect_paint(&shape.shape, &mut colors, &mut labels);
+                            }
+                        }
+                    });
+                    source["displayed"]["paint"] =
+                        serde_json::json!({"stroke_colors":colors,"source_labels":labels});
+                }
+            }
             let hits = craft_ui::docking::DockArea::<Panel>::hit_rects(
                 &ctx,
                 egui::Id::unique("siliconcraft-workspace"),
@@ -164,7 +301,8 @@ impl eframe::App for Review {
                     .collect::<Vec<_>>()
             });
             windows.sort_by(|a, b| a.0.cmp(&b.0));
-            let metadata = serde_json::json!({ "viewport": ctx.content_rect(), "docking_hits": hits, "windows": windows });
+            let metadata = serde_json::json!({ "viewport": ctx.content_rect(), "docking_hits": hits, "windows": windows, "source":source });
+            self.capture_metadata = Some(metadata.clone());
             let metadata_path = self.path.with_extension("json");
             let metadata_result = File::create(&metadata_path)
                 .map_err(|e| e.to_string())
@@ -187,9 +325,27 @@ impl eframe::App for Review {
             .as_ref()
             .and_then(CaptureSlot::take)
             .map(|result| {
-                result
-                    .map_err(|e| e.to_string())
-                    .and_then(|image| save(&self.path, &image))
+                result.map_err(|e| e.to_string()).and_then(|image| {
+                    save(&self.path, &image)?;
+                    if let Some(check) = self.outline_check {
+                        let evidence = check.measure(&image);
+                        if let Some(metadata) = &mut self.capture_metadata {
+                            metadata["raw_pixels"] =
+                                serde_json::json!({"expectation":check,"evidence":evidence});
+                            let file = File::create(self.path.with_extension("json"))
+                                .map_err(|e| e.to_string())?;
+                            serde_json::to_writer_pretty(file, metadata)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        evidence.verify()?;
+                    } else if self.probe.is_some() {
+                        return Err(
+                            "Native pixel acceptance has no source-projected outline expectation"
+                                .into(),
+                        );
+                    }
+                    Ok(())
+                })
             });
         let result = result.or_else(|| {
             (self.started.elapsed() > Duration::from_secs(30))
@@ -230,9 +386,25 @@ fn review_settings(path: Option<&String>) -> Result<Option<String>, Box<dyn std:
     clippy::disallowed_methods,
     reason = "Wall time bounds the native screenshot deadline; no design data depends on it."
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "native review options preserve the existing positional helper contract"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !(4..=8).contains(&args.len()) {
+    if args.first().is_some_and(|arg| arg == "--verify-existing") {
+        if args.len() != 2 {
+            return Err("Expected --verify-existing CAPTURE.png".into());
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&pixels::verify_existing(std::path::Path::new(
+                &args[1]
+            ))?)?
+        );
+        return Ok(());
+    }
+    if !(4..=12).contains(&args.len()) {
         return Err("Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)".into());
     }
     let path = PathBuf::from(&args[0]);
@@ -288,8 +460,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let system_theme = review_system_theme(args.get(6))?;
     let saved = review_settings(args.get(7))?;
+    let checkpoint = args.get(8).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let executable = args.get(9).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let verify = args.get(10).is_some_and(|s| s == "verify");
+    let empty = args.get(11).is_some_and(|s| s == "empty");
+    let local = checkpoint.is_some();
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let result = Arc::clone(&outcome);
+    let shutdown = Arc::new(Mutex::new(Vec::new()));
+    let shutdown_check = Arc::clone(&shutdown);
     let mut options = sc_ui::native_options();
     options.persistence_path = None;
     options.persist_window = false;
@@ -302,7 +481,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             // No saved settings are read or written by the capture wrapper.
             Ok(Box::new(Review {
-                app: if let Some(saved) = saved.as_deref() {
+                app: if let Some(checkpoint) = checkpoint {
+                    sc_ui::Workstation::new_local_for_review(cc, checkpoint, executable)
+                } else if empty {
+                    sc_ui::Workstation::new_empty_for_review(cc)
+                } else if let Some(saved) = saved.as_deref() {
                     sc_ui::Workstation::new_for_review_with_settings(cc, saved)
                 } else {
                     sc_ui::Workstation::new_for_review(cc)
@@ -316,6 +499,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 started: Instant::now(),
                 capture: None,
                 outcome,
+                local,
+                probe: verify.then(probe::LocalProbe::default),
+                input_frame: 0,
+                ready_frames: 0,
+                shutdown,
+                outline_check: None,
+                capture_metadata: None,
             }))
         }),
     )?;
@@ -324,5 +514,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "Screenshot completion lock poisoned")?
         .take()
         .ok_or("Window closed before screenshot completed")?;
-    result.map_err(Into::into)
+    result?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if shutdown_check
+            .lock()
+            .map_err(|_| "Shutdown observer lock poisoned")?
+            .iter()
+            .all(|done| done.load(std::sync::atomic::Ordering::Acquire))
+        {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(
+                "Managed checkpoint server did not finish background reaping and cleanup".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
