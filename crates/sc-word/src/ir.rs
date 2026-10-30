@@ -112,8 +112,9 @@ thread_local! {
     static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// A column whose reads are counted in a test build, so a loop over the rows of the whole
-/// design shows in `rows_visited` however it is written. It is a plain column otherwise.
+/// A column whose `get` reads are counted in a test build, so a loop over the rows of the
+/// whole design through `get` shows in `rows_visited`; `iter` and `chunk` are not counted.
+/// It is a plain column otherwise.
 #[derive(Clone, Debug)]
 pub(crate) struct Counted<T: Clone>(Column<T>);
 
