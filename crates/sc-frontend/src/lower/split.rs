@@ -10,8 +10,10 @@
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
 //! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
 //! If the bit-level graph still has a cycle, the set is left as it is and
-//! the verifier reports the cycle (`WRD0104`). A cycle through another op (an `add`, a shift, a
-//! register) is not touched. Every walk uses an explicit stack.
+//! the verifier reports the cycle (`WRD0104`). A set may also hold ops that are not bitwise (an
+//! `add`, a comparison, a shift by a variable amount): such an op stays, reads every bit of its
+//! operands, and gets its operands as a `concat` of the bit values. A cycle through a register or
+//! an instance is not touched. Every walk uses an explicit stack.
 
 #![allow(
     clippy::many_single_char_names,
@@ -51,6 +53,24 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
             .is_some_and(|a| ir.op_kind(ir.value_op(*a)) == OpKind::Const),
         _ => false,
     }
+}
+
+/// Whether an op is combinational and not a bitwise op: it reads all bits of its operands to
+/// make each of its results. It stays as it is in a split set, and the bits of its operands
+/// are joined again.
+fn opaque(ir: &WordIr, op: OpId) -> bool {
+    !bitwise(ir, op)
+        && !matches!(
+            ir.op_kind(op),
+            OpKind::Input
+                | OpKind::Output
+                | OpKind::Const
+                | OpKind::DontCare
+                | OpKind::Reg
+                | OpKind::Latch
+                | OpKind::ClockGate
+                | OpKind::Inst
+        )
 }
 
 /// The amount of a shift by a constant, saturated at `u32::MAX`.
@@ -149,6 +169,9 @@ struct BitOps {
     open: BTreeSet<(u32, u32)>,
     /// Every op made, to remove them when the set cannot be split.
     created: Vec<OpId>,
+    /// The opaque ops whose operand bits are being worked out, and those that are done.
+    open_ops: BTreeSet<u32>,
+    done_ops: BTreeSet<u32>,
 }
 
 type Span3 = Option<(String, u32, u32)>;
@@ -180,12 +203,17 @@ impl BitOps {
         &mut self,
         cx: &mut Cx<'_>,
         in_set: &BTreeSet<u32>,
+        opaque_set: &BTreeSet<u32>,
         v0: ValueId,
         j0: u32,
     ) -> Result<Option<ValueId>, Diagnostic> {
         enum Step {
             Enter(ValueId, u32),
             Exit(ValueId, u32),
+            /// The operands of an opaque op are done.
+            ExitOp(OpId),
+            /// The one-bit view of a result of an opaque op.
+            View(ValueId, u32),
         }
         let mut steps = vec![Step::Enter(v0, j0)];
         while let Some(step) = steps.pop() {
@@ -199,6 +227,24 @@ impl BitOps {
                         return Ok(None);
                     }
                     let op = cx.ir.value_op(v);
+                    if opaque_set.contains(&op.raw()) {
+                        // Every bit of every operand is needed once; the op stays.
+                        if self.done_ops.contains(&op.raw()) {
+                            steps.push(Step::View(v, j));
+                        } else if self.open_ops.contains(&op.raw()) {
+                            return Ok(None);
+                        } else {
+                            self.open_ops.insert(op.raw());
+                            steps.push(Step::View(v, j));
+                            steps.push(Step::ExitOp(op));
+                            for a in cx.ir.op_args(op) {
+                                for b in 0..cx.ir.value_width(a) {
+                                    steps.push(Step::Enter(a, b));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if !in_set.contains(&op.raw()) {
                         // A value that is not in the set is a boundary: its bit is a slice.
                         let b = if cx.ir.value_width(v) == 1 {
@@ -263,6 +309,33 @@ impl BitOps {
                         }
                         _ => steps.extend(args.iter().map(|a| Step::Enter(*a, j))),
                     }
+                }
+                Step::ExitOp(op) => {
+                    self.open_ops.remove(&op.raw());
+                    self.done_ops.insert(op.raw());
+                }
+                Step::View(v, j) => {
+                    let key = (v.raw(), j);
+                    if self.memo.contains_key(&key) {
+                        continue;
+                    }
+                    let b = if cx.ir.value_width(v) == 1 {
+                        v
+                    } else {
+                        let sp = span_of(cx, cx.ir.value_op(v));
+                        let b = make(
+                            cx,
+                            OpSpec::Slice {
+                                a: v,
+                                low: j,
+                                width: 1,
+                            },
+                            &sp,
+                        )?;
+                        self.made(cx, b);
+                        b
+                    };
+                    self.memo.insert(key, b);
                 }
                 Step::Exit(v, j) => {
                     let key = (v.raw(), j);
@@ -357,7 +430,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .ir
         .ops_of(cx.m)
         .into_iter()
-        .filter(|o| bitwise(cx.ir, *o))
+        .filter(|o| bitwise(cx.ir, *o) || opaque(cx.ir, *o))
         .collect();
     // The ops are in ID order, so an op finds its index by search.
     let raws: Vec<u32> = ops.iter().map(|o| o.raw()).collect();
@@ -404,8 +477,14 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         }
     }
     for set in sets {
-        let set_ops: Vec<OpId> = set.iter().map(|i| ops[*i]).collect();
+        let all_ops: Vec<OpId> = set.iter().map(|i| ops[*i]).collect();
+        let (set_ops, opaque_ops): (Vec<OpId>, Vec<OpId>) =
+            all_ops.iter().partition(|o| bitwise(cx.ir, **o));
+        if set_ops.is_empty() {
+            continue;
+        }
         let in_set: BTreeSet<u32> = set_ops.iter().map(|o| o.raw()).collect();
+        let opaque_set: BTreeSet<u32> = opaque_ops.iter().map(|o| o.raw()).collect();
         let needed: Vec<ValueId> = set_ops
             .iter()
             .flat_map(|o| cx.ir.op_results(*o))
@@ -416,6 +495,9 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             })
             .map(ValueId::new)
             .collect();
+        if needed.is_empty() && !opaque_ops.is_empty() {
+            continue;
+        }
         if needed.is_empty() {
             // Nothing outside the set reads it: it is dead.
             cx.ir.kill_ops(&set_ops)?;
@@ -453,11 +535,13 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             memo: BTreeMap::new(),
             open: BTreeSet::new(),
             created: Vec::new(),
+            open_ops: BTreeSet::new(),
+            done_ops: BTreeSet::new(),
         };
         let mut split = true;
         'values: for v in &needed {
             for j in 0..cx.ir.value_width(*v) {
-                if bits.bit(cx, &in_set, *v, j)?.is_none() {
+                if bits.bit(cx, &in_set, &opaque_set, *v, j)?.is_none() {
                     split = false;
                     break 'values;
                 }

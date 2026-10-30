@@ -1468,12 +1468,36 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         let kc = int_const(cx, wp, modk(i128::from(s.right) - s.delta), span)?;
         nary(cx, OpKind::Sub, &[kc, t_s], span)?
     };
-    let amt = if s.elem > 1 {
-        let ec = int_const(cx, wp, i128::from(s.elem), span)?;
-        nary(cx, OpKind::Mul, &[off, ec], span)?
-    } else {
-        off
-    };
+    if s.elem > 1 {
+        // Elements wider than a bit: one candidate per start position, chosen by a balanced
+        // `mux` tree on the bits of the offset. A bit of the result then reads the same bit
+        // of each element, so the fields of a struct element stay apart for the cycle check,
+        // which a shift by a computed amount would join.
+        let pw = width(cx, padded);
+        let e_max = (pw - n_w) / s.elem;
+        let mut level = Vec::new();
+        for e in 0..=e_max {
+            level.push(slice(cx, padded, e * s.elem, n_w, span)?);
+        }
+        let mut b = 0;
+        while level.len() > 1 {
+            let bit = slice(cx, off, b, 1, span)?;
+            let mut next = Vec::with_capacity(level.len().div_ceil(2));
+            for pair in level.chunks(2) {
+                next.push(match pair {
+                    [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
+                    [only] => *only,
+                    _ => return Err(range_err(cx, span)),
+                });
+            }
+            level = next;
+            b += 1;
+        }
+        let picked = level[0];
+        let out_of_window = unknown(cx, t, n_w, span)?;
+        return mux(cx, inwin, picked, out_of_window, span);
+    }
+    let amt = off;
     // Inside the window the amount is below the width of the padded value, so its high bits
     // are dropped; outside the window the result is the pad anyway.
     let aw = bit_len(u64::from(width(cx, padded))).max(1);

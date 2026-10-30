@@ -2361,3 +2361,110 @@ fn arithmetic_shift_by_a_constant_splits_exhaustively() {
         }
     }
 }
+
+/// A parent that feeds field `hi` of the output of an instance back into field `hi` of its
+/// input, as a struct port does. The callee's field `hi` is the other field (`x[0]`), or
+/// with `real` the xor of both, which reads `x[1]` and so closes a loop of bits.
+fn field_ring(real: bool) -> Lowered {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let t2 = b.bits(2, false, false);
+    let mut c = b.module("callee");
+    let x = c.input("x", t2);
+    let y = c.output("y", t2);
+    let lo = bit(&mut c, x, 2, 0, false);
+    let hi = if real {
+        let h = bit(&mut c, x, 2, 1, false);
+        c.binary(BinOp::Xor, lo, h)
+    } else {
+        lo
+    };
+    let zero = c.konst(t1, "0");
+    let cat = c.expr(Expr::Concat {
+        items: vec![hi, zero],
+        ty: t2,
+        span: span(),
+    });
+    let ly = c.refv(y);
+    c.assign(ly, cat);
+    let callee = c.done();
+    let mut top = b.module("top");
+    let a = top.input("a", t1);
+    let o = top.output("o", t2);
+    let p = top.var("p", VarKind::Wire, t2);
+    let q = top.var("q", VarKind::Wire, t2);
+    let (rp, rq) = (top.refv(p), top.refv(q));
+    top.inst("u", callee, &[Some(rp), Some(rq)]);
+    let q1 = bit(&mut top, q, 2, 1, false);
+    let ra = top.refv(a);
+    let joined = top.expr(Expr::Concat {
+        items: vec![q1, ra],
+        ty: t2,
+        span: span(),
+    });
+    let lp = top.refv(p);
+    top.assign(lp, joined);
+    copy(&mut top, o, q);
+    top.done();
+    lowered(&b.finish(&[1]))
+}
+
+fn cycle_diags(l: &Lowered) -> Vec<String> {
+    verify(l)
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "WRD0104")
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn fields_of_a_port_through_an_instance_are_no_loop() {
+    let l = field_ring(false);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+}
+
+#[test]
+fn a_field_that_reads_itself_through_an_instance_is_a_loop() {
+    let l = field_ring(true);
+    let d = cycle_diags(&l);
+    assert_eq!(d.len(), 1, "{}", text(&l));
+    assert!(d[0].starts_with("combinational cycle in top: "), "{d:?}");
+}
+
+/// `v = {v[from] + x[0], x[1]}`: a cycle by width through an `add`, which is not a bitwise op.
+/// With `from` 0 bit 1 of `v` reads bit 0, which `x` drives, so no bit depends on itself; with
+/// `from` 1 bit 1 reads itself.
+fn through_add(from: u32) -> Lowered {
+    let ex = simple(&[("x", 2)], &[("y", 2)], &[("v", 2)], |m, vars| {
+        let (x, y, v) = (vars[0], vars[1], vars[2]);
+        let vb = bit(m, v, 2, from, false);
+        let x0 = bit(m, x, 2, 0, false);
+        let sum = m.binary(BinOp::Add, vb, x0);
+        let x1 = bit(m, x, 2, 1, false);
+        let t2 = m.bits(2, false, false);
+        let cat = m.expr(Expr::Concat {
+            items: vec![sum, x1],
+            ty: t2,
+            span: span(),
+        });
+        let lv = m.refv(v);
+        m.assign(lv, cat);
+        copy(m, y, v);
+    });
+    lowered(&ex)
+}
+
+#[test]
+fn a_cycle_by_width_through_an_add_is_split() {
+    let l = through_add(0);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    // The add stays and the value is joined from one-bit pieces.
+    assert!(text(&l).contains("= add "), "{}", text(&l));
+}
+
+#[test]
+fn a_bit_that_reaches_itself_through_an_add_is_a_loop() {
+    let l = through_add(1);
+    assert_eq!(cycle_diags(&l).len(), 1, "{}", text(&l));
+}
