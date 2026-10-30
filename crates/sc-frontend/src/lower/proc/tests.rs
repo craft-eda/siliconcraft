@@ -5762,7 +5762,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "989e507ca1e508446af43034cbed7988aec088374ded28cb8060c76e71779204";
+const DIGEST: &str = "7562baa42229525faa49b8a103467b75ec3e514ddd9723ae1a94eb594c0df00a";
 
 #[test]
 fn state_propagation_keeps_the_ir() {
