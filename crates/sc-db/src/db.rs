@@ -146,7 +146,7 @@ pub struct Db {
     names: Column<Arc<str>>,
     pub(crate) hwm: HighWater,
     last_epoch: u64,
-    /// The epoch at the last step boundary.
+    /// The epoch at the last step or command boundary.
     epoch_base: u64,
     history: Vec<Group>,
     /// Number of groups in `history` that are applied; the rest is the redo tail.
@@ -161,6 +161,24 @@ pub struct Db {
     id: u64,
 }
 
+/// Private recovery owners, transferred only by the opaque command capability.
+pub(crate) struct CommandState {
+    current: Arc<Snapshot>,
+    history: Vec<Group>,
+    applied: usize,
+    history_nested: Vec<(NestedCertificate, NestedCertificate)>,
+    nested: NestedCertificate,
+    names: Column<Arc<str>>,
+    names_bound: Result<usize, AccountingError>,
+    hwm: HighWater,
+    last_epoch: u64,
+    epoch_base: u64,
+    undo_limit: usize,
+    log_len: usize,
+    source: DbSourceIdentity,
+    id: u64,
+}
+
 impl Default for Db {
     fn default() -> Self {
         Self::new()
@@ -168,6 +186,95 @@ impl Default for Db {
 }
 
 impl Db {
+    /// Capture accepted state before executing a serialized command, then set its
+    /// diagnostic epoch base without clearing journal, redo or change log.
+    ///
+    /// Clones full journal owners using ordinary engine allocation. The caller keeps
+    /// one active checkpoint in its serialized command slot and explicitly accepts or
+    /// restores it after command, policy and save completion. See [`crate::CommandCheckpoint`].
+    pub fn begin_command_checkpoint(&mut self) -> crate::CommandCheckpoint {
+        let saved = CommandState {
+            current: Arc::clone(&self.current),
+            history: self.history.clone(),
+            applied: self.applied,
+            history_nested: self.history_nested.clone(),
+            nested: self.nested.clone(),
+            names: self.names.clone(),
+            names_bound: self.names_bound.clone(),
+            hwm: self.hwm,
+            last_epoch: self.last_epoch,
+            epoch_base: self.epoch_base,
+            undo_limit: self.undo_limit,
+            log_len: self.log_len,
+            source: self.source_identity(),
+            id: self.id,
+        };
+        self.epoch_base = self.last_epoch;
+        crate::CommandCheckpoint::new(saved)
+    }
+
+    /// Restore owners only after checked epoch preflight. A refusal leaves both
+    /// the capability and current database unchanged.
+    pub(crate) fn restore_command_state(
+        &mut self,
+        saved: &mut Option<CommandState>,
+    ) -> Result<crate::RollbackIdentity, crate::CommandRollbackError> {
+        use crate::{CommandRollbackError, RollbackIdentity};
+        let state = saved
+            .as_ref()
+            .ok_or(CommandRollbackError::AlreadyResolved)?;
+        let same = state.source.same_db(&self.source_identity())
+            && state.current.design.generation == self.current.design.generation;
+        let last = if same {
+            self.last_epoch
+        } else {
+            state.last_epoch
+        };
+        let recovery = Epoch(
+            last.checked_add(1)
+                .ok_or(CommandRollbackError::EpochExhausted)?,
+        );
+        // This is the only fallible precondition. No owners move before it passes.
+        let Some(state) = saved.take() else {
+            return Err(CommandRollbackError::AlreadyResolved);
+        };
+        if same {
+            debug_assert_eq!(self.id, state.id);
+            self.install_command_state(state, recovery);
+            Ok(RollbackIdentity::SameSource)
+        } else {
+            let mut restored = Self::new();
+            for (i, name) in state.names.iter().enumerate() {
+                let id = restored.interner.intern(name);
+                debug_assert_eq!(id.index(), i);
+            }
+            restored.names = state.names.clone();
+            restored.names_bound.clone_from(&state.names_bound);
+            restored.hwm = state.hwm;
+            restored.install_command_state(state, recovery);
+            *self = restored;
+            Ok(RollbackIdentity::NewSource)
+        }
+    }
+
+    fn install_command_state(&mut self, state: CommandState, recovery: Epoch) {
+        self.history = state.history;
+        self.applied = state.applied;
+        self.history_nested = state.history_nested;
+        self.nested = state.nested;
+        self.epoch_base = state.epoch_base;
+        self.undo_limit = state.undo_limit;
+        self.log_len = state.log_len;
+        self.last_epoch = recovery.0;
+        let mut design = state.current.design.clone();
+        design.names = self.names.clone();
+        self.install_handle(Snapshot {
+            design,
+            epoch: recovery,
+        });
+        self.restart_log();
+    }
+
     /// An empty database at epoch 0.
     #[must_use]
     pub fn new() -> Self {
@@ -352,7 +459,7 @@ impl Db {
         self.restart_log();
     }
 
-    /// `e` counted from the last step boundary, or `None` when `e` is older than it.
+    /// `e` counted from the last step or command boundary, or `None` when older than it.
     #[must_use]
     pub fn step_epoch(&self, e: Epoch) -> Option<Epoch> {
         e.0.checked_sub(self.epoch_base).map(Epoch)
@@ -455,8 +562,8 @@ impl Db {
     ///
     /// `None` when the log does not reach back to `since`: it keeps the last
     /// [`CHANGE_LOG_LEN`] epochs, at most as many as the undo limit; compaction, a step
-    /// boundary and loading a checkpoint start it again; an epoch this database has not
-    /// published yet is not in it.
+    /// boundary, command recovery and loading a checkpoint start it again; an epoch this
+    /// database has not published yet is not in it.
     #[must_use]
     pub fn changes_since(&self, since: Epoch) -> Option<Dirty> {
         if since.0 < self.log_floor || since.0 > self.last_epoch {
@@ -598,6 +705,10 @@ impl Db {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_checkpoint/tests.rs"]
+mod command_checkpoint_tests;
 
 #[cfg(test)]
 mod tests {

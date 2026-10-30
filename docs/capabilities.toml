@@ -21,7 +21,7 @@ need = "One database shared by every engine, with transactions and rollback"
 reference = "odb (OpenDB)"
 status = "done"
 issues = [21]
-note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata; sc-app pages labels, epochs and applied state"
+note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state"
 
 [[capability]]
 area = "Data model and checkpoints"

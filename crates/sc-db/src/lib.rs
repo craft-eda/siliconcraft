@@ -4,6 +4,7 @@
 pub mod accounting;
 pub mod checkpoint;
 pub mod column;
+pub mod command_checkpoint;
 pub mod compact;
 pub mod constraints;
 pub mod csr;
@@ -29,6 +30,7 @@ pub mod txn;
 pub mod uniquify;
 
 pub use column::{Column, ColumnError};
+pub use command_checkpoint::{CommandCheckpoint, CommandRollbackError, RollbackIdentity};
 pub use compact::Remap;
 pub use constraints::Constraints;
 pub use csr::Csr;

@@ -30,3 +30,4 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 5. [Worker processes](/design/platform/worker-processes/): solvers and front ends as separate processes.
 6. [Snapshot retained-size accounting](/design/platform/snapshot-accounting/): bounded accounting of snapshot allocations.
 7. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
+8. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
