@@ -6,16 +6,24 @@
 //! `PROPTEST_RNG_SEED=<number> cargo nextest run --workspace`. Open-ended
 //! exploration belongs in `cargo xtask fuzz`.
 
+use std::path::Path;
+
 use anyhow::Result;
 use clap::CommandFactory;
 
 use crate::{
-    Cli, cache, cmd, conflict, coverage, docs, examples, help_examples, layers, lints,
+    Cli, cache, cmd, conflict, coverage, docs, examples, help_examples, layers, lints, trailers,
     workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
+
+/// The checks of the repository's text: files and commit messages.
+fn repo_text_checks(root: &Path) -> Result<()> {
+    conflict::check(root)?;
+    trailers::check(root)
+}
 
 pub fn run() -> Result<()> {
     let root = workspace_root();
@@ -116,7 +124,7 @@ pub fn run() -> Result<()> {
     layers::check(&root)?;
     coverage::run()?;
     lints::check(&root)?;
-    conflict::check(&root)?;
+    repo_text_checks(&root)?;
     examples::run(&root, false, None)?;
     help_examples::run(&root, false)?;
     docs::run(&root, docs::Action::Build, &Cli::command())?;

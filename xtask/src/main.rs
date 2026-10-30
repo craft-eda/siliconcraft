@@ -37,6 +37,7 @@ mod spef_roundtrip;
 mod sram;
 mod stats;
 mod timing;
+mod trailers;
 
 /// The counting allocator for the memory measurement of `bench timing`; off outside it.
 #[global_allocator]
