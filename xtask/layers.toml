@@ -92,15 +92,7 @@ closed = ["sc-equiv-cert"]
 "sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
-"sc-equiv-search" = [
-  "sc-api",
-  "sc-core",
-  "sc-aiger",
-  "sc-io",
-  "sc-sat",
-  "sc-check",
-  "sc-kernel",
-]
+"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-sat", "sc-check", "sc-kernel"]
 "sc-equiv" = ["sc-api", "sc-worker", "sc-kernel"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
