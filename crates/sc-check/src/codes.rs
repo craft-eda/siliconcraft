@@ -6,6 +6,8 @@ use sc_api::diag::{Code, CodeInfo};
 pub const CHK0001: Code = Code::error("CHK0001");
 /// A self-check is too complex to decide.
 pub const CHK0002: Code = Code::warning("CHK0002");
+/// The counterexample of a difference does not replay.
+pub const CHK0003: Code = Code::error("CHK0003");
 /// A cut point has no partner.
 pub const CHK0101: Code = Code::error("CHK0101");
 /// A module has a combinational loop.
@@ -35,6 +37,15 @@ pub const CODES: &[CodeInfo] = &[
                       found no answer, so the output is undecided: it is neither shown equal nor \
                       shown different. Budgets count conflicts, not time. The message names the \
                       output. Raise the budget to decide it. Severity: warning.",
+    },
+    CodeInfo {
+        code: CHK0003,
+        summary: "self-check counterexample does not replay",
+        explanation: "Before a self-check reports an output as different (`CHK0001`), it \
+                      simulates both circuits on the counterexample. Here the simulation did not \
+                      show the difference, so the check itself is wrong (its encoding or its \
+                      solver), not the circuit, and the check gives no verdict. The message names \
+                      the output. Severity: error.",
     },
     CodeInfo {
         code: CHK0101,

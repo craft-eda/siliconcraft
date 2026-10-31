@@ -23,6 +23,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - Every value that leaves the logic is a cut output: ports, every data, clock, enable and control pin of flops and latches, clock gate clock, gate enable and test enable, the inputs of cells (fixed cells included) and instances, tri-state enable and data. A set control against a reset control on the same pin differs exactly when a control can be active: the solver is asked, and the answer is an assignment, `Equal` or `Undecided`.
 - Points are paired by key, and a point without a partner is `CHK0101`. The key of one comparison kind is used on both sides.
 - Budgets count conflicts, never time. A budget stop is `Undecided`, never `Differs`, and `exhausted` records it.
+- Every `Differs` witness is replayed by simulation on both circuits before it is reported; one that does not replay is `CHK0003` (the check is wrong), never `CHK0001`.
 - Determinism: patterns come from the seed, classes and queries go in topological order, ordered maps only, and the solver is single-threaded. A caller that runs checks in parallel uses one solver and one `Job::child` per task.
 - Induction-based register correspondence is not here. Flops are cut, so a pass that changes registers cannot be checked by this crate.
 

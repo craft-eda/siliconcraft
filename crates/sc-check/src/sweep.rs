@@ -13,9 +13,14 @@
 //!    every 64 of them are simulated as one more word, which splits the classes.
 //! 4. Decide each output pair: simulation first (a differing pattern is a counterexample),
 //!    then the solver.
+//! 5. Replay every counterexample through the simulator on both circuits. One that does not
+//!    show its difference is a fault of the check (`CHK0003`), never a `CHK0001`.
 //!
 //! Only the cones asked about are loaded, and the solver is restarted when it has grown, so
-//! a call costs about the size of its cones and not of the whole check.
+//! a call costs about the size of its cones and not of the whole check. The check is linear
+//! in the size of the job while the cones of single queries stay small. Two costs remain:
+//! every 64 counterexamples the refinement simulates both whole circuits, and after a
+//! restart the cone of a representative in the first circuit is loaded again.
 //!
 //! Simulation classes and SAT sweeping follow Kuehlmann et al. (2002) and Mishchenko et al.
 //! (2005, 2006); see the design page `equivalence`.
@@ -32,7 +37,7 @@ use sc_kernel::Job;
 use sc_sat::{Budget, SatResult, SatSolver};
 
 use crate::cnf::{Encoder, Side};
-use crate::codes::{CHK0001, CHK0002};
+use crate::codes::{CHK0001, CHK0002, CHK0003};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
 use crate::patterns::{Patterns, patterns};
 use crate::sim::{Values, simulate, topo};
@@ -219,8 +224,9 @@ fn control_kind(ir: &BitIr, p: &CutPoint) -> Option<sc_bit::SetReset> {
 /// The solver is restarted, and the cones are loaded again as they are asked for, when it
 /// holds more than this many variables and has answered [`RESTART_CALLS`] calls since its
 /// last restart. A call costs about the size of the loaded clauses, not of its cones, so the
-/// bound keeps the cost of a call near the size of the cones it asks about. Measured on the
-/// jobs of `synth.logic_opt`, see the design page `equivalence`.
+/// bound keeps the cost of a call near the size of the cones it asks about, which keeps the
+/// sweep linear while those cones stay small. A cone is loaded again after each restart.
+/// Measured on the jobs of `synth.logic_opt`, see the design page `equivalence`.
 const RESTART_VARS: u32 = 2_000;
 
 /// The calls a solver answers at least between two restarts, so that cones shared by the
@@ -368,6 +374,57 @@ impl Classes {
     }
 }
 
+/// Replays the counterexample of every `Differs` output on both circuits, 64 at a time.
+/// Output `k` must differ under it, or, when `fire[k]` (a set control against a reset
+/// control), one of its two controls must be active.
+///
+/// # Errors
+/// `CHK0003` for the first output whose counterexample does not show it; the errors of
+/// [`simulate`].
+fn replay(
+    (ira, ma, cut_a): (&BitIr, BModuleId, &Cut),
+    (irb, mb, cut_b): (&BitIr, BModuleId, &Cut),
+    outputs: &[(CutPoint, OutStatus)],
+    fire: &[bool],
+) -> Result<(), Diagnostic> {
+    let shown: Vec<(usize, Vec<bool>)> = outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (_, st))| match st {
+            OutStatus::Differs(cex) => Some((k, cex.iter().map(|c| c.1).collect())),
+            _ => None,
+        })
+        .collect();
+    for chunk in shown.chunks(CEX_BATCH) {
+        let cex: Vec<Vec<bool>> = chunk.iter().map(|c| c.1.clone()).collect();
+        let Some(word) = cex_patterns(&cex, cut_a.inputs.len()) else {
+            continue;
+        };
+        let wa = simulate(ira, ma, cut_a, &word)?;
+        let wb = simulate(irb, mb, cut_b, &word)?;
+        for (bit, (k, _)) in chunk.iter().enumerate() {
+            let bit = u32::try_from(bit).unwrap_or(u32::MAX);
+            let x = wa.bit(cut_a.outputs[*k].1, bit);
+            let y = wb.bit(cut_b.outputs[*k].1, bit);
+            let replays = match (x, y) {
+                (Some(x), Some(y)) if fire[*k] => x || y,
+                (Some(x), Some(y)) => x != y,
+                _ => false,
+            };
+            if !replays {
+                return Err(Diagnostic::new(
+                    CHK0003,
+                    format!(
+                        "the counterexample of output {:?} does not show its difference when                          it is simulated; the check is wrong, not the circuit",
+                        outputs[*k].0
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One word of patterns from up to 64 input assignments, assignment `k` in bit `k`. The bits
 /// after the last assignment are 0, which is an input assignment too.
 fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
@@ -502,6 +559,7 @@ pub fn check_comb(
             .collect()
     };
     let mut outputs = Vec::with_capacity(pairs.outputs.len());
+    let mut fire = Vec::with_capacity(pairs.outputs.len());
     for p in &pairs.outputs {
         let (la, lb) = (p.a.1, p.b.1);
         let kinds_differ = is_control(&p.a.0)
@@ -558,7 +616,9 @@ pub fn check_comb(
             }
         };
         outputs.push((p.a.0, status));
+        fire.push(kinds_differ);
     }
+    replay((ira, ma, &cut_a), (irb, mb, &cut_b), &outputs, &fire)?;
     Ok(CheckReport { outputs, exhausted })
 }
 
@@ -568,4 +628,85 @@ fn first_difference(va: &Values, vb: &Values, la: Lit, lb: Lit, words: u32) -> O
         let d = va.word(la, w)? ^ vb.word(lb, w)?;
         (d != 0).then(|| w * 64 + d.trailing_zeros())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests unwrap")]
+
+    use super::*;
+    use crate::cut::{comb_cut, id_key, pair};
+
+    /// `y` is the AND (or the OR) of `x[0]` and `x[1]`.
+    fn gate(or: bool) -> (BitIr, BModuleId) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("g");
+        let a = ir.add_input(m, "x", 0).unwrap();
+        let b = ir.add_input(m, "x", 1).unwrap();
+        let y = if or {
+            ir.and(m, a.not(), b.not(), None).unwrap().not()
+        } else {
+            ir.and(m, a, b, None).unwrap()
+        };
+        ir.add_output(m, "y", 0, y).unwrap();
+        (ir, m)
+    }
+
+    #[test]
+    fn a_counterexample_that_does_not_replay_is_chk0003() {
+        let (a, b) = (gate(false), gate(true));
+        let pairs = pair(
+            &comb_cut(&a.0, a.1),
+            &comb_cut(&b.0, b.1),
+            &id_key(&a.0),
+            &id_key(&b.0),
+        )
+        .unwrap();
+        let cut = |side: usize| Cut {
+            inputs: pairs
+                .inputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+            outputs: pairs
+                .outputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+        };
+        let (cut_a, cut_b) = (cut(0), cut(1));
+        let point = pairs.outputs[0].a.0;
+        let witness = |bits: [bool; 2]| {
+            vec![(
+                point,
+                OutStatus::Differs(
+                    pairs
+                        .inputs
+                        .iter()
+                        .zip(bits)
+                        .map(|(p, v)| (p.a.0, v))
+                        .collect(),
+                ),
+            )]
+        };
+        let run = |out: &[(CutPoint, OutStatus)], fire: bool| {
+            replay((&a.0, a.1, &cut_a), (&b.0, b.1, &cut_b), out, &[fire])
+        };
+        // AND and OR differ when exactly one input is 1.
+        assert_eq!(run(&witness([true, false]), false), Ok(()));
+        // A corrupted witness: both 0 shows no difference.
+        let err = run(&witness([false, false]), false).unwrap_err();
+        assert_eq!(err.code().as_str(), CHK0003.as_str());
+        assert!(
+            err.message.contains("does not show its difference"),
+            "{}",
+            err.message
+        );
+        // As controls, the witness must make one of them active.
+        assert_eq!(run(&witness([true, false]), true), Ok(()));
+        let err = run(&witness([false, false]), true).unwrap_err();
+        assert_eq!(err.code().as_str(), CHK0003.as_str());
+        // Outputs that are equal are not replayed.
+        assert_eq!(run(&[(point, OutStatus::Equal)], false), Ok(()));
+    }
 }

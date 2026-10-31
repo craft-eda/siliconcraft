@@ -970,3 +970,44 @@ fn complemented_input_literals_are_paired_and_reported_by_point() {
     let pats = sc_check::patterns(o.seed, 16, 1);
     assert!((0..64).all(|p| (0..16).any(|i| pats.bit(i, p))));
 }
+
+#[test]
+fn a_large_check_is_deterministic_at_any_thread_count() {
+    // The restart path: the same report, planted differences and witnesses included.
+    let plant: Vec<usize> = (0..LANES).step_by(16).collect();
+    let a = lanes(LANES, Adder::Ripple, &[]);
+    let b = lanes(LANES, Adder::Sklansky, &plant);
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let r = determinism_check(|| run(&a, &b, &o));
+    let differs = r
+        .outputs
+        .iter()
+        .filter(|o| matches!(o.1, OutStatus::Differs(_)))
+        .count();
+    assert_eq!(differs, plant.len());
+}
+
+#[test]
+fn a_large_check_at_budget_zero_decides_nothing() {
+    // No call gets a conflict, so nothing is merged across the restarts and no output is
+    // proved; none of the outputs is the same literal on both sides (no structural sharing).
+    let a = lanes(LANES, Adder::Ripple, &[]);
+    let b = lanes(LANES, Adder::Sklansky, &[]);
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let r = run(&a, &b, &o);
+    assert!(r.exhausted);
+    assert_eq!(r.outputs.len(), LANES * 9);
+    let key = id_key(&a.0);
+    for (point, st) in &r.outputs {
+        assert_eq!(*st, OutStatus::Undecided, "{}", key(point).unwrap());
+    }
+    let diags = r.diagnostics(&key);
+    assert_eq!(diags.len(), LANES * 9);
+    assert!(diags.iter().all(|d| d.code().as_str() == CHK0002.as_str()));
+}

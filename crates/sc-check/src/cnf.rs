@@ -91,8 +91,13 @@ impl Encoder {
 
     /// Points node `n` of the second circuit at the solver literal `v`, for a node that was
     /// just proved equal to `v`: later cones read `v` instead of the node's own variable.
+    /// The node must be encoded, so [`Encoder::forget`] already drops it.
     pub fn alias(&mut self, n: NodeId, v: sc_sat::Lit) {
-        self.set(Side::B, n, v);
+        debug_assert!(
+            self.var_b[n.raw() as usize].is_some(),
+            "alias of a node not encoded"
+        );
+        self.var_b[n.raw() as usize] = Some(v);
     }
 
     /// The solver literal of `l` of `side`, encoding its cone first. The constant node is a
