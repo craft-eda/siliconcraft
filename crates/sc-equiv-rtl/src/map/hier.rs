@@ -73,6 +73,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SymbolKind", "a loop generate construct, 27.4: one block for each iteration"; "GenerateBlockArray");
     Supported("SymbolKind", "a generate block; a block that is not instantiated is skipped, 27.3"; "GenerateBlock");
     Ignored("SymbolKind", "the loop variable of a generate loop; its value is the parameter of each block"; "Genvar");
+    Ignored("SymbolKind", "a package import: slang has resolved every name it makes visible, 26.3"; "WildcardImport", "ExplicitImport");
     Supported("ExpressionKind", "the assignment of a continuous assignment or an output connection"; "Assignment");
     Supported("ExpressionKind", "the value of the port in an output connection"; "EmptyArgument");
     Supported("ExpressionKind", "a reference to a signal of a generate or block scope of the same body, 23.6"; "HierarchicalValue");
@@ -745,7 +746,8 @@ fn declare_scope<'a>(
                     path.pop();
                 }
             }
-            "Parameter" | "TypeAlias" | "Genvar" | "Iterator" => {}
+            "Parameter" | "TypeAlias" | "Genvar" | "Iterator" | "WildcardImport"
+            | "ExplicitImport" => {}
             "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
                 iface::map_member(bm, m)?;
             }

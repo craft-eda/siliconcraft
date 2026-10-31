@@ -47,7 +47,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125,
-    EQV0135, EQV0139, EQV0140,
+    EQV0135, EQV0139, EQV0140, EQV0157, EQV0158,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -67,6 +67,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("ExpressionKind", "part select, 11.5.1"; "RangeSelect");
     Supported("ExpressionKind", "member of a packed struct or union"; "MemberAccess");
     Supported("ExpressionKind", "$countones, $onehot, $onehot0, $signed, $unsigned"; "Call");
+    Supported("ExpressionKind", "assignment pattern of a packed struct or packed array, 10.9; a constant pattern by its value"; "SimpleAssignmentPattern", "StructuredAssignmentPattern", "ReplicatedAssignmentPattern");
     Supported("ExpressionKind", "size, sign and state conversion, 11.8.2, 11.8.3, 6.24.1"; "Conversion");
     Supported("UnaryOperator", "identity"; "Plus");
     Supported("UnaryOperator", "negation"; "Minus");
@@ -112,9 +113,13 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SystemSubroutine", "at most one 1 bit, an x bit gives x"; "$onehot0");
     Supported("SystemSubroutine", "signed view of the same bits, 11.7"; "$signed");
     Supported("SystemSubroutine", "unsigned view of the same bits, 11.7"; "$unsigned");
+    Supported("SystemSubroutine", "bit width of a type or expression; the constant slang evaluated, 20.6.2"; "$bits");
+    Supported("SystemSubroutine", "ceiling of the base 2 logarithm of a constant; the constant slang evaluated, 20.8.1"; "$clog2");
+    Supported("SystemSubroutine", "array query functions of a fixed type; the constant slang evaluated, 20.7"; "$size", "$high", "$low", "$left", "$right");
     Supported("SymbolKind", "a type: width, sign and state come from it"; "ScalarType", "PredefinedIntegerType", "PackedArrayType", "EnumType", "TypeAlias", "PackedStructType", "PackedUnionType");
     Supported("SymbolKind", "a member of a packed struct or union, by its offset"; "Field");
     Supported("SymbolKind", "a parameter, by its value"; "Parameter");
+    Supported("SymbolKind", "a named constant of an enum type, by its value, 6.19"; "EnumValue");
     Supported("SymbolKind", "a type the model cannot hold, refused with EQV0111"; "FloatingType", "StringType", "QueueType", "DynamicArrayType", "AssociativeArrayType");
 };
 
@@ -693,6 +698,13 @@ impl<'a> ExprCtx<'a> {
             }
             return parse_int(t, ty.target()).map(Named::Const).map_err(one);
         }
+        if sym.kind == "EnumValue" {
+            let Some(Value::Const(t)) = sym.get("value") else {
+                return Err(malformed(sym, "value"));
+            };
+            let ty = self.type_of(n)?;
+            return parse_int(t, ty.target()).map(Named::Const).map_err(one);
+        }
         if n.kind == "HierarchicalValue" {
             return Err(one(Diagnostic::new(
                 EQV0113,
@@ -809,6 +821,9 @@ fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         "MemberAccess" => member_access(ctx, e),
         "Call" => call(ctx, e),
         "Conversion" => conversion(ctx, e),
+        "SimpleAssignmentPattern"
+        | "StructuredAssignmentPattern"
+        | "ReplicatedAssignmentPattern" => pattern(ctx, e),
         "EmptyArgument" => {
             let ty = ctx.type_of(e)?;
             let s = ctx
@@ -1464,6 +1479,26 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     };
     crate::check("SystemSubroutine", name).map_err(one)?;
     let ty = ctx.type_of(e)?;
+    if matches!(
+        name,
+        "$clog2" | "$bits" | "$size" | "$high" | "$low" | "$left" | "$right"
+    ) {
+        // The value is the constant slang evaluated; the arguments (a type for `$bits`) are
+        // not values and are not read.
+        return match e.get("constant") {
+            Some(Value::Const(t)) => {
+                let bits = parse_int(t, ty.target()).map_err(one)?;
+                ctx.constant(bits)
+            }
+            _ => Err(one(Diagnostic::new(
+                EQV0157,
+                format!(
+                    "`{name}` has no constant value from slang at {}; the mapping reads it only as a constant",
+                    where_is(e)
+                ),
+            ))),
+        };
+    }
     let args = list_of(ast, e, "arguments")?;
     let [arg] = args.as_slice() else {
         return Err(unsupported(e, "the call does not have one argument"));
@@ -1493,6 +1528,194 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             "a system function the mapping does not read",
         )),
     }
+}
+
+fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0158,
+        format!(
+            "the assignment pattern at {} is not mapped: {why}",
+            where_is(e)
+        ),
+    ))
+}
+
+/// An assignment pattern of a packed struct or a packed array (IEEE 1800-2023 10.9.1, 10.9.2).
+/// A pattern slang folded to a constant is that constant. Any other is the concatenation of its
+/// members, the first member in the most significant bits (7.2.1, 7.4.1): a member from the
+/// pattern, or from the `default` setter if it has exactly the type of the member's width and
+/// state (a setter slang did not convert is not converted here either).
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one rule: the members of the target, then the setters of the pattern form"
+)]
+fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ast = ctx.ast;
+    let ty = ctx.type_of(e)?;
+    if let Some(Value::Const(t)) = e.get("constant") {
+        let bits = parse_int(t, ty.target()).map_err(one)?;
+        return ctx.constant(bits);
+    }
+    let tid = ctx.resolved_type(e, "type")?;
+    let tnode = ast.node(tid).map_err(one)?;
+    // The width, state and setter of each member, most significant first.
+    let mut slots: Vec<(u32, bool, Option<NodeId>)> = Vec::new();
+    match tnode.kind.as_str() {
+        "PackedStructType" => {
+            let mut fields: Vec<(u32, NodeId, u32, bool)> = Vec::new();
+            if let Some(Value::List(items)) = tnode.get("members") {
+                for it in items {
+                    let Value::Node(id) = it else { continue };
+                    let f = ast.node(*id).map_err(one)?;
+                    if f.kind != "Field" {
+                        continue;
+                    }
+                    let lo = match f.get("bitOffset") {
+                        Some(Value::Num(n)) => {
+                            n.parse::<u32>().map_err(|_| malformed(f, "bitOffset"))?
+                        }
+                        _ => return Err(malformed(f, "bitOffset")),
+                    };
+                    let ft = ctx.type_of(f)?;
+                    fields.push((lo, *id, ft.width, ft.four_state));
+                }
+            }
+            fields.sort_by_key(|f| std::cmp::Reverse(f.0));
+            let mut next = ty.width;
+            for (lo, _, w, _) in &fields {
+                if lo.checked_add(*w) != Some(next) {
+                    return Err(invariant(tnode, "the fields do not tile the struct"));
+                }
+                next = *lo;
+            }
+            if next != 0 {
+                return Err(invariant(tnode, "the fields do not tile the struct"));
+            }
+            slots.extend(fields.iter().map(|(_, id, w, four)| (*w, *four, Some(*id))));
+        }
+        "PackedArrayType" => {
+            let elem = ctx.type_ref(tnode, "elementType", 0)?;
+            let (l, r) = match tnode.get("range") {
+                Some(Value::Str(s)) => parse_range(s).ok_or_else(|| malformed(tnode, "range"))?,
+                _ => return Err(malformed(tnode, "range")),
+            };
+            let count = (i128::from(l) - i128::from(r)).unsigned_abs() + 1;
+            if count.checked_mul(u128::from(elem.width)) != Some(u128::from(ty.width)) {
+                return Err(invariant(tnode, "the elements do not tile the array"));
+            }
+            for _ in 0..count {
+                slots.push((elem.width, elem.four_state, None));
+            }
+        }
+        "PackedUnionType" => return Err(no_pattern(e, "the target is a packed union")),
+        _ => {
+            return Err(no_pattern(
+                e,
+                "the target is not a packed struct or a packed array",
+            ));
+        }
+    }
+    let mut setters: Vec<Option<&Node>> = vec![None; slots.len()];
+    let mut default: Option<&Node> = None;
+    match e.kind.as_str() {
+        "SimpleAssignmentPattern" => {
+            let els = list_of(ast, e, "elements")?;
+            if els.len() != slots.len() {
+                return Err(no_pattern(
+                    e,
+                    "the number of elements is not the number of members",
+                ));
+            }
+            for (i, x) in els.into_iter().enumerate() {
+                setters[i] = Some(x);
+            }
+        }
+        "ReplicatedAssignmentPattern" => {
+            let count_node = child(ast, e, "count")?;
+            let Some(count) = ctx.const_index(count_node, "the count of a replicated pattern")?
+            else {
+                return Err(no_pattern(e, "the count is x or too large"));
+            };
+            let els = list_of(ast, e, "elements")?;
+            let total = usize::try_from(count)
+                .ok()
+                .and_then(|c| c.checked_mul(els.len()));
+            if total != Some(slots.len()) || els.is_empty() {
+                return Err(no_pattern(
+                    e,
+                    "the replicated elements are not as many as the members",
+                ));
+            }
+            for (i, slot) in setters.iter_mut().enumerate() {
+                *slot = Some(els[i % els.len()]);
+            }
+        }
+        _ => {
+            if e.get("typeSetters").is_some() || e.get("indexSetters").is_some() {
+                return Err(no_pattern(e, "a type or index setter is not mapped"));
+            }
+            if let Some(Value::List(items)) = e.get("memberSetters") {
+                for it in items {
+                    let Value::Obj(o) = it else {
+                        return Err(malformed(e, "memberSetters"));
+                    };
+                    let mut member = None;
+                    let mut expr = None;
+                    for (k, v) in o {
+                        match (k.as_str(), v) {
+                            ("member", Value::Link(l)) => {
+                                member = Some(ast.target(l).map_err(one)?);
+                            }
+                            ("expr", Value::Node(id)) => expr = Some(*id),
+                            _ => {}
+                        }
+                    }
+                    let (Some(m), Some(x)) = (member, expr) else {
+                        return Err(malformed(e, "memberSetters"));
+                    };
+                    let Some(i) = slots.iter().position(|s| s.2 == Some(m)) else {
+                        return Err(no_pattern(e, "a setter names a member of another type"));
+                    };
+                    if setters[i].is_some() {
+                        return Err(no_pattern(e, "a member has two setters"));
+                    }
+                    setters[i] = Some(ast.node(x).map_err(one)?);
+                }
+            }
+            if e.get("defaultSetter").is_some() {
+                default = Some(child(ast, e, "defaultSetter")?);
+            }
+        }
+    }
+    let mut parts = Vec::with_capacity(slots.len());
+    for (i, (w, four, _)) in slots.iter().enumerate() {
+        let sig = if let Some(x) = setters[i] {
+            let s = map_expr(ctx, x)?;
+            ctx.expect_width(x, s, *w, "the member")?
+        } else if let Some(d) = default {
+            let dt = ctx.type_of(d)?;
+            if dt.width != *w || (dt.four_state && !*four) {
+                return Err(no_pattern(
+                    e,
+                    "the default setter is not of the width and state of a member it covers",
+                ));
+            }
+            map_expr(ctx, d)?
+        } else {
+            return Err(no_pattern(
+                e,
+                "a member has no setter and there is no default",
+            ));
+        };
+        parts.push(sig);
+    }
+    let out = match parts.as_slice() {
+        [] => return Err(invariant(e, "an empty pattern")),
+        [one] => *one,
+        _ => ctx.emit(Op::Concat, &parts, ty.width)?,
+    };
+    ctx.expect_width(e, out, ty.width, "the pattern")
 }
 
 /// The number of 1 bits of `a` as an unsigned signal: a balanced adder tree, `w - 1` adders.

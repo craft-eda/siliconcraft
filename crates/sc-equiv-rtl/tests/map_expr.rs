@@ -23,7 +23,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140,
+    EQV0139, EQV0140, EQV0157, EQV0158,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
@@ -1079,4 +1079,114 @@ fn a_two_state_typed_division_needs_a_nonzero_constant_divisor() {
         assert!(is(d, &EQV0140), "{out}: {d:?}");
     }
     expect(&h, "d_const", &[("ba", 100)], 33);
+}
+
+const INS: &[(&str, u128)] = &[
+    ("a", 0xA),
+    ("b", 0x3),
+    ("c", 0x1),
+    ("d", 0x2),
+    ("f", 1),
+    ("e", 6),
+];
+
+#[test]
+fn enum_values_are_their_constants() {
+    let h = run("expr_const");
+    expect(&h, "o_enum", INS, 5);
+    expect(&h, "o_pkg", INS, 6);
+    // the enum of base type int: -2 as 8 bits
+    expect(&h, "o_ie", INS, 0xFE);
+    // a comparison against an enum value reads the value, not the position
+    expect(&h, "o_cmp", INS, 1);
+    expect(&h, "o_cmp", &[("e", 5)], 0);
+}
+
+#[test]
+fn constant_system_calls_are_the_values_slang_evaluated() {
+    let h = run("expr_const");
+    expect(&h, "o_clog2", INS, 5);
+    expect(&h, "o_bits", INS, 8);
+    expect(&h, "o_bitsv", INS, 4);
+    expect(&h, "o_size", INS, 4);
+    expect(&h, "o_high", INS, 3);
+    expect(&h, "o_low", INS, 0);
+}
+
+#[test]
+fn a_constant_call_without_a_value_is_eqv0157() {
+    let mut v: J = serde_json::from_slice(&augmented("expr_const", &Aug::full())).unwrap();
+    let a = assignment_of(&mut v, "o_clog2").unwrap();
+    let call = &mut a["right"]["operand"];
+    assert_eq!(call["subroutine"], "$clog2");
+    call.as_object_mut().unwrap().remove("constant");
+    let h = run_bytes("expr_const", &serde_json::to_vec(&v).unwrap());
+    let d = h.err("o_clog2");
+    assert!(is(d, &EQV0157), "{d:?}");
+    assert!(d[0].message.contains("$clog2"), "{d:?}");
+}
+
+#[test]
+fn assignment_patterns_of_packed_targets_concatenate_their_members() {
+    let h = run("expr_const");
+    // '{hi: a, lo: b}, '{a, b}, and '{hi: a, default: b}
+    for out in ["o_named", "o_pos", "o_def"] {
+        expect(&h, out, INS, 0xA3);
+    }
+    // members by name, not by position
+    expect(&h, "o_swap", INS, 0x3A);
+    // {f, g, h}: f=1, g=a[2:0]=010, h=b=0011
+    expect(&h, "o_mixed", INS, 0b1010_0011);
+    // a constant pattern is its constant
+    expect(&h, "o_const_def", INS, 0x55);
+    // packed array of 2-bit elements, first element in the top bits
+    expect(&h, "o_pa", INS, 0b10_11_01_10);
+    expect(&h, "o_pa_def", INS, 0b10_10_10_10);
+    expect(&h, "o_pa_rep", INS, 0b10_10_10_10);
+    // two elements repeated: the elements alternate
+    expect(&h, "o_pa_rep2", INS, 0b10_11_10_11);
+}
+
+#[test]
+fn a_default_that_needs_a_conversion_is_eqv0158() {
+    let h = run("expr_const");
+    let d = h.err("o_def_wide");
+    assert!(is(d, &EQV0158), "{d:?}");
+    assert!(d[0].message.contains("default"), "{d:?}");
+    // a four-state default into a two-state member would need a state conversion
+    let d = h.err("o_def_two");
+    assert!(is(d, &EQV0158), "{d:?}");
+}
+
+#[test]
+fn an_unsupported_pattern_form_is_eqv0158() {
+    let mut v: J = serde_json::from_slice(&augmented("expr_const", &Aug::full())).unwrap();
+    // a pattern with fewer elements than members
+    let a = assignment_of(&mut v, "o_pos").unwrap();
+    a["right"]["elements"].as_array_mut().unwrap().pop();
+    // a member with no setter and no default
+    let a = assignment_of(&mut v, "o_named").unwrap();
+    a["right"]["memberSetters"].as_array_mut().unwrap().pop();
+    let h = run_bytes("expr_const", &serde_json::to_vec(&v).unwrap());
+    for out in ["o_pos", "o_named"] {
+        let d = h.err(out);
+        assert!(is(d, &EQV0158), "{out}: {d:?}");
+    }
+}
+
+#[test]
+fn the_pattern_and_enum_rows_are_supported() {
+    for (c, n) in [
+        ("ExpressionKind", "StructuredAssignmentPattern"),
+        ("ExpressionKind", "SimpleAssignmentPattern"),
+        ("ExpressionKind", "ReplicatedAssignmentPattern"),
+        ("SymbolKind", "EnumValue"),
+        ("SystemSubroutine", "$clog2"),
+        ("SystemSubroutine", "$bits"),
+    ] {
+        assert!(
+            SUPPORTED.iter().any(|r| r.context == c && r.name == n),
+            "{c}::{n}"
+        );
+    }
 }

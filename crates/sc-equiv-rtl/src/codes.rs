@@ -112,6 +112,10 @@ pub const EQV0154: Code = Code::error("EQV0154");
 pub const EQV0155: Code = Code::error("EQV0155");
 /// A variable is written by blocking and nonblocking assignments in one block.
 pub const EQV0156: Code = Code::error("EQV0156");
+/// A constant system function has no constant value from slang.
+pub const EQV0157: Code = Code::error("EQV0157");
+/// An assignment pattern form the mapping does not read.
+pub const EQV0158: Code = Code::error("EQV0158");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -588,6 +592,27 @@ pub const CODES: &[CodeInfo] = &[
                       nonblocking assignment. IEEE 1364.1-2002 does not allow this for \
                       synthesis, and the order of the two effects is not defined by a \
                       single rule the mapping can apply. Use one kind for each variable. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0157,
+        summary: "constant system function without a constant value",
+        explanation: "A call of `$clog2`, `$bits`, `$size`, `$high`, `$low`, `$left` or \
+                      `$right` has no constant value in the slang output, for example a \
+                      `$clog2` of a variable in a function body. The mapping reads these \
+                      functions only as the constant slang evaluated and does not compute \
+                      them. Use a constant argument or a parameter. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0158,
+        summary: "assignment pattern not mapped",
+        explanation: "An assignment pattern is not a constant and is not of a form the \
+                      mapping reads: its target is a packed union or not a packed struct \
+                      or packed array, it has a type or index setter, a member has two \
+                      setters or none and no default, the number of elements is not the \
+                      number of members, or a `default` setter is not of the width and \
+                      state of a member it covers (the mapping does not convert it). \
+                      Write the members out or give the default the member type. \
                       Severity: error.",
     },
 ];
