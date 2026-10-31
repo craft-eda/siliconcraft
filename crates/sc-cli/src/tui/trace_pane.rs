@@ -32,7 +32,7 @@ impl TraceSink {
     fn push(&self, bytes: &[u8]) {
         let text: String = String::from_utf8_lossy(bytes)
             .chars()
-            .filter(|c| !c.is_control())
+            .filter(|c| !crate::plain::is_hidden(*c))
             .take(MAX_LINE_CHARS)
             .collect();
         let mut ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);

@@ -15,7 +15,8 @@ use sc_api::event::StepStatus;
 use super::shimmer::{animated_dot, shimmer_spans, static_dot, truecolor_from};
 use super::terminal::Frame;
 use crate::plain::{
-    SEP, clock_text, duration_text, fmt_value, history_text, metric_label, metric_text,
+    SEP, clean, clock_text, duration_text, fmt_column, fmt_value, history_text, metric_label,
+    metric_text, metric_unit,
 };
 use crate::view::{HistoryItem, IterRow, PhaseRow, PhaseState, RunningStep, View};
 
@@ -24,7 +25,10 @@ const BAR_WIDTH: usize = 20;
 /// The most rows of the live area.
 pub const MAX_LIVE_ROWS: u16 = 24;
 /// The most metric columns of the iteration table.
-const MAX_COLUMNS: usize = 4;
+const MAX_COLUMNS: usize = 6;
+/// The smallest area that gets the box.
+const MIN_BOX_HEIGHT: usize = 4;
+const MIN_BOX_WIDTH: usize = 12;
 const SPARK: [char; 8] = [
     '\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}', '\u{2588}',
 ];
@@ -80,17 +84,18 @@ fn dot(now_ms: u64, motion: Motion) -> Span<'static> {
 }
 
 /// The bar of `done` out of `total` in `width` columns. An unknown total (0) is an empty
-/// bar.
+/// bar; a `done` past `total` is a full one.
 fn bar(done: u64, total: u64, width: usize) -> String {
     let filled = if total == 0 {
         0
     } else {
-        let w = u128::from(done.min(total)) * width as u128 / u128::from(total);
-        usize::try_from(w).unwrap_or(width)
+        // `done.min(total)` keeps the quotient at most `width`; u128 holds the product.
+        let part = u128::from(done.min(total)) * width as u128 / u128::from(total);
+        usize::try_from(part).unwrap_or(width)
     };
-    let mut s = "\u{2588}".repeat(filled);
-    s.push_str(&"\u{2591}".repeat(width - filled));
-    s
+    let mut text = "\u{2588}".repeat(filled);
+    text.push_str(&"\u{2591}".repeat(width - filled));
+    text
 }
 
 fn sparkline(values: &[f64]) -> String {
@@ -113,10 +118,41 @@ fn sparkline(values: &[f64]) -> String {
         .collect()
 }
 
+/// `line` cut to `width` columns.
+fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
+    let mut left = width;
+    let mut spans = Vec::new();
+    for span in line.spans {
+        if left == 0 {
+            break;
+        }
+        let n = span.content.chars().count();
+        if n <= left {
+            left -= n;
+            spans.push(span);
+        } else {
+            let cut: String = span.content.chars().take(left).collect();
+            spans.push(Span::styled(cut, span.style));
+            left = 0;
+        }
+    }
+    Line::from(spans)
+}
+
+/// `line` cut or padded with spaces to exactly `width` columns.
+fn pad_line(line: Line<'static>, width: usize) -> Line<'static> {
+    let mut line = clip_line(line, width);
+    let have = line.width();
+    if have < width {
+        line.spans.push(Span::raw(" ".repeat(width - have)));
+    }
+    line
+}
+
 fn head_line(r: &RunningStep, now_ms: u64) -> Vec<Span<'static>> {
-    let mut spans = vec![Span::styled(r.step.clone(), bold())];
+    let mut spans = vec![Span::styled(clean(&r.step), bold())];
     if r.command != r.step {
-        spans.push(Span::styled(format!("{SEP}{}", r.command), dim()));
+        spans.push(Span::styled(format!("{SEP}{}", clean(&r.command)), dim()));
     }
     spans.push(Span::styled(
         format!("{SEP}{}", clock_text(now_ms.saturating_sub(r.began_ms))),
@@ -150,7 +186,11 @@ fn values_span(v: &View, r: &RunningStep) -> Option<Span<'static>> {
     if st.step != r.step || st.values.is_empty() {
         return None;
     }
-    let text: Vec<String> = st.values.iter().map(|(n, x)| metric_text(n, *x)).collect();
+    let text: Vec<String> = st
+        .values
+        .iter()
+        .map(|(n, x)| metric_text(n, *x, Some(&r.command)))
+        .collect();
     Some(Span::raw(format!("{SEP}{}", text.join(SEP))))
 }
 
@@ -162,8 +202,8 @@ fn phase_line(
     now_ms: u64,
     motion: Motion,
 ) -> Line<'static> {
-    let indent = " ".repeat(2 * row.path.len());
-    let name = row.path.last().cloned().unwrap_or_default();
+    let indent = " ".repeat(2 * row.path.len().saturating_sub(1));
+    let name = clean(row.path.last().map_or("", String::as_str));
     let mut spans = vec![Span::raw(indent)];
     match row.state {
         PhaseState::Done => {
@@ -199,99 +239,227 @@ fn phase_line(
     Line::from(spans)
 }
 
-fn iteration_lines(rows: &[IterRow]) -> Vec<Line<'static>> {
-    if rows.is_empty() {
-        return Vec::new();
+/// The iteration table: a header, one row per iteration and up to two sparklines.
+struct IterTable {
+    header: Line<'static>,
+    rows: Vec<Line<'static>>,
+    sparks: Vec<Line<'static>>,
+}
+
+impl IterTable {
+    fn len(&self) -> usize {
+        1 + self.rows.len() + self.sparks.len()
     }
-    let mut names: Vec<&str> = Vec::new();
+
+    /// The first `count` lines that matter: the header, the newest rows, then sparklines.
+    fn take(self, count: usize) -> Vec<Line<'static>> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let body = self.rows.len();
+        let mut out = vec![self.header];
+        let room = count - 1;
+        if room >= body {
+            out.extend(self.rows);
+            out.extend(self.sparks.into_iter().take(room - body));
+        } else {
+            out.extend(self.rows.into_iter().skip(body - room));
+        }
+        out
+    }
+}
+
+/// The columns: `order` first (the command's summary metrics, in the order of its meta),
+/// then the names in the order they came; at most [`MAX_COLUMNS`].
+fn iteration_table(rows: &[IterRow], order: &[String], command: &str) -> Option<IterTable> {
+    if rows.is_empty() {
+        return None;
+    }
+    let seen = |name: &str| rows.iter().any(|r| r.values.iter().any(|(m, _)| m == name));
+    let mut names: Vec<&str> = order
+        .iter()
+        .map(String::as_str)
+        .filter(|n| seen(n))
+        .collect();
     for row in rows {
-        for (n, _) in &row.values {
-            if names.len() < MAX_COLUMNS && !names.contains(&n.as_str()) {
-                names.push(n);
+        for (name, _) in &row.values {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
             }
         }
     }
-    let cell = |row: &IterRow, n: &str| {
-        row.values
-            .iter()
-            .find(|(m, _)| m == n)
-            .map_or_else(|| "-".to_owned(), |(_, x)| fmt_value(*x))
-    };
-    let widths: Vec<usize> = names
+    names.truncate(MAX_COLUMNS);
+    let columns: Vec<Vec<String>> = names
         .iter()
-        .map(|n| {
-            rows.iter()
-                .map(|r| cell(r, n).chars().count())
-                .chain([metric_label(n).chars().count()])
+        .map(|name| {
+            let values: Vec<Option<f64>> = rows
+                .iter()
+                .map(|r| r.values.iter().find(|(m, _)| m == name).map(|(_, x)| *x))
+                .collect();
+            fmt_column(&values)
+        })
+        .collect();
+    let labels: Vec<String> = names
+        .iter()
+        .map(|name| metric_label(name, Some(command)))
+        .collect();
+    let heads: Vec<String> = names
+        .iter()
+        .zip(&labels)
+        .map(|(name, label)| match metric_unit(name) {
+            Some(unit) => format!("{label} {unit}"),
+            None => label.clone(),
+        })
+        .collect();
+    let widths: Vec<usize> = heads
+        .iter()
+        .zip(&columns)
+        .map(|(head, cells)| {
+            cells
+                .iter()
+                .map(|c| c.chars().count())
+                .chain([head.chars().count()])
                 .max()
                 .unwrap_or(0)
         })
         .collect();
-    let mut out = Vec::new();
-    let mut head = format!("  {:>4}", "iter");
-    for (n, w) in names.iter().zip(&widths) {
-        let _ = write!(head, "  {:>w$}", metric_label(n));
+    let mut head = format!("{:>4}", "iter");
+    for (text, w) in heads.iter().zip(&widths) {
+        let _ = write!(head, "  {text:>w$}");
     }
-    out.push(Line::styled(head, dim()));
-    for row in rows {
-        let mut text = format!("  {:>4}", row.iter);
-        for (n, w) in names.iter().zip(&widths) {
-            let _ = write!(text, "  {:>w$}", cell(row, n));
-        }
-        out.push(Line::raw(text));
-    }
-    if rows.len() >= 2
-        && let Some(first) = names.first()
-    {
-        let series: Vec<f64> = rows
-            .iter()
-            .filter_map(|r| r.values.iter().find(|(m, _)| m == first).map(|(_, x)| *x))
-            .collect();
-        if series.len() >= 2 {
-            out.push(Line::from(vec![
-                Span::styled(format!("  {} ", metric_label(first)), dim()),
-                Span::raw(sparkline(&series)),
-            ]));
-        }
-    }
-    out
+    let lines = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut text = format!("{:>4}", row.iter);
+            for (cells, w) in columns.iter().zip(&widths) {
+                let _ = write!(text, "  {:>w$}", cells[i]);
+            }
+            Line::raw(text)
+        })
+        .collect();
+    let sparks = names
+        .iter()
+        .zip(&labels)
+        .take(2)
+        .filter_map(|(name, label)| {
+            let series: Vec<f64> = rows
+                .iter()
+                .filter_map(|r| r.values.iter().find(|(m, _)| m == name).map(|(_, x)| *x))
+                .collect();
+            (series.len() >= 2).then(|| {
+                Line::from(vec![
+                    Span::styled(format!("{label} "), dim()),
+                    Span::raw(sparkline(&series)),
+                ])
+            })
+        })
+        .collect();
+    Some(IterTable {
+        header: Line::from(Span::styled(head, dim())),
+        rows: lines,
+        sparks,
+    })
 }
 
-/// The rows of the live area for at most `height` rows.
-fn live_lines(v: &View, now_ms: u64, motion: Motion, height: usize) -> Vec<Line<'static>> {
+/// Splits `rest` rows between the phases and the iteration table. The table keeps at least
+/// half of them (or all it has, if that is less); the phases take what they need of the
+/// remainder; the table gets what the phases leave.
+fn split_rows(rest: usize, phases: usize, table: usize) -> (usize, usize) {
+    let table_min = table.min(rest / 2);
+    let phase_rows = phases.min(rest - table_min);
+    (phase_rows, table.min(rest - phase_rows))
+}
+
+fn box_edge(left: char, right: char, width: usize) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(
+            "{left}{}{right}",
+            "\u{2500}".repeat(width.saturating_sub(2))
+        ),
+        dim(),
+    ))
+}
+
+fn box_row(line: Line<'static>, inner: usize) -> Line<'static> {
+    let mut spans = vec![Span::styled("\u{2502} ", dim())];
+    spans.extend(pad_line(line, inner).spans);
+    spans.push(Span::styled(" \u{2502}", dim()));
+    Line::from(spans)
+}
+
+/// The top edge of the box with the title in it: `╭─ title ───╮`.
+fn box_top(title: Line<'static>, width: usize) -> Line<'static> {
+    let title = clip_line(title, width - 5);
+    let fill = width - 5 - title.width();
+    let mut spans = vec![Span::styled("\u{256d}\u{2500} ", dim())];
+    spans.extend(title.spans);
+    spans.push(Span::styled(
+        format!(" {}\u{256e}", "\u{2500}".repeat(fill)),
+        dim(),
+    ));
+    Line::from(spans)
+}
+
+/// The rows of the live area for an area of `width` by `height`: a rounded box with the step
+/// in its top edge when there is room, else the bare rows.
+fn live_lines(
+    v: &View,
+    now_ms: u64,
+    motion: Motion,
+    width: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
     let Some(r) = v.running() else {
         return Vec::new();
     };
-    if height == 0 {
+    if height == 0 || width == 0 {
         return Vec::new();
     }
-    let mut head = Vec::new();
+    let boxed = height >= MIN_BOX_HEIGHT && width >= MIN_BOX_WIDTH;
+    let title = head_line(r, now_ms);
+    let order: Vec<String> = if v.status().step == r.step {
+        v.status().values.iter().map(|(n, _)| n.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let table = iteration_table(
+        &r.iterations.iter().cloned().collect::<Vec<_>>(),
+        &order,
+        &r.command,
+    );
+
+    let mut rows_left = if boxed { height - 2 } else { height - 1 };
+    let mut inner = Vec::new();
+    let mut head = Line::from(title.clone());
     if r.phases.is_empty() {
-        head.push(dot(now_ms, motion));
-        head.push(Span::raw(" "));
+        let mut spans = vec![dot(now_ms, motion), Span::raw(" ")];
+        if boxed {
+            spans.push(Span::raw(clean(&r.command)));
+        } else {
+            spans.extend(title.clone());
+        }
+        spans.extend(progress_spans(r));
+        spans.extend(values_span(v, r));
+        if boxed {
+            inner.push(Line::from(spans));
+            rows_left = rows_left.saturating_sub(1);
+        } else {
+            head = Line::from(spans);
+        }
     }
-    head.extend(head_line(r, now_ms));
-    if r.phases.is_empty() {
-        head.extend(progress_spans(r));
-        head.extend(values_span(v, r));
-    }
-    let mut out = vec![Line::from(head)];
-    let rest = height - 1;
-    let iters = iteration_lines(&r.iterations.iter().cloned().collect::<Vec<_>>());
-    let n = r.phases.len();
-    let phase_rows = n.min(rest.max(rest.saturating_sub(iters.len())).max(rest / 2));
-    let at = r
-        .phases
-        .iter()
-        .position(|p| p.state == PhaseState::Running)
-        .unwrap_or(0);
-    let start = (at + 1).saturating_sub(phase_rows);
+    let (phase_rows, table_rows) = split_rows(
+        rows_left,
+        r.phases.len(),
+        table.as_ref().map_or(0, IterTable::len),
+    );
     let last_running = r
         .phases
         .iter()
         .rposition(|p| p.state == PhaseState::Running);
+    let start = (last_running.unwrap_or(0) + 1).saturating_sub(phase_rows);
     for (i, row) in r.phases.iter().enumerate().skip(start).take(phase_rows) {
-        out.push(phase_line(
+        inner.push(phase_line(
             row,
             Some(i) == last_running,
             r,
@@ -300,37 +468,47 @@ fn live_lines(v: &View, now_ms: u64, motion: Motion, height: usize) -> Vec<Line<
             motion,
         ));
     }
-    let left = rest - phase_rows;
-    if left > 0 && !iters.is_empty() {
-        if iters.len() <= left {
-            out.extend(iters);
-        } else {
-            // The header, then the newest rows.
-            let mut it = iters.into_iter();
-            out.extend(it.next());
-            let body: Vec<_> = it.collect();
-            let take = left - 1;
-            out.extend(body[body.len().saturating_sub(take)..].iter().cloned());
-        }
+    if let Some(table) = table {
+        inner.extend(table.take(table_rows));
     }
-    out
+
+    if boxed {
+        let mut out = vec![box_top(Line::from(title), width)];
+        out.extend(inner.into_iter().map(|l| box_row(l, width - 4)));
+        out.push(box_edge('\u{2570}', '\u{256f}', width));
+        out
+    } else {
+        let mut out = vec![clip_line(head, width)];
+        out.extend(inner.into_iter().map(|mut l| {
+            l.spans.insert(0, Span::raw("  "));
+            clip_line(l, width)
+        }));
+        out
+    }
 }
 
 /// The rows the live area wants now (0 when no step runs).
 #[must_use]
 pub fn live_height(v: &View) -> u16 {
-    let n = live_lines(v, 0, Motion::Reduced, usize::from(MAX_LIVE_ROWS)).len();
+    let n = live_lines(v, 0, Motion::Reduced, 1_000, usize::from(MAX_LIVE_ROWS)).len();
     u16::try_from(n).unwrap_or(MAX_LIVE_ROWS)
 }
 
-/// Draws the running step: its phases, bar, newest values, iteration rows and sparkline.
-/// What does not fit is left out (a phase window around the running phase; the newest
-/// iteration rows); each row is cut at the right edge.
+/// Draws the running step in a rounded box: its phases, bar, newest values, iteration table
+/// and sparklines. What does not fit is left out (a phase window around the running phase;
+/// the newest iteration rows); each row is cut at the right edge. An area under four rows or
+/// twelve columns gets the rows without the box.
 pub fn draw_live(f: &mut Frame, area: Rect, v: &View, now_ms: u64, motion: Motion) {
     if area.is_empty() {
         return;
     }
-    let lines = live_lines(v, now_ms, motion, usize::from(area.height));
+    let lines = live_lines(
+        v,
+        now_ms,
+        motion,
+        usize::from(area.width),
+        usize::from(area.height),
+    );
     f.render_widget(Paragraph::new(lines), area);
 }
 
@@ -358,15 +536,23 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
         Some(r) if r.step == st.step => now_ms.saturating_sub(r.began_ms),
         _ => st.elapsed_ms,
     };
+    let command = v
+        .running()
+        .filter(|r| r.step == st.step)
+        .map(|r| r.command.as_str());
     let sep = || Span::styled(" \u{b7} ", dim());
     let mut spans = vec![
         Span::raw(format!("{}/{} ", st.k, st.n)),
-        Span::styled(st.step.clone(), bold()),
+        Span::styled(clean(&st.step), bold()),
         sep(),
         Span::raw(clock_text(elapsed)),
     ];
     if with_values && !st.values.is_empty() {
-        let text: Vec<String> = st.values.iter().map(|(n, x)| metric_text(n, *x)).collect();
+        let text: Vec<String> = st
+            .values
+            .iter()
+            .map(|(n, x)| metric_text(n, *x, command))
+            .collect();
         spans.push(sep());
         spans.push(Span::raw(text.join(" ")));
     }
@@ -406,7 +592,11 @@ pub fn history_lines(item: &HistoryItem, _width: u16) -> Vec<Line<'static>> {
             run_dir,
             threads,
         } => vec![Line::styled(
-            format!("sc {build} \u{b7} {run_dir} \u{b7} {threads} threads"),
+            format!(
+                "sc {} \u{b7} {} \u{b7} {threads} threads",
+                clean(build),
+                clean(run_dir)
+            ),
             bold(),
         )],
         HistoryItem::StepResult {
@@ -519,7 +709,11 @@ mod tests {
             )
             .with_stub_help()
             .with_phases(&["init", "solve", "write"])
-            .with_summary(&["wns", "tns", "area"])
+            .with_summary(&[
+                "timing.wns.setup",
+                "timing.tns.setup",
+                "place.global.area_um2",
+            ])
         }
 
         fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
@@ -573,9 +767,9 @@ mod tests {
                 total: 600,
             },
         );
-        v.live(&metric(None, "wns", -13.98), 500);
-        v.live(&metric(None, "tns", -2104.0), 500);
-        v.live(&metric(None, "area", 133_284.0), 500);
+        v.live(&metric(None, "timing.wns.setup", -13.98), 500);
+        v.live(&metric(None, "timing.tns.setup", -2104.0), 500);
+        v.live(&metric(None, "place.global.area_um2", 133_284.0), 500);
         v
     }
 
@@ -595,9 +789,9 @@ mod tests {
         .enumerate()
         {
             let it = Some(u32::try_from(i).unwrap());
-            v.live(&metric(it, "wns", w), 500);
-            v.live(&metric(it, "tns", t), 500);
-            v.live(&metric(it, "area", a), 500);
+            v.live(&metric(it, "timing.wns.setup", w), 500);
+            v.live(&metric(it, "timing.tns.setup", t), 500);
+            v.live(&metric(it, "place.global.area_um2", a), 500);
         }
         v
     }
@@ -657,7 +851,7 @@ mod tests {
     #[test]
     fn live_place_global() {
         let v = placing();
-        let area = Rect::new(0, 0, 100, 5);
+        let area = Rect::new(0, 0, 112, 5);
         let buf = render(area, |f| draw_live(f, area, &v, 42_000, Motion::Reduced));
         snap("live_place_global", &text(&buf));
     }
@@ -665,7 +859,7 @@ mod tests {
     #[test]
     fn live_loop_iterations() {
         let v = looping();
-        let area = Rect::new(0, 0, 60, 12);
+        let area = Rect::new(0, 0, 64, 12);
         let buf = render(area, |f| draw_live(f, area, &v, 9_000, Motion::Reduced));
         snap("live_loop_iterations", &text(&buf));
     }
@@ -697,7 +891,10 @@ mod tests {
             command: "synth.map".into(),
             status: StepStatus::Ok,
             elapsed_ms: Some(11_700),
-            summary: vec![("cells".into(), 17148.0), ("wns".into(), -13.98)],
+            summary: vec![
+                ("cells".into(), 17148.0),
+                ("timing.wns.setup".into(), -13.98),
+            ],
         };
         let lines = history_lines(&item, 80);
         assert_eq!(lines.len(), 1);
@@ -806,6 +1003,154 @@ mod tests {
     #[test]
     fn live_height_follows_the_step() {
         assert_eq!(live_height(&view()), 0);
-        assert_eq!(live_height(&placing()), 4);
+        assert_eq!(live_height(&placing()), 5, "three phases in a box");
+    }
+
+    #[test]
+    fn bar_edges() {
+        let full = "\u{2588}".repeat(20);
+        let empty = "\u{2591}".repeat(20);
+        let half = format!("{}{}", "\u{2588}".repeat(10), "\u{2591}".repeat(10));
+        assert_eq!(bar(0, 0, 20), empty, "unknown total");
+        assert_eq!(bar(5, 0, 20), empty, "unknown total with work done");
+        assert_eq!(bar(700, 600, 20), full, "done past total");
+        assert_eq!(bar(0, 600, 20), empty);
+        assert_eq!(bar(600, 600, 20), full);
+        assert_eq!(bar(300, 600, 20), half);
+        assert_eq!(bar(u64::MAX, u64::MAX, 20), full);
+        assert_eq!(bar(u64::MAX, 1, 20), full);
+        assert_eq!(
+            bar(u64::MAX / 2, u64::MAX, 20)
+                .chars()
+                .filter(|c| *c == '\u{2588}')
+                .count(),
+            9
+        );
+    }
+
+    #[test]
+    fn rows_are_split_so_the_table_keeps_its_share() {
+        // Plenty of room: everything fits.
+        assert_eq!(split_rows(20, 3, 7), (3, 7));
+        // Many phases and a table: the table keeps half, the phases the rest.
+        assert_eq!(split_rows(10, 30, 7), (5, 5));
+        assert_eq!(split_rows(10, 30, 3), (7, 3));
+        // Few phases leave the room to the table.
+        assert_eq!(split_rows(10, 2, 30), (2, 8));
+        // No table: the phases take all.
+        assert_eq!(split_rows(10, 30, 0), (10, 0));
+        // Nothing to give.
+        assert_eq!(split_rows(0, 5, 5), (0, 0));
+        assert_eq!(split_rows(1, 5, 5), (1, 0));
+    }
+
+    #[test]
+    fn many_phases_and_a_loop_in_a_short_area() {
+        let mut v = looping();
+        for i in 0..12 {
+            v.live(&phase(&format!("extra{i:02}"), true), 600);
+            v.live(&phase(&format!("extra{i:02}"), false), 700);
+        }
+        v.live(&phase("last", true), 800);
+        // 14 rows: the box takes two, the rest is shared.
+        let area = Rect::new(0, 0, 64, 14);
+        let buf = render(area, |f| draw_live(f, area, &v, 9_000, Motion::Reduced));
+        let shown = text(&buf);
+        assert!(shown.contains("iter"), "table header kept\n{shown}");
+        assert!(shown.contains("   3  "), "newest iteration kept\n{shown}");
+        assert!(shown.contains("last"), "running phase kept\n{shown}");
+        assert_eq!(shown.lines().count(), 14, "{shown}");
+    }
+
+    #[test]
+    fn the_step_is_drawn_in_a_rounded_box() {
+        let v = placing();
+        let area = Rect::new(0, 0, 40, 5);
+        let buf = render(area, |f| draw_live(f, area, &v, 42_000, Motion::Reduced));
+        let shown = text(&buf);
+        let rows: Vec<&str> = shown.lines().collect();
+        assert!(
+            rows[0].starts_with("\u{256d}\u{2500} place.global  0:42 "),
+            "{shown}"
+        );
+        assert!(rows[0].ends_with('\u{256e}'), "{shown}");
+        assert_eq!(rows[0].chars().count(), 40);
+        assert!(
+            rows[4].starts_with('\u{2570}') && rows[4].ends_with('\u{256f}'),
+            "{shown}"
+        );
+        for row in &rows[1..4] {
+            assert!(row.starts_with("\u{2502} "), "{shown}");
+            assert!(row.ends_with(" \u{2502}"), "{shown}");
+            assert_eq!(row.chars().count(), 40, "{shown}");
+        }
+        assert_eq!(
+            buf[(0, 0)].style().add_modifier,
+            Modifier::DIM,
+            "dim border"
+        );
+    }
+
+    #[test]
+    fn hidden_characters_never_reach_the_screen() {
+        let mut v = view();
+        let evil = "st\u{202e}ep\x1b[31m\u{2066}";
+        v.live(
+            &LiveEvent::StepBegin {
+                step: evil.into(),
+                command: "place.global".into(),
+            },
+            0,
+        );
+        v.live(
+            &LiveEvent::Phase {
+                step: evil.into(),
+                path: vec!["so\u{202d}lve\x07".to_owned()],
+                begin: true,
+            },
+            0,
+        );
+        v.live(
+            &LiveEvent::Metric(Metric {
+                step: evil.into(),
+                seq: 0,
+                iter: Some(0),
+                name: "timing.wns.\u{2069}setup\x1b".into(),
+                value: -1.0,
+            }),
+            0,
+        );
+        for (w, h) in [(60, 8), (60, 2)] {
+            let area = Rect::new(0, 0, w, h);
+            let buf = render(area, |f| draw_live(f, area, &v, 1_000, Motion::Reduced));
+            let shown = text(&buf);
+            for c in shown.chars().filter(|c| *c != '\n') {
+                assert!(!crate::plain::is_hidden(c), "{c:?} in\n{shown}");
+            }
+            assert!(shown.contains("step[31m"), "{shown}");
+            assert!(shown.contains("solve"), "{shown}");
+        }
+        let area = Rect::new(0, 0, 60, 8);
+        let buf = render(area, |f| draw_live(f, area, &v, 1_000, Motion::Reduced));
+        assert!(text(&buf).contains("WNS setup"), "{}", text(&buf));
+    }
+
+    #[test]
+    fn columns_follow_the_summary_order_and_the_table_has_units() {
+        let v = looping();
+        let area = Rect::new(0, 0, 80, 14);
+        let buf = render(area, |f| draw_live(f, area, &v, 9_000, Motion::Reduced));
+        let shown = text(&buf);
+        let header = shown.lines().find(|l| l.contains("iter")).unwrap();
+        let wns = header.find("WNS setup ns").unwrap();
+        let tns = header.find("TNS setup ns").unwrap();
+        let area_col = header.find("area um\u{b2}").unwrap();
+        assert!(wns < tns && tns < area_col, "{header}");
+        assert!(shown.contains("WNS setup \u{2581}"), "{shown}");
+        assert!(shown.contains("TNS setup \u{2581}"), "{shown}");
+        assert!(
+            !shown.contains("area \u{2581}"),
+            "only two sparklines\n{shown}"
+        );
     }
 }
