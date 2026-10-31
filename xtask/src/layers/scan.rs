@@ -473,13 +473,7 @@ impl Finder<'_> {
                 attr: cx.attr || was_attr,
                 ..cx
             };
-            let restricted = was_pub
-                && cur
-                    .group(Delimiter::Parenthesis)
-                    .and_then(|(c, _, _)| c.ident())
-                    .is_some_and(|(i, _)| {
-                        matches!(i.to_string().as_str(), "crate" | "self" | "super")
-                    });
+            let restricted = was_pub && is_restricted(cur);
             if self.descend(input, inner, pending.as_ref())? {
                 after_pub = was_pub && !restricted;
                 continue;
@@ -527,17 +521,7 @@ impl Finder<'_> {
                 let name = norm(&id);
                 let at = line(id.span());
                 if self.scope.idents.contains_key(&name) {
-                    let fork = input.fork();
-                    if let Ok(tree) = fork.parse::<UseTree>() {
-                        input.advance_to(&fork);
-                        let mut leaves = Vec::new();
-                        flatten(&tree, at, &mut Vec::new(), &mut leaves);
-                        for l in leaves {
-                            if cx.use_item && cx.pub_use {
-                                self.reexport_outside(l.line, &l.segs[0]);
-                            }
-                            self.leaf(l.line, &l.segs, l.glob);
-                        }
+                    if self.crate_path(input, at, &name, cx) {
                         continue;
                     }
                     self.mention(at, &[name], false);
@@ -550,10 +534,7 @@ impl Finder<'_> {
                         include = Some((at, name));
                         continue;
                     }
-                    self.push(
-                        at,
-                        &format!("`{name}` is named without a call, so the file it pulls in cannot be checked"),
-                    );
+                    self.unnamed_include(at, &name);
                 } else if name == "path"
                     && rest
                         .punct()
@@ -562,41 +543,10 @@ impl Finder<'_> {
                     if !skip(input) || !skip(input) {
                         break;
                     }
-                    let fork = input.fork();
-                    match fork.parse::<LitStr>() {
-                        Ok(lit) => {
-                            input.advance_to(&fork);
-                            if self.in_rules {
-                                self.push(
-                                    at,
-                                    "`#[path]` inside a `macro_rules!` body resolves from the call site, so its path cannot be checked",
-                                );
-                            } else {
-                                self.pull(at, "#[path]", &lit.value(), true);
-                            }
-                        }
-                        Err(_) => self.push(
-                            at,
-                            "`#[path]` has no plain string literal, so its path cannot be checked",
-                        ),
-                    }
+                    self.path_literal(input, at);
                     continue;
-                } else if name == "use" {
-                    cx = Ctx {
-                        use_item: true,
-                        pub_use: was_pub,
-                        ..cx
-                    };
-                } else if name == "pub" {
-                    after_pub = true;
-                } else if name == "extern" {
-                    after_extern = true;
-                } else if name == "crate" && was_extern {
-                    cx = Ctx {
-                        use_item: true,
-                        pub_use: false,
-                        ..cx
-                    };
+                } else {
+                    (cx, after_pub, after_extern) = keyword(&name, cx, was_pub, was_extern);
                 }
                 root = if was_root == 2 { 3 } else { 0 };
             }
@@ -605,6 +555,54 @@ impl Finder<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A workspace crate name in a token stream: the use tree that starts there. False when it
+    /// does not read (the caller then has a bare mention).
+    fn crate_path(&mut self, input: &ParseBuffer, at: usize, _name: &str, cx: Ctx) -> bool {
+        let fork = input.fork();
+        let Ok(tree) = fork.parse::<UseTree>() else {
+            return false;
+        };
+        input.advance_to(&fork);
+        let mut leaves = Vec::new();
+        flatten(&tree, at, &mut Vec::new(), &mut leaves);
+        for l in leaves {
+            if cx.use_item && cx.pub_use {
+                self.reexport_outside(l.line, &l.segs[0]);
+            }
+            self.leaf(l.line, &l.segs, l.glob);
+        }
+        true
+    }
+
+    fn unnamed_include(&mut self, at: usize, name: &str) {
+        self.push(
+            at,
+            &format!("`{name}` is named without a call, so the file it pulls in cannot be checked"),
+        );
+    }
+
+    /// The value of `path = ` in a token stream.
+    fn path_literal(&mut self, input: &ParseBuffer, at: usize) {
+        let fork = input.fork();
+        match fork.parse::<LitStr>() {
+            Ok(lit) => {
+                input.advance_to(&fork);
+                if self.in_rules {
+                    self.push(
+                        at,
+                        "`#[path]` inside a `macro_rules!` body resolves from the call site, so its path cannot be checked",
+                    );
+                } else {
+                    self.pull(at, "#[path]", &lit.value(), true);
+                }
+            }
+            Err(_) => self.push(
+                at,
+                "`#[path]` has no plain string literal, so its path cannot be checked",
+            ),
+        }
     }
 
     /// If the next token is a group, reads into it in place and reports it.
@@ -683,6 +681,41 @@ impl Finder<'_> {
             );
         }
     }
+}
+
+/// The state after the identifier `name`: it starts a `use` or `extern crate` item, or is the
+/// `pub` or `extern` of one.
+fn keyword(name: &str, cx: Ctx, was_pub: bool, was_extern: bool) -> (Ctx, bool, bool) {
+    match name {
+        "use" => (
+            Ctx {
+                use_item: true,
+                pub_use: was_pub,
+                ..cx
+            },
+            false,
+            false,
+        ),
+        "pub" => (cx, true, false),
+        "extern" => (cx, false, true),
+        "crate" if was_extern => (
+            Ctx {
+                use_item: true,
+                pub_use: false,
+                ..cx
+            },
+            false,
+            false,
+        ),
+        _ => (cx, false, false),
+    }
+}
+
+/// Whether the cursor is at `(crate)`, `(self)` or `(super)`: the rest of a restricted `pub`.
+fn is_restricted(cur: syn::buffer::Cursor) -> bool {
+    cur.group(Delimiter::Parenthesis)
+        .and_then(|(c, _, _)| c.ident())
+        .is_some_and(|(i, _)| matches!(i.to_string().as_str(), "crate" | "self" | "super"))
 }
 
 /// Moves over one token tree.
