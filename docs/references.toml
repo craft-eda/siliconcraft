@@ -814,3 +814,11 @@ url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b684
 [egui-scene-grapheme]
 title = "epaint/src/text/grapheme.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/grapheme.rs"
+
+[egui-metrics-scroll]
+title = "egui/src/containers/scroll_area.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/containers/scroll_area.rs"
+
+[egui-metrics-label]
+title = "egui/src/widgets/label.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/label.rs"

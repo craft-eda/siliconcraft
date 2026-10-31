@@ -421,6 +421,237 @@ pub(crate) fn assert_late_description_dropped(
 pub(crate) fn terminal_request(console: &Console) -> Option<RequestId> {
     console.terminal.map(|(request, _)| request)
 }
+pub(crate) fn install_metrics_terminal(console: &mut Console, key: ViewKey, metrics: &str) {
+    install_terminal(console, key, metrics_terminal(key, metrics));
+}
+pub(crate) fn install_terminal(
+    console: &mut Console,
+    key: ViewKey,
+    result: ReplyHandle<RawCommandResponse>,
+) {
+    let request = RequestId(900);
+    let identity = Identity {
+        incarnation: console.incarnation,
+        operation: 81,
+        expected: key,
+    };
+    console.terminal = Some((request, identity));
+    console.active = Some(identity);
+    console.response(request, Ok(ViewReply::Command(result)));
+}
+pub(crate) fn metrics_terminal(key: ViewKey, metrics: &str) -> ReplyHandle<RawCommandResponse> {
+    metrics_report_terminal(
+        key,
+        &format!(
+            r#"{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}"#
+        ),
+    )
+}
+pub(crate) fn metrics_report_terminal(
+    key: ViewKey,
+    report: &str,
+) -> ReplyHandle<RawCommandResponse> {
+    use sc_view::{
+        client::ResponseDecoder,
+        frame::{Frame, FrameKind, encode_frame},
+        limits::Limits,
+        request::CommandRequest,
+    };
+    let limits = Limits::default();
+    let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+    decoder
+        .expect(
+            RequestId(900),
+            &Request::CommandRequest(CommandRequest {
+                expected: key,
+                registry_id: "place.check".into(),
+                params: serde_json::json!({}),
+                knob_overrides: std::collections::BTreeMap::default(),
+            }),
+        )
+        .unwrap();
+    let payload = format!(r#"{{"jsonrpc":"2.0","id":"900","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{report}}}}}"#).into_bytes();
+    let frame = encode_frame(
+        &Frame {
+            kind: FrameKind::Json,
+            request_id: 900,
+            payload,
+        },
+        &limits,
+    )
+    .unwrap();
+    let ViewReply::Command(raw) = decoder.feed(&frame).unwrap().pop().unwrap().1.unwrap() else {
+        panic!("validated terminal")
+    };
+    raw
+}
+#[allow(
+    clippy::too_many_lines,
+    reason = "one ordered final-terminal lifetime and admission witness shares its baseline"
+)]
+pub(crate) fn metrics_lifetimes(console: &mut Console, client: &mut Client, key: ViewKey) {
+    use sc_view::{
+        client::ResponseDecoder,
+        frame::{Frame, FrameKind, encode_frame},
+        limits::Limits,
+    };
+    const RAW: &str =
+        r#"[{"step":"s","seq":9,"iter":null,"name":"owned","value":1.0000000000000002}]"#;
+    console.presentation = Presentation::Fixed("baseline");
+    let baseline = client.retained_bytes();
+    let blocker = client
+        .reserve_caller_bytes(client.negotiated_limits().unwrap().cache_bytes - baseline)
+        .unwrap();
+    install_metrics_terminal(console, key, RAW);
+    console.project_metrics(client);
+    let Presentation::Terminal {
+        result,
+        metrics: crate::metrics::State::Unavailable,
+        ..
+    } = &console.presentation
+    else {
+        panic!("only table must be refused")
+    };
+    assert_eq!(result.raw_metrics(), Some(RAW));
+    assert!(result.raw_report().contains("1.0000000000000002"));
+    drop(blocker);
+    console.project_metrics(client);
+    assert!(matches!(
+        console.presentation,
+        Presentation::Terminal {
+            metrics: crate::metrics::State::Unavailable,
+            ..
+        }
+    ));
+    assert_eq!(client.retained_bytes(), baseline);
+    install_metrics_terminal(console, key, RAW);
+    console.project_metrics(client);
+    let charged = client.retained_bytes();
+    assert!(charged > baseline);
+    let Presentation::Terminal {
+        identity: old,
+        metrics: crate::metrics::State::Available(projection),
+        ..
+    } = &console.presentation
+    else {
+        panic!("projected terminal")
+    };
+    let old = *old;
+    let arena = projection.view(RAW).arena.as_ptr();
+    for _ in 0..10 {
+        console.project_metrics(client);
+    }
+    assert_eq!(client.retained_bytes(), charged);
+    console.response(
+        RequestId(901),
+        Ok(ViewReply::Command(metrics_terminal(key, "[]"))),
+    );
+    assert!(
+        matches!(&console.presentation,Presentation::Terminal {identity, metrics:crate::metrics::State::Available(projection),..} if *identity==old && projection.view(RAW).arena.as_ptr()==arena)
+    );
+    let gate = hold(console, false);
+    assert!(console.editor.set("help"));
+    console.submit_line(client, key).unwrap();
+    gate.wait_entered();
+    assert!(console.active.is_some_and(|active| active != old));
+    assert!(
+        matches!(&console.presentation,Presentation::Terminal {identity,metrics:crate::metrics::State::Available(projection),..} if *identity==old && projection.view(RAW).arena.as_ptr()==arena)
+    );
+    gate.release();
+    wait_done(console);
+    poll_until(console, client, key, |console| !console.occupied());
+    assert!(matches!(
+        console.presentation,
+        Presentation::Text(_) | Presentation::Fixed(_)
+    ));
+    console.presentation = Presentation::Fixed("drop help");
+    assert_eq!(
+        client.retained_bytes(),
+        baseline,
+        "help retained old projection or preparation backing"
+    );
+    install_metrics_terminal(console, key, RAW);
+    console.project_metrics(client);
+    console.show_error(
+        None,
+        &error(ErrorKind::Busy, "explicit synchronous refusal"),
+    );
+    assert_eq!(
+        client.retained_bytes(),
+        baseline,
+        "error retained projection"
+    );
+    install_metrics_terminal(console, key, RAW);
+    console.project_metrics(client);
+    let charge = client.retained_bytes();
+    // Exactly one arena fits. Replacing its terminal must drop it before
+    // admitting the next table, including scratch overlap.
+    let need = crate::metrics::scratch_bytes(RAW.len()).unwrap()
+        + RAW.len()
+        + std::alloc::Layout::array::<crate::metrics::Row>(
+            usize::try_from(client.negotiated_limits().unwrap().page_client_request).unwrap(),
+        )
+        .unwrap()
+        .size();
+    let available = client.negotiated_limits().unwrap().cache_bytes - baseline;
+    let blocker = client
+        .reserve_caller_bytes(available - u64::try_from(need).unwrap())
+        .unwrap();
+    install_metrics_terminal(console, key, RAW);
+    console.project_metrics(client);
+    assert!(matches!(
+        console.presentation,
+        Presentation::Terminal {
+            metrics: crate::metrics::State::Available(_),
+            ..
+        }
+    ));
+    drop(blocker);
+    assert_eq!(client.retained_bytes(), charge);
+    console.connection_ended();
+    assert!(matches!(&console.presentation,Presentation::Terminal{identity,..} if *identity==old));
+    assert_eq!(
+        client.retained_bytes(),
+        charge,
+        "retained stale terminal lost its projection"
+    );
+    // A separately admitted wire error exercises the other incumbent path.
+    let limits = Limits::default();
+    let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+    decoder
+        .expect(
+            RequestId(77),
+            &Request::RegistryList(RegistryList {
+                session: key.session,
+                limit: 1,
+                cursor: None,
+            }),
+        )
+        .unwrap();
+    let error = error(ErrorKind::Unavailable, "test connection ended");
+    let payload=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"77","error":{"code":error.kind.code(),"message":error.message,"data":error}})).unwrap();
+    let wire = encode_frame(
+        &Frame {
+            kind: FrameKind::Json,
+            request_id: 77,
+            payload,
+        },
+        &limits,
+    )
+    .unwrap();
+    let error = decoder.feed(&wire).unwrap().pop().unwrap().1.unwrap_err();
+    console.disconnected(error);
+    assert!(
+        matches!(console.presentation, Presentation::Error(..)),
+        "disconnect kept a stale metrics cache"
+    );
+    assert_eq!(client.retained_bytes(), baseline);
+    console.presentation = Presentation::Fixed("session replacement");
+    assert_eq!(client.retained_bytes(), baseline);
+    eprintln!(
+        "metrics owned identity, stale request, preparation, help/error/replacement and retained-disconnect witnesses passed"
+    );
+}
 pub(crate) fn fail_observation(console: &Console) {
     console.mailbox.failed.store(true, Ordering::Release);
 }

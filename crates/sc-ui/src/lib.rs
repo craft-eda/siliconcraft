@@ -3,6 +3,7 @@ mod app;
 mod console;
 mod events;
 mod inspection;
+mod metrics;
 mod model;
 mod panels;
 mod session;

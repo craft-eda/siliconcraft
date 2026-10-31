@@ -42,7 +42,7 @@ pub(super) fn body(ui: &mut egui::Ui, session: &mut Session) {
                         ui.monospace(&error.message);
                         ui.monospace(format!("session: {:?}\nkey: {:?}\nretry: {:?}", error.session, error.key, error.retry));
                     }
-                    Presentation::Terminal { result, identity, request } => {
+                    Presentation::Terminal { result, identity, request, .. } => {
                         ui.monospace(format!("operation {}:{} · request {}\nexpected: {:?}", identity.incarnation, identity.operation, request.0, identity.expected));
                         ui.monospace(format!("{:?} · recovery {:?} · readiness {:?} · publication {:?}\nresult key: {:?}", result.outcome, result.recovery, result.readiness, result.publication, result.key));
                         ui.monospace(result.raw_report());

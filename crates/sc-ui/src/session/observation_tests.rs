@@ -196,6 +196,7 @@ fn observation_reply_cannot_change_geometry_or_console() {
             result,
             identity,
             request,
+            ..
         } = &console.presentation
         else {
             panic!("actual terminal")
@@ -240,6 +241,7 @@ fn observation_reply_cannot_change_geometry_or_console() {
             result,
             identity,
             request,
+            ..
         } = &console.presentation
         else {
             panic!("Console terminal replaced")

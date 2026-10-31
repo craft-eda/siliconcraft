@@ -1,5 +1,6 @@
 //! Local inspection in the incumbent native panels.
 mod console;
+pub(crate) mod metrics;
 pub(crate) mod observations;
 use crate::{inspection::Browse, session::Session};
 use sc_craft_adapter::docking::Panel;
@@ -58,7 +59,7 @@ pub(super) fn body(
             console::body(ui, session);
         }
         Panel::Metrics => {
-            ui.weak("Metrics are unavailable for this checkpoint view.");
+            metrics::body(ui, session);
         }
         Panel::TimingPaths | Panel::SlackHistogram | Panel::PathInspector => {
             ui.weak("Timing is unavailable for this checkpoint view.");

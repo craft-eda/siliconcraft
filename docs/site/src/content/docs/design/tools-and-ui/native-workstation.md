@@ -247,8 +247,96 @@ Available terminal reports include the completed operation's canonical metric
 rows, including rejected outcomes. Their returned key describes actual Session
 authority, not a claim that every row measured accepted geometry. An unavailable
 report is explicit and distinct from an empty metrics array. Live metric
-observations, the connected Metrics panel, history, undo/redo, knob controls,
+observations, history, undo/redo, knob controls,
 full generated CLI examples, remote sessions and connected timing remain unavailable.
+
+### Final command metrics
+
+The connected Metrics panel shows the current retained Console terminal's final
+command metrics, including rejected results. It preserves that terminal's original
+operation/request and expected key while another line is prepared. Outcome and
+recovery remain visible; source and returned authority, readiness and publication
+are available in a disclosure. Rows do not establish authority for displayed
+geometry. No completed result, unavailable report, complete empty report, actual
+zero, refused table and retained disconnected result have distinct states.
+
+One projection belongs inside the Terminal beside its charged raw reply. Correlated
+response routing constructs it once, including when Metrics is hidden; the next
+Console poll also handles direct delivery. Paint only borrows it. Help, errors,
+actual submission and replacement drop it with the incumbent presentation. Old
+projection backing drops before replacement admission. A projection refusal keeps
+the new complete raw Console result, and is not retried on paint. The disconnect
+path that replaces Terminal releases the projection; connection end that retains
+Terminal shows it as stale. Session replacement drops it. Projection neither
+changes selection nor acquires or promotes geometry.
+
+The table reuses negotiated `page_client_request` as an explicit, nonsemantic
+row-prefix display limit L. Retained, total and omitted row counts are visible.
+The complete report remains in Console. Names and steps of retained rows keep
+their complete decoded UTF-8 in one P-byte arena, where P is the raw metrics
+array length. Decoding cannot enlarge their total beyond their encoded source.
+Values retain checked offsets into that same raw array, preserving exact numeric
+tokens instead of reformatting floating-point values. Sequence and iteration keep
+their source meanings; null iteration displays as absent. `string_bytes` does not
+cap metric fields.
+
+This reuses the existing pinned serde1.0.229/serde_json1.0.154 streaming readers,
+borrowed RawValue and CallerBuffer rather than introducing a parser or dependency.
+A borrowed five-field row is decoded at a time; text visitors copy into admitted
+storage, and skipped rows are consumed and counted without retained text. Before
+allocation, the Client admits checked `Layout::array<Row>(L)` bytes, P arena bytes
+and the parser temporary bound. Row backing is destroyed before its CallerCredit;
+CallerBuffer destroys its backing before its own credit. No wrapper allocation is
+added. The raw ReplyHandle remains independently charged throughout.
+
+The temporary certificate is 7P+440 requested bytes. In the pinned serde_json
+reader, the outer borrowed RawValue scan and the row reader each have reusable
+scratch at most2P; growth includes old/new backing at most3P. An unknown field's
+Display-formatted error has length Q at most P+128 for this closed five-field
+schema. Error growth or shrink-to-box overlaps at most3Q after parser growth
+settles. Thus outer2P + inner2P + error3Q is at most7P+384. Two8-byte initial
+scratch floors and the40-byte ErrorImpl add56. Text decoding follows destruction
+of the row reader; wrong row/text/numeric types are rejected before any supplied
+string reaches Debug formatting. The inner error is destroyed before a fixed
+outer error is made. Checked arithmetic refuses unrepresentable bounds. Temporary
+parsers and errors drop before temporary credit. This accounts for the actual
+serde paths used here, independently of transport validation.
+[@serde-json-observation-decoder] [@serde-json-observation-error]
+[@rust-rawvec-layout] [@rust-vec-layout]
+
+On aarch64-apple-darwin, Row is64 bytes. An actual registered `place.check` terminal
+with P780 admits17164 retained bytes at L256 and5900 temporary bytes; requested
+projection allocation peaks at17164 and returns to zero live bytes after drop.
+One-byte-short admission refuses with the complete terminal intact. Escaped text,
+Unicode unknown fields and malformed nested values across growth boundaries have
+zero final temporary live bytes and remain within the source-derived bound.
+Mutating row credit to refund while backing is retained fails the exact charged
+delta witness. These are named JSON owners, excluding font/GPU caches, allocator
+rounding and RSS.
+
+Painting uses fixed-height `show_rows`, a Grid and clipped cells. Column sizing
+does not measure source strings. A checked scalar budget is floor(cell width /
+resolved positive monospace glyph advance). Missing finite usable geometry gives
+no source excerpt. Only that many source scalars are inspected, without scanning
+an entire combining cluster. Controls and bidi formatting are escaped inside the
+bounded excerpt; output is at most10 bytes per scalar plus the3-byte ellipsis.
+Name, Step, Value and context all use the same bounded egui input seam. Automatic
+full-text tooltips are disabled, and no complete field enters hover/accessibility
+text. Full stored fields and numeric tokens stay unchanged. Display elision and
+row omission are separate. Existing Console access supplies the full report.
+[@egui-metrics-scroll] [@egui-metrics-label]
+
+At a fixed900×700-point viewport and default monospace font, a P936741 array of256
+long rows constructs31 rows at the start and32 at the end. It submits2191 and2304
+text bytes respectively. Observed cold/warm/start-to-uncached-end frame times are
+recorded in the focused paint test; representative values are4.85ms,0.30ms and0.83ms.
+For a900000-byte source field, a24-scalar excerpt has at most243 output bytes;
+the excerpt and actual egui RichText input copy peak at405 requested bytes and
+drop to zero. Passing the full field into that production input seam fails the
+witness. Both themes and ordinary/narrow widths preserve source labels. These
+measurements do not prove whole-egui memory or a frame deadline. Console still
+paints its whole admitted raw report and is not viewport-bounded, so there is no
+global responsiveness claim while Console is visible.
 
 ### Current activity and diagnostic receipts
 

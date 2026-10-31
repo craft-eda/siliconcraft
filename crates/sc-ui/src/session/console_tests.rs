@@ -68,7 +68,22 @@ fn painted_console(session: &mut Session) -> Vec<String> {
     painted_console_width(session, 900.0)
 }
 fn painted_console_width(session: &mut Session, width: f32) -> Vec<String> {
-    use sc_craft_adapter::docking::{Panel, PanelContent as _};
+    painted_panel(session, width, sc_craft_adapter::docking::Panel::Console)
+}
+fn painted_panel(
+    session: &mut Session,
+    width: f32,
+    panel: sc_craft_adapter::docking::Panel,
+) -> Vec<String> {
+    painted_panel_theme(session, width, panel, true)
+}
+fn painted_panel_theme(
+    session: &mut Session,
+    width: f32,
+    panel: sc_craft_adapter::docking::Panel,
+    dark: bool,
+) -> Vec<String> {
+    use sc_craft_adapter::docking::PanelContent as _;
     fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
@@ -81,6 +96,11 @@ fn painted_console_width(session: &mut Session, width: f32) -> Vec<String> {
         }
     }
     let ctx = egui::Context::default();
+    ctx.set_visuals(if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    });
     let mut model = crate::model::Model::default();
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -96,7 +116,7 @@ fn painted_console_width(session: &mut Session, width: f32) -> Vec<String> {
                 diagnostics: &[],
                 local: Some(session),
             }
-            .body(ui, &Panel::Console);
+            .body(ui, &panel);
         },
     );
     output.textures_delta.clear();
@@ -105,6 +125,209 @@ fn painted_console_width(session: &mut Session, width: f32) -> Vec<String> {
         collect(&shape.shape, &mut labels);
     }
     labels
+}
+
+#[test]
+#[ignore = "requires explicit source checkpoint and matching companion"]
+fn final_metrics_owned_terminal_reaches_connected_panel() {
+    let (checkpoint, executable, _) = inputs();
+    crate::with_local_shutdown(|workers| {
+        let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
+        wait(&mut session, &workers, available);
+        let key = session.displayed_key().unwrap();
+        crate::console::tests::install_metrics_terminal(
+            console(&mut session),
+            key,
+            r#"[{"value":1.0000000000000002,"name":"source.metric","iter":7,"seq":42,"step":"place.check.s1"},{"step":"zero","seq":43,"iter":null,"name":"actual.zero","value":0}]"#,
+        );
+        session.poll(); // The one-time projection also runs while Metrics is hidden.
+        let labels = painted_panel(
+            &mut session,
+            1440.0,
+            sc_craft_adapter::docking::Panel::Metrics,
+        );
+        for expected in [
+            "Name",
+            "Value",
+            "Step",
+            "Sequence",
+            "Iteration",
+            "source.metric",
+            "1.0000000000000002",
+            "place.check.s1",
+            "42",
+            "7",
+            "actual.zero",
+            "0",
+            "Absent",
+        ] {
+            assert!(
+                labels.iter().any(|text| text == expected),
+                "Missing {expected:?} in {labels:?}"
+            );
+        }
+        assert!(
+            labels.iter().any(|text| text.contains("operation")
+                && text.contains(":81")
+                && text.contains("900")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|text| text.contains("Rejected")),
+            "{labels:?}"
+        );
+        for dark in [false, true] {
+            for width in [360.0, 1440.0] {
+                let labels = painted_panel_theme(
+                    &mut session,
+                    width,
+                    sc_craft_adapter::docking::Panel::Metrics,
+                    dark,
+                );
+                for expected in [
+                    "Final command metrics",
+                    "Name",
+                    "source.metric",
+                    "actual.zero",
+                ] {
+                    assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+                }
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label.contains("Retained 2 of 2 rows · omitted 0"))
+                );
+            }
+        }
+        let Presentation::Terminal { result, .. } = &console(&mut session).presentation else {
+            panic!("retained raw")
+        };
+        assert!(result.raw_metrics().unwrap().contains("1.0000000000000002"));
+        session.disconnect();
+        let labels = painted_panel(
+            &mut session,
+            1440.0,
+            sc_craft_adapter::docking::Panel::Metrics,
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Stale result · disconnected")
+        );
+        assert!(labels.iter().any(|label| label == "source.metric"));
+    });
+}
+
+#[test]
+#[ignore = "requires explicit source checkpoint and matching companion"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one real source Session proves final-command projection and incumbent state lifetimes"
+)]
+fn final_metrics_source_session_admission_and_lifetimes() {
+    let (checkpoint, executable, _) = inputs();
+    crate::with_local_shutdown(|workers| {
+        let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
+        wait(&mut session, &workers, available);
+        let key = session.displayed_key().unwrap();
+        let before = session.scene.as_ref().unwrap().records().to_vec();
+        let object = before
+            .iter()
+            .find_map(|record| record.object)
+            .expect("source object");
+        session.inspection.selected = vec![ObjectRef { key, object }];
+        let selection = session.inspection.selected.clone();
+        run(&mut session, "place.check --require report");
+        wait(&mut session, &workers, terminal);
+        let Attachment::Ready(actual_console) = &mut session.console else {
+            panic!("Console")
+        };
+        let Presentation::Terminal {
+            result,
+            metrics: crate::metrics::State::Available(projection),
+            identity,
+            ..
+        } = &actual_console.presentation
+        else {
+            panic!("actual registered command terminal")
+        };
+        assert_eq!(identity.expected, key);
+        assert_eq!(result.outcome, sc_view::response::CommandOutcome::Accepted);
+        assert_eq!(result.key, Some(key));
+        let sc_view::response::CommandReportAvailability::Available { data } =
+            result.decode_report().unwrap()
+        else {
+            panic!("source report")
+        };
+        let raw = result.raw_metrics().unwrap();
+        let table = projection.view(raw);
+        assert_eq!(table.rows.len(), data.metrics.len());
+        for (row, source) in table.rows.iter().zip(&data.metrics) {
+            assert_eq!(table.text(row.step.clone()), source.step);
+            assert_eq!(table.text(row.name.clone()), source.name);
+            assert_eq!((row.seq, row.iter), (source.seq, source.iter));
+            assert_eq!(
+                serde_json::from_str::<f64>(&raw[row.value.clone()]).unwrap(),
+                source.value
+            );
+        }
+        assert!(
+            data.metrics
+                .iter()
+                .any(|metric| metric.name == "place.hpwl.dbu")
+        );
+        crate::metrics::tests::admission(session.client.as_ref().unwrap(), raw);
+        session.live.continuous = false;
+        session.live.expired = true;
+        crate::console::tests::install_metrics_terminal(console(&mut session), key, "[]");
+        session.poll();
+        assert!(!session.live.continuous && session.live.expired);
+        assert_eq!(session.displayed_key(), Some(key));
+        assert_eq!(session.scene.as_ref().unwrap().records(), before);
+        assert_eq!(session.inspection.selected, selection);
+        session.live.expired = false;
+        session.live.continuous = true;
+        let labels = painted_panel(
+            &mut session,
+            1440.0,
+            sc_craft_adapter::docking::Panel::Metrics,
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Command completed with no metrics.")
+        );
+        let raw = crate::console::tests::metrics_report_terminal(
+            key,
+            r#"{"availability":"unavailable","reason":"resource_exhausted"}"#,
+        );
+        crate::console::tests::install_terminal(console(&mut session), key, raw);
+        session.poll();
+        let labels = painted_panel(
+            &mut session,
+            1440.0,
+            sc_craft_adapter::docking::Panel::Metrics,
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Command report unavailable. See the Console result.")
+        );
+        console(&mut session).presentation = Presentation::Fixed("help");
+        let labels = painted_panel(
+            &mut session,
+            1440.0,
+            sc_craft_adapter::docking::Panel::Metrics,
+        );
+        assert!(labels.iter().any(|label|label=="No completed command metrics in the current Console result."));
+        let Attachment::Ready(console) = &mut session.console else {
+            panic!("Console")
+        };
+        crate::console::tests::metrics_lifetimes(console, session.client.as_mut().unwrap(), key);
+        assert_eq!(session.displayed_key(), Some(key));
+        assert_eq!(session.scene.as_ref().unwrap().records(), before);
+        assert_eq!(session.inspection.selected, selection);
+    });
 }
 
 #[test]
@@ -124,6 +347,7 @@ fn console_checkpoint_query_and_mutation_use_real_server() {
             result,
             identity,
             request,
+            ..
         } = &console(&mut session).presentation
         else {
             panic!("query returned no engine terminal")
@@ -708,6 +932,7 @@ fn console_terminal_survives_display_change_and_worker_failure_observation() {
             result,
             identity,
             request: actual,
+            ..
         } = &console(&mut session).presentation
         else {
             panic!("enqueued engine terminal was lost")

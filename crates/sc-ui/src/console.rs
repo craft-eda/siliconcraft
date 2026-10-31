@@ -316,6 +316,7 @@ pub(crate) enum Presentation {
         request: Option<RequestId>,
     },
     Terminal {
+        metrics: crate::metrics::State,
         result: ReplyHandle<RawCommandResponse>,
         identity: Identity,
         request: RequestId,
@@ -563,6 +564,7 @@ impl Console {
             self.terminal = None;
             self.presentation = match reply {
                 Ok(ViewReply::Command(result)) => Presentation::Terminal {
+                    metrics: crate::metrics::State::Pending,
                     result,
                     identity,
                     request,
@@ -589,6 +591,14 @@ impl Console {
         self.presentation = Presentation::Error(error, self.active.zip(self.operation_request));
         self.connection_ended();
     }
+    pub(crate) fn project_metrics(&mut self, client: &Client) {
+        if let Presentation::Terminal {
+            metrics, result, ..
+        } = &mut self.presentation
+        {
+            metrics.project(client, result.raw_metrics());
+        }
+    }
     pub(crate) fn connection_ended(&mut self) {
         self.ended = true;
         self.invalidate();
@@ -607,6 +617,7 @@ impl Console {
         reason = "one bounded poll orders catalog admission, identity invalidation and sealed enqueue"
     )]
     pub(crate) fn poll(&mut self, client: &mut Client, displayed: Option<ViewKey>) {
+        self.project_metrics(client);
         if self
             .active
             .is_some_and(|active| self.terminal.is_none() && displayed != Some(active.expected))

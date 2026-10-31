@@ -1051,6 +1051,7 @@ impl Session {
         {
             console.response(request, reply);
             if let Some(client) = &mut self.client {
+                console.project_metrics(client);
                 client.release_completed(request);
             }
             return true;
