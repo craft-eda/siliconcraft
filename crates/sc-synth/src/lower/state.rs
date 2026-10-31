@@ -55,7 +55,8 @@ impl Lowerer<'_> {
     /// The Bit IR flop takes its controls in the order asynchronous control, synchronous
     /// control, enable, as the Word IR register does. A control stays a control of the flop
     /// when a usable flop of the library can carry it (`Carriers`, from `map::seq::carriers`):
-    /// the enable when a flop has an enable pin and the asynchronous controls of the register,
+    /// the enable of a bit when a flop has an enable pin and the asynchronous control of that bit
+    /// (a clear for a 0 bit, a preset for a 1 bit),
     /// a synchronous reset bit to a constant when a flop has a synchronous control of its kind
     /// (reset for a 0 bit, set for a 1 bit, so the bits of one register may use different flops).
     /// Any other control goes into the data, exactly: an enable is `en ? d : q`; a synchronous
@@ -97,19 +98,19 @@ impl Lowerer<'_> {
             None => None,
         };
         // The asynchronous controls a flop needs, and whether one with an enable pin has them.
-        let (clear, preset) = match &reset {
-            Some((ResetKind::Async, _, val)) => {
-                (val.contains(&Lit::FALSE), val.contains(&Lit::TRUE))
-            }
-            _ => (false, false),
-        };
-        let keep_en = en.filter(|_| self.carriers.enable(clear, preset));
-        let hold = en.filter(|_| keep_en.is_none()).map(Fold::Hold);
         // `en | rst` and `rst & en`, built when a bit needs them.
         let mut opened: Option<Lit> = None;
         let mut gated: Option<Lit> = None;
         let mut out = Vec::with_capacity(width as usize);
         for (k, name) in names.iter().enumerate() {
+            // The asynchronous control of this bit, and whether a flop with an enable pin has
+            // it: a clear for a 0 bit, a preset for a 1 bit.
+            let (clear, preset) = match &reset {
+                Some((ResetKind::Async, _, val)) => (val[k] == Lit::FALSE, val[k] == Lit::TRUE),
+                _ => (false, false),
+            };
+            let keep_en = en.filter(|_| self.carriers.enable(clear, preset));
+            let hold = en.filter(|_| keep_en.is_none()).map(Fold::Hold);
             let mut spec = DffSpec {
                 clk,
                 d: Lit::FALSE,

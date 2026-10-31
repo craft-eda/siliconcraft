@@ -40,6 +40,8 @@ pub const SYN0110: Code = Code::error("SYN0110");
 pub const SYN0111: Code = Code::error("SYN0111");
 /// A port of a library module is wider than one bit.
 pub const SYN0112: Code = Code::error("SYN0112");
+/// The controls taken from the data of a register are not exact.
+pub const SYN0114: Code = Code::error("SYN0114");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -264,6 +266,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0112,
         summary: "a port of a library module is wider than one bit",
         explanation: "A module of the Word IR stands for a library cell, and one of its ports is wider than one bit. A pin of a cell is one bit, and a fixed cell of the Bit IR binds one literal to each pin. The Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0114,
+        summary: "register controls taken from the data are not exact",
+        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The register here chooses another arm for the select values the message names, or its controls are not built from its selects, or it has more than 16 selects. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,

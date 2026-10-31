@@ -19,6 +19,13 @@
 //! one reset). Each step is exact: the next state before and after is the same function. The
 //! multiplexers that nothing reads any more are removed.
 //!
+//! The pass checks every register it changed exactly ([`verify_controls`]), whatever
+//! `synth.self_check` says: the one-bit selects of the multiplexers and of the controls are the
+//! variables (at most [`MAX_SELECTS`], the peeling stops before more), the arms are opaque, and
+//! for each of the `2^k` values of the selects the register before and after must choose the
+//! same arm. A rare select (a reset that is 1 for one value of a 32-bit counter) is covered as
+//! well as any other, which the random patterns of the runner cannot promise.
+//!
 //! `synth.elaborate` runs the pass ([`TakeControls`]) through the runner right after the
 //! frontend, before it freezes the Word IR, so the saved Word IR, its frozen copy and the
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
@@ -34,6 +41,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Env;
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
+use crate::codes::SYN0114;
 use crate::runner::Pass;
 use crate::word::WordSubject;
 
@@ -171,6 +179,9 @@ struct Plan {
     bypassed: Vec<OpId>,
 }
 
+/// The most one-bit selects of one register that the exact check enumerates.
+pub const MAX_SELECTS: usize = 16;
+
 fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
     let shape = ir.reg_shape(op)?;
     let args = ir.op_args(op);
@@ -185,8 +196,15 @@ fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
     let mut d = args[1];
     let (mut holds, mut taken_reset) = (0, false);
     let mut bypassed = Vec::new();
+    let mut selects: BTreeSet<ValueId> = terms.iter().map(|t| t.0).collect();
+    selects.extend(reset.map(|r| r.0));
     while let Some(s) = step(ir, d, q) {
         let mux = ir.value_op(d);
+        let sel = ir.op_args(mux)[0];
+        if !selects.contains(&sel) && selects.len() >= MAX_SELECTS {
+            break;
+        }
+        selects.insert(sel);
         match s {
             // A hold below a reset under the enable would gate that reset too.
             Step::Hold(sel, take, x) if !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) => {
@@ -307,7 +325,172 @@ pub fn take_controls(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnosti
         }
         kill_unread(&mut ir, m, bypassed)?;
     }
+    verify_controls(word, &ir)?;
     Ok((ir, counts))
+}
+
+/// The atoms of a one-bit control: the values under its `not` and `and` ops.
+fn atoms(ir: &WordIr, v: ValueId, out: &mut BTreeSet<ValueId>) {
+    let mut stack = vec![v];
+    while let Some(x) = stack.pop() {
+        let op = ir.value_op(x);
+        match ir.op_kind(op) {
+            OpKind::Not | OpKind::And if ir.value_width(x) == 1 => stack.extend(ir.op_args(op)),
+            _ => {
+                out.insert(x);
+            }
+        }
+    }
+}
+
+/// The value of a one-bit control under `assign` (the atoms, in the order of `vars`).
+fn bit(ir: &WordIr, v: ValueId, vars: &[ValueId], assign: u32) -> bool {
+    if let Ok(i) = vars.binary_search(&v) {
+        return assign >> i & 1 == 1;
+    }
+    let op = ir.value_op(v);
+    match ir.op_kind(op) {
+        OpKind::Not => !bit(ir, ir.op_args(op)[0], vars, assign),
+        _ => ir.op_args(op).iter().all(|a| bit(ir, *a, vars, assign)),
+    }
+}
+
+/// The arm a register chooses at the next edge under `assign`: the reset value, the register
+/// itself, or the arm its data reaches through the multiplexers whose select is made of the
+/// variables only.
+fn arm(ir: &WordIr, op: OpId, vars: &[ValueId], assign: u32) -> ValueId {
+    let q = ValueId::new(ir.op_results(op).start);
+    let Some(shape) = ir.reg_shape(op) else {
+        return q;
+    };
+    let args = ir.op_args(op);
+    let mut at = 2;
+    let en = shape.enable.then(|| {
+        at = 3;
+        bit(ir, args[2], vars, assign)
+    });
+    let reset = shape
+        .reset
+        .map(|k| (k, bit(ir, args[at], vars, assign), args[at + 1]));
+    let mut d = args[1];
+    loop {
+        let m = ir.value_op(d);
+        if ir.op_kind(m) != OpKind::Mux {
+            break;
+        }
+        let a = ir.op_args(m);
+        let mut sel = BTreeSet::new();
+        atoms(ir, a[0], &mut sel);
+        if !sel.iter().all(|v| vars.binary_search(v).is_ok()) {
+            break;
+        }
+        d = if bit(ir, a[0], vars, assign) {
+            a[1]
+        } else {
+            a[2]
+        };
+    }
+    let loads = en.unwrap_or(true);
+    match reset {
+        Some((ResetKind::SyncEn, r, v)) => {
+            if !loads {
+                q
+            } else if r {
+                v
+            } else {
+                d
+            }
+        }
+        Some((_, true, v)) => v,
+        _ if !loads => q,
+        _ => d,
+    }
+}
+
+/// Checks exactly that every register of `after` whose operands differ from `before` chooses
+/// the same arm at the next edge for every value of its selects, and keeps its clock and its
+/// asynchronous reset. The registers are paired by op; `after` holds every op of `before`.
+///
+/// # Errors
+/// `SYN0114` for the first register that differs, cannot be checked, or has more than
+/// [`MAX_SELECTS`] selects.
+pub fn verify_controls(before: &WordIr, after: &WordIr) -> Result<(), Diagnostic> {
+    for m in before.modules() {
+        if before.is_library(m) {
+            continue;
+        }
+        for op in before.ops_of(m) {
+            if before.op_kind(op) != OpKind::Reg
+                || (before.op_args(op) == after.op_args(op)
+                    && before.op_attr(op) == after.op_attr(op))
+            {
+                continue;
+            }
+            let name = before.str(sc_word::StrId::new(before.op_attr(op)[1]));
+            let fail = |why: String| {
+                Diagnostic::new(
+                    SYN0114,
+                    format!(
+                        "module {}: the controls taken for register {name:?} are not exact: {why}",
+                        before.module_name(m)
+                    ),
+                )
+            };
+            let (sb, sa) = (before.reg_shape(op), after.reg_shape(op));
+            let (Some(sb), Some(sa)) = (sb, sa) else {
+                return Err(fail("its flags are not valid".into()));
+            };
+            let (ab, aa) = (before.op_args(op), after.op_args(op));
+            if ab[0] != aa[0] {
+                return Err(fail("its clock changed".into()));
+            }
+            let asynchronous = |s: sc_word::RegShape, a: &[ValueId]| {
+                (s.reset == Some(ResetKind::Async)).then(|| {
+                    let i = 2 + usize::from(s.enable);
+                    (a[i], a[i + 1])
+                })
+            };
+            if asynchronous(sb, &ab) != asynchronous(sa, &aa) {
+                return Err(fail("its asynchronous reset changed".into()));
+            }
+            let mut vars = BTreeSet::new();
+            for (ir, s, a) in [(before, sb, &ab), (after, sa, &aa)] {
+                let mut i = 2;
+                if s.enable {
+                    atoms(ir, a[2], &mut vars);
+                    i = 3;
+                }
+                if s.reset.is_some() {
+                    atoms(ir, a[i], &mut vars);
+                }
+            }
+            if vars.len() > MAX_SELECTS {
+                return Err(fail(format!(
+                    "it has {} selects, more than {MAX_SELECTS}",
+                    vars.len()
+                )));
+            }
+            let vars: Vec<ValueId> = vars.into_iter().collect();
+            for assign in 0..1u32 << vars.len() {
+                let (x, y) = (
+                    arm(before, op, &vars, assign),
+                    arm(after, op, &vars, assign),
+                );
+                if x != y {
+                    let values: Vec<String> = vars
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| format!("{v}={}", assign >> i & 1))
+                        .collect();
+                    return Err(fail(format!(
+                        "with {} it takes {y} where it took {x}",
+                        values.join(" ")
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Kills the ops of `cands` (of module `m`) that no live op outside the set reads.

@@ -113,6 +113,22 @@ fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> Val
     value(ir, op)
 }
 
+fn icmp_eq(ir: &mut WordIr, m: WModuleId, a: ValueId, b: ValueId) -> ValueId {
+    let op = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: sc_word::Pred::Eq,
+                a,
+                b,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    value(ir, op)
+}
+
 /// A register whose data `next(q)` may read its own output `q`.
 #[allow(
     clippy::too_many_arguments,
@@ -592,9 +608,35 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
         let m = ir.add_module("top").unwrap();
         let clk = input(&mut ir, m, "clk", 1);
         let w = 1 + u32::try_from(rng.below(3)).unwrap();
-        let sels: Vec<ValueId> = (0..4)
-            .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
-            .collect();
+        // Selects of one bit, of a comparison of three bits and of an AND of two inputs.
+        let mut sels = Vec::new();
+        for i in 0..4 {
+            let s = match rng.below(3) {
+                0 => input(&mut ir, m, &format!("s{i}"), 1),
+                1 => {
+                    let a = input(&mut ir, m, &format!("a{i}"), 3);
+                    let k = konst(&mut ir, m, 3, rng.below(8));
+                    icmp_eq(&mut ir, m, a, k)
+                }
+                _ => {
+                    let a = input(&mut ir, m, &format!("b{i}"), 1);
+                    let b = input(&mut ir, m, &format!("c{i}"), 1);
+                    let op = ir
+                        .add_op(
+                            m,
+                            OpSpec::Nary {
+                                kind: OpKind::And,
+                                args: &[a, b],
+                            },
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                    value(&ir, op)
+                }
+            };
+            sels.push(s);
+        }
         let data: Vec<ValueId> = (0..2)
             .map(|i| input(&mut ir, m, &format!("x{i}"), w))
             .collect();
@@ -788,4 +830,173 @@ fn flop_of(l: &Lowered, m: sc_bit::BModuleId) -> SeqInfo {
         .find(|n| l.bit.seq_of(*n).is_some())
         .unwrap();
     l.bit.seq_info(l.bit.seq_of(n).unwrap())
+}
+
+/// A register with an enable `e` and a reset that is 1 for one value of a 32-bit counter,
+/// written in the priority `under` gives (the reset under the enable or over it).
+fn rare_reset(under: bool) -> (WordIr, ValueId, ValueId, ValueId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (e, x, cnt) = (
+        input(&mut ir, m, "e", 1),
+        input(&mut ir, m, "x", 4),
+        input(&mut ir, m, "cnt", 32),
+    );
+    let all = konst(&mut ir, m, 32, 0xFFFF_FFFF);
+    let r = icmp_eq(&mut ir, m, cnt, all);
+    let zero = konst(&mut ir, m, 4, 0);
+    let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, None, None, |ir, q| {
+        if under {
+            let load = mux(ir, m, r, zero, x);
+            mux(ir, m, e, load, q)
+        } else {
+            let hold = mux(ir, m, e, x, q);
+            mux(ir, m, r, zero, hold)
+        }
+    });
+    output(&mut ir, m, "q", q);
+    (ir, q, e, r)
+}
+
+#[test]
+fn a_rare_reset_keeps_its_priority() {
+    // The reset is 1 for one value in 2^32: random patterns almost never see it, the exact
+    // check of the pass sees every value of the selects.
+    for (under, kind) in [(true, ResetKind::SyncEn), (false, ResetKind::Sync)] {
+        let (ir, q, e, r) = rare_reset(under);
+        let (out, _) = take_controls(&ir).unwrap();
+        let s = shape(&out, q);
+        assert_eq!(s.en, Some(e));
+        assert_eq!(s.reset.map(|x| (x.0, x.1)), Some((kind, r)));
+    }
+}
+
+#[test]
+fn the_exact_check_finds_a_swapped_priority() {
+    // The rewrite of the rare reset with the two priorities swapped: the exact check names the
+    // register and the select values where the arms differ.
+    let (ir, q, e, r) = rare_reset(true);
+    let (mut out, _) = take_controls(&ir).unwrap();
+    assert!(sc_synth::verify_controls(&ir, &out).is_ok());
+    let op = out.value_op(q);
+    let s = shape(&out, q);
+    let (_, sig, val) = s.reset.unwrap();
+    out.set_reg_controls(
+        op,
+        s.d,
+        Some(e),
+        Some(Reset {
+            kind: ResetKind::Sync,
+            signal: sig,
+            value: val,
+        }),
+    )
+    .unwrap();
+    let err = sc_synth::verify_controls(&ir, &out).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0114");
+    assert!(
+        err.message.contains("register \"q[3:0]\"") && err.message.contains(&format!("{r}=1")),
+        "{}",
+        err.message
+    );
+    // An enable in the wrong phase is found too.
+    let (mut out, _) = take_controls(&ir).unwrap();
+    let not = out
+        .add_op(
+            out.modules()[0],
+            OpSpec::Nary {
+                kind: OpKind::Not,
+                args: &[e],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let s = shape(&out, q);
+    let (kind, sig, val) = s.reset.unwrap();
+    out.set_reg_controls(
+        op,
+        s.d,
+        Some(value(&out, not)),
+        Some(Reset {
+            kind,
+            signal: sig,
+            value: val,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        sc_synth::verify_controls(&ir, &out)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "SYN0114"
+    );
+}
+
+#[test]
+fn the_peeling_stops_at_sixteen_selects() {
+    // Twenty nested holds: sixteen are taken, the rest stays data.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let x = input(&mut ir, m, "x", 1);
+    let sels: Vec<ValueId> = (0..20)
+        .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
+        .collect();
+    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| {
+        let mut d = x;
+        for s in sels.iter().rev() {
+            d = mux(ir, m, *s, d, q);
+        }
+        d
+    });
+    output(&mut ir, m, "q", q);
+    let (out, counts, _) = take(&ir);
+    assert_eq!(counts.holds, u32::try_from(sc_synth::MAX_SELECTS).unwrap());
+    assert_eq!(out.op_kind(out.value_op(shape(&out, q).d)), OpKind::Mux);
+}
+
+#[test]
+fn an_asynchronous_register_keeps_its_enable_bit_by_bit() {
+    // A library with an enable flop that has a clear and another that has a preset, and none
+    // with both: every bit of a register reset to 0b10 keeps its enable on the flop.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (a, e, x) = (
+        input(&mut ir, m, "a", 1),
+        input(&mut ir, m, "e", 1),
+        input(&mut ir, m, "x", 2),
+    );
+    let two = konst(&mut ir, m, 2, 0b10);
+    let reset = Reset {
+        kind: ResetKind::Async,
+        signal: a,
+        value: two,
+    };
+    let q = fed_reg(&mut ir, m, "q[1:0]", clk, 2, Some(e), Some(reset), |_, _| x);
+    output(&mut ir, m, "q", q);
+    let carriers = sc_synth::Carriers::new(vec![
+        sc_synth::FlopKind {
+            enable: true,
+            clear: true,
+            ..sc_synth::FlopKind::default()
+        },
+        sc_synth::FlopKind {
+            enable: true,
+            preset: true,
+            ..sc_synth::FlopKind::default()
+        },
+    ]);
+    let opts = LowerOpts {
+        carriers: Some(carriers),
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, sky130(), match_lib(), &opts).unwrap();
+    assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
+    for k in 0..2 {
+        assert_eq!(flop(&l, q, k).en, Some(lit(&l, e)), "bit {k}");
+    }
 }
