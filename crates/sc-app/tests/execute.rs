@@ -19,8 +19,9 @@ use sc_api::fact::FactSet;
 use sc_app::BuildId;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
-use sc_app::run::{Invocation, execute};
+use sc_app::run::{Invocation, execute, execute_with};
 use sc_app::session::RunReport;
+use sc_app::sink::Sink;
 use sc_db::Db;
 use sc_db::checkpoint::{self, Reader};
 
@@ -83,7 +84,6 @@ impl Case {
                 run_dir: Some(self.dir(name)),
                 input_run: input.map(|i| self.dir(i)),
                 sarif: None,
-                terminal: None,
                 notes: Vec::new(),
             },
         )
@@ -99,8 +99,8 @@ impl Case {
         let reg = registry();
         let mut o = opts();
         o.from = from.map(str::to_owned);
-        let buf = Buf::default();
-        let r = execute(
+        let buf = Text::default();
+        let r = execute_with(
             reg.clone(),
             Invocation {
                 flow: Flow::parse(flow, "flow.toml", &reg).unwrap(),
@@ -108,26 +108,30 @@ impl Case {
                 run_dir: None,
                 input_run: input.map(|i| self.dir(i)),
                 sarif: None,
-                terminal: Some((Box::new(buf.clone()), false)),
                 notes: Vec::new(),
             },
+            vec![Box::new(buf.clone())],
         );
-        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let text = buf.0.lock().unwrap().clone();
         (r, text)
     }
 }
 
-/// A writer that shares its bytes, so the test can read the terminal output.
+/// A sink that keeps `CODE: message` of every diagnostic, so the test can read them.
 #[derive(Clone, Default)]
-struct Buf(Arc<Mutex<Vec<u8>>>);
+struct Text(Arc<Mutex<String>>);
 
-impl std::io::Write for Buf {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(b);
-        Ok(b.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
+impl Sink for Text {
+    fn events(&mut self, events: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        for e in events {
+            if let sc_api::event::EventBody::Diagnostic { diagnostic, .. } = &e.body {
+                let mut t = self.0.lock().unwrap();
+                t.push_str(diagnostic.code().as_str());
+                t.push_str(": ");
+                t.push_str(&diagnostic.message);
+                t.push('\n');
+            }
+        }
         Ok(())
     }
 }
@@ -445,7 +449,6 @@ fn run_dir_contents() {
     let reg = registry();
     let flow = main_flow("");
     let sarif = c.dir("out.sarif");
-    let out: Box<dyn std::io::Write + Send> = Box::new(std::io::sink());
     let r = execute(
         reg.clone(),
         Invocation {
@@ -454,7 +457,6 @@ fn run_dir_contents() {
             run_dir: Some(c.dir("a")),
             input_run: None,
             sarif: Some(sarif.clone()),
-            terminal: Some((out, false)),
             notes: Vec::new(),
         },
     )
@@ -674,7 +676,6 @@ fn in_place_migrate_only_alone() {
                 run_dir: Some(c.dir(name)),
                 input_run: None,
                 sarif: None,
-                terminal: None,
                 notes: Vec::new(),
             },
         )

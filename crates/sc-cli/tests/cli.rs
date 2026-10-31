@@ -710,6 +710,49 @@ fn explain_has_help_text() {
     assert!(out.contains("diagnostic code"), "{out}");
 }
 
+#[test]
+fn flow_without_terminal_prints_plain_lines() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let (code, out, err) = go(&["flow", "run", &flow]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "");
+    assert_eq!(err, "\u{2713} a\n\u{2713} b\n");
+
+    let bad = write(
+        d.path(),
+        "bad.toml",
+        "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = { x = 1 }\n",
+    );
+    let (code, _, err) = go(&["flow", "run", &bad]);
+    assert_eq!(code, 1);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines[0], "\u{2717} a  failed", "{err}");
+    assert!(lines[1].starts_with("error[API0001]: "), "{err}");
+}
+
+#[test]
+fn stdout_to_file_has_no_escape_codes() {
+    // The caller says the error stream is not a terminal: no escape byte anywhere.
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let (code, out, err) = go_color(known(), false, &["flow", "run", &flow]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains('\x1b') && !err.contains('\x1b'), "{err:?}");
+}
+
+#[test]
+fn plain_output_is_the_same_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let a = go(&["flow", "run", &flow]);
+    let b = go(&["flow", "run", &flow]);
+    assert_eq!(a, b);
+    for word in ["ms", " s\n", "thread", "0.0.0"] {
+        assert!(!a.2.contains(word), "{word}: {}", a.2);
+    }
+}
+
 const ESC: &str = "\x1b[";
 
 #[test]

@@ -3,10 +3,16 @@
 //! Plain output prints these strings; the terminal UI styles the same strings (see
 //! `tui::draw::history_lines`), so both show the same text. No terminal code here.
 
-use sc_api::diag::Severity;
-use sc_api::event::StepStatus;
+use std::fmt::Write as _;
+use std::io::Write;
 
-use crate::view::HistoryItem;
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::event::{Event, EventBody, Metric, StepStatus};
+use sc_api::live::LiveEvent;
+use sc_app::sink::Sink;
+
+use crate::snippet::Snippets;
+use crate::view::{HistoryItem, View};
 
 /// The separator between the parts of a result line.
 pub const SEP: &str = "  ";
@@ -293,9 +299,341 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
     }
 }
 
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+
+fn severity_style(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "\x1b[1;31m",
+        Severity::Warning => "\x1b[1;33m",
+        Severity::Note => "\x1b[1;36m",
+    }
+}
+
+fn status_style(s: StepStatus) -> &'static str {
+    match s {
+        StepStatus::Ok => "\x1b[32m",
+        StepStatus::Failed => "\x1b[1;31m",
+        StepStatus::Disabled => "\x1b[2m",
+    }
+}
+
+fn write_error(e: &std::io::Error) -> Diagnostic {
+    Diagnostic::new(sc_io::IO0002, format!("cannot write to the terminal: {e}"))
+}
+
+/// The text of one history row with its snippets, lines ending in a newline. With `color`
+/// the glyph of a result and the severity of a diagnostic carry ANSI colours. A header has
+/// no text. No time, thread count, build id or run directory is ever printed.
+#[must_use]
+pub fn item_text(item: &HistoryItem, color: bool, snippets: &mut Snippets) -> String {
+    let mut out = String::new();
+    for line in history_text(item, color) {
+        match item {
+            HistoryItem::StepResult { status, .. } if color => {
+                let glyph = status_glyph(*status);
+                let rest = line.strip_prefix(glyph).unwrap_or(&line);
+                let _ = write!(out, "{}{glyph}{RESET}{rest}", status_style(*status));
+            }
+            HistoryItem::Diag(d) if color => {
+                let sev = severity_word(d.severity());
+                let rest = line.strip_prefix(sev).unwrap_or(&line);
+                let (code, msg) = rest.split_once("]: ").unwrap_or((rest, ""));
+                let _ = write!(
+                    out,
+                    "{}{sev}{RESET}{BOLD}{code}]{RESET}: {msg}",
+                    severity_style(d.severity())
+                );
+            }
+            _ => out.push_str(&line),
+        }
+        out.push('\n');
+    }
+    if let HistoryItem::Diag(d) = item {
+        out.push_str(&snippets.locations(d, color));
+    }
+    out
+}
+
+/// Plain output: per step one result line and its diagnostics with snippets, in the order of
+/// the record. It has no time, thread count, build id or run directory, so two runs print the
+/// same bytes. It is a [`Sink`]: the result line of a step is written when the step ends,
+/// with the summary metrics of the command.
+pub struct PlainOut<W: Write> {
+    out: W,
+    color: bool,
+    view: View,
+    snippets: Snippets,
+    /// The events of a step that ended, held until its metrics arrive.
+    pending: Vec<Event>,
+}
+
+impl<W: Write> std::fmt::Debug for PlainOut<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlainOut")
+            .field("color", &self.color)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: Write> PlainOut<W> {
+    /// A sink that writes to `out`. `view` knows the summary metrics of the commands.
+    pub fn new(out: W, color: bool, view: View) -> Self {
+        Self {
+            out,
+            color,
+            view,
+            snippets: Snippets::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Prints one diagnostic that belongs to no step, such as a failure before the run.
+    ///
+    /// # Errors
+    /// `IO0002` if the stream cannot be written.
+    pub fn diagnostic(&mut self, d: &Diagnostic) -> Result<(), Diagnostic> {
+        let item = HistoryItem::Diag(Box::new(d.clone()));
+        let text = item_text(&item, self.color, &mut self.snippets);
+        self.out
+            .write_all(text.as_bytes())
+            .map_err(|e| write_error(&e))?;
+        self.out.flush().map_err(|e| write_error(&e))
+    }
+
+    fn drain(&mut self) -> Result<(), Diagnostic> {
+        let mut text = String::new();
+        for item in self.view.take_history() {
+            text.push_str(&item_text(&item, self.color, &mut self.snippets));
+        }
+        self.out
+            .write_all(text.as_bytes())
+            .map_err(|e| write_error(&e))?;
+        self.out.flush().map_err(|e| write_error(&e))
+    }
+
+    /// Feeds the held events and `metrics` to the view: the begin and diagnostics, then the
+    /// metrics, then the end, so the result line has its summary.
+    fn flush_pending(&mut self, metrics: &[Metric]) -> Result<(), Diagnostic> {
+        let events = std::mem::take(&mut self.pending);
+        let (ends, rest): (Vec<_>, Vec<_>) = events
+            .iter()
+            .partition(|e| matches!(e.body, EventBody::StepEnd { .. }));
+        for e in rest {
+            self.view.record(e, 0);
+        }
+        for m in metrics {
+            self.view.live(&LiveEvent::Metric(m.clone()), 0);
+        }
+        for e in ends {
+            self.view.record(e, 0);
+        }
+        self.drain()
+    }
+}
+
+impl<W: Write> Sink for PlainOut<W> {
+    fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
+        self.flush_pending(&[])?;
+        if events
+            .iter()
+            .any(|e| matches!(e.body, EventBody::StepEnd { .. }))
+        {
+            self.pending = events.to_vec();
+            return Ok(());
+        }
+        for e in events {
+            self.view.record(e, 0);
+        }
+        self.view.flush_held();
+        self.drain()
+    }
+
+    fn metrics(&mut self, metrics: &[Metric]) -> Result<(), Diagnostic> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        self.flush_pending(metrics)
+    }
+
+    fn finish(&mut self) -> Result<(), Diagnostic> {
+        self.flush_pending(&[])?;
+        self.view.flush_held();
+        self.drain()
+    }
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::manual_assert_eq,
+    reason = "test code"
+)]
 mod tests {
     use super::*;
+    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use sc_kernel::Ctx;
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buf {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct NoParams {}
+
+    struct Cmd;
+
+    impl Command<Ctx> for Cmd {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "t.cmd",
+                "A test command.",
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_stub_help()
+            .with_summary(&["cells"])
+        }
+
+        fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn plain(color: bool) -> (PlainOut<Buf>, Buf) {
+        let mut reg = sc_app::Registry::new();
+        reg.add(Box::new(Cmd));
+        let b = Buf::default();
+        (PlainOut::new(b.clone(), color, View::new(&reg)), b)
+    }
+
+    fn ev(body: EventBody) -> Event {
+        Event {
+            step: "s".into(),
+            body,
+        }
+    }
+
+    fn step(status: StepStatus, extra: Vec<Event>) -> Vec<Event> {
+        let mut v = vec![ev(EventBody::StepBegin {
+            command: "t.cmd".into(),
+        })];
+        v.extend(extra);
+        v.push(ev(EventBody::StepEnd {
+            status,
+            backends: BTreeMap::new(),
+        }));
+        v
+    }
+
+    fn diag(d: Diagnostic) -> Event {
+        ev(EventBody::Diagnostic {
+            task: None,
+            seq: 0,
+            diagnostic: Box::new(d),
+        })
+    }
+
+    fn cells(v: f64) -> Metric {
+        Metric {
+            step: "s".into(),
+            seq: 0,
+            iter: None,
+            name: "cells".into(),
+            value: v,
+        }
+    }
+
+    #[test]
+    fn result_line_has_summary_and_no_time() {
+        let (mut p, b) = plain(false);
+        p.events(&step(StepStatus::Ok, vec![])).unwrap();
+        p.metrics(&[cells(17148.0)]).unwrap();
+        p.finish().unwrap();
+        assert_eq!(b.text(), "\u{2713} s  cells 17 148\n");
+    }
+
+    #[test]
+    fn diagnostics_follow_the_result_with_snippets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lib");
+        std::fs::write(&path, "abc\ndef\n").unwrap();
+        let file = path.to_str().unwrap();
+        let bad = Diagnostic::new(sc_api::diag::Code::error("LIB0001"), "bad").at(
+            sc_api::diag::Location::Span {
+                file: file.into(),
+                start: 4,
+                end: 7,
+            },
+        );
+        let (mut sink, buf) = plain(false);
+        sink.events(&step(StepStatus::Failed, vec![diag(bad)]))
+            .unwrap();
+        sink.metrics(&[]).unwrap();
+        sink.finish().unwrap();
+        let text = buf.text();
+        assert!(
+            text.starts_with("\u{2717} s  failed\nerror[LIB0001]: bad\n"),
+            "{text}"
+        );
+        assert!(text.contains(" 2 | def"), "{text}");
+    }
+
+    #[test]
+    fn colour_marks_glyph_and_severity() {
+        let (mut p, b) = plain(true);
+        p.events(&step(
+            StepStatus::Failed,
+            vec![
+                diag(Diagnostic::new(sc_api::diag::API0001, "e")),
+                diag(Diagnostic::new(sc_api::diag::API0001, "w").with_severity(Severity::Warning)),
+            ],
+        ))
+        .unwrap();
+        p.finish().unwrap();
+        let t = b.text();
+        assert!(t.contains("\x1b[1;31m\u{2717}\x1b[0m s  failed"), "{t:?}");
+        assert!(
+            t.contains("\x1b[1;31merror\x1b[0m\x1b[1m[API0001]\x1b[0m: e\n"),
+            "{t:?}"
+        );
+        assert!(t.contains("\x1b[1;33mwarning"), "{t:?}");
+    }
+
+    #[test]
+    fn diagnostics_before_a_step_print_at_once() {
+        let (mut p, b) = plain(false);
+        p.events(&[diag(
+            Diagnostic::new(sc_api::diag::API0001, "w").with_severity(Severity::Warning),
+        )])
+        .unwrap();
+        assert_eq!(b.text(), "warning[API0001]: w\n");
+    }
 
     #[test]
     fn values_are_grouped_and_signed() {

@@ -5,7 +5,6 @@ pub mod live;
 #[cfg(feature = "parquet")]
 pub mod parquet;
 pub mod sarif;
-pub mod terminal;
 
 use std::path::Path;
 

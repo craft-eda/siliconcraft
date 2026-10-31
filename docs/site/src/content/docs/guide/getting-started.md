@@ -94,21 +94,14 @@ target/debug/sc flow run out/flow.toml --run-dir out/run1
 ```
 
 ```text out
-step load
-step load: ok
-step netlist
-step netlist: ok
-step place
-step place: ok
-step constraints
-step constraints: ok
-step stats
-step stats: ok
-step write_def
+✓ load
+✓ netlist
+✓ place
+✓ constraints
+✓ stats
+✓ write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
-step write_def: ok
-step write_verilog
-step write_verilog: ok
+✓ write_verilog
 ```
 
 The run wrote `out/flat.def` and `out/flat.v`. `sc explain` shows what a code means:
@@ -165,11 +158,9 @@ target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --r
 ```
 
 ```text out
-step write_def
+✓ write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
-step write_def: ok
-step write_verilog
-step write_verilog: ok
+✓ write_verilog
 ```
 
 `--to <step>` stops after a step. A resume is refused when something that the earlier steps depend on has changed. A new seed changes every step hash:

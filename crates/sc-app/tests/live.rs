@@ -242,7 +242,6 @@ fn invocation(flow_text: &str, run_dir: &Path, threads: u32) -> Invocation {
         run_dir: Some(run_dir.to_path_buf()),
         input_run: None,
         sarif: None,
-        terminal: None,
         notes: Vec::new(),
     }
 }

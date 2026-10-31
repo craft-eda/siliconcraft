@@ -8,6 +8,7 @@ pub mod args;
 pub mod plain;
 #[cfg(feature = "shell")]
 mod shell;
+pub mod snippet;
 #[cfg(feature = "tui")]
 #[allow(
     dead_code,
@@ -24,20 +25,21 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::plain::{PlainOut, item_text};
+use crate::snippet::Snippets;
+use crate::view::{HistoryItem, View};
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody};
 use sc_app::codes::{BUILD_ID_UNKNOWN, CODE_UNKNOWN};
 use sc_app::flow::{Flow, Step, StepPath};
 use sc_app::prepare::RunOptions;
 use sc_app::resolve::parse_set;
-use sc_app::run::{Invocation, execute};
-use sc_app::sink::Sink;
-use sc_app::sink::terminal::TerminalSink;
+use sc_app::run::{Invocation, execute_with};
+
 use sc_app::{BuildId, Registry};
 use sc_worker::Workers;
 
-/// The error stream, shared by the terminal sink and the code that prints diagnostics.
+/// The error stream, shared by the plain output and the code that prints diagnostics.
 #[derive(Clone)]
 struct Shared(Arc<Mutex<Box<dyn Write + Send>>>);
 
@@ -65,19 +67,12 @@ struct Io {
 }
 
 impl Io {
-    /// Prints a diagnostic to the error stream the way the terminal sink does.
+    /// Prints a diagnostic to the error stream the way plain output does.
     fn print(&self, d: Diagnostic) {
-        let mut sink = TerminalSink::new(Box::new(self.err.clone()), self.color);
-        let event = Event {
-            step: String::new(),
-            body: EventBody::Diagnostic {
-                task: None,
-                seq: 0,
-                diagnostic: Box::new(d),
-            },
-        };
+        let item = HistoryItem::Diag(Box::new(d));
+        let text = item_text(&item, self.color, &mut Snippets::new());
         // If the error stream itself fails, there is nowhere left to report it.
-        let _ = sink.events(&[event]);
+        let _ = self.err.clone().write_all(text.as_bytes());
     }
 
     /// Prints a diagnostic and gives exit code 1.
@@ -545,10 +540,10 @@ fn run_flow(
         run_dir: text(m, "run_dir").map(PathBuf::from),
         input_run: text(m, "input_run").map(PathBuf::from),
         sarif: text(m, "sarif").map(PathBuf::from),
-        terminal: Some((Box::new(io.err.clone()), io.color)),
         notes,
     };
-    match execute(Arc::new(reg), inv) {
+    let plain = PlainOut::new(io.err.clone(), io.color, View::new(&reg));
+    match execute_with(Arc::new(reg), inv, vec![Box::new(plain)]) {
         Ok(report) => {
             // A single command prints its output. A flow prints with `--print-output` the
             // output of the last step that ran (`--to` ends a run early), and nothing if that

@@ -1022,7 +1022,6 @@ fn run_flow(
             run_dir: Some(run.clone()),
             input_run: input.map(|i| dir.join(i)),
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     )
@@ -1247,7 +1246,6 @@ fn resume_elaborate(
             run_dir: Some(dir.join(name)),
             input_run: Some(dir.join("a")),
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     );

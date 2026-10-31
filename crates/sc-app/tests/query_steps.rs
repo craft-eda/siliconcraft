@@ -205,7 +205,6 @@ impl Case {
                 run_dir: Some(self.dir(name)),
                 input_run: input.map(|i| self.dir(i)),
                 sarif: None,
-                terminal: None,
                 notes: Vec::new(),
             },
         )
@@ -768,7 +767,6 @@ fn measure_alias_against_full_checkpoints() {
                     run_dir: Some(dir.path().join("r")),
                     input_run: None,
                     sarif: None,
-                    terminal: None,
                     notes: Vec::new(),
                 },
             )

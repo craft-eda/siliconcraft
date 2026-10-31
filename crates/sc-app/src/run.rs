@@ -3,7 +3,6 @@
 //! The order is fixed: check the flow, load the resume input, check its facts, and only then
 //! claim the run directory and build the sinks. A run that fails a check leaves nothing on disk.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,7 +29,6 @@ use crate::sink::jsonl::JsonlSink;
 #[cfg(feature = "parquet")]
 use crate::sink::parquet::ParquetSink;
 use crate::sink::sarif::SarifSink;
-use crate::sink::terminal::TerminalSink;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, load_input, tool_version};
 
@@ -42,14 +40,12 @@ pub struct Invocation {
     pub opts: RunOptions,
     /// The run directory to claim. With `None` the run writes no run directory: its
     /// checkpoints go to a temporary folder that is removed afterwards. The SARIF file and
-    /// the terminal output are still written if set.
+    /// the extra sinks are still written.
     pub run_dir: Option<PathBuf>,
     /// The run directory of an earlier run to resume from. It is only read.
     pub input_run: Option<PathBuf>,
     /// Where to write the SARIF log, if anywhere.
     pub sarif: Option<PathBuf>,
-    /// The terminal output and whether it uses colour, if the run prints.
-    pub terminal: Option<(Box<dyn Write + Send>, bool)>,
     /// Notes of the caller for the start of the run, such as an unknown build id. They are
     /// handled like the notes of the run itself.
     pub notes: Vec<Diagnostic>,
@@ -199,10 +195,22 @@ pub fn rewrite_config_lock(
 /// The errors of [`open_execution`]; the first error of a sink. A failing step is no error:
 /// it shows in the report.
 pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnostic> {
+    execute_with(reg, inv, Vec::new())
+}
+
+/// Runs a flow like [`execute`], with `extra` sinks after the sinks of the run, such as the
+/// plain output of the command line.
+///
+/// # Errors
+/// The errors of [`execute`].
+pub fn execute_with(
+    reg: Arc<Registry>,
+    inv: Invocation,
+    extra: Vec<Box<dyn Sink>>,
+) -> Result<RunReport, Diagnostic> {
     let flow = inv.flow.clone();
     let opts = inv.opts.clone();
-    let (mut session, mut run) =
-        open_execution(reg, inv, Vec::new(), None, CancelHandle::default())?;
+    let (mut session, mut run) = open_execution(reg, inv, extra, None, CancelHandle::default())?;
     let report = match run.take_checked() {
         Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
         None => session.run_in(&mut run, &flow, &opts),
@@ -217,7 +225,7 @@ pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnos
 /// Everything that can fail before a step runs is checked before the run directory is
 /// claimed: the flow, the resume input and its facts, `config.lock` and `run.threads`. A run
 /// that resumes always writes a new run directory and never writes the input run. The
-/// sinks are the terminal sink, the files of the run directory, the SARIF file and then
+/// sinks are the files of the run directory, the SARIF file and then
 /// `extra`. The session sends its live events to `live` and can be cancelled through
 /// `cancel`. Run steps with [`Session::run_in`] (one or more calls) and end with
 /// [`OpenRun::finish`].
@@ -235,7 +243,7 @@ pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnos
 )]
 pub fn open_execution(
     reg: Arc<Registry>,
-    mut inv: Invocation,
+    inv: Invocation,
     extra: Vec<Box<dyn Sink>>,
     live: Option<Arc<dyn LiveListener>>,
     cancel: CancelHandle,
@@ -260,9 +268,6 @@ pub fn open_execution(
         session = session.with_live(l);
     }
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
-    if let Some((out, color)) = inv.terminal.take() {
-        sinks.push(Box::new(TerminalSink::new(out, color)));
-    }
     let run = match &inv.run_dir {
         Some(root) => Some(RunDir::create(root)?),
         None => None,

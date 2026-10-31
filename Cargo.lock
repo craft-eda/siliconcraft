@@ -3764,7 +3764,6 @@ dependencies = [
 name = "sc-app"
 version = "0.0.0"
 dependencies = [
- "ariadne",
  "blake3",
  "parquet",
  "rayon",
@@ -3827,6 +3826,7 @@ dependencies = [
 name = "sc-cli"
 version = "0.0.0"
 dependencies = [
+ "ariadne",
  "blake3",
  "clap",
  "crossterm",
@@ -3836,6 +3836,7 @@ dependencies = [
  "reedline",
  "sc-api",
  "sc-app",
+ "sc-core",
  "sc-db",
  "sc-io",
  "sc-kernel",

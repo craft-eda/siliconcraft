@@ -24,7 +24,6 @@ parquet = ["dep:parquet"]
 tracy = ["dep:tracing-tracy"]
 
 [dependencies]
-ariadne = "0.6.0"
 blake3 = "1.8.7"
 parquet = { version = "60.0.0", default-features = false, optional = true }
 rayon = "1.12.0"

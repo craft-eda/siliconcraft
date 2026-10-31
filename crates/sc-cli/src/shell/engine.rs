@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::plain::PlainOut;
+use crate::view::View;
 use sc_api::diag::Diagnostic;
 use sc_app::codes::{
     CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_LINE_LIMIT,
@@ -29,7 +31,6 @@ use sc_app::resolve::resolve;
 use sc_app::rundir::RunDir;
 use sc_app::session::{CancelHandle, Session};
 use sc_app::sink::Sink;
-use sc_app::sink::terminal::TerminalSink;
 use sc_app::store::CheckpointStore;
 use sc_app::{BuildId, Registry};
 use sc_worker::Workers;
@@ -409,9 +410,10 @@ impl Engine {
         };
         self.steps.push(step);
         let flow = self.flow();
-        let mut sinks: Vec<Box<dyn Sink>> = vec![Box::new(TerminalSink::new(
-            Box::new(io.err.clone()),
+        let mut sinks: Vec<Box<dyn Sink>> = vec![Box::new(PlainOut::new(
+            io.err.clone(),
             io.color,
+            View::new(&self.reg),
         ))];
         self.cancel.clear();
         self.running.store(true, Ordering::SeqCst);
@@ -655,7 +657,7 @@ mod tests {
         let mut r = Rig::new();
         let (out, err) = r.run(&r.read_line());
         assert!(out.contains("\"top\": \"tiny\""), "{out}");
-        assert!(err.contains("step s1: ok"), "{err}");
+        assert!(err.starts_with("\u{2713} s1\n"), "{err}");
         let (out, _) = r.run("db.stats");
         assert!(out.contains("\"insts\""), "{out}");
         assert_eq!(r.eng.len(), 2);
