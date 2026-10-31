@@ -64,6 +64,10 @@ impl Lowerer<'_> {
     /// : d` inside it. A reset under the enable that stays is the synchronous control
     /// `rst & en`, which is exact because the flop takes the control first; that AND is built
     /// only when a bit needs it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per kind of reset and whether a flop carries it"
+    )]
     pub(crate) fn lower_reg(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
         let args = self.word.op_args(op);

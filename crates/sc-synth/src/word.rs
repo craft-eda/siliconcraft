@@ -266,6 +266,10 @@ fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
 }
 
 impl Refinement<WordSubject> for WordRefinement {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "pairing, then values, then the next state of the registers"
+    )]
     fn check(
         &self,
         before: &WordSubject,
