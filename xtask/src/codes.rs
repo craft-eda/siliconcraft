@@ -126,6 +126,7 @@ mod tests {
             ("sc-equiv-rtl", vec!["EQV"]),
             ("sc-equiv-word", vec!["EQV"]),
             ("sc-equiv-model", vec!["EQV"]),
+            ("sc-equiv-net", vec!["EQV"]),
         ];
         for krate in registered() {
             let want = &prefixes
@@ -153,6 +154,7 @@ mod tests {
             "sc-equiv-rtl" => Some((100, 199)),
             "sc-equiv-word" => Some((200, 299)),
             "sc-equiv-model" => Some((300, 399)),
+            "sc-equiv-net" => Some((400, 499)),
             _ => None,
         }
     }
@@ -248,6 +250,9 @@ mod tests {
         assert!(equiv_out_of_range("sc-equiv-word", "EQV0300").is_some());
         assert!(equiv_out_of_range("sc-equiv-model", "EQV0399").is_none());
         assert!(equiv_out_of_range("sc-equiv-model", "EQV0400").is_some());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0400").is_none());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0499").is_none());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0399").is_some());
         assert!(equiv_out_of_range("sc-equiv-model", "WRD0300").is_some());
         assert!(equiv_out_of_range("sc-equiv-search", "EQV0001").is_some());
         assert!(equiv_out_of_range("sc-equiv-cert", "EQV0001").is_some());

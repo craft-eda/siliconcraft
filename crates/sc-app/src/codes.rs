@@ -702,7 +702,7 @@ pub struct CrateCodes {
     pub codes: &'static [&'static [CodeInfo]],
 }
 
-/// The code tables of the four `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
+/// The code tables of the five `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
 fn equiv_codes() -> Vec<CrateCodes> {
     vec![
         CrateCodes {
@@ -724,6 +724,11 @@ fn equiv_codes() -> Vec<CrateCodes> {
             krate: "sc-equiv-model",
             about: "The equivalence model (`EQV0300` to `EQV0399`).",
             codes: &sc_equiv::ALL_CODES[3..4],
+        },
+        CrateCodes {
+            krate: "sc-equiv-net",
+            about: "The equivalence netlist mapping (`EQV0400` to `EQV0499`).",
+            codes: &sc_equiv::ALL_CODES[4..5],
         },
     ]
 }
@@ -842,6 +847,7 @@ mod tests {
                 "sc-equiv-rtl",
                 "sc-equiv-word",
                 "sc-equiv-model",
+                "sc-equiv-net",
                 "sc-app"
             ]
         );

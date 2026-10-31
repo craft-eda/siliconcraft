@@ -14,10 +14,11 @@ The equivalence checker is a set of crates named `sc-equiv*`. It decides whether
 | [sc-equiv-rtl](/crates/sc-equiv-rtl/) | The reader of the slang AST JSON, stubs for the mapping modules; the construct table. |
 | [sc-equiv-word](/crates/sc-equiv-word/) | The mapping of the Word IR onto the model. |
 | [sc-equiv-model](/crates/sc-equiv-model/) | The model IR, the x rules, bit-blasting, the sequential encoding, the miter and the cover model; stubs for the cell models. |
+| [sc-equiv-net](/crates/sc-equiv-net/) | The mapping of a gate-level Verilog netlist onto the model ([netlist mapping](/design/equivalence-check/netlist/)). |
 | [sc-equiv-search](/crates/sc-equiv-search/) | The untrusted search: Tseitin encoding, simulation candidates, name pairs, bounded model checking for traces and the x rate ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
 | [sc-equiv-cert](/crates/sc-equiv-cert/) | Stubs for the certificate checker driver and the trace check. |
 
-The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299 and `sc-equiv-model` EQV 0300 to EQV 0399. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the four tables.
+The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299, `sc-equiv-model` EQV 0300 to EQV 0399 and `sc-equiv-net` EQV 0400 to EQV 0499. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the five tables.
 
 ```mermaid
 flowchart TD
@@ -25,11 +26,13 @@ flowchart TD
   equiv --> rtl["sc-equiv-rtl"]
   equiv --> word["sc-equiv-word"]
   equiv --> model["sc-equiv-model"]
+  equiv --> net["sc-equiv-net"]
   equiv --> search["sc-equiv-search"]
   equiv --> cert["sc-equiv-cert"]
   equiv --> aig["sc-equiv-aig"]
   rtl --> model
   word --> model
+  net --> model
   model --> aig
   search --> aig
   group["sc-api, sc-core, sc-aiger, sc-io"]
@@ -49,6 +52,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 |---|---|
 | `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
 | `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
+| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-io` |
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |

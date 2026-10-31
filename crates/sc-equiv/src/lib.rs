@@ -21,11 +21,12 @@ pub use sc_equiv_word as word;
 
 use sc_api::diag::CodeInfo;
 
-/// The code tables of this crate and of `sc-equiv-rtl`, `sc-equiv-word` and `sc-equiv-model`,
-/// in that order.
+/// The code tables of this crate and of `sc-equiv-rtl`, `sc-equiv-word`, `sc-equiv-model` and
+/// `sc-equiv-net`, in that order.
 pub const ALL_CODES: &[&[CodeInfo]] = &[
     codes::CODES,
     sc_equiv_rtl::codes::CODES,
     sc_equiv_word::codes::CODES,
     sc_equiv_model::codes::CODES,
+    sc_equiv_net::codes::CODES,
 ];

@@ -29,6 +29,7 @@
 "sc-equiv-rtl" = 3
 "sc-equiv-word" = 3
 "sc-equiv-model" = 3
+"sc-equiv-net" = 3
 "sc-equiv-search" = 3
 "sc-equiv-cert" = 3
 "sc-app" = 4
@@ -54,10 +55,12 @@
   "sc-equiv-aig",
   "sc-equiv-cert",
   "sc-equiv-model",
+  "sc-equiv-net",
   "sc-equiv-rtl",
   "sc-equiv-search",
   "sc-equiv-word",
 ]
+"sc-equiv-net" = ["sc-equiv-model"]
 "sc-equiv-rtl" = ["sc-equiv-model"]
 "sc-equiv-word" = ["sc-equiv-model"]
 "sc-equiv-model" = ["sc-equiv-aig"]
@@ -92,6 +95,7 @@ build-allow = []
 [isolated.equiv.allow]
 "sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
 "sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
+"sc-equiv-net" = ["sc-api", "sc-core", "sc-io"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
 "sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-sat", "sc-check", "sc-kernel"]

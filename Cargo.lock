@@ -3873,6 +3873,7 @@ dependencies = [
  "sc-equiv-aig",
  "sc-equiv-cert",
  "sc-equiv-model",
+ "sc-equiv-net",
  "sc-equiv-rtl",
  "sc-equiv-search",
  "sc-equiv-word",
@@ -3900,6 +3901,15 @@ version = "0.0.0"
 dependencies = [
  "sc-api",
  "sc-equiv-aig",
+ "sc-equiv-model",
+ "sc-io",
+]
+
+[[package]]
+name = "sc-equiv-net"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
  "sc-equiv-model",
  "sc-io",
 ]

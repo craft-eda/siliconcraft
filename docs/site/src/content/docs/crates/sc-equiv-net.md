@@ -1,0 +1,16 @@
+---
+title: sc-equiv-net
+description: The netlist side of the equivalence checker.
+---
+
+Layer 3, in the isolated group of the equivalence crates. It uses `sc-equiv-model`, and of the platform crates only `sc-api`, `sc-core` and `sc-io`.
+
+`sc-equiv-net` maps a gate-level Verilog netlist onto the equivalence model. The netlist is read with `sc_io::verilog::read` into its parse model, and this crate maps that model itself: the loader of `sc-io` joins nets and ties constants by its own rules and is not used. `map_netlist` returns the model only after the verifier of the model has accepted it. The rules are on the page [Netlist mapping](/design/equivalence-check/netlist/).
+
+- `map_netlist(netlist, top, cells, rules)` and `map_netlist_with`, which also takes the `CellDeps` of the library.
+- `CellDeps`: the combinational input dependencies of library cell outputs, from the Liberty `function` attributes, so that a ring through a flip-flop is not a combinational loop.
+- The codes use EQV 0400 to EQV 0499: `EQV0401` to `EQV0412`.
+
+It depends on `sc-equiv-model`, `sc-io` and `sc-api`.
+
+Design page: [Equivalence](/design/equivalence-check/).

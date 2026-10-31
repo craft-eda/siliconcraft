@@ -18,6 +18,7 @@ default-members = [
   "crates/sc-equiv-aig",
   "crates/sc-equiv-cert",
   "crates/sc-equiv-model",
+  "crates/sc-equiv-net",
   "crates/sc-equiv-rtl",
   "crates/sc-equiv-search",
   "crates/sc-equiv-word",

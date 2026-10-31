@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 sc-equiv-aig = { path = "../sc-equiv-aig" }
 sc-equiv-cert = { path = "../sc-equiv-cert" }
 sc-equiv-model = { path = "../sc-equiv-model" }
+sc-equiv-net = { path = "../sc-equiv-net" }
 sc-equiv-rtl = { path = "../sc-equiv-rtl" }
 sc-equiv-search = { path = "../sc-equiv-search" }
 sc-equiv-word = { path = "../sc-equiv-word" }
