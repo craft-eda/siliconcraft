@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     clippy::many_single_char_names,
     clippy::too_many_lines,
+    clippy::assert_is_empty,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation,
@@ -225,6 +226,14 @@ impl Interp<'_> {
                     a[2]
                 }
             }
+            Op::Tristate { en, d } => {
+                // Off, the Word IR value is a free value.
+                if self.get(cx, *en) == 1 {
+                    self.get(cx, *d)
+                } else {
+                    self.free
+                }
+            }
             other => panic!("the test evaluator does not know {other:?}"),
         }
     }
@@ -360,15 +369,46 @@ fn onehot_nodes_grow_linearly() {
 }
 
 #[test]
-fn tristate_off_is_free() {
+fn word_tristate_maps() {
+    // The op becomes a model three-state driver that names the enable and the data, with no
+    // operands and no free value: the drive is the enable, not a mux with a free value.
     let m = map(
         "sc.word 1\nmodule \"top\" {\n  %0 = input \"e\" : i1\n  %1 = input \"d\" : i4\n  \
          %2 = tristate %0, %1 : i4\n  output \"y\" %2\n}\n",
         "top",
     );
-    assert_eq!(eval_out(&m, "y", &[("e", 1), ("d", 6)], 0xf), 6);
-    assert_eq!(eval_out(&m, "y", &[("e", 0), ("d", 6)], 0xf), 0xf);
-    assert_eq!(eval_out(&m, "y", &[("e", 0), ("d", 6)], 0x1), 0x1);
+    let t = top_module(&m);
+    let drivers: Vec<_> = t
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.op, Op::Tristate { .. }))
+        .collect();
+    assert_eq!(drivers.len(), 1, "{:?}", t.nodes);
+    let Op::Tristate { en, d } = drivers[0].op else {
+        unreachable!()
+    };
+    assert!(drivers[0].args.is_empty());
+    let input = |name: &str| {
+        t.ports
+            .iter()
+            .find(|p| p.dir == Dir::In && p.name.to_string() == name)
+            .unwrap()
+            .sig
+    };
+    assert_eq!((en, d), (input("e"), input("d")));
+    assert!(t.nodes.iter().all(|n| n.op != Op::Free), "{:?}", t.nodes);
+    // An internal three-state net maps as well: the driver feeds a concatenation of the output.
+    let internal = map(
+        "sc.word 1\nmodule \"top\" {\n  %0 = input \"e\" : i1\n  %1 = input \"d\" : i4\n  \
+         %2 = tristate %0, %1 : i4\n  %3 = concat %2, %1 : i8\n  output \"y\" %3\n}\n",
+        "top",
+    );
+    assert!(
+        top_module(&internal)
+            .nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::Tristate { .. }))
+    );
 }
 
 // ---- registers -----------------------------------------------------------------------------

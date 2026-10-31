@@ -64,7 +64,7 @@ rule_tests! {
     z_source_taints_inputs_and_cell_outputs_not_register_state => seq::check_z_source_taints_inputs_and_cell_outputs_not_register_state,
     z_in_reset_values_and_init => seq::check_z_in_reset_values_and_init,
     z_report_is_capped_with_a_count => seq::check_z_report_is_capped_with_a_count,
-    tristate_is_refused_eqv0320 => seq::check_tristate_is_refused_eqv0320,
+    tristate_net_into_a_register_is_eqv0311 => seq::check_tristate_net_into_a_register_is_eqv0311,
     gate_rule_matches_latch_form_exhaustively => seq::check_gate_rule_matches_latch_form_exhaustively,
 }
 

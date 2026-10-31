@@ -707,6 +707,10 @@ fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic
     for (i, l) in fm.latches.iter().enumerate() {
         report(sig_z(l.d), "data may be z", &|| flat.latch_label(i));
     }
+    for (path, inst, port, sig) in &flat.cell_in {
+        let who = || format!("{}{inst}", flat.paths[*path as usize]);
+        report(sig_z(*sig), &format!("input `{port}` may be z"), &who);
+    }
     if let Some(last) = out.last_mut().filter(|_| more > 0) {
         last.message = format!("{}; and {more} more", last.message);
     }
@@ -911,7 +915,10 @@ pub fn one_clock(
     rules: &Rules,
     aig: &mut AigBuilder,
 ) -> Result<Blasted, Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, None).map(|e| Blasted { sigs: e.sigs })
+    encode(m, nets, enc, rules, aig, None).map(|e| Blasted {
+        sigs: e.sigs,
+        drives: e.drives,
+    })
 }
 
 /// As [`one_clock`] for one side of a miter: the top inputs and the outputs of library cells
@@ -1017,6 +1024,9 @@ pub struct RegBit {
 pub struct Encoded {
     /// The bits of the signals of the top module.
     pub sigs: BTreeMap<SigId, Vec<XLit>>,
+    /// The drive of the bits of the top signals that a three-state driver drives, or that copy
+    /// such a signal (see [`Blasted::drives`]). A signal with no entry is driven in every bit.
+    pub drives: BTreeMap<SigId, Vec<XLit>>,
     /// The pins of the library cell instances, inputs first, in the order of the flattened
     /// design. Empty for [`one_clock`].
     pub cells: Vec<CellPin>,
@@ -1198,11 +1208,12 @@ fn encode(
     // library cells. A register or a latch never holds a z, because a z on its data is refused
     // below.
     let mut input_z: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
-    if m.has_z_source() {
+    if m.has_z_constant_source() {
         for s in values.keys().filter(|s| !stored.contains(s)) {
             input_z.insert(*s, vec![true; flat.width(*s) as usize]);
         }
     }
+    let drives: BTreeMap<SigId, Vec<XLit>>;
     let live: Vec<usize> = (0..fm.nodes.len())
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
@@ -1217,7 +1228,8 @@ fn encode(
                 let at = match &e {
                     Refusal::ZOperand { node, .. }
                     | Refusal::LabelXz { node, .. }
-                    | Refusal::SelectTooWide { node, .. } => live.get(*node).copied(),
+                    | Refusal::SelectTooWide { node, .. }
+                    | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
                     Refusal::Internal { .. } => None,
                 };
                 let d = match &e {
@@ -1230,6 +1242,7 @@ fn encode(
                 })
             })?;
         values = b.sigs;
+        drives = b.drives;
         let bad = z_on_inputs(flat, &zmap);
         if !bad.is_empty() {
             return Err(bad);
@@ -1322,14 +1335,20 @@ fn encode(
     }
 
     let mut sigs = BTreeMap::new();
+    let mut top_drives = BTreeMap::new();
     for (i, f) in flat.top_map.iter().enumerate() {
+        let id = SigId(u32::try_from(i).unwrap_or(u32::MAX));
         if let Some(b) = values.get(f) {
-            sigs.insert(SigId(u32::try_from(i).unwrap_or(u32::MAX)), b.clone());
+            sigs.insert(id, b.clone());
+        }
+        if let Some(d) = drives.get(f) {
+            top_drives.insert(id, d.clone());
         }
     }
     if shared.is_none() {
         return Ok(Encoded {
             sigs,
+            drives: top_drives,
             cells: Vec::new(),
             regs: Vec::new(),
             all: Vec::new(),
@@ -1384,6 +1403,7 @@ fn encode(
         .collect();
     Ok(Encoded {
         sigs,
+        drives: top_drives,
         cells,
         regs,
         all,

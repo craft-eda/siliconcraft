@@ -866,7 +866,7 @@ fn one_node(
 }
 
 #[test]
-fn comb_dispatches_to_the_tristate_stub() {
+fn comb_blasts_a_tristate_driver_with_a_drive() {
     let (m, inputs) = one_node(
         Op::Tristate {
             en: SigId(0),
@@ -876,11 +876,17 @@ fn comb_dispatches_to_the_tristate_stub() {
         &[(SigId(0), 1), (SigId(1), 1)],
     );
     let mut aig = AigBuilder::new();
-    let r = blast::comb(&m, Encoding::Two, &Rules::exact(), &mut aig, &inputs, false);
-    assert_eq!(
-        r.unwrap_err().to_string(),
-        "internal refusal in tristate: the tristate blaster does not handle Tristate { en: SigId(0), d: SigId(1) } yet"
-    );
+    let (b, z) = blast::comb_with_z(
+        &m,
+        Encoding::Two,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(b.drives.len(), 1);
+    assert_eq!(z[&SigId(2)], vec![true]);
 }
 
 #[test]

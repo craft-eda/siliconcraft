@@ -1,0 +1,29 @@
+---
+title: Tristates
+description: How the equivalence check models three-state drivers, resolves several drivers of one net, and compares a port that either side can leave undriven.
+---
+
+The model has no z rail (see [Semantics](/design/equivalence-check/semantics/)). A net that a three-state driver drives carries a drive instead: one extra pair of literals per bit that says whether the bit is driven. The drive is an enable. No operator reads it.
+
+## Rules
+
+- `Op::Tristate { en, d }` drives `d` where `en` is 1 and does not drive where `en` is 0. An x enable gives an unknown drive and an x value.
+- `Op::Resolve` joins the drivers of one net by IEEE 1800-2023 6.6.1, Table 6-2 [@ieee1800-2023, p. 92]: no driver on, the bit is not driven and reads x; one driver on, its value; several on with the same value, that value; several on with different values, x. An operand that is not a three-state net (a plain driver) is refused with `EQV0333`.
+- The drive follows the net through copies: a slice, a concatenation, a replication and an extension keep the drive of each source bit, and a bit that no operand supplies (the fill of an extension) is driven. A continuous assignment or a port connection that copies a net is such a copy, so a 4-state variable assigned from a net has the net's drive.
+- An operator that reads a bit that may be z is refused with `EQV0311` [@ieee1364-1-2002, p. 13]: this includes the data of a conditional or a select, a dynamic slice, the enable and data of a driver, the input of a library cell and the data and controls of a register, a latch or a clock gate.
+- A net that nothing drives is x, not z.
+- The z analysis is exact for the nets of three-state drivers. Any other z source (a constant with a z bit that reaches logic) keeps the over-approximation: every input of a module then counts as possibly z.
+- On the Word IR side a `tristate` op is a driver. The enable of an output bit is the enable of the driver that the output reads directly, or through concatenation, slicing, replication and extension only; any other output bit is driven.
+
+## Comparison
+
+An output bit where either side can leave the bit undriven (gold has a drive, or impl reads a driver) has two bads, `port[i].en` and `port[i]`:
+
+- `port[i].en` fires when gold's drive is known and differs from impl's enable.
+- `port[i]` fires when gold drives a defined value and impl's value differs.
+
+Every other bit has the single bad of the plain comparison. The cover model has one target for each bad: the drive is known after step 0 for `.en`, and the bit is driven and defined after step 0 for the value. A bit whose drive is unknown (an x enable) is not compared by either bad; its value target is unreachable and the run reports it as vacuous.
+
+## Cost
+
+The blaster is linear in the number of driver bits. Each bit adds a constant number of AND nodes per driver. The drive map has one entry per signal that carries a drive. The miter adds two bads and two cover targets for each undriven-capable output bit.

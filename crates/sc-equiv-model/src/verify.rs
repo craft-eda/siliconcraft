@@ -259,7 +259,7 @@ fn arity_of(op: &Op) -> Option<usize> {
         | Op::WildEq { .. }
         | Op::WildNe { .. } => Some(1),
         Op::Mux { .. } => Some(3),
-        Op::Concat | Op::Select { .. } => None,
+        Op::Concat | Op::Select { .. } | Op::Resolve => None,
         _ => Some(2),
     }
 }
@@ -448,6 +448,15 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
                 )));
             }
             result_is(&mut out, u64::from(w(*d)));
+        }
+        Op::Resolve => {
+            if let Some(k) = aw.iter().position(|a| *a != aw[0]) {
+                out.push(Problem::Width(format!(
+                    "{label} has driver {k} of width {}, but driver 0 has width {}",
+                    aw[k], aw[0]
+                )));
+            }
+            result_is(&mut out, u64::from(aw[0]));
         }
         Op::Free => {}
     }
@@ -1278,7 +1287,7 @@ impl<'a> Bits<'a> {
         let total: u64 = args.iter().map(|a| u64::from(self.width(*a))).sum();
         match &n.op {
             Op::Const(_) | Op::Free => {}
-            Op::Not | Op::And | Op::Or | Op::Xor | Op::Xnor => self.same(args, out),
+            Op::Not | Op::And | Op::Or | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
             Op::Add | Op::Sub | Op::Mul | Op::Neg => self.prefix(args, out),
             Op::Shl | Op::Shr | Op::AShr if args.len() == 2 => self.shift(&n.op, args, out),
             Op::Concat if total == u64::from(w) => {

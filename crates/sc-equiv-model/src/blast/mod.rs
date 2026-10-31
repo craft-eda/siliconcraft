@@ -15,7 +15,7 @@ use std::fmt;
 use sc_api::diag::Diagnostic;
 
 use crate::aig::{AigBuilder, Lit};
-use crate::codes::{EQV0311, EQV0313};
+use crate::codes::{EQV0311, EQV0313, EQV0333};
 use crate::ir::{Bit4, Module, Op, SigId};
 use crate::rules::Rules;
 
@@ -54,6 +54,11 @@ impl XLit {
 pub struct Blasted {
     /// The bits of every signal that has a value, by signal.
     pub sigs: BTreeMap<SigId, Vec<XLit>>,
+    /// The drive of the bits of every signal that a three-state driver drives, or that is a
+    /// copy, a concatenation or a slice of such signals: per bit, `v` is 1 when the bit is
+    /// driven and `x` is 1 when it is unknown whether it is (see [`tristate`]). A signal with
+    /// no entry is driven in every bit. In the two-valued encoding `x` is `Lit::FALSE`.
+    pub drives: BTreeMap<SigId, Vec<XLit>>,
 }
 
 /// Why a module could not be blasted.
@@ -90,6 +95,14 @@ pub enum Refusal {
         item: usize,
         /// The lowest bit of the label that is x or z.
         bit: u32,
+    },
+    /// An operand of [`Op::Resolve`] is not a three-state net: the net has a three-state driver
+    /// and a plain driver. The caller raises [`crate::codes::EQV0333`].
+    PlainDriver {
+        /// The position of the node in [`Module::nodes`].
+        node: usize,
+        /// The position of the driver that is not a three-state net.
+        operand: usize,
     },
     /// A select with wildcard labels has a group of labels that may overlap, and the group
     /// tests more possibly-x selector bits than the blaster enumerates. Labels that do not
@@ -143,7 +156,8 @@ impl Refusal {
 impl Refusal {
     /// The diagnostic of a refusal that is a property of the design, for the module `module`:
     /// [`crate::codes::EQV0311`] for [`Refusal::ZOperand`] and [`Refusal::LabelXz`],
-    /// [`crate::codes::EQV0313`] for [`Refusal::SelectTooWide`]. The message is the module and
+    /// [`crate::codes::EQV0313`] for [`Refusal::SelectTooWide`] and
+    /// [`crate::codes::EQV0333`] for [`Refusal::PlainDriver`]. The message is the module and
     /// the text of the refusal. [`Refusal::Internal`] is a bug or a missing piece, not a
     /// property of the design, so it has no diagnostic. This is the only place that maps a
     /// refusal to a code.
@@ -153,6 +167,7 @@ impl Refusal {
             Refusal::Internal { .. } => return None,
             Refusal::ZOperand { .. } | Refusal::LabelXz { .. } => EQV0311,
             Refusal::SelectTooWide { .. } => EQV0313,
+            Refusal::PlainDriver { .. } => EQV0333,
         };
         Some(Diagnostic::new(code, format!("module `{module}`: {self}")))
     }
@@ -171,6 +186,10 @@ impl Refusal {
             }
             Refusal::LabelXz { item, bit, .. } => format!(
                 "{label} has a label {item} with an x or z at bit {bit} that no wildcard covers"
+            ),
+            Refusal::PlainDriver { operand, .. } => format!(
+                "{label} resolves the drivers of a net, but driver {operand} is not a \
+                 three-state driver"
             ),
             Refusal::SelectTooWide {
                 labels,
@@ -193,6 +212,7 @@ impl fmt::Display for Refusal {
             Refusal::LabelXz { node, .. } | Refusal::SelectTooWide { node, .. } => {
                 format!("node {node} (Select)")
             }
+            Refusal::PlainDriver { node, .. } => format!("node {node} (Resolve)"),
         };
         f.write_str(&self.describe(&label))
     }
@@ -208,7 +228,7 @@ pub enum OpClass {
     Logic,
     /// Addition, subtraction, multiplication, division and ordering comparisons: [`arith`].
     Arith,
-    /// Tristate drivers: [`tristate`].
+    /// Tristate drivers and the resolution of several: [`tristate`].
     Tristate,
 }
 
@@ -227,7 +247,7 @@ impl OpClass {
             | Op::Le { .. }
             | Op::Gt { .. }
             | Op::Ge { .. } => OpClass::Arith,
-            Op::Tristate { .. } => OpClass::Tristate,
+            Op::Tristate { .. } | Op::Resolve => OpClass::Tristate,
             _ => OpClass::Logic,
         }
     }
@@ -366,6 +386,7 @@ fn comb_inner(
         zmap.insert(*s, z);
     }
     let mut umap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    let mut drives: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
     let mut dividers = arith::DivCache::default();
     let mut done = 0usize;
     while let Some(Reverse(i)) = queue.pop() {
@@ -378,6 +399,7 @@ fn comb_inner(
         let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();
         let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &umap, *a)).collect();
         check_x_z_use(i, n, &arg_z, &arg_u)?;
+        check_drive_use(i, n, &drives)?;
         zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
         let u = taint(
             &n.op,
@@ -401,8 +423,17 @@ fn comb_inner(
             OpClass::Arith => {
                 arith::blast_shared(&n.op, &args, width, enc, &rules, &mut dividers, aig)?
             }
-            OpClass::Tristate => tristate::blast(&n.op, &args, width, enc, &rules, aig)?,
+            OpClass::Tristate => {
+                let (bits, drive) = blast_tristate(i, n, &args, enc, aig, &zmap, &drives, m)?;
+                drives.insert(n.out, drive);
+                bits
+            }
         };
+        if !matches!(n.op, Op::Tristate { .. } | Op::Resolve)
+            && let Some(d) = drive_through(&n.op, &n.args, &values, &drives, width)
+        {
+            drives.insert(n.out, d);
+        }
         values.insert(n.out, bits);
         done += 1;
         for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
@@ -418,7 +449,13 @@ fn comb_inner(
             format!("{} nodes are in a combinational loop", m.nodes.len() - done),
         ));
     }
-    Ok((Blasted { sigs: values }, zmap))
+    Ok((
+        Blasted {
+            sigs: values,
+            drives,
+        },
+        zmap,
+    ))
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -454,7 +491,7 @@ fn op_name(op: &Op) -> String {
 /// do not use their data as logic; every other operand does.
 pub(crate) fn logic_operands(op: &Op, count: usize) -> Vec<usize> {
     match op {
-        Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => Vec::new(),
+        Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } | Op::Resolve => Vec::new(),
         Op::Mux { .. } | Op::Select { .. } => vec![0],
         Op::DynSlice { .. } => vec![1],
         _ => (0..count).collect(),
@@ -519,7 +556,7 @@ pub(crate) fn taint(
     let at = |v: &Vec<bool>, i: usize| v.get(i).copied().unwrap_or(false);
     match op {
         Op::Const(b) => b.bits().iter().map(|x| src(*x)).collect(),
-        Op::Tristate { .. } => vec![tristate; w],
+        Op::Tristate { .. } | Op::Resolve => vec![tristate; w],
         Op::Concat => args.iter().rev().flat_map(|z| z.iter().copied()).collect(),
         Op::Repl(k) => {
             let one = args.first().cloned().unwrap_or_default();
@@ -551,5 +588,146 @@ pub(crate) fn taint(
             out
         }
         _ => Vec::new(),
+    }
+}
+
+/// The refusal of a read of a three-state net by an op that selects among data (a conditional, a
+/// select, a dynamic slice): the data of those ops is not logic for a z constant, but the drive
+/// of a three-state net would be lost, so the read is refused like an operator.
+fn check_drive_use(
+    node: usize,
+    n: &crate::ir::Node,
+    drives: &BTreeMap<SigId, Vec<XLit>>,
+) -> Result<(), Refusal> {
+    let data: Vec<usize> = match &n.op {
+        Op::Mux { .. } => vec![1, 2],
+        Op::Select { .. } => (2..n.args.len().saturating_sub(1))
+            .step_by(2)
+            .chain(n.args.len().checked_sub(1))
+            .collect(),
+        Op::DynSlice { .. } => vec![0],
+        _ => return Ok(()),
+    };
+    for k in data {
+        if n.args.get(k).is_some_and(|a| drives.contains_key(a)) {
+            return Err(Refusal::ZOperand {
+                node,
+                op: op_name(&n.op),
+                operand: k,
+                bit: 0,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The drive of the result of an op that passes bits through unchanged (concatenation,
+/// replication, slice, extension) when some operand has a drive: the drive of each source bit,
+/// and driven for a bit that no operand supplies (the fill of a zero extension). `None` when no
+/// operand has a drive.
+fn drive_through(
+    op: &Op,
+    args: &[SigId],
+    values: &BTreeMap<SigId, Vec<XLit>>,
+    drives: &BTreeMap<SigId, Vec<XLit>>,
+    width: u32,
+) -> Option<Vec<XLit>> {
+    if !matches!(
+        op,
+        Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. }
+    ) || !args.iter().any(|a| drives.contains_key(a))
+    {
+        return None;
+    }
+    let on_bit = XLit::defined(Lit::TRUE);
+    let of = |a: &SigId| -> Vec<XLit> {
+        let len = values.get(a).map_or(0, Vec::len);
+        let mut d = drives.get(a).cloned().unwrap_or_default();
+        d.resize(len, on_bit);
+        d
+    };
+    let at = |v: &Vec<XLit>, i: usize| v.get(i).copied().unwrap_or(on_bit);
+    let w = width as usize;
+    Some(match op {
+        Op::Concat => args.iter().rev().flat_map(of).collect(),
+        Op::Repl(k) => {
+            let one = of(args.first()?);
+            (0..*k).flat_map(|_| one.clone()).collect()
+        }
+        Op::Slice { lo, width } => {
+            let a = of(args.first()?);
+            (0..*width as usize)
+                .map(|i| at(&a, *lo as usize + i))
+                .collect()
+        }
+        Op::Ext { signed, .. } => {
+            let a = of(args.first()?);
+            let fill = if *signed {
+                a.last().copied().unwrap_or(on_bit)
+            } else {
+                on_bit
+            };
+            (0..w).map(|i| a.get(i).copied().unwrap_or(fill)).collect()
+        }
+        _ => return None,
+    })
+}
+
+/// Blasts a three-state driver or a resolution: the value and the drive of the result.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of the pass over the nodes"
+)]
+fn blast_tristate(
+    node: usize,
+    n: &crate::ir::Node,
+    args: &[&[XLit]],
+    enc: Encoding,
+    aig: &mut AigBuilder,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    drives: &BTreeMap<SigId, Vec<XLit>>,
+    m: &Module,
+) -> Result<(Vec<XLit>, Vec<XLit>), Refusal> {
+    match &n.op {
+        Op::Tristate { en, d } => {
+            // The enable and the data are logic: a z in either is refused.
+            for (k, s) in [en, d].into_iter().enumerate() {
+                if let Some(bit) = bits_of(m, zmap, *s).iter().position(|b| *b) {
+                    return Err(Refusal::ZOperand {
+                        node,
+                        op: op_name(&n.op),
+                        operand: k,
+                        bit: u32::try_from(bit).unwrap_or(u32::MAX),
+                    });
+                }
+            }
+            let (Some(en_bits), Some(d_bits)) = (args.first(), args.get(1)) else {
+                return Err(Refusal::internal(
+                    "tristate",
+                    "a driver has no enable or data",
+                ));
+            };
+            let Some(en_bit) = en_bits.first() else {
+                return Err(Refusal::internal(
+                    "tristate",
+                    "a driver has an empty enable",
+                ));
+            };
+            Ok(tristate::driver(*en_bit, d_bits, enc, aig))
+        }
+        Op::Resolve => {
+            let mut ds: Vec<&[XLit]> = Vec::with_capacity(n.args.len());
+            for (k, a) in n.args.iter().enumerate() {
+                match drives.get(a) {
+                    Some(d) => ds.push(d.as_slice()),
+                    None => return Err(Refusal::PlainDriver { node, operand: k }),
+                }
+            }
+            Ok(tristate::resolve(args, &ds, enc, aig))
+        }
+        other => Err(Refusal::internal(
+            "tristate",
+            format!("the tristate blaster does not handle {other:?}"),
+        )),
     }
 }

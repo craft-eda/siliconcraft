@@ -326,8 +326,8 @@ fn all_checks() -> Vec<Check> {
             seq::check_z_report_is_capped_with_a_count,
         ),
         (
-            "seq::check_tristate_is_refused_eqv0320",
-            seq::check_tristate_is_refused_eqv0320,
+            "seq::check_tristate_net_into_a_register_is_eqv0311",
+            seq::check_tristate_net_into_a_register_is_eqv0311,
         ),
     ];
     let arith: &[Check] = &[

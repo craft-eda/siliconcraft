@@ -142,7 +142,7 @@ impl<'a> G<'a> {
 
     /// The bit of a result in the two-valued encoding: a bit with a non-constant x rail is
     /// free where the rule makes it x.
-    fn defined(&mut self, b: XLit) -> XLit {
+    pub(crate) fn defined(&mut self, b: XLit) -> XLit {
         if b.x == Lit::FALSE {
             return b;
         }

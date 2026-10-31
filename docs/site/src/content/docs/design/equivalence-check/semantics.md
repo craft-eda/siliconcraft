@@ -9,7 +9,7 @@ The verdict of the equivalence check is a statement about one reading of SystemV
 
 - A run-time value is 0, 1 or x on two rails: a value rail and an x rail per bit. There is no z rail.
 - x on the right side of an assignment is a don't care [@ieee1364-1-2002, p. 13]. An unknown bit of a condition or selector is treated as a 0 or a 1 that the design does not fix; this is the rule of the checker, not text of either standard.
-- A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. A three-state driver itself is refused with `EQV0320`. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
+- A z may only come from a three-state driver, whose net carries a drive instead of a z rail (see [Tristates](/design/equivalence-check/tristates/)). A z that reaches any other logic is refused with `EQV0311`. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
 - `===` and `!==` are `==` and `!=`, because a run-time value is never a real x.
 - A wildcard is a constant per-label mask: the labels of `casez`, `casex` and `case inside`, and the constant right operand of `==?` and `!=?`. 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in the case items of `casex` and `casez` [@ieee1364-1-2002, p. 13]; the constant pattern of `==?` is the checker's rule. A constant x or z in a label bit that no wildcard covers is refused with `EQV0311`. An x bit of the selector is never a wildcard.
 
@@ -52,7 +52,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 - A register without an initial value starts at x on the gold side and at a free value on the implementation side.
 - A clock gate is a latch transparent while the clock is low, whose data is the enable, read only by `and` nodes with that clock; or the `clock_gate` operation. Both are open when `en | te` is 1. The gated clock has an edge in a step exactly when the gate is open in that step; nested gates need all enables. A latch in any other form is refused with `EQV0314`.
 - A clock or gated clock read as data is refused with `EQV0316`; a register on another clock or edge with `EQV0317`; a clock through logic with `EQV0318`.
-- The z analysis is an over-approximation: when the model has a z source, the top inputs and the outputs of library cells may be z, the stored value of a register never.
+- The z analysis is exact for the nets of three-state drivers. When a constant with a z bit reaches logic, the top inputs and the outputs of library cells may be z (an over-approximation); the stored value of a register never is.
 
 ## Deviations from IEEE 1800 simulation
 
@@ -64,7 +64,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 | `casex` on an x or z selector bit, `casez` on a z selector bit | The bit is a don't care and matches every item (12.5.1, p. 322). | An x bit of the selector is an unknown value that merges the items it can take; a z bit is refused with `EQV0311`. | The synthesised select tests the label masks only; a wildcard in the selector is a source of simulation and synthesis mismatch (1364.1 annex B.8 and B.9 [@ieee1364-1-2002, p. 98]). |
 | `casez` and `casex` wildcards in a label | A z (`casez`) or x and z (`casex`) in a label is a wildcard (12.5.1, p. 322). | The same, as a constant per-label mask. | 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in those of `casex` and `casez`. |
 | x or z in a label bit of a plain `case` | Matches by case equality. | Refused with `EQV0311`. | A synthesis tool cannot realise a match against x or z. |
-| z | A fourth value that operators propagate. | Refused with `EQV0311` except from a three-state driver, which is itself refused with `EQV0320`. | No z rail: a z in logic is not a synthesisable meaning. |
+| z | A fourth value that operators propagate. | A drive on the nets of three-state drivers; `EQV0311` for any operator that can read it. | No z rail: a z in logic is not a synthesisable meaning. |
 | `===` and `!==` | Compare x and z as values: x matches x, z matches z. | `==` and `!=`. | A run-time value is never a real x. |
 | x on a clock | A possible edge. | Not representable: the clock is not data, and one clock with one edge steps the model. | One-clock mode. |
 | Register not reset | Starts at x. | Gold starts at x, the implementation at a free value. | Refinement: the implementation may choose. |

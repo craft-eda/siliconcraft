@@ -530,9 +530,19 @@ pub fn build(
                     ib.len()
                 )));
             }
+            let (gd, id) = (ge.drives.get(&gp.sig), ie.drives.get(&ip.sig));
             for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
                 let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
-                props.add(&mut g, first, *gx, *ix, &name, label);
+                if gd.is_none() && id.is_none() {
+                    props.add(&mut g, first, *gx, *ix, &name, label);
+                } else {
+                    // Either side can leave the bit undriven: a bit that has no drive entry is
+                    // driven (a plain net).
+                    let driven = XLit::defined(Lit::TRUE);
+                    let gdrive = gd.and_then(|d| d.get(i)).copied().unwrap_or(driven);
+                    let idrive = id.and_then(|d| d.get(i)).copied().unwrap_or(driven);
+                    props.add_tristate(&mut g, first, (*gx, gdrive), (*ix, idrive), &name, label);
+                }
             }
         }
         cell_input_props(&ge.cells, &ie.cells, &mut g, first, &mut props)?;
@@ -581,6 +591,56 @@ struct Props {
 }
 
 impl Props {
+    /// Adds the two properties of an output bit that either side can leave undriven. The enable
+    /// bad `port[i].en` says gold's drive is known and differs from impl's enable; the value bad
+    /// `port[i]` says gold drives a defined value and impl's differs. The targets of the cover
+    /// model are the same conditions at a step after step 0 with the value or the enable
+    /// replaced by its defined case: the drive is known, and the value is driven and defined.
+    fn add_tristate(
+        &mut self,
+        g: &mut G<'_>,
+        first: Option<Lit>,
+        gold: (XLit, XLit),
+        imp: (XLit, XLit),
+        port: &str,
+        label: String,
+    ) {
+        let ((gv, gd), (iv, id)) = (gold, imp);
+        // Enable: gold's drive is known and the sides differ.
+        let en_label = format!("{label}.en");
+        let diff = g.xor(gd.v, id.v);
+        let en_bad = g.and(!gd.x, diff);
+        self.model_bads.push((en_label.clone(), en_bad));
+        let known = match first {
+            Some(f) => g.and(!gd.x, !f),
+            None => !gd.x,
+        };
+        self.cover_bads.push((en_label.clone(), known));
+        self.outputs.push(OutputBitRef {
+            port: port.to_owned(),
+            bit: en_label,
+        });
+        // Value: gold drives a defined value and the sides differ. `gd.v` implies `!gd.x`.
+        let vdiff = g.xor(gv.v, iv.v);
+        let vbad = {
+            let t = g.and(gd.v, !gv.x);
+            g.and(t, vdiff)
+        };
+        self.model_bads.push((label.clone(), vbad));
+        let defined = {
+            let t = g.and(gd.v, !gv.x);
+            match first {
+                Some(f) => g.and(t, !f),
+                None => t,
+            }
+        };
+        self.cover_bads.push((label.clone(), defined));
+        self.outputs.push(OutputBitRef {
+            port: port.to_owned(),
+            bit: label,
+        });
+    }
+
     /// Adds the bad `!gx & (gv != iv)` and the target `!gx & !first` of one bit.
     fn add(
         &mut self,
@@ -812,6 +872,7 @@ mod tests {
         let p = b.input("p");
         let q = b.input("q");
         let enc = Encoded {
+            drives: BTreeMap::new(),
             sigs: BTreeMap::new(),
             cells: Vec::new(),
             regs: Vec::new(),

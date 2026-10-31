@@ -89,6 +89,9 @@ pub const EQV0331: Code = Code::error("EQV0331");
 /// Two instances of a module share a name.
 pub const EQV0332: Code = Code::error("EQV0332");
 
+/// A three-state driver is on a net that also has a plain driver.
+pub const EQV0333: Code = Code::error("EQV0333");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -181,12 +184,15 @@ pub const CODES: &[CodeInfo] = &[
                       primary that infers a three-state driver or, as a wildcard, a bit of a \
                       `casez`, `casex` or `case inside` label or of the constant right operand \
                       of `==?` and `!=?`. Two uses are refused. First, a z reaches an operand of \
-                      logic other than a three-state driver: an operator, a condition, a select \
-                      selector, a dynamic slice index, or the data or a control of a \
-                      register, a latch or a clock gate. A z comes from a constant with a z bit \
-                      that reaches more than wildcard label bits, from a three-state driver \
-                      output, and, when the design has either of these, from every input of a \
-                      module. Second, a bit of a select label that a constant x or z reaches is \
+                      logic other than a three-state driver: an operator, a condition, the \
+                      data of a conditional or a select, a select selector, a dynamic slice \
+                      index, the enable or data of a three-state driver, the input of a \
+                      library cell, or the data or a control of a register, a latch or a clock \
+                      gate. A z comes from a three-state driver, which is followed exactly \
+                      through copies, concatenations and slices of its net, or from a constant \
+                      with a z bit that reaches more than wildcard label bits; when the design \
+                      has such a constant, every input of a module counts as a z source. \
+                      Second, a bit of a select label that a constant x or z reaches is \
                       not covered by the wildcard mask of its item. The message names the \
                       module node, the op, the operand or the item and the lowest bit; for \
                       the data or a control of a register, a latch or a clock gate it names \
@@ -399,5 +405,17 @@ pub const CODES: &[CodeInfo] = &[
                       must name one instance. The message names the module, the name and \
                       both instance positions. Fix the mapping that built the model. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0333,
+        summary: "three-state driver on a net with a plain driver",
+        explanation: "A net is driven by a three-state driver and by a driver that is not \
+                      one (a continuous assignment, a gate or a port that is always \
+                      driven). IEEE 1800-2023 6.6.1 resolves the drivers of a net, but a \
+                      plain driver has no off state, so the net is a bus conflict whenever \
+                      the three-state driver is on with another value, and the model does \
+                      not decide which tool resolves it. The message names the module, the \
+                      resolution node and the operand. Give every driver of the net a \
+                      three-state enable. Severity: error.",
     },
 ];

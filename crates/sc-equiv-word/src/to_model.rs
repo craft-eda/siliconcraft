@@ -3,7 +3,7 @@
 //! Every Word value becomes a signal, every op a node (or a few), and the state ops become
 //! registers, latches and clock gates. Each case that the format page marks as free becomes an
 //! explicit `Free` node: `dontcare`, a division or remainder by zero, a `onehot_mux` off
-//! one-hot and a `tristate` that is off. The model is returned only after the verifier of the
+//! one-hot. A `tristate` is a model `Op::Tristate`. The model is returned only after the verifier of the
 //! model has accepted it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -690,10 +690,15 @@ impl Cx<'_> {
             ),
             OpKind::Mux => self.emit(COND, args, out),
             OpKind::OnehotMux => self.onehot(&args, out),
-            OpKind::Tristate => {
-                let free = self.free(w);
-                self.emit(COND, vec![args[0], args[1], free], out);
-            }
+            // The model has the driver as an op; the enable and the data are named in it.
+            OpKind::Tristate => self.emit(
+                Op::Tristate {
+                    en: args[0],
+                    d: args[1],
+                },
+                Vec::new(),
+                out,
+            ),
             OpKind::Latch => {
                 let name = self.seq_name("latch", str_of(ir, attr[1]), w);
                 // The mapping keeps the latch as it is; whether a latch is allowed is decided

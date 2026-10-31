@@ -349,6 +349,13 @@ pub enum Op {
         /// The driven value.
         d: SigId,
     },
+    /// The resolution of several three-state drivers of one net (IEEE 1800-2023 6.6.1, Table
+    /// 6-2): the operands are the driver nets (each the output of an [`Op::Tristate`], or a
+    /// copy of one), all of the width of the result. A bit is not driven when no driver drives
+    /// it, takes the value of the one driver that drives it, and is x when several drivers
+    /// drive it with different values. A driver that is not a three-state net (a plain driver)
+    /// is refused with `EQV0333`.
+    Resolve,
     /// A fresh free value in every step (no operands). Used on the implementation side only.
     Free,
 }
@@ -557,6 +564,14 @@ impl Model {
     pub fn has_z_source(&self) -> bool {
         self.modules.iter().any(Module::has_z_source)
     }
+
+    /// As [`Model::has_z_source`], without the three-state drivers: whether a z constant reaches
+    /// logic. The encoder follows the z of a three-state driver exactly, so only this source
+    /// makes it count every input as possibly z.
+    #[must_use]
+    pub fn has_z_constant_source(&self) -> bool {
+        self.modules.iter().any(Module::has_z_constant_source)
+    }
 }
 
 impl Module {
@@ -568,13 +583,16 @@ impl Module {
     /// allowed.
     #[must_use]
     pub fn has_z_source(&self) -> bool {
-        if self
-            .nodes
+        self.nodes
             .iter()
             .any(|n| matches!(n.op, Op::Tristate { .. }))
-        {
-            return true;
-        }
+            || self.has_z_constant_source()
+    }
+
+    /// As [`Module::has_z_source`], without the three-state drivers: a constant with a z bit
+    /// that is read outside a wildcard label bit.
+    #[must_use]
+    pub fn has_z_constant_source(&self) -> bool {
         if !self
             .nodes
             .iter()

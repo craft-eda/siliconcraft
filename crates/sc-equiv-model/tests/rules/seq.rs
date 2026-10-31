@@ -1794,30 +1794,43 @@ pub fn check_z_report_is_capped_with_a_count(rules: &Rules) -> Res {
     Ok(())
 }
 
-/// The blaster for three-state drivers is not written: a design with one is refused with the
-/// code of the encoder that gave up, not with a wrong verdict.
-pub fn check_tristate_is_refused_eqv0320(rules: &Rules) -> Res {
-    let mut b = B::new("top");
-    let clk = b.input("clk", 1);
-    let en = b.input("en", 1);
-    let d = b.input("d", 1);
-    let y = b.sig(1);
-    b.0.nodes.push(Node {
-        op: Op::Tristate { en, d },
-        args: vec![],
-        out: y,
-    });
-    let (_, q) = b.reg(clk, d, 1);
-    b.output("y", y);
-    b.output("q", q);
-    let m = model(vec![b.0]);
-    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
-    let found = codes(one_clock(
-        &m,
-        &nets,
-        Encoding::Dual,
-        rules,
-        &mut AigBuilder::new(),
-    ));
-    has(&found, "EQV0320", "the tristate blaster does not handle")
+/// IEEE 1364.1-2002 5.5 (p. 13): a z may reach a three-state driver and nothing else. The net of
+/// a three-state driver as the data of a register is refused with `EQV0311`; the same driver
+/// that only reaches an output is encoded.
+pub fn check_tristate_net_into_a_register_is_eqv0311(rules: &Rules) -> Res {
+    let build = |into_reg: bool| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let en = b.input("en", 1);
+        let d = b.input("d", 1);
+        let y = b.sig(1);
+        b.0.nodes.push(Node {
+            op: Op::Tristate { en, d },
+            args: vec![],
+            out: y,
+        });
+        let (_, q) = b.reg(clk, if into_reg { y } else { d }, 1);
+        b.output("y", y);
+        b.output("q", q);
+        model(vec![b.0])
+    };
+    let run = |m: &Model| {
+        let nets = clock_nets_with(m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+        Ok::<_, String>(codes(one_clock(
+            m,
+            &nets,
+            Encoding::Dual,
+            rules,
+            &mut AigBuilder::new(),
+        )))
+    };
+    has(&run(&build(true))?, "EQV0311", "data may be z")?;
+    let ok = run(&build(false))?;
+    if ok.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "a driver that reaches only an output is refused: {ok:#?}"
+        ))
+    }
 }
