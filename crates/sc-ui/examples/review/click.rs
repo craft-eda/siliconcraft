@@ -101,6 +101,68 @@ fn verify_selection(
     )
 }
 impl ClickProbe {
+    fn verify_completion(
+        &self,
+        expected: ObjectRef,
+        selected: &[ObjectRef],
+        page: Option<&sc_view::response::QueryResult<PropertyPage>>,
+        full_bounds: Option<[i32; 4]>,
+        scene: &sc_render::Scene,
+    ) -> Result<bool, String> {
+        self.verified_bounds(expected, scene, full_bounds)?;
+        let Some(page) = page else {
+            return Ok(false);
+        };
+        verify_selection(expected, selected, page.key, &page.data)?;
+        if self.local {
+            super::probe::verify_instance(&page.data, false)?;
+        } else {
+            super::source::verify_properties(&self.expected, &page.data)?;
+        }
+        require(
+            page.next.is_none() && !page.truncated,
+            "actual source property page is incomplete",
+        )?;
+        Ok(true)
+    }
+    fn verified_bounds(
+        &self,
+        expected: ObjectRef,
+        scene: &sc_render::Scene,
+        full_bounds: Option<[i32; 4]>,
+    ) -> Result<[i32; 4], String> {
+        require(
+            scene.key() == expected.key,
+            "selected source geometry has another view key",
+        )?;
+        if let Some(bounds) = full_bounds {
+            require(
+                bounds == self.bounds,
+                "completed inspection bounds contradict independent source bounds",
+            )?;
+        }
+        scene.records().iter().find(|record| record.layer == LayerKind::Instances
+            && record.object == Some(expected.object) && record.coordinates == self.bounds
+            && matches!(record.value,sc_view::tile::RecordValue::Rectangle))
+            .map(|record|record.coordinates)
+            .ok_or_else(||"Click witness failed: exact current instance body differs from independent full source bounds or is missing".into())
+    }
+    pub fn outline_check(
+        &self,
+        session: &sc_ui::Session,
+        content: egui::Rect,
+    ) -> Result<super::pixels::OutlineCheck, String> {
+        let expected = ObjectRef {
+            key: self.key.ok_or("Click source key unavailable")?,
+            object: self.expected.object,
+        };
+        let bounds = self.verified_bounds(
+            expected,
+            session.scene.as_ref().ok_or("Click scene unavailable")?,
+            session.inspection.full_bounds,
+        )?;
+        super::pixels::OutlineCheck::from_bounds(session, content, bounds)
+    }
     pub fn failure_metadata(&self) -> Value {
         json!({"source":self.metadata,"expected":self.expected.object,"bounds":self.bounds,"initial_scope":self.initial_scope,"accepted_scope":self.settled_scope,"canvas":self.canvas,"input":self.click.as_ref().map(|c|json!({"phase":c.phase,"point":c.point,"press_frame":c.press_frame,"release_frame":c.release_frame}))})
     }
@@ -303,27 +365,27 @@ impl ClickProbe {
             return Ok(None);
         }
         click.verify()?;
+        let click = self.click.as_ref().ok_or("Click input unavailable")?;
         require(
             session.inspection.selected == [expected],
             "actual canvas release did not select the independent source instance",
         )?;
-        let Some(page) = &session.inspection.properties else {
+        if !self.verify_completion(
+            expected,
+            &session.inspection.selected,
+            session.inspection.properties.as_deref(),
+            session.inspection.full_bounds,
+            session.scene.as_ref().ok_or("Click scene unavailable")?,
+        )? {
             return Ok(None);
-        };
-        verify_selection(expected, &session.inspection.selected, page.key, &page.data)?;
-        if self.local {
-            super::probe::verify_instance(&page.data, false)?;
-        } else {
-            super::source::verify_properties(&self.expected, &page.data)?;
         }
-        require(
-            page.next.is_none()
-                && !page.truncated
-                && session.inspection.full_bounds == Some(self.bounds),
-            "actual source properties or selected bounds are incomplete",
-        )?;
+        let page = session
+            .inspection
+            .properties
+            .as_ref()
+            .ok_or("Click properties unavailable")?;
         let mut metadata = self.metadata.clone();
-        metadata["click"] = json!({"point_screen":click.point,"point_world_dbu":session.viewport.screen_to_world(click.point),"press_frame":click.press_frame,"release_frame":click.release_frame,"tool":tool,"pins":{"master":true,"port_pins":true,"cell_pins":true},"expected":expected,"selected":session.inspection.selected,"properties":&**page,"bounds":self.bounds,"initial_scope":self.initial_scope,"accepted_scope":self.settled_scope,"final_scope":scope(session)?,"route":"raw_input_hook primary press/render/release/canvas","candidate_limit":25});
+        metadata["click"] = json!({"point_screen":click.point,"point_world_dbu":session.viewport.screen_to_world(click.point),"press_frame":click.press_frame,"release_frame":click.release_frame,"tool":tool,"pins":{"master":true,"port_pins":true,"cell_pins":true},"expected":expected,"selected":session.inspection.selected,"properties":&**page,"bounds":self.bounds,"bounds_source":"exact current Instance record compared with independent full source bounds","inspection_full_bounds":session.inspection.full_bounds,"initial_scope":self.initial_scope,"accepted_scope":self.settled_scope,"final_scope":scope(session)?,"route":"raw_input_hook primary press/render/release/canvas","candidate_limit":25});
         Ok(Some(metadata))
     }
 }

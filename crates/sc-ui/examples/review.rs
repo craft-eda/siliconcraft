@@ -445,8 +445,12 @@ impl eframe::App for Review {
                     *observer = Some(local.local_exit_observer());
                 }
                 if self.probe.is_some() {
-                    self.outline_check =
-                        pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok();
+                    self.outline_check = match &self.probe {
+                        Some(CaptureProbe::Click(probe)) => {
+                            probe.outline_check(local, ctx.content_rect()).ok()
+                        }
+                        _ => pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok(),
+                    };
                 }
                 source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
                 source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());

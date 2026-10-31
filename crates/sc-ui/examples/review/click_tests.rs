@@ -28,6 +28,9 @@ fn expected() -> ObjectRef {
     }
 }
 fn scene() -> sc_render::Scene {
+    scene_with_bounds([10, 10, 90, 90])
+}
+fn scene_with_bounds(instance_bounds: [i32; 4]) -> sc_render::Scene {
     let limits = Limits::default();
     let rect = sc_core::geom::Rect::new(
         sc_core::geom::Point { x: 0, y: 0 },
@@ -74,7 +77,7 @@ fn scene() -> sc_render::Scene {
         ))
         .unwrap();
     let records = [
-        (LayerKind::Instances, ObjectKind::Instance, [10, 10, 90, 90]),
+        (LayerKind::Instances, ObjectKind::Instance, instance_bounds),
         (LayerKind::Pins, ObjectKind::Pin, [10, 10, 25, 90]),
         (LayerKind::Pins, ObjectKind::IoPin, [70, 10, 90, 90]),
     ]
@@ -106,6 +109,133 @@ fn scene() -> sc_render::Scene {
         panic!("missing decoded tile");
     };
     sc_render::Scene::from_tile(key(), reply).unwrap()
+}
+
+#[test]
+fn click_completion_accepts_exact_scene_without_hierarchy_bounds() {
+    let page = QueryResult {
+        key: key(),
+        data: PropertyPage {
+            object: expected().object,
+            properties: vec![Property::Name("independent".into())],
+        },
+        truncated: false,
+        next: None,
+    };
+    let probe = ClickProbe::new(
+        page.data.clone(),
+        [10, 10, 90, 90],
+        [0, 0, 100, 100],
+        json!({}),
+    );
+    assert_eq!(
+        probe.verify_completion(expected(), &[expected()], Some(&page), None, &scene()),
+        Ok(true),
+        "real click properties must not depend on which hierarchy rows are open"
+    );
+}
+
+#[test]
+fn click_completion_waits_for_properties_with_or_without_prior_bounds() {
+    let page = QueryResult {
+        key: key(),
+        data: PropertyPage {
+            object: expected().object,
+            properties: vec![Property::Name("independent".into())],
+        },
+        truncated: false,
+        next: None,
+    };
+    let probe = ClickProbe::new(
+        page.data.clone(),
+        [10, 10, 90, 90],
+        [0, 0, 100, 100],
+        json!({}),
+    );
+    let scene = scene();
+    for bounds in [None, Some([10, 10, 90, 90])] {
+        assert_eq!(
+            probe.verify_completion(expected(), &[expected()], None, bounds, &scene),
+            Ok(false)
+        );
+        assert_eq!(
+            probe.verify_completion(expected(), &[expected()], Some(&page), bounds, &scene),
+            Ok(true)
+        );
+    }
+}
+
+#[test]
+fn click_completion_rejects_wrong_completed_bounds_scene_and_incomplete_properties() {
+    let mut page = QueryResult {
+        key: key(),
+        data: PropertyPage {
+            object: expected().object,
+            properties: vec![Property::Name("independent".into())],
+        },
+        truncated: false,
+        next: None,
+    };
+    let probe = ClickProbe::new(
+        page.data.clone(),
+        [10, 10, 90, 90],
+        [0, 0, 100, 100],
+        json!({}),
+    );
+    assert!(
+        probe
+            .verify_completion(
+                expected(),
+                &[expected()],
+                Some(&page),
+                Some([11, 10, 90, 90]),
+                &scene()
+            )
+            .unwrap_err()
+            .contains("completed inspection bounds contradict")
+    );
+    for clipped in [[10, 10, 89, 90], [11, 10, 90, 90]] {
+        assert!(
+            probe
+                .verify_completion(
+                    expected(),
+                    &[expected()],
+                    Some(&page),
+                    None,
+                    &scene_with_bounds(clipped)
+                )
+                .unwrap_err()
+                .contains("independent full source bounds")
+        );
+    }
+    assert!(
+        probe
+            .verified_bounds(
+                ObjectRef {
+                    key: ViewKey { epoch: 9, ..key() },
+                    ..expected()
+                },
+                &scene(),
+                None
+            )
+            .unwrap_err()
+            .contains("another view key")
+    );
+    page.truncated = true;
+    assert!(
+        probe
+            .verify_completion(expected(), &[expected()], Some(&page), None, &scene())
+            .unwrap_err()
+            .contains("property page is incomplete")
+    );
+    page.truncated = false;
+    page.next = Some(sc_view::request::Cursor("more".into()));
+    assert!(
+        probe
+            .verify_completion(expected(), &[expected()], Some(&page), None, &scene())
+            .unwrap_err()
+            .contains("property page is incomplete")
+    );
 }
 fn draw(
     ctx: &egui::Context,

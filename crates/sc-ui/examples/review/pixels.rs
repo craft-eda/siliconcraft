@@ -43,9 +43,6 @@ impl Evidence {
 }
 impl OutlineCheck {
     pub fn from_session(session: &sc_ui::Session, content: Rect) -> Result<Self, String> {
-        let die = session
-            .die
-            .ok_or("Pixel check requires actual source die bounds")?;
         let selected = session
             .inspection
             .full_bounds
@@ -63,6 +60,16 @@ impl OutlineCheck {
                 })
             })
             .ok_or("Pixel check requires full selected source bounds")?;
+        Self::from_bounds(session, content, selected)
+    }
+    pub fn from_bounds(
+        session: &sc_ui::Session,
+        content: Rect,
+        selected: [i32; 4],
+    ) -> Result<Self, String> {
+        let die = session
+            .die
+            .ok_or("Pixel check requires actual source die bounds")?;
         let screen = |bounds: sc_render::Rect| {
             Rect::from_two_pos(
                 session.viewport.world_to_screen([bounds.x, bounds.y]),
