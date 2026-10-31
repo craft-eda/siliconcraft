@@ -22,6 +22,9 @@
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # The headless Tracy 0.14.1 tools (`tracy-capture`, `tracy-csvexport`) that
+        # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `sc`.
+        tracy-tools = pkgs.callPackage ./nix/tracy-tools.nix { };
         # The ISPD 2005 contest scripts (hpwl.pl, legal2.pl); run only by `cargo xtask`.
         ispd2005-scripts = pkgs.callPackage ./nix/ispd2005-scripts.nix { };
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
@@ -145,6 +148,8 @@
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
+          # The Tracy command-line tools of `cargo xtask bench corpus profile`.
+          SC_TRACY_TOOLS = self.packages.${pkgs.stdenv.hostPlatform.system}.tracy-tools;
           # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
           # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
