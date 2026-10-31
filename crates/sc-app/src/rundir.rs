@@ -29,7 +29,7 @@ pub const LAYOUT: &[(&str, &str)] = &[
     ),
     (
         "trace.log",
-        "The debug trace, if the run was started with `--trace`. Not a result.",
+        "The debug trace, written when a trace filter is given by `--trace` or `SC_LOG`. Not a result.",
     ),
     (
         "checkpoints",

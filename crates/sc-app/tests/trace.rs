@@ -53,11 +53,19 @@ impl Command<Ctx> for Traced {
 fn trace_log_gets_debug_lines_of_the_filtered_target() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trace.log");
-    let _guard = sc_app::trace::init_subscriber(
-        Some(("tracetest=debug,sc_app=info,sc_api=info", &path)),
+    sc_app::trace::init_subscriber(
+        Some("tracetest=debug,sc_app=info,sc_api=info"),
+        Some(&path),
         false,
     )
     .unwrap();
+    // A second request finds the global subscriber and leaves its file alone.
+    let other = dir.path().join("other.log");
+    let e = sc_app::trace::init_subscriber(Some("debug"), Some(&other), false).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0416");
+    assert!(!other.exists(), "the file is not created");
+    // Without a trace filter an existing subscriber is kept.
+    sc_app::trace::init_subscriber(None, None, false).unwrap();
     let reg = registry_with(|r| {
         r.add(Box::new(Traced));
     });

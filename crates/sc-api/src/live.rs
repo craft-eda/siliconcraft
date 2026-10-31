@@ -41,13 +41,24 @@ pub trait LiveListener: Send + Sync {
 }
 
 struct Inner {
-    listener: Arc<dyn LiveListener>,
+    listener: Option<Arc<dyn LiveListener>>,
     step: String,
     phases: &'static [&'static str],
     open: Mutex<Vec<&'static str>>,
 }
 
+impl Inner {
+    fn send(&self, e: &LiveEvent) {
+        if let Some(l) = &self.listener {
+            l.live(e);
+        }
+    }
+}
+
 /// The live handle of one step. Cheap to clone; clones share the open phases.
+///
+/// Phases open and close at serial points only, like `Job::charge`; a [`PhaseGuard`] is not
+/// `Send`.
 #[derive(Clone, Default)]
 pub struct Live {
     inner: Option<Arc<Inner>>,
@@ -66,9 +77,24 @@ impl Live {
     /// lists in its meta.
     #[must_use]
     pub fn new(l: Arc<dyn LiveListener>, step: String, phases: &'static [&'static str]) -> Live {
+        Live::build(Some(l), step, phases)
+    }
+
+    /// A handle for `step` with no listener that still knows the phase list, so a debug
+    /// build catches a phase the command does not list, listened or not.
+    #[must_use]
+    pub fn unlistened(step: String, phases: &'static [&'static str]) -> Live {
+        Live::build(None, step, phases)
+    }
+
+    fn build(
+        listener: Option<Arc<dyn LiveListener>>,
+        step: String,
+        phases: &'static [&'static str],
+    ) -> Live {
         Live {
             inner: Some(Arc::new(Inner {
-                listener: l,
+                listener,
                 step,
                 phases,
                 open: Mutex::new(Vec::new()),
@@ -76,7 +102,7 @@ impl Live {
         }
     }
 
-    /// A handle with no listener; every call does nothing.
+    /// A handle with no listener and no phase list; every call does nothing.
     #[must_use]
     pub fn none() -> Live {
         Live { inner: None }
@@ -84,15 +110,16 @@ impl Live {
 
     /// True if a listener is attached.
     #[must_use]
-    pub fn is_listened(&self) -> bool {
-        self.inner.is_some()
+    pub(crate) fn is_listened(&self) -> bool {
+        self.inner.as_ref().is_some_and(|i| i.listener.is_some())
     }
 
     /// Opens the phase `name`, nested in the open ones. It ends when the guard drops.
     ///
     /// # Panics
     ///
-    /// In debug builds, if `name` is not among the phases the command lists.
+    /// In debug builds, if the handle has a phase list (see [`Live::new`] and
+    /// [`Live::unlistened`]) and `name` is not in it.
     pub fn phase(&self, name: &'static str) -> PhaseGuard {
         let span = tracing::info_span!("phase", name).entered();
         let Some(inner) = &self.inner else {
@@ -110,13 +137,19 @@ impl Live {
         let path = {
             let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
             open.push(name);
-            open.iter().map(|s| (*s).to_owned()).collect()
+            if inner.listener.is_some() {
+                open.iter().map(|s| (*s).to_owned()).collect()
+            } else {
+                Vec::new()
+            }
         };
-        inner.listener.live(&LiveEvent::Phase {
-            step: inner.step.clone(),
-            path,
-            begin: true,
-        });
+        if inner.listener.is_some() {
+            inner.send(&LiveEvent::Phase {
+                step: inner.step.clone(),
+                path,
+                begin: true,
+            });
+        }
         PhaseGuard {
             live: Some(self.clone()),
             name,
@@ -126,8 +159,10 @@ impl Live {
 
     /// Announces that the step starts running `command`.
     pub fn step_begin(&self, command: &str) {
-        if let Some(inner) = &self.inner {
-            inner.listener.live(&LiveEvent::StepBegin {
+        if let Some(inner) = &self.inner
+            && inner.listener.is_some()
+        {
+            inner.send(&LiveEvent::StepBegin {
                 step: inner.step.clone(),
                 command: command.to_owned(),
             });
@@ -136,8 +171,10 @@ impl Live {
 
     /// Sends a copy of a recorded metric. Crate-internal: `EventBuf` is the only caller.
     pub(crate) fn send_metric(&self, seq: u32, iter: Option<u32>, name: &str, value: f64) {
-        if let Some(inner) = &self.inner {
-            inner.listener.live(&LiveEvent::Metric(Metric {
+        if let Some(inner) = &self.inner
+            && inner.listener.is_some()
+        {
+            inner.send(&LiveEvent::Metric(Metric {
                 step: inner.step.clone(),
                 seq,
                 iter,
@@ -147,18 +184,26 @@ impl Live {
         }
     }
 
-    /// Sends a metric already built (a copy from a task buffer). Crate-internal.
-    pub(crate) fn send_metric_copy(&self, m: &Metric) {
-        if let Some(inner) = &self.inner {
-            let mut m = m.clone();
-            inner.step.clone_into(&mut m.step);
-            inner.listener.live(&LiveEvent::Metric(m));
+    /// Sends a copy of a metric from a task buffer, numbered `seq` in this step. One clone
+    /// of the name, none without a listener. Crate-internal.
+    pub(crate) fn send_metric_copy(&self, seq: u32, m: &Metric) {
+        if let Some(inner) = &self.inner
+            && inner.listener.is_some()
+        {
+            inner.send(&LiveEvent::Metric(Metric {
+                step: inner.step.clone(),
+                seq,
+                iter: m.iter,
+                name: m.name.clone(),
+                value: m.value,
+            }));
         }
     }
 }
 
 /// Ends its phase on drop. It has no public state. While it lives, the `tracing` span
-/// `phase` (field `name`) is entered, so a trace shows the phase inside its step.
+/// `phase` (field `name`) is entered, so a trace shows the phase inside its step. It is not
+/// `Send`: phases open and close at serial points.
 #[must_use = "the phase ends when the guard drops"]
 pub struct PhaseGuard {
     live: Option<Live>,
@@ -172,17 +217,23 @@ impl Drop for PhaseGuard {
         let Some(inner) = &live.inner else { return };
         let path = {
             let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
-            let path: Vec<String> = open.iter().map(|s| (*s).to_owned()).collect();
+            let path: Vec<String> = if inner.listener.is_some() {
+                open.iter().map(|s| (*s).to_owned()).collect()
+            } else {
+                Vec::new()
+            };
             if let Some(i) = open.iter().rposition(|n| *n == self.name) {
                 open.truncate(i);
             }
             path
         };
-        inner.listener.live(&LiveEvent::Phase {
-            step: inner.step.clone(),
-            path,
-            begin: false,
-        });
+        if inner.listener.is_some() {
+            inner.send(&LiveEvent::Phase {
+                step: inner.step.clone(),
+                path,
+                begin: false,
+            });
+        }
     }
 }
 
@@ -320,5 +371,25 @@ mod tests {
     fn unlisted_phase_panics_in_debug() {
         let (_s, l) = handle();
         let _g = l.phase("zzz");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not listed")]
+    fn unlisted_phase_panics_without_a_listener_too() {
+        let l = Live::unlistened("s1".into(), PHASES);
+        assert!(!l.is_listened());
+        let _ok = l.phase("a");
+        let _g = l.phase("zzz");
+    }
+
+    #[test]
+    fn unlistened_handle_sends_nothing_and_nests() {
+        let l = Live::unlistened("s1".into(), PHASES);
+        let mut b = EventBuf::default();
+        b.set_live(l.clone());
+        let _a = l.phase("a");
+        b.metric(None, "m", 1.0);
+        assert_eq!(b.take_sorted().1.len(), 1);
     }
 }

@@ -15,6 +15,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use common::{build, flow_of, opts, registry_with};
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
+use sc_api::event::{EventBuf, TaskKey};
 use sc_api::live::{LiveEvent, LiveListener};
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, open_execution};
@@ -80,6 +81,57 @@ impl Command<Ctx> for Block {
     }
 }
 
+/// Records `task` per task key from parallel work, in completion order, and joins the
+/// buffers into the step with `append`.
+struct Tasks;
+
+impl Command<Ctx> for Tasks {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.tasks", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let keys: Vec<u64> = (0..64).collect();
+        let done = Mutex::new(Vec::new());
+        sc_kernel::try_map(&keys, |_, &k| {
+            let mut b = EventBuf::default();
+            b.metric_in(
+                Some(TaskKey(k)),
+                Some(0),
+                "task",
+                f64::from(u32::try_from(k).unwrap()),
+            );
+            b.metric_in(Some(TaskKey(k)), Some(1), "task", 0.5);
+            done.lock().unwrap().push(b);
+            Ok(())
+        })?;
+        for b in done.into_inner().unwrap() {
+            ctx.env.events.append(b);
+        }
+        Ok(())
+    }
+}
+
+/// Opens a phase that its meta does not list.
+struct Rogue;
+
+impl Command<Ctx> for Rogue {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.rogue", &["listed"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let _p = ctx.env.live.phase("unlisted");
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Collect(Mutex<Vec<LiveEvent>>);
 
@@ -116,6 +168,8 @@ impl Collect {
 fn registry() -> Arc<sc_app::Registry> {
     registry_with(|r| {
         r.add(Box::new(Loop));
+        r.add(Box::new(Tasks));
+        r.add(Box::new(Rogue));
     })
 }
 
@@ -125,6 +179,11 @@ fn flow(text: &str) -> Flow {
 
 fn two_loops() -> String {
     flow_of(&[("s1", "t.loop", ""), ("s2", "t.loop", "")])
+}
+
+/// A loop step and a step with task buffers.
+fn loop_and_tasks() -> String {
+    flow_of(&[("s1", "t.loop", ""), ("s2", "t.tasks", "")])
 }
 
 #[test]
@@ -191,10 +250,14 @@ fn invocation(flow_text: &str, run_dir: &Path, threads: u32) -> Invocation {
 /// Runs the flow in a new run directory, with or without a listener, and returns the bytes of
 /// `events.jsonl` and `metrics.parquet`.
 fn record(live: bool, threads: u32) -> (Vec<u8>, Option<Vec<u8>>) {
+    record_flow(&loop_and_tasks(), live, threads)
+}
+
+fn record_flow(text: &str, live: bool, threads: u32) -> (Vec<u8>, Option<Vec<u8>>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("run");
     let listener: Option<Arc<dyn LiveListener>> = live.then(|| Arc::new(Collect::default()) as _);
-    let inv = invocation(&two_loops(), &root, threads);
+    let inv = invocation(text, &root, threads);
     let flow = inv.flow.clone();
     let opts = inv.opts.clone();
     let (mut s, mut run) = open_execution(
@@ -221,6 +284,56 @@ fn record_is_byte_identical_with_a_listener() {
         assert!(!without.0.is_empty());
         assert!(without == with, "the record differs at {threads} threads");
     }
+    // The task buffers are sorted by task key, so the thread count changes nothing either.
+    assert!(record(true, 1) == record(true, 4), "1 and 4 threads differ");
+}
+
+#[test]
+fn task_metrics_go_live_in_the_step() {
+    let live = Arc::new(Collect::default());
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_live(live.clone());
+    s.run_flow(
+        &flow(&flow_of(&[("s1", "t.tasks", "")])),
+        &opts(),
+        &mut [Box::new(MemorySink::default())],
+    )
+    .unwrap();
+    let got = live.text();
+    assert_eq!(got.len(), 1 + 128, "step begin and two metrics of 64 tasks");
+    assert!(got.iter().skip(1).all(|l| l.ends_with(":s1")), "{got:?}");
+}
+
+#[test]
+fn lock_and_run_use_one_check_of_the_input_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let input = dir.path().join("in.txt");
+    std::fs::write(&input, b"first").unwrap();
+    let text = flow_of(&[(
+        "s1",
+        "t.read",
+        &format!("params = {{ path = \"{}\" }}", input.display()),
+    )]);
+    let inv = invocation(&text, &root, 1);
+    let (flow1, opts1) = (inv.flow.clone(), inv.opts.clone());
+    let (mut s, mut run) =
+        open_execution(registry(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+    // The file changes after the check and before the run.
+    std::fs::write(&input, b"second, longer").unwrap();
+    s.run_in(&mut run, &flow1, &opts1).unwrap();
+    run.finish().unwrap();
+    let lock = std::fs::read_to_string(root.join("config.lock")).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let r =
+        sc_db::checkpoint::Reader::open_copy(&root.join("checkpoints/s1.sckpt"), scratch.path())
+            .unwrap();
+    let step_hash = format!("{}", r.hash());
+    assert!(
+        lock.contains(&step_hash),
+        "the lock must hold the hash the step was stored with ({step_hash}): {lock}"
+    );
 }
 
 #[test]
@@ -310,7 +423,8 @@ fn config_lock_is_rewritten_for_the_flow_so_far() {
     let before = std::fs::read_to_string(root.join("config.lock")).unwrap();
     assert!(before.contains("s1") && !before.contains("s2"), "{before}");
     let longer = flow(&two_loops());
-    sc_app::run::rewrite_config_lock(&reg, &longer, &opts(), &root).unwrap();
+    let checked = sc_app::prepare::prepare(&reg, &longer, &opts()).unwrap();
+    sc_app::run::rewrite_config_lock(&reg, &longer, &checked, &root).unwrap();
     let after = std::fs::read_to_string(root.join("config.lock")).unwrap();
     assert!(after.contains("s1") && after.contains("s2"), "{after}");
     assert!(!root.join("config.lock.tmp").exists());
@@ -328,7 +442,7 @@ fn job_progress_is_readable_while_a_step_runs() {
     };
     let text = flow_of(&[("s1", "t.block", "")]);
     let cancel = CancelHandle::default();
-    assert_eq!(cancel.job_progress(), None);
+    assert!(cancel.job_progress().is_none());
     #[allow(
         clippy::disallowed_methods,
         reason = "test code: the step runs on a thread"
@@ -343,9 +457,92 @@ fn job_progress_is_readable_while_a_step_runs() {
                 .unwrap()
         });
         barrier.wait();
-        let p = cancel.job_progress().expect("a step runs");
+        let (step, p) = cancel.job_progress().expect("a step runs");
+        assert_eq!(step, "s1");
         assert_eq!((p.done, p.total), (7, 20));
         barrier.wait();
         assert!(runner.join().unwrap().ok);
     });
+}
+
+/// Reads `job_progress` at each step begin.
+struct AtBegin {
+    cancel: CancelHandle,
+    seen: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl LiveListener for AtBegin {
+    fn live(&self, e: &LiveEvent) {
+        if let LiveEvent::StepBegin { step, .. } = e {
+            let path = self.cancel.job_progress().map(|(p, _)| p);
+            self.seen.lock().unwrap().push((step.clone(), path));
+        }
+    }
+}
+
+#[test]
+fn job_progress_names_its_step() {
+    let cancel = CancelHandle::default();
+    let probe = Arc::new(AtBegin {
+        cancel: cancel.clone(),
+        seen: Mutex::default(),
+    });
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_cancel(cancel.clone())
+        .with_live(probe.clone());
+    s.run_flow(
+        &flow(&two_loops()),
+        &opts(),
+        &mut [Box::new(MemorySink::default())],
+    )
+    .unwrap();
+    // At the begin of s2 the job is still the one of s1: the path tells a caller.
+    assert_eq!(
+        *probe.seen.lock().unwrap(),
+        [
+            ("s1".to_owned(), None),
+            ("s2".to_owned(), Some("s1".to_owned()))
+        ]
+    );
+    assert_eq!(cancel.job_progress().unwrap().0, "s2");
+    cancel.clear();
+    assert!(cancel.job_progress().is_none());
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn an_unlisted_phase_fails_the_step_without_a_listener() {
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+    let sink = MemorySink::default();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.rogue", "")])),
+            &opts(),
+            &mut [Box::new(sink)],
+        )
+        .unwrap();
+    assert!(!r.ok, "{:?}", r.steps);
+}
+
+#[test]
+fn a_prepared_flow_runs_without_a_second_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let inv = invocation(&flow_of(&[("s1", "t.loop", "")]), &root, 1);
+    let reg = registry();
+    let opts1 = inv.opts.clone();
+    let (mut s, mut run) =
+        open_execution(reg.clone(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+    let next = flow(&two_loops());
+    let checked = sc_app::prepare::prepare(&reg, &next, &opts1).unwrap();
+    sc_app::run::rewrite_config_lock(&reg, &next, &checked, &root).unwrap();
+    let r = s
+        .run_in_prepared(&mut run, &next, &checked, &opts1)
+        .unwrap();
+    run.finish().unwrap();
+    assert!(r.ok);
+    assert_eq!(r.steps.len(), 2);
+    let lock = std::fs::read_to_string(root.join("config.lock")).unwrap();
+    assert!(lock.contains("s2"), "{lock}");
 }

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,6 +20,9 @@ use super::{Sink, io_error};
 
 /// The least time between two `work` lines of one step, in milliseconds (10 per second).
 const WORK_INTERVAL_MS: u64 = 100;
+
+/// The longest time a line waits in the buffer, in milliseconds.
+const FLUSH_INTERVAL_MS: u64 = 100;
 
 /// One line of `live.jsonl`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -52,13 +55,13 @@ pub enum LiveLine {
     },
 }
 
-/// Milliseconds on a monotonic clock, for [`LiveWriter::create`].
+/// Milliseconds on a monotonic clock, for [`LiveWriter::create_now`].
 #[must_use]
 #[allow(
     clippy::disallowed_methods,
     reason = "the TUI is not a result: live.jsonl carries times and is in no deterministic output"
 )]
-pub fn monotonic_ms() -> u64 {
+fn monotonic_ms() -> u64 {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -67,7 +70,9 @@ pub fn monotonic_ms() -> u64 {
 }
 
 struct State {
-    file: File,
+    file: BufWriter<File>,
+    /// When the buffer was flushed last, in milliseconds since the file was created.
+    last_flush: u64,
     last_work: BTreeMap<String, u64>,
     failed: Option<Diagnostic>,
 }
@@ -97,7 +102,8 @@ impl LiveWriter {
         let file = File::create(path).map_err(|e| io_error("create", path, &e))?;
         Ok(LiveWriter {
             state: Mutex::new(State {
-                file,
+                file: BufWriter::new(file),
+                last_flush: 0,
                 last_work: BTreeMap::new(),
                 failed: None,
             }),
@@ -105,6 +111,14 @@ impl LiveWriter {
             clock,
             path: path.display().to_string(),
         })
+    }
+
+    /// Creates (or truncates) the file with the monotonic clock of this process.
+    ///
+    /// # Errors
+    /// `IO0002` if the file cannot be created.
+    pub fn create_now(path: &Path) -> Result<LiveWriter, Diagnostic> {
+        LiveWriter::create(path, monotonic_ms)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -115,25 +129,59 @@ impl LiveWriter {
         (self.clock)().saturating_sub(self.t0)
     }
 
-    /// Writes one line. A write error is kept for [`Sink::finish`]; a listener cannot return it.
+    /// Writes one line into the buffer, and flushes it if the line ends a step or the buffer
+    /// is 100 ms old, so `sc watch` is never far behind. A write error is kept for
+    /// [`Sink::finish`]; a listener cannot return it.
     fn write(&self, st: &mut State, line: &LiveLine) {
         let Ok(mut text) = serde_json::to_string(line) else {
             return;
         };
         text.push('\n');
-        if let Err(e) = st
-            .file
-            .write_all(text.as_bytes())
-            .and_then(|()| st.file.flush())
+        let result = st.file.write_all(text.as_bytes());
+        let due = matches!(line, LiveLine::StepEnd { .. })
+            || self.now().saturating_sub(st.last_flush) >= FLUSH_INTERVAL_MS;
+        let result = if result.is_ok() && due {
+            self.flush_now(st)
+        } else {
+            result
+        };
+        self.record(st, result);
+    }
+
+    fn flush_now(&self, st: &mut State) -> std::io::Result<()> {
+        st.last_flush = self.now();
+        st.file.flush()
+    }
+
+    fn record(&self, st: &mut State, result: std::io::Result<()>) {
+        if let Err(e) = result
             && st.failed.is_none()
         {
             st.failed = Some(io_error("write", Path::new(&self.path), &e));
         }
     }
 
+    /// Flushes the buffer now. A write error is kept for [`Sink::finish`].
+    pub fn flush(&self) {
+        let mut st = self.state();
+        let r = self.flush_now(&mut st);
+        self.record(&mut st, r);
+    }
+
+    /// Flushes the buffer if its oldest line is 100 ms old. The loop that samples the work
+    /// calls it through [`LiveWriter::sample`], so a line is never held for long.
+    pub fn flush_due(&self) {
+        let mut st = self.state();
+        if self.now().saturating_sub(st.last_flush) >= FLUSH_INTERVAL_MS {
+            let r = self.flush_now(&mut st);
+            self.record(&mut st, r);
+        }
+    }
+
     /// Writes a work sample of `step`, at most 10 per second for each step. Called from the
     /// loop that samples `CancelHandle::job_progress`.
     pub fn sample(&self, step: &str, p: Progress) {
+        self.flush_due();
         let t_ms = self.now();
         let mut st = self.state();
         if let Some(&last) = st.last_work.get(step)
@@ -190,7 +238,10 @@ impl Sink for LiveSink {
     }
 
     fn finish(&mut self) -> Result<(), Diagnostic> {
-        match self.0.state().failed.take() {
+        let mut st = self.0.state();
+        let r = self.0.flush_now(&mut st);
+        self.0.record(&mut st, r);
+        match st.failed.take() {
             Some(d) => Err(d),
             None => Ok(()),
         }
@@ -199,16 +250,23 @@ impl Sink for LiveSink {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::cell::Cell;
 
     use sc_api::event::{Metric, StepStatus};
 
     use super::*;
 
-    static NOW: AtomicU64 = AtomicU64::new(1_000);
+    thread_local! {
+        /// The fake clock: one per test thread, so tests do not race.
+        static NOW: Cell<u64> = const { Cell::new(1_000) };
+    }
+
+    fn set_now(ms: u64) {
+        NOW.with(|n| n.set(ms));
+    }
 
     fn clock() -> u64 {
-        NOW.load(Ordering::SeqCst)
+        NOW.with(Cell::get)
     }
 
     fn lines(path: &Path) -> Vec<LiveLine> {
@@ -223,7 +281,7 @@ mod tests {
     fn live_lines_parse_back_as_live_line() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live.jsonl");
-        NOW.store(1_000, Ordering::SeqCst);
+        set_now(1_000);
         let w = Arc::new(LiveWriter::create(&path, clock).unwrap());
         let begin = LiveEvent::StepBegin {
             step: "s1".into(),
@@ -237,10 +295,10 @@ mod tests {
             value: 12.5,
         });
         w.live(&begin);
-        NOW.store(1_250, Ordering::SeqCst);
+        set_now(1_250);
         w.sample("s1", Progress { done: 3, total: 9 });
         w.live(&metric);
-        NOW.store(1_300, Ordering::SeqCst);
+        set_now(1_300);
         let mut sink = w.sink();
         sink.events(&[Event {
             step: "s1".into(),
@@ -280,10 +338,10 @@ mod tests {
     fn work_samples_are_coalesced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live.jsonl");
-        NOW.store(5_000, Ordering::SeqCst);
+        set_now(5_000);
         let w = LiveWriter::create(&path, clock).unwrap();
         for i in 0..1000u64 {
-            NOW.store(5_000 + i / 20, Ordering::SeqCst);
+            set_now(5_000 + i / 20);
             w.sample(
                 "s1",
                 Progress {
@@ -292,11 +350,12 @@ mod tests {
                 },
             );
         }
+        w.flush();
         let got = lines(&path);
         assert_eq!(got.len(), 1, "{got:?}");
         // Another step has its own limit; the same step later writes again.
         w.sample("s2", Progress { done: 1, total: 2 });
-        NOW.store(5_000 + 49 + 100, Ordering::SeqCst);
+        set_now(5_000 + 49 + 100);
         w.sample(
             "s1",
             Progress {
@@ -304,6 +363,41 @@ mod tests {
                 total: 1000,
             },
         );
+        w.flush();
         assert_eq!(lines(&path).len(), 3);
+    }
+
+    #[test]
+    fn lines_wait_in_the_buffer_until_a_step_end_or_100_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.jsonl");
+        set_now(10_000);
+        let w = Arc::new(LiveWriter::create(&path, clock).unwrap());
+        let begin = LiveEvent::StepBegin {
+            step: "s1".into(),
+            command: "c".into(),
+        };
+        set_now(10_010);
+        w.live(&begin);
+        assert_eq!(lines(&path).len(), 0, "buffered, 10 ms old");
+        set_now(10_099);
+        w.flush_due();
+        assert_eq!(lines(&path).len(), 0, "99 ms is not due");
+        set_now(10_100);
+        w.flush_due();
+        assert_eq!(lines(&path).len(), 1, "100 ms is due");
+        set_now(10_110);
+        w.live(&begin);
+        assert_eq!(lines(&path).len(), 1);
+        let mut sink = w.sink();
+        sink.events(&[Event {
+            step: "s1".into(),
+            body: EventBody::StepEnd {
+                status: StepStatus::Ok,
+                backends: BTreeMap::new(),
+            },
+        }])
+        .unwrap();
+        assert_eq!(lines(&path).len(), 3, "a step end flushes");
     }
 }

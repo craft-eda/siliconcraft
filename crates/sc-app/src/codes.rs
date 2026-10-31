@@ -143,6 +143,8 @@ pub const SHELL_OPTION: Code = Code::error("APP0413");
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
 /// The trace filter (`--trace` or `SC_LOG`) is not valid.
 pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
+/// A trace filter was given, but a `tracing` subscriber is installed already.
+pub const TRACE_ALREADY_SET: Code = Code::error("APP0416");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -578,14 +580,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
     },
     CodeInfo {
+        code: HELP_TOPIC_UNKNOWN,
+        summary: "unknown help topic",
+        explanation: "`sc help` or `help` in `sc shell` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+    },
+    CodeInfo {
         code: BAD_TRACE_FILTER,
         summary: "trace filter is not valid",
         explanation: "The filter of `--trace`, or the value of `SC_LOG` when `--trace` is not given, is not a valid filter expression. A filter is a list of directives separated by commas, such as `synth.logic_opt=debug,info`; a directive is a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) or a target and a level. Severity: error.",
     },
     CodeInfo {
-        code: HELP_TOPIC_UNKNOWN,
-        summary: "unknown help topic",
-        explanation: "`sc help` or `help` in `sc shell` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+        code: TRACE_ALREADY_SET,
+        summary: "trace output cannot start, a subscriber exists",
+        explanation: "A trace filter was given (`--trace`, or `SC_LOG`) and `trace.log` should be written, but this process has a `tracing` subscriber already, so a second one cannot be installed. Start the run without the other subscriber, or without a trace filter. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

@@ -180,7 +180,7 @@ impl EventBuf {
         }
         for (task, _, m) in other.metrics {
             let seq = bump(&mut self.next_metric_seq, task, "metric");
-            self.live.send_metric_copy(&Metric { seq, ..m.clone() });
+            self.live.send_metric_copy(seq, &m);
             self.metrics.push((task, seq, m));
         }
     }

@@ -16,17 +16,11 @@ use tracing_subscriber::Layer as _;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 
-use crate::codes::BAD_TRACE_FILTER;
+use crate::codes::{BAD_TRACE_FILTER, TRACE_ALREADY_SET};
 use crate::sink::io_error;
 
 /// The environment variable with the filter when `--trace` is not given.
 pub const LOG_ENV: &str = "SC_LOG";
-
-/// Keeps the trace output open. Dropping it does not remove the subscriber.
-#[derive(Debug)]
-pub struct TraceGuard {
-    _private: (),
-}
 
 /// The filter text to use: `trace` if it is not empty, else `env` (the value of `SC_LOG`) if
 /// it is not empty, else none.
@@ -40,7 +34,12 @@ pub fn resolve_filter(trace: Option<&str>, env: Option<&str>) -> Option<String> 
         .map(str::to_owned)
 }
 
-fn parse_filter(text: &str) -> Result<EnvFilter, Diagnostic> {
+/// Parses a trace filter (`--trace` or `SC_LOG`). A caller checks the filter with it before
+/// it claims a run directory.
+///
+/// # Errors
+/// `APP0415` if `text` is not a valid filter.
+pub fn parse_filter(text: &str) -> Result<EnvFilter, Diagnostic> {
     EnvFilter::try_new(text).map_err(|e| {
         Diagnostic::new(
             BAD_TRACE_FILTER,
@@ -49,21 +48,18 @@ fn parse_filter(text: &str) -> Result<EnvFilter, Diagnostic> {
     })
 }
 
-/// The subscriber for `trace` (a filter and the file to write) and `tracy`.
-///
-/// An empty filter takes the value of `SC_LOG`. With no filter at all there is no text layer.
+/// The subscriber for a trace `filter` (from `--trace`, or empty), the file `path` to write
+/// and `profile` (Tracy). An empty `filter` takes `env` (the value of `SC_LOG`). Without a
+/// filter or without a path there is no text layer and no file.
 fn build(
-    trace: Option<(&str, &Path)>,
+    filter: Option<&str>,
+    path: Option<&Path>,
     profile: bool,
     env: Option<&str>,
 ) -> Result<impl tracing::Subscriber + Send + Sync + 'static, Diagnostic> {
-    let text = match trace {
-        Some((filter, path)) => resolve_filter(Some(filter), env).map(|f| (f, path)),
-        None => None,
-    };
-    let fmt = match text {
-        Some((filter, path)) => {
-            let filter = parse_filter(&filter)?;
+    let fmt = match (resolve_filter(filter, env), path) {
+        (Some(text), Some(path)) => {
+            let filter = parse_filter(&text)?;
             let file = File::create(path).map_err(|e| io_error("create", path, &e))?;
             Some(
                 tracing_subscriber::fmt::layer()
@@ -73,7 +69,7 @@ fn build(
                     .with_filter(filter),
             )
         }
-        None => None,
+        _ => None,
     };
     #[cfg(feature = "tracy")]
     let tracy_layer = profile.then(tracing_tracy::TracyLayer::default);
@@ -85,24 +81,36 @@ fn build(
     Ok(registry)
 }
 
-/// Installs the global subscriber: the text layer for `trace` (the filter and the file
-/// `trace.log`) and the Tracy layer if `tracy` is set and the build has the feature. An empty
-/// filter takes the value of `SC_LOG`; no filter and no `SC_LOG` writes no file.
-///
-/// A global subscriber that already exists is kept (the call then does nothing).
+/// Installs the global subscriber: the text layer for `filter` (from `--trace`; empty takes
+/// `SC_LOG`) writing to `path`, and the Tracy layer if `profile` is set and the build has the
+/// feature. Without a filter or without a path no file is written.
 ///
 /// # Errors
-/// `APP0415` for a filter that is not valid; `IO0002` if the file cannot be created. Nothing
-/// is installed on an error.
+/// `APP0415` for a filter that is not valid; `APP0416` if a text layer is wanted and a global
+/// subscriber is installed already (the file is then not touched); `IO0002` if the file
+/// cannot be created. Nothing is installed on an error. Without a text layer, an existing
+/// global subscriber is kept and the call does nothing.
 pub fn init_subscriber(
-    trace: Option<(&str, &Path)>,
+    filter: Option<&str>,
+    path: Option<&Path>,
     profile: bool,
-) -> Result<TraceGuard, Diagnostic> {
+) -> Result<(), Diagnostic> {
     let env = std::env::var(LOG_ENV).ok();
-    let subscriber = build(trace, profile, env.as_deref())?;
-    // An error means a global subscriber already exists; keep it.
-    let _ = tracing::subscriber::set_global_default(subscriber);
-    Ok(TraceGuard { _private: () })
+    let wanted = resolve_filter(filter, env.as_deref()).is_some() && path.is_some();
+    let already = || {
+        Diagnostic::new(
+            TRACE_ALREADY_SET,
+            "a trace subscriber is installed already, so the trace output cannot start",
+        )
+    };
+    if wanted && tracing::dispatcher::has_been_set() {
+        return Err(already());
+    }
+    let subscriber = build(filter, path, profile, env.as_deref())?;
+    match tracing::subscriber::set_global_default(subscriber) {
+        Err(_) if wanted => Err(already()),
+        _ => Ok(()),
+    }
 }
 
 /// Installs the Tracy layer as the global `tracing` subscriber.
@@ -110,7 +118,7 @@ pub fn init_subscriber(
 /// Calling it again, or after another global subscriber was set, does nothing.
 #[cfg(feature = "tracy")]
 pub fn init_tracy() {
-    let _ = init_subscriber(None, true);
+    let _ = init_subscriber(None, None, true);
 }
 
 #[cfg(test)]
@@ -139,20 +147,30 @@ mod tests {
     fn bad_trace_filter_is_app0415() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trace.log");
-        let e = build(Some(("sc_app=notalevel", &path)), false, None)
+        let e = build(Some("sc_app=notalevel"), Some(&path), false, None)
             .err()
             .unwrap();
         assert_eq!(e.code().as_str(), "APP0415");
         assert!(e.message.contains("sc_app=notalevel"), "{}", e.message);
         assert!(!path.exists(), "nothing is created for a bad filter");
+        let e = build(None, Some(&path), false, Some("x=nope"))
+            .err()
+            .unwrap();
+        assert_eq!(e.code().as_str(), "APP0415", "a bad SC_LOG too");
+        assert_eq!(
+            parse_filter("a=b=c").unwrap_err().code().as_str(),
+            "APP0415"
+        );
+        assert!(parse_filter("synth.logic_opt=debug,info").is_ok());
     }
 
     #[test]
-    fn no_filter_writes_no_file() {
+    fn no_filter_or_no_path_writes_no_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trace.log");
-        build(Some(("", &path)), false, None).unwrap();
-        build(None, false, Some("debug")).unwrap();
+        build(Some(""), Some(&path), false, None).unwrap();
+        build(None, Some(&path), false, None).unwrap();
+        build(Some("debug"), None, false, None).unwrap();
         assert!(!path.exists());
     }
 
@@ -160,7 +178,7 @@ mod tests {
     fn trace_log_gets_debug_lines_of_the_filtered_target() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trace.log");
-        let s = build(Some(("tracetest=debug", &path)), false, None).unwrap();
+        let s = build(Some("tracetest=debug"), Some(&path), false, None).unwrap();
         tracing::subscriber::with_default(s, || {
             tracing::debug!(target: "tracetest", "seen {}", 7);
             tracing::debug!(target: "othertarget", "hidden");
@@ -175,17 +193,34 @@ mod tests {
     }
 
     #[test]
-    fn sc_log_filter_applies_to_an_empty_trace_filter() {
+    fn sc_log_filter_applies_without_a_trace_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        for filter in [None, Some("")] {
+            let path = dir.path().join(format!("trace{}.log", filter.is_some()));
+            let s = build(filter, Some(&path), false, Some("tracetest=debug")).unwrap();
+            tracing::subscriber::with_default(s, || {
+                tracing::debug!(target: "tracetest", "from sc_log");
+            });
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("from sc_log")
+            );
+        }
+    }
+
+    #[test]
+    fn a_trace_filter_wins_over_sc_log() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trace.log");
-        let s = build(Some(("", &path)), false, Some("tracetest=debug")).unwrap();
+        let s = build(Some("tracetest=debug"), Some(&path), false, Some("off")).unwrap();
         tracing::subscriber::with_default(s, || {
-            tracing::debug!(target: "tracetest", "from sc_log");
+            tracing::debug!(target: "tracetest", "from trace");
         });
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("from sc_log")
+                .contains("from trace")
         );
     }
 

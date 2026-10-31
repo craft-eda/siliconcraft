@@ -173,14 +173,17 @@ fn file_sinks(
 /// after each accepted line; the file then holds the flow so far.
 ///
 /// # Errors
-/// The errors of [`prepare`]; `IO0002` if the file cannot be written.
+/// `p` is the check of `flow` (`prepare`), which the caller also runs the flow with, so the
+/// lock and the run use the same hashes and the input files are read once.
+///
+/// # Errors
+/// The errors of [`config_lock`]; `IO0002` if the file cannot be written.
 pub fn rewrite_config_lock(
     reg: &Registry,
     flow: &Flow,
-    opts: &RunOptions,
+    p: &Prepared,
     run_dir: &Path,
 ) -> Result<(), Diagnostic> {
-    let p = prepare(reg, flow, opts)?;
     let lock = config_lock(reg, flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
     let tmp = run_dir.join("config.lock.tmp");
     write_json(&tmp, &lock)?;
@@ -279,7 +282,7 @@ pub fn open_execution(
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
     sinks.extend(extra);
-    let mut open = OpenRun::new(sinks, start);
+    let mut open = OpenRun::new(sinks, start, Some((inv.flow.clone(), p)));
     let mut failed = None;
     if !notes.is_empty() {
         for s in open.sinks_mut() {
