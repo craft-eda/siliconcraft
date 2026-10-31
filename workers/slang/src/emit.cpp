@@ -2443,6 +2443,16 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
     case CaseStatementCondition::Inside: kind = "inside"; break;
     }
     uint32_t sel = exprRoot(c.expr);
+    if (c.condition == CaseStatementCondition::Normal && c.expr.type->isIntegral() &&
+        constTree(c.expr)) {
+        if (auto v = tryEval(c.expr); v && v->hasUnknown())
+            addWarning("UnknownCaseSelector",
+                       "the selector `" + trimmedText(c.expr) + "` of this `case` is " +
+                           v->toString(LiteralBase::Binary) +
+                           ", a value with x or z bits; the case equality of IEEE 1800-2023 12.5 "
+                           "matches only an item with the same bits, otherwise the default is taken",
+                       spanOf(c.expr.sourceRange));
+    }
     struct Item {
         std::vector<uint32_t> matches;
         std::vector<RangeItem> ranges;
@@ -4111,6 +4121,11 @@ struct TwoStateConversions : ASTVisitor<TwoStateConversions, VisitFlags::Express
     };
     std::function<std::optional<SVInt>(const Expression&)> eval;
     std::vector<Hit> hits;
+    std::vector<const AssignmentExpression*> assigns;
+    void handle(const AssignmentExpression& a) {
+        assigns.push_back(&a);
+        visitDefault(a);
+    }
     void handle(const ConversionExpression& c) {
         const Type& t = c.type->getCanonicalType();
         const Expression& o = c.operand();
@@ -4199,9 +4214,8 @@ void Emitter::warnUnknownConditions(const std::vector<const Expression*>& conds,
                        "the condition `" + trimmedText(*l.e) + "` of this " + what + " reads the " +
                            (param ? "parameter `" : "value `") + trimmedText(*n) + "` = " +
                            h.v.toString(LiteralBase::Binary) +
-                           ", an unknown value; the condition is not folded, so the unknown bits "
-                           "are don't-cares in the lowered logic, where IEEE 1800-2023 " + clause +
-                           " takes an unknown condition as false",
+                           ", an unknown value; an unknown condition is false (IEEE 1800-2023 " +
+                           clause + "), so the branch is taken only where the condition is a known 1",
                        spanOf(l.e->sourceRange));
         }
     }
@@ -4261,6 +4275,9 @@ void Emitter::warnTwoStateConversions(const Expression& e) {
         return tryEval(x);
     };
     e.visit(tc);
+    // An assignment reports its own target first; the conversion of its value is then seen.
+    for (auto* a : tc.assigns)
+        if (!a->isLValueArg()) warnTwoStateAssign(*a);
     for (auto& h : tc.hits) {
         Sp sp = spanOf(h.c->operand().sourceRange);
         if (!twoStateSeen_.emplace(sp.file, sp.start, sp.end).second) continue;

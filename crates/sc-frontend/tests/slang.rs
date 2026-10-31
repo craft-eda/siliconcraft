@@ -228,6 +228,7 @@ fn the_unknown_condition_warning_has_its_own_code() {
     for (name, code) in [
         ("UnknownCondition", "RTL0422"),
         ("UnknownToTwoState", "RTL0423"),
+        ("UnknownCaseSelector", "RTL0424"),
         ("IntBoolConv", "RTL0402"),
     ] {
         let mut ex = good_exchange();

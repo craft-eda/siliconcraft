@@ -3,61 +3,57 @@ module "cond_unknown_reach" {
   %0 = input "en" : i1 loc "cond_unknown_reach.sv" 601..603
   %1 = input "a" : i4 loc "cond_unknown_reach.sv" 628..629
   %2 = input "b" : i4 loc "cond_unknown_reach.sv" 654..655
-  %3 = const 0xa : i4 loc "cond_unknown_reach.sv" 994..1003
-  %4 = and %1, %3 : i4 loc "cond_unknown_reach.sv" 994..1003
-  %5 = const 0x8 : i4 loc "cond_unknown_reach.sv" 994..1003
-  %6 = icmp eq %4, %5 : i1 loc "cond_unknown_reach.sv" 994..1003
-  %7 = and %0, %6 : i1 loc "cond_unknown_reach.sv" 987..1004
-  %8 = mux %7, %1, %2 : i4 loc "cond_unknown_reach.sv" 983..1036
-  %9 = const 0xa : i4 loc "cond_unknown_reach.sv" 1079..1088
-  %10 = and %1, %9 : i4 loc "cond_unknown_reach.sv" 1079..1088
-  %11 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1079..1088
-  %12 = icmp ne %10, %11 : i1 loc "cond_unknown_reach.sv" 1079..1088
-  %13 = and %0, %12 : i1 loc "cond_unknown_reach.sv" 1072..1089
-  %14 = mux %13, %1, %2 : i4 loc "cond_unknown_reach.sv" 1068..1121
-  %15 = const 0xa : i4 loc "cond_unknown_reach.sv" 1164..1178
-  %16 = and %1, %15 : i4 loc "cond_unknown_reach.sv" 1164..1178
-  %17 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1164..1178
-  %18 = icmp eq %16, %17 : i1 loc "cond_unknown_reach.sv" 1164..1178
-  %19 = and %0, %18 : i1 loc "cond_unknown_reach.sv" 1157..1179
-  %20 = mux %19, %1, %2 : i4 loc "cond_unknown_reach.sv" 1153..1209
-  %21 = const 0xa : i4 loc "cond_unknown_reach.sv" 1252..1260
-  %22 = and %1, %21 : i4 loc "cond_unknown_reach.sv" 1252..1260
-  %23 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1252..1260
-  %24 = icmp eq %22, %23 : i1 loc "cond_unknown_reach.sv" 1252..1260
-  %25 = dontcare : i1 loc "cond_unknown_reach.sv" 1252..1260
-  %26 = const 0x0 : i1 loc "cond_unknown_reach.sv" 1252..1260
-  %27 = mux %24, %25, %26 : i1 loc "cond_unknown_reach.sv" 1252..1260
-  %28 = and %0, %27 : i1 loc "cond_unknown_reach.sv" 1245..1261
-  %29 = mux %28, %1, %2 : i4 loc "cond_unknown_reach.sv" 1241..1291
-  %30 = const 0x1 : i1 loc "cond_unknown_reach.sv" 1333..1339
-  %31 = and %0, %30 : i1 loc "cond_unknown_reach.sv" 1327..1339
-  %32 = mux %31, %1, %2 : i4 loc "cond_unknown_reach.sv" 1323..1369
-  %33 = dontcare : i1 loc "cond_unknown_reach.sv" 1411..1417
-  %34 = and %0, %33 : i1 loc "cond_unknown_reach.sv" 1405..1417
-  %35 = mux %34, %1, %2 : i4 loc "cond_unknown_reach.sv" 1401..1447
-  %36 = const 0x1 : i1 loc "cond_unknown_reach.sv" 1490..1502
-  %37 = and %0, %36 : i1 loc "cond_unknown_reach.sv" 1483..1503
-  %38 = mux %37, %1, %2 : i4 loc "cond_unknown_reach.sv" 1479..1537
-  %39 = const 0x1 : i1 loc "cond_unknown_reach.sv" 1668..1671
-  %40 = dontcare : i1 loc "cond_unknown_reach.sv" 1668..1671
-  %41 = const 0x0 : i1 loc "cond_unknown_reach.sv" 1668..1671
-  %42 = dontcare : i1 loc "cond_unknown_reach.sv" 1668..1671
-  %43 = concat %39, %40, %41, %42 : i4 loc "cond_unknown_reach.sv" 1668..1671
-  %44 = or_r %43 : i1 loc "cond_unknown_reach.sv" 1662..1671
-  %45 = and %0, %44 : i1 loc "cond_unknown_reach.sv" 1662..1671
-  %46 = mux %45, %1, %2 : i4 loc "cond_unknown_reach.sv" 1658..1705
-  %47 = dontcare : i1 loc "cond_unknown_reach.sv" 1741..1744
-  %48 = and %47, %0 : i1 loc "cond_unknown_reach.sv" 1737..1785
-  %49 = mux %48, %1, %2 : i4 loc "cond_unknown_reach.sv" 1737..1785
+  %3 = const 0xa : i4 loc "cond_unknown_reach.sv" 1082..1091
+  %4 = and %1, %3 : i4 loc "cond_unknown_reach.sv" 1082..1091
+  %5 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1082..1091
+  %6 = icmp eq %4, %5 : i1 loc "cond_unknown_reach.sv" 1082..1091
+  %7 = and %0, %6 : i1 loc "cond_unknown_reach.sv" 1075..1092
+  %8 = mux %7, %1, %2 : i4 loc "cond_unknown_reach.sv" 1071..1124
+  %9 = const 0xa : i4 loc "cond_unknown_reach.sv" 1167..1176
+  %10 = and %1, %9 : i4 loc "cond_unknown_reach.sv" 1167..1176
+  %11 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1167..1176
+  %12 = icmp ne %10, %11 : i1 loc "cond_unknown_reach.sv" 1167..1176
+  %13 = and %0, %12 : i1 loc "cond_unknown_reach.sv" 1160..1177
+  %14 = mux %13, %1, %2 : i4 loc "cond_unknown_reach.sv" 1156..1209
+  %15 = const 0xa : i4 loc "cond_unknown_reach.sv" 1252..1266
+  %16 = and %1, %15 : i4 loc "cond_unknown_reach.sv" 1252..1266
+  %17 = const 0x8 : i4 loc "cond_unknown_reach.sv" 1252..1266
+  %18 = icmp eq %16, %17 : i1 loc "cond_unknown_reach.sv" 1252..1266
+  %19 = and %0, %18 : i1 loc "cond_unknown_reach.sv" 1245..1267
+  %20 = mux %19, %1, %2 : i4 loc "cond_unknown_reach.sv" 1241..1297
+  %21 = const 0x1 : i1 loc "cond_unknown_reach.sv" 1421..1427
+  %22 = and %0, %21 : i1 loc "cond_unknown_reach.sv" 1415..1427
+  %23 = mux %22, %1, %2 : i4 loc "cond_unknown_reach.sv" 1411..1457
+  %24 = const 0x1 : i1 loc "cond_unknown_reach.sv" 1578..1590
+  %25 = and %0, %24 : i1 loc "cond_unknown_reach.sv" 1571..1591
+  %26 = mux %25, %1, %2 : i4 loc "cond_unknown_reach.sv" 1567..1625
+  %27 = mux %0, %1, %2 : i4 loc "cond_unknown_reach.sv" 1746..1793
+  %28 = mux %0, %1, %2 : i4 loc "cond_unknown_reach.sv" 2049..2099
+  %29 = const 0x8 : i4 loc "cond_unknown_reach.sv" 2142..2150
+  %30 = const 0xa : i4 loc "cond_unknown_reach.sv" 2142..2150
+  %31 = xor %1, %29 : i4 loc "cond_unknown_reach.sv" 2142..2150
+  %32 = and %31, %30 : i4 loc "cond_unknown_reach.sv" 2142..2150
+  %33 = or_r %32 : i1 loc "cond_unknown_reach.sv" 2142..2150
+  %34 = and %0, %33 : i1 loc "cond_unknown_reach.sv" 2135..2151
+  %35 = mux %34, %1, %2 : i4 loc "cond_unknown_reach.sv" 2131..2181
+  %36 = const 0x8 : i4 loc "cond_unknown_reach.sv" 2225..2233
+  %37 = const 0xa : i4 loc "cond_unknown_reach.sv" 2225..2233
+  %38 = xor %1, %36 : i4 loc "cond_unknown_reach.sv" 2225..2233
+  %39 = and %38, %37 : i4 loc "cond_unknown_reach.sv" 2225..2233
+  %40 = or_r %39 : i1 loc "cond_unknown_reach.sv" 2225..2233
+  %41 = and %0, %40 : i1 loc "cond_unknown_reach.sv" 2217..2234
+  %42 = mux %41, %1, %2 : i4 loc "cond_unknown_reach.sv" 2213..2266
   output "y_weq" %8 loc "cond_unknown_reach.sv" 680..685
   output "y_wne" %14 loc "cond_unknown_reach.sv" 710..715
   output "y_in" %20 loc "cond_unknown_reach.sv" 740..744
-  output "y_eq" %29 loc "cond_unknown_reach.sv" 769..773
-  output "y_hi" %32 loc "cond_unknown_reach.sv" 798..802
-  output "y_lo" %35 loc "cond_unknown_reach.sv" 827..831
-  output "y_case" %38 loc "cond_unknown_reach.sv" 856..862
+  output "y_eq" %2 loc "cond_unknown_reach.sv" 769..773
+  output "y_hi" %23 loc "cond_unknown_reach.sv" 798..802
+  output "y_lo" %2 loc "cond_unknown_reach.sv" 827..831
+  output "y_case" %26 loc "cond_unknown_reach.sv" 856..862
   output "y_zero" %2 loc "cond_unknown_reach.sv" 887..893
-  output "y_true" %46 loc "cond_unknown_reach.sv" 918..924
-  output "y_land" %49 loc "cond_unknown_reach.sv" 949..955
+  output "y_true" %27 loc "cond_unknown_reach.sv" 918..924
+  output "y_land" %2 loc "cond_unknown_reach.sv" 949..955
+  output "y_or" %28 loc "cond_unknown_reach.sv" 980..984
+  output "y_ne" %35 loc "cond_unknown_reach.sv" 1009..1013
+  output "y_not" %42 loc "cond_unknown_reach.sv" 1038..1043
 }

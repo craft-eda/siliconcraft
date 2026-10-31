@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpKind, OpSpec, ValueId};
+use sc_word::{Bits, OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::Reads;
@@ -40,7 +40,7 @@ use super::expr::support::{
     KConst, LoopBound, case_hit, case_range_hit, compound, const_cone, const_of, const_slice,
     const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel, kval,
     loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
-    value_width,
+    value_width, xz_const,
 };
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
 use super::lvalue::{Target, targets};
@@ -51,7 +51,9 @@ use crate::codes::{
     RTL0252, WIDTH_RULE,
 };
 use crate::exchange::check::expr_ty;
-use crate::exchange::model::{BinOp, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, VarKind};
+use crate::exchange::model::{
+    BinOp, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, UnaryOp, VarKind,
+};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -741,6 +743,11 @@ impl<'e> Exec<'e> {
         if let Some(t) = unknown_cond(cx, e)? {
             return Ok(if t { Cond::Always } else { Cond::Never });
         }
+        // A condition that mixes an x or z constant with signals is read three-valued: the
+        // branch is taken only when the condition is a known 1.
+        if let Some(t) = self.known_true(cx, e)? {
+            return Ok(t);
+        }
         self.set_known(cx, &[e])?;
         let k = kval(cx, e);
         cx.known.clear();
@@ -755,6 +762,207 @@ impl<'e> Exec<'e> {
         let v = self.lower_expr(cx, e)?;
         let t = truth_value(cx, v, &span)?;
         Ok(Cond::of(cx, t))
+    }
+
+    /// The paths where condition `root` is a known 1 when a constant with an x or z bit reaches
+    /// it through `&&`, `||`, `!` or `==` and `!=` against a signal (IEEE 1800-2023 11.4.7,
+    /// 11.4.5, 12.4): only the bits of that constant are unknown, the signals are not. `None`
+    /// when no such constant is there, or when it reaches the condition through any other
+    /// operator, which the lowering then treats as a don't care.
+    #[allow(clippy::too_many_lines, reason = "one walk on an explicit stack")]
+    fn known_true(&mut self, cx: &mut Cx<'_>, root: u32) -> R<Option<Cond>> {
+        /// What a sub-condition is.
+        enum Rail {
+            /// No x or z constant reaches it: it is lowered as it is.
+            Clean,
+            /// An x or z constant reaches it through an operator that is not handled.
+            Opaque,
+            /// The paths where it is a known 1 and where it is a known 0.
+            Rails(Cond, Cond),
+        }
+        enum Step {
+            Enter(u32),
+            Exit(u32, usize),
+        }
+        let mut steps = vec![Step::Enter(root)];
+        let mut out: Vec<Rail> = Vec::new();
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Enter(i) => {
+                    if let Some(c) = xz_const(cx, i)? {
+                        out.push(if c.known_one {
+                            Rail::Rails(Cond::Always, Cond::Never)
+                        } else {
+                            Rail::Rails(Cond::Never, Cond::Never)
+                        });
+                        continue;
+                    }
+                    let n = expr_node(cx, i)?;
+                    match n {
+                        Expr::Binary {
+                            op: BinOp::Land | BinOp::Lor,
+                            a,
+                            b,
+                            ..
+                        } => {
+                            steps.push(Step::Exit(i, 2));
+                            steps.push(Step::Enter(*b));
+                            steps.push(Step::Enter(*a));
+                        }
+                        Expr::Unary {
+                            op: UnaryOp::Lnot,
+                            a,
+                            ..
+                        } => {
+                            steps.push(Step::Exit(i, 1));
+                            steps.push(Step::Enter(*a));
+                        }
+                        Expr::Binary {
+                            op: BinOp::Eq | BinOp::Ne,
+                            a,
+                            b,
+                            ..
+                        } if xz_const(cx, *a)?.is_some() != xz_const(cx, *b)?.is_some() => {
+                            let other = if xz_const(cx, *a)?.is_some() { *b } else { *a };
+                            steps.push(Step::Exit(i, 1));
+                            steps.push(Step::Enter(other));
+                        }
+                        // The right side holds wildcards, and `===` compares x and z bits.
+                        Expr::Binary {
+                            op: BinOp::Weq | BinOp::Wne | BinOp::Ceq | BinOp::Cne,
+                            ..
+                        }
+                        | Expr::Inside { .. } => out.push(Rail::Clean),
+                        other => {
+                            let kids = expr_kids(cx, other);
+                            steps.push(Step::Exit(i, kids.len()));
+                            for k in kids.iter().rev() {
+                                steps.push(Step::Enter(*k));
+                            }
+                        }
+                    }
+                }
+                Step::Exit(i, count) => {
+                    let at = out.len() - count;
+                    let kids: Vec<Rail> = out.drain(at..).collect();
+                    let n = expr_node(cx, i)?;
+                    let span = expr_span(n);
+                    let any_rails = kids.iter().any(|k| matches!(k, Rail::Rails(..)));
+                    let all_clean = kids.iter().all(|k| matches!(k, Rail::Clean));
+                    // A rail of an operand that no x or z constant reaches is its truth.
+                    let rails_of = |this: &mut Self,
+                                    cx: &mut Cx<'_>,
+                                    k: Rail,
+                                    child: u32|
+                     -> R<(Cond, Cond)> {
+                        Ok(match k {
+                            Rail::Rails(t, f) => (t, f),
+                            Rail::Clean | Rail::Opaque => {
+                                let sp = expr_span(expr_node(cx, child)?);
+                                let v = this.lower_expr(cx, child)?;
+                                let t = truth_value(cx, v, &sp)?;
+                                let t = Cond::of(cx, t);
+                                (t, t.not(cx, &sp)?)
+                            }
+                        })
+                    };
+                    match n {
+                        Expr::Binary {
+                            op: op @ (BinOp::Land | BinOp::Lor),
+                            a,
+                            b,
+                            ..
+                        } if any_rails => {
+                            let mut it = kids.into_iter();
+                            let (ra, rb) = (it.next(), it.next());
+                            let (Some(ra), Some(rb)) = (ra, rb) else {
+                                continue;
+                            };
+                            let (ta, fa) = rails_of(self, cx, ra, *a)?;
+                            let (tb, fb) = rails_of(self, cx, rb, *b)?;
+                            out.push(if *op == BinOp::Land {
+                                Rail::Rails(ta.and(tb, cx, &span)?, fa.or(fb, cx, &span)?)
+                            } else {
+                                Rail::Rails(ta.or(tb, cx, &span)?, fa.and(fb, cx, &span)?)
+                            });
+                        }
+                        Expr::Unary {
+                            op: UnaryOp::Lnot, ..
+                        } if any_rails => {
+                            if let Some(Rail::Rails(t, f)) = kids.into_iter().next() {
+                                out.push(Rail::Rails(f, t));
+                            }
+                        }
+                        Expr::Binary {
+                            op: op @ (BinOp::Eq | BinOp::Ne),
+                            a,
+                            b,
+                            ..
+                        } if !any_rails && all_clean => {
+                            out.push(
+                                match self.eq_rails(cx, *op == BinOp::Eq, (*a, *b), &span)? {
+                                    Some((t, f)) => Rail::Rails(t, f),
+                                    None => Rail::Opaque,
+                                },
+                            );
+                        }
+                        _ => out.push(if all_clean { Rail::Clean } else { Rail::Opaque }),
+                    }
+                }
+            }
+        }
+        Ok(match out.pop() {
+            Some(Rail::Rails(t, _)) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// `a == b` (`eq`) or `a != b` as the paths where it is a known 1 and a known 0, when one
+    /// operand is a constant with x or z bits and the other has the same width: it is known
+    /// to differ when a known bit differs, and is x otherwise.
+    fn eq_rails(
+        &mut self,
+        cx: &mut Cx<'_>,
+        eq: bool,
+        (a, b): (u32, u32),
+        span: &Span,
+    ) -> R<Option<(Cond, Cond)>> {
+        let (c, other) = match (xz_const(cx, a)?, xz_const(cx, b)?) {
+            (Some(c), None) => (c, b),
+            (None, Some(c)) => (c, a),
+            _ => return Ok(None),
+        };
+        let v = self.lower_expr(cx, other)?;
+        if value_width(cx, v) != c.width {
+            return Ok(None);
+        }
+        let value = Bits::from_words(c.width, &c.value)?;
+        let known = Bits::from_words(c.width, &c.known)?;
+        let cv = emit_op(cx, OpSpec::Const(&value), span)?;
+        let ck = emit_op(cx, OpSpec::Const(&known), span)?;
+        let diff = emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Xor,
+                args: &[v, cv],
+            },
+            span,
+        )?;
+        let masked = emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::And,
+                args: &[diff, ck],
+            },
+            span,
+        )?;
+        let t = truth_value(cx, masked, span)?;
+        let mismatch = Cond::of(cx, t);
+        Ok(Some(if eq {
+            (Cond::Never, mismatch)
+        } else {
+            (mismatch, Cond::Never)
+        }))
     }
 
     /// The bits of variable `var`, as the state and the world outside give them.

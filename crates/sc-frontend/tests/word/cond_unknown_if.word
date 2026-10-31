@@ -5,4 +5,5 @@ module "cond_unknown_if" {
   output "y_proc" %1 loc "cond_unknown_if.sv" 452..458
   output "y_gen" %1 loc "cond_unknown_if.sv" 483..488
   output "y_mix" %0 loc "cond_unknown_if.sv" 513..518
+  output "y_dec" %1 loc "cond_unknown_if.sv" 543..548
 }

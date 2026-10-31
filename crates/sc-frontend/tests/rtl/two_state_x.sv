@@ -38,7 +38,11 @@ module two_state_x #(
     output bit   q,
     output logic y_leaf,
     output logic y_cast,
-    output logic y_fn
+    output logic y_fn,
+    input  logic clk,
+    output bit   q2,
+    output bit   qn,
+    output logic y_local
 );
   localparam bit L = 1'bX;
   localparam logic F = 1'bX;
@@ -51,4 +55,10 @@ module two_state_x #(
   logic [31:0] wide = int'(4'bx);
   assign y_cast = wide[0];
   assign y_fn = two_state_ret(a) ^ two_state_arg(1'bx, a);
+  always_comb q2 = 1'bx;
+  always_ff @(posedge clk) qn <= 'x;
+  always_comb begin
+    bit b = 1'bx;
+    y_local = b ^ a;
+  end
 endmodule

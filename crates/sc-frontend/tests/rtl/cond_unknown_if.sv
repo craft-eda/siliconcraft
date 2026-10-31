@@ -9,7 +9,8 @@ module cond_unknown_if #(
     input  logic [3:0] b,
     output logic [3:0] y_proc,
     output logic [3:0] y_gen,
-    output logic [3:0] y_mix
+    output logic [3:0] y_mix,
+    output logic [3:0] y_dec
 );
   always_comb begin
     if (Cfg) y_proc = a;
@@ -25,5 +26,11 @@ module cond_unknown_if #(
   always_comb begin
     if (Mix) y_mix = a;
     else y_mix = b;
+  end
+
+  // A known 0 decides the conjunction, whatever the unknown bits of Mix: the else branch.
+  always_comb begin
+    if (Mix &&& 1'b0) y_dec = a;
+    else y_dec = b;
   end
 endmodule

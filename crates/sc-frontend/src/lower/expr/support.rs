@@ -572,7 +572,7 @@ fn match_const(kind: CaseKind, s: &CVal, c: &CVal) -> bool {
 /// A diagnostic when the exchange is malformed.
 pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
     let Some(s) = kval(cx, sel)? else {
-        return Ok(None);
+        return case_equal(cx, kind, sel, item);
     };
     let c = match cval(cx, item)? {
         Some(c) => c,
@@ -582,6 +582,29 @@ pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<
         },
     };
     Ok(Some(match_const(kind, &cval_of(&s), &c)))
+}
+
+/// A plain `case` with a constant selector that has an x or z bit compares by case equality
+/// (IEEE 1800-2023 12.5): an item matches only with the same value, x and z bits, so with no
+/// such item the default is taken. `None` for any other selector or kind of `case`.
+fn case_equal(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
+    if kind != CaseKind::Case {
+        return Ok(None);
+    }
+    let Some(s) = cval(cx, sel)?.filter(CVal::has_xz) else {
+        return Ok(None);
+    };
+    let c = match cval(cx, item)? {
+        Some(c) => c,
+        None => match kval(cx, item)? {
+            Some(k) => cval_of(&k),
+            None => return Ok(None),
+        },
+    };
+    let w = s.width.max(c.width);
+    let sgn = s.signed && c.signed;
+    let (s, c) = (s.resized(w, sgn, sgn), c.resized(w, sgn, sgn));
+    Ok(Some(s.v == c.v && s.x == c.x && s.z == c.z))
 }
 
 /// The widest selector whose values [`covers_all`] enumerates, in bits.
@@ -1235,4 +1258,42 @@ pub(crate) fn taken_arm(cx: &Cx<'_>, c: u32, a: u32, b: u32) -> Option<u32> {
         Ok(Some(k)) if !k.has_xz() => Some(if super::any_set(&k.v) { a } else { b }),
         _ => None,
     }
+}
+
+/// A constant with an x or z bit, as the three-valued evaluation of a condition needs it.
+pub(crate) struct XzConst {
+    /// Whether a known bit is 1: the constant is true as a condition.
+    pub known_one: bool,
+    /// The width in bits.
+    pub width: u32,
+    /// The value bits; the x and z bits are 0.
+    pub value: Vec<u32>,
+    /// The mask of the bits that are neither x nor z.
+    pub known: Vec<u32>,
+}
+
+/// The constant that expression `e` is when it has an x or z bit; `None` for anything else.
+///
+/// # Errors
+/// The errors of reading a constant.
+pub(crate) fn xz_const(cx: &Cx<'_>, e: u32) -> R<Option<XzConst>> {
+    let Some(c) = cval(cx, e)? else {
+        return Ok(None);
+    };
+    if !c.has_xz() {
+        return Ok(None);
+    }
+    let mut known: Vec<u32> = c.x.iter().zip(&c.z).map(|(x, z)| !(x | z)).collect();
+    if !c.width.is_multiple_of(32)
+        && let Some(last) = known.last_mut()
+    {
+        *last &= (1u32 << (c.width % 32)) - 1;
+    }
+    let value: Vec<u32> = c.v.iter().zip(&known).map(|(v, k)| v & k).collect();
+    Ok(Some(XzConst {
+        known_one: value.iter().any(|v| *v != 0),
+        width: c.width,
+        value,
+        known,
+    }))
 }

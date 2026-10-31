@@ -19,7 +19,10 @@ module cond_unknown_reach #(
     output logic [3:0] y_case,
     output logic [3:0] y_zero,
     output logic [3:0] y_true,
-    output logic [3:0] y_land
+    output logic [3:0] y_land,
+    output logic [3:0] y_or,
+    output logic [3:0] y_ne,
+    output logic [3:0] y_not
 );
   always_comb begin
     if (en && (a ==? Pat)) y_weq = a;
@@ -69,5 +72,22 @@ module cond_unknown_reach #(
   always_comb begin
     if (Cfg &&& en) y_land = a;
     else y_land = b;
+  end
+
+  // Three-valued: `en || x` is true where en is 1; `a != Pat` is true where a known bit of
+  // Pat differs from a; `!(a == Pat)` is the same.
+  always_comb begin
+    if (en || (a == Pat)) y_or = a;
+    else y_or = b;
+  end
+
+  always_comb begin
+    if (en && (a != Pat)) y_ne = a;
+    else y_ne = b;
+  end
+
+  always_comb begin
+    if (en && !(a == Pat)) y_not = a;
+    else y_not = b;
   end
 endmodule

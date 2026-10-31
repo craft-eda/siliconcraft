@@ -14,9 +14,10 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 179] = [
+const CASES: [&str; 180] = [
     "arrays",
     "case_inside_value_range",
+    "case_xz_selector",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
@@ -1273,8 +1274,8 @@ fn conditions_that_read_an_unknown_parameter_are_warned_where_they_can_be_seen()
     let want = [
         (
             "the condition `en && Cfg` of this `if` reads the parameter `Cfg` = 1'bx, an unknown \
-             value; the condition is not folded, so the unknown bits are don't-cares in the \
-             lowered logic, where IEEE 1800-2023 12.4 takes an unknown condition as false",
+             value; an unknown condition is false (IEEE 1800-2023 12.4), so the branch is taken \
+             only where the condition is a known 1",
             at("if (en && Cfg)", 4, 9),
         ),
         (
@@ -1311,9 +1312,8 @@ fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
         let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
         (p, p + u32::try_from(len).unwrap())
     };
-    let tail = ", an unknown value; the condition is not folded, so the unknown bits are \
-                don't-cares in the lowered logic, where IEEE 1800-2023 12.4 takes an unknown \
-                condition as false";
+    let tail = ", an unknown value; an unknown condition is false (IEEE 1800-2023 12.4), so \
+                the branch is taken only where the condition is a known 1";
     let want = [
         (
             format!(
@@ -1330,6 +1330,24 @@ fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
         (
             format!("the condition `Cfg` of this `if` reads the parameter `Cfg` = 1'bx{tail}"),
             at("if (Cfg &&& en)", 4, 3),
+        ),
+        (
+            format!(
+                "the condition `en || (a == Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if (en || (a == Pat))", 4, 16),
+        ),
+        (
+            format!(
+                "the condition `en && (a != Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if (en && (a != Pat))", 4, 16),
+        ),
+        (
+            format!(
+                "the condition `en && !(a == Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if (en && !(a == Pat))", 4, 17),
         ),
     ];
     let w = warnings("cond_unknown_reach", "UnknownCondition");
@@ -1352,6 +1370,28 @@ fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
     }
 }
 
+/// A plain `case` on a constant selector with x or z bits is warned at the selector (IEEE
+/// 1800-2023 12.5), with its value.
+#[test]
+fn a_case_on_an_unknown_selector_is_warned_at_the_selector() {
+    let src = fs::read_to_string(crate_dir().join("tests/rtl/case_xz_selector.sv")).unwrap();
+    let p1 = src.find("case (Sel)").unwrap();
+    let p2 = p1 + 1 + src[p1 + 1..].find("case (Sel)").unwrap();
+    let (first, second) = (p1 + 6, p2 + 6);
+    let msg = "the selector `Sel` of this `case` is 4'b1x0x, a value with x or z bits; the case \
+               equality of IEEE 1800-2023 12.5 matches only an item with the same bits, \
+               otherwise the default is taken";
+    let w = warnings("case_xz_selector", "UnknownCaseSelector");
+    let at = |p: usize| (u32::try_from(p).unwrap(), u32::try_from(p + 3).unwrap());
+    assert_eq!(
+        w,
+        vec![(msg.to_owned(), at(first)), (msg.to_owned(), at(second))]
+    );
+    for case in ["cond_unknown_if", "cond_unknown_compound", "static_case_xz"] {
+        assert!(warnings(case, "UnknownCaseSelector").is_empty(), "{case}");
+    }
+}
+
 /// A value with x or z bits that becomes a two-state object is warned with the object, the
 /// value and the place of the value: a parameter of a package, a local parameter, a variable
 /// with an initial value, an assignment and a parameter that an instance overrides. A
@@ -1363,6 +1403,10 @@ fn an_unknown_value_converted_to_a_two_state_object_is_warned() {
         let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
         (p, p + 4)
     };
+    let at2 = |needle: &str, skip: usize| {
+        let p = u32::try_from(src.find(needle).unwrap() + skip).unwrap();
+        (p, p + 2)
+    };
     let tail = "takes the unknown value 1'bx; its unknown bits become 0 (IEEE 1800-2023 6.11.2)";
     let want = [
         ("the two-state parameter `K`", at("K = 1'bX", 4)),
@@ -1370,6 +1414,9 @@ fn an_unknown_value_converted_to_a_two_state_object_is_warned() {
         ("the two-state variable `v`", at("v = 1'bx", 4)),
         ("the assignment to the two-state `q`", at("q = 1'bx", 4)),
         ("the two-state overridden parameter `P`", at(".P(1'bx)", 3)),
+        // One warning for each assignment, procedural, nonblocking or continuous.
+        ("the assignment to the two-state `q2`", at("q2 = 1'bx", 5)),
+        ("the assignment to the two-state `qn`", at2("qn <= 'x", 6)),
     ];
     let conv = |kind: &str, text: &str, ty: &str, val: &str| {
         format!(
@@ -1392,6 +1439,11 @@ fn an_unknown_value_converted_to_a_two_state_object_is_warned() {
         (
             conv("implicit", "1'bx", "bit", "1'bx"),
             at("two_state_arg(1'bx", 14),
+        ),
+        // The initial value of a variable that a procedure declares.
+        (
+            conv("implicit", "1'bx", "bit", "1'bx"),
+            at("bit b = 1'bx", 8),
         ),
     ];
     let w = warnings("two_state_x", "UnknownToTwoState");
