@@ -15,6 +15,7 @@ testing = []
 [dev-dependencies]
 tempfile = "3.27.0"
 sc-equiv = { path = ".", features = ["testing"] }
+sc-io = { path = "../sc-io" }
 
 [dependencies]
 sc-api = { path = "../sc-api" }

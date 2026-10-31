@@ -1,0 +1,173 @@
+{
+  "design": {
+    "name": "$root",
+    "kind": "Root",
+    "addr": 1,
+    "members": [
+      {
+        "name": "",
+        "kind": "CompilationUnit",
+        "addr": 2
+      },
+      {
+        "name": "cells_inv",
+        "kind": "Instance",
+        "source_file": "cells_inv.sv",
+        "source_line": 2,
+        "source_column": 8,
+        "addr": 3,
+        "body": {
+          "name": "cells_inv",
+          "kind": "InstanceBody",
+          "source_file": "cells_inv.sv",
+          "source_line": 2,
+          "source_column": 8,
+          "addr": 4,
+          "members": [
+            {
+              "name": "a",
+              "kind": "Port",
+              "source_file": "cells_inv.sv",
+              "source_line": 2,
+              "source_column": 31,
+              "addr": 5,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "In",
+              "internalSymbol": "7 a"
+            },
+            {
+              "name": "a",
+              "kind": "Net",
+              "source_file": "cells_inv.sv",
+              "source_line": 2,
+              "source_column": 31,
+              "addr": 7,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 8,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "y",
+              "kind": "Port",
+              "source_file": "cells_inv.sv",
+              "source_line": 2,
+              "source_column": 47,
+              "addr": 9,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "Out",
+              "internalSymbol": "10 y"
+            },
+            {
+              "name": "y",
+              "kind": "Variable",
+              "source_file": "cells_inv.sv",
+              "source_line": 2,
+              "source_column": 47,
+              "addr": 10,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "u",
+              "kind": "UninstantiatedDef",
+              "source_file": "cells_inv.sv",
+              "source_line": 3,
+              "source_column": 26,
+              "addr": 11,
+              "definitionName": "sky130_fd_sc_hd__inv_1",
+              "parameters": [
+              ],
+              "ports": [
+                {
+                  "name": "A",
+                  "expr": {
+                    "source_file_start": "cells_inv.sv",
+                    "source_file_end": "cells_inv.sv",
+                    "source_line_start": 3,
+                    "source_line_end": 3,
+                    "source_column_start": 32,
+                    "source_column_end": 33,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 6,
+                      "isSigned": false
+                    },
+                    "symbol": "7 a"
+                  }
+                },
+                {
+                  "name": "Y",
+                  "expr": {
+                    "source_file_start": "cells_inv.sv",
+                    "source_file_end": "cells_inv.sv",
+                    "source_line_start": 3,
+                    "source_line_end": 3,
+                    "source_column_start": 39,
+                    "source_column_end": 40,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 6,
+                      "isSigned": false
+                    },
+                    "symbol": "10 y"
+                  }
+                }
+              ]
+            }
+          ],
+          "definition": "12 cells_inv"
+        },
+        "connections": [
+        ]
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "name": "cells_inv",
+      "kind": "Definition",
+      "source_file": "cells_inv.sv",
+      "source_line": 2,
+      "source_column": 8,
+      "addr": 12,
+      "defaultNetType": "8 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    }
+  ]
+}

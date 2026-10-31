@@ -599,7 +599,7 @@ fn declare_scope<'a>(
                 bm.raw
                     .push((Raw::Inst(id, callee), qualified(path, &m.name)));
             }
-            "UninstantiatedDef" => bm.raw.push((Raw::Cell(id), String::new())),
+            "UninstantiatedDef" => bm.raw.push((Raw::Cell(id), qualified(path, &m.name))),
             "ProceduralBlock" => bm.raw.push((Raw::Proc(id), String::new())),
             "Subroutine" => bm.raw.push((Raw::Sub(id), String::new())),
             "GenerateBlockArray" => declare_array(d, bm, body_idx, m, path, depth, nest + 1)?,
@@ -1027,7 +1027,9 @@ fn map_body(
                 }
             }
             Raw::Sub(id) => subprog::map_subroutine(bm, ast.node(id).map_err(one)?)?,
-            Raw::Cell(id) => cells::map_cell_inst(bm, ast.node(id).map_err(one)?, cells)?,
+            Raw::Cell(id) => {
+                cells::map_cell_inst(bm, ast.node(id).map_err(one)?, &r.1, cells)?;
+            }
             Raw::VarInit(id) => init::map_variable_init(bm, ast.node(id).map_err(one)?)?,
             Raw::Assign(_) | Raw::NetInit(..) | Raw::Inst(..) => {}
         }

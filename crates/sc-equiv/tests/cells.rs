@@ -2,6 +2,7 @@
 //! and the test enable of a gate are checked, not assumed.
 #![allow(
     clippy::unwrap_used,
+    clippy::expect_used,
     reason = "test code: a failed unwrap is the failure"
 )]
 
@@ -101,4 +102,79 @@ fn enable_changed_differs() {
     let r = reached(&g, &i);
     assert!(r.iter().any(|n| n.starts_with("inst:g0.EN")), "{r:?}");
     assert!(r.contains(&"q".to_owned()), "{r:?}");
+}
+
+// ---- gold from RTL, impl from the Word IR, the sky130 clock gate ----
+
+mod rtl_gold {
+    use super::*;
+
+    fn sky130() -> CellLib {
+        let dir = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is set by nix develop");
+        let path = std::path::PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let bytes = std::fs::read(path).unwrap();
+        let (lib, _) = sc_io::liberty::read(&bytes, "sky130.lib").unwrap();
+        sc_equiv::model::cells::from_liberty(&lib).unwrap()
+    }
+
+    fn augment(v: &mut serde_json::Value) {
+        use serde_json::Value as J;
+        match v {
+            J::Object(o) => {
+                match o.get("kind").and_then(J::as_str) {
+                    Some("PredefinedIntegerType") => {
+                        o.insert("isSigned".into(), J::Bool(true));
+                    }
+                    Some("Conversion") => {
+                        o.insert("conversionKind".into(), J::from("Propagated"));
+                    }
+                    _ => {}
+                }
+                o.values_mut().for_each(augment);
+            }
+            J::Array(a) => a.iter_mut().for_each(augment),
+            _ => {}
+        }
+    }
+
+    fn gold(lib: &CellLib) -> Model {
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../sc-equiv-rtl/tests/ast/cells_gate.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        augment(&mut v);
+        let (ast, _) = sc_equiv::rtl::json::read(&serde_json::to_vec(&v).unwrap()).unwrap();
+        sc_equiv::rtl::map::map(&ast, "cells_gate", Some(lib), &Rules::exact())
+            .unwrap_or_else(|d| panic!("{d:?}"))
+    }
+
+    /// The same design as `cells_gate.sv`; `en` is the signal on the `GATE` pin.
+    fn imp(lib: &CellLib, en: &str) -> Model {
+        let text = format!(
+            "sc.word 1\nlibrary \"sky130_fd_sc_hd__dlclkp_1\" {{\n  %0 = input \"CLK\" : i1\n  \
+             %1 = input \"GATE\" : i1\n  %2 = output \"GCLK\" %0 : i1\n}}\n\
+             module \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  \
+             %7 = not %1 : i1\n  \
+             %4 = inst \"sky130_fd_sc_hd__dlclkp_1\" \"g0\" (%0, {en}) : i1\n  \
+             output \"y\" %1\n}}\n"
+        );
+        let ir = read_text(&text, "t.wir").unwrap().0;
+        to_model_with(&ir, "top", lib)
+            .unwrap_or_else(|d| panic!("{d:?}"))
+            .model()
+            .clone()
+    }
+
+    #[test]
+    fn sky130_gate_rtl_against_word_passes() {
+        let lib = sky130();
+        let r = reached(&gold(&lib), &imp(&lib, "%1"));
+        assert_eq!(r, Vec::<String>::new());
+    }
+
+    #[test]
+    fn sky130_gate_changed_enable_differs() {
+        let lib = sky130();
+        let r = reached(&gold(&lib), &imp(&lib, "%7"));
+        assert!(r.iter().any(|n| n.starts_with("inst:g0.GATE")), "{r:?}");
+    }
 }

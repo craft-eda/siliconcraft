@@ -3876,6 +3876,7 @@ dependencies = [
  "sc-equiv-rtl",
  "sc-equiv-search",
  "sc-equiv-word",
+ "sc-io",
  "serde_json",
  "tempfile",
 ]

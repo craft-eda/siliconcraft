@@ -52,7 +52,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |
-| `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
+| `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel`, `sc-io` |
 | `sc-equiv-cert` | nothing |
 
 External crates: `sc-equiv` may use `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`; `sc-equiv-rtl` may use `serde`, `serde_json`.

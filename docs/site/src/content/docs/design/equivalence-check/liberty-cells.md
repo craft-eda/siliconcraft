@@ -17,6 +17,14 @@ An instance of a gate cell becomes the clock gate node and keeps a cell instance
 
 On the Word IR side the instance of a library module whose name is a gate cell of the library is mapped this way. If the ports of the module do not include the clock and enable inputs and the gated clock output of the library, with those directions, the instance is `EQV0214`. Without a library, or for a cell the library does not list, an instance is a plain cell.
 
+## Gold instances
+
+An instance of a module that no source defines is an `UninstantiatedDef` in the slang AST (with `--ignore-unknown-modules`). The gold mapping (`map::cells`) takes the direction of each pin from `CellLib`:
+
+- No library, or a library without cells: `EQV0115`. A library that does not hold the module: `EQV0116`.
+- The instance becomes a cell instance of the module name with the generate scopes in front of the instance name. A connected input pin reads its expression; a connected output pin is driven by a fresh signal, and the lvalue is driven from slices of it. A pin that the instance leaves open is not a connection. A connected pin that the library does not list as input or output is `EQV0147`. Positional connections and parameter overrides are refused (`EQV0101`).
+- A gate cell is split by `CellLib::split_gate`, the function the Word IR side calls, into a `ClockGate` and a cell instance of the same name with the other pins; a cell without a test pin gets the constant 0 as test enable. A gate instance that does not bind the clock, enable or gated clock pin is `EQV0148`. A gated clock pin left open still gets a signal, so the gate clocks the registers behind it.
+
 ## Pads on the impl side
 
 A three-state net that drives the input of a library cell on the impl side (a pad) reads as `e ? d : free` for each bit that can be undriven, with a fresh free value that gold does not share, as the Word IR format page states for a `tristate`. This holds only where the z comes from three-state drivers through copies and `Op::Resolve`; it is not used when a z constant reaches logic. The miter compares the pad against gold for every free value, so an impl whose driver can be off while gold drives a defined value is different. On the gold side a three-state net into a cell input stays `EQV0311`.

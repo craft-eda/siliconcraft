@@ -243,14 +243,10 @@ fn procedural_block_is_eqv0101_until_mapped() {
 }
 
 #[test]
-fn unknown_module_is_eqv0101_until_cells_are_mapped() {
+fn unknown_module_without_liberty_is_eqv0115() {
     let d = err("hier_cell");
-    assert_eq!(*d[0].code(), EQV0101);
-    assert!(
-        d[0].message.contains("UninstantiatedDef"),
-        "{}",
-        d[0].message
-    );
+    assert_eq!(*d[0].code(), sc_equiv_rtl::codes::EQV0115);
+    assert!(d[0].message.contains("HIER_CELL_INV"), "{}", d[0].message);
 }
 
 #[test]

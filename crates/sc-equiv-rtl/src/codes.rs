@@ -92,6 +92,10 @@ pub const EQV0144: Code = Code::error("EQV0144");
 pub const EQV0145: Code = Code::error("EQV0145");
 /// Hierarchy or generate nesting too deep.
 pub const EQV0146: Code = Code::error("EQV0146");
+/// An instance of a library cell connects a pin that the library does not list.
+pub const EQV0147: Code = Code::error("EQV0147");
+/// An instance of a library clock gate does not bind its clock, enable or gated clock pin.
+pub const EQV0148: Code = Code::error("EQV0148");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -474,5 +478,23 @@ pub const CODES: &[CodeInfo] = &[
                       modules, or generate blocks nest deeper than 256 levels inside one \
                       body. The mapping follows both on the stack of the thread. Flatten \
                       the generate constructs or the hierarchy. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0147,
+        summary: "library cell instance connects a pin the library does not list",
+        explanation: "The golden design connects a pin by name on an instance of a \
+                      library cell, and the Liberty library does not list that pin for \
+                      the cell with the direction input or output (a pin that is only \
+                      `inout` or `internal` is not listed). The check takes the pin \
+                      directions from the library and cannot bind the connection. Fix the \
+                      pin name or use the library the design was built for. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0148,
+        summary: "library clock gate instance without its clock, enable or gated clock pin",
+        explanation: "The golden design instantiates an integrated clock gate cell of the \
+                      Liberty library but does not connect its clock pin, its enable pin \
+                      or its gated clock pin, so the check cannot build the clock gate. \
+                      Connect the three pins. Severity: error.",
     },
 ];
