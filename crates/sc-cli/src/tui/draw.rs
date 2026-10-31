@@ -529,11 +529,18 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
             count_style(st.errors, Color::Red),
         ),
     ];
+    let skipped = (st.skipped > 0)
+        .then(|| Span::styled(format!("{} lines skipped", st.skipped), fg(Color::Yellow)));
     if st.k == 0 {
-        return counts;
+        let mut spans = counts;
+        if let Some(s) = skipped {
+            spans.push(Span::styled(" \u{b7} ", dim()));
+            spans.push(s);
+        }
+        return spans;
     }
     let elapsed = match v.running() {
-        Some(r) if r.step == st.step => now_ms.saturating_sub(r.began_ms),
+        Some(r) if r.step == st.step => Some(now_ms.saturating_sub(r.began_ms)),
         _ => st.elapsed_ms,
     };
     let command = v
@@ -544,9 +551,11 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::raw(format!("{}/{} ", st.k, st.n)),
         Span::styled(clean(&st.step), bold()),
-        sep(),
-        Span::raw(clock_text(elapsed)),
     ];
+    if let Some(e) = elapsed {
+        spans.push(sep());
+        spans.push(Span::raw(clock_text(e)));
+    }
     if with_values && !st.values.is_empty() {
         let text: Vec<String> = st
             .values
@@ -555,6 +564,10 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
             .collect();
         spans.push(sep());
         spans.push(Span::raw(text.join(" ")));
+    }
+    if let Some(s) = skipped {
+        spans.push(sep());
+        spans.push(s);
     }
     spans.push(sep());
     spans.extend(counts);
@@ -814,6 +827,25 @@ mod tests {
         }
     }
 
+    fn begin_event() -> Event {
+        Event {
+            step: "place.global".into(),
+            body: EventBody::StepBegin {
+                command: "place.global".into(),
+            },
+        }
+    }
+
+    fn end_event() -> Event {
+        Event {
+            step: "place.global".into(),
+            body: EventBody::StepEnd {
+                status: StepStatus::Ok,
+                backends: std::collections::BTreeMap::new(),
+            },
+        }
+    }
+
     fn render(area: Rect, draw: impl FnOnce(&mut Frame)) -> Buffer {
         let mut buf = Buffer::empty(area);
         draw(&mut Frame::new(area, &mut buf));
@@ -871,6 +903,34 @@ mod tests {
         let area = Rect::new(0, 0, 110, 1);
         let buf = render(area, |f| draw_status(f, area, &v, 42_000));
         snap("status_line_full", &text(&buf));
+    }
+
+    #[test]
+    fn status_line_shows_skipped_record_lines() {
+        let mut v = placing();
+        let area = Rect::new(0, 0, 110, 1);
+        let plain = text(&render(area, |f| draw_status(f, area, &v, 42_000)));
+        assert!(!plain.contains("skipped"), "{plain}");
+        v.set_skipped(3);
+        let shown = text(&render(area, |f| draw_status(f, area, &v, 42_000)));
+        assert!(shown.contains("3 lines skipped"), "{shown}");
+        let mut e = View::new(&sc_app::Registry::new());
+        e.set_skipped(2);
+        let shown = text(&render(area, |f| draw_status(f, area, &e, 0)));
+        assert!(shown.contains("2 lines skipped"), "{shown}");
+    }
+
+    #[test]
+    fn status_line_without_a_time_has_no_clock() {
+        let mut v = view();
+        v.record_untimed(&begin_event(), 50);
+        v.record_untimed(&end_event(), 60);
+        let area = Rect::new(0, 0, 80, 1);
+        let shown = text(&render(area, |f| draw_status(f, area, &v, 9_000)));
+        assert!(
+            shown.starts_with("1/1 place.global \u{b7} \u{26a0} 0"),
+            "{shown}"
+        );
     }
 
     #[test]

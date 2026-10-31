@@ -20,7 +20,7 @@ path = "src/main.rs"
 # Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
 tracy = ["sc-app/tracy"]
 # `sc watch` and the inline terminal (`src/tui/`): ratatui and crossterm. Off by default.
-tui = ["dep:crossterm", "dep:ratatui", "dep:ratatui-textarea"]
+tui = ["dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:signal-hook"]
 # `sc shell`: an interactive console on a live session. Off by default: it pulls in reedline.
 shell = ["dep:crossterm", "dep:reedline", "dep:signal-hook", "dep:tempfile"]
 

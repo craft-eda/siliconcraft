@@ -5,11 +5,13 @@
 //! composer. It is display only: both files are opened read-only on every poll and nothing
 //! is written into the run directory, so the engine never waits for it. `events.jsonl` is
 //! the record and is complete without `live.jsonl`; a missing or damaged live file only
-//! takes the live area away. Design page: `design/tools-and-ui/terminal-dashboard.mdx`.
+//! takes the live area and the step times away. Design page:
+//! `design/tools-and-ui/terminal-dashboard.mdx`.
 
 mod tail;
 
-use std::io::{self, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,7 +19,8 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEventKind, KeyModif
 use ratatui::layout::{Rect, Size};
 use ratatui::text::Line;
 use sc_api::diag::Diagnostic;
-use sc_api::event::Event;
+use sc_api::event::{Event, EventBody};
+use sc_api::live::LiveEvent;
 use sc_app::Registry;
 use sc_app::codes::NO_TERMINAL;
 use sc_app::sink::live::LiveLine;
@@ -25,10 +28,10 @@ use sc_kernel::job::Progress;
 
 use crate::plain::history_text;
 use crate::tui::{
-    FrameClock, InlineTerminal, Motion, draw_live, draw_status, history_lines, live_height,
-    scroll_regions_work,
+    FrameClock, Guard, InlineTerminal, Motion, draw_live, draw_status, history_lines, live_height,
+    scroll_regions_work, stdout_sink,
 };
-use crate::view::{HistoryItem, View};
+use crate::view::{HistoryItem, MAX_ENDED, MAX_TEXT, View};
 use tail::{Line as TailLine, MAX_PER_POLL, Poll, Tail};
 
 /// How often the files are read when nothing else wakes the loop, in milliseconds.
@@ -38,7 +41,16 @@ fn io_error(what: &str, e: &io::Error) -> Diagnostic {
     Diagnostic::new(sc_io::IO0002, format!("{what}: {e}"))
 }
 
+fn key(step: &str) -> String {
+    step.chars().take(MAX_TEXT).collect()
+}
+
 /// The two files of a run and the view they feed.
+///
+/// The times of steps come from `live.jsonl` (`t_ms`, milliseconds since that file was
+/// created). The view runs on that scale: `offset` places the watcher clock on it, from the
+/// newest line of the first poll that saw the file. A record without live lines has no step
+/// times, so no step gets an elapsed time.
 struct Follower<'a> {
     reg: &'a Registry,
     events_path: PathBuf,
@@ -46,8 +58,14 @@ struct Follower<'a> {
     events: Tail,
     live: Tail,
     view: View,
-    /// Lines that were not an event or a live line, or were too long.
+    /// Lines of `events.jsonl` that were not an event, or were too long.
     skipped: u64,
+    /// Live scale minus watcher clock, set by the first poll that saw live lines.
+    offset: Option<i64>,
+    /// Steps whose begin came from the live file.
+    live_begun: BTreeSet<String>,
+    /// End times of steps from the live file, until the record ends them.
+    live_ended: BTreeMap<String, u64>,
 }
 
 impl<'a> Follower<'a> {
@@ -62,66 +80,165 @@ impl<'a> Follower<'a> {
             live_path,
             view: View::new(reg),
             skipped: 0,
+            offset: None,
+            live_begun: BTreeSet::new(),
+            live_ended: BTreeMap::new(),
         }
     }
 
     /// Starts over: both files are read again from the start.
     fn restart(&mut self) {
         self.events = Tail::new(self.events_path.clone());
-        self.live = Tail::new(self.live_path.clone());
+        self.forget_live();
         self.view = View::new(self.reg);
+        self.skipped = 0;
     }
 
-    /// Reads what both files gained. `t_ms` is the time of the arrival; the live file is read
-    /// first, so the metrics of a step are in before its end. Returns true while a backlog is
-    /// waiting. A read error, a missing file or a damaged line leaves the record alone.
-    fn poll(&mut self, t_ms: u64) -> bool {
-        let mut skipped = 0;
-        let view = &mut self.view;
-        let live = self.live.poll(&mut |line| match line {
-            TailLine::Text(b) => match serde_json::from_slice::<LiveLine>(b) {
-                Ok(LiveLine::Event { event, .. }) => view.live(&event, t_ms),
-                Ok(LiveLine::Work {
-                    step, done, total, ..
-                }) => view.work(&step, Progress { done, total }),
-                // The record closes the step.
-                Ok(LiveLine::StepEnd { .. }) => {}
-                Err(_) => skipped += 1,
+    /// Reads the live file again from the start. The view keeps what it has.
+    fn forget_live(&mut self) {
+        self.live = Tail::new(self.live_path.clone());
+        self.offset = None;
+        self.live_begun.clear();
+        self.live_ended.clear();
+    }
+
+    /// The watcher clock on the scale of the view.
+    fn view_time(&self, clock_ms: u64) -> u64 {
+        let clock = i64::try_from(clock_ms).unwrap_or(i64::MAX);
+        u64::try_from(clock.saturating_add(self.offset.unwrap_or(0))).unwrap_or(0)
+    }
+
+    fn live_line(&mut self, line: LiveLine) {
+        // Both memories are bounded: at the cap they are dropped, and the steps then show
+        // no elapsed time.
+        match line {
+            LiveLine::Event { t_ms, event } => {
+                if let LiveEvent::StepBegin { step, .. } = &event {
+                    if self.live_begun.len() >= MAX_ENDED {
+                        self.live_begun.clear();
+                    }
+                    self.live_begun.insert(key(step));
+                }
+                self.view.live(&event, t_ms);
+            }
+            LiveLine::Work {
+                step, done, total, ..
+            } => self.view.work(&step, Progress { done, total }),
+            LiveLine::StepEnd { t_ms, step } => {
+                if self.live_ended.len() >= MAX_ENDED {
+                    self.live_ended.clear();
+                }
+                self.live_ended.insert(key(&step), t_ms);
+            }
+        }
+    }
+
+    fn record_line(&mut self, e: &Event, clock_ms: u64) {
+        let now = self.view_time(clock_ms);
+        let step = key(&e.step);
+        match &e.body {
+            EventBody::StepBegin { .. } if !self.live_begun.contains(&step) => {
+                self.view.record_untimed(e, now);
+            }
+            EventBody::StepEnd { .. } => match self.live_ended.remove(&step) {
+                Some(t) if self.live_begun.contains(&step) => self.view.record(e, t),
+                None if self.live_begun.contains(&step) => self.view.record(e, now),
+                _ => self.view.record_untimed(e, now),
             },
-            TailLine::TooLong => skipped += 1,
+            _ => self.view.record(e, now),
+        }
+    }
+
+    /// Reads what both files gained. `clock_ms` is the watcher clock; the live file is read
+    /// first, so the metrics of a step are in before its end. Returns true while a backlog
+    /// is waiting. A read error, a missing file or a damaged live line leaves the record
+    /// alone.
+    fn poll(&mut self, clock_ms: u64) -> bool {
+        let mut lines = Vec::new();
+        let live = self.live.poll(&mut |line| {
+            if let TailLine::Text(b) = line
+                && let Ok(l) = serde_json::from_slice::<LiveLine>(b)
+            {
+                lines.push(l);
+            }
         });
+        if matches!(live, Ok(Poll::Truncated)) {
+            // The lines of the old file only decorated the running step.
+            self.forget_live();
+        }
+        if self.offset.is_none()
+            && let Some(t) = lines.iter().map(live_time).max()
+        {
+            let t = i64::try_from(t).unwrap_or(i64::MAX);
+            let c = i64::try_from(clock_ms).unwrap_or(i64::MAX);
+            self.offset = Some(t.saturating_sub(c));
+        }
+        let mut records = Vec::new();
+        let mut skipped = 0;
         let events = self.events.poll(&mut |line| match line {
             TailLine::Text(b) => match serde_json::from_slice::<Event>(b) {
-                Ok(e) => view.record(&e, t_ms),
+                Ok(e) => records.push(e),
                 Err(_) => skipped += 1,
             },
             TailLine::TooLong => skipped += 1,
         });
-        self.skipped += skipped;
         if matches!(events, Ok(Poll::Truncated)) {
             // The record was replaced: what was read of it no longer holds.
             self.restart();
             return true;
         }
-        if matches!(live, Ok(Poll::Truncated)) {
-            // Live lines only decorate the running step; the record stays as it is.
-            self.live = Tail::new(self.live_path.clone());
+        // The two files are merged in the order of the run: a record line waits until the
+        // live file ends the same step, so a poll that reads many steps at once gives each
+        // its own times.
+        let mut ends = BTreeMap::new();
+        for (i, e) in records.iter().enumerate() {
+            if matches!(e.body, EventBody::StepEnd { .. }) {
+                ends.entry(key(&e.step)).or_insert(i);
+            }
         }
+        let mut next = 0;
+        for l in lines {
+            let ended = match &l {
+                LiveLine::StepEnd { step, .. } => Some(key(step)),
+                _ => None,
+            };
+            self.live_line(l);
+            if let Some(&i) = ended.and_then(|s| ends.get(&s)).filter(|i| **i >= next) {
+                for e in &records[next..=i] {
+                    self.record_line(e, clock_ms);
+                }
+                next = i + 1;
+            }
+        }
+        for e in &records[next..] {
+            self.record_line(e, clock_ms);
+        }
+        self.skipped += skipped;
+        self.view.set_skipped(self.skipped);
         let more = |p: &io::Result<Poll>| matches!(p, Ok(Poll::Read(n)) if *n >= MAX_PER_POLL);
         more(&live) || more(&events)
     }
 }
 
-/// Shows the run in `run` until the user quits (`q`, `Esc` or Ctrl-C).
+fn live_time(l: &LiveLine) -> u64 {
+    match l {
+        LiveLine::Event { t_ms, .. }
+        | LiveLine::Work { t_ms, .. }
+        | LiveLine::StepEnd { t_ms, .. } => *t_ms,
+    }
+}
+
+/// Shows the run in `run` until the user quits (`q`, `Esc` or Ctrl-C) or SIGTERM or SIGHUP
+/// arrives. Returns the exit code: 0, or `128 + signal`.
 ///
 /// Without scroll regions (the probe fails) it prints the history read so far as plain lines
-/// and returns.
+/// and returns 0.
 ///
 /// # Errors
 ///
 /// `APP0405` if standard input or output is not a terminal (`interactive` is false), `IO0002` if `run` is not a
 /// directory or the terminal fails.
-pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<(), Diagnostic> {
+pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagnostic> {
     if !interactive {
         return Err(Diagnostic::new(
             NO_TERMINAL,
@@ -136,33 +253,38 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<(), Diagno
     }
     let mut follower = Follower::new(reg, run);
     if !scroll_regions_work() {
-        return plain(&mut follower).map_err(|e| io_error("cannot print", &e));
+        return plain(&mut follower)
+            .map(|()| 0)
+            .map_err(|e| io_error("cannot print", &e));
     }
     let (cols, rows) =
         crossterm::terminal::size().map_err(|e| io_error("cannot set up the terminal", &e))?;
     crossterm::terminal::enable_raw_mode()
         .map_err(|e| io_error("cannot set up the terminal", &e))?;
+    let guard = match Guard::install(stdout_sink()) {
+        Ok(g) => g,
+        Err(e) => {
+            let _ = crossterm::terminal::disable_raw_mode();
+            return Err(io_error("cannot set up the terminal", &e));
+        }
+    };
     let row = crossterm::cursor::position().map_or(0, |(_, y)| y);
     let mut term = InlineTerminal::new(io::stdout(), Size::new(cols, rows), row);
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        // Best effort: the terminal must be usable before the message is printed.
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = io::stdout().write_all(b"\x1b[r\x1b[0m\x1b[?25h\r\n");
-        let _ = io::stdout().flush();
-        previous(info);
-    }));
-    let result = event_loop(&mut term, &mut follower);
+    term.keep_screen_when(guard.keep_screen());
+    let result = event_loop(&mut term, &mut follower, &guard);
     let restored = term.restore();
-    // The previous hook moved into ours; the default one is what is left to install.
-    let _ = std::panic::take_hook();
-    result
-        .and(restored)
-        .map_err(|e| io_error("terminal error", &e))
+    guard.restore_mode();
+    match result {
+        Ok(code) => restored
+            .map(|()| code)
+            .map_err(|e| io_error("terminal error", &e)),
+        Err(e) => Err(io_error("terminal error", &e)),
+    }
 }
 
 /// Prints the history of the files as they are now, one plain line per row.
 fn plain(f: &mut Follower<'_>) -> io::Result<()> {
+    use std::io::Write;
     let mut out = io::stdout().lock();
     while f.poll(0) {}
     for item in f.view.take_history() {
@@ -177,18 +299,25 @@ fn lines_of(items: &[HistoryItem], width: u16) -> Vec<Line<'static>> {
     items.iter().flat_map(|i| history_lines(i, width)).collect()
 }
 
-fn event_loop(term: &mut InlineTerminal<io::Stdout>, f: &mut Follower<'_>) -> io::Result<()> {
+fn event_loop(
+    term: &mut InlineTerminal<io::Stdout>,
+    f: &mut Follower<'_>,
+    guard: &Guard,
+) -> io::Result<i32> {
     let motion = Motion::from_env();
     let mut clock = FrameClock::new();
     let mut width = term.viewport().width;
     loop {
+        if let Some(code) = guard.pending_exit() {
+            return Ok(code);
+        }
         let backlog = f.poll(clock.elapsed_ms());
         let items = f.view.take_history();
         if !items.is_empty() {
             term.insert_history(&lines_of(&items, width))?;
         }
         term.set_viewport_height(live_height(&f.view) + 1);
-        let now = clock.elapsed_ms();
+        let now = f.view_time(clock.elapsed_ms());
         let view = &f.view;
         term.draw(|frame| {
             let area = frame.area();
@@ -211,9 +340,9 @@ fn event_loop(term: &mut InlineTerminal<io::Stdout>, f: &mut Follower<'_>) -> io
             loop {
                 match event::read()? {
                     TermEvent::Key(k) if k.kind == KeyEventKind::Press => match k.code {
-                        KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                        KeyCode::Char('q') | KeyCode::Esc => return Ok(0),
                         KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                            return Ok(());
+                            return Ok(0);
                         }
                         _ => {}
                     },
@@ -236,8 +365,7 @@ fn event_loop(term: &mut InlineTerminal<io::Stdout>, f: &mut Follower<'_>) -> io
 mod tests {
     use std::collections::BTreeMap;
 
-    use sc_api::event::{EventBody, StepStatus};
-    use sc_api::live::LiveEvent;
+    use sc_api::event::StepStatus;
 
     use super::*;
     use crate::view::PhaseState;
@@ -268,6 +396,16 @@ mod tests {
         }
     }
 
+    fn live_begin(step: &str, t_ms: u64) -> LiveLine {
+        LiveLine::Event {
+            t_ms,
+            event: LiveEvent::StepBegin {
+                step: step.into(),
+                command: "t.cmd".into(),
+            },
+        }
+    }
+
     fn live_phase(step: &str, begin: bool) -> LiveLine {
         LiveLine::Event {
             t_ms: 5,
@@ -279,32 +417,38 @@ mod tests {
         }
     }
 
-    fn results(f: &mut Follower<'_>) -> Vec<String> {
+    fn write(d: &Path, name: &str, text: &str) {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+
+    /// The finished steps taken from the history, with their elapsed times.
+    fn results(f: &mut Follower<'_>) -> Vec<(String, Option<u64>)> {
         f.view
             .take_history()
             .into_iter()
             .filter_map(|i| match i {
-                HistoryItem::StepResult { step, .. } => Some(step),
+                HistoryItem::StepResult {
+                    step, elapsed_ms, ..
+                } => Some((step, elapsed_ms)),
                 _ => None,
             })
             .collect()
+    }
+
+    fn names(r: &[(String, Option<u64>)]) -> Vec<&str> {
+        r.iter().map(|(s, _)| s.as_str()).collect()
     }
 
     #[test]
     fn watch_shows_live_phases_from_live_jsonl() {
         let d = tempfile::tempdir().unwrap();
         let reg = Registry::new();
-        std::fs::write(d.path().join("events.jsonl"), jsonl(&[begin("a")])).unwrap();
-        std::fs::write(
-            d.path().join("live.jsonl"),
-            jsonl(&[
-                LiveLine::Event {
-                    t_ms: 1,
-                    event: LiveEvent::StepBegin {
-                        step: "a".into(),
-                        command: "t.cmd".into(),
-                    },
-                },
+        write(d.path(), "events.jsonl", &jsonl(&[begin("a")]));
+        write(
+            d.path(),
+            "live.jsonl",
+            &jsonl(&[
+                live_begin("a", 1),
                 LiveLine::Work {
                     t_ms: 4,
                     step: "a".into(),
@@ -313,8 +457,7 @@ mod tests {
                 },
                 live_phase("a", true),
             ]),
-        )
-        .unwrap();
+        );
         let mut f = Follower::new(&reg, d.path());
         f.poll(10);
         let r = f.view.running().expect("step a runs");
@@ -330,22 +473,133 @@ mod tests {
     fn missing_or_truncated_live_jsonl_shows_the_record() {
         let d = tempfile::tempdir().unwrap();
         let reg = Registry::new();
-        let events = jsonl(&[begin("a"), end("a"), begin("b"), end("b")]);
-        std::fs::write(d.path().join("events.jsonl"), events).unwrap();
+        let events = jsonl(&[begin("a"), end("a"), begin("b"), end("b"), begin("c")]);
+        write(d.path(), "events.jsonl", &events);
         // No live.jsonl at all.
         let mut f = Follower::new(&reg, d.path());
         f.poll(10);
-        assert_eq!(results(&mut f), ["a", "b"]);
-        assert!(f.view.running().is_none());
-        // A live file that is cut in the middle of a line, then replaced by a shorter one.
-        let live = jsonl(&[live_phase("c", true), live_phase("c", false)]);
-        std::fs::write(d.path().join("live.jsonl"), &live[..live.len() - 20]).unwrap();
+        assert_eq!(names(&results(&mut f)), ["a", "b"]);
+        assert_eq!(f.view.running().expect("c runs").step, "c");
+        // A live file cut in the middle of a line, then replaced by a shorter one.
+        let live = jsonl(&[
+            live_begin("c", 1),
+            live_phase("c", true),
+            live_phase("c", false),
+        ]);
+        write(d.path(), "live.jsonl", &live[..live.len() - 20]);
         f.poll(20);
-        std::fs::write(d.path().join("live.jsonl"), "{").unwrap();
+        write(d.path(), "live.jsonl", "{");
         f.poll(30);
-        assert!(f.view.running().is_none());
-        assert_eq!(f.view.status().k, 2);
+        assert_eq!(f.view.running().expect("c still runs").step, "c");
+        assert_eq!(f.view.status().k, 3);
         assert!(results(&mut f).is_empty(), "the record is not read twice");
-        assert_eq!(f.skipped, 0, "a half line waits for its end");
+        assert_eq!(f.skipped, 0, "damage in the live file is silent");
+    }
+
+    #[test]
+    fn live_truncation_keeps_the_running_step() {
+        let d = tempfile::tempdir().unwrap();
+        let reg = Registry::new();
+        write(d.path(), "events.jsonl", &jsonl(&[begin("a")]));
+        write(
+            d.path(),
+            "live.jsonl",
+            &jsonl(&[live_begin("a", 1), live_phase("a", true)]),
+        );
+        let mut f = Follower::new(&reg, d.path());
+        f.poll(10);
+        assert_eq!(f.view.running().unwrap().phases.len(), 1);
+        write(d.path(), "live.jsonl", "x");
+        f.poll(20);
+        let r = f.view.running().expect("a still runs");
+        assert_eq!(r.phases[0].state, PhaseState::Running, "{:?}", r.phases);
+        assert_eq!(f.view.status().k, 1);
+    }
+
+    #[test]
+    fn events_truncation_restarts_the_view() {
+        let d = tempfile::tempdir().unwrap();
+        let reg = Registry::new();
+        let long = jsonl(&[begin("a"), end("a"), begin("b"), end("b")]);
+        write(d.path(), "events.jsonl", &long);
+        let mut f = Follower::new(&reg, d.path());
+        f.poll(10);
+        assert_eq!(names(&results(&mut f)), ["a", "b"]);
+        // A shorter file replaces it: the old steps no longer count.
+        write(d.path(), "events.jsonl", &jsonl(&[begin("q")]));
+        assert!(f.poll(20), "a restart asks for another poll");
+        assert!(f.view.running().is_none());
+        f.poll(30);
+        assert_eq!(f.view.running().expect("q runs").step, "q");
+        assert_eq!(f.view.status().k, 1, "counted from the start again");
+        assert!(
+            results(&mut f).is_empty(),
+            "the old steps are not printed again"
+        );
+    }
+
+    #[test]
+    fn a_bad_record_line_is_counted_and_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let reg = Registry::new();
+        let mut text = String::from("not json\n{\"step\":\"a\",\"kind\":\"no_such\"}\n");
+        text += &jsonl(&[begin("a")]);
+        write(d.path(), "events.jsonl", &text);
+        let mut f = Follower::new(&reg, d.path());
+        f.poll(10);
+        assert_eq!(f.skipped, 2);
+        assert_eq!(f.view.status().skipped, 2);
+        assert_eq!(f.view.running().expect("the good line counts").step, "a");
+    }
+
+    #[test]
+    fn a_finished_run_read_in_one_poll_has_the_times_of_the_live_file() {
+        let d = tempfile::tempdir().unwrap();
+        let reg = Registry::new();
+        write(
+            d.path(),
+            "events.jsonl",
+            &jsonl(&[begin("a"), end("a"), begin("b"), end("b")]),
+        );
+        write(
+            d.path(),
+            "live.jsonl",
+            &jsonl(&[
+                live_begin("a", 100),
+                LiveLine::StepEnd {
+                    t_ms: 1_100,
+                    step: "a".into(),
+                },
+                live_begin("b", 1_200),
+                LiveLine::StepEnd {
+                    t_ms: 1_450,
+                    step: "b".into(),
+                },
+            ]),
+        );
+        let mut f = Follower::new(&reg, d.path());
+        // The watcher clock is far from the live scale; only the differences count.
+        f.poll(50_000);
+        let r = results(&mut f);
+        assert_eq!(
+            r,
+            [("a".to_owned(), Some(1_000)), ("b".to_owned(), Some(250))]
+        );
+    }
+
+    #[test]
+    fn a_record_without_live_lines_has_no_elapsed_time() {
+        let d = tempfile::tempdir().unwrap();
+        let reg = Registry::new();
+        write(
+            d.path(),
+            "events.jsonl",
+            &jsonl(&[begin("a"), end("a"), begin("b")]),
+        );
+        let mut f = Follower::new(&reg, d.path());
+        f.poll(7_000);
+        assert_eq!(results(&mut f), [("a".to_owned(), None)], "never a false 0");
+        assert_eq!(f.view.status().elapsed_ms, None);
+        assert_eq!(f.view.running().expect("b runs").began_ms, 7_000);
     }
 }

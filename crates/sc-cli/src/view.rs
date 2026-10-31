@@ -127,14 +127,17 @@ pub struct StatusLine {
     pub n: u32,
     /// The running or last step.
     pub step: String,
-    /// Its elapsed time as of the latest time given to the view.
-    pub elapsed_ms: u64,
+    /// Its elapsed time as of the latest time given to the view; `None` when its begin had
+    /// no time of its own (a record read without live events).
+    pub elapsed_ms: Option<u64>,
     /// The summary metrics of that step, newest value each.
     pub values: Vec<(String, f64)>,
     /// Warnings seen in all.
     pub warnings: u64,
     /// Errors seen in all.
     pub errors: u64,
+    /// Lines of the record that could not be read ([`View::set_skipped`]).
+    pub skipped: u64,
 }
 
 struct Meta {
@@ -221,8 +224,18 @@ impl View {
     /// begin starts the step if no live event did. A step result is followed by the
     /// diagnostics of that step.
     pub fn record(&mut self, e: &Event, t_ms: u64) {
+        self.record_with(e, t_ms, true);
+    }
+
+    /// Like [`record`](Self::record) for a record whose times are not known: `t_ms` only
+    /// places the running step on the screen, and the result has no elapsed time.
+    pub fn record_untimed(&mut self, e: &Event, t_ms: u64) {
+        self.record_with(e, t_ms, false);
+    }
+
+    fn record_with(&mut self, e: &Event, t_ms: u64, timed: bool) {
         match &e.body {
-            EventBody::StepBegin { command } => self.begin(&e.step, command, t_ms),
+            EventBody::StepBegin { command } => self.begin(&e.step, command, t_ms, timed),
             EventBody::Diagnostic { diagnostic, .. } => {
                 match diagnostic.severity() {
                     Severity::Error => self.status.errors += 1,
@@ -235,14 +248,20 @@ impl View {
                     self.held.push((clip(&e.step), diagnostic.clone()));
                 }
             }
-            EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms),
+            EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms, timed),
         }
+    }
+
+    /// Sets the count shown in the status line for lines of the record that could not be
+    /// read.
+    pub fn set_skipped(&mut self, n: u64) {
+        self.status.skipped = n;
     }
 
     /// Takes one live event.
     pub fn live(&mut self, e: &LiveEvent, t_ms: u64) {
         match e {
-            LiveEvent::StepBegin { step, command } => self.begin(step, command, t_ms),
+            LiveEvent::StepBegin { step, command } => self.begin(step, command, t_ms, true),
             LiveEvent::Phase { step, path, begin } => {
                 if self.running.as_ref().is_some_and(|r| r.step == clip(step)) {
                     self.phase(path, *begin, t_ms);
@@ -359,7 +378,7 @@ impl View {
         self.status.n = self.status.n.max(self.begun);
     }
 
-    fn begin(&mut self, step: &str, command: &str, t_ms: u64) {
+    fn begin(&mut self, step: &str, command: &str, t_ms: u64, timed: bool) {
         let step = clip(step);
         if self.ended.contains(&step) || self.running.as_ref().is_some_and(|r| r.step == step) {
             return;
@@ -386,7 +405,7 @@ impl View {
             step.clone(),
             StepState {
                 command: command.clone(),
-                began_ms: Some(t_ms),
+                began_ms: timed.then_some(t_ms),
                 metrics: BTreeMap::new(),
             },
         ));
@@ -447,7 +466,7 @@ impl View {
         }
     }
 
-    fn end(&mut self, step: &str, status: StepStatus, t_ms: u64) {
+    fn end(&mut self, step: &str, status: StepStatus, t_ms: u64, timed: bool) {
         let step = clip(step);
         if self.ended.contains(&step) {
             return;
@@ -471,7 +490,7 @@ impl View {
             .unwrap_or_default();
         let summary = self.cur.as_ref().map(|(_, st)| self.summary_of(st));
         let summary = summary.unwrap_or_default();
-        let elapsed_ms = began_ms.map(|b| t_ms.saturating_sub(b));
+        let elapsed_ms = began_ms.filter(|_| timed).map(|b| t_ms.saturating_sub(b));
         self.push_row(HistoryItem::StepResult {
             step: step.clone(),
             command,
@@ -492,7 +511,7 @@ impl View {
             self.running = None;
         }
         self.status.step = step;
-        self.status.elapsed_ms = elapsed_ms.unwrap_or(0);
+        self.status.elapsed_ms = elapsed_ms;
         self.status.values = summary;
     }
 
@@ -509,7 +528,7 @@ impl View {
         let Some((step, st)) = &self.cur else { return };
         let values = self.summary_of(st);
         self.status.step.clone_from(step);
-        self.status.elapsed_ms = st.began_ms.map_or(0, |b| t_ms.saturating_sub(b));
+        self.status.elapsed_ms = st.began_ms.map(|b| t_ms.saturating_sub(b));
         self.status.values = values;
     }
 }
@@ -669,11 +688,28 @@ mod tests {
         let s = v.status();
         assert_eq!((s.k, s.n), (1, 3));
         assert_eq!(s.step, "s1");
-        assert_eq!(s.elapsed_ms, 9);
+        assert_eq!(s.elapsed_ms, Some(9));
         assert_eq!(s.values, [("hpwl".to_owned(), 7.0)]);
         v.record(&end("s1"), 20);
         assert_eq!(v.status().values, [("hpwl".to_owned(), 7.0)], "last step");
-        assert_eq!(v.status().elapsed_ms, 20);
+        assert_eq!(v.status().elapsed_ms, Some(20));
+    }
+
+    #[test]
+    fn untimed_record_has_no_elapsed_time() {
+        let mut v = view();
+        v.record_untimed(&begin("s1"), 500);
+        assert_eq!(v.running().unwrap().began_ms, 500, "placed on the screen");
+        assert_eq!(v.status().elapsed_ms, None);
+        v.record_untimed(&end("s1"), 900);
+        assert!(matches!(
+            v.take_history().as_slice(),
+            [HistoryItem::StepResult {
+                elapsed_ms: None,
+                ..
+            }]
+        ));
+        assert_eq!(v.status().elapsed_ms, None, "not a false zero");
     }
 
     #[test]
@@ -807,7 +843,7 @@ mod tests {
         assert!(v.running().is_none(), "an ended step stays ended");
         assert_eq!(v.status().k, 1, "counted once");
         assert!(v.status().values.is_empty(), "no late metric after the end");
-        assert_eq!(v.status().elapsed_ms, 10);
+        assert_eq!(v.status().elapsed_ms, Some(10));
         v.record(&end("s1"), 30);
         assert!(v.take_history().is_empty(), "no second result");
     }

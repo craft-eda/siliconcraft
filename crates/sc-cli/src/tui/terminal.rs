@@ -44,6 +44,8 @@
 //! hyperlink, image, Windows and alternate-screen paths are dropped.
 
 use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
@@ -116,6 +118,9 @@ pub struct InlineTerminal<W: Write> {
     /// The next draw clears and repaints the whole viewport.
     pub(super) dirty: bool,
     restored: bool,
+    /// Set by the guard after a panic: the screen holds the panic message, so `restore` must
+    /// not move the cursor or clear.
+    keep_screen: Option<Arc<AtomicBool>>,
 }
 
 impl<W: Write> InlineTerminal<W> {
@@ -134,7 +139,14 @@ impl<W: Write> InlineTerminal<W> {
             cursor_pos: Position { x: 0, y: row },
             dirty: false,
             restored: false,
+            keep_screen: None,
         }
+    }
+
+    /// Makes [`restore`](Self::restore) leave the screen as it is once `flag` is set (the
+    /// panic hook of the guard sets it after it reset the terminal).
+    pub fn keep_screen_when(&mut self, flag: Arc<AtomicBool>) {
+        self.keep_screen = Some(flag);
     }
 
     /// The writer, for tests and for the caller that owns the terminal handle.
@@ -237,7 +249,11 @@ impl<W: Write> InlineTerminal<W> {
             }
         };
         note(queue!(self.writer, ResetScrollRegion));
-        if !self.viewport.is_empty() {
+        let keep = self
+            .keep_screen
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::SeqCst));
+        if !self.viewport.is_empty() && !keep {
             note(queue!(
                 self.writer,
                 MoveTo(0, self.viewport.y),
