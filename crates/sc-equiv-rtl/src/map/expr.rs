@@ -1811,6 +1811,7 @@ impl ExprCtx<'_> {
             symbol: base.symbol,
             width,
             placements,
+            index_four_state: ity.four_state,
         }))
     }
 
@@ -1988,6 +1989,8 @@ pub struct DynLv {
     pub width: u32,
     /// The placements, in order of the index value.
     pub placements: Vec<DynPlacement>,
+    /// Whether the index has a four-state type (a two-state index is never x).
+    pub index_four_state: bool,
 }
 
 /// The constant of `width` bits for the index value `d`, if the index type can hold it.

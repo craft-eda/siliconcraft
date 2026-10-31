@@ -48,7 +48,7 @@
 //! rebuild the vector once each: `O(positions * w)`. The overlap test of the constant items of a
 //! `unique case` hashes the plain labels and compares each wildcard label with the earlier ones:
 //! `O(items log items + wildcard items * items)`. The recursion depth is the nesting of the
-//! statements, at most 256 levels (`EQV0125` beyond).
+//! statements, at most 256 levels (`EQV0149` beyond).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -58,7 +58,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0125, EQV0139, EQV0147};
+use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0148, EQV0149};
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
 use crate::map::hier::{BodyMap, not_mapped};
@@ -224,7 +224,7 @@ pub struct Lowered {
 /// # Errors
 ///
 /// `EQV0101` for a statement or an lvalue the rules do not read, `EQV0147` for a read before
-/// the assignment, `EQV0125` for statements nested deeper than 256 levels, and the errors of
+/// the assignment, `EQV0149` for statements nested deeper than 256 levels, and the errors of
 /// the expression rules.
 pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lowered> {
     let mut l = Lower {
@@ -398,6 +398,8 @@ struct Label {
     sig: SigId,
     wild: Vec<bool>,
     konst: Option<Vec<Bit4>>,
+    /// A non-constant label that may be x.
+    may_x: bool,
 }
 
 impl Lower<'_, '_> {
@@ -432,7 +434,7 @@ impl Lower<'_, '_> {
     fn stmt(&mut self, n: &Node) -> R<()> {
         if self.depth >= MAX_STMT_DEPTH {
             return Err(one(Diagnostic::new(
-                EQV0125,
+                EQV0149,
                 "the statements nest too deeply for the mapping",
             )));
         }
@@ -445,7 +447,22 @@ impl Lower<'_, '_> {
     fn stmt_inner(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
         match n.kind.as_str() {
-            "Empty" | "VariableDeclaration" => Ok(()),
+            "Empty" => Ok(()),
+            "VariableDeclaration" => {
+                if let Some(Value::Link(l)) = n.get("symbol") {
+                    let var = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
+                    if var
+                        .get("initializer")
+                        .is_some_and(|v| !matches!(v, Value::Null))
+                    {
+                        return Err(unsupported(
+                            n,
+                            "a block-local variable with an initial value (the initial value rules map it)",
+                        ));
+                    }
+                }
+                Ok(())
+            }
             "List" => {
                 let Some(Value::List(items)) = n.get("list") else {
                     return Err(malformed(n, "list"));
@@ -493,8 +510,25 @@ impl Lower<'_, '_> {
         if self.mode == Assign::NonBlocking {
             return map_expr(self.ctx, e);
         }
+        let saved = self.bind(&[e])?;
+        let r = map_expr(self.ctx, e);
+        self.unbind(saved);
+        r
+    }
+
+    fn unbind(&mut self, saved: Vec<(NodeId, SigId)>) {
+        for (sym, orig) in saved {
+            self.ctx.symbols.insert(sym, orig);
+        }
+    }
+
+    /// Binds the variables the expressions `roots` read to their current values (see
+    /// [`Lower::read`]) and records the early reads. Returns what [`Lower::unbind`] restores.
+    fn bind(&mut self, roots: &[&Node]) -> R<Vec<(NodeId, SigId)>> {
         let mut reads = Vec::new();
-        self.scan_reads(e, &mut reads);
+        for r in roots {
+            self.scan_reads(r, &mut reads);
+        }
         // The bits to read from the signal of the variable, for each variable in the env.
         let mut need: BTreeMap<NodeId, Vec<bool>> = BTreeMap::new();
         for (sym, lo, w) in &reads {
@@ -529,17 +563,19 @@ impl Lower<'_, '_> {
             };
             let cur = self.env[&sym].cur;
             let view = match need.get(&sym) {
-                Some(m) => self.mix(cur, orig, m)?,
+                Some(m) => match self.mix(cur, orig, m) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.unbind(saved);
+                        return Err(e);
+                    }
+                },
                 None => cur,
             };
             self.ctx.symbols.insert(sym, view);
             saved.push((sym, orig));
         }
-        let r = map_expr(self.ctx, e);
-        for (sym, orig) in saved {
-            self.ctx.symbols.insert(sym, orig);
-        }
-        r
+        Ok(saved)
     }
 
     /// The variables an expression reads, each with the bits `[lo, lo + w)` (`w` is 0 for all).
@@ -747,7 +783,17 @@ impl Lower<'_, '_> {
         }
         let left = child(ast, a, "left")?;
         let right = child(ast, a, "right")?;
-        let target = lvalue(self.ctx, left)?;
+        // The index of the target is read like any expression: it sees the values of the
+        // variables at this point of the block (10.4.1).
+        let target = if self.mode == Assign::NonBlocking {
+            lvalue(self.ctx, left)?
+        } else {
+            let roots = index_nodes(ast, left);
+            let saved = self.bind(&roots)?;
+            let r = lvalue(self.ctx, left);
+            self.unbind(saved);
+            r?
+        };
         let value = if a.get("op").is_some() {
             // `a op= b` is `a = a op b` (11.4.1); the right side holds the reference.
             let cur = self.read(left)?;
@@ -789,7 +835,7 @@ impl Lower<'_, '_> {
                         ),
                     ));
                 }
-                self.write_dynamic(&d, value)
+                self.write_dynamic(&d, value, a)
             }
         }
     }
@@ -814,7 +860,7 @@ impl Lower<'_, '_> {
 
     /// A write through an index (see the module documentation). It assigns no bit for sure: an
     /// index outside the vector writes nothing.
-    fn write_dynamic(&mut self, d: &DynLv, value: SigId) -> R<()> {
+    fn write_dynamic(&mut self, d: &DynLv, value: SigId, at: &Node) -> R<()> {
         if d.placements.is_empty() {
             return Ok(());
         }
@@ -827,6 +873,9 @@ impl Lower<'_, '_> {
         });
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
+        if d.index_four_state && !conds_defined {
+            self.refuse_two_state(&BTreeSet::from([d.symbol]), at, "index")?;
+        }
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
         if disjoint {
@@ -976,6 +1025,7 @@ impl Lower<'_, '_> {
         }
         // Fold the constant conditions: a false arm is dropped; a true arm ends the chain.
         let mut live: Vec<(SigId, &Node)> = Vec::new();
+        let mut may_x = false;
         for (cond, body) in arms {
             if let Some(bits) = self.ctx.const_of(cond)? {
                 match truth(&bits) {
@@ -988,6 +1038,7 @@ impl Lower<'_, '_> {
                 }
             }
             let c = self.read(cond)?;
+            may_x |= self.ctx.type_of(cond)?.four_state && !self.ctx.is_defined(c);
             let sel = if self.ctx.width(c) > 1 {
                 self.ctx.emit(Op::RedOr, &[c], 1)?
             } else {
@@ -1015,6 +1066,9 @@ impl Lower<'_, '_> {
             .chain(tail_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
+        if may_x {
+            self.refuse_two_state(&syms, n, "condition")?;
+        }
         // Several conditions true is a violation of `unique` (without `else`).
         let multi = if check == Check::Unique && tail_branch.is_none() && live.len() > 1 {
             let conds: Vec<SigId> = live.iter().map(|(s, _)| *s).collect();
@@ -1051,6 +1105,25 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
+    /// Refuses the join of an x-able `what` into a two-state variable of `syms`: the merge
+    /// would leave a gold x in it, and a two-state value never carries one.
+    fn refuse_two_state(&mut self, syms: &BTreeSet<NodeId>, at: &Node, what: &str) -> R<()> {
+        for sym in syms {
+            if !self.four_state(*sym)? {
+                let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
+                return Err(one(Diagnostic::new(
+                    EQV0148,
+                    format!(
+                        "the {what} at line {} may be x and the construct assigns the two-state \
+                         variable `{name}`",
+                        at.span.map_or(0, |s| s.line)
+                    ),
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// A 1-bit signal that is true when two or more of the 1-bit signals `sels` are true.
     fn more_than_one(&mut self, conds: &[SigId]) -> R<SigId> {
         // later[k]: some signal after k is true.
@@ -1068,12 +1141,11 @@ impl Lower<'_, '_> {
                 later = Some(*s);
             }
         }
-        out.ok_or_else(|| {
-            one(Diagnostic::new(
-                EQV0139,
-                "a violation test over fewer than two conditions",
-            ))
-        })
+        match out {
+            Some(o) => Ok(o),
+            // Fewer than two conditions cannot both be true.
+            None => self.ctx.constant(Bits4::repeat(Bit4::Zero, 1)),
+        }
     }
 
     // ---- case ----
@@ -1092,6 +1164,7 @@ impl Lower<'_, '_> {
         let selector = child(ast, n, "expr")?;
         let sel = self.read(selector)?;
         let sel_w = self.ctx.width(sel);
+        let sel_may_x = self.ctx.type_of(selector)?.four_state && !self.ctx.is_defined(sel);
         let Some(Value::List(items)) = n.get("items") else {
             return Err(malformed(n, "items"));
         };
@@ -1139,6 +1212,9 @@ impl Lower<'_, '_> {
             .chain(default_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
+        if sel_may_x || labels.iter().any(|(l, _)| l.may_x) {
+            self.refuse_two_state(&syms, n, "selector")?;
+        }
         let no_default_check = default_stmt.is_none() && check != Check::None && !full;
         // `unique`, no `default`: two matching items violate the construct.
         let multi_static = if check == Check::Unique && default_stmt.is_none() && all_const {
@@ -1198,6 +1274,7 @@ impl Lower<'_, '_> {
     }
 
     /// The labels of one item expression.
+    #[allow(clippy::single_match_else, reason = "a constant label or a signal")]
     fn labels(&mut self, ex: &Node, kind: &str, sel_w: u32) -> R<Vec<Label>> {
         if ex.kind == "ValueRange" {
             return self.range_labels(ex, sel_w);
@@ -1229,13 +1306,19 @@ impl Lower<'_, '_> {
                     sig,
                     wild,
                     konst: Some(v),
+                    may_x: false,
                 }
             }
-            None => Label {
-                sig: self.read(ex)?,
-                wild: Vec::new(),
-                konst: None,
-            },
+            None => {
+                let sig = self.read(ex)?;
+                let may_x = self.ctx.type_of(ex)?.four_state && !self.ctx.is_defined(sig);
+                Label {
+                    sig,
+                    wild: Vec::new(),
+                    konst: None,
+                    may_x,
+                }
+            }
         };
         if self.ctx.width(label.sig) != sel_w {
             return Err(invariant(
@@ -1308,6 +1391,7 @@ impl Lower<'_, '_> {
                 sig,
                 wild: if k > 0 { wild } else { Vec::new() },
                 konst: Some(bits),
+                may_x: false,
             });
             lo += 1u128 << k;
         }
@@ -1474,6 +1558,41 @@ impl Lower<'_, '_> {
         }
         Ok(st)
     }
+}
+
+/// The index and bound expressions of an lvalue, outermost select first.
+fn index_nodes<'a>(ast: &'a Ast, left: &'a Node) -> Vec<&'a Node> {
+    let mut out = Vec::new();
+    let mut stack = vec![left];
+    while let Some(n) = stack.pop() {
+        let keys: &[&str] = match n.kind.as_str() {
+            "ElementSelect" => &["selector", "value"],
+            "RangeSelect" => &["left", "right", "value"],
+            "MemberAccess" => &["value"],
+            _ => &[],
+        };
+        for k in keys {
+            if let Ok(Some(c)) = ast.child(n, k) {
+                if *k == "value" {
+                    stack.push(c);
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        if n.kind == "Concatenation"
+            && let Some(Value::List(items)) = n.get("operands")
+        {
+            for v in items {
+                if let Value::Node(id) = v
+                    && let Ok(c) = ast.node(*id)
+                {
+                    stack.push(c);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The `if` condition of a conditional statement: one expression, no pattern, no `&&&`.

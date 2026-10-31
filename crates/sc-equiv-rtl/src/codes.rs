@@ -100,6 +100,10 @@ pub const EQV0148: Code = Code::error("EQV0148");
 pub const EQV0149: Code = Code::error("EQV0149");
 /// An instance of a library cell connects one pin more than once.
 pub const EQV0150: Code = Code::error("EQV0150");
+/// An x-able condition, selector or index merges into a two-state variable.
+pub const EQV0151: Code = Code::error("EQV0151");
+/// Statements nest too deeply.
+pub const EQV0152: Code = Code::error("EQV0152");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -521,5 +525,23 @@ pub const CODES: &[CodeInfo] = &[
                       instance of a library cell. A port may be connected once (IEEE \
                       1800-2023 23.3.2.2), and the check would have to drop one of the \
                       connections. Remove the repeated connection. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0151,
+        summary: "an x-able select merges into a two-state variable",
+        explanation: "An if condition, case selector, case item or write index of a \
+                      procedural block has a four-state type and is not provably free of x, \
+                      and the construct assigns a two-state variable (bit, int and the like). \
+                      On x the gold design would merge the branches, which leaves an x in a \
+                      variable that cannot hold one, and the model has no operator that turns \
+                      an x into 0. Make the condition two-state, prove it defined, or give \
+                      the variable a four-state type. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0152,
+        summary: "statements nest too deep",
+        explanation: "The statements of a procedural block nest deeper than 256 levels \
+                      (begin-end blocks, if and case branches). The mapping follows them on \
+                      the stack of the thread. Flatten the block. Severity: error.",
     },
 ];

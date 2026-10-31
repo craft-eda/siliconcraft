@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147};
+use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0148, EQV0149};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 
@@ -411,4 +411,121 @@ fn supported_rows_name_the_statements() {
     ] {
         assert!(SUPPORTED.iter().any(|c| c.name == k), "{k}");
     }
+}
+
+// ---- the index of a write, two-state targets, edge cases ----
+
+#[test]
+fn index_of_a_write_sees_the_current_value() {
+    // `i = 0; v[i] = 1; i = 3;` writes v[0] (10.4.1), not v[3].
+    let m = ok("comb_index");
+    assert_eq!(out(&m, &[], "v"), "0001");
+    // The compound form reads and writes the same element: w[1] = w[1] + 1.
+    assert_eq!(out(&m, &[], "w"), "0010");
+}
+
+#[test]
+fn index_read_before_assign_is_eqv0147() {
+    let d = err("comb_index_early");
+    assert_eq!(*d[0].code(), EQV0147);
+    assert!(d[0].message.contains("`i`"), "{}", d[0].message);
+}
+
+#[test]
+fn unique_case_with_one_non_constant_item() {
+    let m = ok("comb_uone");
+    let at = |s: &str, sl: &str| out(&m, &[("s", s), ("sl", sl), ("a", "0011")], "y");
+    assert_eq!(at("01", "01"), "0011");
+    assert_eq!(at("00", "01"), "xxxx");
+}
+
+#[test]
+fn block_local_variable_with_initial_value_is_refused() {
+    let d = err("comb_vinit");
+    assert_eq!(*d[0].code(), EQV0101);
+}
+
+#[test]
+fn x_condition_selector_or_index_into_a_two_state_variable_is_eqv0148() {
+    for name in ["comb_two_if", "comb_two_case", "comb_two_idx"] {
+        let d = err(name);
+        assert_eq!(*d[0].code(), EQV0148, "{name}");
+        assert!(d[0].message.contains("`y`"), "{name}: {}", d[0].message);
+    }
+    // A two-state condition, a defined one and a four-state target are not refused.
+    let m = ok("comb_two_ok");
+    assert_eq!(out(&m, &[("a", "1")], "y"), "0001");
+    assert_eq!(out(&m, &[("a", "0")], "z"), "0010");
+    assert_eq!(out(&m, &[], "f"), "00xx");
+}
+
+/// `comb_if` with the body of its first procedural block wrapped in `n` more blocks.
+fn nested(n: usize) -> Vec<u8> {
+    fn is_proc(v: &J) -> bool {
+        v.get("kind") == Some(&J::from("ProceduralBlock"))
+    }
+    fn find(v: &J, path: &mut Vec<String>) -> bool {
+        if is_proc(v) {
+            return true;
+        }
+        let kids: Vec<(String, &J)> = match v {
+            J::Object(o) => o.iter().map(|(k, x)| (k.clone(), x)).collect(),
+            J::Array(a) => a
+                .iter()
+                .enumerate()
+                .map(|(i, x)| (i.to_string(), x))
+                .collect(),
+            _ => vec![],
+        };
+        for (k, x) in kids {
+            path.push(k);
+            if find(x, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut v: J = serde_json::from_slice(&bytes("comb_if")).unwrap();
+    let mut path = Vec::new();
+    assert!(find(&v, &mut path));
+    let mut p = &mut v;
+    for k in &path {
+        p = match p {
+            J::Object(o) => o.get_mut(k).unwrap(),
+            J::Array(a) => &mut a[k.parse::<usize>().unwrap()],
+            _ => unreachable!(),
+        };
+    }
+    let mut inner = p["body"].clone();
+    let wrapper = inner.clone();
+    for _ in 0..n {
+        let mut w = wrapper.clone();
+        w["body"] = inner;
+        inner = w;
+    }
+    p["body"] = inner;
+    serde_json::to_vec(&v).unwrap()
+}
+
+fn map_nested(n: usize) -> Result<Model, Vec<Diagnostic>> {
+    let b = nested(n);
+    // Two megabytes of stack: the cap must keep the recursion inside it.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let (ast, _) = read(&b).unwrap();
+            sc_equiv_rtl::map::map(&ast, "comb_if", None, &Rules::exact())
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn statement_nesting_at_the_cap_fits_a_small_stack() {
+    let m = map_nested(240).expect("240 levels map");
+    verify(&m).unwrap();
+    let d = map_nested(300).expect_err("300 levels");
+    assert_eq!(*d[0].code(), EQV0149);
 }
