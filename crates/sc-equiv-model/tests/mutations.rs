@@ -1,0 +1,624 @@
+//! The mutation controls of the x rules.
+//!
+//! Every `Mutation` variant is in exactly one of two lists. A model-level mutation is a seeded
+//! fault of the blasters or the sequential encoder: this file runs every `check_*` function of
+//! the shared rule files (`rules/{logic,arith,seq}.rs`, the same functions that the named tests
+//! call with `Rules::exact()`) with `Rules::mutated(m)` and requires that at least one fails,
+//! and that the check named in the table is among the ones that fail. A mapping-level mutation
+//! is a fault of the RTL mapping: a named test of `sc-equiv-rtl` catches it, and
+//! `MAPPING_LEVEL` lists the pair.
+
+#![allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::too_many_lines,
+    clippy::expect_used,
+    reason = "test code: the checks take the one-byte rule set by reference like the other rule files; one long table"
+)]
+
+mod rules;
+
+use rules::{arith, logic, seq};
+use sc_equiv_model::rules::{Mutation, Rules};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+type Check = (&'static str, fn(&Rules) -> Result<(), String>);
+
+/// Runs a check that panics on failure (the arithmetic family) as a check that returns.
+macro_rules! panicking {
+    ($f:path) => {{
+        fn run(r: &Rules) -> Result<(), String> {
+            catch_unwind(AssertUnwindSafe(|| $f(r))).map_err(|_| "panicked".to_owned())
+        }
+        run as fn(&Rules) -> Result<(), String>
+    }};
+}
+
+/// Every `check_*` function of the shared rule files (the gate count report of `arith` is a
+/// measurement, not a rule check).
+fn all_checks() -> Vec<Check> {
+    let logic: &[Check] = &[
+        ("logic::check_const", logic::check_const),
+        ("logic::check_free", logic::check_free),
+        ("logic::check_not", logic::check_not),
+        ("logic::check_and", logic::check_and),
+        ("logic::check_or", logic::check_or),
+        ("logic::check_xor", logic::check_xor),
+        ("logic::check_xnor", logic::check_xnor),
+        ("logic::check_reduction_and", logic::check_reduction_and),
+        ("logic::check_reduction_or", logic::check_reduction_or),
+        ("logic::check_reduction_xor", logic::check_reduction_xor),
+        ("logic::check_reduction_nand", logic::check_reduction_nand),
+        ("logic::check_reduction_nor", logic::check_reduction_nor),
+        ("logic::check_reduction_xnor", logic::check_reduction_xnor),
+        ("logic::check_log_not", logic::check_log_not),
+        ("logic::check_log_and", logic::check_log_and),
+        ("logic::check_log_or", logic::check_log_or),
+        ("logic::check_eq", logic::check_eq),
+        ("logic::check_ne", logic::check_ne),
+        ("logic::check_case_eq", logic::check_case_eq),
+        ("logic::check_case_ne", logic::check_case_ne),
+        ("logic::check_wild_eq", logic::check_wild_eq),
+        ("logic::check_wild_ne", logic::check_wild_ne),
+        ("logic::check_shift_x_amount", logic::check_shift_x_amount),
+        (
+            "logic::check_shift_defined_amount",
+            logic::check_shift_defined_amount,
+        ),
+        ("logic::check_concat", logic::check_concat),
+        ("logic::check_repl", logic::check_repl),
+        ("logic::check_slice", logic::check_slice),
+        ("logic::check_ext", logic::check_ext),
+        ("logic::check_select_x_index", logic::check_select_x_index),
+        (
+            "logic::check_select_out_of_range",
+            logic::check_select_out_of_range,
+        ),
+        (
+            "logic::check_select_partial_out_of_range",
+            logic::check_select_partial_out_of_range,
+        ),
+        (
+            "logic::check_cond_x_condition_merges_arms",
+            logic::check_cond_x_condition_merges_arms,
+        ),
+        (
+            "logic::check_cond_x_condition_equal_arms_defined",
+            logic::check_cond_x_condition_equal_arms_defined,
+        ),
+        (
+            "logic::check_cond_constant_x_condition_merges_arms",
+            logic::check_cond_constant_x_condition_merges_arms,
+        ),
+        (
+            "logic::check_if_form_merges_like_cond",
+            logic::check_if_form_merges_like_cond,
+        ),
+        (
+            "logic::check_unique_form_merges_like_cond",
+            logic::check_unique_form_merges_like_cond,
+        ),
+        (
+            "logic::check_priority_form_merges_like_cond",
+            logic::check_priority_form_merges_like_cond,
+        ),
+        (
+            "logic::check_select_defined_selector",
+            logic::check_select_defined_selector,
+        ),
+        (
+            "logic::check_select_x_selector_merges_matching_items",
+            logic::check_select_x_selector_merges_matching_items,
+        ),
+        (
+            "logic::check_select_default_reachable_only_if_uncovered",
+            logic::check_select_default_reachable_only_if_uncovered,
+        ),
+        (
+            "logic::check_select_x_label_matches_either_value",
+            logic::check_select_x_label_matches_either_value,
+        ),
+        (
+            "logic::check_select_unique_priority_forms",
+            logic::check_select_unique_priority_forms,
+        ),
+        (
+            "logic::check_select_shadowed_label_not_merged",
+            logic::check_select_shadowed_label_not_merged,
+        ),
+        (
+            "logic::check_select_wide_selector",
+            logic::check_select_wide_selector,
+        ),
+        (
+            "logic::check_select_masked_first_match",
+            logic::check_select_masked_first_match,
+        ),
+        (
+            "logic::check_select_masked_shadow_and_coverage",
+            logic::check_select_masked_shadow_and_coverage,
+        ),
+        (
+            "logic::check_select_masked_wide_selector",
+            logic::check_select_masked_wide_selector,
+        ),
+        (
+            "logic::check_select_masked_disjoint_labels",
+            logic::check_select_masked_disjoint_labels,
+        ),
+        (
+            "logic::check_select_masked_disjoint_wide",
+            logic::check_select_masked_disjoint_wide,
+        ),
+    ];
+    let seq: &[Check] = &[
+        (
+            "seq::check_async_reset_visible_in_active_step",
+            seq::check_async_reset_visible_in_active_step,
+        ),
+        (
+            "seq::check_sync_reset_acts_next_step",
+            seq::check_sync_reset_acts_next_step,
+        ),
+        (
+            "seq::check_async_reset_x_merges",
+            seq::check_async_reset_x_merges,
+        ),
+        (
+            "seq::check_unreset_gold_starts_x",
+            seq::check_unreset_gold_starts_x,
+        ),
+        (
+            "seq::check_unreset_impl_is_free",
+            seq::check_unreset_impl_is_free,
+        ),
+        (
+            "seq::check_reg_init_sets_initial_value",
+            seq::check_reg_init_sets_initial_value,
+        ),
+        ("seq::check_enable_holds", seq::check_enable_holds),
+        (
+            "seq::check_clock_none_combinational",
+            seq::check_clock_none_combinational,
+        ),
+        (
+            "seq::check_clock_none_with_register",
+            seq::check_clock_none_with_register,
+        ),
+        (
+            "seq::check_clock_traced_through_instance_ports",
+            seq::check_clock_traced_through_instance_ports,
+        ),
+        (
+            "seq::check_clock_traced_through_identity_assign",
+            seq::check_clock_traced_through_identity_assign,
+        ),
+        (
+            "seq::check_clock_read_as_data",
+            seq::check_clock_read_as_data,
+        ),
+        (
+            "seq::check_gated_clock_read_as_data",
+            seq::check_gated_clock_read_as_data,
+        ),
+        (
+            "seq::check_standard_clock_gate_becomes_enable",
+            seq::check_standard_clock_gate_becomes_enable,
+        ),
+        (
+            "seq::check_gate_latch_holds_no_state",
+            seq::check_gate_latch_holds_no_state,
+        ),
+        (
+            "seq::check_clock_gate_te_opens_gate",
+            seq::check_clock_gate_te_opens_gate,
+        ),
+        (
+            "seq::check_x_gate_enable_merges_held_and_next",
+            seq::check_x_gate_enable_merges_held_and_next,
+        ),
+        (
+            "seq::check_latch_transparent_high_is_refused",
+            seq::check_latch_transparent_high_is_refused,
+        ),
+        (
+            "seq::check_or_form_is_refused",
+            seq::check_or_form_is_refused,
+        ),
+        (
+            "seq::check_and_without_latch_is_refused",
+            seq::check_and_without_latch_is_refused,
+        ),
+        (
+            "seq::check_gate_on_other_clock_is_refused",
+            seq::check_gate_on_other_clock_is_refused,
+        ),
+        (
+            "seq::check_negedge_reg_is_refused",
+            seq::check_negedge_reg_is_refused,
+        ),
+        (
+            "seq::check_loop_through_latch_is_refused",
+            seq::check_loop_through_latch_is_refused,
+        ),
+        (
+            "seq::check_gate_rule_matches_latch_form_exhaustively",
+            seq::check_gate_rule_matches_latch_form_exhaustively,
+        ),
+        (
+            "seq::check_x_label_on_async_reset_output_is_eqv0311",
+            seq::check_x_label_on_async_reset_output_is_eqv0311,
+        ),
+        (
+            "seq::check_node_reads_async_reset_output",
+            seq::check_node_reads_async_reset_output,
+        ),
+        (
+            "seq::check_async_reset_loop_is_eqv0322",
+            seq::check_async_reset_loop_is_eqv0322,
+        ),
+        (
+            "seq::check_sync_reset_needs_the_gate_edge",
+            seq::check_sync_reset_needs_the_gate_edge,
+        ),
+        (
+            "seq::check_async_reset_beats_a_closed_gate",
+            seq::check_async_reset_beats_a_closed_gate,
+        ),
+        (
+            "seq::check_nested_gates_need_both_enables",
+            seq::check_nested_gates_need_both_enables,
+        ),
+        (
+            "seq::check_x_sync_reset_merges",
+            seq::check_x_sync_reset_merges,
+        ),
+        (
+            "seq::check_x_latch_gate_enable_merges",
+            seq::check_x_latch_gate_enable_merges,
+        ),
+        (
+            "seq::check_gated_clock_across_an_instance_port",
+            seq::check_gated_clock_across_an_instance_port,
+        ),
+        (
+            "seq::check_inverted_clock_is_the_other_edge",
+            seq::check_inverted_clock_is_the_other_edge,
+        ),
+        (
+            "seq::check_z_on_async_reset_names_the_register",
+            seq::check_z_on_async_reset_names_the_register,
+        ),
+        (
+            "seq::check_z_on_register_data",
+            seq::check_z_on_register_data,
+        ),
+        (
+            "seq::check_z_on_register_enable",
+            seq::check_z_on_register_enable,
+        ),
+        ("seq::check_z_on_sync_reset", seq::check_z_on_sync_reset),
+        ("seq::check_z_on_gate_enable", seq::check_z_on_gate_enable),
+        (
+            "seq::check_z_on_gate_test_enable",
+            seq::check_z_on_gate_test_enable,
+        ),
+        ("seq::check_z_on_latch_data", seq::check_z_on_latch_data),
+        (
+            "seq::check_z_source_taints_inputs_and_cell_outputs_not_register_state",
+            seq::check_z_source_taints_inputs_and_cell_outputs_not_register_state,
+        ),
+        (
+            "seq::check_z_in_reset_values_and_init",
+            seq::check_z_in_reset_values_and_init,
+        ),
+        (
+            "seq::check_z_report_is_capped_with_a_count",
+            seq::check_z_report_is_capped_with_a_count,
+        ),
+        (
+            "seq::check_tristate_is_refused_eqv0320",
+            seq::check_tristate_is_refused_eqv0320,
+        ),
+    ];
+    let arith: &[Check] = &[
+        (
+            "arith::check_add_any_x_all_x_11_4_3",
+            panicking!(arith::check_add_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_sub_any_x_all_x_11_4_3",
+            panicking!(arith::check_sub_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_neg_any_x_all_x_11_4_3",
+            panicking!(arith::check_neg_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_mul_any_x_all_x_11_4_3",
+            panicking!(arith::check_mul_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_div_any_x_all_x_11_4_3",
+            panicking!(arith::check_div_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_mod_any_x_all_x_11_4_3",
+            panicking!(arith::check_mod_any_x_all_x_11_4_3),
+        ),
+        (
+            "arith::check_div_by_zero_all_x_11_4_3",
+            panicking!(arith::check_div_by_zero_all_x_11_4_3),
+        ),
+        (
+            "arith::check_relational_unsigned_11_4_4",
+            panicking!(arith::check_relational_unsigned_11_4_4),
+        ),
+        (
+            "arith::check_relational_signed_11_4_4",
+            panicking!(arith::check_relational_signed_11_4_4),
+        ),
+        (
+            "arith::check_mul_signed_8x8_exhaustive_two_valued",
+            panicking!(arith::check_mul_signed_8x8_exhaustive_two_valued),
+        ),
+        (
+            "arith::check_signed_vs_unsigned_literals_11_8_1",
+            panicking!(arith::check_signed_vs_unsigned_literals_11_8_1),
+        ),
+        (
+            "arith::check_division_costs",
+            panicking!(arith::check_division_costs),
+        ),
+    ];
+    [logic, seq, arith].concat()
+}
+
+/// Where a mutation is checked.
+#[derive(PartialEq, Eq, Debug)]
+enum Place {
+    Model,
+    Mapping,
+}
+
+/// The place of every variant. The match has no wildcard: a new variant does not compile until
+/// it is placed here and in one of the two lists below.
+fn place(m: Mutation) -> Place {
+    match m {
+        Mutation::IfOnXTakesElse
+        | Mutation::CaseOnXNoMatch
+        | Mutation::CondOnXTakesFalse
+        | Mutation::CaseOnXDefaultAlwaysReachable
+        | Mutation::AndIgnoresDefinite0
+        | Mutation::ArithXOnlyLowBits
+        | Mutation::RelationalEqualIsX
+        | Mutation::ShiftXAmountIsZero
+        | Mutation::DynSliceXIndexIsZero
+        | Mutation::AsyncResetOnXIgnored
+        | Mutation::UnresetGoldStartsZero
+        | Mutation::ClockGateLatchIgnored
+        | Mutation::ResetXMakesAllX
+        | Mutation::LabelXzTaintDropped => Place::Model,
+        Mutation::UniqueViolationKeepsOld => Place::Mapping,
+    }
+}
+
+/// Model-level mutations, each with the check that must fail under it (one of possibly several
+/// that fail).
+const MODEL_LEVEL: &[(Mutation, &str)] = &[
+    (
+        Mutation::IfOnXTakesElse,
+        "logic::check_if_form_merges_like_cond",
+    ),
+    (
+        Mutation::CaseOnXNoMatch,
+        "logic::check_select_x_selector_merges_matching_items",
+    ),
+    (
+        Mutation::CondOnXTakesFalse,
+        "logic::check_cond_x_condition_merges_arms",
+    ),
+    (
+        Mutation::CaseOnXDefaultAlwaysReachable,
+        "logic::check_select_default_reachable_only_if_uncovered",
+    ),
+    (Mutation::AndIgnoresDefinite0, "logic::check_and"),
+    (
+        Mutation::ArithXOnlyLowBits,
+        "arith::check_add_any_x_all_x_11_4_3",
+    ),
+    (
+        Mutation::RelationalEqualIsX,
+        "arith::check_relational_unsigned_11_4_4",
+    ),
+    (Mutation::ShiftXAmountIsZero, "logic::check_shift_x_amount"),
+    (
+        Mutation::DynSliceXIndexIsZero,
+        "logic::check_select_x_index",
+    ),
+    (
+        Mutation::AsyncResetOnXIgnored,
+        "seq::check_async_reset_x_merges",
+    ),
+    (
+        Mutation::UnresetGoldStartsZero,
+        "seq::check_unreset_gold_starts_x",
+    ),
+    (
+        Mutation::ClockGateLatchIgnored,
+        "seq::check_and_without_latch_is_refused",
+    ),
+    (Mutation::ResetXMakesAllX, "seq::check_enable_holds"),
+    (
+        Mutation::LabelXzTaintDropped,
+        "seq::check_x_label_on_async_reset_output_is_eqv0311",
+    ),
+];
+
+/// Mapping-level mutations, each with the test of `crates/sc-equiv-rtl/tests/` that catches it.
+const MAPPING_LEVEL: &[(Mutation, &str)] = &[(
+    Mutation::UniqueViolationKeepsOld,
+    "mutation_unique_violation_keeps_old_is_caught",
+)];
+
+/// The names of the checks that fail under `rules`.
+fn failing(rules: &Rules) -> Vec<&'static str> {
+    all_checks()
+        .into_iter()
+        .filter(|(_, f)| f(rules).is_err())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn the_exact_rules_pass_every_check() {
+    let bad = failing(&Rules::exact());
+    assert!(bad.is_empty(), "failing under the exact rules: {bad:?}");
+}
+
+/// Runs every check under one mutation and requires that the check of the table fails.
+fn caught(m: Mutation) {
+    let Some((_, named)) = MODEL_LEVEL.iter().find(|(x, _)| *x == m) else {
+        panic!("{m:?} is not in MODEL_LEVEL");
+    };
+    let bad = failing(&Rules::mutated(m));
+    assert!(!bad.is_empty(), "{m:?} is caught by no check");
+    assert!(
+        bad.contains(named),
+        "{m:?} does not fail {named}; fails {bad:?}"
+    );
+}
+
+/// One test per model-level mutation, so that nextest runs them in parallel.
+macro_rules! model_mutation_tests {
+    ($($test:ident => $m:expr),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                caught($m);
+            }
+        )*
+
+        /// The tests above, by mutation name.
+        const MODEL_TESTS: &[(&str, &str)] = &[$((stringify!($test), stringify!($m))),*];
+    };
+}
+
+model_mutation_tests! {
+    model_mutation_if_on_x_takes_else_is_caught => Mutation::IfOnXTakesElse,
+    model_mutation_case_on_x_no_match_is_caught => Mutation::CaseOnXNoMatch,
+    model_mutation_cond_on_x_takes_false_is_caught => Mutation::CondOnXTakesFalse,
+    model_mutation_case_on_x_default_always_reachable_is_caught => Mutation::CaseOnXDefaultAlwaysReachable,
+    model_mutation_and_ignores_definite0_is_caught => Mutation::AndIgnoresDefinite0,
+    model_mutation_arith_x_only_low_bits_is_caught => Mutation::ArithXOnlyLowBits,
+    model_mutation_relational_equal_is_x_is_caught => Mutation::RelationalEqualIsX,
+    model_mutation_shift_x_amount_is_zero_is_caught => Mutation::ShiftXAmountIsZero,
+    model_mutation_dyn_slice_x_index_is_zero_is_caught => Mutation::DynSliceXIndexIsZero,
+    model_mutation_async_reset_on_x_ignored_is_caught => Mutation::AsyncResetOnXIgnored,
+    model_mutation_unreset_gold_starts_zero_is_caught => Mutation::UnresetGoldStartsZero,
+    model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
+    model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
+    model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
+}
+
+/// Every model-level mutation has a test above, and only those.
+#[test]
+fn every_model_mutation_is_caught() {
+    assert_eq!(MODEL_TESTS.len(), MODEL_LEVEL.len());
+    for (m, _) in MODEL_LEVEL {
+        let name = format!("Mutation::{m:?}");
+        assert!(
+            MODEL_TESTS.iter().any(|(_, t)| *t == name),
+            "{name} has no mutation test"
+        );
+    }
+}
+
+#[test]
+fn mutation_if_on_x_takes_else_is_caught() {
+    let r = Rules::mutated(Mutation::IfOnXTakesElse);
+    let e = logic::check_if_form_merges_like_cond(&r).unwrap_err();
+    assert!(e.contains("the clause gives x"), "{e}");
+    // The exact rules pass the same check.
+    assert_eq!(
+        logic::check_if_form_merges_like_cond(&Rules::exact()),
+        Ok(())
+    );
+}
+
+/// The variants of `enum Mutation`, read from its source.
+fn declared_variants() -> Vec<String> {
+    let src = include_str!("../src/rules.rs");
+    let start = src.find("pub enum Mutation {").expect("enum Mutation");
+    let body = &src[start..];
+    let end = body.find("\n}").expect("end of enum");
+    body[..end]
+        .lines()
+        .filter_map(|l| {
+            let name = l.strip_prefix("    ")?.strip_suffix(',')?;
+            name.chars()
+                .all(char::is_alphanumeric)
+                .then(|| name.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_mutation_is_in_exactly_one_list() {
+    let model: Vec<String> = MODEL_LEVEL.iter().map(|(m, _)| format!("{m:?}")).collect();
+    let mapping: Vec<String> = MAPPING_LEVEL
+        .iter()
+        .map(|(m, _)| format!("{m:?}"))
+        .collect();
+    let declared = declared_variants();
+    assert!(declared.len() >= 15, "the enum was not read: {declared:?}");
+    for v in &declared {
+        let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
+        assert_eq!(n, 1, "{v} is in {n} lists");
+    }
+    assert_eq!(
+        model.len() + mapping.len(),
+        declared.len(),
+        "a list names a non-variant"
+    );
+    for (m, _) in MODEL_LEVEL {
+        assert_eq!(place(*m), Place::Model, "{m:?}");
+    }
+    for (m, _) in MAPPING_LEVEL {
+        assert_eq!(place(*m), Place::Mapping, "{m:?}");
+    }
+}
+
+#[test]
+fn the_named_checks_exist() {
+    let names: Vec<&str> = all_checks().into_iter().map(|(n, _)| n).collect();
+    for (m, named) in MODEL_LEVEL {
+        assert!(
+            names.contains(named),
+            "{m:?} names the unknown check {named}"
+        );
+    }
+}
+
+/// Every `pub fn check_*` of the rule files is run by `all_checks`, so a new rule check cannot
+/// be left out of the mutation run.
+#[test]
+fn every_rule_check_is_run() {
+    let ran: Vec<&str> = all_checks().into_iter().map(|(n, _)| n).collect();
+    for (family, src) in [
+        ("logic", include_str!("rules/logic.rs")),
+        ("seq", include_str!("rules/seq.rs")),
+        ("arith", include_str!("rules/arith.rs")),
+    ] {
+        for line in src.lines() {
+            let Some(rest) = line.strip_prefix("pub fn check_") else {
+                continue;
+            };
+            let name = rest.split('(').next().unwrap_or("");
+            if family == "arith" && name == "gate_counts" {
+                continue;
+            }
+            let full = format!("{family}::check_{name}");
+            assert!(ran.contains(&full.as_str()), "{full} is not in all_checks");
+        }
+    }
+}

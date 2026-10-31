@@ -117,3 +117,4 @@ A latch is accepted only as the latch of a standard clock gate: transparent whil
 
 1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.
 2. [RTL mapping](/design/equivalence-check/rtl-mapping/): how gold is read, the inventory of slang AST kinds and the construct table.
+3. [Semantics](/design/equivalence-check/semantics/): the reading of SystemVerilog the verdict uses, rule by rule, where it departs from IEEE 1800 simulation, and the mutation controls.

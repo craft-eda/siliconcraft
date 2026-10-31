@@ -133,6 +133,9 @@ struct Package {
     manifest_path: String,
     #[serde(default)]
     targets: Vec<Target>,
+    /// The feature table: a feature name and what it turns on.
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -160,7 +163,14 @@ struct Dependency {
     /// The directory of a path dependency.
     #[serde(default)]
     path: Option<String>,
+    /// The features the dependency edge turns on.
+    #[serde(default)]
+    features: Vec<String>,
 }
+
+/// The crate with the seeded rule mutations and the feature that turns them on.
+const MUTATION_CRATE: &str = "sc-equiv-model";
+const MUTATION_FEATURE: &str = "mutation-controls";
 
 pub fn check(root: &Path) -> Result<()> {
     let path = root.join("xtask/layers.toml");
@@ -176,6 +186,7 @@ pub fn check(root: &Path) -> Result<()> {
     violations.extend(isolated_violations(&table, &meta));
     violations.extend(external_violations(&table, &meta));
     violations.extend(library_names(&meta));
+    violations.extend(mutation_feature_violations(&meta));
     violations.extend(scan_packages(root, &table, &meta));
     for v in &violations {
         eprintln!("layering: {v}");
@@ -666,6 +677,42 @@ fn dependency_violations(
     out
 }
 
+/// The feature `mutation-controls` of `sc-equiv-model` may be turned on by a dev-dependency
+/// edge only. A normal or build edge that names it, or a feature of another crate that
+/// forwards it, would ship the seeded faults.
+fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
+    let mut out = Vec::new();
+    let forwarded = format!("{MUTATION_CRATE}/{MUTATION_FEATURE}");
+    let forwarded_weak = format!("{MUTATION_CRATE}?/{MUTATION_FEATURE}");
+    for pkg in &meta.packages {
+        for dep in &pkg.dependencies {
+            if dep.name == MUTATION_CRATE
+                && dep.kind.as_deref() != Some("dev")
+                && dep.features.iter().any(|f| f == MUTATION_FEATURE)
+            {
+                out.push(format!(
+                    "{} turns on {MUTATION_FEATURE} of {MUTATION_CRATE} through a {} \
+                     dependency; only a dev-dependency may",
+                    pkg.name,
+                    dep.kind.as_deref().unwrap_or("normal"),
+                ));
+            }
+        }
+        for (name, on) in &pkg.features {
+            if pkg.name != MUTATION_CRATE
+                && on.iter().any(|f| *f == forwarded || *f == forwarded_weak)
+            {
+                out.push(format!(
+                    "feature {name} of {} forwards {MUTATION_FEATURE} of {MUTATION_CRATE}; \
+                     only a dev-dependency may turn it on",
+                    pkg.name
+                ));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,6 +1143,50 @@ mod tests {
                 .any(|s| s.contains("sc-io -> sc-synth") && s.contains("not a workspace member")),
             "{v:?}"
         );
+    }
+
+    fn mutation_world(kind: Option<&str>, features: &[&str]) -> Metadata {
+        Metadata {
+            packages: vec![Package {
+                id: "sc-equiv-x".to_owned(),
+                name: "sc-equiv-x".to_owned(),
+                dependencies: vec![Dependency {
+                    name: MUTATION_CRATE.to_owned(),
+                    kind: kind.map(str::to_owned),
+                    features: features.iter().map(|f| (*f).to_owned()).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            workspace_members: vec!["sc-equiv-x".to_owned()],
+        }
+    }
+
+    #[test]
+    fn mutation_feature_only_through_dev_edges() {
+        // The dev edge is the one allowed way.
+        let dev = mutation_world(Some("dev"), &[MUTATION_FEATURE]);
+        assert_eq!(mutation_feature_violations(&dev), Vec::<String>::new());
+        // A seeded normal edge and a build edge must fail.
+        for kind in [None, Some("build")] {
+            let v = mutation_feature_violations(&mutation_world(kind, &[MUTATION_FEATURE]));
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].contains("only a dev-dependency may"), "{v:?}");
+        }
+        // Another feature of the crate is not the concern of this check.
+        assert_eq!(
+            mutation_feature_violations(&mutation_world(None, &["other"])),
+            Vec::<String>::new()
+        );
+        // A feature that forwards it fails too.
+        let mut m = mutation_world(None, &[]);
+        m.packages[0].features.insert(
+            "fault".to_owned(),
+            vec![format!("{MUTATION_CRATE}/{MUTATION_FEATURE}")],
+        );
+        let v = mutation_feature_violations(&m);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("forwards"), "{v:?}");
     }
 
     #[test]

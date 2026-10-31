@@ -19,10 +19,43 @@ use crate::{
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
 
+/// The mutation control run of the equivalence model: every seeded rule fault must be caught by
+/// at least one rule check.
+const MUTATION_CONTROLS: &[&str] = &[
+    "nextest",
+    "run",
+    "-p",
+    "sc-equiv-model",
+    "--features",
+    "mutation-controls",
+    "--locked",
+];
+
 /// The checks of the repository's text: files and commit messages.
 fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
     trailers::check(root)
+}
+
+/// The mutation control run, with the fixed property test seed.
+fn mutation_controls() -> Result<()> {
+    cmd::run_with(
+        "cargo",
+        MUTATION_CONTROLS,
+        None,
+        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+    )
+}
+
+/// The profiling feature must keep building.
+fn tracy_checks() -> Result<()> {
+    for krate in ["sc-app", "sc-cli"] {
+        cmd::run(
+            "cargo",
+            &["check", "-p", krate, "--features", "tracy", "--locked"],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn run() -> Result<()> {
@@ -58,14 +91,7 @@ pub fn run() -> Result<()> {
             "warnings",
         ],
     )?;
-    cmd::run(
-        "cargo",
-        &["check", "-p", "sc-app", "--features", "tracy", "--locked"],
-    )?;
-    cmd::run(
-        "cargo",
-        &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
-    )?;
+    tracy_checks()?;
     sc_cli_without_tui()?;
     cmd::run_with(
         "cargo",
@@ -105,6 +131,7 @@ pub fn run() -> Result<()> {
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
+    mutation_controls()?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
     coverage::run()?;
@@ -146,4 +173,35 @@ fn sc_cli_without_tui() -> Result<()> {
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text of `run` (before this test module).
+    fn run_text() -> &'static str {
+        let src = include_str!("ci.rs");
+        let start = src.find("pub fn run()").unwrap_or(0);
+        let end = src.find("#[cfg(test)]").unwrap_or(src.len());
+        &src[start..end]
+    }
+
+    #[test]
+    fn ci_runs_mutation_controls() {
+        assert!(
+            run_text().contains("mutation_controls()?;"),
+            "the step list of ci.rs must run the mutation controls"
+        );
+        let pos = MUTATION_CONTROLS.iter().position(|a| *a == "--features");
+        assert_eq!(
+            pos.and_then(|i| MUTATION_CONTROLS.get(i + 1)),
+            Some(&"mutation-controls")
+        );
+        assert!(MUTATION_CONTROLS.contains(&"sc-equiv-model"));
+        let src = include_str!("ci.rs");
+        let helper = src.find("fn mutation_controls()").unwrap_or(0);
+        let body = &src[helper..helper + 200];
+        assert!(body.contains("MUTATION_CONTROLS") && body.contains("PROPTEST_RNG_SEED"));
+    }
 }
