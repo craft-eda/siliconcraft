@@ -79,6 +79,9 @@ enum Command {
         /// Verify the maintained 20-instance source checkpoint before capture.
         #[arg(long, requires = "checkpoint")]
         verify_local: bool,
+        /// Verify a source cell using actual native canvas press and release frames.
+        #[arg(long, requires_all=["checkpoint","sc"], conflicts_with_all=["verify_net","verify_console","verify_live","live","input","verify_existing"])]
+        verify_click: bool,
         /// Verify the source checkpoint and capture its real clock-net inspection.
         #[arg(long, requires = "checkpoint")]
         verify_net: bool,
@@ -224,6 +227,7 @@ fn main() -> Result<()> {
             checkpoint,
             sc,
             verify_local,
+            verify_click,
             verify_net,
             live,
             command_run,
@@ -258,42 +262,45 @@ fn main() -> Result<()> {
             let sc = review_path(sc.as_deref(), "Executable")?;
             let expectations = review_path(expectations.as_deref(), "Source expectations")?;
             let command_run_arg = review_path(command_run.as_deref(), "Work directory")?;
-            cmd::run(
-                "cargo",
-                &[
-                    "run",
-                    "-p",
-                    "sc-ui",
-                    "--example",
-                    "review",
-                    "--",
-                    output,
-                    &width.to_string(),
-                    &height.to_string(),
-                    &panel,
-                    input.as_deref().unwrap_or("[]"),
-                    &brightness,
-                    &system_theme,
-                    settings.unwrap_or(""),
-                    checkpoint.unwrap_or(""),
-                    sc.unwrap_or(""),
-                    if verify_net {
-                        "net"
-                    } else if verify_local {
-                        "verify"
-                    } else {
-                        ""
-                    },
-                    if empty { "empty" } else { "" },
-                    expectations.unwrap_or(""),
-                    if live { "live" } else { "" },
-                    command_run_arg.unwrap_or(""),
-                    if verify_live { "verify-live" } else { "" },
-                    &live_state,
-                    if verify_console { "verify-console" } else { "" },
-                    console_state.as_deref().unwrap_or(""),
-                ],
-            )?;
+            let width_arg = width.to_string();
+            let height_arg = height.to_string();
+            let mut review_args = vec![
+                "run",
+                "-p",
+                "sc-ui",
+                "--example",
+                "review",
+                "--",
+                output,
+                &width_arg,
+                &height_arg,
+                &panel,
+                input.as_deref().unwrap_or("[]"),
+                &brightness,
+                &system_theme,
+                settings.unwrap_or(""),
+                checkpoint.unwrap_or(""),
+                sc.unwrap_or(""),
+                if verify_net {
+                    "net"
+                } else if verify_local {
+                    "verify"
+                } else {
+                    ""
+                },
+                if empty { "empty" } else { "" },
+                expectations.unwrap_or(""),
+                if live { "live" } else { "" },
+                command_run_arg.unwrap_or(""),
+                if verify_live { "verify-live" } else { "" },
+                &live_state,
+                if verify_console { "verify-console" } else { "" },
+                console_state.as_deref().unwrap_or(""),
+            ];
+            if verify_click {
+                review_args.push("verify-click");
+            }
+            cmd::run("cargo", &review_args)?;
             if verify_live {
                 view::verify_live_capture(
                     std::path::Path::new(output),
@@ -347,6 +354,15 @@ fn main() -> Result<()> {
 
 fn validate_review_options(command: &Command) -> Result<()> {
     if let Command::UiReview {
+        verify_click: true,
+        verify_local: false,
+        expectations: None,
+        ..
+    } = command
+    {
+        anyhow::bail!("Click review requires --verify-local or --expectations");
+    }
+    if let Command::UiReview {
         live: true,
         console_state: Some(state),
         ..
@@ -375,6 +391,60 @@ fn workspace_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_click_requires_independent_source_and_matching_executable() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec!["xtask", "ui-review", "--output", "/tmp/click.png"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).and_then(|cli| {
+                validate_review_options(&cli.command).map_err(|error| {
+                    clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error)
+                })?;
+                Ok(cli)
+            })
+        };
+        for mode in ["--verify-local", "--expectations"] {
+            let mut args = vec![
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching",
+                "--verify-click",
+                mode,
+            ];
+            if mode == "--expectations" {
+                args.push("expected.json");
+            }
+            assert!(
+                parse(&args).is_ok(),
+                "compatible click mode rejected: {mode}"
+            );
+            for conflict in ["--input", "--verify-net", "--verify-existing"] {
+                let mut incompatible = args.clone();
+                incompatible.push(conflict);
+                if conflict == "--input" {
+                    incompatible.push("[]");
+                }
+                assert!(parse(&incompatible).is_err(), "accepted {conflict}");
+            }
+        }
+        for args in [
+            vec!["--verify-click"],
+            vec![
+                "--verify-click",
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching",
+            ],
+            vec!["--verify-click", "--checkpoint", "source", "--verify-local"],
+        ] {
+            assert!(
+                parse(&args).is_err(),
+                "accepted incomplete click source: {args:?}"
+            );
+        }
+    }
     #[test]
     fn native_review_observations_require_owned_live_source() {
         for state in ["observations", "observations-gap"] {

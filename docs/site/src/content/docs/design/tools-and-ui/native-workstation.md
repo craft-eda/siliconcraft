@@ -559,6 +559,21 @@ all its endpoint pages. The capture records actual session keys.
 This mode requires available placed instance
 geometry for its final selected-outline pixel check. It is separate from the
 maintained `--verify-local` and `--verify-net` regressions.
+`--verify-click` requires a checkpoint, its matching `--sc` executable and either
+`--verify-local` or `--expectations`. It fits one independently expected placed
+instance, waits for the correlated viewport to settle and sends primary press
+and release through the native input hook on separate rendered frames. The
+native Select tool and both pin categories remain active. Up to 25 inset body
+points are checked against ordinary visible picking; an unavailable body point
+fails the fixture. The final selection is the actual canvas result, with its
+full key, source ID, properties and supplied bounds checked. The sidecar records
+the point, input frames, tool, visibility and display authority before and after
+the click. An expired authority fails the check. Console, live, clock-net and
+scripted-input captures cannot be combined with this mode.
+Click captures require at least 16 selected-instance outline pixels. Die pixels
+are still measured, but the fitted cell can put every die edge outside the
+viewport. This criterion has an explicit click-only tag in the sidecar;
+ordinary source captures retain both outline requirements.
 The local source check also requires final readback pixels for the gray die and
 coral selection in regions projected from their actual source bounds. An empty
 outline region fails the helper, even when the submitted paint list is correct.

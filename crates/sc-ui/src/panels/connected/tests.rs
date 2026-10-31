@@ -186,6 +186,8 @@ fn connected_pointer_selection_and_wheel_refresh_use_source_identity_and_viewpor
         output.textures_delta.clear();
     };
     frame(&mut session, vec![]);
+    assert!(session.visibility.port_pins && session.visibility.cell_pins);
+    assert_eq!(session.inspection.selected, []);
     let pointer = session.viewport.world_to_screen([15.0, 15.0]);
     assert!(session.canvas.unwrap().contains(pointer));
     frame(
@@ -199,6 +201,10 @@ fn connected_pointer_selection_and_wheel_refresh_use_source_identity_and_viewpor
                 modifiers: Modifiers::NONE,
             },
         ],
+    );
+    assert!(
+        session.inspection.selected.is_empty(),
+        "a primary press alone selected a cell before the release"
     );
     frame(
         &mut session,

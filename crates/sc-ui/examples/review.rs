@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[path = "review/click.rs"]
+mod click;
 #[path = "review/console.rs"]
 mod console;
 #[path = "review/live.rs"]
@@ -98,6 +100,7 @@ fn review_outcome(outcome: &Outcome) -> Result<(), String> {
         .ok_or_else(|| "Window closed before screenshot completed".to_owned())?
 }
 enum CaptureProbe {
+    Click(click::ClickProbe),
     Console(console::ConsoleProbe),
     Maintained(probe::LocalProbe),
     Source(source::SourceProbe),
@@ -110,10 +113,25 @@ impl CaptureProbe {
         ctx: &egui::Context,
     ) -> Result<Option<serde_json::Value>, String> {
         match self {
+            Self::Click(probe) => probe.poll(app, ctx),
             Self::Console(probe) => probe.poll(app, ctx),
             Self::Maintained(probe) => probe.poll(app),
             Self::Source(probe) => probe.poll(app),
             Self::Live(probe) => probe.poll(app),
+        }
+    }
+    fn input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        match self {
+            Self::Click(probe) => probe.input(ctx, input),
+            Self::Console(probe) => probe.input(input),
+            _ => {}
+        }
+    }
+    fn failure_metadata(&self, ctx: &egui::Context) -> serde_json::Value {
+        match self {
+            Self::Click(probe) => probe.failure_metadata(),
+            Self::Console(probe) => probe.failure_metadata(ctx),
+            _ => serde_json::Value::Null,
         }
     }
 }
@@ -184,6 +202,81 @@ fn inspect_paint(
 mod image_tests {
     use super::*;
     #[test]
+    fn native_review_dispatch_accepts_click_slot_and_preserves_legacy_arguments() {
+        let mut args = vec![
+            "capture.png",
+            "900",
+            "600",
+            "default",
+            "[]",
+            "default",
+            "native",
+            "",
+            "source.sckpt",
+            "matching-sc",
+            "verify",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "ready",
+            "",
+            "",
+            "verify-click",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            review_argument_count(&args),
+            Ok(()),
+            "xtask click dispatch was rejected before options were parsed"
+        );
+        assert_eq!(review_click_mode(&args, true), Ok(true));
+        for count in 4..=19 {
+            assert_eq!(review_argument_count(&args[..count]), Ok(()));
+            assert_eq!(review_click_mode(&args[..count], true), Ok(false));
+        }
+        let mut unknown = args.clone();
+        unknown[CLICK_ARGUMENT] = String::new();
+        assert_eq!(
+            review_argument_count(&unknown),
+            Err("The twentieth review argument must be verify-click")
+        );
+        assert!(
+            review_click_mode(&args, false)
+                .unwrap_err()
+                .contains("no other input")
+        );
+        for (index, value) in [
+            (8, ""),
+            (9, ""),
+            (10, ""),
+            (10, "net"),
+            (13, "live"),
+            (14, "work"),
+            (15, "verify-live"),
+            (17, "verify-console"),
+            (18, "query"),
+        ] {
+            let mut incompatible = args.clone();
+            incompatible[index] = value.into();
+            assert!(
+                review_click_mode(&incompatible, true)
+                    .unwrap_err()
+                    .contains("Click review requires"),
+                "accepted incompatible slot {index}"
+            );
+        }
+        let mut expectations = args.clone();
+        expectations[10] = String::new();
+        expectations[12] = "source.json".into();
+        assert_eq!(review_click_mode(&expectations, true), Ok(true));
+        args.push("unexpected".into());
+        assert!(review_argument_count(&args).is_err());
+    }
+    #[test]
     fn native_review_readonly_refusal_rejects_live_source() {
         assert_eq!(
             review_console_source_mode(true, "readonly-refusal"),
@@ -247,8 +340,8 @@ impl eframe::App for Review {
             input.system_theme = Some(theme);
         }
         self.app.raw_input_hook(ctx, input);
-        if let Some(CaptureProbe::Console(probe)) = &mut self.probe {
-            probe.input(input);
+        if let Some(probe) = &mut self.probe {
+            probe.input(ctx, input);
         }
         for event in self.inputs.iter().filter(|event| {
             event.frame() == self.input_frame && (!self.local || self.ready_frames > 0)
@@ -306,7 +399,7 @@ impl eframe::App for Review {
                     }
                     Ok(None) => false,
                     Err(error) => {
-                        if let Some(CaptureProbe::Console(probe)) = &self.probe {
+                        if let Some(probe) = &self.probe {
                             let failure = serde_json::json!({"error":error,"probe":probe.failure_metadata(&ctx),"viewport":ctx.content_rect()});
                             if let Ok(file) = File::create(self.path.with_extension("failure.json"))
                             {
@@ -434,13 +527,17 @@ impl eframe::App for Review {
                         let evidence = check.measure(&image);
                         if let Some(metadata) = &mut self.capture_metadata {
                             metadata["raw_pixels"] =
-                                serde_json::json!({"expectation":check,"evidence":evidence});
+                                serde_json::json!({"expectation":check,"evidence":evidence,"required":if matches!(self.probe, Some(CaptureProbe::Click(_))) {"selected-instance"} else {"die-and-selection"}});
                             let file = File::create(self.path.with_extension("json"))
                                 .map_err(|e| e.to_string())?;
                             serde_json::to_writer_pretty(file, metadata)
                                 .map_err(|e| e.to_string())?;
                         }
-                        evidence.verify()?;
+                        if matches!(self.probe, Some(CaptureProbe::Click(_))) {
+                            evidence.verify_selection()?;
+                        } else {
+                            evidence.verify()?;
+                        }
                     } else if self.probe.is_some() {
                         return Err(
                             "Native pixel acceptance has no source-projected outline expectation"
@@ -457,7 +554,7 @@ impl eframe::App for Review {
         if let Some(result) = result {
             if let Err(error) = &result {
                 let probe = match &self.probe {
-                    Some(CaptureProbe::Console(probe)) => probe.failure_metadata(&ctx),
+                    Some(probe) => probe.failure_metadata(&ctx),
                     _ => serde_json::Value::Null,
                 };
                 let open_error = self.app.local_error().map(str::to_owned);
@@ -526,6 +623,43 @@ fn review_console_source_mode(live: bool, state: &str) -> Result<(), &'static st
     Ok(())
 }
 
+const CLICK_ARGUMENT: usize = 19;
+fn review_argument_count(args: &[String]) -> Result<(), &'static str> {
+    if !(4..=CLICK_ARGUMENT + 1).contains(&args.len()) {
+        return Err(
+            "Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)",
+        );
+    }
+    if args
+        .get(CLICK_ARGUMENT)
+        .is_some_and(|arg| arg != "verify-click")
+    {
+        return Err("The twentieth review argument must be verify-click");
+    }
+    Ok(())
+}
+fn review_click_mode(args: &[String], inputs_empty: bool) -> Result<bool, &'static str> {
+    let click = args
+        .get(CLICK_ARGUMENT)
+        .is_some_and(|arg| arg == "verify-click");
+    let arg = |index| args.get(index).map_or("", String::as_str);
+    if click
+        && (arg(8).is_empty()
+            || arg(9).is_empty()
+            || arg(10) == "net"
+            || (arg(10) != "verify" && arg(12).is_empty())
+            || [13, 14, 15, 17, 18]
+                .into_iter()
+                .any(|index| !arg(index).is_empty())
+            || !inputs_empty)
+    {
+        return Err(
+            "Click review requires independent local/source expectations, checkpoint, matching executable and no other input or capture mode",
+        );
+    }
+    Ok(click)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "Wall time bounds the native screenshot deadline; no design data depends on it."
@@ -548,9 +682,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if !(4..=19).contains(&args.len()) {
-        return Err("Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)".into());
-    }
+    review_argument_count(&args)?;
     let path = PathBuf::from(&args[0]);
     let width: u16 = args[1].parse()?;
     let height: u16 = args[2].parse()?;
@@ -615,6 +747,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_state = args.get(16).cloned().unwrap_or_else(|| "ready".into());
     let verify_console = args.get(17).is_some_and(|s| s == "verify-console");
     let console_state = args.get(18).cloned().unwrap_or_default();
+    let verify_click = review_click_mode(&args, inputs.is_empty())?;
     if verify_console {
         review_console_source_mode(is_live, &console_state)?;
     }
@@ -668,10 +801,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let checkpoint = checkpoint
             .as_ref()
             .ok_or("Source expectations require an explicit checkpoint")?;
-        Some(CaptureProbe::Source(source::SourceProbe::load(
-            std::path::Path::new(path),
-            checkpoint,
-        )?))
+        let probe = source::SourceProbe::load(std::path::Path::new(path), checkpoint)?;
+        Some(if verify_click {
+            CaptureProbe::Click(probe.into_click()?)
+        } else {
+            CaptureProbe::Source(probe)
+        })
+    } else if verify_click {
+        Some(CaptureProbe::Click(click::ClickProbe::local(
+            checkpoint
+                .as_deref()
+                .ok_or("Click checkpoint unavailable")?,
+            source_hash
+                .as_deref()
+                .ok_or("Click source digest unavailable")?,
+        )))
     } else {
         None
     };

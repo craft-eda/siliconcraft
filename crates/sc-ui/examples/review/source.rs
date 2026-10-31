@@ -19,7 +19,10 @@ fn require(condition: bool, message: &str) -> Result<(), String> {
         Err(format!("Source expectation failed: {message}"))
     }
 }
-fn verify_properties(expected: &PropertyPage, actual: &PropertyPage) -> Result<(), String> {
+pub(super) fn verify_properties(
+    expected: &PropertyPage,
+    actual: &PropertyPage,
+) -> Result<(), String> {
     require(
         expected.object == actual.object,
         &format!(
@@ -103,6 +106,22 @@ pub struct SourceProbe {
     seen: BTreeSet<ObjectId>,
 }
 impl SourceProbe {
+    pub fn into_click(self) -> Result<super::click::ClickProbe, String> {
+        let selected = self
+            .expected
+            .selected
+            .iter()
+            .find(|s| s.bounds.is_some())
+            .ok_or("Click fixture has no placed instance")?;
+        Ok(super::click::ClickProbe::new(
+            selected.page.clone(),
+            selected
+                .bounds
+                .ok_or("Click fixture has no supplied bounds")?,
+            self.expected.die.ok_or("Click source die unavailable")?,
+            json!({"mode":"checkpoint-expectations","checkpoint":self.expected.checkpoint,"sha256":self.expected.sha256,"source_hash":self.expected.source_hash,"top":self.expected.top}),
+        ))
+    }
     pub fn load(path: &Path, checkpoint: &Path) -> Result<Self, String> {
         use std::io::Read as _;
         let mut bytes = Vec::new();

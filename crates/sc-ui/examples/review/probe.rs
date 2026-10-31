@@ -136,6 +136,45 @@ fn require(condition: bool, message: &str) -> Result<(), String> {
         Err(format!("Local source acceptance failed: {message}"))
     }
 }
+pub(super) fn verify_instance(
+    page: &sc_view::response::PropertyPage,
+    flop: bool,
+) -> Result<(), String> {
+    let (name, y, orientation, master) = if flop {
+        (
+            "f0",
+            2720,
+            PropertyOrientation::Fs,
+            "sky130_fd_sc_hd__dfxtp_1",
+        )
+    } else {
+        ("b0", 0, PropertyOrientation::N, "sky130_fd_sc_hd__buf_1")
+    };
+    require(
+        page.properties.contains(&Property::Name(name.into())),
+        "name",
+    )?;
+    require(
+        page.properties.contains(&Property::Location { x: 460, y }),
+        "source location",
+    )?;
+    require(
+        page.properties
+            .contains(&Property::Orientation(orientation)),
+        "source orientation",
+    )?;
+    require(
+        page.properties
+            .contains(&Property::Status(PropertyStatus::Placed)),
+        "source placement status",
+    )?;
+    require(
+        page.properties.iter().any(
+            |p| matches!(p,Property::Master(PropertyMaster::LibraryCell {name,..}) if name==master),
+        ),
+        "source master",
+    )
+}
 impl Probe {
     #[allow(
         clippy::too_many_lines,
@@ -225,47 +264,7 @@ impl Probe {
                 let Some(properties) = &session.inspection.properties else {
                     return Ok(None);
                 };
-                let expected = if self.phase == 2 { "f0" } else { "b0" };
-                let y = if self.phase == 2 { 2720 } else { 0 };
-                let orientation = if self.phase == 2 {
-                    PropertyOrientation::Fs
-                } else {
-                    PropertyOrientation::N
-                };
-                let master = if self.phase == 2 {
-                    "sky130_fd_sc_hd__dfxtp_1"
-                } else {
-                    "sky130_fd_sc_hd__buf_1"
-                };
-                require(
-                    properties
-                        .data
-                        .properties
-                        .contains(&Property::Name(expected.into())),
-                    "name",
-                )?;
-                require(
-                    properties
-                        .data
-                        .properties
-                        .contains(&Property::Location { x: 460, y }),
-                    "source location",
-                )?;
-                require(
-                    properties
-                        .data
-                        .properties
-                        .contains(&Property::Orientation(orientation)),
-                    "source orientation",
-                )?;
-                require(
-                    properties
-                        .data
-                        .properties
-                        .contains(&Property::Status(PropertyStatus::Placed)),
-                    "source placement status",
-                )?;
-                require(properties.data.properties.iter().any(|p|matches!(p,Property::Master(PropertyMaster::LibraryCell {name,..}) if name==master)),"source master")?;
+                verify_instance(&properties.data, self.phase == 2)?;
                 let reference = *session
                     .inspection
                     .selected

@@ -22,6 +22,15 @@ pub struct Sample {
     pub rgba: [u8; 4],
 }
 impl Evidence {
+    pub fn verify_selection(&self) -> Result<(), String> {
+        if self.selected_pixels < 16 {
+            return Err(format!(
+                "Native click pixel acceptance failed: selected source outline pixels={} (requires at least 16)",
+                self.selected_pixels
+            ));
+        }
+        Ok(())
+    }
     pub fn verify(&self) -> Result<(), String> {
         if self.die_pixels < 16 || self.selected_pixels < 16 {
             return Err(format!(
@@ -180,7 +189,18 @@ pub fn verify_existing(path: &std::path::Path) -> Result<serde_json::Value, Stri
             .iter()
             .copied(),
     );
-    evidence.verify()?;
+    match metadata["raw_pixels"]["required"].as_str() {
+        Some("selected-instance") => {
+            if !metadata["source"]["click"].is_object() {
+                return Err(
+                    "Selected-instance pixel check requires explicit click witness metadata".into(),
+                );
+            }
+            evidence.verify_selection()?;
+        }
+        None | Some("die-and-selection") => evidence.verify()?,
+        Some(other) => return Err(format!("Unknown native pixel requirement: {other}")),
+    }
     let raw = &metadata["raw_pixels"]["evidence"];
     if raw["die_pixels"].as_u64()
         != Some(u64::try_from(evidence.die_pixels).map_err(|e| e.to_string())?)
@@ -305,6 +325,63 @@ mod tests {
         assert!(
             purple > 0 && cyan > 0,
             "saved PNG omits the actual source layer colors"
+        );
+    }
+    #[test]
+    fn selected_cell_pixel_gate_is_explicit_and_does_not_weaken_ordinary_capture() {
+        let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
+        let check = OutlineCheck {
+            content: all,
+            canvas: all,
+            die: Rect::from_min_max(Pos2::new(200.0, 200.0), Pos2::new(400.0, 400.0)),
+            selected: Rect::from_min_max(Pos2::new(40.0, 40.0), Pos2::new(80.0, 80.0)),
+        };
+        let mut image = ColorImage::filled([160, 160], egui::Color32::BLACK);
+        assert!(
+            check
+                .measure(&image)
+                .verify_selection()
+                .unwrap_err()
+                .contains("outline pixels=0")
+        );
+        for x in 36..84 {
+            image.pixels[36 * 160 + x] = egui::Color32::from_rgb(240, 106, 82);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.png");
+        super::super::save(&path, &image).unwrap();
+        let mut metadata = serde_json::json!({"source":{"click":{"expected":"independent source"}},"raw_pixels":{"expectation":check,"evidence":check.measure(&image),"required":"selected-instance"}});
+        let write = |metadata: &serde_json::Value| {
+            std::fs::write(
+                path.with_extension("json"),
+                serde_json::to_vec(metadata).unwrap(),
+            )
+            .unwrap()
+        };
+        write(&metadata);
+        assert_eq!(
+            verify_existing(&path).unwrap()["decoded_png"]["selected_pixels"],
+            48
+        );
+        metadata["source"]["click"] = serde_json::Value::Null;
+        write(&metadata);
+        assert!(
+            verify_existing(&path)
+                .unwrap_err()
+                .contains("requires explicit click witness")
+        );
+        metadata["raw_pixels"]["required"] = serde_json::json!("die-and-selection");
+        write(&metadata);
+        assert!(
+            verify_existing(&path)
+                .unwrap_err()
+                .contains("die outline pixels=0")
+        );
+        metadata["raw_pixels"]["required"] = serde_json::json!("unknown");
+        write(&metadata);
+        assert_eq!(
+            verify_existing(&path).unwrap_err(),
+            "Unknown native pixel requirement: unknown"
         );
     }
     #[test]

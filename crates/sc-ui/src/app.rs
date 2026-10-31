@@ -440,6 +440,12 @@ impl Workstation {
         ctx.request_repaint();
     }
 
+    /// Current native toolbar tool, read without changing interaction state.
+    #[must_use]
+    pub fn review_tool(&self) -> &'static str {
+        self.model.tool.label()
+    }
+
     /// Apply a built-in Craft palette in a screenshot review.
     pub fn review_brightness(&mut self, brightness: Brightness, ctx: &egui::Context) {
         self.dispatch(menu::Action::SetBrightness(brightness), ctx);

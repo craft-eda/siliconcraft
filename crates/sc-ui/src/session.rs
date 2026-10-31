@@ -10,6 +10,37 @@ mod observation_tests;
 mod tests {
     use super::*;
     #[test]
+    fn review_settled_requires_current_tile_no_pending_fit_and_valid_authority() {
+        let mut session = test_support::connected_session();
+        let bounds = wire_rect(rect([0, 0, 100, 100]));
+        session.wanted = Some(bounds);
+        session.requested = Some(bounds);
+        session.fit_pending = false;
+        assert!(
+            !session.review_view_settled(),
+            "a scene without correlated proof was accepted"
+        );
+        session.proof = Some((
+            RequestId(1),
+            ViewReply::Tile(test_support::reply([10, 10, 20, 20], false)),
+        ));
+        assert!(session.review_view_settled());
+        session.fit_pending = true;
+        assert!(!session.review_view_settled());
+        session.fit_pending = false;
+        session.tile_request.replace(RequestId(2));
+        assert!(!session.review_view_settled());
+        session.tile_request.take(RequestId(2));
+        session.requested = None;
+        assert!(!session.review_view_settled());
+        session.requested = Some(bounds);
+        session.disconnect();
+        assert!(
+            !session.review_view_settled(),
+            "stale authority was accepted"
+        );
+    }
+    #[test]
     fn viewport_guard_rejects_an_already_delivered_old_reply() {
         let mut guard = LatestRequest::default();
         guard.replace(RequestId(2));
@@ -601,6 +632,15 @@ impl Session {
     #[must_use]
     pub fn review_view(&self) -> Option<(DisplayRequest, RequestId)> {
         Some((self.display?, self.proof.as_ref()?.0))
+    }
+    /// Whether the supplied scene matches the last requested canvas bounds.
+    #[must_use]
+    pub fn review_view_settled(&self) -> bool {
+        self.ready()
+            && !self.fit_pending
+            && self.tile_request.0.is_none()
+            && self.wanted == self.requested
+            && self.review_view().is_some()
     }
     /// Schedule a local checkpoint open without waiting for process or filesystem work.
     /// # Errors
