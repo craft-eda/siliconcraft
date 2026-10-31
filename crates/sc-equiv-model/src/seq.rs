@@ -65,6 +65,7 @@
 )]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 
@@ -132,6 +133,10 @@ pub(crate) struct Flat {
     pub cell_in: Vec<(u32, String, String, SigId)>,
     /// The signals driven by outputs of library cell instances: path, instance, port, signal.
     pub cell_out: Vec<(u32, String, String, SigId)>,
+    /// The library cell name of each entry of `cell_in`.
+    pub cell_in_kind: Vec<Arc<str>>,
+    /// The library cell name of each entry of `cell_out`.
+    pub cell_out_kind: Vec<Arc<str>>,
     /// For a register with an asynchronous reset: the node that merges the reset value with the
     /// stored value into the output of the register, and the signal of the reset value.
     pub reg_mux: Vec<Option<(usize, SigId)>>,
@@ -304,21 +309,27 @@ impl Flattener<'_> {
                         self.union(cbase + ps.0, base + conn.sig.0);
                     }
                 }
-                InstTarget::Cell(_) => {
+                InstTarget::Cell(kind) => {
                     for conn in &inst.conns {
                         match conn.dir {
-                            Dir::Out => self.flat.cell_out.push((
-                                path,
-                                inst.name.clone(),
-                                conn.port.clone(),
-                                sh(conn.sig),
-                            )),
-                            Dir::In => self.flat.cell_in.push((
-                                path,
-                                inst.name.clone(),
-                                conn.port.clone(),
-                                sh(conn.sig),
-                            )),
+                            Dir::Out => {
+                                self.flat.cell_out_kind.push(kind.name.clone());
+                                self.flat.cell_out.push((
+                                    path,
+                                    inst.name.clone(),
+                                    conn.port.clone(),
+                                    sh(conn.sig),
+                                ));
+                            }
+                            Dir::In => {
+                                self.flat.cell_in_kind.push(kind.name.clone());
+                                self.flat.cell_in.push((
+                                    path,
+                                    inst.name.clone(),
+                                    conn.port.clone(),
+                                    sh(conn.sig),
+                                ));
+                            }
                         }
                     }
                 }
@@ -388,6 +399,8 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             gate_org: Vec::new(),
             cell_in: Vec::new(),
             cell_out: Vec::new(),
+            cell_in_kind: Vec::new(),
+            cell_out_kind: Vec::new(),
             reg_mux: Vec::new(),
         },
         ports: vec![None; m.modules.len()],
@@ -854,8 +867,9 @@ fn reg_state(
 /// free values that the blasters add (a `Free` node, an x bit of a constant in the two-valued
 /// encoding), named `free<n>`. The clock port and the clock nets have no value.
 ///
-/// A cell output is an unconstrained, defined value in each step in both encodings. It is not a
-/// port input: a miter must never share it between the gold and the implementation side.
+/// A cell output is an unconstrained, defined value in each step in both encodings. `one_clock`
+/// makes a fresh free input for it on each call; only [`one_clock_shared`] shares it between two
+/// sides, and the miter that does so also checks the cell inputs of both sides for equality.
 ///
 /// # Errors
 ///
@@ -896,11 +910,14 @@ pub fn one_clock_shared(
     encode(m, nets, enc, rules, aig, Some(shared))
 }
 
-/// The AIG inputs that the two sides of a miter share, by name. A top input is keyed by its
-/// port name and bit, the output of a library cell by its instance path, instance, port and bit.
+/// The AIG inputs that the two sides of a miter share. A top input is keyed by the text of its
+/// port name and its bit, the output of a library cell by its instance (path and name), its pin
+/// and its bit. The keys are tuples, so two ports whose rendered bit names agree (`a` of two
+/// bits and `a[0]`) never meet.
 #[derive(Clone, Default, Debug)]
 pub struct Shared {
-    lits: BTreeMap<String, Lit>,
+    top: BTreeMap<(String, u32), Lit>,
+    cells: BTreeMap<(String, String, u32), Lit>,
 }
 
 impl Shared {
@@ -910,9 +927,22 @@ impl Shared {
         Shared::default()
     }
 
-    /// Binds the top input `name` (as [`bit_name`] writes it) to `lit`.
-    pub fn bind_top(&mut self, name: &str, lit: Lit) {
-        self.lits.insert(format!("in:{name}"), lit);
+    /// Binds bit `bit` of the top input `port` to `lit`.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0320` when the bit is bound already: two ports would share a literal.
+    pub fn bind_top(&mut self, port: &str, bit: u32, lit: Lit) -> Result<(), Vec<Diagnostic>> {
+        match self.top.entry((port.to_owned(), bit)) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(lit);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => Err(one(Diagnostic::new(
+                EQV0320,
+                format!("the top input `{port}` bit {bit} is bound twice in the shared table"),
+            ))),
+        }
     }
 }
 
@@ -966,43 +996,82 @@ pub struct Encoded {
     pub all: Vec<XLit>,
 }
 
+/// One pin of a library cell instance of the flattened design, before encoding.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CellPinInfo {
+    /// The instance: its path with a `/` after each name, then the instance name.
+    pub inst: String,
+    /// The pin, by the text of its name.
+    pub port: String,
+    /// The direction of the pin on the cell.
+    pub dir: Dir,
+    /// The number of bits.
+    pub width: u32,
+    /// The library cell the instance stands for.
+    pub cell: Arc<str>,
+}
+
 impl ClockNets {
-    /// The pins of the library cell instances of the flattened design: instance (path and
-    /// name), pin, direction and width, inputs first, in the order of the flattened design.
+    /// The pins of the library cell instances of the flattened design, inputs first, in the
+    /// order of the flattened design.
     #[must_use]
-    pub fn cell_pins(&self) -> Vec<(String, String, Dir, u32)> {
+    pub fn cell_pins(&self) -> Vec<CellPinInfo> {
         let f = &self.flat;
-        let one = |c: &(u32, String, String, SigId), d: Dir| {
-            (
-                format!("{}{}", f.paths[c.0 as usize], c.1),
-                c.2.clone(),
-                d,
-                f.width(c.3),
-            )
+        let one = |c: &(u32, String, String, SigId), kind: &Arc<str>, d: Dir| CellPinInfo {
+            inst: format!("{}{}", f.paths[c.0 as usize], c.1),
+            port: c.2.clone(),
+            dir: d,
+            width: f.width(c.3),
+            cell: kind.clone(),
         };
         f.cell_in
             .iter()
-            .map(|c| one(c, Dir::In))
-            .chain(f.cell_out.iter().map(|c| one(c, Dir::Out)))
+            .zip(&f.cell_in_kind)
+            .map(|(c, k)| one(c, k, Dir::In))
+            .chain(
+                f.cell_out
+                    .iter()
+                    .zip(&f.cell_out_kind)
+                    .map(|(c, k)| one(c, k, Dir::Out)),
+            )
             .collect()
     }
 }
 
-fn take_input(
+fn take_top(
     shared: &mut Option<&mut Shared>,
     aig: &mut AigBuilder,
-    kind: &str,
+    port: &str,
+    bit: u32,
     name: String,
 ) -> Lit {
     let Some(sh) = shared else {
         return aig.input(name);
     };
-    let key = format!("{kind}:{name}");
-    if let Some(l) = sh.lits.get(&key) {
+    let key = (port.to_owned(), bit);
+    if let Some(l) = sh.top.get(&key) {
         return *l;
     }
     let l = aig.input(name);
-    sh.lits.insert(key, l);
+    sh.top.insert(key, l);
+    l
+}
+
+fn take_cell(
+    shared: &mut Option<&mut Shared>,
+    aig: &mut AigBuilder,
+    key: (&str, &str, u32),
+    name: String,
+) -> Lit {
+    let Some(sh) = shared else {
+        return aig.input(name);
+    };
+    let key = (key.0.to_owned(), key.1.to_owned(), key.2);
+    if let Some(l) = sh.cells.get(&key) {
+        return *l;
+    }
+    let l = aig.input(name);
+    sh.cells.insert(key, l);
     l
 }
 
@@ -1039,7 +1108,7 @@ fn encode(
         let bits = (0..w)
             .map(|i| {
                 let n = bit_name(name, w, i);
-                XLit::defined(take_input(&mut shared, aig, "in", n))
+                XLit::defined(take_top(&mut shared, aig, name, i, n))
             })
             .collect();
         values.insert(*sig, bits);
@@ -1050,9 +1119,9 @@ fn encode(
         let w = flat.width(*sig);
         let bits = (0..w)
             .map(|i| {
-                let n = format!("{}{inst}.{port}", flat.paths[*path as usize]);
-                let n = bit_name(&n, w, i);
-                XLit::defined(take_input(&mut shared, aig, "cell", n))
+                let full = format!("{}{inst}", flat.paths[*path as usize]);
+                let n = bit_name(&format!("{full}.{port}"), w, i);
+                XLit::defined(take_cell(&mut shared, aig, (&full, port, i), n))
             })
             .collect();
         values.insert(*sig, bits);
@@ -1228,11 +1297,18 @@ fn encode(
     let mut cells = Vec::new();
     for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
         for (path, inst, port, sig) in list {
+            let inst = format!("{}{inst}", flat.paths[*path as usize]);
+            let Some(bits) = values.get(sig).cloned() else {
+                return Err(one(Diagnostic::new(
+                    EQV0320,
+                    format!("the pin `{port}` of the cell instance `{inst}` has no value"),
+                )));
+            };
             cells.push(CellPin {
-                inst: format!("{}{inst}", flat.paths[*path as usize]),
+                inst,
                 port: port.clone(),
                 dir,
-                bits: values.get(sig).cloned().unwrap_or_default(),
+                bits,
             });
         }
     }

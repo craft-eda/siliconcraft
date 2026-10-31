@@ -68,8 +68,23 @@ pub const EQV0324: Code = Code::error("EQV0324");
 /// A library cell instance cannot be paired by name.
 pub const EQV0325: Code = Code::error("EQV0325");
 
-/// A reset port cannot be forced in step 0.
+/// A reset port is not a one-bit input of a top module.
 pub const EQV0326: Code = Code::error("EQV0326");
+
+/// Paired library cell instances are different cells.
+pub const EQV0327: Code = Code::error("EQV0327");
+
+/// An instance name is bound twice on one side.
+pub const EQV0328: Code = Code::error("EQV0328");
+
+/// Resets are given, but the clock is `none`.
+pub const EQV0329: Code = Code::error("EQV0329");
+
+/// A reset names the clock port.
+pub const EQV0330: Code = Code::error("EQV0330");
+
+/// A reset is named twice.
+pub const EQV0331: Code = Code::error("EQV0331");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -316,21 +331,60 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0325,
-        summary: "library cell instance cannot be paired by name",
+        summary: "library cell instance has no partner",
         explanation: "Library cell instances of the two sides are paired by the instance \
-                      name with its path. An instance has no instance of that name on the \
-                      other side, or the name is not unique on its side (one instance name \
-                      binds the same pin twice), so the shared cell outputs would not mean \
-                      one cell. The message names the instance and the side. Give both \
-                      sides the same cell instances with unique names. Severity: error.",
+                      name with its path. An instance of one side has no instance of that \
+                      name on the other side, so the shared cell outputs would not mean one \
+                      cell. The message names the instance and the side that has it. Give \
+                      both sides the same cell instances. Severity: error.",
     },
     CodeInfo {
         code: EQV0326,
-        summary: "reset port cannot be forced",
-        explanation: "A reset of the run names a port that is not a one-bit input of the top \
-                      module on both sides, names the clock port or is named twice, or the \
-                      clock is `none` and so the run has no step 0 to force a reset in. \
-                      The message names the port and the reason. Name an existing one-bit \
-                      input, or give the run a clock. Severity: error.",
+        summary: "reset port is not a one-bit input of a top module",
+        explanation: "A reset of the run names a port that is not an input port of the top \
+                      module of one side, or whose width is not one bit on one side. The \
+                      message names the port, the side and the reason. Name an existing \
+                      one-bit input. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0327,
+        summary: "paired instances are different cells",
+        explanation: "Two library cell instances with the same name and path on the two \
+                      sides stand for different library cells, such as an `AND2` in gold \
+                      and an `OR2` in impl. Their outputs would be shared as one free \
+                      input, which would hide the difference. The message names the \
+                      instance and both cells. Make both sides use the same cell. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0328,
+        summary: "instance name bound twice on one side",
+        explanation: "A pin of a library cell instance is bound twice under one instance \
+                      name and path on one side, so two instances (or two bindings) share \
+                      a name and the instance cannot be paired by name. The message names \
+                      the side, the instance and the pin. Give the instances unique names. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0329,
+        summary: "resets given, but the clock is none",
+        explanation: "The run has resets, but its clock is `none`. A reset is forced active \
+                      in step 0 by the first-step latch, and a run without a clock has no \
+                      step 0 and no latch. Name the clock port, or drop the resets. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0330,
+        summary: "reset names the clock port",
+        explanation: "A reset of the run names the clock port. The clock is the step and is \
+                      not an input, so it cannot be forced. The message names the port. \
+                      Name another port. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0331,
+        summary: "reset named twice",
+        explanation: "The same port is named twice in the resets of the run, possibly with \
+                      two active levels, so its forced level would be ambiguous. The \
+                      message names the port. Name each reset port once. Severity: error.",
     },
 ];

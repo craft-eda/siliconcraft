@@ -20,7 +20,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::aig::Node as ANode;
 use sc_equiv_model::aig::{Aig, Form, Init, Lit, Side, Trace, eval, write};
 use sc_equiv_model::ir::{
-    Bits4, CellTarget, Conn, Dir, Edge, Inst, InstTarget, Level, Model, Op, RegName, SigId,
+    Bit4, Bits4, CellTarget, Conn, Dir, Edge, Inst, InstTarget, Level, Model, Op, RegName, SigId,
 };
 use sc_equiv_model::miter::{Miter, MiterSpec, build};
 use sc_equiv_model::rules::Rules;
@@ -243,18 +243,30 @@ fn reset_port_not_found_is_eqv0326() {
     let c = and_top(2, "y", Op::And);
     let d = refused(build(&c, &c, &spec(ClockSpec::None, &[("a", Level::High)]), &Rules::exact()));
     assert_eq!(d.len(), 1);
-    assert_eq!(d[0].0, "EQV0326");
+    assert_eq!(d[0].0, "EQV0329");
     assert!(d[0].1.contains("clock is `none`"), "{d:?}");
     let d = refused(build(&g, &g, &spec(clk(), &[("clk", Level::High)]), &Rules::exact()));
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].0, "EQV0330");
     assert!(d[0].1.contains("is the clock port"), "{d:?}");
     let mut b = B::new("top");
-    let c2 = b.input("clk", 1);
+    b.input("clk", 1);
     let r = b.input("rst", 2);
-    let _ = c2;
     b.output("y", r);
     let w = model(vec![b.0]);
     let d = refused(build(&w, &w, &spec(clk(), &[("rst", Level::High)]), &Rules::exact()));
+    assert_eq!(d[0].0, "EQV0326");
     assert!(d[0].1.contains("has 2 bits in gold, but a reset is one bit"), "{d:?}");
+}
+
+#[test]
+fn reset_named_twice_is_eqv0331() {
+    let g = reg_top(false, true);
+    let s = spec(clk(), &[("rst", Level::High), ("rst", Level::Low)]);
+    let d = refused(build(&g, &g, &s, &Rules::exact()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0331");
+    assert!(d[0].1.contains("reset port `rst` is named twice"), "{d:?}");
 }
 
 #[test]
@@ -342,6 +354,15 @@ fn clock_none_has_no_latch() {
 }
 
 fn cell_model(name: &str, cell_in_sig: impl Fn(&mut B, SigId) -> SigId, with_cell: bool) -> Model {
+    cell_model_of(name, "BUF", cell_in_sig, with_cell)
+}
+
+fn cell_model_of(
+    name: &str,
+    cell: &str,
+    cell_in_sig: impl Fn(&mut B, SigId) -> SigId,
+    with_cell: bool,
+) -> Model {
     let mut b = B::new("top");
     let a = b.input("a", 2);
     let o = b.sig(2);
@@ -349,7 +370,7 @@ fn cell_model(name: &str, cell_in_sig: impl Fn(&mut B, SigId) -> SigId, with_cel
     if with_cell {
         b.0.insts.push(Inst {
             name: name.to_owned(),
-            target: InstTarget::Cell(CellTarget::new("BUF")),
+            target: InstTarget::Cell(CellTarget::new(cell)),
             conns: vec![
                 Conn {
                     port: "I".to_owned(),
@@ -398,8 +419,10 @@ fn cell_outputs_are_shared_and_inputs_are_bads() {
     );
     assert_eq!(m.outputs[2].port, "inst:u0.I");
     assert_eq!(m.outputs[3].bit, "inst:u0.I[1]");
-    // The cell inputs have no cover target.
-    assert_eq!(bad_names(&m.cover), vec!["y[0]", "y[1]"]);
+    // The cover model mirrors the bads one to one: the cell inputs have targets too.
+    assert_eq!(bad_names(&m.cover), bad_names(&m.model));
+    assert_eq!(m.cover.bads().len(), m.outputs.len());
+    assert_eq!(bads_at(&m.cover, &[&[]]), vec![vec![true; 4]]);
     // Inputs a = 00: gold feeds 00, impl feeds 11: both input bads fire, outputs never.
     let got = bads_at(&m.model, &[&[("u0.Z[0]", true)]]);
     assert_eq!(got, vec![vec![false, false, true, true]]);
@@ -506,4 +529,160 @@ fn clock_none_ports_are_not_special() {
     let g = model(vec![b.0]);
     let m = mk(&g, &g, &spec(ClockSpec::None, &[]));
     assert_eq!(m.model.inputs().map(|(n, _)| n).collect::<Vec<_>>(), vec!["clk"]);
+}
+
+/// A top with one cell instance: each input pin reads a constant of its width (or x), each
+/// output pin drives an output port `o<k>`.
+fn cell_top(inst: &str, cell: &str, ins: &[(&str, u32)], outs: &[(&str, u32)], x_in: bool) -> Model {
+    let mut b = B::new("top");
+    b.input("a", 1);
+    let mut conns = Vec::new();
+    for (pin, w) in ins {
+        let c = if x_in {
+            Bits4::repeat(Bit4::X, *w)
+        } else {
+            Bits4::from_u64(*w, 0)
+        };
+        let sig = b.konst(c);
+        conns.push(Conn {
+            port: (*pin).to_owned(),
+            dir: Dir::In,
+            sig,
+        });
+    }
+    for (k, (pin, w)) in outs.iter().enumerate() {
+        let sig = b.sig(*w);
+        b.output(&format!("o{k}"), sig);
+        conns.push(Conn {
+            port: (*pin).to_owned(),
+            dir: Dir::Out,
+            sig,
+        });
+    }
+    b.0.insts.push(Inst {
+        name: inst.to_owned(),
+        target: InstTarget::Cell(CellTarget::new(cell)),
+        conns,
+    });
+    model(vec![b.0])
+}
+
+fn nospec() -> MiterSpec {
+    spec(ClockSpec::None, &[])
+}
+
+#[test]
+fn paired_instances_of_different_cells_are_eqv0327() {
+    let g = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], false);
+    let i = cell_top("u0", "INV", &[("I", 1)], &[("Z", 1)], false);
+    let d = refused(build(&g, &i, &nospec(), &Rules::exact()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0327");
+    assert!(d[0].1.contains("`u0` is a `BUF` in gold and a `INV` in impl"), "{d:?}");
+    // The same cell passes.
+    mk(&g, &g, &nospec());
+}
+
+#[test]
+fn cell_pin_on_one_side_only_is_eqv0323() {
+    let g = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], false);
+    let i = cell_top("u0", "BUF", &[("I", 1), ("E", 1)], &[("Z", 1)], false);
+    let d = refused(build(&g, &i, &nospec(), &Rules::exact()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0323");
+    assert!(d[0].1.contains("pin `E` of the cell instance `u0` is in impl only"), "{d:?}");
+    let d = refused(build(&i, &g, &nospec(), &Rules::exact()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].1.contains("pin `E` of the cell instance `u0` is in gold only"), "{d:?}");
+}
+
+#[test]
+fn cell_pin_width_differs_is_eqv0324() {
+    let g = cell_top("u0", "BUF", &[("I", 2)], &[("Z", 1)], false);
+    let i = cell_top("u0", "BUF", &[("I", 3)], &[("Z", 1)], false);
+    let d = refused(build(&g, &i, &nospec(), &Rules::exact()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0324");
+    assert!(
+        d[0].1.contains("pin `I` of the cell instance `u0` has 2 bits in gold and 3 in impl"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn cell_pin_bound_twice_is_eqv0328() {
+    let g = cell_top("u0", "BUF", &[("I", 1), ("I", 1)], &[("Z", 1)], false);
+    let ok = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], false);
+    let d = refused(build(&g, &ok, &nospec(), &Rules::exact()));
+    assert!(
+        d.iter().any(|x| x.0 == "EQV0328"
+            && x.1.contains("gold: the pin `I` of the cell instance `u0` is bound twice")),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn ports_whose_bit_names_agree_stay_apart() {
+    // A port `a` of two bits has a bit named `a[0]`; so does the one-bit port `a[0]`. They are
+    // two ports and read two inputs.
+    let side = |xor: bool| {
+        let mut b = B::new("top");
+        let a = b.input("a", 2);
+        let a0 = b.input("a[0]", 1);
+        let low = b.node(Op::Slice { lo: 0, width: 1 }, &[a], 1);
+        let r = if xor {
+            b.node(Op::Xor, &[low, a0], 1)
+        } else {
+            b.konst(Bits4::from_u64(1, 0))
+        };
+        b.output("y", r);
+        model(vec![b.0])
+    };
+    let m = mk(&side(true), &side(false), &nospec());
+    assert_eq!(m.model.num_inputs(), 3);
+    // Input 0 is bit 0 of `a`, input 2 is the port `a[0]`: setting only input 0 makes the xor 1
+    // and the bad fires. Were the two one literal, the xor would be 0 and nothing would fire.
+    let t = Trace {
+        init: vec![],
+        steps: vec![vec![true, false, false]],
+    };
+    t.check_shape(&m.model).unwrap();
+    assert!(eval(&m.model, &t).bad_at(0, 0));
+    let t = Trace {
+        init: vec![],
+        steps: vec![vec![true, false, true]],
+    };
+    assert!(!eval(&m.model, &t).bad_at(0, 0));
+}
+
+#[test]
+fn cell_input_gold_x_is_excused_in_the_bad_but_not_the_cover() {
+    // Gold drives its cell input with x, impl with a defined 1.
+    let g = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], true);
+    let mut ib = B::new("top");
+    ib.input("a", 1);
+    let one = ib.konst(Bits4::from_u64(1, 1));
+    let z = ib.sig(1);
+    ib.output("o0", z);
+    ib.0.insts.push(Inst {
+        name: "u0".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns: vec![
+            Conn {
+                port: "I".to_owned(),
+                dir: Dir::In,
+                sig: one,
+            },
+            Conn {
+                port: "Z".to_owned(),
+                dir: Dir::Out,
+                sig: z,
+            },
+        ],
+    });
+    let m = mk(&g, &model(vec![ib.0]), &nospec());
+    assert_eq!(bad_names(&m.model), vec!["o0", "inst:u0.I"]);
+    // The bad is excused (gold is x there); the cover target is 0 (gold is not defined).
+    assert_eq!(bads_at(&m.model, &[&[]]), vec![vec![false, false]]);
+    assert_eq!(bads_at(&m.cover, &[&[]]), vec![vec![true, false]]);
 }

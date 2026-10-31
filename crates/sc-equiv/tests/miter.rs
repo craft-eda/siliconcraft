@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use sc_equiv::aig::{Aig, eval};
 use sc_equiv::model::ir::{
-    Bit4, Bits4, DeclName, Dir, Edge, Level, Model, Module, ModuleId, Node, Op, Port, Reg,
+    Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
+    ModuleId, Node, Op, Port, Reg,
     RegName, Sig, SigId,
 };
 use sc_equiv::model::miter::{MiterSpec, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::search::SearchBudget;
-use sc_equiv::search::bmc::{BmcResult, bmc};
+use sc_equiv::search::bmc::{BmcResult, bmc, covers};
 
 const DEPTH: u32 = 4;
 
@@ -207,4 +208,86 @@ fn async_made_sync_is_different() {
     assert_eq!(find_trace(&same), None);
     let same = miter(&reg_top(false), &reg_top(false), clk(), &[("rst", Level::High)]);
     assert_eq!(find_trace(&same), None);
+}
+
+/// A top `a`, a cell `u0` (BUF) whose input `I` reads `fed(a)` and whose output `Z` feeds a
+/// register `q` (when `clocked`) and the output `y`.
+fn cell_top(inv_in: bool, x_in: bool, clocked: bool) -> Model {
+    let mut b = B::new();
+    let c = clocked.then(|| b.input("clk", 1));
+    let a = b.input("a", 2);
+    let fed = if x_in {
+        b.konst(Bits4::repeat(Bit4::X, 2))
+    } else if inv_in {
+        let out = b.sig(2);
+        b.0.nodes.push(Node {
+            op: Op::Not,
+            args: vec![a],
+            out,
+        });
+        out
+    } else {
+        a
+    };
+    let z = b.sig(2);
+    b.0.insts.push(Inst {
+        name: "u0".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns: vec![
+            Conn {
+                port: "I".to_owned(),
+                dir: Dir::In,
+                sig: fed,
+            },
+            Conn {
+                port: "Z".to_owned(),
+                dir: Dir::Out,
+                sig: z,
+            },
+        ],
+    });
+    let y = match c {
+        Some(c) => b.reg(c, z, 2).1,
+        None => z,
+    };
+    b.output("y", y);
+    b.model()
+}
+
+#[test]
+fn cell_output_stays_shared_across_a_register_step() {
+    // The cell output reaches a register on both sides: the registered value is the shared
+    // input of the step before, so the sides agree for as long as the cell inputs agree.
+    let g = cell_top(false, false, true);
+    let m = miter(&g, &g, clk(), &[]);
+    assert_eq!(find_trace(&m), None);
+    // Control: impl feeds the cell with the inverted input, and the input bads find it.
+    let i = cell_top(true, false, true);
+    let m = miter(&g, &i, clk(), &[]);
+    assert!(find_trace(&m).is_some());
+}
+
+#[test]
+fn gold_x_cell_input_is_vacuous_in_the_cover() {
+    // Gold drives the cell input with x, impl with a defined input. The input bads are excused,
+    // so the miter has no trace, but the cover target of the input is unreachable: the run
+    // cannot pass as if the cut point were checked.
+    let g = cell_top(false, true, false);
+    let i = cell_top(false, false, false);
+    let spec = MiterSpec {
+        clock: ClockSpec::None,
+        resets: vec![],
+    };
+    let mit = build(&g, &i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(find_trace(&mit.model), None);
+    let names: Vec<&str> = mit.cover.bads().iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["y[0]", "y[1]", "inst:u0.I[0]", "inst:u0.I[1]"]);
+    let results = covers(&mit.cover, DEPTH, &budget());
+    assert_eq!(results.len(), 4);
+    // The output bits come from the free cell output and are defined.
+    assert!(matches!(results[0].1, BmcResult::Trace(_)));
+    assert!(matches!(results[1].1, BmcResult::Trace(_)));
+    // The cell input bits are x in gold in every step.
+    assert_eq!(results[2].1, BmcResult::NoneUpTo(DEPTH));
+    assert_eq!(results[3].1, BmcResult::NoneUpTo(DEPTH));
 }
