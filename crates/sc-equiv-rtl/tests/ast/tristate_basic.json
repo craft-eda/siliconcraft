@@ -1,451 +1,341 @@
 {
-  "design": {
-    "name": "$root",
-    "kind": "Root",
-    "addr": 1,
-    "members": [
-      {
-        "name": "",
-        "kind": "CompilationUnit",
-        "addr": 2
-      },
-      {
-        "name": "tristate_basic",
-        "kind": "Instance",
-        "source_file": "tristate_basic.sv",
-        "source_line": 3,
-        "source_column": 8,
-        "addr": 3,
-        "body": {
-          "name": "tristate_basic",
-          "kind": "InstanceBody",
-          "source_file": "tristate_basic.sv",
-          "source_line": 3,
-          "source_column": 8,
-          "addr": 4,
-          "members": [
-            {
-              "name": "en",
-              "kind": "Port",
-              "source_file": "tristate_basic.sv",
-              "source_line": 4,
-              "source_column": 24,
-              "addr": 5,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "direction": "In",
-              "internalSymbol": "7 en"
-            },
-            {
-              "name": "en",
-              "kind": "Net",
-              "source_file": "tristate_basic.sv",
-              "source_line": 4,
-              "source_column": 24,
-              "addr": 7,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "a",
-              "kind": "Port",
-              "source_file": "tristate_basic.sv",
-              "source_line": 5,
-              "source_column": 24,
-              "addr": 9,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "In",
-              "internalSymbol": "11 a"
-            },
-            {
-              "name": "a",
-              "kind": "Net",
-              "source_file": "tristate_basic.sv",
-              "source_line": 5,
-              "source_column": 24,
-              "addr": 11,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "bus",
-              "kind": "Port",
-              "source_file": "tristate_basic.sv",
-              "source_line": 6,
-              "source_column": 24,
-              "addr": 12,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "13 bus"
-            },
-            {
-              "name": "bus",
-              "kind": "Net",
-              "source_file": "tristate_basic.sv",
-              "source_line": 6,
-              "source_column": 24,
-              "addr": 13,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "netType": {
-                "name": "tri",
-                "kind": "NetType",
-                "addr": 14,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "rd",
-              "kind": "Port",
-              "source_file": "tristate_basic.sv",
-              "source_line": 7,
-              "source_column": 24,
-              "addr": 15,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "16 rd"
-            },
-            {
-              "name": "rd",
-              "kind": "Variable",
-              "source_file": "tristate_basic.sv",
-              "source_line": 7,
-              "source_column": 24,
-              "addr": 16,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "tristate_basic.sv",
-              "source_line": 9,
-              "source_column": 10,
-              "addr": 17,
-              "assignment": {
-                "source_file_start": "tristate_basic.sv",
-                "source_file_end": "tristate_basic.sv",
-                "source_line_start": 9,
-                "source_line_end": 9,
-                "source_column_start": 10,
-                "source_column_end": 32,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 10,
-                  "elementType": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 6,
-                    "isSigned": false
-                  },
-                  "range": "[3:0]"
-                },
-                "left": {
-                  "source_file_start": "tristate_basic.sv",
-                  "source_file_end": "tristate_basic.sv",
-                  "source_line_start": 9,
-                  "source_line_end": 9,
-                  "source_column_start": 10,
-                  "source_column_end": 13,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 6,
-                      "isSigned": false
-                    },
-                    "range": "[3:0]"
-                  },
-                  "symbol": "13 bus"
-                },
-                "right": {
-                  "source_file_start": "tristate_basic.sv",
-                  "source_file_end": "tristate_basic.sv",
-                  "source_line_start": 9,
-                  "source_line_end": 9,
-                  "source_column_start": 16,
-                  "source_column_end": 32,
-                  "kind": "ConditionalOp",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 6,
-                      "isSigned": false
-                    },
-                    "range": "[3:0]"
-                  },
-                  "conditions": [
-                    {
-                      "expr": {
-                        "source_file_start": "tristate_basic.sv",
-                        "source_file_end": "tristate_basic.sv",
-                        "source_line_start": 9,
-                        "source_line_end": 9,
-                        "source_column_start": 16,
-                        "source_column_end": 18,
-                        "kind": "NamedValue",
-                        "type": {
-                          "name": "logic",
-                          "kind": "ScalarType",
-                          "addr": 6,
-                          "isSigned": false
-                        },
-                        "symbol": "7 en"
-                      }
-                    }
-                  ],
-                  "left": {
-                    "source_file_start": "tristate_basic.sv",
-                    "source_file_end": "tristate_basic.sv",
-                    "source_line_start": 9,
-                    "source_line_end": 9,
-                    "source_column_start": 21,
-                    "source_column_end": 22,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 10,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 6,
-                        "isSigned": false
-                      },
-                      "range": "[3:0]"
-                    },
-                    "symbol": "11 a"
-                  },
-                  "right": {
-                    "source_file_start": "tristate_basic.sv",
-                    "source_file_end": "tristate_basic.sv",
-                    "source_line_start": 9,
-                    "source_line_end": 9,
-                    "source_column_start": 25,
-                    "source_column_end": 32,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 10,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 6,
-                        "isSigned": false
-                      },
-                      "range": "[3:0]"
-                    },
-                    "value": "4'bzzzz"
-                  }
-                },
-                "isNonBlocking": false
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "tristate_basic.sv",
-              "source_line": 10,
-              "source_column": 10,
-              "addr": 18,
-              "assignment": {
-                "source_file_start": "tristate_basic.sv",
-                "source_file_end": "tristate_basic.sv",
-                "source_line_start": 10,
-                "source_line_end": 10,
-                "source_column_start": 10,
-                "source_column_end": 18,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 10,
-                  "elementType": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 6,
-                    "isSigned": false
-                  },
-                  "range": "[3:0]"
-                },
-                "left": {
-                  "source_file_start": "tristate_basic.sv",
-                  "source_file_end": "tristate_basic.sv",
-                  "source_line_start": 10,
-                  "source_line_end": 10,
-                  "source_column_start": 10,
-                  "source_column_end": 12,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 6,
-                      "isSigned": false
-                    },
-                    "range": "[3:0]"
-                  },
-                  "symbol": "16 rd"
-                },
-                "right": {
-                  "source_file_start": "tristate_basic.sv",
-                  "source_file_end": "tristate_basic.sv",
-                  "source_line_start": 10,
-                  "source_line_end": 10,
-                  "source_column_start": 15,
-                  "source_column_end": 18,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 6,
-                      "isSigned": false
-                    },
-                    "range": "[3:0]"
-                  },
-                  "symbol": "13 bus"
-                },
-                "isNonBlocking": false
-              }
-            }
-          ],
-          "definition": "19 tristate_basic"
-        },
-        "connections": [
-        ]
-      }
-    ]
-  },
-  "definitions": [
-    {
-      "name": "tristate_basic",
-      "kind": "Definition",
-      "source_file": "tristate_basic.sv",
-      "source_line": 3,
-      "source_column": 8,
-      "addr": 19,
-      "defaultNetType": "8 wire",
-      "definitionKind": "Module",
-      "defaultLifetime": "Static",
-      "unconnectedDrive": "None",
-      "cellDefine": false
-    }
-  ]
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "tristate_basic",
+"kind": "Instance",
+"source_file": "tristate_basic.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "tristate_basic",
+"kind": "InstanceBody",
+"source_file": "tristate_basic.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "en",
+"kind": "Port",
+"source_file": "tristate_basic.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "tristate_basic.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "tristate_basic.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "tristate_basic.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "bus",
+"kind": "Port",
+"source_file": "tristate_basic.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "13 bus"
+},
+{
+"name": "bus",
+"kind": "Net",
+"source_file": "tristate_basic.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "tri",
+"kind": "NetType",
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "rd",
+"kind": "Port",
+"source_file": "tristate_basic.sv",
+"source_line": 7,
+"source_column": 24,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "16 rd"
+},
+{
+"name": "rd",
+"kind": "Variable",
+"source_file": "tristate_basic.sv",
+"source_line": 7,
+"source_column": 24,
+"addr": 16,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_basic.sv",
+"source_line": 9,
+"source_column": 10,
+"addr": 17,
+"assignment": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 32,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 bus"
+},
+"right": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 16,
+"source_column_end": 32,
+"kind": "ConditionalOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"conditions": [
+{
+"expr": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 16,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 en"
+}
+}
+],
+"left": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 a"
+},
+"right": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 25,
+"source_column_end": 32,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"value": "4'bzzzz"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_basic.sv",
+"source_line": 10,
+"source_column": 10,
+"addr": 18,
+"assignment": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "16 rd"
+},
+"right": {
+"source_file_start": "tristate_basic.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 15,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 bus"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "19 tristate_basic"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "tristate_basic",
+"kind": "Definition",
+"source_file": "tristate_basic.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 19,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
 }

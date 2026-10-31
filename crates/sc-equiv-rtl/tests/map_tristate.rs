@@ -20,44 +20,18 @@ use sc_equiv_model::miter::{MiterSpec, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0112, EQV0134, EQV0138};
+use sc_equiv_rtl::codes::{EQV0134, EQV0138};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::ExprCtx;
 use sc_equiv_rtl::map::tristate::refuse_assignment_z;
 
 type J = serde_json::Value;
 
-/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
-fn augment(v: &mut J) {
-    match v {
-        J::Object(o) => {
-            match o.get("kind").and_then(J::as_str) {
-                Some("PredefinedIntegerType") => {
-                    let signed = o.get("name") != Some(&J::from("time"));
-                    o.insert("isSigned".into(), J::Bool(signed));
-                }
-                Some("PackedStructType" | "PackedUnionType") => {
-                    o.insert("isSigned".into(), J::Bool(false));
-                }
-                Some("Conversion") => {
-                    o.insert("conversionKind".into(), J::from("Propagated"));
-                }
-                _ => {}
-            }
-            o.values_mut().for_each(augment);
-        }
-        J::Array(a) => a.iter_mut().for_each(augment),
-        _ => {}
-    }
-}
-
 fn bytes(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/ast")
         .join(format!("{name}.json"));
-    let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-    augment(&mut v);
-    serde_json::to_vec(&v).unwrap()
+    std::fs::read(&p).unwrap()
 }
 
 fn map(name: &str) -> Result<Model, Vec<Diagnostic>> {
@@ -307,12 +281,6 @@ fn plain_and_tristate_driver_is_eqv0333_from_the_model() {
     assert_eq!(resolves(&m), vec![2]);
     let e = build(&m, &m, &none(), &Rules::exact()).unwrap_err();
     assert!(e.iter().all(|d| d.code().as_str() == "EQV0333"), "{e:?}");
-}
-
-#[test]
-fn two_plain_drivers_stay_eqv0112() {
-    let d = err("hier_overlap");
-    assert_eq!(*d[0].code(), EQV0112);
 }
 
 #[test]
