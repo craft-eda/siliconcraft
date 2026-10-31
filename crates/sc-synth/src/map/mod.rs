@@ -14,7 +14,7 @@ pub mod seq;
 
 pub use cover::{Cover, Gate, cover, cover_demands, cover_passes};
 pub use cuts::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
-pub use import::{check_netlist, import};
+pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, reg_name, write};
 pub use seq::{DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, map_seq, map_seq_within};
 
@@ -69,10 +69,29 @@ pub fn map_design(
     opts: &MapOpts,
     txn: &mut Txn<'_>,
 ) -> Result<Mapped, Vec<Diagnostic>> {
+    map_design_with(ir, lib, libs, opts, txn, &|_, _| {})
+}
+
+/// [`map_design`] that calls `progress(modules mapped, modules)` before the first module and
+/// after each one (serial, in ID order). The result does not depend on `progress`.
+///
+/// # Errors
+/// The errors of [`map_design`].
+pub fn map_design_with(
+    ir: &BitIr,
+    lib: &MatchLib,
+    libs: &LibSet,
+    opts: &MapOpts,
+    txn: &mut Txn<'_>,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Mapped, Vec<Diagnostic>> {
     let mut work = ir.clone();
     let mut covers: Vec<(BModuleId, Cover)> = Vec::new();
     let mut merged = SeqMap::default();
-    for m in ir.modules() {
+    let modules = ir.modules();
+    let total = u64::try_from(modules.len()).unwrap_or(u64::MAX);
+    for (done, m) in modules.into_iter().enumerate() {
+        progress(u64::try_from(done).unwrap_or(u64::MAX), total);
         let map = map_seq_within(&mut work, m, lib, opts.node_limit)?;
         let cuts = enumerate_priced(&work, m, opts.cut_size, opts.priority_cuts, lib);
         let demands = netlist::demands(&work, m, &map, libs).map_err(|d| vec![d])?;
@@ -81,6 +100,7 @@ pub fn map_design(
         merged.notes.extend(map.notes);
         merged.bindings.extend(map.bindings);
     }
+    progress(total, total);
     merged.bindings.sort_by_key(|b| b.seq.raw());
     let mut stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
     let mut notes = merged.notes;

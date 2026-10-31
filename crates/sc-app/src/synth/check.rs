@@ -10,7 +10,7 @@ use sc_check::{CheckKnobs, CheckOpts};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
-use sc_synth::{DatapathKnobs, DontUse, MatchLib, check_golden};
+use sc_synth::{DatapathKnobs, DontUse, MatchLib, check_golden_with};
 use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,8 @@ command = "synth.check"
             "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104",
         ])
+        .with_phases(&["check"])
+        .with_progress(&[("check", "modules")])
         .with_summary(&["synth.check.registers", "synth.check.outputs"])
         .with_facts(
             contract("synth.check").requires,
@@ -178,11 +180,20 @@ command = "synth.check"
             budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
-        let checked =
-            match check_golden(golden, design, libs, &lib, datapath, &limits, &ctx.env.job) {
-                Ok(c) => c,
-                Err(diags) => return Err(fail(ctx, diags, "checking the netlist")),
-            };
+        let _phase = ctx.env.live.phase("check");
+        let checked = match check_golden_with(
+            golden,
+            design,
+            libs,
+            &lib,
+            datapath,
+            &limits,
+            &ctx.env.job,
+            &|d, n| ctx.env.live.progress(d, n),
+        ) {
+            Ok(c) => c,
+            Err(diags) => return Err(fail(ctx, diags, "checking the netlist")),
+        };
         let out = Checking {
             modules: checked.modules,
             registers: checked.registers,

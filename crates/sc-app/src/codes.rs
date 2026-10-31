@@ -66,6 +66,8 @@ pub(crate) const HELP_SEE_ALSO_DUPLICATE: Code = Code::error("APP0030");
 pub(crate) const PHASE_DUPLICATE: Code = Code::error("APP0031");
 /// A command lists a summary metric twice.
 pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
+/// A command gives a progress unit to a phase it does not list.
+pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -417,6 +419,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SUMMARY_DUPLICATE,
         summary: "command lists a summary metric twice",
         explanation: "The `summary_metrics` list of a command holds the same metric name more than once. List each name once. Severity: error.",
+    },
+    CodeInfo {
+        code: PROGRESS_UNKNOWN_PHASE,
+        summary: "progress unit for a phase the command does not list",
+        explanation: "The `progress` list of a command gives a unit to a phase that is in neither `phases` nor `optional_phases`, or gives one phase two units. Name a listed phase once. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

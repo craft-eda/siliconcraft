@@ -61,6 +61,29 @@ impl Command<Ctx> for Loop {
     }
 }
 
+/// Opens the phase `p`, which names the unit `items`, and reports 0 to 4 of 4 in it. It also
+/// charges work units, which are never reported.
+struct Count;
+
+impl Command<Ctx> for Count {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.count", &["p"]).with_progress(&[("p", "items")])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        ctx.env.job.set_total(1000);
+        let _p = ctx.env.live.phase("p");
+        for done in 0..=4 {
+            ctx.env.live.progress(done, 4);
+            ctx.env.job.charge(100)?;
+        }
+        Ok(())
+    }
+}
+
 /// Charges 7 of 20 work units, then waits twice on a barrier.
 struct Block(Arc<Barrier>);
 
@@ -160,6 +183,12 @@ impl Collect {
                 LiveEvent::Metric(m) => {
                     format!("{}@{}={}:{}", m.name, m.iter.unwrap(), m.value, m.step)
                 }
+                LiveEvent::Progress {
+                    step,
+                    unit,
+                    done,
+                    total,
+                } => format!("{done}/{total} {unit}:{step}"),
             })
             .collect()
     }
@@ -168,6 +197,7 @@ impl Collect {
 fn registry() -> Arc<sc_app::Registry> {
     registry_with(|r| {
         r.add(Box::new(Loop));
+        r.add(Box::new(Count));
         r.add(Box::new(Tasks));
         r.add(Box::new(Rogue));
     })
@@ -827,5 +857,40 @@ fn the_timer_phase_opens_only_with_timing_driven_placement() {
     assert_eq!(
         opened(&timed, "global"),
         ["model", "timer", "density", "global", "commit"]
+    );
+}
+
+#[test]
+fn progress_goes_live_in_its_unit_and_never_reaches_the_record() {
+    let live = Arc::new(Collect::default());
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_live(live.clone());
+    let text = flow_of(&[("s1", "t.count", "")]);
+    let r = s
+        .run_flow(
+            &flow(&text),
+            &opts(),
+            &mut [Box::new(MemorySink::default())],
+        )
+        .unwrap();
+    assert!(r.ok, "{:?}", r.steps);
+    assert_eq!(
+        live.text(),
+        [
+            "begin s1 t.count",
+            "+s1:p",
+            "0/4 items:s1",
+            "1/4 items:s1",
+            "2/4 items:s1",
+            "3/4 items:s1",
+            "4/4 items:s1",
+            "-s1:p",
+        ],
+        "work units (1000) never appear"
+    );
+    assert!(
+        record_flow(&text, true, 1) == record_flow(&text, false, 1),
+        "the record differs with a listener"
     );
 }

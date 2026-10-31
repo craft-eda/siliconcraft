@@ -639,7 +639,12 @@ fn a_mixed_size_run_opens_its_phases_in_order() {
         seen.clone(),
         "gp".into(),
         &["density", "global", "mlg", "filler", "cgp"],
-    );
+    )
+    .with_units(&[
+        ("global", "iterations"),
+        ("filler", "iterations"),
+        ("cgp", "iterations"),
+    ]);
     global(&m, Init::Center, &GlobalKnobs::default(), None, &mut e).unwrap();
     assert_eq!(
         *seen.0.lock().unwrap(),

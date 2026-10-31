@@ -156,6 +156,11 @@ pub struct CommandMeta {
     /// are allowed to `Live::phase` like the others, but the terminal view shows one only
     /// once it opens. A name in both lists, or twice, is refused (`APP0031`).
     pub optional_phases: &'static [&'static str],
+    /// The unit of the progress a phase reports with `Live::progress`, as `(phase, unit)`:
+    /// `("map", "modules")`. A phase that is not listed here reports none, and the terminal
+    /// view draws no bar for it. The phase must be in `phases` or `optional_phases`
+    /// (`APP0033`).
+    pub progress: &'static [(&'static str, &'static str)],
     /// The metrics shown on the result line of a step and in the status line, in order. A
     /// name twice is refused (`APP0032`).
     pub summary_metrics: &'static [&'static str],
@@ -207,6 +212,7 @@ impl CommandMeta {
             invalidates: &[],
             phases: &[],
             optional_phases: &[],
+            progress: &[],
             summary_metrics: &[],
         }
     }
@@ -287,6 +293,16 @@ impl CommandMeta {
     #[must_use]
     pub const fn with_optional_phases(mut self, phases: &'static [&'static str]) -> Self {
         self.optional_phases = phases;
+        self
+    }
+
+    /// Sets the progress units of the phases. See [`CommandMeta::progress`].
+    #[must_use]
+    pub const fn with_progress(
+        mut self,
+        progress: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.progress = progress;
         self
     }
 

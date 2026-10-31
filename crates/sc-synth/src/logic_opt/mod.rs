@@ -150,6 +150,23 @@ pub fn logic_opt(
     lib: &MatchLib,
     opts: &LogicOptOpts,
 ) -> Result<OptReport, Vec<Diagnostic>> {
+    logic_opt_with(ir, env, lib, opts, &|_, _| {})
+}
+
+/// [`logic_opt`] that calls `progress(jobs run, jobs)` before the first job and after each
+/// chunk of jobs, from the calling thread. The jobs run in chunks of at least 32 (and one
+/// hundredth of all), each in parallel and in job order, so the result is the same as for
+/// [`logic_opt`] and does not depend on `progress`.
+///
+/// # Errors
+/// The errors of [`logic_opt`].
+pub fn logic_opt_with(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    progress: &dyn Fn(u64, u64),
+) -> Result<OptReport, Vec<Diagnostic>> {
     let prices = Prices::of(lib).map_err(|d| vec![d])?;
     if opts.recipes == 0 {
         return Ok(OptReport::default());
@@ -175,10 +192,20 @@ pub fn logic_opt(
     let results = {
         let _s = tracing::info_span!("run_jobs", jobs = list.len()).entered();
         let parent = tracing::Span::current();
-        try_map(&list, |i, (name, spec)| {
-            run_job(shared, env, prices, opts, i, name, spec, &parent)
-        })
-        .map_err(|d| vec![d])?
+        let total = n64(list.len());
+        let chunk = (list.len() / 100).max(32);
+        let mut results = Vec::with_capacity(list.len());
+        progress(0, total);
+        for (c, part) in list.chunks(chunk).enumerate() {
+            let base = c * chunk;
+            let mut got = try_map(part, |i, (name, spec)| {
+                run_job(shared, env, prices, opts, base + i, name, spec, &parent)
+            })
+            .map_err(|d| vec![d])?;
+            results.append(&mut got);
+            progress(n64(results.len()), total);
+        }
+        results
     };
     let mut report = OptReport::default();
     let splice_span = tracing::info_span!("splice_all", jobs = list.len()).entered();

@@ -179,7 +179,9 @@ fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>)
     ] {
         if let Some(l) = &listener {
             let phases = reg.command(id).unwrap().meta().phases;
-            c.env.live = Live::new(l.clone(), id.to_owned(), phases);
+            c.env.live = Live::new(l.clone(), id.to_owned(), phases)
+                .with_optional(reg.command(id).unwrap().meta().optional_phases)
+                .with_units(reg.command(id).unwrap().meta().progress);
             c.env.events.set_live(c.env.live.clone());
             id.clone_into(&mut c.env.step);
         }
@@ -388,7 +390,8 @@ fn synth_steps_send_their_summaries_and_phases() {
     let r = rig();
     let live = Arc::new(Collect::default());
     let mut c = flow_live(&reg, &r, Some(live.clone()));
-    c.env.live = Live::new(live.clone(), "synth.check".to_owned(), &[]);
+    c.env.live = Live::new(live.clone(), "synth.check".to_owned(), &["check"])
+        .with_units(&[("check", "modules")]);
     c.env.events.set_live(c.env.live.clone());
     c.env.step = "synth.check".to_owned();
     call(&reg, &mut c, "synth.check", json!({})).unwrap();

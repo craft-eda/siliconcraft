@@ -168,16 +168,17 @@ fn units(n: u64) -> f64 {
 }
 
 fn progress_spans(r: &RunningStep) -> Vec<Span<'static>> {
-    let Some(p) = r.progress else {
+    let Some(p) = &r.progress else {
         return Vec::new();
     };
+    // Only progress in a named unit is drawn: `12 / 40 modules`. Job work units never are.
     let mut text = format!("{SEP}{}", bar(p.done, p.total, BAR_WIDTH));
     text.push(' ');
     text.push_str(&fmt_value(units(p.done)));
-    if p.total > 0 {
-        text.push_str(" / ");
-        text.push_str(&fmt_value(units(p.total)));
-    }
+    text.push_str(" / ");
+    text.push_str(&fmt_value(units(p.total)));
+    text.push(' ');
+    text.push_str(&clean(&p.unit));
     vec![Span::raw(text)]
 }
 
@@ -696,7 +697,6 @@ mod tests {
     use sc_api::live::LiveEvent;
     use sc_app::Registry;
     use sc_kernel::Ctx;
-    use sc_kernel::job::Progress;
     use schemars::JsonSchema;
     use serde::Deserialize;
 
@@ -774,12 +774,14 @@ mod tests {
         v.live(&phase("init", true), 0);
         v.live(&phase("init", false), 400);
         v.live(&phase("solve", true), 400);
-        v.work(
-            "place.global",
-            Progress {
+        v.live(
+            &LiveEvent::Progress {
+                step: "place.global".into(),
+                unit: "iterations".into(),
                 done: 412,
                 total: 600,
             },
+            450,
         );
         v.live(&metric(None, "timing.wns.setup", -13.98), 500);
         v.live(&metric(None, "timing.tns.setup", -2104.0), 500);
@@ -1096,6 +1098,33 @@ mod tests {
         assert_eq!(Motion::from_env_value(Some("1")), Motion::Reduced);
         assert_eq!(Motion::from_env_value(Some("0")), Motion::Full);
         assert_eq!(Motion::from_env_value(None), Motion::Full);
+    }
+
+    #[test]
+    fn the_bar_shows_done_total_and_its_unit() {
+        let v = placing();
+        let area = Rect::new(0, 0, 112, 5);
+        let t = text(&render(area, |f| {
+            draw_live(f, area, &v, 42_000, Motion::Reduced);
+        }));
+        assert!(t.contains("412 / 600 iterations"), "{t}");
+        assert!(t.contains('\u{2588}') && t.contains('\u{2591}'), "{t}");
+    }
+
+    #[test]
+    fn no_unit_no_bar() {
+        // The same step with no named progress: the dot and the elapsed time only.
+        let mut v = view();
+        v.plan(9);
+        v.live(&lbegin(), 0);
+        v.live(&phase("solve", true), 400);
+        assert!(v.running().unwrap().progress.is_none());
+        let area = Rect::new(0, 0, 112, 5);
+        let t = text(&render(area, |f| {
+            draw_live(f, area, &v, 42_000, Motion::Reduced);
+        }));
+        assert!(!t.contains('\u{2588}') && !t.contains('\u{2591}'), "{t}");
+        assert!(!t.contains(" / "), "{t}");
     }
 
     #[test]

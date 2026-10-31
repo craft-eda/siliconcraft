@@ -52,8 +52,30 @@ pub fn check_golden(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_with(golden, design, libs, lib, datapath, opts, job, &|_, _| {})
+}
+
+/// [`check_golden`] that calls `progress(modules compared, modules)` before the first module
+/// and after each one, in order. The result does not depend on `progress`.
+///
+/// # Errors
+/// The errors of [`check_golden`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden plus the progress callback"
+)]
+pub fn check_golden_with(
+    golden: &WordIr,
+    design: &Design,
+    libs: &LibSet,
+    lib: &MatchLib,
+    datapath: DatapathKnobs,
+    opts: &CheckOpts,
+    job: &Job,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Checked, Vec<Diagnostic>> {
     let lowered = lower(golden, libs, lib, &LowerOpts { datapath })?;
-    let c = compare_netlist(&lowered.bit, design, opts, job, Pass::Check)?;
+    let c = compare_netlist(&lowered.bit, design, opts, job, Pass::Check, progress)?;
     Ok(Checked {
         modules: c.modules,
         registers: c.registers,

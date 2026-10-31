@@ -385,6 +385,10 @@ pub(crate) fn descend(
         env.events.metric(Some(it), &names[1], tau);
         env.events.metric(Some(it), &names[2], lambda);
         env.events.metric(Some(it), &names[3], f64::from(tries));
+        env.live.progress(
+            u64::from(it),
+            u64::try_from(phase.max_iters).unwrap_or(u64::MAX),
+        );
         if tau <= phase.stop {
             break;
         }

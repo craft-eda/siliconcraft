@@ -153,6 +153,11 @@ params = { init = "center" }
         .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0502", "PLC0503", "PLC0504", "PLC0801", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
         .with_optional_phases(&["timer", "mlg", "filler", "cgp"])
+        .with_progress(&[
+            ("global", "iterations"),
+            ("filler", "iterations"),
+            ("cgp", "iterations"),
+        ])
         .with_summary(&["place.hpwl.dbu", "place.global.overflow"])
         .with_undoable(true)
         .with_cancellable(true)

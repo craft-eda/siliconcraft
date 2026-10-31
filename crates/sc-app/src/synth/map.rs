@@ -15,7 +15,8 @@ use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0506, SYN0507};
 use sc_synth::{
-    DontUse, HierKnobs, MapKnobs, MapOpts, MatchLib, SynthKnobs, check_netlist, map_design,
+    DontUse, HierKnobs, MapKnobs, MapOpts, MatchLib, SynthKnobs, check_netlist_with,
+    map_design_with,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,7 @@ command = "synth.map"
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["map", "check"])
+        .with_progress(&[("map", "modules"), ("check", "modules")])
         .with_summary(&["synth.map.area_um2", "synth.map.instances"])
         .with_facts(
             contract("synth.map").requires,
@@ -167,6 +169,10 @@ command = "synth.map"
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one command: knobs, map, check, commit"
+    )]
     fn run(&self, ctx: &mut Ctx, _: MapParams) -> Result<Mapping, Diagnostic> {
         let map = MapKnobs::from_values(&ctx.env.knobs)?;
         let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
@@ -209,7 +215,9 @@ command = "synth.map"
         };
         let mut t = ctx.db.begin();
         let mapping = ctx.env.live.phase("map");
-        let mapped = match map_design(bit, &lib, libs, &opts, &mut t) {
+        let mapped = match map_design_with(bit, &lib, libs, &opts, &mut t, &|d, n| {
+            ctx.env.live.progress(d, n);
+        }) {
             Ok(m) => m,
             Err(diags) => {
                 drop(t);
@@ -234,7 +242,9 @@ command = "synth.map"
                 drop(t);
                 return Err(e);
             }
-            if let Err(diags) = check_netlist(bit, t.design(), &opts, &ctx.env.job) {
+            if let Err(diags) = check_netlist_with(bit, t.design(), &opts, &ctx.env.job, &|d, n| {
+                ctx.env.live.progress(d, n);
+            }) {
                 drop(t);
                 // The notes of the mapping (`SYN0513`) are not lost with the netlist.
                 for note in mapped.notes {

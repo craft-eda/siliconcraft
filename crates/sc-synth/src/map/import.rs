@@ -1469,7 +1469,22 @@ pub fn check_netlist(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<(), Vec<Diagnostic>> {
-    compare_netlist(gold, design, opts, job, Pass::Map).map(|_| ())
+    check_netlist_with(gold, design, opts, job, &|_, _| {})
+}
+
+/// [`check_netlist`] that calls `progress(modules compared, modules)` before the first module
+/// and after each one, in order. The result does not depend on `progress`.
+///
+/// # Errors
+/// The errors of [`check_netlist`].
+pub fn check_netlist_with(
+    gold: &BitIr,
+    design: &Design,
+    opts: &CheckOpts,
+    job: &Job,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), Vec<Diagnostic>> {
+    compare_netlist(gold, design, opts, job, Pass::Map, progress).map(|_| ())
 }
 
 /// The command that asks for the comparison. It names the pass in a message and decides what
@@ -1738,6 +1753,7 @@ pub(crate) fn compare_netlist(
     opts: &CheckOpts,
     job: &Job,
     pass: Pass,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<Compared, Vec<Diagnostic>> {
     let pname = pass.name();
     let mut done = Compared::default();
@@ -1806,7 +1822,10 @@ pub(crate) fn compare_netlist(
             }
         }
     }
-    for gm in gold.modules() {
+    let gold_modules = gold.modules();
+    let total = u64::try_from(gold_modules.len()).unwrap_or(u64::MAX);
+    for (n, gm) in gold_modules.into_iter().enumerate() {
+        progress(u64::try_from(n).unwrap_or(u64::MAX), total);
         let name = gold.module_name(gm).to_owned();
         let im = by_name.get(&name).copied();
         let mut ctx = Side {
@@ -1827,6 +1846,7 @@ pub(crate) fn compare_netlist(
             Err(e) => failures.extend(e),
         }
     }
+    progress(total, total);
     if !undecided.is_empty() || !failures.is_empty() {
         // The warnings first, then every failure, then the error for the undecided outputs.
         let n = undecided.len();

@@ -62,6 +62,16 @@ fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
             ));
         }
     }
+    for (i, (phase, _)) in meta.progress.iter().enumerate() {
+        if !all.contains(phase) || meta.progress[..i].iter().any(|(p, _)| p == phase) {
+            return Some(err(
+                codes::PROGRESS_UNKNOWN_PHASE,
+                format!(
+                    "command `{id}` gives phase `{phase}` a progress unit, but does not list it once"
+                ),
+            ));
+        }
+    }
     for (i, name) in meta.summary_metrics.iter().enumerate() {
         if meta.summary_metrics[..i].contains(name) {
             return Some(err(
@@ -919,6 +929,25 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    #[test]
+    fn a_progress_unit_needs_a_listed_phase_app0033() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init"];
+        ok.optional_phases = &["solve"];
+        ok.progress = &[("init", "modules"), ("solve", "iterations")];
+        assert!(with(vec![ok]).is_ok());
+        let mut unknown = meta("a.b");
+        unknown.phases = &["init"];
+        unknown.progress = &[("other", "modules")];
+        let e = with(vec![unknown]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0033");
+        assert!(e.message.contains("`other`"), "{}", e.message);
+        let mut twice = meta("a.b");
+        twice.phases = &["init"];
+        twice.progress = &[("init", "modules"), ("init", "nodes")];
+        assert_eq!(with(vec![twice]).err().unwrap().code().as_str(), "APP0033");
     }
 
     #[test]

@@ -24,7 +24,6 @@ use sc_api::live::LiveEvent;
 use sc_app::Registry;
 use sc_app::codes::NO_TERMINAL;
 use sc_app::sink::live::LiveLine;
-use sc_kernel::job::Progress;
 
 use crate::plain::history_text;
 use crate::tui::{
@@ -121,9 +120,8 @@ impl<'a> Follower<'a> {
                 }
                 self.view.live(&event, t_ms);
             }
-            LiveLine::Work {
-                step, done, total, ..
-            } => self.view.work(&step, Progress { done, total }),
+            // Job work units stay in the file for other readers; the view never draws them.
+            LiveLine::Work { .. } => {}
             LiveLine::StepEnd { t_ms, step } => {
                 if self.live_ended.len() >= MAX_ENDED {
                     self.live_ended.clear();
@@ -465,7 +463,7 @@ mod tests {
         assert_eq!(r.phases.len(), 1);
         assert_eq!(r.phases[0].path, ["solve"]);
         assert_eq!(r.phases[0].state, PhaseState::Running);
-        assert_eq!(r.progress, Some(Progress { done: 3, total: 10 }));
+        assert_eq!(r.progress, None, "job work units are never drawn");
         assert_eq!(f.skipped, 0);
     }
 

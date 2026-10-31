@@ -30,6 +30,17 @@ pub enum LiveEvent {
         /// True at the start, false at the end.
         begin: bool,
     },
+    /// How far a phase of a step has come, in the unit its meta names.
+    Progress {
+        /// The step path.
+        step: String,
+        /// The unit, for example `modules`.
+        unit: String,
+        /// The work done, in `unit`.
+        done: u64,
+        /// The work in all, in `unit`; more than zero.
+        total: u64,
+    },
     /// A copy of a metric, sent when it is recorded.
     Metric(Metric),
 }
@@ -45,6 +56,9 @@ struct Inner {
     step: String,
     phases: &'static [&'static str],
     optional: &'static [&'static str],
+    units: &'static [(&'static str, &'static str)],
+    /// The unit and the done count of the last progress event sent.
+    sent: Mutex<(&'static str, u64)>,
     open: Mutex<Vec<&'static str>>,
 }
 
@@ -99,6 +113,8 @@ impl Live {
                 step,
                 phases,
                 optional: &[],
+                units: &[],
+                sent: Mutex::new(("", 0)),
                 open: Mutex::new(Vec::new()),
             })),
         }
@@ -112,6 +128,61 @@ impl Live {
             i.optional = optional;
         }
         self
+    }
+
+    /// The same handle, before it is cloned, that knows the progress units of the phases
+    /// (see `CommandMeta::progress`).
+    #[must_use]
+    pub fn with_units(mut self, units: &'static [(&'static str, &'static str)]) -> Live {
+        if let Some(i) = self.inner.as_mut().and_then(Arc::get_mut) {
+            i.units = units;
+        }
+        self
+    }
+
+    /// Reports that `done` of `total` are finished in the innermost open phase, in the unit
+    /// its meta names. Call it at serial points only. Nothing is sent for a `total` of zero,
+    /// and small steps are not sent: only the first call of a phase, every one percent and
+    /// the end.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if the handle has a phase list and the innermost open phase has no
+    /// unit in the meta (or no phase is open).
+    pub fn progress(&self, done: u64, total: u64) {
+        let Some(inner) = &self.inner else { return };
+        let phase = inner
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .copied();
+        let unit = phase.and_then(|p| inner.units.iter().find(|(n, _)| *n == p).map(|u| u.1));
+        debug_assert!(
+            unit.is_some() || (inner.phases.is_empty() && inner.optional.is_empty()),
+            "progress outside a phase with a unit in the meta of the command of step `{}`",
+            inner.step
+        );
+        let Some(unit) = unit else { return };
+        if inner.listener.is_none() || total == 0 {
+            return;
+        }
+        let done = done.min(total);
+        {
+            let mut sent = inner.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = sent.0 != unit;
+            let step = (total / 100).max(1);
+            if !first && done != total && done < sent.1.saturating_add(step) {
+                return;
+            }
+            *sent = (unit, done);
+        }
+        inner.send(&LiveEvent::Progress {
+            step: inner.step.clone(),
+            unit: unit.to_owned(),
+            done,
+            total,
+        });
     }
 
     /// A handle with no listener and no phase list; every call does nothing.
@@ -155,6 +226,7 @@ impl Live {
                 Vec::new()
             }
         };
+        *inner.sent.lock().unwrap_or_else(PoisonError::into_inner) = ("", 0);
         if inner.listener.is_some() {
             inner.send(&LiveEvent::Phase {
                 step: inner.step.clone(),
@@ -393,6 +465,57 @@ mod tests {
         assert!(!l.is_listened());
         let _ok = l.phase("a");
         let _g = l.phase("zzz");
+    }
+
+    #[test]
+    fn progress_is_sent_in_the_unit_of_the_phase_and_thinned() {
+        let s = Arc::new(Sink::default());
+        let l = Live::new(s.clone(), "s1".into(), PHASES).with_units(&[("a", "modules")]);
+        let _a = l.phase("a");
+        for done in 0..=1000 {
+            l.progress(done, 1000);
+        }
+        let got: Vec<(u64, u64)> =
+            s.0.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    LiveEvent::Progress {
+                        unit, done, total, ..
+                    } => {
+                        assert_eq!(unit, "modules");
+                        Some((*done, *total))
+                    }
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(got.first(), Some(&(0, 1000)));
+        assert_eq!(got.last(), Some(&(1000, 1000)));
+        assert!(got.len() <= 102, "{}", got.len());
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn progress_with_a_zero_total_sends_nothing() {
+        let s = Arc::new(Sink::default());
+        let l = Live::new(s.clone(), "s1".into(), PHASES).with_units(&[("a", "modules")]);
+        let _a = l.phase("a");
+        l.progress(0, 0);
+        assert!(
+            !s.0.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, LiveEvent::Progress { .. }))
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "progress outside a phase with a unit")]
+    fn progress_in_a_phase_without_a_unit_panics_in_debug() {
+        let l = Live::unlistened("s1".into(), PHASES).with_units(&[("b", "modules")]);
+        let _a = l.phase("a");
+        l.progress(1, 2);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
-use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, logic_opt};
+use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, logic_opt_with};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -171,6 +171,7 @@ command = "synth.logic_opt"
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["optimise", "verify"])
+        .with_progress(&[("optimise", "jobs")])
         .with_summary(&["synth.logic_opt.aig_ands_after", "synth.logic_opt.area_after_um2"])
         .with_facts(
             contract("synth.logic_opt").requires,
@@ -218,7 +219,9 @@ command = "synth.logic_opt"
         let mut work = bit.clone();
         let result = {
             let wenv = WorkerEnv::of(&ctx.env)?;
-            logic_opt(&mut work, &wenv, &lib, &opts)
+            logic_opt_with(&mut work, &wenv, &lib, &opts, &|d, n| {
+                ctx.env.live.progress(d, n);
+            })
         };
         let report = match result {
             Ok(r) => r,

@@ -391,7 +391,6 @@ impl App {
         if !running || self.last_sample.as_ref() == Some(&(step.clone(), p)) {
             return;
         }
-        self.view.work(&step, p);
         if let Some(w) = &self.live {
             w.sample(&step, p);
         }

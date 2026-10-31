@@ -1,8 +1,8 @@
 //! The view model: what a run looks like so far, with no terminal code.
 //!
 //! The terminal UI, plain output and `sc watch` all read this. Feed it the records of the
-//! run ([`View::record`]), the live events ([`View::live`]) and the job progress
-//! ([`View::work`]); read the live area ([`View::running`]), the status line
+//! run ([`View::record`]) and the live events ([`View::live`], with progress in a named
+//! unit); read the live area ([`View::running`]), the status line
 //! ([`View::status`]) and the finished rows ([`View::take_history`]).
 //!
 //! Diagnostics come from the record only, so each is printed once. Every collection is
@@ -14,7 +14,6 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
 use sc_api::live::LiveEvent;
 use sc_app::Registry;
-use sc_kernel::job::Progress;
 
 /// The most rows waiting in the history. Later diagnostics are dropped and counted in
 /// [`View::diags_dropped`].
@@ -99,6 +98,17 @@ pub struct IterRow {
     pub values: Vec<(String, f64)>,
 }
 
+/// Progress in a named unit (`12 / 40 modules`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedProgress {
+    /// The unit.
+    pub unit: String,
+    /// The work done.
+    pub done: u64,
+    /// The work in all; more than zero.
+    pub total: u64,
+}
+
 /// The step that runs now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunningStep {
@@ -112,8 +122,9 @@ pub struct RunningStep {
     pub phases: Vec<PhaseRow>,
     /// The last [`MAX_ITERS`] iterations.
     pub iterations: VecDeque<IterRow>,
-    /// The latest job progress, if any.
-    pub progress: Option<Progress>,
+    /// The progress of the running phase in the unit its command names, if it reported any.
+    /// Work units of the job are never shown.
+    pub progress: Option<NamedProgress>,
     /// Phase rows not kept because [`MAX_PHASES`] was reached.
     pub phases_dropped: u64,
 }
@@ -269,6 +280,23 @@ impl View {
                     self.phase(path, *begin, t_ms);
                 }
             }
+            LiveEvent::Progress {
+                step,
+                unit,
+                done,
+                total,
+            } => {
+                if let Some(r) = &mut self.running
+                    && r.step == clip(step)
+                    && *total > 0
+                {
+                    r.progress = Some(NamedProgress {
+                        unit: clip(unit),
+                        done: (*done).min(*total),
+                        total: *total,
+                    });
+                }
+            }
             LiveEvent::Metric(m) => {
                 let Some((s, st)) = &mut self.cur else { return };
                 let step = clip(&m.step);
@@ -305,15 +333,6 @@ impl View {
                 }
                 self.refresh_status(t_ms);
             }
-        }
-    }
-
-    /// Takes the job progress of `step`. Ignored if that step does not run.
-    pub fn work(&mut self, step: &str, p: Progress) {
-        if let Some(r) = &mut self.running
-            && r.step == clip(step)
-        {
-            r.progress = Some(p);
         }
     }
 
@@ -425,6 +444,8 @@ impl View {
 
     fn phase(&mut self, path: &[String], begin: bool, t_ms: u64) {
         let Some(r) = &mut self.running else { return };
+        // The progress belongs to the phase that reported it.
+        r.progress = None;
         let path: Vec<String> = path.iter().take(MAX_PHASE_DEPTH).map(|p| clip(p)).collect();
         if path.is_empty() {
             return;
@@ -962,12 +983,29 @@ mod tests {
         v.header("b1", "run", 4);
         v.typed(&"x".repeat(1000));
         v.live(&lbegin("s1"), 0);
-        v.work("s1", Progress { done: 3, total: 9 });
-        v.work("other", Progress { done: 1, total: 1 });
+        let progress = |step: &str, done, total| LiveEvent::Progress {
+            step: step.to_owned(),
+            unit: "modules".to_owned(),
+            done,
+            total,
+        };
+        v.live(&phase("s1", &["init"], true), 1);
+        v.live(&progress("s1", 3, 9), 2);
+        v.live(&progress("other", 1, 1), 2);
         assert_eq!(
             v.running().unwrap().progress,
-            Some(Progress { done: 3, total: 9 })
+            Some(NamedProgress {
+                unit: "modules".to_owned(),
+                done: 3,
+                total: 9
+            })
         );
+        v.live(&progress("s1", 20, 9), 3);
+        assert_eq!(v.running().unwrap().progress.as_ref().unwrap().done, 9);
+        v.live(&progress("s1", 1, 0), 3);
+        assert_eq!(v.running().unwrap().progress.as_ref().unwrap().total, 9);
+        v.live(&phase("s1", &["init"], false), 4);
+        assert_eq!(v.running().unwrap().progress, None, "a phase end clears it");
         let h = v.take_history();
         assert!(matches!(&h[0], HistoryItem::Header { threads: 4, .. }));
         assert!(matches!(&h[1], HistoryItem::Typed(t) if t.chars().count() == MAX_TEXT + 3));

@@ -14,7 +14,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 ## Invariants
 
-- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0032` and is not registered.
+- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0033` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files, nested ones included (`param_path.rs` reads the field paths). Not the tool version.
 - `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
 - Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0605`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0307` (`APP0302` is the note without it); another build is `APP0605` (`APP0603` is the note).
