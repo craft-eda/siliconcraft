@@ -686,12 +686,17 @@ impl<'a> Cx<'_, 'a, '_> {
     }
 
     fn const_sig(&mut self, bits: Vec<Bit4>) -> SigId {
-        if let Some(s) = self.consts.get(&bits) {
+        // A constant with an x bit is a free value on the implementation side: each
+        // occurrence is its own node, so two readers do not get one shared value.
+        let shareable = !bits.contains(&Bit4::X);
+        if shareable && let Some(s) = self.consts.get(&bits) {
             return *s;
         }
         let width = u32::try_from(bits.len()).unwrap_or(u32::MAX);
         let s = self.node(Op::Const(Bits4::new(bits.clone())), Vec::new(), width);
-        self.consts.insert(bits, s);
+        if shareable {
+            self.consts.insert(bits, s);
+        }
         s
     }
 

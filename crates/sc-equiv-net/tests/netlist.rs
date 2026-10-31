@@ -560,9 +560,34 @@ fn ibex_netlist() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+/// (cells, flops, clock gates, module instances) of one module.
+type Row = (u64, u64, u64, Vec<String>);
+fn expand(
+    name: &str,
+    rows: &HashMap<String, Row>,
+    memo: &mut HashMap<String, (u64, u64, u64)>,
+) -> (u64, u64, u64) {
+    if let Some(t) = memo.get(name) {
+        return *t;
+    }
+    let (c, f, g, kids) = &rows[name];
+    let mut t = (*c, *f, *g);
+    for k in kids {
+        let kt = expand(k, rows, memo);
+        t = (t.0 + kt.0, t.1 + kt.1, t.2 + kt.2);
+    }
+    memo.insert(name.to_owned(), t);
+    t
+}
+
 #[test]
 fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
     let Some(path) = ibex_netlist() else {
+        assert!(
+            std::env::var_os("SC_REQUIRE_IBEX_NETLIST").is_none(),
+            "SC_REQUIRE_IBEX_NETLIST is set but there is no ibex-small netlist \
+             (out/designs/ibex-small/netlist.v or SC_IBEX_NETLIST)"
+        );
         eprintln!("skipped: no ibex-small netlist (out/designs/ibex-small/netlist.v)");
         return;
     };
@@ -651,6 +676,61 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         cg += mm.clock_gates.len();
         subs += got_subs;
     }
+    // The totals of the design below the top, every instance counted (a module instantiated N
+    // times counts N times: the semantics of `synth_area::design_totals`). Once from the
+    // parse model and the Liberty cells, once from the mapped model; the two must agree on
+    // cells, flops and clock gates. Pinned: these three expanded numbers, not the per-file
+    // module counts.
+    let mut parse_rows: HashMap<String, Row> = HashMap::new();
+    for n in &reach {
+        let vm = by_name[n];
+        let kids: Vec<String> = vm
+            .insts
+            .iter()
+            .filter(|i| by_name.contains_key(i.master.value.as_str()))
+            .map(|i| i.master.value.clone())
+            .collect();
+        let own = |set: &HashSet<&str>| {
+            vm.insts
+                .iter()
+                .filter(|i| set.contains(i.master.value.as_str()))
+                .count() as u64
+        };
+        let cells = (vm.insts.len() - kids.len()) as u64;
+        parse_rows.insert((*n).to_owned(), (cells, own(&flops), own(&gates), kids));
+    }
+    let mut model_rows: HashMap<String, Row> = HashMap::new();
+    for mm in &model.modules {
+        let kids: Vec<String> = mm
+            .insts
+            .iter()
+            .filter_map(|i| match i.target {
+                InstTarget::Module(id) => Some(model.modules[id.index()].name.clone()),
+                InstTarget::Cell(_) => None,
+            })
+            .collect();
+        let cells = mm
+            .insts
+            .iter()
+            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+            .count() as u64;
+        let f = mm
+            .insts
+            .iter()
+            .filter(|i| matches!(&i.target, InstTarget::Cell(c) if flops.contains(&*c.name)))
+            .count() as u64;
+        model_rows.insert(
+            mm.name.clone(),
+            (cells, f, mm.clock_gates.len() as u64, kids),
+        );
+    }
+    let expanded_parse = expand(top, &parse_rows, &mut HashMap::new());
+    let expanded_model = expand(top, &model_rows, &mut HashMap::new());
+    assert_eq!(
+        expanded_model, expanded_parse,
+        "expanded (cells, flops, clock gates)"
+    );
+    eprintln!("expanded (cells, flops, clock gates): {expanded_model:?}");
     eprintln!(
         "{} modules, {cells} cell instances ({ff} flops, {cg} clock gates), {subs} module instances",
         model.modules.len()
@@ -681,4 +761,45 @@ fn bits_of_one_bus_may_feed_each_other_but_an_alias_loop_is_refused() {
         "t",
     ));
     assert!(c.contains(&"EQV0303".to_owned()), "{c:?}");
+}
+
+#[test]
+fn a_ring_through_a_three_state_enable_is_a_loop() {
+    // Z drives the inverter that drives TE_B: the output reads its own enable.
+    let src = "module t (a, y); input a; output y; wire n;
+        sky130_fd_sc_hd__ebufn_1 u (.A(a), .TE_B(n), .Z(y));
+        sky130_fd_sc_hd__inv_1 v (.A(y), .Y(n)); endmodule";
+    let c = codes(map(src, "t"));
+    assert!(c.contains(&"EQV0303".to_owned()), "{c:?}");
+    // The table lists the enable among the dependencies of Z.
+    let t = lib().deps.target("sky130_fd_sc_hd__ebufn_1");
+    let mut z = t.deps.unwrap()["Z"].clone();
+    z.sort();
+    assert_eq!(z, ["A", "TE_B"]);
+}
+
+#[test]
+fn every_x_literal_is_its_own_free_value() {
+    let src = "module t (y); output y;
+        sky130_fd_sc_hd__xor2_1 u (.A(1'bx), .B(1'bx), .X(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let conns = &t.insts[0].conns;
+    let sig = |p: &str| conns.iter().find(|c| c.port == p).unwrap().sig;
+    assert_ne!(sig("A"), sig("B"));
+    // Two different Const nodes, each x.
+    let is_x = |s: SigId| {
+        t.nodes
+            .iter()
+            .filter(|n| n.out == s)
+            .all(|n| matches!(&n.op, Op::Const(b) if b.bits() == [Bit4::X]))
+    };
+    assert!(is_x(sig("A")) && is_x(sig("B")));
+    // Constants without an x are still shared.
+    let src = "module t (y, z); output y, z;
+        sky130_fd_sc_hd__inv_1 u (.A(1'b0), .Y(y));
+        sky130_fd_sc_hd__inv_1 w (.A(1'b0), .Y(z)); endmodule";
+    let m = map(src, "t").unwrap();
+    let c = &m.modules[0].insts;
+    assert_eq!(c[0].conns[0].sig, c[1].conns[0].sig);
 }

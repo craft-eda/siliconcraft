@@ -8,7 +8,8 @@
 //!
 //! An output pin with a `function` reads the input pins that the function names. A name that
 //! is the state variable of an `ff` group is a registered value and reads nothing in the same
-//! step. Every other case reads every input, which only adds edges: a pin without a
+//! step. The variables of a `three_state` attribute count as inputs of the pin. Every other case
+//! reads every input, which only adds edges: a pin without a
 //! `function`, a function that does not parse, a name that is no pin, the state variable of a
 //! `latch` group (it is transparent), a cell with a bus.
 //!
@@ -80,9 +81,18 @@ fn target_of(cell: &Cell) -> CellTarget {
         };
         let mut vars = Vec::new();
         collect(&e, &mut vars);
+        // The enable of a three-state output decides whether it drives, so the output reads
+        // it as well. An enable that does not parse leaves the pin out (it reads every input).
+        if let Some(t) = &pin.three_state {
+            let Ok(te) = sc_io::liberty::expr::parse(&t.value, t.span, "") else {
+                continue;
+            };
+            collect(&te, &mut vars);
+        }
         let mut reads: Vec<String> = Vec::new();
         let mut known = true;
         for v in vars {
+            let v = v.as_str();
             if inputs.contains(&v) {
                 if !reads.iter().any(|r| r == v) {
                     reads.push(v.to_owned());
@@ -108,12 +118,12 @@ fn target_of(cell: &Cell) -> CellTarget {
 }
 
 /// The variable names of `e`, in tree order. An explicit stack: a function can be deep.
-fn collect<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
+fn collect(e: &Expr, out: &mut Vec<String>) {
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
         match e {
             Expr::Const(_) => {}
-            Expr::Var(v) => out.push(v),
+            Expr::Var(v) => out.push(v.clone()),
             Expr::Not(a) => todo.push(a),
             Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
                 todo.push(a);
