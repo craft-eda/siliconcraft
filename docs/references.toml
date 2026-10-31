@@ -629,6 +629,13 @@ title = "DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis"
 venue = "Design Automation Conference (DAC)"
 year = 2006
 
+[mishchenko06c]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton", "Niklas Een"]
+title = "Improvements to Combinational Equivalence Checking"
+venue = "ICCAD '06, November 5-9, 2006, San Jose, CA"
+year = 2006
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iccad06_cec.pdf"
+
 [mishchenko06b]
 authors = ["Alan Mishchenko", "Robert Brayton"]
 title = "Scalable Logic Synthesis using a Simple Circuit Structure"

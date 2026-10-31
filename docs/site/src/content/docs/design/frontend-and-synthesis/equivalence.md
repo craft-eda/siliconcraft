@@ -79,13 +79,17 @@ flowchart TD
   pair --> sim["Simulate both on the same<br/>random patterns"]
   sim --> cls["Group nodes by value;<br/>candidate pairs from the groups"]
   cls --> sat["SAT on each candidate in topological order;<br/>merge the proven pairs"]
+  sat -- "64 counterexamples" --> split["Simulate them;<br/>split the groups"]
+  split --> sat
   sat --> out["Decide each output pair:<br/>Equal, Differs with an assignment, or Undecided"]
 ```
 
 - **Cut.** Every register, latch and clock gate output, every cell and instance output and every module input is a free input of the cut. The outputs of the cut are the module outputs, every data, clock, enable and control pin of a register or latch, the clock, gate enable and test enable of a clock gate, the inputs of every cell (fixed cells included) and instance, and the enable and data of a tri-state port node. Because registers are cut, a flop without reset is a free input and never 0, which is the refinement rule above: gold starts at x. A set control against a reset control on the same pin differs exactly when a control can be active.
 - **Pairing.** Points are paired by key. A pass that keeps element IDs uses `id_key` (port name and bit, element ID and pin role). Circuits from different passes use `name_key`, which pairs by name. A point without a partner is `CHK0101`; two points with one key are `CHK0104`.
 - **Simulation.** 64 patterns per word, 16 words by default (`check.sim_words`), from SplitMix64 seeded by the caller. Nodes with equal values on all patterns (a node and its complement count as one) are candidate equivalent pairs. A differing output pattern is a counterexample at once.
-- **SAT sweeping** [@kuehlmann02; @mishchenko05]. Candidate pairs of the two circuits are asked in topological order, each under a conflict budget. A proven pair is merged: its equality is added as clauses, so later queries see through it. Cones are encoded when first needed: an AND is 3 clauses and an XOR is 4 [@tseitin68]. Then each output pair is asked. The result is `Equal`, `Differs` (an assignment of every paired input; it replays through the simulator) or `Undecided` when the budget ran out (`CHK0002`). A budget stop is never reported as a difference. Budgets count conflicts, never time.
+- **SAT sweeping** [@kuehlmann02; @mishchenko05; @mishchenko06c]. Candidate pairs of the two circuits are asked in topological order, each under a conflict budget, in one incremental solver under an assumption. Cones are encoded when first needed: an AND is 3 clauses and an XOR is 4 [@tseitin68]. An input of the second circuit is the variable of its pair in the first. A proven pair is merged: its equality is added as clauses, and the node of the second circuit is replaced by its partner, so the cones asked later read the first circuit through it and the merged logic is not encoded again. A pair that the budget does not decide is not merged; it only costs the merge. Then each output pair is asked. The result is `Equal`, `Differs` (an assignment of every paired input; it replays through the simulator) or `Undecided` when the budget ran out (`CHK0002`). A budget stop is never reported as a difference, and an output is `Equal` only when the solver proved it (or both sides are the same variable). Budgets count conflicts, never time.
+- **Counterexamples refine the classes** [@mishchenko06c, section 3.1]. A refuted candidate gives an input assignment. 64 of them are one more word of patterns: both circuits are simulated on it, and the classes split by the new values, so the nodes still to be asked meet a partner that the counterexamples do not separate.
+- **Restarts.** A CNF solver decides and propagates over all its clauses, not only the cone of the query [@mishchenko06c, section 3.3], so with all cones loaded in one solver a call costs the size of the whole check and the sweep is quadratic in the size of a job. The paper restricts the decisions of the solver to the cone of the query. Here the solver is restarted instead (`SatSolver::reset`): when it holds more than 2000 variables and has answered 50 calls since its last restart (measured below), it drops its clauses and the cones are loaded again as they are asked for. The replacements of merged nodes stay, so a cone loaded after a restart is the cone in the merged circuit. A satisfiable answer is always a total model of every loaded clause, so a witness assigns every input of the two cones it asks about; an input that no loaded cone reads is 0.
 - **Deviation from the M2 spec: no induction.** The spec lists induction-based register correspondence (proving register pairs equal by induction over the transition relation). The self-check does not do it. Registers are cut: each register output is a free input and each register pin an output, so a pass that keeps its registers and their names is checked in full. A pass that adds, removes or renames a register leaves points without a partner, and the check refuses it with `CHK0101`.
 
 ### Differential fuzzing
@@ -144,6 +148,45 @@ Crate survey for the self-check (`cargo search` and `cargo info`, 2026-10-29; th
 | `aiger`, `gipsyh-aiger`, `aiger-circuit` | not checked | AIGER readers and writers | File formats only. `sc-bit` has its own AIGER reader and writer. |
 | `xlsynth-g8r` 0.76.0 | Apache-2.0 | XLS IR to gate mapping | Part of another toolchain. Not used. |
 
+Speed of the self-check on the jobs of `synth.logic_opt` (each job as exported against the answer of ABC recipe A, `check_comb` as `synth.logic_opt` calls it: 16 words, 1000 conflicts a call; release build, CPU seconds of the thread, host load average 70 to 210 on 16 threads, so the times are within about 30 %). "One solver" holds every cone of the job and never restarts; "restarted" is the sweep above.
+
+| Job | AND nodes, job and answer | SAT calls, one solver and restarted | CPU s, one solver | CPU s, restarted | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `spi_host.default` `prim_fifo_sync` | 113234, 84722 | 78058, 74335 | 497 | 3.5 | 2640 of 2640 equal in both |
+| `spi_host.default` `prim_fifo_sync__2` | 20870, 12540 | 10034, 8336 | 35.5 | 0.68 | 2092 of 2092 equal in both |
+| `cv32e40p.default` `m18-j18` | 21103, 15966 | 12930, 12894 | 9.1 | 2.7 | 39 of 39 equal in both, with exhausted candidates |
+| `cv32e40p.default` `m22-j21` | 16385, 5240 | 4887, 4166 | 11.7 | 1.4 | 551 of 551 equal in both |
+| `cv32e40p.default` `m9-j9` | 15379, 15122 | 4558, 3417 | 9.7 | 0.34 | 1088 of 1088 equal in both |
+| `ibex.minimal` `m27-j26` | 8955, 8789 | 5871, 4816 | 3.8 | 0.22 | 1056 of 1056 equal in both |
+| `ibex.minimal` `m4-j3` | 4986, 1420 | 832, 794 | 0.17 | 0.06 | 49 of 49 equal in both |
+
+The 14 largest jobs of the three variants get the same verdicts and the same exhausted flag from both. With restarts the time grows with the job: 0.68 s for 12.5k answer nodes and 3.5 s for 85k (7 times the nodes, 5 times the time); with one solver it grows 14 times for the same step.
+
+The restart bound, on the four largest jobs (CPU s):
+
+| Restart at (variables, calls since the last restart) | `m22-j21` | `m18-j18` | `prim_fifo_sync__2` | `prim_fifo_sync` |
+| --- | ---: | ---: | ---: | ---: |
+| never (merges by replacement only) | 9.3 | 7.1 | 25.4 | not run |
+| 20000 variables, 200 calls | 7.1 | 4.1 | 7.8 | 16.0 |
+| 5000 variables, 200 calls | 2.3 | 3.4 | 1.7 | 6.5 |
+| 5000 variables, 50 calls | 1.7 | 3.0 | 1.5 | 4.9 |
+| 2000 variables, 200 calls | 1.8 to 2.1 | 3.1 to 3.2 | 0.76 to 0.86 | 5.0 |
+| 1000 variables, 200 calls | 2.1 | 3.4 | 0.53 | 4.4 |
+| **2000 variables, 50 calls** | 1.3 to 1.4 | 2.6 to 2.7 | 0.65 to 0.68 | 3.3 to 3.5 |
+| 5000 variables, 200 calls, no counterexample refinement | 2.8 | 3.4 | 1.6 | 5.9 |
+
+The steps that call the self-check, in `cargo xtask bench corpus synth --variant <id>` (CPU s of the step, host load average 20 to 170):
+
+| Variant | `opt`, one solver | `opt`, restarted | `map`, one solver | `map`, restarted | `check`, one solver | `check`, restarted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ibex.minimal` | 12.2 | 3.9 | 24.3 | 14.3 | 15.1 | 1.9 |
+| `cv32e40p.default` | 43.4 | 9.0 | 17.0 (`SYN0405`) | 17.1 (`SYN0405`) | | |
+| `spi_host.default` | 538.6 | 11.4 | 511.6 | 18.1 | 457.7 | 5.8 |
+
+`map` includes the read-back check of the netlist and `check` is `synth.check`; both use `check_comb`. `cv32e40p.default` stops in `map` with `SYN0405` either way (a cell that only `dont_use` cells implement), so it has no `check` row.
+
+Merging by replacement alone leaves the sweep quadratic; the restart is what makes it linear. Counterexample refinement saves a few percent of the calls (76750 to 74399 on `prim_fifo_sync`, 4774 to 4069 on `m22-j21`). The default is the bold row.
+
 No maintained crate does simulation and SAT sweeping over a graph with complemented edges and registers, cells and instances as cut points. An AND is encoded as 3 clauses and an XOR as 4, and the sweep follows SAT sweeping [@kuehlmann02] and the simulation classes of functionally reduced graphs [@mishchenko05], so `sc-check` is built on `sc-sat` directly.
 
 Why the others are not the checker:
@@ -168,4 +211,5 @@ rIC3 1.5.2 limits that the command handles:
 - Yosys reads the Liberty `statetable` of a clock gate, or the PDK primitive, so that the hand-written model can go;
 - rIC3 reports every property in one run, or builds with a stable compiler;
 - a design needs memories or other cells that `read_liberty` or the AIGER path do not support;
-- a design needs the x rule for inputs, or a reset sequence of several cycles.
+- a design needs the x rule for inputs, or a reset sequence of several cycles;
+- the self-check of a job is slow because the cones of single queries are large (each restart loads them again): then restricting the decisions to the cone of the query [@mishchenko06c, section 3.3] or windowing is the next step.
