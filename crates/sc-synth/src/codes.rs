@@ -81,6 +81,8 @@ pub const SYN0405: Code = Code::error("SYN0405");
 pub const SYN0406: Code = Code::error("SYN0406");
 /// Only special-purpose cells cover a node.
 pub const SYN0407: Code = Code::error("SYN0407");
+/// A node of the cover reads a node that was not covered before it.
+pub const SYN0408: Code = Code::error("SYN0408");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -370,6 +372,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0407,
         summary: "only special-purpose cells cover a node",
         explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0408,
+        summary: "a node of the cover reads a node that has no implementation yet",
+        explanation: "The area cover visits the nodes of a module with the fanins first, and every cut of a node reads only nodes that come before it. A node has cuts, but a node that one of its cuts reads comes later in the order, so it had no implementation when the node was visited and the node cannot be covered. The cuts do not belong to the Bit IR they are covered with: they were enumerated before the IR was edited, or for another IR. The message names the module, the node and the node its cut reads. Enumerate the cuts again on the IR that is covered. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

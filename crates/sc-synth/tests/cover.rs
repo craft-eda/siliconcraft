@@ -29,7 +29,7 @@ use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::codes::{SYN0401, SYN0405, SYN0407};
+use sc_synth::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
 use sc_synth::{Cover, DontUse, LowerOpts, MatchLib, cover, cover_passes, enumerate_priced, lower};
 use sc_word::{OpId, OpKind, OpSpec, ValueId, VerifyOptions, WordIr, verify};
 
@@ -1248,6 +1248,46 @@ fn a_fanin_that_reads_the_other_fanin_is_covered() {
         let cuts = enumerate_priced(&ir, m, 2, 1, lib);
         let c = cover(&ir, m, &cuts, lib).unwrap_or_else(|d| panic!("variant {variant}: {d:#?}"));
         assert!(equivalent(&ir, m, &c, sky130()), "variant {variant}");
+    }
+}
+
+/// #659: cuts that were enumerated before the IR was edited read nodes that the visit order
+/// of the edited IR reaches later. That is `SYN0408` with the node and the node it reads, not
+/// a statement about the library.
+#[test]
+fn cuts_of_another_ir_are_syn0408_and_name_the_nodes() {
+    let (mut ir, m) = small(|ir, m, [a, b, c]| {
+        let n = ir.and(m, a, b, None).unwrap();
+        let x = ir.and(m, a, c, None).unwrap();
+        let y = ir.and(m, x, c, None).unwrap();
+        ir.set_fanin(n.node(), 1, y).unwrap();
+        ir.set_fanin(n.node(), 0, x).unwrap();
+        vec![n]
+    });
+    let lib = sky_lib();
+    // Cuts of the node 4 over `x` and `y` only.
+    let cuts = enumerate_priced(&ir, m, 2, 1, lib);
+    // The edit: node 4 reads the inputs again, so the visit reaches it before `x` and `y`.
+    ir.set_fanin(
+        sc_bit::NodeId::new(4),
+        1,
+        Lit::new(sc_bit::NodeId::new(2), false),
+    )
+    .unwrap();
+    ir.set_fanin(
+        sc_bit::NodeId::new(4),
+        0,
+        Lit::new(sc_bit::NodeId::new(1), false),
+    )
+    .unwrap();
+    let e = cover(&ir, m, &cuts, lib).unwrap_err();
+    assert_eq!(e.code(), SYN0408);
+    for want in [
+        "module `top`",
+        "node 4 has cuts that read node",
+        "visits after node 4",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
     }
 }
 

@@ -26,7 +26,8 @@
 //!   with the other users of that phase);
 //! - a node whose cuts all match no cell makes the cover fail: `SYN0405` (`SYN0407` when all
 //!   are special-purpose) when only cells that may not be chosen would cover it, `SYN0401` when
-//!   no cell at all would.
+//!   no cell at all would. `SYN0408` when a node reads a node that has no implementation yet
+//!   (cuts that do not belong to the IR).
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -41,7 +42,7 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use crate::codes::{SYN0401, SYN0405, SYN0407};
+use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
 
 /// One cell of the cover.
@@ -568,6 +569,40 @@ impl State {
 
     // ---- failure ----
 
+    /// `SYN0408` for the lowest failing node that has a candidate reading a node that the visit
+    /// order reaches later (the lowest such node), so the node saw it unimplemented.
+    fn unordered(&self, ir: &BitIr, m: BModuleId, d: Lit) -> Diagnostic {
+        let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
+        let mut rank = vec![usize::MAX; self.cands.len()];
+        for (i, &n) in self.order.iter().enumerate() {
+            rank[n as usize] = i;
+        }
+        let mut seen = vec![false; self.cands.len()];
+        let mut stack = vec![d.node().raw() as usize];
+        let mut found: Option<(usize, usize)> = None;
+        while let Some(x) = stack.pop() {
+            if std::mem::replace(&mut seen[x], true) || !failed(x) {
+                continue;
+            }
+            for l in self.cands[x].iter().flat_map(Cand::inputs) {
+                let y = l.node().raw() as usize;
+                if self.is_logic(y) && rank[y] > rank[x] && found.is_none_or(|f| (x, y) < f) {
+                    found = Some((x, y));
+                }
+                stack.push(y);
+            }
+        }
+        let (x, y) = found.unwrap_or((d.node().raw() as usize, d.node().raw() as usize));
+        let module = ir.module_name(m);
+        Diagnostic::new(
+            SYN0408,
+            format!(
+                "module `{module}`: node {x} has cuts that read node {y}, which the cover visits after node {x}, so node {y} has no implementation when node {x} is visited"
+            ),
+        )
+        .with_payload(serde_json::json!({ "module": module, "node": x, "input": y }))
+    }
+
     /// The error for the demanded literal `d`, which no cover implements: the failing node that
     /// the demand reaches, lowest node ID first.
     fn explain(&self, ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib, d: Lit) -> Diagnostic {
@@ -595,7 +630,11 @@ impl State {
                 );
             }
         }
-        let n = culprit.unwrap_or(d.node().raw() as usize);
+        let Some(n) = culprit else {
+            // Every failing node has candidates, so one reads a node that was not covered
+            // before it: the order and the cuts do not belong together.
+            return self.unordered(ir, m, d);
+        };
         let module = ir.module_name(m);
         let mut cells: BTreeMap<LibCellId, &Excluded> = BTreeMap::new();
         let what;
