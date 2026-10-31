@@ -629,7 +629,8 @@ impl eframe::App for Workstation {
                                 local.set_continuous_update(continuous);
                             }
                         }
-                        let width = (ui.available_width() - 180.0).max(80.0);
+                        let available = (ui.available_width() - 90.0).max(160.0);
+                        let width = available * 0.4;
                         ui.add_sized(
                             [width, 18.0],
                             egui::Label::new(&local.status)
@@ -657,6 +658,11 @@ impl eframe::App for Workstation {
                                 local.local_limits().refresh_ms
                             ));
                         });
+                        crate::panels::connected::observations::status(
+                            ui,
+                            &local.events,
+                            available * 0.6,
+                        );
                         ui.label(format!("{} selected", local.inspection.selected.len()));
                     } else if self.model.sample {
                         ui.weak("Sample fixture");

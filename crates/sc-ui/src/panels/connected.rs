@@ -1,5 +1,6 @@
 //! Local inspection in the incumbent native panels.
 mod console;
+pub(crate) mod observations;
 use crate::{inspection::Browse, session::Session};
 use sc_craft_adapter::docking::Panel;
 use sc_view::{
@@ -28,6 +29,8 @@ pub(super) fn body(
         Panel::Properties => properties(ui, session),
         Panel::Diagnostics => {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                observations::diagnostics(ui, &session.events);
+                ui.separator();
                 for message in diagnostics.iter().chain(&session.diagnostics) {
                     ui.label(message);
                 }

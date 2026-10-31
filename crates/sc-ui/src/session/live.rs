@@ -620,6 +620,306 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires SC_UI_LARGE_CHECKPOINT, matching SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one real proxy source, lease, frame and lifetime witness keeps its timing boundaries ordered"
+    )]
+    fn observation_large_tile_rpc_proxy_delivery_witness() {
+        use sc_view::frame::{Frame, FrameHeader, FrameKind, HEADER_BYTES, encode_frame};
+        use serde_json::{Value, json};
+        fn send(writer: &mut impl std::io::Write, id: u64, method: &str, params: &Value) {
+            writer.write_all(&encode_frame(&Frame{kind:FrameKind::Json,request_id:id,payload:serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id.to_string(),"method":method,"params":params})).unwrap()},&Limits::default()).unwrap()).unwrap();
+        }
+        fn receive(reader: &mut impl std::io::Read) -> Frame {
+            let mut bytes = [0; HEADER_BYTES];
+            reader.read_exact(&mut bytes).unwrap();
+            let header = FrameHeader::decode(&bytes, &Limits::default()).unwrap();
+            let mut payload = vec![0; header.payload_bytes];
+            reader.read_exact(&mut payload).unwrap();
+            Frame {
+                kind: header.kind,
+                request_id: header.request_id,
+                payload,
+            }
+        }
+        let checkpoint = std::env::var_os("SC_UI_LARGE_CHECKPOINT")
+            .expect("explicit large source")
+            .into();
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("SC_UI_LIVE_SC").expect("matching companion"),
+        );
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SC_UI_LIVE_WORK_ROOT").expect("retained Work root"),
+        );
+        crate::with_local_shutdown(|workers| {
+            let mut session = Session::open_configured(
+                super::super::LocalOpenOptions {
+                    checkpoint,
+                    executable: Some(executable.clone()),
+                    mode: LocalMode::Live {
+                        command_run: root.join(format!("large-proxy-{}", std::process::id())),
+                    },
+                    limits: super::super::LimitConfig::default(),
+                },
+                Some(&workers),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while session.live.observed.is_none() {
+                session.poll();
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(32));
+            }
+            session.set_continuous_update(false);
+            let target = session.local_target().unwrap();
+            let transport = sc_view::transport::RemoteTransport::new(vec![
+                executable.to_str().unwrap().into(),
+                "rpc-proxy".into(),
+                "--".into(),
+                "{run}".into(),
+            ])
+            .unwrap();
+            let mut proxy = transport
+                .spawn("localhost", target.run.to_str().unwrap())
+                .unwrap();
+            send(
+                proxy.input.as_mut().unwrap(),
+                1,
+                "hello",
+                &json!({"version":{"major":1,"minor":3}}),
+            );
+            assert_eq!(receive(&mut proxy.output).request_id, 1);
+            send(
+                proxy.input.as_mut().unwrap(),
+                2,
+                "acquire_latest",
+                &json!({}),
+            );
+            let lease: Value = serde_json::from_slice(&receive(&mut proxy.output).payload).unwrap();
+            let key: sc_view::ViewKey =
+                serde_json::from_value(lease["result"]["key"].clone()).unwrap();
+            let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
+            let query = TileQuery {
+                lease,
+                key,
+                rect: super::super::wire_rect(super::super::rect([0, 0, 508_300, 511_360])),
+                lod: 3,
+                layers: LAYERS.to_vec(),
+                max_records: 65536,
+            };
+            let started = Instant::now();
+            send(
+                proxy.input.as_mut().unwrap(),
+                3,
+                "tile_query",
+                &serde_json::to_value(query).unwrap(),
+            );
+            let metadata = receive(&mut proxy.output);
+            let first = started.elapsed();
+            let metadata_json: Value = serde_json::from_slice(&metadata.payload).unwrap();
+            assert!(metadata_json.get("error").is_none(), "{metadata_json}");
+            let binary = receive(&mut proxy.output);
+            let complete = started.elapsed();
+            assert_eq!(binary.kind, FrameKind::Tile);
+            let records = u32::from_le_bytes(binary.payload[56..60].try_into().unwrap());
+            eprintln!(
+                "rpc-proxy large tile: metadata={}B at{first:?}; binary={}B at{complete:?}; records={records}",
+                metadata.payload.len(),
+                binary.payload.len()
+            );
+            assert_eq!(records, 65536);
+            assert!(proxy.wait().unwrap().success());
+        });
+    }
+    #[test]
+    #[ignore = "requires SC_UI_LARGE_CHECKPOINT, matching SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
+    fn observation_large_tile_direct_socket_delivery_witness() {
+        use sc_view::frame::{Frame, FrameHeader, FrameKind, HEADER_BYTES, encode_frame};
+        use serde_json::{Value, json};
+        use std::io::{Read as _, Write as _};
+        fn send(
+            socket: &mut std::os::unix::net::UnixStream,
+            id: u64,
+            method: &str,
+            params: &Value,
+        ) {
+            socket.write_all(&encode_frame(&Frame{kind:FrameKind::Json,request_id:id,payload:serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id.to_string(),"method":method,"params":params})).unwrap()},&Limits::default()).unwrap()).unwrap();
+        }
+        fn receive(socket: &mut std::os::unix::net::UnixStream) -> Frame {
+            let mut bytes = [0; HEADER_BYTES];
+            socket.read_exact(&mut bytes).unwrap();
+            let header = FrameHeader::decode(&bytes, &Limits::default()).unwrap();
+            let mut payload = vec![0; header.payload_bytes];
+            socket.read_exact(&mut payload).unwrap();
+            Frame {
+                kind: header.kind,
+                request_id: header.request_id,
+                payload,
+            }
+        }
+        let checkpoint = std::env::var_os("SC_UI_LARGE_CHECKPOINT")
+            .expect("explicit large source")
+            .into();
+        let executable = std::env::var_os("SC_UI_LIVE_SC")
+            .expect("matching companion")
+            .into();
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SC_UI_LIVE_WORK_ROOT").expect("retained Work root"),
+        );
+        crate::with_local_shutdown(|workers| {
+            let mut session = Session::open_configured(
+                super::super::LocalOpenOptions {
+                    checkpoint,
+                    executable: Some(executable),
+                    mode: LocalMode::Live {
+                        command_run: root.join(format!("large-wire-{}", std::process::id())),
+                    },
+                    limits: super::super::LimitConfig::default(),
+                },
+                Some(&workers),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while session.live.observed.is_none() {
+                session.poll();
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(32));
+            }
+            session.set_continuous_update(false);
+            let target = session.local_target().unwrap();
+            let mut socket =
+                std::os::unix::net::UnixStream::connect(target.run.join("session.sock")).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            send(
+                &mut socket,
+                1,
+                "hello",
+                &json!({"version":{"major":1,"minor":3}}),
+            );
+            assert_eq!(receive(&mut socket).request_id, 1);
+            send(&mut socket, 2, "acquire_latest", &json!({}));
+            let lease: Value = serde_json::from_slice(&receive(&mut socket).payload).unwrap();
+            let key: sc_view::ViewKey =
+                serde_json::from_value(lease["result"]["key"].clone()).unwrap();
+            let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
+            let query = TileQuery {
+                lease,
+                key,
+                rect: super::super::wire_rect(super::super::rect([0, 0, 508_300, 511_360])),
+                lod: 3,
+                layers: LAYERS.to_vec(),
+                max_records: 65536,
+            };
+            let started = Instant::now();
+            send(
+                &mut socket,
+                3,
+                "tile_query",
+                &serde_json::to_value(query).unwrap(),
+            );
+            let metadata = receive(&mut socket);
+            let first = started.elapsed();
+            let metadata_json: Value = serde_json::from_slice(&metadata.payload).unwrap();
+            assert!(metadata_json.get("error").is_none(), "{metadata_json}");
+            let binary = receive(&mut socket);
+            let complete = started.elapsed();
+            assert_eq!(binary.kind, FrameKind::Tile);
+            let records = u32::from_le_bytes(binary.payload[56..60].try_into().unwrap());
+            eprintln!(
+                "direct large tile: metadata={}B at{first:?}; binary={}B at{complete:?}; records={records}; metadata={metadata_json}",
+                metadata.payload.len(),
+                binary.payload.len()
+            );
+            assert_eq!(records, 65536);
+        });
+    }
+    #[test]
+    #[ignore = "requires SC_UI_LARGE_CHECKPOINT, matching SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
+    fn observation_large_live_initial_view_reaches_ready() {
+        let checkpoint = std::env::var_os("SC_UI_LARGE_CHECKPOINT")
+            .expect("explicit large source")
+            .into();
+        let executable = std::env::var_os("SC_UI_LIVE_SC")
+            .expect("matching companion")
+            .into();
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SC_UI_LIVE_WORK_ROOT").expect("retained Work root"),
+        );
+        crate::with_local_shutdown(|workers| {
+            let limits = super::super::LimitConfig::default();
+            let mut session = Session::open_configured(
+                super::super::LocalOpenOptions {
+                    checkpoint,
+                    executable: Some(executable),
+                    mode: LocalMode::Live {
+                        command_run: root.join(format!("large-initial-{}", std::process::id())),
+                    },
+                    limits,
+                },
+                Some(&workers),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut previous = None;
+            while !session.ready() && Instant::now() < deadline {
+                session.poll();
+                if session.live.issue != previous {
+                    eprintln!(
+                        "large initial refresh issue: {:?}; acquiring={:?}; candidate={}",
+                        session.live.issue,
+                        session.acquiring,
+                        session.live.candidate.is_some()
+                    );
+                    previous.clone_from(&session.live.issue);
+                }
+                std::thread::sleep(Duration::from_millis(32));
+            }
+            let candidate = session.live.candidate.as_ref().map(|candidate| {
+                (
+                    candidate.token,
+                    candidate.bounds_done,
+                    candidate.bounds_request,
+                    candidate.tile.0,
+                    candidate.requested,
+                    candidate.scene.as_ref().map(|scene| scene.records().len()),
+                    candidate.proof.as_ref().map(|(id, reply)| {
+                        (
+                            *id,
+                            session
+                                .client
+                                .as_ref()
+                                .is_some_and(|client| client.accept(&candidate.token, *id, reply)),
+                        )
+                    }),
+                )
+            });
+            assert!(
+                session.ready(),
+                "large view not ready: status={} issue={:?} observed={:?} acquiring={:?} wanted={:?} candidate={candidate:?} observer_pending={:?}",
+                session.status,
+                session.live.issue,
+                session.live.observed,
+                session.acquiring,
+                session.wanted,
+                session.events.pending()
+            );
+            assert_eq!(
+                session
+                    .scene
+                    .as_ref()
+                    .unwrap()
+                    .records()
+                    .iter()
+                    .filter(|record| record.layer == LayerKind::Instances)
+                    .count(),
+                14_019
+            );
+        });
+    }
     fn gated_status_reply(session: &mut Session, id: RequestId) -> ViewReply {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

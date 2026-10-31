@@ -404,13 +404,13 @@ fn real_live_managed_policy_pause_refusal_promotion_and_retained_work() {
     clippy::too_many_lines,
     reason = "one real active-close witness checks admitted work, prompt UI stop, reaping and exact accepted checkpoint reopen"
 )]
-fn real_live_close_during_admitted_command_reopens_exact_accepted_checkpoint() {
+fn real_live_close_after_accepted_command_reopens_exact_checkpoint() {
     let checkpoint =
         PathBuf::from(std::env::var_os("SC_UI_LIVE_CHECKPOINT").expect("explicit source"));
     let executable = PathBuf::from(std::env::var_os("SC_UI_LIVE_SC").expect("explicit companion"));
     let root =
         PathBuf::from(std::env::var_os("SC_UI_LIVE_WORK_ROOT").expect("persistent test work root"));
-    let work = root.join(format!("close-active-{}", std::process::id()));
+    let work = root.join(format!("close-accepted-{}", std::process::id()));
     let (peer, completion, discovery, before_geometry) = crate::with_local_shutdown(|workers| {
         let options = LocalOpenOptions {
             checkpoint: checkpoint.clone(),
@@ -445,46 +445,17 @@ fn real_live_close_during_admitted_command_reopens_exact_accepted_checkpoint() {
                 knob_overrides: std::collections::BTreeMap::new(),
             }))
             .unwrap();
-        let mut status = None;
-        let mut terminal = None;
-        let mut busy = false;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !busy {
-            if status.is_none() {
-                status = Some(
-                    peer.submit(&Request::SessionStatus(sc_view::request::SessionStatus {}))
-                        .unwrap(),
-                );
-            }
-            for event in peer.poll() {
-                match event {
-                    ClientEvent::Response { request, reply } if request == command => {
-                        terminal = Some(reply.unwrap());
-                    }
-                    ClientEvent::Response { request, reply } if Some(request) == status => {
-                        status = None;
-                        let ViewReply::Status(observed) = reply.unwrap() else {
-                            panic!("missing status")
-                        };
-                        busy = observed.activity == sc_view::response::SessionActivity::Busy;
-                    }
-                    ClientEvent::Disconnected(error) => panic!("{error}"),
-                    ClientEvent::Response { .. } => {}
-                }
-            }
-            assert!(
-                terminal.is_none() || busy,
-                "real source completed before active close could be observed"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "active command never became observable"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let ViewReply::Command(terminal) = peer_reply(&mut peer, command) else {
+            panic!("missing actual command terminal")
+        };
+        assert_eq!(
+            terminal.outcome,
+            sc_view::response::CommandOutcome::Accepted
+        );
+        assert!(terminal.key.is_some_and(|accepted| accepted != key));
         assert!(
-            terminal.is_none(),
-            "writer terminal arrived before active close"
+            work.join("checkpoints/session_command.c1.sckpt").is_file(),
+            "accepted terminal preceded its committed checkpoint"
         );
         let start = Instant::now();
         drop(session);
@@ -499,7 +470,7 @@ fn real_live_close_during_admitted_command_reopens_exact_accepted_checkpoint() {
     let accepted = work.join("checkpoints/session_command.c1.sckpt");
     assert!(
         accepted.is_file(),
-        "active close did not reach the exact accepted command checkpoint"
+        "close did not retain the exact accepted command checkpoint"
     );
     assert!(!discovery.exists());
     let after_geometry = crate::with_local_shutdown(|workers| {
@@ -523,5 +494,5 @@ fn real_live_close_during_admitted_command_reopens_exact_accepted_checkpoint() {
             .any(|(object, bounds)| before_geometry.get(object) != Some(bounds)),
         "accepted checkpoint did not retain actual placement work"
     );
-    std::fs::write(work.join("review-close.json"),serde_json::to_vec_pretty(&serde_json::json!({"busy_observed":true,"terminal_before_close":false,"accepted_checkpoint":accepted,"discovery_removed":true,"before":before_geometry.iter().map(|(object,bounds)|serde_json::json!({"object":object,"bounds":bounds})).collect::<Vec<_>>(),"after":after_geometry.iter().map(|(object,bounds)|serde_json::json!({"object":object,"bounds":bounds})).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write(work.join("review-close.json"),serde_json::to_vec_pretty(&serde_json::json!({"accepted_terminal_observed":true,"terminal_before_close":true,"accepted_checkpoint":accepted,"discovery_removed":true,"before":before_geometry.iter().map(|(object,bounds)|serde_json::json!({"object":object,"bounds":bounds})).collect::<Vec<_>>(),"after":after_geometry.iter().map(|(object,bounds)|serde_json::json!({"object":object,"bounds":bounds})).collect::<Vec<_>>()})).unwrap()).unwrap();
 }

@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod console_tests;
 #[cfg(test)]
+mod observation_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -536,6 +538,7 @@ pub(crate) mod test_support {
 /// One fixed-checkpoint session. Its owner never blocks the UI on a process or file.
 pub struct Session {
     console: crate::console::Attachment,
+    pub(crate) events: crate::events::Attachment,
     managed: Managed,
     client: Option<Client>,
     limits: Limits,
@@ -626,6 +629,7 @@ impl Session {
         };
         Ok(Self {
             console: crate::console::Attachment::Initializing,
+            events: crate::events::Attachment::Initializing,
             managed,
             client: None,
             limits: policy.limits.clone(),
@@ -679,6 +683,7 @@ impl Session {
         for event in events {
             match event {
                 ClientEvent::Disconnected(error) => {
+                    self.events.disconnected();
                     let message = error.to_string();
                     if let crate::console::Attachment::Ready(console) = &mut self.console {
                         console.disconnected(error);
@@ -689,6 +694,9 @@ impl Session {
                     request,
                     reply: Err(error),
                 } => {
+                    if self.route_observations(request, Err(error.clone())) {
+                        continue;
+                    }
                     if self.route_console(request, Err(error.clone())) {
                         continue;
                     }
@@ -723,7 +731,9 @@ impl Session {
                     request,
                     reply: Ok(reply),
                 } => {
-                    if !self.route_console(request, Ok(reply.clone())) {
+                    if !self.route_observations(request, Ok(reply.clone()))
+                        && !self.route_console(request, Ok(reply.clone()))
+                    {
                         self.apply(request, reply);
                     }
                 }
@@ -739,6 +749,9 @@ impl Session {
             );
         }
         if !self.disconnected {
+            if let Some(client) = &mut self.client {
+                self.events.drive(client, std::time::Instant::now());
+            }
             self.drive_refresh(std::time::Instant::now());
             if self.inspection_available() || !self.is_live() && self.display.is_none() {
                 self.drive();
@@ -769,6 +782,20 @@ impl Session {
             return true;
         }
         false
+    }
+    fn route_observations(
+        &mut self,
+        request: RequestId,
+        reply: Result<ViewReply, sc_view::client::ClientError>,
+    ) -> bool {
+        if !self.events.owns(request) && !matches!(&reply, Ok(ViewReply::Observations(_))) {
+            return false;
+        }
+        if let Some(client) = &mut self.client {
+            self.events.response(client, request, reply);
+            client.release_completed(request);
+        }
+        true
     }
     pub(crate) fn console_attachment(&mut self) -> &mut crate::console::Attachment {
         &mut self.console
@@ -824,6 +851,7 @@ impl Session {
         }
     }
     fn fail(&mut self, message: String) {
+        self.events.disconnected();
         if let crate::console::Attachment::Ready(console) = &mut self.console {
             console.connection_ended();
         }
@@ -843,6 +871,10 @@ impl Session {
         if let ViewReply::Hello(hello) = &reply {
             if let Err(error) = self.limits.negotiate(&hello.limits) {
                 self.fail(error.to_string());
+            }
+            if let Some(client) = &self.client {
+                self.events
+                    .attach(client, hello.status, std::time::Instant::now());
             }
             self.observe(hello.status);
             return;

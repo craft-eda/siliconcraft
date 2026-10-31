@@ -1,6 +1,7 @@
 //! Native workstation for local checkpoint inspection and explicit samples.
 mod app;
 mod console;
+mod events;
 mod inspection;
 mod model;
 mod panels;
@@ -14,3 +15,7 @@ pub use inspection::Browse;
 pub use session::{LocalExit, LocalExitObserver, LocalMode, LocalOpenOptions, Session};
 pub use shutdown::{SessionWorkers, with_local_shutdown};
 pub use startup::Startup;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();

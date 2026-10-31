@@ -197,6 +197,116 @@ pub fn verify_existing(path: &std::path::Path) -> Result<serde_json::Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct SavedWitness {
+        raw_pixels: RecordedPixels,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct RecordedPixels {
+        expectation: OutlineCheck,
+        evidence: RecordedEvidence,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct RecordedEvidence {
+        die_pixels: usize,
+        selected_pixels: usize,
+        die_sample: Option<RecordedSample>,
+        selected_sample: Option<RecordedSample>,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct RecordedSample {
+        pixel: [usize; 2],
+        rgba: [u8; 4],
+    }
+
+    #[test]
+    #[ignore = "requires explicit retained SC_UI_SAVED_CAPTURE PNG path list and matching metadata"]
+    fn actual_saved_png_matches_recorded_readback() {
+        let paths =
+            std::env::var_os("SC_UI_SAVED_CAPTURE").expect("explicit capture PNG paths required");
+        for path in std::env::split_paths(&paths) {
+            verify_saved_capture(&path);
+        }
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "actual capture dimensions fit the existing fixed 128MiB PNG policy buffer"
+    )]
+    fn verify_saved_capture(path: &std::path::Path) {
+        // Unknown large source/geometry fields are streamed through IgnoredAny;
+        // only the fixed expectation, counters and samples become owned values.
+        let recorded: SavedWitness = serde_json::from_reader(std::io::BufReader::new(
+            std::fs::File::open(path.with_extension("json")).unwrap(),
+        ))
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let filtered = directory.path().join("capture.png");
+        std::fs::copy(path, &filtered).unwrap();
+        std::fs::write(
+            filtered.with_extension("json"),
+            serde_json::to_vec(&recorded).unwrap(),
+        )
+        .unwrap();
+        let result = verify_existing(&filtered);
+        eprintln!("saved capture {}: {result:?}", path.display());
+        let decoded = result.expect("saved PNG differs from recorded readback");
+        assert_eq!(
+            decoded["decoded_png"]["die_sample"],
+            decoded["recorded_raw"]["die_sample"]
+        );
+        assert_eq!(
+            decoded["decoded_png"]["selected_sample"],
+            decoded["recorded_raw"]["selected_sample"]
+        );
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut bytes = vec![0; 128 * 1024 * 1024];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        let width = usize::try_from(info.width).unwrap();
+        let check = recorded.raw_pixels.expectation;
+        let sx = info.width as f32 / check.content.width();
+        let sy = info.height as f32 / check.content.height();
+        let mut purple = 0;
+        let mut cyan = 0;
+        let mut samples = [None, None];
+        for (index, rgba) in bytes[..info.buffer_size()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let point = Pos2::new(
+                check.content.left() + ((index % width) as f32 + 0.5) / sx,
+                check.content.top() + ((index / width) as f32 + 0.5) / sy,
+            );
+            if !check.canvas.contains(point) {
+                continue;
+            }
+            let color = match *rgba {
+                [210, 140, 240, 255] => {
+                    purple += 1;
+                    Some(0)
+                }
+                [0, 255, 255, 255] => {
+                    cyan += 1;
+                    Some(1)
+                }
+                _ => None,
+            };
+            if let Some(color) = color {
+                samples[color].get_or_insert(([index % width, index / width], *rgba));
+            }
+        }
+        eprintln!(
+            "saved PNG actual canvas source pixels: purple={purple}, cyan={cyan}, first exact RGBA samples={samples:?}"
+        );
+        assert!(
+            purple > 0 && cyan > 0,
+            "saved PNG omits the actual source layer colors"
+        );
+    }
     #[test]
     fn pixel_gate_rejects_missing_outlines_and_accepts_source_region_strokes() {
         let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));

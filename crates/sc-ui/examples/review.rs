@@ -90,6 +90,13 @@ impl Input {
 
 type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
 type ServiceCompletion = Arc<Mutex<Option<sc_ui::LocalExitObserver>>>;
+fn review_outcome(outcome: &Outcome) -> Result<(), String> {
+    outcome
+        .lock()
+        .map_err(|_| "Screenshot completion lock poisoned".to_owned())?
+        .take()
+        .ok_or_else(|| "Window closed before screenshot completed".to_owned())?
+}
 enum CaptureProbe {
     Console(console::ConsoleProbe),
     Maintained(probe::LocalProbe),
@@ -191,6 +198,25 @@ mod image_tests {
         }
     }
     #[test]
+    fn native_review_observations_require_owned_live_source() {
+        for state in ["observations", "observations-gap"] {
+            assert!(review_console_source_mode(false, state).is_err());
+            assert_eq!(review_console_source_mode(true, state), Ok(()));
+        }
+    }
+    #[test]
+    fn native_review_capture_error_is_returned_before_metadata_is_read() {
+        let outcome = Arc::new(Mutex::new(Some(Err("actual probe failure".to_owned()))));
+        assert_eq!(
+            review_outcome(&outcome),
+            Err("actual probe failure".to_owned())
+        );
+        assert_eq!(
+            review_outcome(&outcome),
+            Err("Window closed before screenshot completed".to_owned())
+        );
+    }
+    #[test]
     fn png_save_preserves_opaque_native_outline_pixels() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("outlines.png");
@@ -246,6 +272,12 @@ impl eframe::App for Review {
     )]
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(local) = self.app.local_for_review()
+            && let Ok(mut observer) = self.service_completion.lock()
+            && observer.is_none()
+        {
+            *observer = Some(local.local_exit_observer());
+        }
         if self.frames == 2 {
             if let Some(brightness) = self.brightness {
                 self.app.review_brightness(brightness, &ctx);
@@ -274,6 +306,13 @@ impl eframe::App for Review {
                     }
                     Ok(None) => false,
                     Err(error) => {
+                        if let Some(CaptureProbe::Console(probe)) = &self.probe {
+                            let failure = serde_json::json!({"error":error,"probe":probe.failure_metadata(&ctx),"viewport":ctx.content_rect()});
+                            if let Ok(file) = File::create(self.path.with_extension("failure.json"))
+                            {
+                                let _ = serde_json::to_writer_pretty(file, &failure);
+                            }
+                        }
                         if let Ok(mut outcome) = self.outcome.lock() {
                             *outcome = Some(Err(error));
                         }
@@ -291,17 +330,20 @@ impl eframe::App for Review {
         };
         if ready {
             self.ready_frames += 1;
+        } else {
+            self.ready_frames = 0;
         }
         let transient =
             matches!(&self.probe,Some(CaptureProbe::Console(probe)) if probe.transient());
-        if self.ready_frames
-            >= if transient {
-                1
-            } else if self.inputs.is_empty() {
-                20
-            } else {
-                60
-            }
+        if ready
+            && self.ready_frames
+                >= if transient {
+                    1
+                } else if self.inputs.is_empty() {
+                    20
+                } else {
+                    60
+                }
             && (transient || self.started.elapsed() >= Duration::from_millis(1500))
             && self.capture.is_none()
         {
@@ -413,6 +455,18 @@ impl eframe::App for Review {
                 .then(|| Err("Native screenshot timed out after 30 seconds".into()))
         });
         if let Some(result) = result {
+            if let Err(error) = &result {
+                let probe = match &self.probe {
+                    Some(CaptureProbe::Console(probe)) => probe.failure_metadata(&ctx),
+                    _ => serde_json::Value::Null,
+                };
+                let open_error = self.app.local_error().map(str::to_owned);
+                let local=self.app.local_for_review().map(|local|serde_json::json!({"ready":local.ready(),"status":local.status,"disconnected":local.disconnected,"displayed":local.displayed_key(),"observed":local.observed_status(),"selected":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"full_bounds":local.inspection.full_bounds,"rows":local.inspection.rows.as_ref().map(|page|page.data.iter().take(16).collect::<Vec<_>>())}));
+                let failure = serde_json::json!({"error":error,"probe":probe,"open_error":open_error,"local":local,"viewport":ctx.content_rect()});
+                if let Ok(file) = File::create(self.path.with_extension("failure.json")) {
+                    let _ = serde_json::to_writer_pretty(file, &failure);
+                }
+            }
             if let Ok(mut outcome) = self.outcome.lock() {
                 *outcome = Some(result);
             }
@@ -465,6 +519,9 @@ fn checkpoint_digest(path: &std::path::Path) -> Result<String, std::io::Error> {
 fn review_console_source_mode(live: bool, state: &str) -> Result<(), &'static str> {
     if live && state == "readonly-refusal" {
         return Err("Console readonly-refusal review requires a read-only checkpoint session");
+    }
+    if !live && state.starts_with("observations") {
+        return Err("Observation review requires an owned live session and fresh Work directory");
     }
     Ok(())
 }
@@ -572,6 +629,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "busy",
                 "paused",
                 "finishing",
+                "observations",
+                "observations-gap",
+                "observations-console",
             ]
             .contains(&console_state.as_str())
             || console_state == "paused" && !is_live
@@ -640,6 +700,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if live_state == "unavailable" {
                             options.limits.lease_per_client = Some(1);
                         }
+                        if console_state == "observations-gap" {
+                            options.limits.transient_entries = Some(2);
+                        }
                         sc_ui::Workstation::new_configured_for_review(cc, options, workers)
                     } else if empty {
                         sc_ui::Workstation::new_empty_for_review(cc)
@@ -683,6 +746,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
     })?;
+    review_outcome(&result)?;
     if local {
         let mut evidence =
             if let Some(worker) = completion.lock().map_err(|e| e.to_string())?.take() {
@@ -730,11 +794,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         serde_json::to_writer_pretty(File::create(completion_path)?, &evidence)?;
     }
-    let result = result
-        .lock()
-        .map_err(|_| "Screenshot completion lock poisoned")?
-        .take()
-        .ok_or("Window closed before screenshot completed")?;
-    result?;
     Ok(())
 }

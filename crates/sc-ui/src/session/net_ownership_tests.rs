@@ -18,7 +18,9 @@ fn wait_net(session: &mut Session) -> RequestId {
         if let Some(id) = session.inspection.net_request {
             accepted = Some(id);
         }
-        session.inspection.net.is_some()
+        // Compare the net owner only after the independent observation request
+        // has completed; its raw/cache credit is not part of the net baseline.
+        session.inspection.net.is_some() && session.events.pending().is_none()
     });
     accepted.expect("real net request was never submitted")
 }
@@ -46,7 +48,9 @@ fn real_checkpoint_ownership(workers: &crate::SessionWorkers) {
     wait_for(&mut session, Session::ready);
     session.limits.page_client_request = 2;
     session.browse(Browse::Search("clk".into()));
-    wait_for(&mut session, |s| s.inspection.rows.is_some());
+    wait_for(&mut session, |s| {
+        s.inspection.rows.is_some() && s.events.ready() && s.events.pending().is_none()
+    });
     let rows = session.inspection.rows.as_ref().unwrap();
     let net = ObjectRef {
         key: rows.key,

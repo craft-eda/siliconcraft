@@ -667,7 +667,9 @@ fn console_selected_description_identity_negatives() {
     let (checkpoint, executable, _) = inputs();
     crate::with_local_shutdown(|workers| {
         let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
-        wait(&mut session, &workers, available);
+        wait(&mut session, &workers, |session| {
+            available(session) && session.events.ready() && session.events.pending().is_none()
+        });
         let key = session.displayed_key().unwrap();
         let Attachment::Ready(console) = &mut session.console else {
             panic!("Console")
@@ -1168,7 +1170,9 @@ fn console_production_consumer_boundaries() {
     let (checkpoint, executable, _) = inputs();
     crate::with_local_shutdown(|workers| {
         let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
-        wait(&mut session, &workers, available);
+        wait(&mut session, &workers, |session| {
+            available(session) && session.events.ready() && session.events.pending().is_none()
+        });
         let key = session.displayed_key().unwrap();
         let Attachment::Ready(console) = &mut session.console else {
             panic!("Console")
@@ -1182,7 +1186,9 @@ fn console_synchronous_consumer_failures_reuse_or_release_completion() {
     let (checkpoint, executable, _) = inputs();
     crate::with_local_shutdown(|workers| {
         let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
-        wait(&mut session, &workers, available);
+        wait(&mut session, &workers, |session| {
+            available(session) && session.events.ready() && session.events.pending().is_none()
+        });
         let key = session.displayed_key().unwrap();
         let Attachment::Ready(console) = &mut session.console else {
             panic!("Console")

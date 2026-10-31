@@ -766,3 +766,23 @@ title = "Shell Command Language"
 venue = "The Open Group Base Specifications Issue 8"
 year = 2024
 url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html"
+
+[serde-observation-content]
+title = "serde/src/private/de.rs"
+url = "https://github.com/serde-rs/serde/blob/7fc3b4c30c94f73a96ebd1553f2b090d928fc3a8/serde/src/private/de.rs"
+
+[serde-json-observation-decoder]
+title = "serde_json/src/de.rs"
+url = "https://github.com/serde-rs/json/blob/20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8/src/de.rs"
+
+[serde-json-observation-error]
+title = "serde_json/src/error.rs"
+url = "https://github.com/serde-rs/json/blob/20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8/src/error.rs"
+
+[egui-observation-galley-cache]
+title = "epaint/src/text/galley_cache.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/galley_cache.rs"
+
+[egui-observation-font-pass]
+title = "epaint/src/text/fonts.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/fonts.rs"

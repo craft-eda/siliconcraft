@@ -1,4 +1,4 @@
-mod connected;
+pub(crate) mod connected;
 #[path = "reports.rs"]
 mod reports;
 

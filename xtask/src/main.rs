@@ -96,7 +96,7 @@ enum Command {
         /// Drive the actual connected Console editor and verify its native result.
         #[arg(long, requires_all=["checkpoint","sc","console_state"], conflicts_with_all=["verify_local","verify_net","verify_live","expectations","verify_existing","input"])]
         verify_console: bool,
-        #[arg(long, requires="verify_console", value_parser=["help","commands","query","readonly-refusal","busy","paused","finishing"], requires_if("paused","live"))]
+        #[arg(long, requires="verify_console", value_parser=["help","commands","query","readonly-refusal","busy","paused","finishing","observations","observations-gap","observations-console"], requires_ifs=[("paused","live"),("observations","live"),("observations-gap","live"),("observations-console","live")])]
         console_state: Option<String>,
         /// Match independently derived checkpoint expectations before native capture.
         #[arg(long,requires="checkpoint",conflicts_with_all=["verify_local","verify_net","verify_existing"])]
@@ -375,6 +375,33 @@ fn workspace_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_observations_require_owned_live_source() {
+        for state in ["observations", "observations-gap"] {
+            let base = [
+                "xtask",
+                "ui-review",
+                "--output",
+                "/tmp/observations.png",
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--verify-console",
+                "--console-state",
+                state,
+            ];
+            assert!(Cli::try_parse_from(base).is_err());
+            assert!(
+                Cli::try_parse_from(base.into_iter().chain([
+                    "--live",
+                    "--command-run",
+                    "fresh-work"
+                ]))
+                .is_ok()
+            );
+        }
+    }
     #[test]
     fn native_review_readonly_refusal_rejects_live_source() {
         for state in ["readonly-refusal", "busy", "paused"] {

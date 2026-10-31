@@ -234,7 +234,82 @@ request identity through later display changes. They do not install geometry:
 pause and resume use the same status/acquire/stage/promote path as external work.
 The incumbent scrolling output and centered editor retain only the latest result.
 History, undo/redo, knob controls, full generated CLI examples, remote sessions,
-timing, metrics and notification streams remain unavailable.
+timing and metrics remain unavailable.
+
+### Current activity and diagnostic receipts
+
+The local Session uses its existing Client for one session-scoped observation
+query at the negotiated refresh cadence. Catch-up pages use that same cadence.
+Polling continues with Diagnostics hidden, continuous geometry updates paused or
+inspection expired. Exact request, session, cursor, limit and local owner identity
+precede display acceptance and generic error handling. Current activity cannot
+acquire or promote geometry, change selection or replace a Console terminal.
+
+Each successful page replaces the complete current attempt, label, state, root
+counters, key, readiness and publication from `page.current`, including empty and
+limited catch-up pages. Historical Progress and StepState records supply sequence
+coverage only. Zero total displays exact units and an unavailable total. Positive
+total displays exact done/total units without a percentage, clamping or ETA. The
+current observation key is explicitly separate from displayed geometry.
+
+Safe diagnostic rows retain the complete session/attempt/origin/task/diagnostic
+sequence identity, whole code, declared severity, reviewed summary, safe activity
+label and truncation flags. Actual policy finals update that identity with reported
+severity or suppression; a standalone final does not invent a preview. A policy
+receipt never asserts command acceptance. Server gaps give exact unavailable
+sequence ranges. GUI eviction gives a separate omission count. Unmatched previews
+across gaps remain uncertain. A sealed cut drains recorded finals before unmatched
+previews become finality-unavailable. Disconnect or stopped delivery makes receipt
+availability explicit; current attempt completion alone infers no disposition.
+Diagnostics offer no geometry action or original diagnostic text/path/payload.
+
+Two fixed banks make presentation and cursor replacement transactional. Each owns
+one exact-capacity row Vec and one initialized text buffer, prepaid from the Client
+ledger. With S=string_bytes and B=transient_bytes, capacity is the positive minimum
+of transient_entries and floor((B-2S)/(2*(size_of(Row)+2S))). Existing Rust Vec,
+the existing serde DTO decoder and Client caller credit suffice; no additional
+parser, collection crate, connection or worker is introduced
+[@rust-vec-layout] [@rust-rawvec-layout] [@serde-observation-content].
+
+One validated raw page is decoded temporarily under caller credit, projected by
+borrowing, then destroyed before refund. The source-derived requested-backing
+certificate includes record Vec growth/reallocation overlap, bounded owned data
+and temporary identity text, internally tagged Content maps and their growth,
+escaped-string scratch, and error formatting/reboxing. The conservative error
+text allowance is 10P+418 for actual raw byte length P; it does not rely on a
+compact-token optimization. The largest fixed expected-name list has10 names
+totaling121 bytes. Two lists with punctuation and wrappers fit418. Internally
+tagged enum decoding consumes its Content strings rather than cloning a tree
+[@serde-observation-content] [@serde-json-observation-decoder]
+[@serde-json-observation-error] [@rust-global-alloc-layout].
+
+On aarch64-apple-darwin with Rust b940084d7, serde1.0.229 and serde_json1.0.154,
+the independent layout/allocation tests measure Observation<String>208 bytes,
+Content32 and its tuple64, ErrorImpl backing40, Row112, N62 and bank backing
+1,037,888 bytes under the1,048,576-byte projection cap. The maximum-text62-record
+input P531,810 reserves21,824,478 temporary bytes; actual decode/project/drop
+peaks at526,514 requested bytes with zero live bytes afterward. An exhausted
+ledger refuses before decode and preserves the active bank, cursor and text.
+An independent success-path bound omits the separately reserved error allowance;
+a deep page clone exceeds that bound. These are named requested-layout owners,
+not allocator size classes, RSS or a whole-GUI memory bound.
+
+Rendering follows the existing label/scroll pattern without per-page widget IDs,
+undo state or an observation transcript. Ordinary egui frame graphics, text shaping,
+font atlas and text-layout caches lie outside that certificate. The pinned galley
+cache flushes each active viewport pass and retains entries used in that generation,
+so those paint caches do not retain an observation-page history
+[@egui-observation-galley-cache] [@egui-observation-font-pass]. This basis changes
+if DTO ownership, serde/standard-library allocation paths, the target layouts or
+toolkit cache lifetime change. Measured admission refusal, parser peak or native
+latency under larger limits can justify a different projection after review.
+
+An M1 Air headless run through the actual Diagnostics panel used 62 retained rows,
+4096-byte step and summary text, widths 900 and 1440, and both themes. Repeated text
+took 8.9 to 12.0 ms for the first layout; distinct maximum-length step and summary
+text per row took 106.9 to 118.3 ms. Cached frames took 0.3 to 0.6 ms. These are measured
+inputs and outcomes, not a latency ceiling for all legal text. A tighter interaction
+latency requirement would change the current full-label rendering choice.
 
 Canvas, hierarchy and search share complete ObjectRef selection. Properties
 display returned name, master, location, orientation and status fields. Paged

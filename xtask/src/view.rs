@@ -845,6 +845,10 @@ pub fn verify_live_capture(capture: &Path, work: &Path) -> Result<()> {
     verify_live_capture_at(capture, work, &capture.with_extension("independent.json"))
 }
 /// Verify native Console results and geometry against independently loaded sources.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one native source-bound verifier keeps complete report, geometry and policy receipt checks together"
+)]
 pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()> {
     let metadata: Value = serde_json::from_slice(&std::fs::read(capture.with_extension("json"))?)?;
     let source = &metadata["source"];
@@ -869,7 +873,18 @@ pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()>
     let geometry = source["accepted_geometry"]
         .as_array()
         .context("Console geometry missing")?;
-    same("native.console.instance_count", &20, &geometry.len())?;
+    let source_count = if state.starts_with("observations") {
+        (0..snapshot.design.insts.len())
+            .filter(|&raw| *snapshot.design.insts.alive.get(raw))
+            .count()
+    } else {
+        20
+    };
+    same(
+        "native.console.instance_count",
+        &source_count,
+        &geometry.len(),
+    )?;
     verify_source_instance_ids(&snapshot.design, geometry)?;
     for record in geometry {
         let object: ObjectId = serde_json::from_value(record["object"].clone())?;
@@ -881,6 +896,83 @@ pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()>
         )?;
     }
     let mut evidence = json!({"state":state,"source":details,"source_properties":expected,"bounds":bounds,"instances_verified":geometry.len(),"console":source["console"]});
+    if state.starts_with("observations") {
+        let raw = source["console"]["raw_report"]
+            .as_str()
+            .context("Observation fixture omitted complete Console report")?;
+        let report: Value = serde_json::from_str(raw)?;
+        let diagnostics = report["data"]["diagnostics"]
+            .as_array()
+            .context("Observation fixture omitted full diagnostics")?;
+        anyhow::ensure!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "IO0002"
+                    && diagnostic["severity"] == "error"
+                    && diagnostic["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("missing-output-parent/out.def"))),
+            "Observation fixture has no actual IO0002 error for its missing output parent"
+        );
+        let work = work.context("Observation fixture requires owned retained WORK")?;
+        anyhow::ensure!(
+            !work.join("missing-output-parent").exists(),
+            "Observation fixture created its deliberately absent output parent"
+        );
+        if state != "observations-console" {
+            let painted = source["observations"]["painted"]
+                .as_array()
+                .context("Observation capture omitted painted Diagnostics")?;
+            let current = source["observations"]["current_painted_before_scroll"]
+                .as_array()
+                .context("Observation capture omitted actual current fields")?;
+            anyhow::ensure!(
+                current.iter().any(|text| text == "State: Failed")
+                    && current.iter().any(|text| text == "io.write_def.s1")
+                    && current.iter().any(|text| text
+                        .as_str()
+                        .and_then(|text| text.strip_prefix("Attempt: "))
+                        .and_then(|text| text.parse::<u64>().ok())
+                        .is_some_and(|attempt| attempt > 0)),
+                "Observation capture omitted actual failed attempt/source label"
+            );
+            if state != "observations-gap" {
+                anyhow::ensure!(
+                    painted.iter().any(|text| text
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("IO0002 · declared error")))
+                        && painted
+                            .iter()
+                            .any(|text| text == "Policy final · reported error")
+                        && painted.iter().any(|text| text
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("session ")
+                                && text.contains(" · diagnostic ")))
+                        && painted.iter().any(|text| text
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("First observation "))),
+                    "Observation Diagnostics omitted actual IO0002 policy final"
+                );
+            }
+            if state == "observations-gap" {
+                anyhow::ensure!(
+                    painted.iter().any(|text| text
+                        .as_str()
+                        .and_then(
+                            |text| text.strip_prefix("Observation history unavailable: sequences ")
+                        )
+                        .and_then(|range| range.split_once(" through "))
+                        .and_then(|(first, last)| Some((
+                            first.parse::<u64>().ok()?,
+                            last.parse::<u64>().ok()?
+                        )))
+                        .is_some_and(|(first, last)| first > 0 && last >= first)),
+                    "Observation retention fixture omitted its actual gap"
+                );
+            }
+        }
+        evidence["observations"] = source["observations"].clone();
+    }
     if state == "query" || state == "paused" {
         let raw = source["console"]["raw_report"]
             .as_str()
@@ -929,7 +1021,9 @@ pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()>
         capture.with_extension("independent.json"),
         serde_json::to_vec_pretty(&evidence)?,
     )?;
-    println!("Native Console capture matches 20 source instances and exact selected properties.");
+    println!(
+        "Native Console capture matches {source_count} source instances and exact selected properties."
+    );
     Ok(())
 }
 fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> Result<()> {
@@ -1224,6 +1318,35 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires explicit SC_UI_EXISTING_CAPTURE, SC_UI_EXISTING_WORK and SC_UI_EXISTING_CHECKPOINT"]
+    fn retained_native_console_capture_matches_exact_source() {
+        #[derive(serde::Deserialize)]
+        struct Capture {
+            source: Source,
+        }
+        #[derive(serde::Deserialize)]
+        struct Source {
+            source_checkpoint: std::path::PathBuf,
+        }
+        let input = |name| {
+            std::path::PathBuf::from(
+                std::env::var_os(name)
+                    .expect("explicit retained capture/source/Work input required"),
+            )
+        };
+        let path = input("SC_UI_EXISTING_CAPTURE");
+        let work = input("SC_UI_EXISTING_WORK");
+        let source: Capture = serde_json::from_reader(std::io::BufReader::new(
+            std::fs::File::open(path.with_extension("json")).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(
+            source.source.source_checkpoint,
+            input("SC_UI_EXISTING_CHECKPOINT")
+        );
+        super::verify_console_capture(&path, Some(&work)).unwrap();
+    }
     use super::*;
     #[test]
     fn native_review_console_instance_set_rejects_duplicates_omissions_and_wrong_kind() {
