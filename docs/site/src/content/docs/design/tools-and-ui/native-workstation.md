@@ -116,7 +116,9 @@ unavailability. A missing die never triggers a fit of the returned scene envelop
 including when that scene is nonempty or truncated. The canvas and status state
 that design fit is unavailable. Fit design preserves the stale/disconnected
 status while displaying that hint. Ordinary geometry requests use the visible viewport and LOD 3.
-One desired viewport replaces superseded pending requests. Complete correlated
+One desired viewport and effective layer filter replace superseded pending requests.
+Layer-control edits and the start of each session poll synchronize the filter,
+including direct public visibility edits. Complete correlated
 tiles are validated by the client and renderer before promotion; scene data
 is retained through charged handles. A failed open keeps the displayed scene.
 Disconnect or lease expiry keeps explicitly stale geometry with inspection
@@ -146,7 +148,7 @@ changes into one acquisition and one candidate. Policy 1, global, publication an
 byte refusals preserve valid old inspection; retries wait until another tick.
 
 A candidate owns full-domain Die-only bounds or explicit absence and one complete
-visible LOD 3 scene through credited reply handles. Full token, request, viewport
+visible LOD 3 scene through credited reply handles. Full token, request, viewport, layer filter
 and observed-key checks precede promotion. Token, die, scene and proof swap in one
 poll before painting. Selection, hierarchy, properties, net page, endpoint, cursors
 and fit targets clear together; fresh browsing uses the new key. Pause retires a
@@ -463,11 +465,37 @@ Pins aggregates have no known category: they remain visible when either category
 is enabled and the master is on. Other accepted typed sources follow the same
 unclassified rule; they are never relabelled as pins. Overlay selection
 keeps its logical identity even when its physical source has another kind.
-Shared Pins unavailability is labelled as shared source information. These
-display controls filter the one returned tile; they do not request more records
-or recover pins omitted by its record limit. The truncation notice remains
-visible when the source reports it. A category-aware source query would require
-a separate bounded delivery design if omitted records need to be recovered.
+Shared Pins unavailability is labelled as shared source information.
+The one bounded viewport query requests only effectively visible layers. Pins
+is requested when its master and either child are on; changing one child while
+Pins remains effective changes painting and picking without querying again.
+The existing protocol shares one Pins selector across both kinds, so a port-only
+display still fetches cell-pin shapes. Turning every layer off requests a coherent
+empty tile. Full-domain die discovery remains independent of display visibility.
+
+A fixed nine-entry mask records desired and submitted layer identity, with the
+seven initially visible layers as the default query. The existing bounded
+protocol selector and fixed array need no new dependency. Changing effective
+layers at the same viewport cancels obsolete tile requests and invalidates staged
+candidate scene and proof. The displayed coherent scene remains, paint filtering
+applies immediately, and status reports pending geometry. Exact current filter,
+viewport, request and display authority are required for settling and promotion.
+Failed admission retries the current intent; pause keeps displayed inspection,
+and expiry keeps stale geometry without restoring authority.
+
+The producer filters layers before its deterministic bounded selection. In the
+`view_scene` mixed fixture, four instances compete with actual library pin shapes
+and one placed port pin in `[0,0,120,40]` at a three-record cap. The all-layer query
+returns instance IDs 0 through 2 and reports truncation. Pins-only returns both
+cell pins and the port pin when there are two cell pins. With four cell pins, it
+returns cell-pin IDs 0 through 2 and still omits the port pin. A narrow port query
+recovers the same full-key IoPin 0 at `[98,19,104,23]`. Hidden layers therefore
+cannot consume the response cap, but visible categories can still crowd each other.
+The truncation notice remains visible when reported. Zooming in or hiding other
+categories can reveal omitted geometry; neither pins-only nor the default view
+guarantees complete pins at every zoom. Missing source shapes remain a separate
+availability condition. Reconsider delivery if independent backend pin-kind
+filtering or complete dense-view coverage is required.
 All shapes and selection outlines share the canvas clip rectangle.
 
 Real coordinates are exact source DBU, already projected to world orientation

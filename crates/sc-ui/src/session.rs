@@ -10,6 +10,194 @@ mod observation_tests;
 mod tests {
     use super::*;
     #[test]
+    fn same_viewport_layer_change_replaces_submitted_intent_and_rejects_late_tile() {
+        let mut session = test_support::connected_session();
+        let bounds = rect([0, 0, 100, 100]);
+        session.request_view(bounds);
+        session.requested = session.wanted;
+        session.tile_request.replace(RequestId(2));
+        session.visibility.set(LayerKind::Instances, false);
+        session.request_view(bounds);
+        let query = session
+            .next_tile_query(session.lease.as_ref().unwrap())
+            .expect("same viewport with changed layers needs fresh geometry");
+        assert_eq!(query.rect, wire_rect(bounds));
+        assert_eq!(
+            query.layers,
+            vec![
+                LayerKind::Die,
+                LayerKind::Core,
+                LayerKind::Rows,
+                LayerKind::Pins,
+                LayerKind::Blockages,
+                LayerKind::Labels
+            ]
+        );
+        assert_eq!(session.tile_request.0, None);
+        assert!(!session.promote_tile(
+            RequestId(2),
+            test_support::key(),
+            test_support::reply([30, 30, 40, 40], false)
+        ));
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [10, 10, 20, 20]
+        );
+    }
+    #[test]
+    fn settled_scene_requires_fresh_effective_layers_without_pending_request() {
+        let mut session = test_support::connected_session();
+        session.fit_pending = false;
+        session.request_view(rect([0, 0, 100, 100]));
+        session.requested = session.wanted;
+        session.proof = Some((
+            RequestId(1),
+            ViewReply::Tile(test_support::reply([10, 10, 20, 20], false)),
+        ));
+        assert!(session.review_view_settled());
+        session.visibility.set(LayerKind::Instances, false);
+        assert!(
+            !session.review_view_settled(),
+            "direct public visibility edit left stale review proof settled"
+        );
+        session.request_view(rect([0, 0, 100, 100]));
+        assert!(
+            session
+                .next_tile_query(session.lease.as_ref().unwrap())
+                .is_some()
+        );
+    }
+    #[test]
+    fn layer_reversal_retries_latest_filter_and_all_off_has_no_fallback() {
+        let mut session = test_support::connected_session();
+        session.request_view(rect([0, 0, 100, 100]));
+        session.requested = session.wanted;
+        let default_layers = VisibleLayers::default().query_layers();
+        session.visibility.set(LayerKind::Instances, false);
+        session.refresh_visible_layers();
+        let hidden = test_support::pending_tile_query(&session).unwrap();
+        assert!(!hidden.layers.contains(&LayerKind::Instances));
+        session.drive(); // Failed admission retains desired intent, without creating a request ID.
+        assert_eq!(session.tile_request.0, None);
+        session.visibility.set(LayerKind::Instances, true);
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            default_layers
+        );
+        session.tile_request.replace(RequestId(3));
+        session.requested = session.wanted;
+        session.visibility.set(LayerKind::Instances, false);
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            hidden.layers
+        );
+        assert!(!session.promote_tile(
+            RequestId(3),
+            test_support::key(),
+            test_support::reply([30, 30, 40, 40], false)
+        ));
+        for layer in LAYERS {
+            session.visibility.set(layer, false);
+        }
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            []
+        );
+        assert!(
+            session.die.is_some(),
+            "paint controls must not remove independently acquired die bounds"
+        );
+        session.visibility.set(LayerKind::Pins, true);
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            [LayerKind::Pins]
+        );
+        session.visibility.port_pins = false;
+        session.refresh_visible_layers();
+        test_support::mark_view_submitted(&mut session);
+        assert!(test_support::pending_tile_query(&session).is_none());
+        session.visibility.cell_pins = false;
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            []
+        );
+        session.visibility.port_pins = true;
+        session.refresh_visible_layers();
+        assert_eq!(
+            test_support::pending_tile_query(&session).unwrap().layers,
+            [LayerKind::Pins]
+        );
+    }
+    #[test]
+    fn direct_layer_edits_are_synchronized_at_the_poll_boundary() {
+        let mut session = test_support::connected_session();
+        session.wanted = Some(domain());
+        session.requested = session.wanted;
+        session.tile_request.replace(RequestId(2));
+        session.visibility.set(LayerKind::Instances, false);
+        session.poll();
+        assert_eq!(session.requested, None);
+        assert_eq!(session.tile_request.0, None);
+        assert_eq!(
+            session.visible_layers.query_layers(),
+            vec![
+                LayerKind::Die,
+                LayerKind::Core,
+                LayerKind::Rows,
+                LayerKind::Pins,
+                LayerKind::Blockages,
+                LayerKind::Labels
+            ]
+        );
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [10, 10, 20, 20]
+        );
+    }
+    #[test]
+    fn paused_and_expired_layer_edits_preserve_display_authority() {
+        let mut session = test_support::live_status_session();
+        session.request_view(rect([0, 0, 100, 100]));
+        session.requested = session.wanted;
+        session.set_continuous_update(false);
+        let display = session.display;
+        session.visibility.set(LayerKind::Instances, false);
+        session.refresh_visible_layers();
+        assert!(!session.continuous_update());
+        assert!(session.inspection_available());
+        assert_eq!(session.display, display);
+        assert!(session.status.contains("paused"), "{}", session.status);
+        assert!(
+            session.status.contains("geometry pending"),
+            "{}",
+            session.status
+        );
+        assert!(
+            !test_support::pending_tile_query(&session)
+                .unwrap()
+                .layers
+                .contains(&LayerKind::Instances)
+        );
+        session.expire_display("test expiry".into());
+        let status = session.status.clone();
+        session.visibility.set(LayerKind::Instances, true);
+        session.refresh_visible_layers();
+        assert!(!session.inspection_available());
+        assert!(!session.review_view_settled());
+        assert_eq!(session.display, display);
+        assert_eq!(session.status, status);
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [10, 10, 20, 20]
+        );
+        assert_eq!(session.acquiring, None);
+    }
+    #[test]
     fn review_settled_requires_current_tile_no_pending_fit_and_valid_authority() {
         let mut session = test_support::connected_session();
         let bounds = wire_rect(rect([0, 0, 100, 100]));
@@ -303,15 +491,41 @@ fn domain() -> CoreRect {
         },
     }
 }
-const LAYERS: [LayerKind; 7] = [
+const LAYERS: [LayerKind; 9] = [
     LayerKind::Die,
     LayerKind::Core,
     LayerKind::Rows,
     LayerKind::Instances,
     LayerKind::Pins,
     LayerKind::Blockages,
+    LayerKind::LogicalConnections,
     LayerKind::Labels,
+    LayerKind::Density,
 ];
+
+/// Fixed identity for the existing bounded protocol layer selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VisibleLayers([bool; 9]);
+impl VisibleLayers {
+    fn from_visibility(visibility: &SceneVisibility) -> Self {
+        Self(LAYERS.map(|layer| {
+            visibility.show(layer)
+                && (layer != LayerKind::Pins || visibility.port_pins || visibility.cell_pins)
+        }))
+    }
+    fn query_layers(self) -> Vec<LayerKind> {
+        LAYERS
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(layer, show)| show.then_some(layer))
+            .collect()
+    }
+}
+impl Default for VisibleLayers {
+    fn default() -> Self {
+        Self::from_visibility(&SceneVisibility::default())
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -485,6 +699,13 @@ pub(crate) mod test_support {
     pub fn pending_rect(session: &Session) -> Option<CoreRect> {
         session.wanted
     }
+    pub fn pending_tile_query(session: &Session) -> Option<TileQuery> {
+        session.next_tile_query(session.lease.as_ref()?)
+    }
+    pub fn mark_view_submitted(session: &mut Session) {
+        session.requested = session.wanted;
+        session.requested_layers = session.visible_layers;
+    }
     pub fn reply(
         bounds: [i32; 4],
         truncated: bool,
@@ -588,6 +809,8 @@ pub struct Session {
     tile_request: LatestRequest,
     wanted: Option<CoreRect>,
     requested: Option<CoreRect>,
+    visible_layers: VisibleLayers,
+    requested_layers: VisibleLayers,
     proof: Option<(RequestId, ViewReply)>,
     mode: LocalMode,
     live: live::Refresh,
@@ -640,6 +863,7 @@ impl Session {
             && !self.fit_pending
             && self.tile_request.0.is_none()
             && self.wanted == self.requested
+            && self.requested_layers == VisibleLayers::from_visibility(&self.visibility)
             && self.review_view().is_some()
     }
     /// Schedule a local checkpoint open without waiting for process or filesystem work.
@@ -688,6 +912,8 @@ impl Session {
             tile_request: LatestRequest::default(),
             wanted: None,
             requested: None,
+            visible_layers: VisibleLayers::default(),
+            requested_layers: VisibleLayers::default(),
             proof: None,
             mode: mode.clone(),
             live: live::Refresh::new(std::time::Instant::now()),
@@ -717,6 +943,7 @@ impl Session {
         self.fail("Inspection disconnected. Reopen the checkpoint to reconnect.".into());
     }
     pub fn poll(&mut self) {
+        self.refresh_visible_layers();
         while let Some(event) = self.managed.poll() {
             match event {
                 ManagedEvent::Started(client, target) => {
@@ -1012,7 +1239,9 @@ impl Session {
         key: sc_view::ViewKey,
         tile: sc_view::cache::ReplyHandle<sc_view::client::TileReply>,
     ) -> bool {
-        if !self.tile_request.take(id) {
+        if self.requested_layers != VisibleLayers::from_visibility(&self.visibility)
+            || !self.tile_request.take(id)
+        {
             return false;
         }
         let proof = ViewReply::Tile(tile.clone());
@@ -1041,7 +1270,10 @@ impl Session {
         }
     }
     fn next_tile_query(&self, lease: &Lease) -> Option<TileQuery> {
-        if !self.bounds_done || self.tile_request.0.is_some() || self.wanted == self.requested {
+        if !self.bounds_done
+            || self.tile_request.0.is_some()
+            || self.wanted == self.requested && self.requested_layers == self.visible_layers
+        {
             return None;
         }
         Some(TileQuery {
@@ -1049,7 +1281,7 @@ impl Session {
             key: lease.key,
             rect: self.wanted?,
             lod: 3,
-            layers: LAYERS.to_vec(),
+            layers: self.visible_layers.query_layers(),
             max_records: u32::try_from(self.limits.tile_records).unwrap_or(65536),
         })
     }
@@ -1085,6 +1317,7 @@ impl Session {
             if let Some(id) = self.submit(&Request::TileQuery(query)) {
                 self.tile_request.replace(id);
                 self.requested = Some(bounds);
+                self.requested_layers = self.visible_layers;
             }
         }
         if self.inspection.need_rows && self.inspection.rows_request.is_none() {
@@ -1171,6 +1404,7 @@ impl Session {
         }
     }
     pub fn request_view(&mut self, bounds: Rect) {
+        self.refresh_visible_layers();
         let bounds = wire_rect(bounds);
         if self.wanted == Some(bounds) {
             return;
@@ -1181,6 +1415,28 @@ impl Session {
             self.requested = None;
             if let Some(client) = self.client.as_mut() {
                 client.cancel(id);
+            }
+        }
+    }
+    /// Synchronize public paint visibility with the next bounded viewport request.
+    pub fn refresh_visible_layers(&mut self) {
+        let layers = VisibleLayers::from_visibility(&self.visibility);
+        if layers == self.visible_layers {
+            return;
+        }
+        self.visible_layers = layers;
+        self.requested = None;
+        self.invalidate_candidate_viewport();
+        if let Some(id) = self.tile_request.0.take()
+            && let Some(client) = self.client.as_mut()
+        {
+            client.cancel(id);
+        }
+        if self.scene.is_some() && !self.disconnected && !self.live.expired {
+            if self.is_live() {
+                self.refresh_text();
+            } else {
+                self.status = "Loading visible geometry…".into();
             }
         }
     }

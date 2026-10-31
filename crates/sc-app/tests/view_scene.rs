@@ -337,6 +337,166 @@ fn placed() -> Db {
     db
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "known-valid mixed geometry database fixture"
+)]
+fn mixed_pin_delivery(cell_pins: usize) -> Db {
+    use sc_core::{geom::Orient, id::LibCellId};
+    use sc_db::{MasterRef, PlaceStatus, PortDir};
+    let mut db = Db::new();
+    db.configure_view_accounting(100_000);
+    let mut tx = db.begin();
+    tx.set_libs(library()).unwrap();
+    let top = tx.add_module("top");
+    tx.set_top(Some(top)).unwrap();
+    for i in 0..4 {
+        let inst = tx
+            .add_inst(&format!("u{i}"), top, MasterRef::LibCell(LibCellId::new(0)))
+            .unwrap();
+        tx.place(
+            inst,
+            Point {
+                x: i32::try_from(i).unwrap() * 20,
+                y: 0,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        if i < cell_pins {
+            tx.add_pin(inst, "a").unwrap();
+        }
+    }
+    let port = tx.add_port(top, "external", None, PortDir::Input).unwrap();
+    let pin = tx.add_io_pin(port).unwrap();
+    tx.set_io_pin_shape(pin, None, rect(-2, -1, 4, 3)).unwrap();
+    tx.place_io_pin(pin, Point { x: 100, y: 20 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = tx.commit("mixed pin delivery");
+    db
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one mixed source fixture compares exact cap, layer, identity and clipping outcomes"
+)]
+fn layer_filtering_recovers_exact_pins_before_the_shared_record_cap() {
+    use sc_view::{ObjectId, ObjectKind};
+    for cell_pins in [2, 4] {
+        let db = mixed_pin_delivery(cell_pins);
+        let limits = Limits::default();
+        let (catalog, _publisher, lease, _view) = publish(&db, &limits);
+        let job = Job::new(None);
+        let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
+        let mut query = TileQuery {
+            lease: lease.id,
+            key: lease.key,
+            rect: rect(0, 0, 120, 40),
+            lod: 3,
+            layers: vec![
+                LayerKind::Die,
+                LayerKind::Core,
+                LayerKind::Rows,
+                LayerKind::Instances,
+                LayerKind::Pins,
+                LayerKind::Blockages,
+                LayerKind::LogicalConnections,
+                LayerKind::Labels,
+                LayerKind::Density,
+            ],
+            max_records: 3,
+        };
+        let wide = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert!(wide.metadata.truncated);
+        assert_eq!(
+            wide.tile
+                .records
+                .iter()
+                .map(|r| r.object.unwrap())
+                .collect::<Vec<_>>(),
+            (0..3)
+                .map(|raw| ObjectId {
+                    kind: ObjectKind::Instance,
+                    raw
+                })
+                .collect::<Vec<_>>()
+        );
+        query.layers.reverse();
+        let permuted = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert_eq!(permuted.tile, wide.tile);
+        query.layers = vec![LayerKind::Pins];
+        let pins = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert_ne!(pins.tile.tile_id, wide.tile.tile_id);
+        let expected = if cell_pins == 2 {
+            vec![
+                (ObjectKind::Pin, 0, [1, 2, 3, 4]),
+                (ObjectKind::Pin, 1, [21, 2, 23, 4]),
+                (ObjectKind::IoPin, 0, [98, 19, 104, 23]),
+            ]
+        } else {
+            vec![
+                (ObjectKind::Pin, 0, [1, 2, 3, 4]),
+                (ObjectKind::Pin, 1, [21, 2, 23, 4]),
+                (ObjectKind::Pin, 2, [41, 2, 43, 4]),
+            ]
+        };
+        assert_eq!(pins.metadata.truncated, cell_pins == 4);
+        assert_eq!(
+            pins.tile
+                .records
+                .iter()
+                .map(|r| {
+                    let id = r.object.unwrap();
+                    (id.kind, id.raw, r.coordinates)
+                })
+                .collect::<Vec<_>>(),
+            expected
+        );
+        // Cell pins alone can still exclude the port pin under this same cap.
+        query.rect = rect(98, 19, 104, 23);
+        let narrow = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert!(!narrow.metadata.truncated);
+        assert_eq!(narrow.tile.key, wide.tile.key);
+        assert_eq!(narrow.tile.records.len(), 1);
+        assert_eq!(
+            narrow.tile.records[0].object,
+            Some(ObjectId {
+                kind: ObjectKind::IoPin,
+                raw: 0
+            })
+        );
+        assert_eq!(narrow.tile.records[0].coordinates, [98, 19, 104, 23]);
+        query.rect = rect(100, 20, 102, 22);
+        let clipped = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert_eq!(clipped.tile.key, narrow.tile.key);
+        assert_eq!(clipped.tile.records.len(), 1);
+        assert_eq!(
+            clipped.tile.records[0].object,
+            narrow.tile.records[0].object
+        );
+        assert_eq!(clipped.tile.records[0].coordinates, [100, 20, 102, 22]);
+        query.rect = rect(20, 0, 25, 10);
+        let cell = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert!(!cell.metadata.truncated);
+        assert_eq!(cell.tile.records.len(), 1);
+        assert_eq!(
+            cell.tile.records[0].object,
+            Some(ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 1
+            })
+        );
+        assert_eq!(cell.tile.records[0].coordinates, [21, 2, 23, 4]);
+        query.layers.clear();
+        let hidden = index.tile(&catalog, &query, &limits, &job).unwrap();
+        assert!(!hidden.metadata.truncated);
+        assert_eq!(hidden.tile.key, cell.tile.key);
+        assert_eq!(hidden.tile.records, []);
+    }
+}
+
 #[test]
 fn tiles_use_instance_and_pin_geometry_for_all_orientations() {
     use sc_core::geom::Orient;

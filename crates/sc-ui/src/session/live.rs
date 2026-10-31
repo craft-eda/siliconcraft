@@ -1,8 +1,10 @@
 //! One observed accepted key, one acquisition intent and one staged scene.
+#[cfg(test)]
+use super::LAYERS;
 use super::{
-    AcquireLatest, CoreRect, DisplayRequest, Inspection, LAYERS, LatestRequest, LayerKind, Lease,
-    Limits, LocalMode, Rect, Request, RequestId, Scene, Session, TileQuery, ViewReply, domain,
-    rect, wire_rect,
+    AcquireLatest, CoreRect, DisplayRequest, Inspection, LatestRequest, LayerKind, Lease, Limits,
+    LocalMode, Rect, Request, RequestId, Scene, Session, TileQuery, ViewReply, VisibleLayers,
+    domain, rect, wire_rect,
 };
 use sc_view::{error::ErrorKind, response::SessionStatus};
 use std::time::{Duration, Instant};
@@ -30,14 +32,49 @@ struct Candidate {
     bounds_request: Option<RequestId>,
     tile: LatestRequest,
     requested: Option<CoreRect>,
+    requested_layers: VisibleLayers,
     scene: Option<Scene>,
     proof: Option<(RequestId, ViewReply)>,
     retry: Instant,
 }
 impl Candidate {
+    fn next_tile_query(
+        &self,
+        rect: CoreRect,
+        layers: VisibleLayers,
+        limits: &Limits,
+    ) -> Option<TileQuery> {
+        if !self.bounds_done
+            || self.tile.0.is_some()
+            || self.requested == Some(rect) && self.requested_layers == layers
+        {
+            return None;
+        }
+        Some(TileQuery {
+            lease: self.lease.lease,
+            key: self.token.key,
+            rect,
+            lod: 3,
+            layers: layers.query_layers(),
+            max_records: u32::try_from(limits.tile_records).unwrap_or(65536),
+        })
+    }
+    fn record_tile_submission(
+        &mut self,
+        result: Result<RequestId, sc_view::error::ViewError>,
+        rect: CoreRect,
+        layers: VisibleLayers,
+    ) -> Result<(), sc_view::error::ViewError> {
+        let id = result?;
+        self.tile.replace(id);
+        self.requested = Some(rect);
+        self.requested_layers = layers;
+        Ok(())
+    }
     fn complete(
         &self,
         wanted: CoreRect,
+        layers: VisibleLayers,
         observed: Option<sc_view::ViewKey>,
         continuous: bool,
         expired: bool,
@@ -45,6 +82,7 @@ impl Candidate {
         self.bounds_done
             && self.scene.is_some()
             && self.requested == Some(wanted)
+            && self.requested_layers == layers
             && continuous
             && !expired
             && observed == Some(self.token.key)
@@ -341,6 +379,7 @@ impl Session {
                                 bounds_request: None,
                                 tile: LatestRequest::default(),
                                 requested: None,
+                                requested_layers: self.visible_layers,
                                 scene: None,
                                 proof: None,
                                 retry: Instant::now(),
@@ -466,6 +505,7 @@ impl Session {
     )]
     fn drive_candidate(&mut self, now: Instant) {
         let wanted = self.wanted;
+        let layers = self.visible_layers;
         let Some(candidate) = self.live.candidate.as_mut() else {
             return;
         };
@@ -494,44 +534,28 @@ impl Session {
                     max_records: 1,
                 },
             ))
-        } else if candidate.bounds_done
-            && candidate.tile.0.is_none()
-            && candidate.requested != Some(rect)
-        {
-            Some((
-                false,
-                TileQuery {
-                    lease: candidate.lease.lease,
-                    key: candidate.token.key,
-                    rect,
-                    lod: 3,
-                    layers: LAYERS.to_vec(),
-                    max_records: u32::try_from(self.limits.tile_records).unwrap_or(65536),
-                },
-            ))
         } else {
-            None
+            candidate
+                .next_tile_query(rect, layers, &self.limits)
+                .map(|query| (false, query))
         };
         if let Some((bounds, query)) = query
             && let Some(client) = self.client.as_mut()
         {
-            match client.submit_view(&candidate.token, &Request::TileQuery(query)) {
-                Ok(id) => {
-                    if bounds {
-                        candidate.bounds_request = Some(id);
-                    } else {
-                        candidate.tile.replace(id);
-                        candidate.requested = Some(rect);
-                    }
-                }
-                Err(error) => {
-                    candidate.retry = now + Duration::from_millis(self.limits.refresh_ms);
-                    self.live.issue = Some(format!("Update unavailable: {error}"));
-                }
+            let result = client.submit_view(&candidate.token, &Request::TileQuery(query));
+            let result = if bounds {
+                result.map(|id| candidate.bounds_request = Some(id))
+            } else {
+                candidate.record_tile_submission(result, rect, layers)
+            };
+            if let Err(error) = result {
+                candidate.retry = now + Duration::from_millis(self.limits.refresh_ms);
+                self.live.issue = Some(format!("Update unavailable: {error}"));
             }
         }
         let complete = candidate.complete(
             rect,
+            layers,
             self.live.observed.and_then(|status| status.key),
             self.live.continuous,
             self.live.expired,
@@ -562,12 +586,13 @@ impl Session {
         self.scene = candidate.scene;
         self.proof = candidate.proof;
         self.requested = candidate.requested;
+        self.requested_layers = candidate.requested_layers;
         self.wanted = candidate.requested;
         self.fit_pending = initial && self.die.is_some();
         self.live.promotions = self.live.promotions.saturating_add(1);
         self.live.issue = None;
     }
-    fn refresh_text(&mut self) {
+    pub(super) fn refresh_text(&mut self) {
         if !self.is_live() || self.disconnected || self.live.expired {
             return;
         }
@@ -608,6 +633,12 @@ impl Session {
             self.status.push_str(issue);
         }
         if let Some(scene) = &self.scene {
+            if self.tile_request.0.is_some()
+                || self.wanted != self.requested
+                || self.requested_layers != self.visible_layers
+            {
+                self.status.push_str(" · geometry pending");
+            }
             if scene.metadata().truncated {
                 self.status.push_str(" · geometry truncated");
             } else if !scene.metadata().data.unavailable_layers.is_empty() {
@@ -620,6 +651,74 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn assert_layer_refresh_pending_until_matching_tile(continuous: bool) {
+        let mut session = crate::session::test_support::live_status_session();
+        session.fit_pending = false;
+        session.request_view(rect([0, 0, 100, 100]));
+        crate::session::test_support::mark_view_submitted(&mut session);
+        session.set_continuous_update(continuous);
+        session.visibility.set(LayerKind::Pins, false);
+        session.refresh_visible_layers();
+        let query = crate::session::test_support::pending_tile_query(&session).unwrap();
+        assert!(!query.layers.contains(&LayerKind::Pins));
+        // Record the same state that drive installs after successful admission.
+        session.tile_request.replace(RequestId(2));
+        session.requested = Some(query.rect);
+        session.requested_layers = session.visible_layers;
+        session.refresh_text();
+        assert!(
+            session.status.contains("geometry pending"),
+            "{}",
+            session.status
+        );
+        assert_eq!(session.continuous_update(), continuous);
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [10, 10, 20, 20]
+        );
+        assert!(!session.promote_tile(
+            RequestId(1),
+            crate::session::test_support::key(),
+            crate::session::test_support::reply([30, 30, 40, 40], false)
+        ));
+        session.refresh_text();
+        assert!(
+            session.status.contains("geometry pending"),
+            "{}",
+            session.status
+        );
+        assert!(session.promote_tile(
+            RequestId(2),
+            crate::session::test_support::key(),
+            crate::session::test_support::reply([30, 30, 40, 40], false)
+        ));
+        session.refresh_text();
+        assert!(
+            !session.status.contains("geometry pending"),
+            "{}",
+            session.status
+        );
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [30, 30, 40, 40]
+        );
+        assert_eq!(
+            session.status,
+            if continuous {
+                "Live · up to date"
+            } else {
+                "Live · paused"
+            }
+        );
+    }
+    #[test]
+    fn active_layer_refresh_stays_pending_after_admission_until_matching_tile() {
+        assert_layer_refresh_pending_until_matching_tile(true);
+    }
+    #[test]
+    fn paused_layer_refresh_stays_pending_after_admission_until_matching_tile() {
+        assert_layer_refresh_pending_until_matching_tile(false);
+    }
     #[test]
     #[ignore = "requires SC_UI_LARGE_CHECKPOINT, matching SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
     #[allow(
@@ -1073,11 +1172,11 @@ mod tests {
         );
         assert!(session.inspection_available());
     }
-    #[test]
-    fn candidate_needs_complete_die_scene_current_viewport_and_observed_intent() {
+    fn completed_candidate() -> Candidate {
         let key = crate::session::test_support::key();
+        let layers = VisibleLayers::default();
         let tile = crate::session::test_support::reply([13, 29, 23, 34], false);
-        let mut candidate = Candidate {
+        Candidate {
             lease: Lease {
                 lease: sc_view::LeaseId(1),
                 key,
@@ -1090,20 +1189,127 @@ mod tests {
                 key,
             },
             die: None,
-            bounds_done: false,
+            bounds_done: true,
             bounds_request: None,
             tile: LatestRequest::default(),
             requested: Some(domain()),
+            requested_layers: layers,
             scene: Some(Scene::from_tile(key, tile.clone()).unwrap()),
             proof: Some((RequestId(1), ViewReply::Tile(tile))),
             retry: Instant::now(),
-        };
+        }
+    }
+    #[test]
+    fn candidate_busy_refusal_preserves_new_intent_and_retry_uses_latest_filter() {
+        let mut session = crate::session::test_support::connected_session();
+        session.wanted = Some(domain());
+        session.live.candidate = Some(completed_candidate());
+        session.visibility.set(LayerKind::Instances, false);
+        session.refresh_visible_layers();
+        let layers = session.visible_layers;
+        let candidate = session.live.candidate.as_mut().unwrap();
+        let query = candidate
+            .next_tile_query(domain(), layers, &session.limits)
+            .unwrap();
+        assert_eq!(query.rect, domain());
+        assert_eq!(query.lease, candidate.lease.lease);
+        assert_eq!(query.key, candidate.token.key);
+        assert_eq!(
+            query.layers,
+            vec![
+                LayerKind::Die,
+                LayerKind::Core,
+                LayerKind::Rows,
+                LayerKind::Pins,
+                LayerKind::Blockages,
+                LayerKind::Labels
+            ]
+        );
+        let error = candidate
+            .record_tile_submission(
+                Err(sc_view::error::ViewError::new(
+                    ErrorKind::Busy,
+                    "candidate queue busy",
+                )),
+                query.rect,
+                layers,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Busy);
+        assert_eq!(error.message, "candidate queue busy");
+        assert_eq!(candidate.requested, None);
+        assert_eq!(candidate.requested_layers, VisibleLayers::default());
+        assert_eq!(candidate.tile.0, None);
+        assert!(candidate.scene.is_none());
+        assert!(candidate.proof.is_none());
+        assert_eq!(
+            candidate
+                .next_tile_query(domain(), layers, &session.limits)
+                .unwrap(),
+            query
+        );
+        // Reverse before admission. The old submitted filter must still need fresh data.
+        session.visibility.set(LayerKind::Instances, true);
+        session.refresh_visible_layers();
+        let layers = session.visible_layers;
+        let candidate = session.live.candidate.as_mut().unwrap();
+        let retry = candidate
+            .next_tile_query(domain(), layers, &session.limits)
+            .unwrap();
+        assert_eq!(
+            retry.layers,
+            vec![
+                LayerKind::Die,
+                LayerKind::Core,
+                LayerKind::Rows,
+                LayerKind::Instances,
+                LayerKind::Pins,
+                LayerKind::Blockages,
+                LayerKind::Labels
+            ]
+        );
+        candidate
+            .record_tile_submission(Ok(RequestId(9)), retry.rect, layers)
+            .unwrap();
+        assert_eq!(candidate.tile.0, Some(RequestId(9)));
+        assert_eq!(candidate.requested, Some(domain()));
+        assert_eq!(candidate.requested_layers, layers);
         assert!(
-            !candidate.complete(domain(), Some(key), true, false),
+            candidate
+                .next_tile_query(domain(), layers, &session.limits)
+                .is_none()
+        );
+        assert!(!candidate.complete(domain(), layers, Some(candidate.token.key), true, false));
+        assert!(!session.apply_refresh(
+            RequestId(8),
+            &ViewReply::Tile(crate::session::test_support::reply([30, 30, 40, 40], false))
+        ));
+        for layer in LAYERS {
+            session.visibility.set(layer, false);
+        }
+        session.refresh_visible_layers();
+        let candidate = session.live.candidate.as_ref().unwrap();
+        assert_eq!(candidate.tile.0, None);
+        assert_eq!(
+            candidate
+                .next_tile_query(domain(), session.visible_layers, &session.limits)
+                .unwrap()
+                .layers,
+            []
+        );
+    }
+    #[test]
+    fn candidate_needs_complete_die_scene_current_viewport_and_observed_intent() {
+        let key = crate::session::test_support::key();
+        let layers = VisibleLayers::default();
+        let mut candidate = completed_candidate();
+        candidate.bounds_done = false;
+        assert!(
+            !candidate.complete(domain(), layers, Some(key), true, false),
             "scene promoted before full-domain die/absence completed"
         );
         candidate.bounds_done = true;
-        assert!(candidate.complete(domain(), Some(key), true, false));
+        assert!(candidate.complete(domain(), layers, Some(key), true, false));
         assert_eq!(
             candidate.scene.as_ref().unwrap().records()[0].coordinates,
             [13, 29, 23, 34]
@@ -1113,11 +1319,52 @@ mod tests {
             epoch: 0,
             ..key
         };
-        assert!(!candidate.complete(domain(), Some(different), true, false));
-        assert!(!candidate.complete(domain(), Some(key), false, false));
-        assert!(!candidate.complete(domain(), Some(key), true, true));
-        assert!(!candidate.complete(wire_rect(rect([0, 0, 10, 10])), Some(key), true, false));
+        assert!(!candidate.complete(domain(), layers, Some(different), true, false));
+        assert!(!candidate.complete(domain(), layers, Some(key), false, false));
+        assert!(!candidate.complete(domain(), layers, Some(key), true, true));
+        assert!(!candidate.complete(
+            wire_rect(rect([0, 0, 10, 10])),
+            layers,
+            Some(key),
+            true,
+            false
+        ));
+        let mut visibility = sc_render::SceneVisibility::default();
+        visibility.set(LayerKind::Instances, false);
+        assert!(
+            !candidate.complete(
+                domain(),
+                VisibleLayers::from_visibility(&visibility),
+                Some(key),
+                true,
+                false
+            ),
+            "completed candidate with an old filter was promotable"
+        );
+        let mut session = crate::session::test_support::connected_session();
+        session.wanted = Some(domain());
+        candidate.tile.replace(RequestId(8));
+        session.live.candidate = Some(candidate);
+        session.visibility = visibility;
+        session.refresh_visible_layers();
+        let candidate = session.live.candidate.as_ref().unwrap();
+        assert_eq!(candidate.requested, None);
+        assert_eq!(candidate.tile.0, None);
+        assert!(candidate.scene.is_none());
+        assert!(candidate.proof.is_none());
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            [10, 10, 20, 20]
+        );
+        assert!(
+            !session.apply_refresh(
+                RequestId(8),
+                &ViewReply::Tile(crate::session::test_support::reply([30, 30, 40, 40], false))
+            ),
+            "cancelled candidate reply retained a tracked response ID"
+        );
+        let candidate = session.live.candidate.as_mut().unwrap();
         candidate.scene = None;
-        assert!(!candidate.complete(domain(), Some(key), true, false));
+        assert!(!candidate.complete(domain(), layers, Some(key), true, false));
     }
 }

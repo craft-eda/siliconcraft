@@ -207,6 +207,7 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
             ));
         }
     }
+    session.refresh_visible_layers();
     ui.separator();
     ui.weak("Routed geometry, timing overlays and quantitative density are unavailable.");
     if session
@@ -214,7 +215,9 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
         .as_ref()
         .is_some_and(|s| s.metadata().truncated)
     {
-        ui.label("Geometry is truncated by the record limit.");
+        ui.label(
+            "Some geometry is omitted at this view. Zooming in or hiding other categories can reveal it.",
+        );
     }
 }
 fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
@@ -435,6 +438,7 @@ fn net_properties(ui: &mut egui::Ui, session: &mut Session) {
     session
         .visibility
         .set(LayerKind::LogicalConnections, visible);
+    session.refresh_visible_layers();
     let mut selected = None;
     let mut next = false;
     if let Some(page) = &session.inspection.net {

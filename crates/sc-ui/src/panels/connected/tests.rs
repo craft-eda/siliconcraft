@@ -3,6 +3,13 @@ use super::*;
 #[test]
 fn pin_categories_named_controls_toggle_independently() {
     let mut session = crate::session::test_support::connected_session();
+    session.request_view(sc_render::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    });
+    crate::session::test_support::mark_view_submitted(&mut session);
     let ctx = egui::Context::default();
     let frame = |session: &mut Session, events| {
         ctx.run_ui(
@@ -51,6 +58,26 @@ fn pin_categories_named_controls_toggle_independently() {
             expected
         );
         assert!(session.visibility.show(LayerKind::Pins));
+        let query = crate::session::test_support::pending_tile_query(&session);
+        if expected == (false, true) {
+            assert!(
+                query.is_none(),
+                "one child off still requests the shared Pins layer"
+            );
+        } else {
+            let query = query.expect("both pin controls off must refresh the same viewport");
+            assert_eq!(
+                query.layers,
+                vec![
+                    LayerKind::Die,
+                    LayerKind::Core,
+                    LayerKind::Rows,
+                    LayerKind::Instances,
+                    LayerKind::Blockages,
+                    LayerKind::Labels
+                ]
+            );
+        }
     }
 }
 
