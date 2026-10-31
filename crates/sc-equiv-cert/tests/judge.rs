@@ -176,13 +176,28 @@ fn unknown_output_is_not_an_accept() {
     // A proof the checker rejects is a rejection of that obligation.
     let (_, o, _) = fx("accept");
     let o = format!("{o}Error: Reset proof check failed\n");
+    // ... when lrat-trim gave a verdict of its own. A crash or a kill of lrat-trim makes the
+    // script print the same line, without it.
     let r = run(Some(1), &o, "");
-    assert_eq!(
-        r.outcome,
-        CertOutcome::Rejected {
-            failed: vec![Obligation::Reset]
-        }
+    assert!(
+        unknown_text(&r).contains("1 proof checks failed but lrat-trim reported 0 errors"),
+        "{:?}",
+        r.outcome
     );
+    for verdict in [
+        "lrat-trim: error: clause 12 is not RUP\n",
+        "lrat-trim: parse error in 'p.lrat' in line 3: bad\n",
+    ] {
+        let r = run(Some(1), &o, verdict);
+        assert_eq!(
+            r.outcome,
+            CertOutcome::Rejected {
+                failed: vec![Obligation::Reset]
+            },
+            "{verdict}"
+        );
+    }
+    let r = run(Some(1), &o, "lrat-trim: error: x\n");
     let reset = r
         .lrat
         .iter()
@@ -473,4 +488,43 @@ fn log_lists_every_obligation_with_lrat_status() {
         rej.contains("Reset: result passed, lrat verified\n"),
         "{rej}"
     );
+}
+
+#[test]
+fn a_stray_certifaiger_error_line_blocks_an_accept() {
+    let (e, out, err) = fx("accept");
+    for line in [
+        "Error: witness 'w.aig' is not reencoded",
+        "Error reading witness 'w.aig': bad",
+        "Error: model 'm.aig' is not reencoded",
+        "Unmapped witness resets not stratified",
+    ] {
+        // In the middle of standard output, and on standard error.
+        let mid = out.replacen("s UNSATISFIABLE", &format!("{line}\ns UNSATISFIABLE"), 1);
+        let r = run(e, &mid, &err);
+        assert!(
+            unknown_text(&r).contains("certifaiger reported an error"),
+            "{line}: {:?}",
+            r.outcome
+        );
+        let r = run(e, &out, &format!("{line}\n"));
+        assert!(
+            unknown_text(&r).contains("certifaiger reported an error"),
+            "{line}: {:?}",
+            r.outcome
+        );
+    }
+}
+
+#[test]
+fn paths_in_unknown_error_lines_are_reduced_to_base_names() {
+    let r = run(
+        Some(1),
+        "",
+        "Error: cannot open '/home/u/run/equiv/cert/checker-tmp/x/Base.aig.cnf': no space (/dev/shm/z)\n",
+    );
+    let m = unknown_text(&r);
+    assert!(m.contains("'Base.aig.cnf'"), "{m}");
+    assert!(m.contains("(z)"), "{m}");
+    assert!(!m.contains('/'), "{m}");
 }

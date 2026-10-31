@@ -225,6 +225,22 @@ fn base(p: &str) -> &str {
         .unwrap_or(p)
 }
 
+/// `text` with every token that holds a `/` reduced to the base name of the path it names, so
+/// a message never carries a host path.
+fn scrub(text: &str) -> String {
+    text.split(' ')
+        .map(|tok| {
+            let core = tok.trim_matches(|c| "'\",:;()".contains(c));
+            if core.contains('/') {
+                tok.replace(core, base(core))
+            } else {
+                tok.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Everything the judge reads from the output.
 #[derive(Default)]
 struct Scan {
@@ -234,6 +250,8 @@ struct Scan {
     sat_failed: BTreeSet<Obligation>,
     proof_failed: BTreeSet<Obligation>,
     other_errors: Vec<String>,
+    /// Lines in which lrat-trim itself reports that a proof is wrong or unreadable.
+    lrat_errors: usize,
     /// The script line `certifaiger failed with exit code N)`: the tool exited non-zero.
     refusal: Option<String>,
     /// Why certifaiger exited, from its own message: whether it is about the witness (as
@@ -266,7 +284,18 @@ impl Scan {
         } else if let Some(p) = text.strip_prefix("missing file ") {
             self.other_errors.push(format!("missing file {}", base(p)));
         } else {
-            self.other_errors.push(text.to_owned());
+            self.other_errors.push(scrub(text));
+        }
+    }
+
+    /// Counts a line of lrat-trim that reports a wrong or unreadable proof. The script prints
+    /// `Error: <check> proof check failed` for every exit of lrat-trim other than 20, a crash
+    /// or a kill included; only these lines (`die` and the parse errors of lrat-trim, on
+    /// standard error) show that lrat-trim gave a verdict.
+    fn lrat_line(&mut self, line: &str) {
+        if line.starts_with("lrat-trim: error: ") || line.starts_with("lrat-trim: parse error in ")
+        {
+            self.lrat_errors += 1;
         }
     }
 
@@ -305,6 +334,7 @@ impl Scan {
     }
 
     fn stdout_line(&mut self, line: &str) {
+        self.lrat_line(line);
         if self.certifaiger_message(line) {
         } else if let Some(t) = error_text(line) {
             self.error(t);
@@ -356,6 +386,7 @@ pub fn judge(expect: &Expect, exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -
         .find(|l| !l.is_empty())
         .is_some_and(|l| tagged(l, "valid witness"));
     for line in err.lines() {
+        scan.lrat_line(line);
         if scan.certifaiger_message(line) {
         } else if let Some(t) = error_text(line) {
             scan.error(t);
@@ -436,6 +467,18 @@ fn decide(
             Some((_, why)) => unknown(format!("the checker failed: {why}; {refusal}")),
             None => unknown(format!("the checker failed: {refusal}")),
         };
+    }
+    if let Some((_, why)) = &scan.reason {
+        // A message of certifaiger without the script line that ends its run: nothing
+        // that may stand next to an accept.
+        return unknown(format!("certifaiger reported an error: {why}"));
+    }
+    if scan.lrat_errors < scan.proof_failed.len() {
+        return unknown(format!(
+            "{} proof checks failed but lrat-trim reported {} errors (a crash or a kill looks the same)",
+            scan.proof_failed.len(),
+            scan.lrat_errors
+        ));
     }
     let failed: BTreeSet<Obligation> = scan
         .sat_failed
