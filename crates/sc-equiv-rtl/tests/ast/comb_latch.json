@@ -1,311 +1,253 @@
 {
-  "design": {
-    "name": "$root",
-    "kind": "Root",
-    "addr": 1,
-    "members": [
-      {
-        "name": "",
-        "kind": "CompilationUnit",
-        "addr": 2
-      },
-      {
-        "name": "comb_latch",
-        "kind": "Instance",
-        "source_file": "comb_latch.sv",
-        "source_line": 1,
-        "source_column": 8,
-        "addr": 3,
-        "body": {
-          "name": "comb_latch",
-          "kind": "InstanceBody",
-          "source_file": "comb_latch.sv",
-          "source_line": 1,
-          "source_column": 8,
-          "addr": 4,
-          "members": [
-            {
-              "name": "c",
-              "kind": "Port",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 32,
-              "addr": 5,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "direction": "In",
-              "internalSymbol": "7 c"
-            },
-            {
-              "name": "c",
-              "kind": "Net",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 32,
-              "addr": 7,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "a",
-              "kind": "Port",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 53,
-              "addr": 9,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "In",
-              "internalSymbol": "11 a"
-            },
-            {
-              "name": "a",
-              "kind": "Net",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 53,
-              "addr": 11,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "y",
-              "kind": "Port",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 75,
-              "addr": 12,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "13 y"
-            },
-            {
-              "name": "y",
-              "kind": "Variable",
-              "source_file": "comb_latch.sv",
-              "source_line": 1,
-              "source_column": 75,
-              "addr": 13,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "",
-              "kind": "ProceduralBlock",
-              "source_file": "comb_latch.sv",
-              "source_line": 2,
-              "source_column": 3,
-              "addr": 14,
-              "procedureKind": "AlwaysComb",
-              "body": {
-                "source_file_start": "comb_latch.sv",
-                "source_file_end": "comb_latch.sv",
-                "source_line_start": 3,
-                "source_line_end": 3,
-                "source_column_start": 5,
-                "source_column_end": 18,
-                "kind": "Block",
-                "blockKind": "Sequential",
-                "body": {
-                  "source_file_start": "comb_latch.sv",
-                  "source_file_end": "comb_latch.sv",
-                  "source_line_start": 3,
-                  "source_line_end": 3,
-                  "source_column_start": 5,
-                  "source_column_end": 18,
-                  "kind": "Conditional",
-                  "conditions": [
-                    {
-                      "expr": {
-                        "source_file_start": "comb_latch.sv",
-                        "source_file_end": "comb_latch.sv",
-                        "source_line_start": 3,
-                        "source_line_end": 3,
-                        "source_column_start": 9,
-                        "source_column_end": 10,
-                        "kind": "NamedValue",
-                        "type": {
-                          "name": "logic",
-                          "kind": "ScalarType",
-                          "addr": 6,
-                          "isSigned": false
-                        },
-                        "symbol": "7 c"
-                      }
-                    }
-                  ],
-                  "check": "None",
-                  "ifTrue": {
-                    "source_file_start": "comb_latch.sv",
-                    "source_file_end": "comb_latch.sv",
-                    "source_line_start": 3,
-                    "source_line_end": 3,
-                    "source_column_start": 12,
-                    "source_column_end": 18,
-                    "kind": "ExpressionStatement",
-                    "expr": {
-                      "source_file_start": "comb_latch.sv",
-                      "source_file_end": "comb_latch.sv",
-                      "source_line_start": 3,
-                      "source_line_end": 3,
-                      "source_column_start": 12,
-                      "source_column_end": 17,
-                      "kind": "Assignment",
-                      "type": {
-                        "name": "",
-                        "kind": "PackedArrayType",
-                        "addr": 10,
-                        "elementType": {
-                          "name": "logic",
-                          "kind": "ScalarType",
-                          "addr": 6,
-                          "isSigned": false
-                        },
-                        "range": "[3:0]"
-                      },
-                      "left": {
-                        "source_file_start": "comb_latch.sv",
-                        "source_file_end": "comb_latch.sv",
-                        "source_line_start": 3,
-                        "source_line_end": 3,
-                        "source_column_start": 12,
-                        "source_column_end": 13,
-                        "kind": "NamedValue",
-                        "type": {
-                          "name": "",
-                          "kind": "PackedArrayType",
-                          "addr": 10,
-                          "elementType": {
-                            "name": "logic",
-                            "kind": "ScalarType",
-                            "addr": 6,
-                            "isSigned": false
-                          },
-                          "range": "[3:0]"
-                        },
-                        "symbol": "13 y"
-                      },
-                      "right": {
-                        "source_file_start": "comb_latch.sv",
-                        "source_file_end": "comb_latch.sv",
-                        "source_line_start": 3,
-                        "source_line_end": 3,
-                        "source_column_start": 16,
-                        "source_column_end": 17,
-                        "kind": "NamedValue",
-                        "type": {
-                          "name": "",
-                          "kind": "PackedArrayType",
-                          "addr": 10,
-                          "elementType": {
-                            "name": "logic",
-                            "kind": "ScalarType",
-                            "addr": 6,
-                            "isSigned": false
-                          },
-                          "range": "[3:0]"
-                        },
-                        "symbol": "11 a"
-                      },
-                      "isNonBlocking": false
-                    }
-                  }
-                }
-              }
-            }
-          ],
-          "definition": "15 comb_latch"
-        },
-        "connections": [
-        ]
-      }
-    ]
-  },
-  "definitions": [
-    {
-      "name": "comb_latch",
-      "kind": "Definition",
-      "source_file": "comb_latch.sv",
-      "source_line": 1,
-      "source_column": 8,
-      "addr": 15,
-      "defaultNetType": "8 wire",
-      "definitionKind": "Module",
-      "defaultLifetime": "Static",
-      "unconnectedDrive": "None",
-      "cellDefine": false
-    }
-  ]
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "comb_latch",
+"kind": "Instance",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "comb_latch",
+"kind": "InstanceBody",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "c",
+"kind": "Port",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 32,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 c"
+},
+{
+"name": "c",
+"kind": "Net",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 32,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 53,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 53,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 75,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "13 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 75,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "comb_latch.sv",
+"source_line": 2,
+"source_column": 3,
+"addr": 14,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 5,
+"source_column_end": 18,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 5,
+"source_column_end": 18,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 c"
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 12,
+"source_column_end": 18,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 12,
+"source_column_end": 17,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 y"
+},
+"right": {
+"source_file_start": "comb_latch.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 16,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 a"
+},
+"isNonBlocking": false
+}
+}
+}
+}
+}
+],
+"definition": "15 comb_latch"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "comb_latch",
+"kind": "Definition",
+"source_file": "comb_latch.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 15,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
 }

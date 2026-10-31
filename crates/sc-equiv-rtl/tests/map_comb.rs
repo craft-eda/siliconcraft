@@ -25,37 +25,11 @@ use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 
 type J = serde_json::Value;
 
-/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
-fn augment(v: &mut J) {
-    match v {
-        J::Object(o) => {
-            match o.get("kind").and_then(J::as_str) {
-                Some("PredefinedIntegerType") => {
-                    let signed = o.get("name") != Some(&J::from("time"));
-                    o.insert("isSigned".into(), J::Bool(signed));
-                }
-                Some("PackedStructType" | "PackedUnionType") => {
-                    o.insert("isSigned".into(), J::Bool(false));
-                }
-                Some("Conversion") => {
-                    o.insert("conversionKind".into(), J::from("Propagated"));
-                }
-                _ => {}
-            }
-            o.values_mut().for_each(augment);
-        }
-        J::Array(a) => a.iter_mut().for_each(augment),
-        _ => {}
-    }
-}
-
 fn bytes(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/ast")
         .join(format!("{name}.json"));
-    let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-    augment(&mut v);
-    serde_json::to_vec(&v).unwrap()
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn map_with(name: &str, rules: &Rules) -> Result<Model, Vec<Diagnostic>> {
