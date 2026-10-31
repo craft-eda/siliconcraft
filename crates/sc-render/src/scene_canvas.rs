@@ -243,7 +243,23 @@ fn paint_scene(
                 if rect.intersects(canvas) && rect.width() >= 12.0 && rect.height() >= 12.0 =>
             {
                 if let Some(label) = scene.record_label(record) {
-                    let galley = fit_label(painter, label, rect.width() - 4.0, color);
+                    let size = if rect.height() < 20.0 {
+                        12.0
+                    } else if rect.height() < 28.0 {
+                        13.0
+                    } else {
+                        15.0
+                    };
+                    let galley = fit_label(
+                        painter,
+                        label,
+                        rect.width() - 4.0,
+                        egui::FontId::proportional(size),
+                        color,
+                    );
+                    if galley.size().x > rect.width() - 4.0 || galley.size().y > rect.height() {
+                        continue;
+                    }
                     let position = rect.center() - galley.size() * 0.5;
                     painter
                         .with_clip_rect(canvas.intersect(rect))
@@ -292,9 +308,9 @@ fn fit_label(
     painter: &Painter,
     label: &str,
     width: f32,
+    font: egui::FontId,
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
-    let font = egui::FontId::proportional(12.0);
     let job = egui::text::LayoutJob::simple_singleline(label.into(), font.clone(), color);
     let full = painter.layout_job(job);
     if full.size().x <= width {
@@ -345,29 +361,52 @@ mod label_tests {
     use super::*;
 
     #[test]
+    fn complete_labels_keep_exact_measured_width_at_each_font() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [12.0, 13.0, 15.0] {
+                let font = egui::FontId::proportional(size);
+                let name = "design/instance_123";
+                let measured =
+                    ui.painter()
+                        .layout_no_wrap(name.into(), font.clone(), Color32::WHITE);
+                let fitted = fit_label(ui.painter(), name, measured.size().x, font, Color32::WHITE);
+                assert_eq!(fitted.job.text, name);
+                assert_eq!(fitted.size(), measured.size());
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn shortened_label_does_not_detach_a_combining_accent() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
-            let font = egui::FontId::proportional(12.0);
-            let full =
-                painter.layout_no_wrap("hierarchy/e\u{301}".into(), font.clone(), Color32::WHITE);
-            let glyphs = &full.rows[0].glyphs;
-            let base = &glyphs[glyphs.len() - 2];
-            assert_eq!(base.chr, 'e');
-            assert_eq!(glyphs.last().map(|glyph| glyph.chr), Some('\u{301}'));
-            assert!(
-                glyphs
-                    .last()
-                    .is_some_and(|glyph| glyph.advance_width.abs() < f32::EPSILON)
-            );
-            let ellipsis = painter.fonts_mut(|fonts| fonts.glyph_width(&font, '…'));
-            let width = ellipsis + 2.0 + base.advance_width * 0.5;
-            let fitted = fit_label(painter, "hierarchy/e\u{301}", width, Color32::WHITE);
-            assert_eq!(
-                fitted.job.text, "…",
-                "the base and accent do not fit together"
-            );
+            for size in [12.0, 13.0, 15.0] {
+                let font = egui::FontId::proportional(size);
+                let full = painter.layout_no_wrap(
+                    "hierarchy/e\u{301}".into(),
+                    font.clone(),
+                    Color32::WHITE,
+                );
+                let glyphs = &full.rows[0].glyphs;
+                let base = &glyphs[glyphs.len() - 2];
+                assert_eq!(base.chr, 'e');
+                assert_eq!(glyphs.last().map(|glyph| glyph.chr), Some('\u{301}'));
+                assert!(
+                    glyphs
+                        .last()
+                        .is_some_and(|glyph| glyph.advance_width.abs() < f32::EPSILON)
+                );
+                let ellipsis = painter.fonts_mut(|fonts| fonts.glyph_width(&font, '…'));
+                let width = ellipsis + 2.0 + base.advance_width * 0.5;
+                let fitted = fit_label(painter, "hierarchy/e\u{301}", width, font, Color32::WHITE);
+                assert_eq!(
+                    fitted.job.text, "…",
+                    "the base and accent do not fit together"
+                );
+            }
         });
         output.drop_without_applying_deltas();
     }
@@ -377,26 +416,34 @@ mod label_tests {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
-            for (name, cluster) in [
-                ("hierarchy/ffi", "i"),
-                ("hierarchy/👍🏽", "👍🏽"),
-                ("hierarchy/👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
-            ] {
-                for width in 12_u16..100 {
-                    let fitted = fit_label(painter, name, f32::from(width), Color32::WHITE);
-                    let rendered: String = fitted
-                        .rows
-                        .iter()
-                        .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
-                        .collect();
-                    let suffix = rendered.trim_start_matches('…');
-                    assert!(name.ends_with(suffix), "{name} width {width}: {rendered:?}");
-                    assert!(
-                        suffix.is_empty()
-                            || suffix.starts_with(|c: char| c.is_ascii())
-                            || suffix == cluster,
-                        "detached cluster for {name} width {width}: {rendered:?}"
-                    );
+            for size in [12.0, 13.0, 15.0] {
+                for (name, cluster) in [
+                    ("hierarchy/ffi", "i"),
+                    ("hierarchy/👍🏽", "👍🏽"),
+                    ("hierarchy/👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+                ] {
+                    for width in 12_u16..100 {
+                        let fitted = fit_label(
+                            painter,
+                            name,
+                            f32::from(width),
+                            egui::FontId::proportional(size),
+                            Color32::WHITE,
+                        );
+                        let rendered: String = fitted
+                            .rows
+                            .iter()
+                            .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                            .collect();
+                        let suffix = rendered.trim_start_matches('…');
+                        assert!(name.ends_with(suffix), "{name} width {width}: {rendered:?}");
+                        assert!(
+                            suffix.is_empty()
+                                || suffix.starts_with(|c: char| c.is_ascii())
+                                || suffix == cluster,
+                            "detached cluster for {name} width {width}: {rendered:?}"
+                        );
+                    }
                 }
             }
         });
@@ -407,9 +454,15 @@ mod label_tests {
     fn shortened_label_uses_only_ellipsis_when_suffix_reshaping_overflows() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let fitted = fit_label(ui.painter(), "hierarchy/ffi", 14.0, Color32::WHITE);
-            assert_eq!(fitted.job.text, "…");
-            assert!(!fitted.elided);
+            for size in [12.0, 13.0, 15.0] {
+                let font = egui::FontId::proportional(size);
+                let width = ui.painter().fonts_mut(|fonts| {
+                    fonts.glyph_width(&font, '…') + fonts.glyph_width(&font, 'i')
+                }) + 2.0;
+                let fitted = fit_label(ui.painter(), "hierarchy/ffi", width, font, Color32::WHITE);
+                assert_eq!(fitted.job.text, "…");
+                assert!(!fitted.elided);
+            }
         });
         output.drop_without_applying_deltas();
     }

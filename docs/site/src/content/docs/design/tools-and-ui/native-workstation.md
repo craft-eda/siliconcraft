@@ -432,15 +432,25 @@ classes. Logical segments require both the explicit segment value and the
 logical-connections layer. Label records use their actual UTF-8 pool entry,
 clipped to their returned rectangle; they do not supply inferred names or masters.
 Only labels intersecting the canvas and at least 12 points wide and high are
-laid out. The painter measures the actual 12-point proportional text with four
-points of horizontal padding and reuses that galley when the full name fits.
-Otherwise it measures a source suffix from the existing glyph advances and lays
+laid out. Projected supplied rectangle height selects proportional text at
+12 points below 20 points, 13 points from 20 to below 28, and 15 points from 28
+upward. These finite typography choices let titles grow with zoom, then reveal
+more of the source name as width grows at the capped size. Selection uses the
+rectangle before canvas intersection, not absolute DBU scale. Supplied rectangles
+may already be clipped by the source query. The painter measures the actual text
+with four points of horizontal padding and reuses that galley when the full name
+fits the exact available width, without width rounding. Otherwise it measures a
+source suffix from the existing glyph advances and lays
 out one shortened candidate with a leading ellipsis and a hard width bound.
 The tentative suffix start advances to an extended grapheme boundary using
 egui's existing Unicode segmentation helper, so combining marks and emoji
 continuations stay with their cluster [@egui-scene-grapheme]. If suffix reshaping
 still exceeds the width, one constant cached ellipsis layout replaces the
 candidate. There is no repeated suffix search or separate segmentation library.
+Before painting, the final measured width must fit the four-point inset and its
+height must fit the supplied rectangle. Otherwise the label is omitted. Text
+stays centered in the supplied rectangle with deliberate canvas clipping at
+viewport edges.
 The pinned egui API supplies single-row width bounds and trailing overflow
 behavior [@egui-scene-text-layout]. The painter uses its existing font and galley
 caches, with no retained label cache beside the charged scene

@@ -1029,13 +1029,194 @@ fn supplied_rows_paint_by_default_under_instances_and_toggle_picking() {
 }
 
 #[test]
+fn real_labels_grow_in_three_projected_height_bands() {
+    for (height, scale, expected) in [
+        (100, 0.199, 12.0),
+        (100, 0.2, 13.0),
+        (100, 0.279, 13.0),
+        (100, 0.28, 15.0),
+        (30, 1.0, 15.0),
+        (30, 3.0, 15.0),
+    ] {
+        let scene = label_scene("cell0", [0, 0, 500, height]);
+        let output = paint_fixture(&scene, scale, &SceneVisibility::default());
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1, "height {height} scale {scale}");
+        assert_eq!(texts[0].galley.job.text, "cell0");
+        assert_eq!(
+            texts[0].galley.job.sections[0].format.font_id.size, expected,
+            "height {height} scale {scale}"
+        );
+    }
+}
+
+fn label_scene(name: &str, bounds: [i32; 4]) -> Scene {
+    let mut label = record(Some(0), bounds);
+    label.layer = LayerKind::Labels;
+    label.value = RecordValue::Label(0);
+    let mut source = tile(vec![label]);
+    source
+        .label_pool
+        .extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+    source.label_pool.extend_from_slice(name.as_bytes());
+    Scene::from_tile(key(), reply(source)).unwrap()
+}
+
+#[test]
+fn real_labels_reject_tall_font_metrics_at_band_boundaries() {
+    for (height, size) in [(19, 12.0), (20, 13.0), (27, 13.0), (28, 15.0)] {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        for data in fonts.font_data.values_mut() {
+            std::sync::Arc::make_mut(data).tweak.scale *= 3.0;
+        }
+        ctx.set_fonts(fonts);
+        let measured = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "cell0".into(),
+                egui::FontId::proportional(size),
+                egui::Color32::WHITE,
+            );
+            assert!(galley.size().y > f32::from(u16::try_from(height).unwrap()));
+        });
+        measured.drop_without_applying_deltas();
+        let scene = label_scene("cell0", [0, 0, 300, height]);
+        let output = paint_fixture_with_context(&ctx, &scene, 1.0, &SceneVisibility::default());
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|shape| matches!(shape.shape, egui::Shape::Text(_))),
+            "height {height} size {size}"
+        );
+    }
+}
+
+#[test]
+fn real_labels_select_font_before_canvas_clip_and_keep_source_center() {
+    let scene = label_scene("cell0", [0, 165, 100, 195]);
+    let output = paint_fixture(&scene, 1.0, &SceneVisibility::default());
+    let texts: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((shape.clip_rect, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 1);
+    let (clip, text) = texts[0];
+    assert_eq!(clip.height(), 15.0);
+    assert_eq!(text.galley.job.sections[0].format.font_id.size, 15.0);
+    assert_eq!(text.pos + text.galley.size() * 0.5, egui::pos2(70.0, 0.0));
+    assert!(!clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())));
+}
+
+#[test]
+fn real_labels_reveal_more_source_at_capped_font_and_exact_width() {
+    let name = "design/cluster/instance_abcdefghij";
+    let ctx = egui::Context::default();
+    let mut widths = Vec::new();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for text in ["…ij", "…instance_abcdefghij", name] {
+            let measured = ui.painter().layout_no_wrap(
+                text.into(),
+                egui::FontId::proportional(15.0),
+                egui::Color32::WHITE,
+            );
+            widths.push(
+                (0_u16..1000)
+                    .find(|width| f32::from(*width) >= measured.size().x + 6.0)
+                    .unwrap(),
+            );
+        }
+    });
+    output.drop_without_applying_deltas();
+    let mut previous = 0;
+    for (index, width) in widths.into_iter().enumerate() {
+        let scene = label_scene(name, [0, 0, i32::from(width), 30]);
+        let output = paint_fixture(&scene, 1.0, &SceneVisibility::default());
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((shape.clip_rect, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1);
+        let (clip, text) = texts[0];
+        let rendered = &text.galley.job.text;
+        assert_eq!(text.galley.job.sections[0].format.font_id.size, 15.0);
+        assert!(name.ends_with(rendered.trim_start_matches('…')));
+        assert!(rendered.len() > previous, "{rendered}");
+        previous = rendered.len();
+        assert!(text.galley.size().x <= f32::from(width) - 4.0);
+        assert!(text.galley.size().y <= 30.0);
+        assert!(clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())));
+        if index == 2 {
+            assert_eq!(rendered, name);
+        } else {
+            assert!(rendered.starts_with('…'));
+        }
+    }
+}
+
+#[test]
+fn real_labels_omit_hidden_missing_offscreen_and_unreadable_galleys() {
+    for bounds in [
+        [0, 0, 100, 11],
+        [0, 0, 11, 100],
+        [1000, 1000, 1100, 1030],
+        [0, 0, 100, 12],
+        [0, 0, 12, 30],
+    ] {
+        let scene = label_scene("cell0", bounds);
+        let output = paint_fixture(&scene, 1.0, &SceneVisibility::default());
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|shape| matches!(shape.shape, egui::Shape::Text(_))),
+            "{bounds:?}"
+        );
+    }
+    let scene = label_scene("cell0", [0, 0, 100, 30]);
+    let mut hidden = SceneVisibility::default();
+    hidden.set(LayerKind::Labels, false);
+    let output = paint_fixture(&scene, 1.0, &hidden);
+    assert!(
+        !output
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+    );
+    let scene =
+        Scene::from_tile(key(), reply(tile(vec![record(Some(0), [0, 0, 100, 30])]))).unwrap();
+    let output = paint_fixture(&scene, 1.0, &SceneVisibility::default());
+    assert!(
+        !output
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+    );
+}
+
+#[test]
 fn real_labels_fit_actual_glyph_width_and_keep_suffix_within_cell() {
     for (name, width, full_at_one) in [
-        ("iiiiiiiiiiiiiiii", 65, true),
+        ("iiiiiiiiiiiiiiii", 75, true),
         ("WWWWWWWWWWWWWWWW", 120, false),
         ("hierarchy/μικρό/終点", 80, false),
         ("hierarchy/office/e\u{301}/終点", 80, false),
-        ("long/instance", 12, false),
+        ("long/instance", 20, false),
     ] {
         let mut label = record(Some(0), [0, 0, width, 30]);
         label.layer = LayerKind::Labels;
@@ -1068,7 +1249,7 @@ fn real_labels_fit_actual_glyph_width_and_keep_suffix_within_cell() {
                 .iter()
                 .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
                 .collect();
-            if full_at_one || (zoomed && width > 12) {
+            if full_at_one || (zoomed && width > 20) {
                 assert_eq!(painted, name, "scale {scale}");
             } else {
                 assert!(painted.starts_with('…'), "{painted}");
