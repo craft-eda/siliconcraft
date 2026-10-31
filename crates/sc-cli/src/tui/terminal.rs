@@ -204,7 +204,8 @@ impl<W: Write> InlineTerminal<W> {
         insert_history::insert(self, lines)
     }
 
-    /// Takes a new screen size. The next draw repaints the viewport.
+    /// Takes a new screen size. The next draw repaints the viewport. Several resizes in a row
+    /// need only the last one: the caller applies it once, with the cursor row of that size.
     pub fn resize(&mut self, size: Size) {
         self.resize_to(size, None);
     }
@@ -232,6 +233,15 @@ impl<W: Write> InlineTerminal<W> {
         self.screen = size;
         self.viewport.width = size.width;
         self.viewport.y = self.viewport.y.min(size.height.saturating_sub(1));
+        // The viewport never reaches past the screen (an anchored one ends on its bottom row),
+        // so room and history are computed from rows that exist.
+        self.viewport.height = if self.anchored {
+            size.height - self.viewport.y
+        } else {
+            self.viewport.height.min(size.height - self.viewport.y)
+        };
+        let area = self.viewport;
+        self.set_viewport_area(area);
         self.dirty = true;
     }
 
@@ -991,6 +1001,45 @@ mod tests {
         draw_input(&mut t, 0);
         screen.feed(t.writer());
         assert_ne!(input_row(&screen), [8]);
+    }
+
+    /// After a shrink, more history than the screen has rows in the same turn lands in order:
+    /// the room is computed from the screen, not from the viewport of the old height.
+    #[test]
+    fn history_after_a_shrink_does_not_overwrite_itself() {
+        let big = Size {
+            width: 20,
+            height: 20,
+        };
+        let mut t = InlineTerminal::new(Vec::new(), big, 18).anchor_bottom();
+        draw_input(&mut t, 8);
+        assert_eq!(t.viewport().height, 10);
+        let small = Size {
+            width: 20,
+            height: 6,
+        };
+        t.resize_to(small, None);
+        assert_eq!(
+            t.viewport().bottom(),
+            6,
+            "an anchored viewport ends on the last row"
+        );
+        let mark = t.writer().len();
+        let lines: Vec<Line> = (0..12).map(|i| Line::from(format!("h{i}"))).collect();
+        t.insert_history(&lines).unwrap();
+        draw_input(&mut t, 0);
+        let mut screen = Screen::new(20, 6);
+        screen.feed(&t.writer()[mark..]);
+        let all: Vec<String> = screen
+            .scrollback()
+            .iter()
+            .cloned()
+            .chain(rows(&screen))
+            .filter(|l| l.starts_with('h') && l != "hint")
+            .collect();
+        let want: Vec<String> = (0..12).map(|i| format!("h{i}")).collect();
+        assert_eq!(all, want, "{:?}", rows(&screen));
+        assert_eq!(input_row(&screen), [4], "{:?}", rows(&screen));
     }
 
     struct Flaky {

@@ -497,6 +497,14 @@ pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
     }
 }
 
+/// The size of the last resize in `msgs`.
+fn last_resize(msgs: &[UiMsg]) -> Option<Size> {
+    msgs.iter().rev().find_map(|m| match m {
+        UiMsg::Resize(w, h) => Some(Size::new(*w, *h)),
+        _ => None,
+    })
+}
+
 /// The terminal of `sc run`: the pinned area is always on the bottom rows of the screen.
 fn pinned_terminal<W: Write>(w: W, size: Size, cursor_row: u16) -> InlineTerminal<W> {
     InlineTerminal::new(w, size, cursor_row).anchor_bottom()
@@ -506,7 +514,14 @@ fn pinned_terminal<W: Write>(w: W, size: Size, cursor_row: u16) -> InlineTermina
 pub(crate) struct TermSurface {
     term: InlineTerminal<io::Stdout>,
     paste: bool,
+    /// Whether a resize asks the terminal for the cursor row. Turned off for good after one
+    /// answer that fails or takes longer than [`SLOW_QUERY`]: the crossterm query waits up to
+    /// two seconds for a terminal that does not answer, and the UI thread must not stall again.
+    ask_cursor: bool,
 }
+
+/// An answer to the cursor query slower than this stops the queries.
+const SLOW_QUERY: Duration = Duration::from_millis(250);
 
 impl TermSurface {
     /// The terminal on standard output, with the viewport at `cursor_row`. Turns on raw
@@ -523,6 +538,7 @@ impl TermSurface {
         Ok(TermSurface {
             term: pinned_terminal(out, size, cursor_row),
             paste,
+            ask_cursor: true,
         })
     }
 }
@@ -550,8 +566,16 @@ impl Surface for TermSurface {
     }
 
     fn resize(&mut self, size: Size) {
-        // Where the terminal left the cursor tells how it moved the rows.
-        let row = crossterm::cursor::position().ok().map(|(_, y)| y);
+        // Where the terminal left the cursor tells how it moved the rows. Without an answer
+        // the viewport keeps its distance from the bottom (`resize_to` with no row).
+        let mut row = None;
+        if self.ask_cursor {
+            let began = Instant::now();
+            row = crossterm::cursor::position().ok().map(|(_, y)| y);
+            if row.is_none() || began.elapsed() > SLOW_QUERY {
+                self.ask_cursor = false;
+            }
+        }
         self.term.resize_to(size, row);
     }
 
@@ -890,10 +914,12 @@ fn turns(
         if !msgs.is_empty() {
             clock.request_in(0);
         }
+        // A drag sends many sizes at once; only the last is applied, so the cursor row the
+        // terminal reports belongs to the size the viewport takes.
+        if let Some(size) = last_resize(&msgs) {
+            surface.resize(size);
+        }
         for m in msgs {
-            if let UiMsg::Resize(w, h) = m {
-                surface.resize(Size::new(w, h));
-            }
             if let Some(exit) = app.handle(m, t) {
                 return exit;
             }
@@ -1521,6 +1547,18 @@ mod tests {
         term.resize_to(Size::new(60, 12), Some(screen.cursor_row()));
         show(&mut app, &mut term, &mut screen);
         assert_eq!(composer_row(&screen), 12 - 4, "{:?}", screen.rows());
+    }
+
+    #[test]
+    fn only_the_last_resize_of_a_batch_is_applied() {
+        let msgs = vec![
+            UiMsg::Resize(100, 8),
+            key(KeyCode::Char('x')),
+            UiMsg::Resize(100, 20),
+            key(KeyCode::Char('y')),
+        ];
+        assert_eq!(last_resize(&msgs), Some(Size::new(100, 20)));
+        assert_eq!(last_resize(&[key(KeyCode::Enter)]), None);
     }
 
     #[test]
