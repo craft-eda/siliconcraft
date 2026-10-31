@@ -878,3 +878,69 @@ fn jobs_of_every_module_are_run() {
         assert!(equal(&ir0, &ir, m));
     }
 }
+
+// ---- the spans --------------------------------------------------------------------------------
+
+/// Records the name of every span that is opened, with its fields as text.
+#[derive(Clone, Default)]
+struct Spans(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={v:?} ", f.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        _: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut f = Fields(String::new());
+        attrs.record(&mut f);
+        self.0
+            .lock()
+            .unwrap()
+            .push((attrs.metadata().name().to_owned(), f.0));
+    }
+}
+
+#[test]
+fn the_passes_open_spans_and_the_result_does_not_change() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let (mut plain, _) = duplicated();
+    let want = run("strash", &mut plain, &opts()).unwrap();
+    let spans = Spans::default();
+    let sub = tracing_subscriber::registry().with(spans.clone());
+    let (mut traced, m) = duplicated();
+    let got =
+        tracing::subscriber::with_default(sub, || run("strash", &mut traced, &opts())).unwrap();
+    assert_eq!(got, want);
+    assert!(equal(&plain, &traced, m));
+    let seen = spans.0.lock().unwrap();
+    let count = |n: &str| seen.iter().filter(|(s, _)| s == n).count();
+    let jobs = want.jobs.len();
+    assert!(jobs > 0);
+    for once in ["logic_opt", "cut_jobs", "run_jobs", "splice_all"] {
+        assert_eq!(count(once), 1, "span {once}");
+    }
+    for per_job in [
+        "job",
+        "export",
+        "worker",
+        "self_check",
+        "check_simulate",
+        "check_sweep",
+        "check_outputs",
+    ] {
+        assert_eq!(count(per_job), jobs, "span {per_job}");
+    }
+    assert_eq!(count("splice"), want.count(JobStatus::Accepted));
+    let worker = seen.iter().find(|(s, _)| s == "worker").unwrap();
+    assert!(worker.1.contains("and_before="), "{}", worker.1);
+}

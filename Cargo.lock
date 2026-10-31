@@ -3790,6 +3790,7 @@ dependencies = [
  "sc-core",
  "sc-kernel",
  "sc-sat",
+ "tracing",
 ]
 
 [[package]]
@@ -4079,6 +4080,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -246,9 +246,11 @@ pub fn check_comb(
     };
     let n_in = u32::try_from(pairs.inputs.len()).unwrap_or(u32::MAX);
     let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
+    let sim_span = tracing::info_span!("check_simulate", words = pats.words()).entered();
     let va = simulate(ira, ma, &cut_a, &pats)?;
     let vb = simulate(irb, mb, &cut_b, &pats)?;
     let (ta, tb) = (topo(ira, ma)?, topo(irb, mb)?);
+    drop(sim_span);
     let mark_a = cone(ira, &ta, cut_a.outputs.iter().map(|o| o.1));
     let mark_b = cone(irb, &tb, cut_b.outputs.iter().map(|o| o.1));
 
@@ -275,6 +277,13 @@ pub fn check_comb(
         }
     }
     // Sweep the second circuit in topological order against them.
+    let sweep_span = tracing::info_span!(
+        "check_sweep",
+        nodes = tb.len(),
+        sat_calls = tracing::field::Empty
+    )
+    .entered();
+    let mut sat_calls = 0u32;
     for &n in &tb {
         if !mark_b[n.raw() as usize] || !is_gate(irb, n) {
             continue;
@@ -290,6 +299,7 @@ pub fn check_comb(
         if x == y {
             continue;
         }
+        sat_calls += 1;
         match can_differ(solver, x, y, opts.budget, job)? {
             SatResult::Unsat(_) => merge(solver, x, y),
             SatResult::Sat(_) => {}
@@ -297,6 +307,9 @@ pub fn check_comb(
         }
     }
 
+    sweep_span.record("sat_calls", sat_calls);
+    drop(sweep_span);
+    let _outs = tracing::info_span!("check_outputs", outputs = pairs.outputs.len()).entered();
     // The output pairs.
     let assignment = |values: &dyn Fn(usize) -> bool| -> Vec<(CutPoint, bool)> {
         pairs

@@ -154,18 +154,35 @@ pub fn logic_opt(
     if opts.recipes == 0 {
         return Ok(OptReport::default());
     }
+    let top = tracing::info_span!(
+        "logic_opt",
+        jobs = tracing::field::Empty,
+        and_before = tracing::field::Empty,
+        and_after = tracing::field::Empty,
+    );
+    let _top = top.enter();
     let mut list: Vec<(String, JobSpec)> = Vec::new();
-    for m in ir.modules() {
-        for spec in jobs(ir, m, opts.region_cuts) {
-            list.push((job_name(ir, &spec), spec));
+    {
+        let _s = tracing::info_span!("cut_jobs").entered();
+        for m in ir.modules() {
+            for spec in jobs(ir, m, opts.region_cuts) {
+                list.push((job_name(ir, &spec), spec));
+            }
         }
+        tracing::Span::current().record("jobs", list.len());
     }
+    top.record("jobs", list.len());
     let shared: &BitIr = ir;
-    let results = try_map(&list, |i, (name, spec)| {
-        run_job(shared, env, prices, opts, i, name, spec)
-    })
-    .map_err(|d| vec![d])?;
+    let results = {
+        let _s = tracing::info_span!("run_jobs", jobs = list.len()).entered();
+        let parent = tracing::Span::current();
+        try_map(&list, |i, (name, spec)| {
+            run_job(shared, env, prices, opts, i, name, spec, &parent)
+        })
+        .map_err(|d| vec![d])?
+    };
     let mut report = OptReport::default();
+    let splice_span = tracing::info_span!("splice_all", jobs = list.len()).entered();
     let mut work = shared.clone();
     // The budget is charged here, in job order, and not in the parallel jobs: the job that
     // runs out of budget is then the same at any thread count.
@@ -181,6 +198,13 @@ pub fn logic_opt(
             report.diags.push(d);
         }
         if let Some(aig) = &r.accepted {
+            let _sp = tracing::info_span!(
+                "splice",
+                job = r.report.name.as_str(),
+                and_before = r.report.before.ands,
+                and_after = r.report.after.ands
+            )
+            .entered();
             let s = splice_job(&mut work, spec, aig).map_err(|d| {
                 let msg = format!("job `{}`: {}", r.report.name, d.message);
                 vec![d.with_message(msg)]
@@ -191,11 +215,19 @@ pub fn logic_opt(
         }
         report.jobs.push(r.report);
     }
+    drop(splice_span);
+    top.record("and_before", report.before.ands);
+    top.record("and_after", report.after.ands);
     *ir = work;
     Ok(report)
 }
 
 /// Exports, runs, checks and prices one job. Needs only the Bit IR as it was before the run.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one job: export, worker, self-check, price, each in its span"
+)]
 fn run_job(
     ir: &BitIr,
     env: &WorkerEnv<'_>,
@@ -204,9 +236,23 @@ fn run_job(
     index: usize,
     name: &str,
     spec: &JobSpec,
+    parent: &tracing::Span,
 ) -> Result<Outcome1, Diagnostic> {
-    let (exported, _sidecar) = export_job(ir, spec)?;
+    let job_span = tracing::info_span!(
+        parent: parent,
+        "job",
+        name,
+        index,
+        and_before = tracing::field::Empty,
+        and_after = tracing::field::Empty,
+    );
+    let _job = job_span.enter();
+    let (exported, _sidecar) = {
+        let _s = tracing::info_span!("export").entered();
+        export_job(ir, spec)?
+    };
     let before = census(&exported);
+    job_span.record("and_before", before.ands);
     let area_before = prices.area(before);
     let report = |status, after, area_after| JobReport {
         name: name.to_owned(),
@@ -229,14 +275,24 @@ fn run_job(
         ..*env
     };
     let task = format!("m{}-j{index}", spec.module.raw());
-    let outcome = run(
-        &wenv,
-        &AbcExchange::recipe_a(),
-        &AbcInput { aig: bytes },
-        Budgets { conflicts: 0 },
-        &task,
-    )
-    .map_err(|d| worker_failed(name, d))?;
+    let worker_span = tracing::info_span!(
+        "worker",
+        bytes_in = bytes.len(),
+        recipe = RECIPE_A,
+        and_before = before.ands,
+        and_after = tracing::field::Empty,
+    );
+    let outcome = {
+        let _s = worker_span.enter();
+        run(
+            &wenv,
+            &AbcExchange::recipe_a(),
+            &AbcInput { aig: bytes },
+            Budgets { conflicts: 0 },
+            &task,
+        )
+        .map_err(|d| worker_failed(name, d))?
+    };
     let answer = match outcome {
         Outcome::Done(Ok(a)) => a,
         Outcome::Done(Err(diags)) => {
@@ -259,8 +315,15 @@ fn run_job(
             ));
         }
     };
+    let after_ands = census(&answer).ands;
+    worker_span.record("and_after", after_ands);
+    job_span.record("and_after", after_ands);
     let seed = Rng::new(opts.seed, "synth.logic_opt", TaskKey(n64(index))).next_u64();
-    match compare(&exported, &answer, opts, seed, &child)? {
+    let compared = {
+        let _s = tracing::info_span!("self_check", ands = after_ands).entered();
+        compare(&exported, &answer, opts, seed, &child)?
+    };
+    match compared {
         Compared::Shape(why) => Ok(refused(Diagnostic::new(
             SYN0203,
             format!("job `{name}` refused: the answer of the worker does not fit the job: {why}"),

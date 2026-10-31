@@ -24,6 +24,7 @@ sc-sat = { path = "../sc-sat" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 serde_json = { workspace = true }
+tracing = "0.1.44"
 
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
@@ -31,3 +32,4 @@ sc-libbuild = { path = "../sc-libbuild" }
 blake3 = "1.8.7"
 tempfile = "3.27.0"
 toml = "1.1.7"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
