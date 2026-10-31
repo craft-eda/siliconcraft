@@ -9,6 +9,7 @@
 use std::sync::{Arc, OnceLock};
 
 use sc_core::id::LibCellId;
+use sc_db::library::{FnVar, Function};
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{DontUse, MatchLib};
@@ -111,4 +112,46 @@ pub fn new_db() -> Db {
     t.set_libs(libs().clone()).unwrap();
     let _ = t.commit("libs");
     db
+}
+
+/// The library of [`libs`] in which `dfbbp_1` is a flop with an enable and a synchronous reset
+/// and no asynchronous control: the enable on `RESET_B` (active high), the reset on `SET_B`
+/// (active low), the next state `RESET_B ? (SET_B ? D : 0) : Q` when `en_first` (the enable
+/// wins) and `!SET_B ? 0 : (RESET_B ? D : Q)` otherwise, at an area of 15. Its cells and pins
+/// are numbered like those of [`libs`]; only its function tells what its pins do.
+pub fn libs_with_a_sync_reset_flop(en_first: bool) -> LibSet {
+    let mut library = (*libs().libs[0].library).clone();
+    for m in &mut library.masters {
+        if m.name != "sky130_fd_sc_hd__dfbbp_1" {
+            continue;
+        }
+        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let (d, e, r) = (pin("D"), pin("RESET_B"), pin("SET_B"));
+        let vars = vec![FnVar::Pin(d), FnVar::Pin(e), FnVar::Pin(r), FnVar::State(0)];
+        let mut bits = 0u64;
+        for row in 0..16u64 {
+            let (dv, ev, rv, q) = (row & 1 == 1, row & 2 == 2, row & 4 == 4, row & 8 == 8);
+            let next = if en_first {
+                if ev { rv && dv } else { q }
+            } else if !rv {
+                false
+            } else if ev {
+                dv
+            } else {
+                q
+            };
+            bits |= u64::from(next) << row;
+        }
+        m.area_um2 = Some(15.0);
+        let s = m.seq.as_mut().unwrap();
+        s.next_state = Some(Function::TruthTable { vars, bits });
+        s.clear = None;
+        s.preset = None;
+    }
+    let lib = LoadedLib {
+        path: "sky130-sync-reset".to_owned(),
+        digest: [0; 32],
+        library: Arc::new(library),
+    };
+    LibSet::from_libraries("tt", vec![lib]).unwrap()
 }

@@ -29,7 +29,8 @@ use sc_synth::{MapOpts, check_netlist, import, map_design};
 mod common;
 
 use common::fixture::{
-    cell, libs, libs_with_an_inout_pin, match_lib, new_db, new_db_with, pin_index,
+    cell, libs, libs_with_a_sync_reset_flop, libs_with_an_inout_pin, match_lib, new_db,
+    new_db_with, pin_index,
 };
 
 fn failed<T>(r: Result<T, Vec<Diagnostic>>, what: &str) -> Vec<Diagnostic> {
@@ -1562,4 +1563,84 @@ fn the_self_check_still_pairs_after_the_flatten() {
         errs[0].message,
         "module leaf_1: instance r_reg[0] has a pin CLK, which cell sky130_fd_sc_hd__and2_1 lacks"
     );
+}
+
+#[test]
+fn a_flop_with_a_synchronous_reset_pin_reads_back_in_both_priorities() {
+    // Registers with an enable and a synchronous reset, the reset winning over the enable and
+    // acting under it (`x & en`), on a library whose only cheap flop has both on pins. The
+    // netlist reads back equal, and each input pin of that flop, moved to another net, is a
+    // difference.
+    for en_first in [false, true] {
+        let set = libs_with_a_sync_reset_flop(en_first);
+        let lib = sc_synth::MatchLib::new(&set, &sc_synth::DontUse::none()).unwrap();
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = input(&mut ir, m, "clk", 0);
+        let (en, r, x, other) = (
+            input(&mut ir, m, "en", 0),
+            input(&mut ir, m, "r", 0),
+            input(&mut ir, m, "x", 0),
+            input(&mut ir, m, "o", 0),
+        );
+        let ds = [input(&mut ir, m, "d", 0), input(&mut ir, m, "d", 1)];
+        let gated = ir.and(m, x, en, None).unwrap();
+        for (i, ctl) in [r, gated].into_iter().enumerate() {
+            let d = ds[i];
+            let spec = DffSpec {
+                en: Some(en),
+                sync_ctrl: Some((ctl, SetReset::Reset)),
+                ..dff_spec(clk, d)
+            };
+            let (_, q) = ir.dff(m, spec, &format!("q[{i}]"), None).unwrap();
+            ir.add_output(m, "q", u32::try_from(i).unwrap(), q).unwrap();
+        }
+        let mut db = new_db_with(&set);
+        let mut t = db.begin();
+        let out = map_design(&ir, &lib, &set, &MapOpts::default(), &mut t)
+            .unwrap_or_else(|d| panic!("{d:#?}"));
+        let _ = t.commit("map");
+        assert_eq!(out.builds.sync_pin, 2, "en_first {en_first}: {:?}", out.builds);
+        let snap = db.snapshot();
+        check(&ir, &snap.design).unwrap_or_else(|d| panic!("en_first {en_first}: {d:#?}"));
+        let d = &snap.design;
+        let top = module_id(d, "top");
+        let to = (0..d.nets.len())
+            .find(|&n| {
+                *d.nets.alive.get(n)
+                    && *d.nets.parent.get(n) == top
+                    && d.name(*d.nets.name.get(n)) == "o"
+            })
+            .map(NetId::new)
+            .unwrap();
+        let mut targets = Vec::new();
+        for i in 0..d.insts.len() {
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                continue;
+            };
+            if !*d.insts.alive.get(i) || !set.master(c).name.ends_with("dfbbp_1") {
+                continue;
+            }
+            for p in d.pins_of(sc_core::id::InstId::new(i)) {
+                let name = d.name(*d.pins.port.get(p.raw())).to_owned();
+                if ["D", "RESET_B", "SET_B", "CLK"].contains(&name.as_str()) {
+                    targets.push((p, name));
+                }
+            }
+        }
+        assert_eq!(targets.len(), 8);
+        drop(snap);
+        for (pin, name) in targets {
+            let mut t = db.begin();
+            t.connect(pin, Some(to)).unwrap();
+            let _ = t.commit("edit");
+            let snap = db.snapshot();
+            let r = check(&ir, &snap.design);
+            drop(snap);
+            db.undo().unwrap();
+            let errs = failed(r, &format!("pin {name} moved and nothing noticed"));
+            assert_eq!(errs[0].code().as_str(), "CHK0001", "{name}: {errs:?}");
+        }
+        let _ = other;
+    }
 }

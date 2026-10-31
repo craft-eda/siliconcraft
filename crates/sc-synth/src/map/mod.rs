@@ -16,7 +16,10 @@ pub use cover::{Cover, Gate, cover, cover_demands, cover_passes};
 pub use cuts::{Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced};
 pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, reg_name, write};
-pub use seq::{DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, map_seq, map_seq_within};
+pub use seq::{
+    BuildCounts, DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, map_seq, map_seq_cuts,
+    map_seq_within,
+};
 
 use crate::matchlib::MatchLib;
 
@@ -49,12 +52,15 @@ pub struct Mapped {
     pub stats: NetlistStats,
     /// The notes of the sequential mapping and the warning of the netlist (`SYN0513`).
     pub notes: Vec<Diagnostic>,
+    /// How the flops with an enable or a synchronous control were built, over all modules.
+    pub builds: BuildCounts,
 }
 
 /// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
 ///
-/// For each module in ID order: [`map_seq`] on a working copy (the logic a cell lacks becomes
-/// new nodes of the copy), the priority cuts, and the cover of the literals that
+/// For each module in ID order: [`map_seq_cuts`] on a working copy (the logic a cell lacks
+/// becomes new nodes of the copy) with the priority cuts it prices the registers by, and the
+/// cover of the literals that
 /// [`netlist::demands`] lists. Then [`write()`] writes all modules. The node budget that
 /// `map_seq_within` reserves is the budget of the whole pass: the cover and the writer add no
 /// node. `ir` is not changed; the transaction is left as it is on error and the caller drops
@@ -92,12 +98,19 @@ pub fn map_design_with(
     let total = u64::try_from(modules.len()).unwrap_or(u64::MAX);
     for (done, m) in modules.into_iter().enumerate() {
         progress(u64::try_from(done).unwrap_or(u64::MAX), total);
-        let map = map_seq_within(&mut work, m, lib, opts.node_limit)?;
-        let cuts = enumerate_priced(&work, m, opts.cut_size, opts.priority_cuts, lib);
+        let (map, cuts) = map_seq_cuts(
+            &mut work,
+            m,
+            lib,
+            opts.node_limit,
+            opts.cut_size,
+            opts.priority_cuts,
+        )?;
         let demands = netlist::demands(&work, m, &map, libs).map_err(|d| vec![d])?;
         let cover = cover_demands(&work, m, &cuts, lib, 2, &demands).map_err(|d| vec![d])?;
         covers.push((m, cover));
         merged.notes.extend(map.notes);
+        merged.builds.add(&map.builds);
         merged.bindings.extend(map.bindings);
     }
     progress(total, total);
@@ -105,5 +118,9 @@ pub fn map_design_with(
     let mut stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
     let mut notes = merged.notes;
     notes.append(&mut stats.notes);
-    Ok(Mapped { stats, notes })
+    Ok(Mapped {
+        stats,
+        notes,
+        builds: merged.builds,
+    })
 }

@@ -7,18 +7,11 @@
 
 use sc_bit::{DffSpec, Lit, SeqId, SetReset};
 use sc_word::codes::{WRD0109, WRD0121};
-use sc_word::{OpId, StrId, ValueId, bit_names};
+use sc_word::{OpId, ResetKind, StrId, ValueId, bit_names};
 
 use sc_api::diag::Diagnostic;
 
 use super::{Lowerer, ModState, R};
-
-/// Register flag, as `sc_word::reg_next` reads it: the register has an enable.
-const REG_ENABLE: u32 = 1;
-/// Register flag: the register has a reset.
-const REG_RESET: u32 = 2;
-/// Register flag: the reset is asynchronous.
-const REG_ASYNC: u32 = 4;
 
 /// A data input that is set after the other ops of the module are lowered.
 pub(crate) struct Late {
@@ -53,30 +46,43 @@ impl Lowerer<'_> {
     /// control, enable, as the Word IR register does. A synchronous reset to a constant is the
     /// synchronous control of the flop. A synchronous reset to a value that is not constant
     /// becomes a multiplexer in front of `d`, and the enable becomes `en | rst`, because the
-    /// reset wins over the enable.
+    /// reset wins over the enable. A reset under the enable (`rst sync_en`) acts only while the
+    /// enable is 1: to a constant it is the synchronous control `rst & en`, which is exact
+    /// because the flop takes the control first, and to a value that is not constant it is a
+    /// multiplexer in front of `d` and the enable stays.
     pub(crate) fn lower_reg(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
         let args = self.word.op_args(op);
-        let flags = self.word.op_attr(op)[0];
+        let Some(shape) = self.word.reg_shape(op) else {
+            return Err(Diagnostic::new(
+                WRD0109,
+                format!("{op}: the register flags are not valid"),
+            ));
+        };
         let width = self
             .word
             .value_width(ValueId::new(self.word.op_results(op).start));
         let names = self.element_names(op, width)?;
         let clk = self.operand(md, args[0])?[0];
         let mut i = 2;
-        let en = if flags & REG_ENABLE != 0 {
+        let en = if shape.enable {
             i += 1;
             Some(self.operand(md, args[i - 1])?[0])
         } else {
             None
         };
-        let reset = if flags & REG_RESET != 0 {
-            let rst = self.operand(md, args[i])?[0];
-            Some((rst, self.operand(md, args[i + 1])?))
-        } else {
-            None
+        let reset = match shape.reset {
+            Some(kind) => {
+                let rst = self.operand(md, args[i])?[0];
+                Some((kind, rst, self.operand(md, args[i + 1])?))
+            }
+            None => None,
         };
-        let is_async = flags & REG_ASYNC != 0;
+        // The control of a reset under the enable: the reset while the enable is 1.
+        let gated = match (&reset, en) {
+            (Some((ResetKind::SyncEn, rst, _)), Some(e)) => Some(self.and(md.b, *rst, e, dp)?),
+            _ => None,
+        };
         let mut out = Vec::with_capacity(width as usize);
         for (k, name) in names.iter().enumerate() {
             let mut spec = DffSpec {
@@ -87,7 +93,7 @@ impl Lowerer<'_> {
                 sync_ctrl: None,
             };
             let mut fold = None;
-            if let Some((rst, val)) = &reset {
+            if let Some((kind, rst, val)) = &reset {
                 let v = val[k];
                 let sr = if v == Lit::TRUE {
                     Some(SetReset::Set)
@@ -96,22 +102,26 @@ impl Lowerer<'_> {
                 } else {
                     None
                 };
-                match (sr, is_async) {
-                    (Some(sr), true) => spec.async_ctrl = Some((*rst, sr)),
-                    (Some(sr), false) => spec.sync_ctrl = Some((*rst, sr)),
-                    (None, true) => {
+                match (sr, kind) {
+                    (Some(sr), ResetKind::Async) => spec.async_ctrl = Some((*rst, sr)),
+                    (Some(sr), ResetKind::Sync) => spec.sync_ctrl = Some((*rst, sr)),
+                    (Some(sr), ResetKind::SyncEn) => {
+                        spec.sync_ctrl = gated.map(|g| (g, sr));
+                    }
+                    (None, ResetKind::Async) => {
                         return Err(Diagnostic::new(
                             WRD0109,
                             format!("{op}: an asynchronous reset value must be constant"),
                         ));
                     }
-                    (None, false) => {
+                    (None, ResetKind::Sync) => {
                         spec.en = match en {
                             Some(e) => Some(self.or(md.b, e, *rst, dp)?),
                             None => None,
                         };
                         fold = Some((*rst, v));
                     }
+                    (None, ResetKind::SyncEn) => fold = Some((*rst, v)),
                 }
             }
             let (seq, q) = self.bit.dff(md.b, spec, name, dp)?;

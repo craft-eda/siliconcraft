@@ -13,6 +13,7 @@
 //! `synth.dont_use` matches its name and it has no special purpose ([`usable`]). A cell
 //! without a Liberty area cannot be priced and is left out.
 
+pub mod delay;
 pub mod dont_use;
 pub mod npn;
 pub mod tie;
@@ -23,9 +24,10 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    FnVar, Function, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
+    FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
 };
 
+pub use delay::DelayEstimate;
 pub use dont_use::{DontUse, Reason, unusable_reason, usable};
 pub use tie::{TieCell, best_tie, tie_cell, tie_output};
 
@@ -87,6 +89,20 @@ pub struct SeqCell {
     /// gate, the gated clock). `None` when the cell has no such output, for example a latch
     /// with only an inverted output.
     pub q_pin: Option<u16>,
+    /// The setup time of each input pin with a setup arc, in ps, ascending by pin
+    /// ([`delay::setup_ps`]).
+    pub setup_ps: Vec<(u16, f64)>,
+}
+
+impl SeqCell {
+    /// The setup time of input pin `pin` in ps, 0 when it has no setup arc.
+    #[must_use]
+    pub fn setup(&self, pin: u16) -> f64 {
+        self.setup_ps
+            .iter()
+            .find(|(p, _)| *p == pin)
+            .map_or(0.0, |(_, s)| *s)
+    }
 }
 
 /// A usable cell with a three-state output.
@@ -121,6 +137,7 @@ pub struct MatchLib {
     tristates: Vec<TriStateCell>,
     ties: Vec<TieCell>,
     estimate: AreaEstimate,
+    delays: DelayEstimate,
     /// The pin of `Master::pins` that feeds each variable of the function of a usable cell.
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
     /// The cells of the classes that are not usable, by class.
@@ -272,14 +289,21 @@ impl Found {
 
 impl Found {
     /// Files a usable cell of area `area` under its kind.
-    fn add(&mut self, id: LibCellId, m: &Master, area: f64, d: &DontUse) {
+    fn add(&mut self, id: LibCellId, m: &Master, lib: &Library, area: f64, d: &DontUse) {
         if let Some(seq) = &m.seq {
             if m.class == MasterClass::Core {
+                let setup_ps = (0u16..)
+                    .zip(&m.pins)
+                    .filter(|(_, p)| p.direction == PinDirection::Input)
+                    .map(|(i, _)| (i, delay::setup_ps(lib, m, i)))
+                    .filter(|(_, s)| *s > 0.0)
+                    .collect();
                 let cell = SeqCell {
                     cell: id,
                     area,
                     seq: seq.clone(),
                     q_pin: q_pin_of(m, seq),
+                    setup_ps,
                 };
                 match seq.kind {
                     SeqKind::Flop => self.flops.push(cell),
@@ -341,8 +365,9 @@ impl MatchLib {
             if !m.has_liberty {
                 continue;
             }
+            let lib = &libs.libs[libs.lib_of(id).0].library;
             match unusable_reason(m, d) {
-                None => f.add(id, m, area, d),
+                None => f.add(id, m, lib, area, d),
                 Some(why) => f.add_excluded(id, m, why),
             }
         }
@@ -362,6 +387,20 @@ impl MatchLib {
                 .map(|m| m.area)
         };
         let (and2, xor2) = (smallest(0b1000), smallest(0b0110));
+        let delay_of = |k: u8, bits: u64| {
+            f.classes
+                .get(&(k, canonical(bits, k).0))
+                .and_then(|v| v.first())
+                .map(|m| {
+                    let lib = &libs.libs[libs.lib_of(m.cell).0].library;
+                    delay::cell_delay_ps(lib, libs.master(m.cell))
+                })
+        };
+        let level_ps = delay_of(2, 0b1000).unwrap_or(0.0);
+        let delays = DelayEstimate {
+            level_ps,
+            mux_ps: delay_of(3, 0xCA).unwrap_or(2.0 * level_ps),
+        };
         let Some(inverter) = f.inverter else {
             return Err(vec![Diagnostic::new(
                 SYN0304,
@@ -380,6 +419,7 @@ impl MatchLib {
                 and2_um2: and2,
                 xor2_um2: xor2,
             },
+            delays,
             var_pins: f.var_pins,
             excluded: f.excluded,
         })
@@ -552,5 +592,11 @@ impl MatchLib {
     #[must_use]
     pub fn estimate(&self) -> AreaEstimate {
         self.estimate
+    }
+
+    /// The delays that the register mapping prices a build by ([`delay`]).
+    #[must_use]
+    pub fn delays(&self) -> DelayEstimate {
+        self.delays
     }
 }

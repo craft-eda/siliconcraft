@@ -16,8 +16,23 @@
 //! - a `clock_gate` gives `clk & latch(en | te)`, the latch transparent while `clk` is 0.
 //!
 //! A control is active while its literal is 1, so the polarity is the complement bit.
+//!
+//! A register is matched by function. The next-state function of each library flop is split
+//! into its synchronous part (data, enable, synchronous set or reset and their priority:
+//! [`SyncFn`]) and its asynchronous part (clear and preset). A register has a synchronous view
+//! (its data, enable and synchronous control) and, when its synchronous control is `x & en`, a
+//! second view in which `x` acts under the enable; its asynchronous control is the
+//! asynchronous view. Every view is tried against every flop whose asynchronous part fits,
+//! with a fixed ladder of relaxations where the synchronous part does not match: a pin of the
+//! other level takes the complement (an inverter), the two priorities of an enable and a
+//! synchronous control are exchanged with an OR on the enable or the AND of the control, the
+//! enable goes out of the flop as a multiplexer in front of `d`, the synchronous control goes
+//! out as an AND or OR on `d`. Each build is priced by area (the cell, its inverters and the
+//! area flow that its logic adds on the cuts of the module) and by the delay of its data path
+//! (the depth of its inputs on the best cuts, the logic it adds and the setup time of the pin),
+//! and the cheapest build that does not make the register the longest path of the module wins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 
@@ -28,7 +43,8 @@ use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
 
-use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406};
+use super::cuts::{CutMatcher, Cuts, enumerate_priced};
+use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use crate::matchlib::{MatchLib, SeqCell};
 
 /// The literal that drives one input pin of a cell.
@@ -56,13 +72,45 @@ pub struct SeqBinding {
     pub q: u16,
 }
 
+/// How the flops of a module with an enable or a synchronous control were built, in bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildCounts {
+    /// Flops with an enable whose enable is on a pin of the cell.
+    pub enable_pin: u32,
+    /// Flops with an enable whose enable is a multiplexer in front of `d`.
+    pub enable_data: u32,
+    /// Flops with a synchronous control whose control is on a pin of the cell.
+    pub sync_pin: u32,
+    /// Flops with a synchronous control whose control is logic in front of `d`.
+    pub sync_data: u32,
+    /// Flops with a choice of builds where the delay and not the area decided.
+    pub by_delay: u32,
+}
+
+impl BuildCounts {
+    /// Adds `o` to these counts.
+    pub fn add(&mut self, o: &BuildCounts) {
+        self.enable_pin += o.enable_pin;
+        self.enable_data += o.enable_data;
+        self.sync_pin += o.sync_pin;
+        self.sync_data += o.sync_data;
+        self.by_delay += o.by_delay;
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == BuildCounts::default()
+    }
+}
+
 /// The cells of the elements of one module.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeqMap {
     /// One binding per element, ascending by element.
     pub bindings: Vec<SeqBinding>,
-    /// The notes of the mapping (`SYN0402`).
+    /// The notes of the mapping (`SYN0402`, `SYN0409`).
     pub notes: Vec<Diagnostic>,
+    /// How the flops with controls were built.
+    pub builds: BuildCounts,
 }
 
 impl SeqMap {
@@ -145,51 +193,139 @@ fn level_of(f: &Function) -> Option<Level> {
     }
 }
 
-/// How a flop loads.
+/// The synchronous control of a flop: its pin and level, what it does and its priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Load {
-    /// `d` at every active edge.
-    Plain { d: u16 },
-    /// `d` at an active edge while the enable pin is at `en.high`, else the stored value.
-    Enable { d: u16, en: Level },
+pub(crate) struct SyncCtl {
+    pub(crate) level: Level,
+    pub(crate) kind: SetReset,
+    /// The control acts only while the enable is active (the enable has priority); else it
+    /// wins over the enable.
+    pub(crate) en_first: bool,
 }
 
-fn load_of(f: &Function) -> Option<Load> {
+/// The synchronous part of the next-state function of a flop: what it takes at the active
+/// edge. Without an enable and a control it is the data pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SyncFn {
+    pub(crate) d: u16,
+    pub(crate) en: Option<Level>,
+    pub(crate) ctl: Option<SyncCtl>,
+}
+
+impl SyncFn {
+    /// The next state of this function for the pin values `pin` and the stored value
+    /// `state`.
+    fn eval(&self, pin: impl Fn(u16) -> bool, state: bool) -> bool {
+        let en = self.en.is_none_or(|e| pin(e.pin) == e.high);
+        let ctl = self.ctl.filter(|c| pin(c.level.pin) == c.level.high);
+        let forced = |c: SyncCtl| c.kind == SetReset::Set;
+        match ctl {
+            Some(c) if !c.en_first => forced(c),
+            Some(c) if en => forced(c),
+            _ if en => pin(self.d),
+            _ => state,
+        }
+    }
+}
+
+/// The synchronous function of a flop from its `next_state`: the first assignment of its pins
+/// to data, enable and control, in a fixed order, whose function equals the table on every
+/// row. At most three pins and the stored value; any other next state (a scan flop) is `None`.
+pub(crate) fn sync_fn_of(f: &Function) -> Option<SyncFn> {
+    let Function::TruthTable { vars, bits } = f else {
+        return None;
+    };
+    let mut pins = Vec::new();
+    let mut state = None;
+    for (i, v) in vars.iter().enumerate() {
+        match v {
+            FnVar::Pin(p) => pins.push((i, *p)),
+            FnVar::State(0) if state.is_none() => state = Some(i),
+            FnVar::State(_) => return None,
+        }
+    }
+    if pins.is_empty() || pins.len() > 3 {
+        return None;
+    }
+    let rows = 1u32 << vars.len();
+    let fits = |c: &SyncFn| {
+        (0..rows).all(|r| {
+            let pin = |p: u16| {
+                pins.iter()
+                    .find(|(_, q)| *q == p)
+                    .is_some_and(|(i, _)| r >> i & 1 == 1)
+            };
+            let want = bits >> r & 1 == 1;
+            match state {
+                Some(s) => c.eval(pin, r >> s & 1 == 1) == want,
+                None => c.eval(&pin, false) == want && c.eval(&pin, true) == want,
+            }
+        })
+    };
+    let rest = |used: &[u16]| -> Vec<Option<u16>> {
+        std::iter::once(None)
+            .chain(
+                pins.iter()
+                    .map(|(_, p)| *p)
+                    .filter(|p| !used.contains(p))
+                    .map(Some),
+            )
+            .collect()
+    };
+    for (_, d) in &pins {
+        for en_pin in rest(&[*d]) {
+            let used: Vec<u16> = [Some(*d), en_pin].into_iter().flatten().collect();
+            for ctl_pin in rest(&used) {
+                let n = 1 + usize::from(en_pin.is_some()) + usize::from(ctl_pin.is_some());
+                if n != pins.len() {
+                    continue;
+                }
+                for en_high in [true, false] {
+                    let en = en_pin.map(|pin| Level { pin, high: en_high });
+                    if en_pin.is_none() && !en_high {
+                        continue;
+                    }
+                    let ctls: Vec<Option<SyncCtl>> = match ctl_pin {
+                        None => vec![None],
+                        Some(pin) => {
+                            let mut v = Vec::new();
+                            for high in [true, false] {
+                                for kind in [SetReset::Reset, SetReset::Set] {
+                                    for en_first in [false, true] {
+                                        if en_first && en.is_none() {
+                                            continue;
+                                        }
+                                        v.push(Some(SyncCtl {
+                                            level: Level { pin, high },
+                                            kind,
+                                            en_first,
+                                        }));
+                                    }
+                                }
+                            }
+                            v
+                        }
+                    };
+                    for ctl in ctls {
+                        let c = SyncFn { d: *d, en, ctl };
+                        if fits(&c) {
+                            return Some(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The data pin of a next state that is the data alone (a latch).
+fn plain_d(f: &Function) -> Option<u16> {
     let Function::TruthTable { vars, bits } = f else {
         return None;
     };
     match vars.as_slice() {
-        [FnVar::Pin(d)] if bits & 3 == 2 => Some(Load::Plain { d: *d }),
-        [_, _, _] => {
-            let state = vars.iter().position(|v| *v == FnVar::State(0))?;
-            let pins: Vec<(usize, u16)> = vars
-                .iter()
-                .enumerate()
-                .filter_map(|(i, v)| match v {
-                    FnVar::Pin(p) => Some((i, *p)),
-                    FnVar::State(_) => None,
-                })
-                .collect();
-            let [(di, d), (ei, e)] = pins.as_slice() else {
-                return None;
-            };
-            for (di, d, ei, e) in [(*di, *d, *ei, *e), (*ei, *e, *di, *d)] {
-                for high in [true, false] {
-                    let ok = (0..8u32).all(|r| {
-                        let bit = |i: usize| r >> i & 1 == 1;
-                        let want = if bit(ei) == high { bit(di) } else { bit(state) };
-                        bits >> r & 1 == u64::from(want)
-                    });
-                    if ok {
-                        return Some(Load::Enable {
-                            d,
-                            en: Level { pin: e, high },
-                        });
-                    }
-                }
-            }
-            None
-        }
+        [FnVar::Pin(d)] if bits & 3 == 2 => Some(*d),
         _ => None,
     }
 }
@@ -200,9 +336,20 @@ pub(crate) struct FlopShape {
     pub(crate) area: f64,
     pub(crate) q: u16,
     pub(crate) clk: Level,
-    pub(crate) load: Load,
+    pub(crate) sync: SyncFn,
     pub(crate) clear: Option<Level>,
     pub(crate) preset: Option<Level>,
+    /// The setup time of each input pin, in ps.
+    pub(crate) setup_ps: Vec<(u16, f64)>,
+}
+
+impl FlopShape {
+    fn setup(&self, pin: u16) -> f64 {
+        self.setup_ps
+            .iter()
+            .find(|(p, _)| *p == pin)
+            .map_or(0.0, |(_, s)| *s)
+    }
 }
 
 pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
@@ -222,9 +369,10 @@ pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
         area: c.area,
         q: c.q_pin?,
         clk: level_of(s.clocked_on.as_ref()?)?,
-        load: load_of(s.next_state.as_ref()?)?,
+        sync: sync_fn_of(s.next_state.as_ref()?)?,
         clear: opt(&s.clear)?,
         preset: opt(&s.preset)?,
+        setup_ps: c.setup_ps.clone(),
     })
 }
 
@@ -242,15 +390,12 @@ pub(crate) fn latch_shape(c: &SeqCell) -> Option<LatchShape> {
     if s.clear.is_some() || s.preset.is_some() {
         return None;
     }
-    let Load::Plain { d } = load_of(s.next_state.as_ref()?)? else {
-        return None;
-    };
     Some(LatchShape {
         cell: c.cell,
         area: c.area,
         q: c.q_pin?,
         gate: level_of(s.clocked_on.as_ref()?)?,
-        d,
+        d: plain_d(s.next_state.as_ref()?)?,
     })
 }
 
@@ -273,7 +418,8 @@ pub(crate) fn gate_shape(c: &SeqCell) -> Option<GateShape> {
 // ---- the plan --------------------------------------------------------------------------------
 
 enum Plan {
-    Dff { shape: usize },
+    /// A register and the flops whose asynchronous part fits it.
+    Dff { shapes: Vec<usize> },
     Latch { shape: usize },
     Gate { shape: usize, fold_test: bool },
 }
@@ -312,47 +458,25 @@ fn better(a: Key, b: Key) -> bool {
     a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).is_lt()
 }
 
-fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<usize, String> {
-    let clk = clock_of(info);
-    let mut best: Option<(usize, Key)> = None;
-    for (i, s) in sh.flops.iter().enumerate() {
-        match info.async_ctrl {
-            Some((_, SetReset::Reset)) if s.clear.is_none() => continue,
-            Some((_, SetReset::Set)) if s.preset.is_none() => continue,
-            _ => {}
-        }
-        let mut inv = inv_count(drive(clk, s.clk.high));
-        if let Some((a, kind)) = info.async_ctrl {
-            let ctl = if kind == SetReset::Reset {
-                s.clear
-            } else {
-                s.preset
-            };
-            inv += ctl.map_or(0, |c| inv_count(drive(a, c.high)));
-        }
-        // The price of what the cell lacks: a plain flop needs the multiplexer of the enable;
-        // a flop with an enable pin needs an OR for a synchronous control that opens it.
-        let mut logic = 0.0;
-        match (s.load, info.en) {
-            (Load::Plain { .. }, Some(_)) => logic += sh.mux_area,
-            (Load::Enable { en, .. }, Some(e)) => inv += inv_count(drive(e, en.high)),
-            _ => {}
-        }
-        // `en | s` is a node only when there is an enable to OR with.
-        if matches!(s.load, Load::Enable { .. }) && info.en.is_some() && info.sync_ctrl.is_some() {
-            logic += sh.or_area;
-        }
-        let key = (s.area + logic + f64::from(inv) * sh.inv_area, s.cell);
-        if best.as_ref().is_none_or(|(_, k)| better(key, *k)) {
-            best = Some((i, key));
-        }
+/// Whether the asynchronous part of flop `s` fits the asynchronous control of `info`.
+fn async_fits(info: &SeqInfo, s: &FlopShape) -> bool {
+    match info.async_ctrl {
+        Some((_, SetReset::Reset)) => s.clear.is_some(),
+        Some((_, SetReset::Set)) => s.preset.is_some(),
+        None => true,
     }
-    if let Some((i, _)) = best {
-        return Ok(i);
+}
+
+fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<Vec<usize>, String> {
+    let fit: Vec<usize> = (0..sh.flops.len())
+        .filter(|i| async_fits(info, &sh.flops[*i]))
+        .collect();
+    if !fit.is_empty() {
+        return Ok(fit);
     }
     let n = sh.flops.len();
     Err(match info.async_ctrl {
-        _ if n == 0 => "the libraries have no usable flop with a plain or enabled data input, a clock pin and an output for the stored value".into(),
+        _ if n == 0 => "the libraries have no usable flop with a next state of data, enable and synchronous control pins, a clock pin and an output for the stored value".into(),
         Some((_, SetReset::Reset)) => format!(
             "it resets asynchronously and none of the {n} usable flops has an asynchronous clear (the pin must be a single signal)"
         ),
@@ -455,53 +579,217 @@ fn sort_pins(mut v: Vec<PinBind>) -> Vec<PinBind> {
     v
 }
 
-fn bind_dff(
+/// One way to see the synchronous part of a register.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    d: Lit,
+    en: Option<Lit>,
+    /// The control and what it does.
+    ctl: Option<(Lit, SetReset)>,
+    /// The control acts only while the enable is active.
+    en_first: bool,
+    /// The control as the flop takes it before the enable: `ctl` itself, or `ctl & en` when
+    /// it acts under the enable.
+    first: Option<Lit>,
+}
+
+/// The views of a register: its controls as they are, and, when its synchronous control is
+/// `x & en`, the control `x` under the enable.
+fn views(ir: &BitIr, info: &SeqInfo) -> Vec<View> {
+    let base = View {
+        d: info.data,
+        en: info.en,
+        ctl: info.sync_ctrl,
+        en_first: false,
+        first: info.sync_ctrl.map(|c| c.0),
+    };
+    let mut out = vec![base];
+    if let (Some(e), Some((s, kind))) = (info.en, info.sync_ctrl)
+        && !s.is_compl()
+        && ir.node_kind(s.node()) == NodeKind::And
+    {
+        let [a, b] = ir.fanins(s.node());
+        let x = if a == e {
+            Some(b)
+        } else if b == e {
+            Some(a)
+        } else {
+            None
+        };
+        if let Some(x) = x {
+            out.push(View {
+                ctl: Some((x, kind)),
+                en_first: true,
+                ..base
+            });
+        }
+    }
+    out
+}
+
+/// A candidate build of one register on one flop.
+#[derive(Clone, Debug)]
+struct Build {
+    shape: usize,
+    pins: Vec<PinBind>,
+    inv: u32,
+    /// The logic it adds: each new literal with the literals it is made of.
+    logic: Vec<(Lit, Vec<Lit>)>,
+    /// Per signal pin: its setup time and its inputs with the delay of the logic after each.
+    paths: Vec<(f64, Vec<(Lit, f64)>)>,
+    enable_pin: bool,
+    enable_data: bool,
+    sync_pin: bool,
+    sync_data: bool,
+}
+
+/// The build of the register `info` seen as `v` on flop `s`, by the ladder of the module
+/// documentation. The asynchronous part of `s` fits.
+#[allow(clippy::too_many_lines, reason = "one arm per rung of the ladder")]
+fn build_dff(
     b: &mut Builder<'_>,
     info: &SeqInfo,
+    v: &View,
+    shape: usize,
     s: &FlopShape,
-) -> Result<Vec<PinBind>, Diagnostic> {
+    dl: crate::matchlib::DelayEstimate,
+) -> Result<Build, Diagnostic> {
     let clk = clock_of(info);
-    let mut pins = vec![PinBind {
-        pin: s.clk.pin,
-        lit: drive(clk, s.clk.high),
-    }];
+    let mut out = Build {
+        shape,
+        pins: Vec::new(),
+        inv: 0,
+        logic: Vec::new(),
+        paths: Vec::new(),
+        enable_pin: false,
+        enable_data: false,
+        sync_pin: false,
+        sync_data: false,
+    };
+    let pin = |out: &mut Build, p: u16, lit: Lit, ctl: bool| {
+        if ctl {
+            out.inv += inv_count(lit);
+        }
+        out.pins.push(PinBind { pin: p, lit });
+    };
+    pin(&mut out, s.clk.pin, drive(clk, s.clk.high), true);
     for (ctl, kind) in [(s.clear, SetReset::Reset), (s.preset, SetReset::Set)] {
         let Some(ctl) = ctl else { continue };
         let lit = match info.async_ctrl {
             Some((a, k)) if k == kind => drive(a, ctl.high),
             _ => tie(ctl),
         };
-        pins.push(PinBind { pin: ctl.pin, lit });
+        pin(&mut out, ctl.pin, lit, true);
     }
-    match s.load {
-        Load::Plain { d } => {
-            // The enable and the synchronous control are logic before the data pin.
-            let q = Lit::new(info.node, false);
-            let mut x = info.data;
-            if let Some(e) = info.en {
-                x = b.mux(e, x, q)?;
-            }
-            if let Some(c) = info.sync_ctrl {
-                x = b.force(x, c)?;
-            }
-            pins.push(PinBind { pin: d, lit: x });
+    let q = Lit::new(info.node, false);
+    let sf = s.sync;
+    // The data path: the literal and its inputs with the delay after each.
+    let mut d = v.d;
+    let mut d_in: Vec<(Lit, f64)> = vec![(v.d, 0.0)];
+    let add = |d_in: &mut Vec<(Lit, f64)>, extra: f64, more: &[Lit]| {
+        for x in d_in.iter_mut() {
+            x.1 += extra;
         }
-        Load::Enable { d, en } => {
-            // The synchronous control wins over the enable, so it also opens the enable.
-            let mut x = info.data;
-            let mut e = info.en.unwrap_or(Lit::TRUE);
-            if let Some(c) = info.sync_ctrl {
-                x = b.force(x, c)?;
-                e = b.or(e, c.0)?;
+        d_in.extend(more.iter().map(|l| (*l, extra)));
+    };
+    let mut en_lit: Option<(Lit, Vec<(Lit, f64)>)> = None;
+    let mut ctl_lit: Option<Lit> = None;
+    let enable_in = v.en.is_some() && sf.en.is_some();
+    let ctl_pin = sf
+        .ctl
+        .filter(|c| v.ctl.is_some_and(|(_, k)| k == c.kind));
+    // The enable out of the flop: a multiplexer in front of `d`.
+    let take_enable_out = |b: &mut Builder<'_>,
+                           out: &mut Build,
+                           d: &mut Lit,
+                           d_in: &mut Vec<(Lit, f64)>|
+     -> Result<(), Diagnostic> {
+        if let (Some(e), None) = (v.en, sf.en) {
+            let x = b.mux(e, *d, q)?;
+            out.logic.push((x, vec![*d, e]));
+            *d = x;
+            for y in d_in.iter_mut() {
+                y.1 += dl.mux_ps;
             }
-            pins.push(PinBind { pin: d, lit: x });
-            pins.push(PinBind {
-                pin: en.pin,
-                lit: drive(e, en.high),
-            });
+            d_in.push((e, dl.mux_ps));
+            out.enable_data = true;
+        }
+        Ok(())
+    };
+    if let Some(e) = v.en.filter(|_| enable_in) {
+        en_lit = Some((e, vec![(e, 0.0)]));
+        out.enable_pin = true;
+    }
+    match (v.ctl, ctl_pin) {
+        (Some((c, _)), Some(cp)) => {
+            out.sync_pin = true;
+            if enable_in {
+                match (v.en_first, cp.en_first) {
+                    (true, true) | (false, false) => ctl_lit = Some(c),
+                    (false, true) => {
+                        // The control wins over the enable: it opens the enable too.
+                        ctl_lit = Some(c);
+                        if let Some((e, _)) = en_lit {
+                            let o = b.or(e, c)?;
+                            out.logic.push((o, vec![e, c]));
+                            en_lit = Some((o, vec![(e, dl.level_ps), (c, dl.level_ps)]));
+                        }
+                    }
+                    (true, false) => ctl_lit = v.first,
+                }
+            } else {
+                ctl_lit = v.first;
+                take_enable_out(b, &mut out, &mut d, &mut d_in)?;
+            }
+        }
+        (Some((c, kind)), None) => {
+            out.sync_data = true;
+            if enable_in {
+                let x = b.force(d, (c, kind))?;
+                out.logic.push((x, vec![d, c]));
+                d = x;
+                add(&mut d_in, dl.level_ps, &[c]);
+                if !v.en_first
+                    && let Some((e, _)) = en_lit
+                {
+                    let o = b.or(e, c)?;
+                    out.logic.push((o, vec![e, c]));
+                    en_lit = Some((o, vec![(e, dl.level_ps), (c, dl.level_ps)]));
+                }
+            } else {
+                take_enable_out(b, &mut out, &mut d, &mut d_in)?;
+                let first = v.first.unwrap_or(c);
+                let x = b.force(d, (first, kind))?;
+                out.logic.push((x, vec![d, first]));
+                d = x;
+                add(&mut d_in, dl.level_ps, &[first]);
+            }
+        }
+        (None, _) => take_enable_out(b, &mut out, &mut d, &mut d_in)?,
+    }
+    pin(&mut out, sf.d, d, false);
+    out.paths.push((s.setup(sf.d), d_in));
+    if let Some(en) = sf.en {
+        match en_lit {
+            Some((l, ins)) => {
+                pin(&mut out, en.pin, drive(l, en.high), true);
+                out.paths.push((s.setup(en.pin), ins));
+            }
+            // A register without an enable keeps the enable pin active.
+            None => pin(&mut out, en.pin, drive(Lit::TRUE, en.high), true),
         }
     }
-    Ok(sort_pins(pins))
+    if let Some(cp) = sf.ctl {
+        match ctl_lit {
+            Some(l) => {
+                pin(&mut out, cp.level.pin, drive(l, cp.level.high), true);
+                out.paths.push((s.setup(cp.level.pin), vec![(l, 0.0)]));
+            }
+            None => pin(&mut out, cp.level.pin, tie(cp.level), true),
+        }
+    }
+    out.pins = sort_pins(out.pins);
+    Ok(out)
 }
 
 fn bind_gate(
@@ -543,6 +831,133 @@ fn bind_gate(
     Ok(sort_pins(pins))
 }
 
+// ---- the price of a build --------------------------------------------------------------------
+
+/// The depth of every node of module `m` on the best cuts: 0 for a cut point, else one more
+/// than its deepest leaf. Indexed by node.
+fn depths(ir: &BitIr, m: BModuleId, cuts: &Cuts) -> Vec<u32> {
+    let n = ir.node_count() as usize;
+    let mut depth = vec![u32::MAX; n];
+    for root in ir.nodes_of(m) {
+        let mut stack = vec![root];
+        while let Some(&x) = stack.last() {
+            let xi = x.raw() as usize;
+            if depth[xi] != u32::MAX {
+                stack.pop();
+                continue;
+            }
+            let Some(cut) = cuts.mappable(x).first() else {
+                depth[xi] = 0;
+                stack.pop();
+                continue;
+            };
+            let mut ready = true;
+            let mut deepest = 0;
+            for l in cut.leaves() {
+                match depth.get(l.raw() as usize) {
+                    Some(&u32::MAX) if *l != x => {
+                        ready = false;
+                        stack.push(*l);
+                    }
+                    Some(&dv) if dv != u32::MAX => deepest = deepest.max(dv),
+                    _ => {}
+                }
+            }
+            if ready {
+                depth[xi] = deepest + 1;
+                stack.pop();
+            }
+        }
+    }
+    depth
+}
+
+/// The area and the delay of the builds of the registers of one module.
+struct Pricer<'a> {
+    lib: &'a MatchLib,
+    cuts: &'a Cuts,
+    matcher: CutMatcher,
+    depth: Vec<u32>,
+    level_ps: f64,
+    /// The registers whose builds use each new node.
+    uses: BTreeMap<NodeId, u32>,
+}
+
+impl Pricer<'_> {
+    fn arrival(&self, l: Lit) -> f64 {
+        let d = self.depth.get(l.node().raw() as usize).copied().unwrap_or(0);
+        f64::from(if d == u32::MAX { 0 } else { d }) * self.level_ps
+    }
+
+    fn share(&self, n: NodeId) -> f64 {
+        self.cuts.flow(n) / f64::from(self.cuts.fanout(n))
+    }
+
+    /// The area flow of the literal `l` in its own phase: over the cuts of its node, the
+    /// cheapest cell that gives `l` with an inverter for each negated input and a negated
+    /// output, plus the shares of the leaves. The area flow of the cuts when no cell fits.
+    fn phase_flow(&mut self, l: Lit) -> f64 {
+        let n = l.node();
+        let inv = self.lib.inverter().1;
+        let mut best = f64::INFINITY;
+        for c in self.cuts.mappable(n) {
+            let k = c.size();
+            let mask = if k >= 6 {
+                u64::MAX
+            } else {
+                (1u64 << (1u32 << k)) - 1
+            };
+            let tt = if l.is_compl() { !c.tt() & mask } else { c.tt() };
+            let cut = super::cuts::Cut::new(c.leaves(), tt);
+            let cell = self
+                .matcher
+                .matches(&cut, self.lib)
+                .iter()
+                .map(|m| m.area + inv * f64::from(m.in_neg.count_ones() + u32::from(m.out_neg)))
+                .fold(f64::INFINITY, f64::min);
+            let leaves: f64 = c.leaves().iter().map(|x| self.share(*x)).sum();
+            best = best.min(cell + leaves);
+        }
+        if best.is_finite() { best } else { self.cuts.flow(n) }
+    }
+
+    /// The area that `new` adds to the literals it is made of, shared by the registers that
+    /// use it.
+    fn marginal(&mut self, new: Lit, bases: &[Lit]) -> f64 {
+        let n = new.node();
+        if n.raw() == 0 || bases.iter().any(|b| b.node() == n) {
+            return 0.0;
+        }
+        let below: f64 = bases
+            .iter()
+            .filter(|b| b.node().raw() != 0)
+            .map(|b| self.share(b.node()))
+            .sum();
+        let uses = self.uses.get(&n).copied().unwrap_or(1).max(1);
+        (self.phase_flow(new) - below).max(0.0) / f64::from(uses)
+    }
+
+    fn area(&mut self, b: &Build, s: &FlopShape, inv_area: f64) -> f64 {
+        let mut logic = 0.0;
+        for (l, bases) in &b.logic {
+            logic += self.marginal(*l, bases);
+        }
+        s.area + f64::from(b.inv) * inv_area + logic
+    }
+
+    fn delay(&self, b: &Build) -> f64 {
+        b.paths
+            .iter()
+            .map(|(setup, ins)| {
+                ins.iter()
+                    .map(|(l, extra)| self.arrival(*l) + extra)
+                    .fold(0.0, f64::max)
+                    + setup
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
 // ---- the pass --------------------------------------------------------------------------------
 
 fn level_name(high: bool) -> &'static str {
@@ -551,13 +966,11 @@ fn level_name(high: bool) -> &'static str {
 
 /// Maps the flops, latches and clock gates of module `m` to cells of `lib`.
 ///
-/// - A `dff` goes to the smallest usable flop with the asynchronous control it needs (a cell
-///   with a control it does not need ties it inactive). A register with an enable takes a flop
-///   with an enable pin when the library has one, else a plain flop and a 2:1 multiplexer is
-///   added to the Bit IR; a register without an enable takes a plain flop. A synchronous set
-///   or reset is logic before the data pin (and the enable, which it opens). A control that
-///   is the complement of the pin uses the pin of the other polarity when that is cheaper,
-///   else its pin literal is complemented, which is the inverter.
+/// - A `dff` goes to the build of the module documentation: every usable flop with the
+///   asynchronous control it needs (a cell with a control it does not need ties it inactive),
+///   every view of the register, the ladder of relaxations, then the choice by area and by the
+///   delay of the data path. The logic a build needs is new nodes of the module; the nodes of
+///   the builds that lose are removed again.
 /// - A `latch` goes to the smallest latch without asynchronous controls, an inverter on the
 ///   enable counted in the price. An inverter is the note `SYN0402`.
 /// - A `clock_gate` goes to the smallest usable latch-based clock gate of the rising edge. A
@@ -588,6 +1001,23 @@ pub fn map_seq_within(
     lib: &MatchLib,
     limit: u32,
 ) -> Result<SeqMap, Vec<Diagnostic>> {
+    map_seq_cuts(ir, m, lib, limit, 6, 8).map(|(map, _)| map)
+}
+
+/// As [`map_seq_within`], with the cuts that price the builds: `cut_size` leaves at most and
+/// `keep` cuts per node. Returns them too, enumerated on the module with the logic of every
+/// build, so the cover can use them.
+///
+/// # Errors
+/// As [`map_seq_within`].
+pub fn map_seq_cuts(
+    ir: &mut BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    limit: u32,
+    cut_size: u8,
+    keep: u16,
+) -> Result<(SeqMap, Cuts), Vec<Diagnostic>> {
     let shapes = Shapes {
         flops: lib.flops().iter().filter_map(flop_shape).collect(),
         latches: lib.latches().iter().filter_map(latch_shape).collect(),
@@ -595,37 +1025,188 @@ pub fn map_seq_within(
         usable_gates: lib.clock_gates().len(),
         inv_area: lib.inverter().1,
         or_area: lib.estimate().and2_um2.unwrap_or(0.0),
-        mux_area: mux_price(lib),
     };
     let module = ir.module_name(m).to_owned();
     let plans = plan_all(ir, m, &shapes, &module)?;
     reserve(ir.node_count(), &plans, limit.min(MAX_NODES)).map_err(|d| vec![d])?;
+    let dl = lib.delays();
     let mut map = SeqMap::default();
     let mut made = BTreeMap::new();
-    for (seq, plan) in plans {
-        let info = ir.seq_info(seq);
+    let mut regs: Vec<(SeqId, Vec<Build>)> = Vec::new();
+    for (seq, plan) in &plans {
+        let info = ir.seq_info(*seq);
         let region = ir.node_dp_region(info.node);
-        let name = ir.str(ir.seq_name(seq)).to_owned();
+        let name = ir.str(ir.seq_name(*seq)).to_owned();
         let mut b = Builder {
             ir,
             m,
             region,
             made,
         };
-        let binding = bind_one(&mut b, seq, &info, &plan, &shapes).map_err(|d| vec![d])?;
+        let res = match plan {
+            Plan::Dff { shapes: fit } => {
+                let vs = views(b.ir, &info);
+                let mut builds = Vec::new();
+                for &i in fit {
+                    for v in &vs {
+                        builds.push(
+                            build_dff(&mut b, &info, v, i, &shapes.flops[i], dl)
+                                .map_err(|d| vec![d])?,
+                        );
+                    }
+                }
+                regs.push((*seq, builds));
+                None
+            }
+            _ => Some(bind_one(&mut b, *seq, &info, plan, &shapes).map_err(|d| vec![d])?),
+        };
         made = b.made;
-        if let Some(note) = latch_note(&info, &plan, &shapes, &module, &name) {
-            map.notes.push(note);
+        if let Some(binding) = res {
+            if let Some(note) = latch_note(&info, plan, &shapes, &module, &name) {
+                map.notes.push(note);
+            }
+            map.bindings.push(binding);
         }
-        map.bindings.push(binding);
+    }
+    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
+    let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
+    for (_, builds) in &regs {
+        let nodes: BTreeSet<NodeId> = builds
+            .iter()
+            .flat_map(|b| b.logic.iter().map(|(l, _)| l.node()))
+            .collect();
+        for n in nodes {
+            *uses.entry(n).or_insert(0) += 1;
+        }
+    }
+    let mut pricer = Pricer {
+        lib,
+        cuts: &cuts,
+        matcher: CutMatcher::new(),
+        depth: depths(ir, m, &cuts),
+        level_ps: dl.level_ps,
+        uses,
+    };
+    // The longest path of the module: no register build may lengthen it for area.
+    let crit = comb_cut(ir, m)
+        .outputs
+        .iter()
+        .map(|(_, l)| pricer.arrival(*l))
+        .fold(0.0, f64::max);
+    for (seq, builds) in regs {
+        let (chosen, by_delay) = choose(&builds, &shapes, &mut pricer, crit);
+        let b = &builds[chosen];
+        let s = &shapes.flops[b.shape];
+        let c = &mut map.builds;
+        c.enable_pin += u32::from(b.enable_pin);
+        c.enable_data += u32::from(b.enable_data);
+        c.sync_pin += u32::from(b.sync_pin);
+        c.sync_data += u32::from(b.sync_data);
+        c.by_delay += u32::from(by_delay);
+        map.bindings.push(SeqBinding {
+            seq,
+            cell: s.cell,
+            area: s.area,
+            pins: b.pins.clone(),
+            q: s.q,
+        });
+    }
+    drop_losers(ir, &made, &map.bindings).map_err(|d| vec![d])?;
+    if !map.builds.is_empty() {
+        let c = map.builds;
+        map.notes.push(Diagnostic::new(
+            SYN0409,
+            format!(
+                "module {module}: flop bits with the enable on a pin {}, in the data {}; with the synchronous control on a pin {}, in the data {}; {} chosen by the delay of the data path, the others by area",
+                c.enable_pin, c.enable_data, c.sync_pin, c.sync_data, c.by_delay
+            ),
+        ));
     }
     map.bindings.sort_by_key(|b| b.seq.raw());
-    Ok(map)
+    Ok((map, cuts))
 }
 
-/// The most nodes `map_seq` adds for one register: the multiplexer (three) and the synchronous
-/// control (one).
-pub const DFF_NODES: u32 = 4;
+/// Removes the logic of the builds that lost: every node the builder made that no pin of a
+/// binding reaches.
+fn drop_losers(
+    ir: &mut BitIr,
+    made: &BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
+    bindings: &[SeqBinding],
+) -> Result<(), Diagnostic> {
+    let created: BTreeSet<NodeId> = made.values().map(|l| l.node()).collect();
+    let mut keep: BTreeSet<NodeId> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = bindings
+        .iter()
+        .flat_map(|b| b.pins.iter().map(|p| p.lit.node()))
+        .filter(|n| created.contains(n))
+        .collect();
+    while let Some(n) = stack.pop() {
+        if keep.insert(n) {
+            stack.extend(
+                ir.fanins(n)
+                    .into_iter()
+                    .map(Lit::node)
+                    .filter(|f| created.contains(f) && !keep.contains(f)),
+            );
+        }
+    }
+    let lost: Vec<NodeId> = created.difference(&keep).copied().collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    ir.kill_nodes(&lost)
+}
+
+/// The build of a register: the smallest area, unless its data path is longer than the
+/// longest path of the module `crit` plus the setup time of its own data pin; then the
+/// smallest area among the builds whose data path (with that bound as the floor) is less than
+/// one level of logic longer than the shortest one. The estimate does not tell paths apart by
+/// less, so a flop is not changed for a setup time a few ps shorter. Ties go to the lower cell, then the earlier build. Returns the build and
+/// whether the delay decided.
+fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> (usize, bool) {
+    let priced: Vec<(f64, f64, LibCellId)> = builds
+        .iter()
+        .map(|b| {
+            let s = &sh.flops[b.shape];
+            (pricer.area(b, s, sh.inv_area), pricer.delay(b), s.cell)
+        })
+        .collect();
+    let pick = |key: &dyn Fn(usize) -> (f64, f64)| -> usize {
+        let mut best = 0;
+        for i in 1..priced.len() {
+            let (a, b) = (key(i), key(best));
+            let ord = a
+                .0
+                .total_cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(priced[i].2.cmp(&priced[best].2));
+            if ord.is_lt() {
+                best = i;
+            }
+        }
+        best
+    };
+    let by_area = pick(&|i| (priced[i].0, priced[i].1));
+    let a = &builds[by_area];
+    let bound = crit + sh.flops[a.shape].setup(sh.flops[a.shape].sync.d);
+    if priced[by_area].1 <= bound {
+        return (by_area, false);
+    }
+    // The fastest data path, and every build less than one level of logic slower than it.
+    let unit = pricer.level_ps.max(1.0);
+    let fastest = priced
+        .iter()
+        .map(|p| p.1.max(bound))
+        .fold(f64::INFINITY, f64::min);
+    let slow = |i: usize| f64::from(u8::from(priced[i].1.max(bound) >= fastest + unit));
+    let by_delay = pick(&|i| (slow(i), priced[i].0));
+    (by_delay, by_delay != by_area)
+}
+
+/// The most nodes `map_seq` adds for one register over all its builds, before the builds that
+/// lose are removed: the multiplexer (three), the synchronous control on the data before and
+/// after it, the OR that opens the enable, and the control under the enable on the data.
+pub const DFF_NODES: u32 = 7;
 /// The most nodes `map_seq` adds for one clock gate: the OR of the test enable.
 pub const GATE_NODES: u32 = 1;
 
@@ -659,27 +1240,10 @@ struct Shapes {
     usable_gates: usize,
     inv_area: f64,
     or_area: f64,
-    /// The area of the cheapest usable cell that implements a 2:1 multiplexer, or three
-    /// 2-input ANDs when there is none.
-    mux_area: f64,
 }
 
-/// The 2:1 multiplexer `s ? b : a` over the leaves `a, b, s`.
-const MUX_TABLE: u64 = 0xCA;
-
-/// The price of a 2:1 multiplexer: the cheapest usable cell of its NPN class with an inverter
-/// for each negated input and for a negated output, or three 2-input ANDs when the library has
-/// no such cell.
-fn mux_price(lib: &MatchLib) -> f64 {
-    let inv = lib.inverter().1;
-    lib.matches(MUX_TABLE, 3)
-        .iter()
-        .map(|m| m.area + inv * f64::from(m.in_neg.count_ones() + u32::from(m.out_neg)))
-        .min_by(f64::total_cmp)
-        .unwrap_or_else(|| 3.0 * lib.estimate().and2_um2.unwrap_or(0.0))
-}
-
-/// Chooses a cell for every element, or reports every element that has none.
+/// Chooses a cell for every latch and clock gate and the candidate flops of every register,
+/// or reports every element that has none.
 fn plan_all(
     ir: &BitIr,
     m: BModuleId,
@@ -694,7 +1258,7 @@ fn plan_all(
         let name = ir.str(ir.seq_name(seq));
         match info.kind {
             NodeKind::Dff => match plan_dff(&info, sh) {
-                Ok(shape) => plans.push((seq, Plan::Dff { shape })),
+                Ok(shapes) => plans.push((seq, Plan::Dff { shapes })),
                 Err(why) => errors.push(Diagnostic::new(
                     SYN0404,
                     format!("module {module}: no usable flop for register {name}: {why}"),
@@ -732,7 +1296,7 @@ fn plan_all(
     }
 }
 
-/// Adds the logic of one element and binds its pins.
+/// Binds the pins of a latch or a clock gate.
 fn bind_one(
     b: &mut Builder<'_>,
     seq: SeqId,
@@ -741,10 +1305,6 @@ fn bind_one(
     sh: &Shapes,
 ) -> Result<SeqBinding, Diagnostic> {
     let (cell, area, pins, q) = match *plan {
-        Plan::Dff { shape } => {
-            let s = &sh.flops[shape];
-            (s.cell, s.area, bind_dff(b, info, s)?, s.q)
-        }
         Plan::Latch { shape } => {
             let s = &sh.latches[shape];
             let en = info.en.unwrap_or(Lit::FALSE);
@@ -764,6 +1324,7 @@ fn bind_one(
             let s = &sh.gates[shape];
             (s.cell, s.area, bind_gate(b, info, s, fold_test)?, s.cg.out)
         }
+        Plan::Dff { .. } => unreachable!("a register is bound after the cuts"),
     };
     Ok(SeqBinding {
         seq,
@@ -806,10 +1367,10 @@ mod tests {
 
     #[test]
     fn reserve_checks_the_node_limit_before_any_edit() {
-        // Two registers, a latch and a clock gate need up to 4 + 4 + 0 + 1 nodes.
+        // Two registers, a latch and a clock gate need up to 7 + 7 + 0 + 1 nodes.
         let plans = [
-            (SeqId::new(0), Plan::Dff { shape: 0 }),
-            (SeqId::new(1), Plan::Dff { shape: 0 }),
+            (SeqId::new(0), Plan::Dff { shapes: vec![0] }),
+            (SeqId::new(1), Plan::Dff { shapes: vec![0] }),
             (SeqId::new(2), Plan::Latch { shape: 0 }),
             (
                 SeqId::new(3),
@@ -819,15 +1380,93 @@ mod tests {
                 },
             ),
         ];
-        assert!(reserve(100, &plans, 109).is_ok());
-        let e = reserve(100, &plans, 108).unwrap_err();
+        assert!(reserve(100, &plans, 115).is_ok());
+        let e = reserve(100, &plans, 114).unwrap_err();
         assert_eq!(*e.code(), BIT0002);
         assert!(
-            e.message.contains("up to 9 more nodes") && e.message.contains("it has 100"),
+            e.message.contains("up to 15 more nodes") && e.message.contains("it has 100"),
             "{}",
             e.message
         );
         // The sum does not wrap.
         assert!(reserve(u32::MAX, &plans, u32::MAX).is_err());
+    }
+
+    fn table(vars: Vec<FnVar>, f: impl Fn(&dyn Fn(usize) -> bool) -> bool) -> Function {
+        let n = vars.len();
+        let mut bits = 0u64;
+        for r in 0..1u64 << n {
+            if f(&|i| r >> i & 1 == 1) {
+                bits |= 1 << r;
+            }
+        }
+        Function::TruthTable { vars, bits }
+    }
+
+    #[test]
+    fn the_synchronous_function_of_a_flop_is_read_by_function() {
+        use FnVar::{Pin, State};
+        // A plain flop and an enable flop with the enable at either level.
+        let plain = table(vec![Pin(1)], |x| x(0));
+        assert_eq!(
+            sync_fn_of(&plain),
+            Some(SyncFn {
+                d: 1,
+                en: None,
+                ctl: None
+            })
+        );
+        let low = table(vec![Pin(1), Pin(2), State(0)], |x| {
+            if x(1) { x(2) } else { x(0) }
+        });
+        assert_eq!(
+            sync_fn_of(&low).unwrap().en,
+            Some(Level {
+                pin: 2,
+                high: false
+            })
+        );
+        // A synchronous reset on a pin called DE: the names do not count.
+        let reset = table(vec![Pin(0), Pin(1)], |x| x(0) && !x(1));
+        let f = sync_fn_of(&reset).unwrap();
+        assert_eq!(f.d, 0);
+        assert_eq!(
+            f.ctl,
+            Some(SyncCtl {
+                level: Level { pin: 1, high: true },
+                kind: SetReset::Reset,
+                en_first: false
+            })
+        );
+        // An enable and an active-low set in both priorities.
+        for en_first in [false, true] {
+            let t = table(vec![Pin(0), Pin(1), Pin(2), State(0)], |x| {
+                let (d, e, sn, q) = (x(0), x(1), x(2), x(3));
+                match (en_first, e, sn) {
+                    (false, _, false) | (true, true, false) => true,
+                    (_, true, _) => d,
+                    _ => q,
+                }
+            });
+            let f = sync_fn_of(&t).unwrap();
+            assert_eq!(f.d, 0);
+            assert_eq!(f.en, Some(Level { pin: 1, high: true }));
+            assert_eq!(
+                f.ctl,
+                Some(SyncCtl {
+                    level: Level {
+                        pin: 2,
+                        high: false
+                    },
+                    kind: SetReset::Set,
+                    en_first
+                })
+            );
+        }
+        // A scan multiplexer is no enable and no control.
+        let scan = table(vec![Pin(0), Pin(1), Pin(2)], |x| {
+            if x(2) { x(1) } else { x(0) }
+        });
+        assert_eq!(sync_fn_of(&scan), None);
     }
 }

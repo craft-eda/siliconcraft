@@ -14,7 +14,7 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check;
-use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower};
+use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower, take_controls};
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -145,8 +145,8 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
-            The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` takes 0 (`SYN0102`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
-            With `synth.self_check` on, which is the default, the result is compared with the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
+            The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` takes 0 (`SYN0102`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Before the rules, a copy of the Word IR takes the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) as its enable and a branch to a constant as its synchronous reset, in the priority the multiplexers give, so the flop carries them and `synth.map` chooses how to build them; the counts are the metrics `synth.lower.reg_controls.*`. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
+            With `synth.self_check` on, which is the default, the result is compared with the Word IR of the design (before the controls were taken) by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -218,7 +218,10 @@ command = "synth.lower"
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        let lowered = match lower(word, libs, &lib, &LowerOpts { datapath }) {
+        // The hold multiplexers and synchronous resets become register controls on a copy;
+        // the self-check below compares the Bit IR with the Word IR before that step.
+        let (controlled, controls) = take_controls(word)?;
+        let lowered = match lower(&controlled, libs, &lib, &LowerOpts { datapath }) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
         };
@@ -250,6 +253,21 @@ command = "synth.lower"
             ));
         }
         record(ctx, &out);
+        for (name, v) in [
+            ("reg_controls.registers", u64::from(controls.registers)),
+            ("reg_controls.holds", u64::from(controls.holds)),
+            ("reg_controls.resets", u64::from(controls.resets)),
+            (
+                "reg_controls.resets_under_enable",
+                u64::from(controls.resets_under_enable),
+            ),
+            ("reg_controls.bits", controls.bits),
+        ] {
+            #[allow(clippy::cast_precision_loss, reason = "a count, far below 2^52")]
+            ctx.env
+                .events
+                .metric(None, &format!("synth.lower.{name}"), v as f64);
+        }
         for d in lowered.diags {
             ctx.env.emit(d);
         }

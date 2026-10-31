@@ -23,7 +23,7 @@ use sc_core::id::LibCellId;
 use sc_db::library::{FnVar, Function, GateEdge, Master, SpecialRole};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406};
+use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0408};
 use sc_synth::{
     DFF_NODES, DontUse, GATE_NODES, LowerOpts, MatchLib, SeqBinding, SeqMap, cover_demands,
     enumerate_priced, lower, map_seq,
@@ -200,6 +200,30 @@ struct Fix {
     seq: SeqId,
     node: NodeId,
     nets: [NodeId; 5],
+    /// The live nodes of the module before the mapping.
+    base: usize,
+    /// The rows of the Bit IR before the mapping, dead or alive.
+    rows: u32,
+}
+
+/// The live nodes that the mapping added to the module of `f`.
+fn added(f: &Fix) -> usize {
+    f.ir.nodes_of(f.m).len() - f.base
+}
+
+/// The inputs of the long path that the fixtures add to their module.
+const DEEP: usize = 64;
+
+/// An output that is an AND of `DEEP` inputs in a chain: the longest path of the module, far
+/// longer than the data path of any build of a register, so the area decides.
+fn deep_path(ir: &mut BitIr, m: BModuleId) -> Lit {
+    let mut l = ir.add_input(m, "x0", 0).unwrap();
+    for i in 1..DEEP {
+        let x = ir.add_input(m, &format!("x{i}"), 0).unwrap();
+        l = ir.and(m, l, x, None).unwrap();
+    }
+    ir.add_output(m, "deep", 0, l).unwrap();
+    l
 }
 
 fn lit(n: NodeId, compl: bool) -> Lit {
@@ -207,6 +231,13 @@ fn lit(n: NodeId, compl: bool) -> Lit {
 }
 
 fn make_dff(cfg: Cfg) -> Fix {
+    make_dff_through(cfg, None)
+}
+
+/// As [`make_dff`]; with `through` net 1 (the data) or net 2 (the enable) is ANDed with the
+/// long path, so the register is on the longest path of the module. Such a fixture is mapped,
+/// not simulated.
+fn make_dff_through(cfg: Cfg, through: Option<usize>) -> Fix {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let nets: Vec<NodeId> = ["clk", "d", "en", "ar", "sr"]
@@ -214,21 +245,34 @@ fn make_dff(cfg: Cfg) -> Fix {
         .map(|n| ir.add_input(m, n, 0).unwrap().node())
         .collect();
     let nets: [NodeId; 5] = nets.try_into().unwrap();
+    let deep = deep_path(&mut ir, m);
+    let net = |ir: &mut BitIr, i: usize, c: bool| {
+        let l = lit(nets[i], c);
+        if through == Some(i) {
+            ir.and(m, l, deep, None).unwrap()
+        } else {
+            l
+        }
+    };
     let spec = DffSpec {
         clk: lit(nets[0], cfg.clk_n),
-        d: lit(nets[1], cfg.d_n),
-        en: cfg.en.map(|c| lit(nets[2], c)),
+        d: net(&mut ir, 1, cfg.d_n),
+        en: cfg.en.map(|c| net(&mut ir, 2, c)),
         async_ctrl: cfg.asy.map(|(c, k)| (lit(nets[3], c), k)),
         sync_ctrl: cfg.syn.map(|(c, k)| (lit(nets[4], c), k)),
     };
     let (seq, q) = ir.dff(m, spec, "q", None).unwrap();
     ir.add_output(m, "q", 0, q).unwrap();
+    let base = ir.nodes_of(m).len();
+    let rows = ir.node_count();
     Fix {
         ir,
         m,
         seq,
         node: q.node(),
         nets,
+        base,
+        rows,
     }
 }
 
@@ -277,8 +321,12 @@ fn cell_dff(lib: &MatchLib, ir: &BitIr, b: &SeqBinding, v0: &Vals, v1: &Vals, q:
 /// are every value of the five nets and the stored value, with the clock literal rising,
 /// falling or still.
 fn check_dff(lib: &MatchLib, cfg: Cfg) -> (Fix, SeqMap) {
-    let mut f = make_dff(cfg);
-    let map = map_seq(&mut f.ir, f.m, lib).unwrap_or_else(|d| panic!("{cfg:?}: {d:#?}"));
+    check_fix(lib, make_dff(cfg), &format!("{cfg:?}"))
+}
+
+/// As [`check_dff`], for any fixture whose controls read its five nets.
+fn check_fix(lib: &MatchLib, mut f: Fix, cfg: &str) -> (Fix, SeqMap) {
+    let map = map_seq(&mut f.ir, f.m, lib).unwrap_or_else(|d| panic!("{cfg}: {d:#?}"));
     assert_valid(&f.ir);
     let info = f.ir.seq_info(f.seq);
     let b = map.binding(f.seq).unwrap();
@@ -300,7 +348,7 @@ fn check_dff(lib: &MatchLib, cfg: Cfg) -> (Fix, SeqMap) {
             assert_eq!(
                 got,
                 want,
-                "{cfg:?} on {}: nets {bits:05b} clock {l0}->{l1}",
+                "{cfg} on {}: nets {bits:05b} clock {l0}->{l1}",
                 name_of(b.cell)
             );
         }
@@ -357,7 +405,7 @@ fn dff_kinds_map() {
     assert_eq!(pin(b, "CLK"), lit(f.nets[0], false));
     assert_eq!(pin(b, "D"), lit(f.nets[1], false));
     assert_eq!(b.pins.len(), 2);
-    assert_eq!(f.ir.node_count(), 7, "a plain flop adds no logic");
+    assert_eq!(added(&f), 0, "a plain flop adds no logic");
 
     // Asynchronous reset, active low: the net drives the active-low pin as it is.
     let low = Cfg {
@@ -400,7 +448,7 @@ fn dff_kinds_map() {
     assert_eq!(short(b.cell), "edfxtp_1");
     assert_eq!(pin(b, "DE"), lit(f.nets[2], false));
     assert_eq!(pin(b, "D"), lit(f.nets[1], false));
-    assert_eq!(f.ir.node_count(), 7, "an enable flop adds no logic");
+    assert_eq!(added(&f), 0, "an enable flop adds no logic");
     // Enable, active low: the enable pin would need an inverter, which costs more than the
     // multiplexer (its select takes either polarity), so the plain flop and the multiplexer win.
     let low = Cfg {
@@ -409,7 +457,7 @@ fn dff_kinds_map() {
     };
     let (f, map) = check_dff(lib, low);
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
-    assert_eq!(f.ir.node_count(), 7 + 3);
+    assert_eq!(added(&f), 3);
 
     // Falling edge: a plain flop with an inverted clock, as there is no falling-edge flop
     // without a clear.
@@ -466,15 +514,17 @@ fn dff_equivalence_over_all_controls() {
     for (name, lib) in &libs {
         for cfg in &cfgs {
             let (f, _) = check_dff(lib, *cfg);
-            // The five inputs, the constant and the flop were there before.
-            widest = widest.max(f.ir.node_count() - 7);
+            // Every build makes its logic, and the builds that lose are removed again: the
+            // rows count both.
+            widest = widest.max(f.ir.node_count() - f.rows);
         }
         println!("{name}: {} registers equal", cfgs.len());
     }
-    assert_eq!(
-        widest, DFF_NODES,
-        "no register adds more nodes than the budget, and one adds exactly that many"
-    );
+    // An enable and a synchronous control seen as they are: the multiplexer, the control on
+    // the data in two places and the OR on the enable. The view of a control under the enable
+    // adds one more, up to `DFF_NODES` (`a_control_under_the_enable_has_its_own_view`).
+    assert_eq!(widest, 6);
+    assert!(widest <= DFF_NODES);
     // The last library has one flop; every register uses it and ties what it does not need.
     let (f, map) = check_dff(
         &libs[3].1,
@@ -505,7 +555,7 @@ fn enable_without_enable_flop_uses_mux() {
     assert_eq!(short(b.cell), "dfxtp_1");
     // The multiplexer is three AND nodes (two products and the sum) on the 7 nodes of the
     // module: 5 inputs, the flop and the output has no node.
-    assert_eq!(f.ir.node_count(), 7 + 3);
+    assert_eq!(added(&f), 3);
     let d = pin(b, "D");
     assert_eq!(f.ir.node_kind(d.node()), NodeKind::And);
     // The data of the element is untouched: the reference still holds the enable.
@@ -517,7 +567,7 @@ fn enable_without_enable_flop_uses_mux() {
         ..PLAIN
     };
     let (f, _) = check_dff(&lib, both);
-    assert_eq!(f.ir.node_count(), 7 + 4);
+    assert_eq!(added(&f), 4);
 }
 
 #[test]
@@ -535,7 +585,7 @@ fn sync_reset_is_logic_before_the_flop() {
             "dfxtp_1",
             "no sky130 flop resets synchronously"
         );
-        assert_eq!(f.ir.node_count(), 8);
+        assert_eq!(added(&f), 1);
         assert_eq!(f.ir.node_kind(pin(b, "D").node()), NodeKind::And);
     }
     // With an enable flop, the synchronous control also opens the enable. Flops with an enable
@@ -548,7 +598,7 @@ fn sync_reset_is_logic_before_the_flop() {
     let (f, map) = check_dff(&mlib(cheap_enable(), &[]), cfg);
     let b = map.binding(f.seq).unwrap();
     assert_eq!(short(b.cell), "edfxtp_1");
-    assert_eq!(f.ir.node_count(), 9);
+    assert_eq!(added(&f), 2);
     let sr = lit(f.nets[4], false);
     let de = pin(b, "DE");
     let mut fanins = f.ir.fanins(de.node());
@@ -1173,7 +1223,7 @@ fn enable_flop_or_multiplexer_by_price() {
     assert!(area_of("edfxtp_1") < area_of("dfxtp_1") + area_of("mux2_1"));
     let (f, map) = check_dff(full(), en);
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
-    assert_eq!(f.ir.node_count(), 7);
+    assert_eq!(added(&f), 0);
 
     // Make the flops with an enable pin twice as large: the plain flop and the multiplexer win.
     let pricey = edited(|m| {
@@ -1185,7 +1235,7 @@ fn enable_flop_or_multiplexer_by_price() {
     assert!(2.0 * area_of("edfxtp_1") > area_of("dfxtp_1") + area_of("mux2_1"));
     let (f, map) = check_dff(&lib, en);
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
-    assert_eq!(f.ir.node_count(), 7 + 3, "the multiplexer is three nodes");
+    assert_eq!(added(&f), 3, "the multiplexer is three nodes");
     // The break-even is the price of the multiplexer, not a rule: at 1.03 times the flop with
     // an enable pin is still cheaper than the plain flop and the multiplexer would be.
     let near = edited(|m| {
@@ -1195,7 +1245,7 @@ fn enable_flop_or_multiplexer_by_price() {
     });
     let (f, map) = check_dff(&mlib(&near, &[]), en);
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
-    assert_eq!(f.ir.node_count(), 7);
+    assert_eq!(added(&f), 0);
 }
 
 #[test]
@@ -1269,10 +1319,10 @@ fn enable_or_reset_is_built_once_per_register() {
     // node for the 32 bits, not 32.
     let cheap = mlib(cheap_enable(), &[]);
     let (mut ir, m) = lowered(&cheap);
-    let before = ir.node_count();
+    let before = ir.nodes_of(m).len();
     let map = map_seq(&mut ir, m, &cheap).unwrap();
     assert_eq!(map.bindings.len(), 32);
-    assert_eq!(ir.node_count() - before, 32 + 1);
+    assert_eq!(ir.nodes_of(m).len() - before, 32 + 1);
     let enables: std::collections::BTreeSet<Lit> =
         map.bindings.iter().map(|b| pin(b, "DE")).collect();
     assert_eq!(enables.len(), 1, "every bit has the same enable literal");
@@ -1280,9 +1330,9 @@ fn enable_or_reset_is_built_once_per_register() {
     // their own nodes, four per bit, and the sums stay inside the budget.
     let plain = without(&["*__edfx*", "*__sedfx*"]);
     let (mut ir, m) = lowered(&plain);
-    let before = ir.node_count();
+    let before = ir.nodes_of(m).len();
     let _ = map_seq(&mut ir, m, &plain).unwrap();
-    assert_eq!(ir.node_count() - before, 32 * DFF_NODES);
+    assert_eq!(ir.nodes_of(m).len() - before, 32 * 4);
 }
 
 // ---- special-purpose cells -------------------------------------------------------------------
@@ -1414,7 +1464,7 @@ fn a_nearly_full_ir_is_refused_before_any_edit() {
     assert_eq!(errs.len(), 1);
     assert_eq!(*errs[0].code(), sc_bit::BIT0002);
     assert!(
-        errs[0].message.contains("up to 4 more nodes")
+        errs[0].message.contains(&format!("up to {DFF_NODES} more nodes"))
             && errs[0].message.contains(&format!("it has {count}")),
         "{}",
         errs[0].message
@@ -1446,7 +1496,7 @@ fn the_enable_or_is_charged_only_with_an_enable() {
     let b = map.binding(f.seq).unwrap();
     assert!(short(b.cell).starts_with("edfx"), "{}", short(b.cell));
     assert_eq!(pin(b, "DE"), Lit::TRUE);
-    assert_eq!(f.ir.node_count(), 7 + 1, "only the forced data");
+    assert_eq!(added(&f), 1, "only the forced data");
     // The same register with a synchronous reset and an enable pays for the OR: the plain
     // flop and its multiplexer cost 20.02 + 11.26, the flop with an enable pin 28.0 + 3.75.
     let slower = edited(|m| {
@@ -1460,4 +1510,251 @@ fn the_enable_or_is_charged_only_with_an_enable() {
     };
     let (f, map) = check_dff(&mlib(&slower, &[]), en);
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+}
+
+#[test]
+fn sky130_delay_estimate() {
+    let lib = full();
+    let d = lib.delays();
+    println!("level {:.1} ps, mux {:.1} ps", d.level_ps, d.mux_ps);
+    for c in lib.flops() {
+        let m = sky130().master(c.cell);
+        let pins: Vec<String> = c
+            .setup_ps
+            .iter()
+            .map(|(p, s)| format!("{}={s:.1}", m.pins[usize::from(*p)].name))
+            .collect();
+        println!("{} {:.2} {}", short(c.cell), c.area, pins.join(" "));
+    }
+}
+
+// ---- matching by function, the views and the choice by delay ---------------------------------
+
+/// A register whose synchronous reset is `x & en`, with `x` on net 4: a reset under the
+/// enable as the lowering builds it. The nets are clk, d, en, an unused one and x.
+fn make_gated() -> Fix {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let nets: Vec<NodeId> = ["clk", "d", "en", "ar", "x"]
+        .iter()
+        .map(|n| ir.add_input(m, n, 0).unwrap().node())
+        .collect();
+    let nets: [NodeId; 5] = nets.try_into().unwrap();
+    let s = ir
+        .and(m, lit(nets[4], false), lit(nets[2], false), None)
+        .unwrap();
+    let spec = DffSpec {
+        clk: lit(nets[0], false),
+        d: lit(nets[1], false),
+        en: Some(lit(nets[2], false)),
+        async_ctrl: None,
+        sync_ctrl: Some((s, SetReset::Reset)),
+    };
+    let (seq, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    deep_path(&mut ir, m);
+    let base = ir.nodes_of(m).len();
+    let rows = ir.node_count();
+    Fix {
+        ir,
+        m,
+        seq,
+        node: q.node(),
+        nets,
+        base,
+        rows,
+    }
+}
+
+/// The sky130 library in which the four-pin flop `dfbbp_1` has no clear and preset and the
+/// next state `RESET_B ? (SET_B ? D : 0) : Q` (`en_first`) or `!SET_B ? 0 : (RESET_B ? D : Q)`:
+/// an enable on `RESET_B` and an active-low synchronous reset on `SET_B`, at a small area. The
+/// pins keep their names, so only the function tells what they do.
+fn sync_reset_flop(en_first: bool) -> LibSet {
+    edited(|m| {
+        if m.name != "sky130_fd_sc_hd__dfbbp_1" {
+            return;
+        }
+        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let (d, e, r) = (pin("D"), pin("RESET_B"), pin("SET_B"));
+        let vars = vec![FnVar::Pin(d), FnVar::Pin(e), FnVar::Pin(r), FnVar::State(0)];
+        let mut bits = 0u64;
+        for row in 0..16u64 {
+            let (dv, ev, rv, q) = (row & 1 == 1, row & 2 == 2, row & 4 == 4, row & 8 == 8);
+            let next = if en_first {
+                if ev { rv && dv } else { q }
+            } else if !rv {
+                false
+            } else if ev {
+                dv
+            } else {
+                q
+            };
+            bits |= u64::from(next) << row;
+        }
+        m.area_um2 = Some(15.0);
+        let s = m.seq.as_mut().unwrap();
+        s.next_state = Some(Function::TruthTable { vars, bits });
+        s.clear = None;
+        s.preset = None;
+    })
+}
+
+#[test]
+fn a_synchronous_reset_flop_is_found_by_its_function() {
+    for en_first in [false, true] {
+        let lib = mlib(&sync_reset_flop(en_first), &[]);
+        // A register with an enable and a synchronous reset that wins over the enable.
+        let cfg = Cfg {
+            en: Some(false),
+            syn: Some((false, SetReset::Reset)),
+            ..PLAIN
+        };
+        let (f, map) = check_dff(&lib, cfg);
+        let b = map.binding(f.seq).unwrap();
+        assert_eq!(short(b.cell), "dfbbp_1", "en_first {en_first}");
+        assert_eq!(pin(b, "D"), lit(f.nets[1], false));
+        // The reset pin is active low: it takes the complement of the reset net.
+        assert_eq!(pin(b, "SET_B"), lit(f.nets[4], true));
+        if en_first {
+            // The cell lets the enable win, so the reset opens the enable: `en | sr`.
+            let de = pin(b, "RESET_B");
+            assert!(de.is_compl());
+            let mut fanins = f.ir.fanins(de.node());
+            fanins.sort();
+            let mut want = [lit(f.nets[2], true), lit(f.nets[4], true)];
+            want.sort();
+            assert_eq!(fanins, want);
+            assert_eq!(map.builds.sync_pin, 1);
+        } else {
+            assert_eq!(pin(b, "RESET_B"), lit(f.nets[2], false));
+            assert_eq!(added(&f), 0, "the cell has both controls");
+        }
+        assert_eq!((map.builds.enable_pin, map.builds.sync_pin), (1, 1));
+        // A synchronous set does not fit a reset pin: the set goes into the data.
+        let set = Cfg {
+            syn: Some((false, SetReset::Set)),
+            ..cfg
+        };
+        let (f, map) = check_dff(&lib, set);
+        assert_eq!(map.builds.sync_data, 1);
+        assert_eq!(map.builds.sync_pin, 0);
+        let _ = f;
+    }
+}
+
+#[test]
+fn a_control_under_the_enable_has_its_own_view() {
+    // The reset `x & en` acts under the enable. A flop that lets the enable win takes `x`
+    // on its reset pin; one that lets the reset win takes `x & en` itself.
+    for en_first in [true, false] {
+        let lib = mlib(&sync_reset_flop(en_first), &[]);
+        let (f, map) = check_fix(&lib, make_gated(), "gated");
+        let b = map.binding(f.seq).unwrap();
+        assert_eq!(short(b.cell), "dfbbp_1");
+        assert_eq!(pin(b, "RESET_B"), lit(f.nets[2], false));
+        let want = if en_first {
+            lit(f.nets[4], true)
+        } else {
+            f.ir.seq_info(f.seq).sync_ctrl.unwrap().0.not()
+        };
+        assert_eq!(pin(b, "SET_B"), want, "en_first {en_first}");
+        assert_eq!(added(&f), 0, "no logic: both controls on pins");
+    }
+    // In sky130 there is no synchronous reset flop: the reset goes into the data. With the
+    // flops that have an enable pin at half their area, the view of the reset under the enable
+    // needs no OR on the enable pin: `x` forces the data.
+    let (f, map) = check_fix(&mlib(cheap_enable(), &[]), make_gated(), "gated");
+    let b = map.binding(f.seq).unwrap();
+    assert_eq!(short(b.cell), "edfxtp_1");
+    assert_eq!(pin(b, "DE"), lit(f.nets[2], false));
+    let dp = pin(b, "D");
+    let mut fanins = f.ir.fanins(dp.node());
+    fanins.sort();
+    let mut want = [lit(f.nets[1], false), lit(f.nets[4], true)];
+    want.sort();
+    assert_eq!(fanins, want);
+    assert_eq!(added(&f), 1);
+    // Every build is made before the choice, the two views of the register included: the
+    // budget is reached exactly.
+    assert_eq!(f.ir.node_count() - f.rows, DFF_NODES);
+}
+
+#[test]
+fn the_delay_of_the_data_path_decides_on_the_longest_path() {
+    let en = Cfg {
+        en: Some(false),
+        ..PLAIN
+    };
+    // The flop with an enable pin made larger than the plain flop and the multiplexer: off the
+    // longest path the area wins, on it the delay (the multiplexer is on the data path of the
+    // plain flop and inside the flop with an enable pin).
+    let pricey = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = Some(if m.name.ends_with("edfxtp_1") { 40.0 } else { 45.0 });
+        }
+    });
+    let lib = mlib(&pricey, &[]);
+    let (f, map) = check_dff(&lib, en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+    assert_eq!(map.builds.by_delay, 0);
+    let mut f = make_dff_through(en, Some(1));
+    let map = map_seq(&mut f.ir, f.m, &lib).unwrap();
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+    assert_eq!((map.builds.enable_pin, map.builds.by_delay), (1, 1));
+    // The other way: the flop with an enable pin is the smaller one, but its enable pin needs
+    // ten times its setup time. With the enable on the longest path the plain flop and the
+    // multiplexer win by delay; with the data on it the enable flop still wins.
+    let slow_enable = edited(|m| {
+        if !m.name.contains("edfx") {
+            return;
+        }
+        m.area_um2 = Some(if m.name.ends_with("edfxtp_1") { 19.0 } else { 25.0 });
+        let de = m.pins.iter().position(|p| p.name == "DE").unwrap();
+        for a in &mut m.arcs {
+            if usize::from(a.to) == de {
+                let t = std::sync::Arc::make_mut(&mut a.tables);
+                for tab in [&mut t.rise_constraint, &mut t.fall_constraint]
+                    .into_iter()
+                    .flatten()
+                {
+                    tab.values.iter_mut().for_each(|v| *v *= 10.0);
+                }
+            }
+        }
+    });
+    let lib = mlib(&slow_enable, &[]);
+    let (f, map) = check_dff(&lib, en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+    let mut f = make_dff_through(en, Some(2));
+    let map = map_seq(&mut f.ir, f.m, &lib).unwrap();
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+    assert_eq!((map.builds.enable_data, map.builds.by_delay), (1, 1));
+    let mut f = make_dff_through(en, Some(1));
+    let map = map_seq(&mut f.ir, f.m, &lib).unwrap();
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+    assert_eq!(map.builds.by_delay, 0);
+}
+
+#[test]
+fn the_builds_of_a_module_are_one_note() {
+    let en = Cfg {
+        en: Some(false),
+        syn: Some((false, SetReset::Reset)),
+        ..PLAIN
+    };
+    let (_, map) = check_dff(full(), en);
+    let notes: Vec<_> = map.notes.iter().filter(|n| *n.code() == SYN0408).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].severity(), Severity::Note);
+    assert!(
+        notes[0].message.contains("module top")
+            && notes[0].message.contains("enable on a pin 0, in the data 1")
+            && notes[0].message.contains("control on a pin 0, in the data 1"),
+        "{}",
+        notes[0].message
+    );
+    // A plain register has nothing to choose and no note.
+    let (_, map) = check_dff(full(), PLAIN);
+    assert!(map.notes.is_empty());
 }

@@ -83,6 +83,8 @@ pub const SYN0406: Code = Code::error("SYN0406");
 pub const SYN0407: Code = Code::error("SYN0407");
 /// A node of the cover reads a node that was not covered before it.
 pub const SYN0408: Code = Code::error("SYN0408");
+/// How the registers of a module were built.
+pub const SYN0409: Code = Code::note("SYN0409");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -356,7 +358,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0404,
         summary: "no usable flop for a register",
-        explanation: "A register (`dff`) of the Bit IR has no usable flop cell. The flop must have a data input that is the plain data or a multiplexer of data and the stored value on an enable pin, a clock pin of one level, an asynchronous clear when the register resets and an asynchronous preset when it sets, and an output that carries the stored value. Scan flops are not used. The message names the module, the register, what the register needs and what the usable flops lack. Load a library with such a flop or change the `dont_use` patterns. Severity: error.",
+        explanation: "A register (`dff`) of the Bit IR has no usable flop cell. The flop must have a next state that is the data, or the data with an enable pin, a synchronous set or reset pin, or both in either priority (each pin of one level), a clock pin of one level, an asynchronous clear when the register resets and an asynchronous preset when it sets, and an output that carries the stored value. Scan flops are not used. The message names the module, the register, what the register needs and what the usable flops lack. Load a library with such a flop or change the `dont_use` patterns. Severity: error.",
     },
     CodeInfo {
         code: SYN0405,
@@ -377,6 +379,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0408,
         summary: "a node of the cover reads a node that has no implementation yet",
         explanation: "The area cover visits the nodes of a module with the fanins first, and every cut of a node reads only nodes that come before it. A node has cuts, but a node that one of its cuts reads comes later in the order, so it had no implementation when the node was visited and the node cannot be covered. The cuts do not belong to the Bit IR they are covered with: they were enumerated before the IR was edited, or for another IR. The message names the module, the node and the node its cut reads. Enumerate the cuts again on the IR that is covered. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0409,
+        summary: "how the registers of a module were built",
+        explanation: "The register mapping chose, for each flop of the module with an enable or a synchronous set or reset, a library flop that has the control on a pin or a plain flop with the control as logic in front of its data pin, by area and by the delay of the data path. The message names the module and counts the flop bits: enables on a pin and in the data, synchronous controls on a pin and in the data, and the bits where the delay and not the area decided. Mapping goes on. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

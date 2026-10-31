@@ -98,6 +98,8 @@ pub struct Cuts {
     sets: Vec<Vec<Cut>>,
     /// The area flow of the best cut of a node; zero for a cut point.
     flow: Vec<f64>,
+    /// The uses of each node that divide its area flow, at least 1.
+    fanout: Vec<u32>,
 }
 
 const NO_SLOT: u32 = u32::MAX;
@@ -124,6 +126,13 @@ impl Cuts {
     #[must_use]
     pub fn flow(&self, n: NodeId) -> f64 {
         self.flow.get(n.raw() as usize).copied().unwrap_or(0.0)
+    }
+
+    /// The uses of `n` that the area flow divides by: fanins of logic nodes and every other
+    /// consumer of a literal in the module, at least 1.
+    #[must_use]
+    pub fn fanout(&self, n: NodeId) -> u32 {
+        self.fanout.get(n.raw() as usize).copied().unwrap_or(1).max(1)
     }
 
     /// The nodes that have cuts, ascending.
@@ -267,6 +276,7 @@ fn run(ir: &BitIr, m: BModuleId, k: u8, keep: u16, price: &mut dyn Price) -> Cut
         slot: vec![NO_SLOT; n_nodes],
         sets: Vec::new(),
         flow: vec![0.0; n_nodes],
+        fanout: Vec::new(),
     };
     // 0 = new, 1 = on the stack, 2 = done.
     let mut state = vec![0u8; n_nodes];
@@ -307,6 +317,7 @@ fn run(ir: &BitIr, m: BModuleId, k: u8, keep: u16, price: &mut dyn Price) -> Cut
             state[n.raw() as usize] = 2;
         }
     }
+    cuts.fanout = fanout;
     cuts
 }
 

@@ -46,7 +46,7 @@ use sc_sat::BatSolver;
 
 use super::netlist::{TriShape, split_selectors, tri_shape};
 use super::seq::{
-    FlopShape, GateShape, LatchShape, Level, Load, flop_shape, gate_shape, latch_shape,
+    FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape,
 };
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
@@ -171,10 +171,11 @@ fn seq_shape(cell: LibCellId, m: &Master) -> Result<SeqShape, String> {
         area: 0.0,
         seq: seq.clone(),
         q_pin: q_pin_of(m, seq),
+        setup_ps: Vec::new(),
     };
     match seq.kind {
         SeqKind::Flop => flop_shape(&sc).map(SeqShape::Flop).ok_or_else(|| {
-            "it is a flop without a clock pin, a plain or enabled data pin and an output for the stored value, or with a second clock condition, or with a control that is not one pin".to_owned()
+            "it is a flop without a clock pin, a next state of data, enable and synchronous control pins and an output for the stored value, or with a second clock condition, or with a control that is not one pin".to_owned()
         }),
         SeqKind::Latch => latch_shape(&sc).map(SeqShape::Latch).ok_or_else(|| {
             "it is a latch without an enable pin, a data pin and an output for the stored value, or with a clear or preset".to_owned()
@@ -1001,20 +1002,33 @@ impl Imp<'_> {
                         ));
                     }
                 };
-                let (d, en) = match s.load {
-                    Load::Plain { d } => (self.pin_lit(sc, &w.inst, master, &w.nets, d)?, None),
-                    Load::Enable { d, en } => {
-                        let dl = self.pin_lit(sc, &w.inst, master, &w.nets, d)?;
-                        let el = self.pin_lit(sc, &w.inst, master, &w.nets, en.pin)?;
-                        (dl, Some(drive(el, en)))
+                let d = self.pin_lit(sc, &w.inst, master, &w.nets, s.sync.d)?;
+                let en = match s.sync.en {
+                    Some(lv) => Some(drive(
+                        self.pin_lit(sc, &w.inst, master, &w.nets, lv.pin)?,
+                        lv,
+                    )),
+                    None => None,
+                };
+                // A control under the enable acts while both are active: the flop of the Bit
+                // IR takes its synchronous control before the enable.
+                let sync_ctrl = match s.sync.ctl {
+                    Some(c) => {
+                        let a = ctl(self, sc, Some(c.level))?;
+                        match (a, en) {
+                            (None, _) => None,
+                            (Some(a), Some(e)) if c.en_first => Some((self.and(bm, a, e)?, c.kind)),
+                            (Some(a), _) => Some((a, c.kind)),
+                        }
                     }
+                    None => None,
                 };
                 let spec = DffSpec {
                     clk,
                     d,
                     en,
                     async_ctrl,
-                    sync_ctrl: None,
+                    sync_ctrl,
                 };
                 self.ir.dff(bm, spec, &name, None)?.1
             }

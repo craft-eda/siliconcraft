@@ -6,6 +6,7 @@
 //! - [`sweep`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
+//! - [`controls`]: the hold multiplexers and synchronous resets of registers as their controls.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
@@ -17,6 +18,7 @@
 
 pub mod check;
 pub mod codes;
+pub mod controls;
 pub mod knobs;
 pub mod logic_opt;
 pub mod lower;
@@ -28,19 +30,20 @@ pub mod word;
 
 pub use check::{Checked, check_golden, check_golden_with};
 pub use codes::CODES;
+pub use controls::{ControlCounts, take_controls};
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt, logic_opt_with,
 };
 pub use lower::{LowerOpts, Lowered, ValueMap, lower};
 pub use map::{
-    Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, MapOpts, Mapped, NetlistStats,
-    PinBind, SeqBinding, SeqMap, check_netlist, check_netlist_with, cover, cover_demands,
-    cover_passes, cut_matches, enumerate, enumerate_priced, import, map_design, map_design_with,
-    map_seq, map_seq_within, reg_name, write,
+    BuildCounts, Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, MapOpts, Mapped,
+    NetlistStats, PinBind, SeqBinding, SeqMap, check_netlist, check_netlist_with, cover,
+    cover_demands, cover_passes, cut_matches, enumerate, enumerate_priced, import, map_design,
+    map_design_with, map_seq, map_seq_cuts, map_seq_within, reg_name, write,
 };
 pub use matchlib::{
-    AreaEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,
+    AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,
     usable,
 };
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
