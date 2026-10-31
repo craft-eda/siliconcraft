@@ -95,6 +95,8 @@ library (seq) {
       next_state : "D";
       clear : "!R";
       preset : "!S";
+      clear_preset_var1 : H;
+      clear_preset_var2 : L;
     }
     pin (D) { direction : input; capacitance : 1; }
     pin (CLK) { direction : input; clock : "true"; capacitance : 1; }

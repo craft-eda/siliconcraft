@@ -1,10 +1,11 @@
 //! Library cell models: the pin directions and the clock gates of a Liberty library.
 //!
-//! The checker does not model what a library cell computes. It needs two things from the
-//! library: the direction of each pin (so a gold instance of a cell that no module defines
-//! binds its pins the way the cell has them) and which cells are integrated clock gates (so a
-//! gate clocks its registers like a [`crate::ir::ClockGate`] node and the registers behind it
-//! are compared).
+//! A cell library gives the checker three things: the direction of each pin (so a gold instance
+//! of a cell that no module defines binds its pins the way the cell has them), which cells are
+//! integrated clock gates (so a gate clocks its registers like a [`crate::ir::ClockGate`] node
+//! and the registers behind it are compared) and what the other cells compute
+//! ([`functional_module`], in `function.rs`: the `function`, `three_state` and `ff` data of the
+//! cell, blasted into a model module by this crate, never through the synthesis flow).
 //!
 //! A cell is a clock gate when it has the cell attribute `clock_gating_integrated_cell` with a
 //! latch based, rising edge style (`latch_posedge` or `latch_posedge_precontrol`, each with an
@@ -16,13 +17,18 @@
 //! form and the cell stays a plain cell: a clock that comes out of it is refused by the clock
 //! trace.
 //!
-//! Cost: [`from_liberty`] reads every pin of every cell once, `O(pins)`; a lookup is
-//! `O(log cells)`.
+//! Cost: [`from_liberty`] reads every pin of every cell once and parses each function string
+//! once, `O(size of the library text)`; a lookup is `O(log cells)`.
+
+mod function;
+
+pub use function::{ModuleCache, functional_module};
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_io::liberty::{Cell, Library, Pin};
+use sc_io::liberty::expr::Expr;
+use sc_io::liberty::{Cell, Library, Pin, SeqKind};
 
 use crate::codes::EQV0334;
 use crate::ir::{Conn, Dir, SigId};
@@ -55,10 +61,61 @@ pub struct CellInfo {
     pub clock_gate: Option<GatePins>,
 }
 
+/// What a cell computes, as the Liberty file states it. The expressions are parsed once, when
+/// the library is read, and shared by every instance of the cell.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct CellLogic {
+    /// The output pins in file order (a bus is listed under the name of the bus).
+    pub outputs: Vec<OutputFn>,
+    /// The `ff` or `latch` group, if the cell has one.
+    pub seq: Option<SeqFn>,
+    /// Why the cell cannot be blasted (a function that does not parse, a bus or a state table);
+    /// [`functional_module`] raises `EQV0336` with this text.
+    pub problem: Option<String>,
+}
+
+/// The `function` and `three_state` attributes of one output pin \[@liberty-rm, p. 248\],
+/// \[@liberty-rm, p. 280\].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OutputFn {
+    /// The pin name.
+    pub pin: String,
+    /// The `function` expression.
+    pub function: Option<Expr>,
+    /// The `three_state` expression: the pin is high impedance while it is true.
+    pub three_state: Option<Expr>,
+}
+
+/// An `ff` or `latch` group of a cell \[@liberty-rm, p. 157\], \[@liberty-rm, p. 183\].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SeqFn {
+    /// Whether the group is a latch (a flip-flop otherwise).
+    pub latch: bool,
+    /// The names of the two state variables.
+    pub state: (String, String),
+    /// `clocked_on` (`enable` of a latch).
+    pub clocked_on: Option<Expr>,
+    /// `next_state` (`data_in` of a latch).
+    pub next_state: Option<Expr>,
+    /// `clear`.
+    pub clear: Option<Expr>,
+    /// `preset`.
+    pub preset: Option<Expr>,
+    /// Whether the group has `clocked_on_also`, the slave clock of a two-stage flip-flop.
+    pub clocked_on_also: bool,
+    /// `clear_preset_var1`, as written.
+    pub clear_preset_var1: Option<String>,
+    /// `clear_preset_var2`, as written.
+    pub clear_preset_var2: Option<String>,
+}
+
 /// The cell library data of a run: the cells of a Liberty library by name.
 #[derive(Debug, Default, Clone)]
 pub struct CellLib {
     cells: Vec<CellInfo>,
+    /// What each cell computes, by position in `cells`; empty for a library built by
+    /// [`CellLib::from_cells`].
+    logic: Vec<CellLogic>,
     index: BTreeMap<String, usize>,
 }
 
@@ -71,7 +128,18 @@ impl CellLib {
         for (i, c) in cells.iter().enumerate() {
             index.entry(c.name.clone()).or_insert(i);
         }
-        CellLib { cells, index }
+        CellLib {
+            cells,
+            logic: Vec::new(),
+            index,
+        }
+    }
+
+    /// What the cell named `name` computes, when the library came from a Liberty file and has
+    /// the cell. When a library holds one name twice, the first cell counts.
+    #[must_use]
+    pub fn logic(&self, name: &str) -> Option<&CellLogic> {
+        self.index.get(name).and_then(|i| self.logic.get(*i))
     }
 
     /// The cell named `name`, if the library has it. When a library holds one name twice, the
@@ -196,6 +264,7 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
         if !out.index.contains_key(&cell.name) {
             out.index.insert(cell.name.clone(), out.cells.len());
         }
+        out.logic.push(logic_of(cell, &pins));
         out.cells.push(CellInfo {
             name: cell.name.clone(),
             pins: pins.iter().map(|p| (p.name.clone(), p.dir)).collect(),
@@ -203,6 +272,64 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
         });
     }
     if errs.is_empty() { Ok(out) } else { Err(errs) }
+}
+
+/// Parses an expression, with the reason as text when it does not parse.
+fn parse_expr(what: &str, text: &sc_io::Spanned<String>) -> Result<Expr, String> {
+    sc_io::liberty::expr::parse(&text.value, text.span, "liberty")
+        .map_err(|d| format!("{what}: {}", d.message))
+}
+
+fn opt_expr(what: &str, text: Option<&sc_io::Spanned<String>>) -> Result<Option<Expr>, String> {
+    text.map(|t| parse_expr(what, t)).transpose()
+}
+
+/// The `function`, `three_state` and `ff` or `latch` data of a cell. A function that does not
+/// parse, a bus or a state table gives a `problem` instead, so that one odd cell of a library
+/// does not keep the library from being read.
+fn logic_of(cell: &Cell, pins: &[PinRow<'_>]) -> CellLogic {
+    let mut out = CellLogic::default();
+    if let Err(why) = fill_logic(cell, pins, &mut out) {
+        out.problem = Some(why);
+    }
+    out
+}
+
+fn fill_logic(cell: &Cell, pins: &[PinRow<'_>], out: &mut CellLogic) -> Result<(), String> {
+    if !cell.buses.is_empty() {
+        return Err("the cell has a bus or bundle group, which the checker does not blast".into());
+    }
+    if cell.has_statetable {
+        return Err("the cell has a statetable group, which the checker does not blast".into());
+    }
+    for p in pins.iter().filter(|p| p.dir == Dir::Out) {
+        out.outputs.push(OutputFn {
+            pin: p.name.clone(),
+            function: opt_expr(
+                &format!("function of pin `{}`", p.name),
+                p.src.function.as_ref(),
+            )?,
+            three_state: opt_expr(
+                &format!("three_state of pin `{}`", p.name),
+                p.src.three_state.as_ref(),
+            )?,
+        });
+    }
+    if let Some(s) = &cell.seq {
+        let e = |what: &str, t: Option<&sc_io::Spanned<String>>| opt_expr(what, t);
+        out.seq = Some(SeqFn {
+            latch: s.kind == SeqKind::Latch,
+            state: s.state.clone(),
+            clocked_on: e("clocked_on", s.clocked_on.as_ref())?,
+            next_state: e("next_state", s.next_state.as_ref())?,
+            clear: e("clear", s.clear.as_ref())?,
+            preset: e("preset", s.preset.as_ref())?,
+            clocked_on_also: s.clocked_on_also.is_some(),
+            clear_preset_var1: s.clear_preset_var1.as_ref().map(|v| v.value.clone()),
+            clear_preset_var2: s.clear_preset_var2.as_ref().map(|v| v.value.clone()),
+        });
+    }
+    Ok(())
 }
 
 /// A pin with its direction and the gate attributes of its group.

@@ -1,9 +1,9 @@
 ---
 title: Liberty cells
-description: How the equivalence check uses a Liberty library for pin directions and library clock gates.
+description: How the equivalence check uses a Liberty library for pin directions, library clock gates and cell functions.
 ---
 
-The check does not model what a library cell computes. A Liberty library gives it two facts about a cell: the direction of each pin, and whether the cell is an integrated clock gate. The library is read with the `sc-io` Liberty reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
+A Liberty library gives the check three facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, and what the cell computes. The library is read with the `sc-io` Liberty reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
 
 ## Pin directions
 
@@ -25,10 +25,23 @@ An instance of a module that no source defines is an `UninstantiatedDef` in the 
 - The instance becomes a cell instance of the module name with the generate scopes in front of the instance name. A connected input pin reads its expression; a connected output pin is driven by a fresh signal, and the lvalue is driven from slices of it. A pin that the instance leaves open is not a connection. A connected pin that the library does not list as input or output is `EQV0148`. A pin connected twice is `EQV0150`. Positional connections and parameter overrides are refused (`EQV0101`).
 - A gate cell is split by `CellLib::split_gate`, the function the Word IR side calls, into a `ClockGate` and a cell instance of the same name with the other pins; a cell without a test pin gets the constant 0 as test enable. A gate instance that does not bind the clock, enable or gated clock pin is `EQV0149`. A gated clock pin left open still gets a signal, so the gate clocks the registers behind it.
 
+## Cell functions
+
+`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_io::liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus or a statetable only marks the cell, and the error (`EQV0336`) is raised when that cell is asked for.
+
+- `function` [@liberty-rm, p. 248]: `'` and `!` are not, `^` xor, `*`, `&` and a space and, `+` and `|` or, `0` and `1` constants; inversion binds first, then xor, then and, then or. Each operator is the bitwise op of the model on one bit, so x propagates by the operator rules and gold (`Dual`) and impl (`Two`) read the same module. A name must be an input pin, or in an output function a state variable of the `ff` group; any other name is `EQV0336`.
+- `three_state` [@liberty-rm, p. 280] is the condition that gives high impedance, so the output is `Op::Tristate` with the enable `!condition` and the data `function`.
+- `ff` [@liberty-rm, p. 157 to 161]: the first state variable is a register `Reg` with `next_state` as data; `next_state` may read the first state variable, not the second (`EQV0337`). `clocked_on` must be a pin (rising edge) or the inverse of a pin (falling edge of the pin); the one-clock encoder then accepts the rising edge and refuses the falling edge with `EQV0317`. `clear` alone loads 0 and `preset` alone loads 1, asynchronously (Table 11, p. 161). With both, `clear_preset_var1` must be `H` or `L` and `clear_preset_var2`, if given, its complement (`EQV0338`); the cell is one register and two gates: the register is reset to 0 by the effective clear, its data is `next_state | effective preset`, and the state variable is `register | effective preset`. The effective controls are `clear & !preset` and `preset` for `H`, and `clear` and `preset & !clear` for `L`.
+- A `latch`, `clocked_on_also` (two-stage flip-flop) or any other `clocked_on` is `EQV0337`. An integrated clock gate and a cell without any output function (a filler, a diode) give no module: `split_gate` takes a gate apart.
+
+The held Liberty Reference Manual has the pages cited above. Edge reading: the active edge is the rising edge of the `clocked_on` expression, so `"!CLK_N"` is the falling edge of `CLK_N`.
+
+`ModuleCache` builds each cell once for a run and returns the same module for every instance.
+
 ## Pads on the impl side
 
 A three-state net that drives the input of a library cell on the impl side (a pad) reads as `e ? d : free` for each bit that can be undriven, with a fresh free value that gold does not share, as the Word IR format page states for a `tristate`. This holds only where the z comes from three-state drivers through copies and `Op::Resolve`; it is not used when a z constant reaches logic. The miter compares the pad against gold for every free value, so an impl whose driver can be off while gold drives a defined value is different. On the gold side a three-state net into a cell input stays `EQV0311`.
 
 ## Cost
 
-`from_liberty` reads each pin of each cell once; a lookup is `O(log cells)`. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.
+`from_liberty` reads each pin of each cell and parses each expression once. A module has one signal and node per node of the function trees plus a constant for ports and the register. `ModuleCache` builds a cell on its first use, so a design of millions of instances of a few hundred cells builds a few hundred modules. A lookup is `O(log cells)`. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.

@@ -95,6 +95,12 @@ pub const EQV0333: Code = Code::error("EQV0333");
 pub const EQV0334: Code = Code::error("EQV0334");
 /// The pin directions of a cell differ between gold and impl.
 pub const EQV0335: Code = Code::error("EQV0335");
+/// The function of a library cell cannot be blasted into a model module.
+pub const EQV0336: Code = Code::error("EQV0336");
+/// A sequential element of a library cell has no form in the model.
+pub const EQV0337: Code = Code::error("EQV0337");
+/// A flip-flop with clear and preset has no usable `clear_preset_var1` and `clear_preset_var2`.
+pub const EQV0338: Code = Code::error("EQV0338");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -443,5 +449,40 @@ pub const CODES: &[CodeInfo] = &[
                       the Word IR text, so one of them describes another cell. The message \
                       names the instance and the pin. Make both sides use the same library. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0336,
+        summary: "library cell function cannot be blasted",
+        explanation: "The checker builds a model module from the `function` and \
+                      `three_state` attributes of a library cell, and cannot do it for this \
+                      cell: the library has no such cell, an expression does not parse, the \
+                      cell has a bus, bundle or statetable group, a function names something \
+                      that is not an input pin or a state variable it may read, or an output \
+                      pin has no function next to outputs that have one. The message names the \
+                      cell and the reason. Fix the library or leave the cell out of the \
+                      netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0337,
+        summary: "library cell sequential element has no model form",
+        explanation: "The `ff` or `latch` group of a library cell is not one the model \
+                      holds: a latch (only the integrated clock gate has one), a two-stage \
+                      flip-flop with `clocked_on_also`, a `clocked_on` that is neither a pin \
+                      nor the inverse of a pin, a missing `clocked_on` or `next_state`, or a \
+                      second state variable read in `next_state`, `clear` or `preset`. The \
+                      message names the cell and the reason. A flip-flop on the falling edge \
+                      builds, and the one-clock encoder refuses it with `EQV0317`. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0338,
+        summary: "clear and preset without a usable clear_preset_var",
+        explanation: "A flip-flop of a library cell has both `clear` and `preset`, so the \
+                      state while both are active comes from `clear_preset_var1` and \
+                      `clear_preset_var2` (Liberty Reference Manual, Table 11). The model \
+                      needs `clear_preset_var1` to be `H` or `L` and `clear_preset_var2`, if \
+                      given, to be its complement. The attribute is missing, is `N`, `T` or \
+                      `X`, or the two are not complements. The message names the cell and \
+                      the value. Fix the library. Severity: error.",
     },
 ];

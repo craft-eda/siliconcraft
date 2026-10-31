@@ -281,6 +281,8 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "clear" => s.clear = Some(v),
         "preset" => s.preset = Some(v),
         "clocked_on_also" => s.clocked_on_also = Some(v),
+        "clear_preset_var1" => s.clear_preset_var1 = Some(v),
+        "clear_preset_var2" => s.clear_preset_var2 = Some(v),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -506,6 +508,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 clear: None,
                 preset: None,
                 clocked_on_also: None,
+                clear_preset_var1: None,
+                clear_preset_var2: None,
                 span,
             })
         }
@@ -1166,6 +1170,8 @@ library (tiny) {
         assert_eq!(s.state, ("IQ".to_owned(), "IQN".to_owned()));
         assert_eq!(s.clocked_on.as_ref().unwrap().value, "CLK");
         assert_eq!(s.clear.as_ref().unwrap().value, "!R");
+        assert_eq!(s.clear_preset_var1.as_ref().unwrap().value, "L");
+        assert!(s.clear_preset_var2.is_none());
         let l = lib.cells[1].seq.as_ref().unwrap();
         assert_eq!(l.kind, crate::liberty::SeqKind::Latch);
         assert_eq!(l.clocked_on.as_ref().unwrap().value, "G");

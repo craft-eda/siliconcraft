@@ -29,7 +29,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "timing");
     Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing");
     Supported("pg_pin", ""; "pg_type");
-    Supported("ff", ""; "clocked_on", "next_state", "clear", "preset", "clocked_on_also");
+    Supported("ff", ""; "clocked_on", "next_state", "clear", "preset", "clocked_on_also",
+        "clear_preset_var1", "clear_preset_var2");
     Supported("latch", ""; "enable", "data_in", "clear", "preset");
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
         "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
@@ -91,8 +92,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ground_input_voltage_range", "ground_output_voltage_range");
     Ignored("pg_pin", "power and ground connections lost"; "voltage_name",
         "physical_connection", "direction", "related_bias_pin");
-    Ignored("ff", "state when clear and preset are both active lost"; "clear_preset_var1",
-        "clear_preset_var2");
     Ignored("pin", "power data lost"; "internal_power", "related_power_pin",
         "power_down_function", "alive_during_power_up", "antenna_diode_related_power_pins",
         "permit_power_down", "alive_during_partial_power_down", "pg_function",
