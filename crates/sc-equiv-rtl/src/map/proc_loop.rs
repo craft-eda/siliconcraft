@@ -165,7 +165,7 @@ impl Lower<'_, '_> {
             }
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) {
+            if self.jump.take() == Some(Jump::Break) || self.returned() {
                 return Ok(());
             }
             for s in steps {
@@ -193,7 +193,7 @@ impl Lower<'_, '_> {
             first = false;
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) {
+            if self.jump.take() == Some(Jump::Break) || self.returned() {
                 return Ok(());
             }
             if do_while && !self.loop_cond(cond)? {
@@ -238,7 +238,7 @@ impl Lower<'_, '_> {
         for _ in 0..count {
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) {
+            if self.jump.take() == Some(Jump::Break) || self.returned() {
                 break;
             }
         }
@@ -300,7 +300,7 @@ impl Lower<'_, '_> {
         let Some((&(var, left, right), rest)) = dims.split_first() else {
             self.tick(n)?;
             self.stmt(body)?;
-            return Ok(self.jump.take() == Some(Jump::Break));
+            return Ok(self.jump.take() == Some(Jump::Break) || self.returned());
         };
         let Some(var) = var else {
             return self.foreach_dims(n, rest, body);

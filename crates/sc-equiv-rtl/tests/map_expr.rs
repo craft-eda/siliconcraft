@@ -1118,6 +1118,8 @@ fn a_constant_call_without_a_value_is_eqv0157() {
     let call = &mut a["right"]["operand"];
     assert_eq!(call["subroutine"], "$clog2");
     call.as_object_mut().unwrap().remove("constant");
+    // A constant argument would still give the value (see map_subprog): take the argument away.
+    call["arguments"] = serde_json::json!([]);
     let h = run_bytes("expr_const", &serde_json::to_vec(&v).unwrap());
     let d = h.err("o_clog2");
     assert!(is(d, &EQV0157), "{d:?}");

@@ -279,6 +279,8 @@ pub struct ExprCtx<'a> {
     /// The most loop iterations one procedural block unrolls (see
     /// [`crate::map::MapOptions::unroll_cap`]).
     pub unroll_cap: u32,
+    /// The subroutines whose calls are being inlined, outermost first.
+    pub calls: Vec<NodeId>,
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
@@ -306,6 +308,7 @@ impl<'a> ExprCtx<'a> {
             rules: Rules::exact(),
             consts: BTreeMap::new(),
             unroll_cap: crate::map::proc_loop::UNROLL_CAP,
+            calls: Vec::new(),
             producer: vec![u32::MAX; module_sigs],
             notes: Vec::new(),
         }
@@ -835,6 +838,8 @@ fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         "MemberAccess" => member_access(ctx, e),
         "Call" => call(ctx, e),
         "Conversion" => conversion(ctx, e),
+        "Inside" => inside(ctx, e),
+        "StringLiteral" => string_literal(ctx, e),
         "SimpleAssignmentPattern"
         | "StructuredAssignmentPattern"
         | "ReplicatedAssignmentPattern" => pattern(ctx, e),
@@ -1496,9 +1501,7 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let ast = ctx.ast;
     let name = match e.get("subroutine") {
         Some(Value::Str(s)) => s.as_str(),
-        Some(Value::Link(_)) => {
-            return Err(unsupported(e, "a call of a user subroutine"));
-        }
+        Some(Value::Link(_)) => return user_call(ctx, e),
         _ => return Err(malformed(e, "subroutine")),
     };
     crate::check("SystemSubroutine", name).map_err(one)?;
@@ -1509,18 +1512,29 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     ) {
         // The value is the constant slang evaluated; the arguments (a type for `$bits`) are
         // not values and are not read.
+        #[allow(clippy::single_match_else, reason = "a constant or the fallback")]
         return match e.get("constant") {
             Some(Value::Const(t)) => {
                 let bits = parse_int(t, ty.target()).map_err(one)?;
                 ctx.constant(bits)
             }
-            _ => Err(one(Diagnostic::new(
-                EQV0157,
-                format!(
-                    "`{name}` has no constant value from slang at {}; the mapping reads it only as a constant",
-                    where_is(e)
-                ),
-            ))),
+            _ => {
+                // `$clog2` of a function argument that is a constant at the call.
+                if name == "$clog2"
+                    && let [arg] = list_of(ast, e, "arguments")?.as_slice()
+                    && let Some(bits) = ctx.const_of(arg)?
+                    && let Some(n) = clog2_of(&bits)
+                {
+                    return ctx.constant(Bits4::from_u64(ty.width, n));
+                }
+                Err(one(Diagnostic::new(
+                    EQV0157,
+                    format!(
+                        "`{name}` has no constant value from slang at {}, and its argument is not a constant at this call",
+                        where_is(e)
+                    ),
+                )))
+            }
         };
     }
     let args = list_of(ast, e, "arguments")?;
@@ -1552,6 +1566,133 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             "a system function the mapping does not read",
         )),
     }
+}
+
+/// The ceiling of the base 2 logarithm of the unsigned value of `bits` (20.8.1), `None` if a bit
+/// is x or z.
+fn clog2_of(bits: &Bits4) -> Option<u64> {
+    if !bits.is_two_valued() {
+        return None;
+    }
+    let ones = bits.bits().iter().filter(|b| **b == Bit4::One).count();
+    let high = bits.bits().iter().rposition(|b| *b == Bit4::One)?;
+    let high = u64::try_from(high).ok()?;
+    Some(if ones == 1 { high } else { high + 1 })
+}
+
+/// A call of a function in an expression: the call is inlined (IEEE 1800-2023 13.4).
+fn user_call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ty = ctx.type_of(e)?;
+    let inl = crate::map::subprog::inline_call(ctx, e)?;
+    if !inl.outs.is_empty() {
+        return Err(one(Diagnostic::new(
+            crate::codes::EQV0124,
+            format!(
+                "the call at {} has an output or inout argument inside an expression",
+                where_is(e)
+            ),
+        )));
+    }
+    let Some(v) = inl.value else {
+        return Err(unsupported(
+            e,
+            "a call of a subroutine without a value in an expression",
+        ));
+    };
+    ctx.expect_width(e, v, ty.width, "the value of the call")
+}
+
+/// `a inside {set}` (IEEE 1800-2023 11.4.13): the or of the matches of the members. A constant
+/// member is compared with `==?`: its x and z bits are wildcards of that member; any other
+/// member is compared with `==`. A range `[lo:hi]` is `a >= lo && a <= hi`. x on the left is
+/// x unless a bit that is known decides, as for `==?`.
+fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ast = ctx.ast;
+    let ty = ctx.type_of(e)?;
+    let ln = child(ast, e, "left")?;
+    let lt = ctx.type_of(ln)?;
+    let l = map_expr(ctx, ln)?;
+    let Some(Value::List(items)) = e.get("rangeList") else {
+        return Err(malformed(e, "rangeList"));
+    };
+    let mut acc: Option<SigId> = None;
+    for it in items {
+        let Value::Node(id) = it else {
+            return Err(malformed(e, "rangeList"));
+        };
+        let item = ast.node(*id).map_err(one)?;
+        let m = if item.kind == "ValueRange" {
+            if text(item, "rangeKind")? != "Simple" {
+                return Err(unsupported(item, "a range with a tolerance"));
+            }
+            let lo = map_expr(ctx, child(ast, item, "left")?)?;
+            let hi = map_expr(ctx, child(ast, item, "right")?)?;
+            let signed = lt.signed
+                && ctx.type_of(child(ast, item, "left")?)?.signed
+                && ctx.type_of(child(ast, item, "right")?)?.signed;
+            if ctx.width(lo) != ctx.width(l) || ctx.width(hi) != ctx.width(l) {
+                return Err(invariant(item, "the range and the operand differ in size"));
+            }
+            let ge = ctx.emit(Op::Ge { signed }, &[l, lo], 1)?;
+            let le = ctx.emit(Op::Le { signed }, &[l, hi], 1)?;
+            ctx.emit(Op::And, &[ge, le], 1)?
+        } else if let Some(bits) = ctx.const_of(item)? {
+            if ctx.width(l) != bits.width() {
+                return Err(invariant(item, "the member and the operand differ in size"));
+            }
+            if bits.is_two_valued() {
+                let c = ctx.constant(bits)?;
+                ctx.emit(Op::Eq, &[l, c], 1)?
+            } else {
+                let pattern = Bits4::new(
+                    bits.bits()
+                        .iter()
+                        .map(|b| if *b == Bit4::Z { Bit4::X } else { *b })
+                        .collect(),
+                );
+                ctx.emit(Op::WildEq { pattern }, &[l], 1)?
+            }
+        } else {
+            let s = map_expr(ctx, item)?;
+            if ctx.width(s) != ctx.width(l) {
+                return Err(invariant(item, "the member and the operand differ in size"));
+            }
+            ctx.emit(Op::Eq, &[l, s], 1)?
+        };
+        acc = Some(match acc {
+            Some(a) => ctx.emit(Op::Or, &[a, m], 1)?,
+            None => m,
+        });
+    }
+    let Some(r) = acc else {
+        return Err(malformed(e, "rangeList"));
+    };
+    if !ty.four_state && !ctx.is_defined(r) {
+        return Err(one(Diagnostic::new(
+            EQV0114,
+            format!(
+                "`inside` of a value that may be x gives a two-state result at {}",
+                where_is(e)
+            ),
+        )));
+    }
+    ctx.expect_width(e, r, ty.width, "the result")
+}
+
+/// A string literal: its value is the constant slang wrote, 8 bits per character (5.9).
+fn string_literal(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let Some(Value::Const(t)) = e.get("constant") else {
+        return Err(malformed(e, "constant"));
+    };
+    let ty = ctx.type_of(e)?;
+    let bits = parse_int(t, ty.target()).map_err(one)?;
+    if let Some(Value::Str(lit)) = e.get("literal")
+        && !lit.contains('\\')
+        && bits.width() as usize != 8 * lit.chars().count().max(1)
+    {
+        return Err(invariant(e, "a string literal is not 8 bits per character"));
+    }
+    ctx.constant(bits)
 }
 
 fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {

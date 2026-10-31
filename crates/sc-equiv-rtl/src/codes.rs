@@ -126,6 +126,10 @@ pub const EQV0172: Code = Code::error("EQV0172");
 pub const EQV0173: Code = Code::error("EQV0173");
 /// An event control inside an assignment.
 pub const EQV0174: Code = Code::error("EQV0174");
+/// A recursive call that no constant bounds.
+pub const EQV0180: Code = Code::error("EQV0180");
+/// Calls nest deeper than the mapping follows.
+pub const EQV0181: Code = Code::error("EQV0181");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -334,9 +338,12 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0124,
         summary: "function or task with side effects",
         explanation: "A function or task called from the design has effects that the \
-                      mapping does not model: it writes a variable outside its own scope \
-                      other than the documented static-variable rule, or it blocks. \
-                      Rewrite it as a pure function. Severity: error.",
+                      mapping does not model: it writes a variable outside its own scope, \
+                      it has a `ref` argument or an `output` argument in an expression, it \
+                      reads a static variable before it writes it (the variable keeps its \
+                      value between calls) or has a static variable with an initial value, \
+                      or it blocks on an event or a delay. Rewrite it as a function of its \
+                      arguments. Severity: error.",
     },
     CodeInfo {
         code: EQV0125,
@@ -669,5 +676,23 @@ pub const CODES: &[CodeInfo] = &[
                       q = @(posedge c) d. IEEE 1364.1-2002 ignores delays but not event \
                       controls, and the model has no step for the wait. Write the event \
                       control in front of the block. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0180,
+        summary: "recursive call that no constant bounds",
+        explanation: "A function or task calls itself, directly or through other \
+                      subroutines, and the recursion does not end at the call depth the \
+                      mapping inlines (32 nested calls). The mapping inlines each call, \
+                      so a recursion ends only where the arguments of the calls are \
+                      constants that decide the condition guarding the recursive call. \
+                      Pass a constant bound, or unroll the recursion by hand. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0181,
+        summary: "calls nest deeper than the mapping follows",
+        explanation: "A chain of calls of different functions and tasks is nested deeper \
+                      than the 32 levels the mapping inlines on a stack of 2 MiB. Flatten \
+                      the chain. Severity: error.",
     },
 ];

@@ -58,7 +58,9 @@ use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156,
+};
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
 use crate::map::hier::BodyMap;
@@ -219,6 +221,8 @@ pub struct Lowered {
     /// reader that wants the constant a construct leaves in a variable treats those bits as
     /// don't-care.
     pub violation: HashMap<SigId, Vec<bool>>,
+    /// The reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all).
+    pub early: Vec<(NodeId, u32, u32)>,
 }
 
 /// Lowers the statements `stmts` in order: blocking (`mode` [`Assign::Blocking`]) or nonblocking
@@ -267,11 +271,86 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         loop_frames: None,
         known_depth: BTreeMap::new(),
         violation: HashMap::new(),
+        sub: None,
     };
     for s in stmts {
         l.stmt(s)?;
     }
     l.finish()
+}
+
+/// Lowers the body of a subroutine for one call (see [`crate::map::subprog`]): blocking
+/// statements on state of its own. `key` is the node of the subroutine; it names the state of
+/// the flag that says a `return` has run on the path. `ret_var` is the result variable of a
+/// function with a value. `inputs` are the arguments that start with a value: variable, value,
+/// and the value when it is a constant. The variables of the subroutine must have signals in
+/// `ctx.symbols`.
+///
+/// # Errors
+///
+/// As [`lower_stmts`], and `EQV0124` for a statement that waits for time or an event.
+pub(super) fn lower_body(
+    ctx: &mut ExprCtx<'_>,
+    body: &Node,
+    key: NodeId,
+    ret_var: Option<NodeId>,
+    inputs: &[(NodeId, SigId, Option<Bits4>)],
+    statics: &BTreeSet<NodeId>,
+) -> R<Lowered> {
+    let zero = ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
+    let one_sig = ctx.constant(Bits4::repeat(Bit4::One, 1))?;
+    let mut l = Lower {
+        ctx,
+        mode: Assign::Blocking,
+        hold: false,
+        blocking: BTreeSet::new(),
+        nonblocking: BTreeSet::new(),
+        env: BTreeMap::new(),
+        frames: Vec::new(),
+        early: Vec::new(),
+        depth: 0,
+        four: BTreeMap::new(),
+        jump: None,
+        iters: 0,
+        loop_frames: None,
+        known_depth: BTreeMap::new(),
+        violation: HashMap::new(),
+        sub: Some(SubState {
+            key,
+            ret_var,
+            zero,
+            one: one_sig,
+            memo: None,
+            ret_defined: true,
+        }),
+    };
+    // The flag "a return has run": a one-bit state that may be x when a condition is.
+    l.four.insert(key, true);
+    l.env.insert(
+        key,
+        SymState {
+            cur: zero,
+            written: vec![true],
+            assigned: vec![true],
+            def: vec![true],
+        },
+    );
+    for (id, sig, konst) in inputs {
+        l.write_bits(*id, 0, *sig)?;
+        if let Some(k) = konst {
+            l.ctx.consts.insert(*id, k.clone());
+            l.known_depth.insert(*id, 0);
+        }
+    }
+    l.stmt(body)?;
+    // A read of a static variable before its write is state, not a read before the write of
+    // this call: the caller reports it.
+    let (static_reads, rest): (Vec<_>, Vec<_>) =
+        l.early.drain(..).partition(|(s, _, _)| statics.contains(s));
+    l.early = rest;
+    let mut lowered = l.finish()?;
+    lowered.early = static_reads;
+    Ok(lowered)
 }
 
 /// Whether the `always` block `block` is combinational by its event control: `@*`.
@@ -451,6 +530,23 @@ pub(super) struct Lower<'c, 'a> {
     /// For each variable of `ctx.consts`, the number of open branches when it became known: a
     /// write deeper than that makes it unknown.
     pub(super) known_depth: BTreeMap<NodeId, usize>,
+    /// Set when the statements are the body of a subroutine.
+    pub(super) sub: Option<SubState>,
+}
+
+/// The state of the lowering of a subroutine body.
+pub(super) struct SubState {
+    /// The node of the subroutine: its `env` entry is the flag "a return has run".
+    pub(super) key: NodeId,
+    /// The result variable.
+    pub(super) ret_var: Option<NodeId>,
+    /// The constants 0 and 1 of the flag.
+    pub(super) zero: SigId,
+    pub(super) one: SigId,
+    /// The last flag signal looked at and whether it is a constant (`Some(true)`: returned).
+    memo: Option<(SigId, Option<bool>)>,
+    /// Whether every value returned so far is provably free of x.
+    ret_defined: bool,
 }
 
 /// A case label: its signal and the wildcard mask (empty: none), and for a constant its bits.
@@ -489,6 +585,7 @@ impl Lower<'_, '_> {
         Ok(Lowered {
             syms: self.env,
             violation: self.violation,
+            early: self.early,
         })
     }
 
@@ -502,9 +599,159 @@ impl Lower<'_, '_> {
             )));
         }
         self.depth += 1;
-        let r = self.stmt_inner(n);
+        let r = match self.path_state() {
+            Some(true) => Ok(()),
+            Some(false) => self.stmt_inner(n),
+            None => self.guard(n),
+        };
         self.depth -= 1;
         r
+    }
+
+    /// Whether a `return` has run on the current path: `Some(true)` for sure, `Some(false)` not
+    /// at all, `None` on some paths only. Always `Some(false)` outside a subroutine.
+    pub(super) fn path_state(&mut self) -> Option<bool> {
+        let Some(sub) = &self.sub else {
+            return Some(false);
+        };
+        let cur = self.env.get(&sub.key)?.cur;
+        if let Some((s, r)) = sub.memo
+            && s == cur
+        {
+            return r;
+        }
+        let r = self
+            .ctx
+            .fold(cur)
+            .map(|b| b.bits().first() == Some(&Bit4::One));
+        if let Some(sub) = self.sub.as_mut() {
+            sub.memo = Some((cur, r));
+        }
+        r
+    }
+
+    /// Lowers `n` under the condition that no `return` has run: inside, the flag is 0; the
+    /// variables it changes join with their value before.
+    fn guard(&mut self, n: &Node) -> R<()> {
+        let Some(sub) = &self.sub else {
+            return self.stmt_inner(n);
+        };
+        let (key, ret_var, zero) = (sub.key, sub.ret_var, sub.zero);
+        let ret_defined = sub.ret_defined;
+        let done = self.env[&key].cur;
+        let sel = self.ctx.emit(Op::LogNot, &[done], 1)?;
+        self.frames.push(BTreeMap::new());
+        self.put(
+            key,
+            SymState {
+                cur: zero,
+                written: vec![true],
+                assigned: vec![true],
+                def: vec![true],
+            },
+        );
+        let r = self.stmt_inner(n);
+        let branch = self.pop_frame();
+        r?;
+        for (sym, st) in branch {
+            if sym == key && st.cur == zero {
+                continue;
+            }
+            let base = self.base_state(sym)?;
+            let mut j = self.mux_state(SelectForm::If, sel, &st, &base)?;
+            if Some(sym) == ret_var {
+                // Every path that is not in the branch returned, and a return writes the whole
+                // result: the bits are assigned where the branch assigns them.
+                j.assigned.clone_from(&st.assigned);
+                let sel_def = self.ctx.is_defined(sel);
+                for (d, s) in j.def.iter_mut().zip(&st.def) {
+                    *d = *s && ret_defined && sel_def;
+                }
+                if all_set(&j.def) {
+                    self.ctx.mark_defined(j.cur);
+                }
+            }
+            self.put(sym, j);
+        }
+        Ok(())
+    }
+
+    /// `return`, with a value in a function (13.4.1): writes the result and sets the flag.
+    fn return_stmt(&mut self, n: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        let Some(sub) = &self.sub else {
+            return Err(unsupported(n, "a return outside a subroutine"));
+        };
+        let (key, ret_var, one_sig) = (sub.key, sub.ret_var, sub.one);
+        if let Some(e) = ast.child(n, "expr").map_err(one)? {
+            let Some(rv) = ret_var else {
+                return Err(unsupported(
+                    n,
+                    "a return with a value in a subroutine without one",
+                ));
+            };
+            let value = self.read(e)?;
+            let want = self.ctx.symbols.get(&rv).map(|s| self.ctx.width(*s));
+            if want != Some(self.ctx.width(value)) {
+                return Err(invariant(
+                    n,
+                    "the returned value and the result differ in size",
+                ));
+            }
+            let defined = self.ctx.is_defined(value);
+            self.write_bits(rv, 0, value)?;
+            if let Some(sub) = self.sub.as_mut() {
+                sub.ret_defined &= defined;
+            }
+        }
+        self.write_bits(key, 0, one_sig)
+    }
+
+    /// Whether a `return` has certainly run on the current path (a loop ends there).
+    pub(super) fn returned(&mut self) -> bool {
+        self.path_state() == Some(true)
+    }
+
+    /// A call of a task or function as a statement: the arguments are copied out to their
+    /// actuals when the call returns.
+    fn call_stmt(&mut self, e: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        if crate::map::subprog::callee(ast, e)?.is_none() {
+            return Err(unsupported(
+                e,
+                "a call of a system subroutine as a statement",
+            ));
+        }
+        let saved = self.bind(&[e])?;
+        let r = crate::map::subprog::inline_call(self.ctx, e);
+        self.unbind(saved);
+        let inl = r?;
+        if inl.outs.is_empty() {
+            return Ok(());
+        }
+        if self.mode == Assign::NonBlocking {
+            return Err(one(Diagnostic::new(
+                EQV0124,
+                format!(
+                    "the call at line {} copies out arguments inside a block of nonblocking \
+                     assignments",
+                    e.span.map_or(0, |s| s.line)
+                ),
+            )));
+        }
+        let actuals = crate::map::expr::list_of(ast, e, "arguments")?;
+        for (i, value) in inl.outs {
+            let a = actuals[i];
+            let left = child(ast, a, "left")?;
+            let roots = index_nodes(ast, left);
+            let saved = self.bind(&roots)?;
+            let target = lvalue(self.ctx, left);
+            self.unbind(saved);
+            let target = target?;
+            self.note_writes(a, &target, false)?;
+            self.store(a, target, value)?;
+        }
+        Ok(())
     }
 
     fn stmt_inner(&mut self, n: &Node) -> R<()> {
@@ -518,6 +765,33 @@ impl Lower<'_, '_> {
                         .get("initializer")
                         .is_some_and(|v| !matches!(v, Value::Null))
                     {
+                        if self.sub.is_some() {
+                            // An automatic local of a call starts with its initial value in
+                            // each call (6.21); a static one keeps its value between calls.
+                            let id = ast.target(l).map_err(one)?;
+                            if !matches!(var.get("lifetime"), Some(Value::Str(l)) if l == "Automatic")
+                            {
+                                return Err(one(Diagnostic::new(
+                                    EQV0124,
+                                    format!(
+                                        "the static variable `{}` has an initial value, which it \
+                                         keeps between calls",
+                                        var.name
+                                    ),
+                                )));
+                            }
+                            let init = child(ast, var, "initializer")?;
+                            let value = self.read(init)?;
+                            let want = self.ctx.symbols.get(&id).map(|s| self.ctx.width(*s));
+                            if want != Some(self.ctx.width(value)) {
+                                return Err(invariant(
+                                    var,
+                                    "the initial value and the variable differ in size",
+                                ));
+                            }
+                            self.reset_variable(id);
+                            return self.write_bits(id, 0, value);
+                        }
                         return Err(unsupported(
                             n,
                             "a block-local variable with an initial value (the initial value rules map it)",
@@ -585,6 +859,14 @@ impl Lower<'_, '_> {
                 self.loop_stmt(n)
             }
             "Break" | "Continue" => self.jump_stmt(n),
+            "Return" => self.return_stmt(n),
+            "Timed" if self.sub.is_some() => Err(one(Diagnostic::new(
+                EQV0124,
+                format!(
+                    "the subroutine waits for an event or time at line {}",
+                    n.span.map_or(0, |s| s.line)
+                ),
+            ))),
             _ => Err(unsupported(n, "a statement the mapping does not read")),
         }
     }
@@ -673,14 +955,20 @@ impl Lower<'_, '_> {
     /// The variables an expression reads, each with the bits `[lo, lo + w)` (`w` is 0 for all).
     pub(super) fn scan_reads(&mut self, root: &Node, out: &mut Vec<(NodeId, u32, u32)>) {
         let ast = self.ctx.ast;
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
+        // Each entry says whether the node is in the body of a called subroutine: the
+        // variables of such a body are not the caller's.
+        let mut stack = vec![(root, false)];
+        let mut visited: Vec<NodeId> = Vec::new();
+        let mut inner: Vec<(NodeId, u32, u32)> = Vec::new();
+        let mut inner_locals: BTreeSet<NodeId> = BTreeSet::new();
+        while let Some((n, in_callee)) = stack.pop() {
+            let sink = if in_callee { &mut inner } else { &mut *out };
             match n.kind.as_str() {
                 "NamedValue" | "HierarchicalValue" => {
                     if let Some(Value::Link(l)) = n.get("symbol")
                         && let Ok(t) = ast.target(l)
                     {
-                        out.push((t, 0, 0));
+                        sink.push((t, 0, 0));
                     }
                     continue;
                 }
@@ -688,7 +976,20 @@ impl Lower<'_, '_> {
                     if let Ok(parts) = self.ctx.lvalue_parts(n)
                         && let [p] = parts.as_slice()
                     {
-                        out.push((p.symbol, p.lo, p.width));
+                        sink.push((p.symbol, p.lo, p.width));
+                        continue;
+                    }
+                }
+                "Call" => {
+                    if let Ok(Some(c)) = crate::map::subprog::callee(ast, n) {
+                        for r in crate::map::subprog::read_roots(ast, n, &c) {
+                            stack.push((r, in_callee));
+                        }
+                        if !visited.contains(&c.id) {
+                            visited.push(c.id);
+                            inner_locals.extend(c.locals.iter().map(|(id, _)| *id));
+                            stack.push((c.body, true));
+                        }
                         continue;
                     }
                 }
@@ -704,7 +1005,7 @@ impl Lower<'_, '_> {
                 match v {
                     Value::Node(id) => {
                         if let Ok(c) = ast.node(*id) {
-                            stack.push(c);
+                            stack.push((c, in_callee));
                         }
                     }
                     Value::List(items) => values.extend(items.iter()),
@@ -713,6 +1014,11 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        out.extend(
+            inner
+                .into_iter()
+                .filter(|(s, _, _)| !inner_locals.contains(s)),
+        );
     }
 
     // ---- building signals ----
@@ -878,6 +1184,7 @@ impl Lower<'_, '_> {
         match e.kind.as_str() {
             "Assignment" => self.assign(e),
             "UnaryOp" if crate::map::proc_loop::is_incdec(e) => self.incdec(e),
+            "Call" if matches!(e.get("subroutine"), Some(Value::Link(_))) => self.call_stmt(e),
             _ => Err(unsupported(
                 e,
                 "an expression statement that is not an assignment, an increment or a decrement",
@@ -912,31 +1219,7 @@ impl Lower<'_, '_> {
             self.unbind(saved);
             r?
         };
-        if self.mode == Assign::Mixed {
-            let syms: Vec<NodeId> = match &target {
-                Target::Static(parts) => parts.iter().map(|p| p.symbol).collect(),
-                Target::Dynamic(d) => vec![d.symbol],
-            };
-            for sym in syms {
-                let (own, other) = if nonblocking {
-                    (&mut self.nonblocking, &self.blocking)
-                } else {
-                    (&mut self.blocking, &self.nonblocking)
-                };
-                if other.contains(&sym) {
-                    let name = ast.node(sym).map_err(one)?.name.clone();
-                    return Err(one(Diagnostic::new(
-                        EQV0156,
-                        format!(
-                            "the block writes `{name}` with both blocking and nonblocking \
-                             assignments (line {})",
-                            a.span.map_or(0, |s| s.line)
-                        ),
-                    )));
-                }
-                own.insert(sym);
-            }
-        }
+        self.note_writes(a, &target, nonblocking)?;
         let value = if a.get("op").is_some() {
             // `a op= b` is `a = a op b` (11.4.1); the right side holds the reference.
             let cur = self.read(left)?;
@@ -948,6 +1231,38 @@ impl Lower<'_, '_> {
             self.read(right)?
         };
         self.store(a, target, value)
+    }
+
+    /// Records the variables an assignment writes by kind (for [`Assign::Mixed`]).
+    fn note_writes(&mut self, a: &Node, target: &Target, nonblocking: bool) -> R<()> {
+        if self.mode != Assign::Mixed {
+            return Ok(());
+        }
+        let ast = self.ctx.ast;
+        let syms: Vec<NodeId> = match target {
+            Target::Static(parts) => parts.iter().map(|p| p.symbol).collect(),
+            Target::Dynamic(d) => vec![d.symbol],
+        };
+        for sym in syms {
+            let (own, other) = if nonblocking {
+                (&mut self.nonblocking, &self.blocking)
+            } else {
+                (&mut self.blocking, &self.nonblocking)
+            };
+            if other.contains(&sym) {
+                let name = ast.node(sym).map_err(one)?.name.clone();
+                return Err(one(Diagnostic::new(
+                    EQV0156,
+                    format!(
+                        "the block writes `{name}` with both blocking and nonblocking \
+                         assignments (line {})",
+                        a.span.map_or(0, |s| s.line)
+                    ),
+                )));
+            }
+            own.insert(sym);
+        }
+        Ok(())
     }
 
     /// Writes `value` to `target`, the lvalue of the assignment (or increment) `a`.
