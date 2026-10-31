@@ -94,8 +94,13 @@ impl Live {
     ///
     /// In debug builds, if `name` is not among the phases the command lists.
     pub fn phase(&self, name: &'static str) -> PhaseGuard {
+        let span = tracing::info_span!("phase", name).entered();
         let Some(inner) = &self.inner else {
-            return PhaseGuard { live: None, name };
+            return PhaseGuard {
+                live: None,
+                name,
+                _span: span,
+            };
         };
         debug_assert!(
             inner.phases.contains(&name),
@@ -115,6 +120,7 @@ impl Live {
         PhaseGuard {
             live: Some(self.clone()),
             name,
+            _span: span,
         }
     }
 
@@ -151,11 +157,13 @@ impl Live {
     }
 }
 
-/// Ends its phase on drop. It has no public state.
+/// Ends its phase on drop. It has no public state. While it lives, the `tracing` span
+/// `phase` (field `name`) is entered, so a trace shows the phase inside its step.
 #[must_use = "the phase ends when the guard drops"]
 pub struct PhaseGuard {
     live: Option<Live>,
     name: &'static str,
+    _span: tracing::span::EnteredSpan,
 }
 
 impl Drop for PhaseGuard {

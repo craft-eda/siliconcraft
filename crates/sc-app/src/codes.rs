@@ -141,6 +141,8 @@ pub const SHELL_LINE_LIMIT: Code = Code::error("APP0412");
 pub const SHELL_OPTION: Code = Code::error("APP0413");
 /// `sc help` or `help` in `sc shell` names no command, knob or built-in.
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
+/// The trace filter (`--trace` or `SC_LOG`) is not valid.
+pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -574,6 +576,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SHELL_OPTION,
         summary: "an option of sc does not apply to sc shell",
         explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_TRACE_FILTER,
+        summary: "trace filter is not valid",
+        explanation: "The filter of `--trace`, or the value of `SC_LOG` when `--trace` is not given, is not a valid filter expression. A filter is a list of directives separated by commas, such as `synth.logic_opt=debug,info`; a directive is a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) or a target and a level. Severity: error.",
     },
     CodeInfo {
         code: HELP_TOPIC_UNKNOWN,

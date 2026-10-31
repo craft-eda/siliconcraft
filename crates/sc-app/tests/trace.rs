@@ -1,0 +1,83 @@
+//! The trace channel through a session: the global subscriber sees the step and phase spans.
+//!
+//! The subscriber is global, so this file holds one test (each test runs in its own process
+//! under nextest; one test is also right for `cargo test`).
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+mod common;
+
+use common::{build, flow_of, opts, registry_with};
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_app::flow::Flow;
+use sc_app::session::Session;
+use sc_app::sink::MemorySink;
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// The parameters of the test command.
+#[derive(Deserialize, JsonSchema)]
+struct NoParams {}
+
+/// Opens the phase `solve` and writes debug lines of two targets.
+struct Traced;
+
+impl Command<Ctx> for Traced {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.traced",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+        .with_phases(&["solve"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        tracing::debug!(target: "tracetest", "before the phase");
+        let _p = ctx.env.live.phase("solve");
+        tracing::debug!(target: "tracetest", "inside the phase");
+        tracing::debug!(target: "othertarget", "not in the filter");
+        Ok(())
+    }
+}
+
+#[test]
+fn trace_log_gets_debug_lines_of_the_filtered_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.log");
+    let _guard = sc_app::trace::init_subscriber(
+        Some(("tracetest=debug,sc_app=info,sc_api=info", &path)),
+        false,
+    )
+    .unwrap();
+    let reg = registry_with(|r| {
+        r.add(Box::new(Traced));
+    });
+    let flow = Flow::parse(&flow_of(&[("s1", "t.traced", "")]), "f.toml", &reg).unwrap();
+    let mut s = Session::new(reg, build(), &sc_worker::Workers::default()).unwrap();
+    let r = s
+        .run_flow(&flow, &opts(), &mut [Box::new(MemorySink::default())])
+        .unwrap();
+    assert!(r.ok, "{:?}", r.steps);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("before the phase"), "{text}");
+    assert!(text.contains("inside the phase"), "{text}");
+    assert!(!text.contains("not in the filter"), "{text}");
+    // The phase is a span inside the step span.
+    let phase_line = text
+        .lines()
+        .find(|l| l.contains("phase") && l.contains("solve"))
+        .unwrap_or_else(|| panic!("no phase span in {text}"));
+    assert!(
+        phase_line.contains("step"),
+        "the phase is inside the step: {phase_line}"
+    );
+}

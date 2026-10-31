@@ -24,6 +24,14 @@ pub const LAYOUT: &[(&str, &str)] = &[
     ),
     ("metrics.parquet", "The metrics of the run."),
     (
+        "live.jsonl",
+        "The live events of the run: phases, work samples and copies of metrics, with times. Not a result; `sc watch` follows it.",
+    ),
+    (
+        "trace.log",
+        "The debug trace, if the run was started with `--trace`. Not a result.",
+    ),
+    (
         "checkpoints",
         "One checkpoint file per step; a query step has a small alias file.",
     ),
@@ -131,6 +139,18 @@ impl RunDir {
         self.root.join("metrics.parquet")
     }
 
+    /// The `live.jsonl` file.
+    #[must_use]
+    pub fn live(&self) -> PathBuf {
+        self.root.join("live.jsonl")
+    }
+
+    /// The `trace.log` file.
+    #[must_use]
+    pub fn trace_log(&self) -> PathBuf {
+        self.root.join("trace.log")
+    }
+
     /// The folder of the checkpoints.
     #[must_use]
     pub fn checkpoints(&self) -> PathBuf {
@@ -193,6 +213,8 @@ mod tests {
             d.config_local(),
             d.events(),
             d.metrics(),
+            d.live(),
+            d.trace_log(),
             d.checkpoints(),
             d.report(),
             d.work(),
