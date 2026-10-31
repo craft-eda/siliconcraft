@@ -13,7 +13,9 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::live::{Live, LiveEvent, LiveListener};
 use sc_db::Db;
+use sc_kernel::job::Progress;
 use sc_kernel::{Ctx, Env, Job, guard};
 use serde_json::Value;
 
@@ -82,6 +84,14 @@ impl CancelHandle {
         s.job = None;
     }
 
+    /// The work done and the expected total of the job of the running step. After a step
+    /// ended it still reports that step, until [`CancelHandle::clear`]. Any thread may call
+    /// it; it only reads counters.
+    #[must_use]
+    pub fn job_progress(&self) -> Option<Progress> {
+        self.state().job.as_ref().map(Job::progress)
+    }
+
     fn attach(&self, job: &Job) {
         let mut s = self.state();
         if s.requested {
@@ -91,9 +101,57 @@ impl CancelHandle {
     }
 }
 
+/// Sends every live event to each listener, in the order of the list.
+pub struct FanOut(pub Vec<Arc<dyn LiveListener>>);
+
+impl LiveListener for FanOut {
+    fn live(&self, e: &LiveEvent) {
+        for l in &self.0 {
+            l.live(e);
+        }
+    }
+}
+
+/// The sinks of a run that goes on over several calls of [`Session::run_in`]. They are
+/// finished once, by [`OpenRun::finish`].
+pub struct OpenRun {
+    sinks: Vec<Box<dyn Sink>>,
+    /// The resume input of the first selected step, read before the run directory was claimed.
+    pub(crate) start: Option<Loaded>,
+}
+
+impl std::fmt::Debug for OpenRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenRun")
+            .field("sinks", &self.sinks.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenRun {
+    /// A run over `sinks` with a resume input for the first call of [`Session::run_in`].
+    pub(crate) fn new(sinks: Vec<Box<dyn Sink>>, start: Option<Loaded>) -> OpenRun {
+        OpenRun { sinks, start }
+    }
+
+    /// The sinks, for the notes of the start of a run.
+    pub(crate) fn sinks_mut(&mut self) -> &mut [Box<dyn Sink>] {
+        &mut self.sinks
+    }
+
+    /// Calls `finish` on every sink and returns the first error.
+    ///
+    /// # Errors
+    /// The first error of a sink.
+    pub fn finish(mut self) -> Result<(), Diagnostic> {
+        finish_all(&mut self.sinks)
+    }
+}
+
 /// A command context, a step store and the registry they work with.
 pub struct Session {
     cancel: Option<CancelHandle>,
+    live: Option<Arc<dyn LiveListener>>,
     reg: Arc<Registry>,
     ctx: Ctx,
     store: Box<dyn StepStore>,
@@ -414,6 +472,7 @@ impl Session {
     ) -> Result<Session, Diagnostic> {
         Ok(Session {
             cancel: None,
+            live: None,
             reg,
             ctx: Ctx::new(Db::new()),
             store: Box::new(CheckpointStore::temp(&build, workers)?),
@@ -437,6 +496,16 @@ impl Session {
     pub fn with_cancel(self, cancel: CancelHandle) -> Session {
         Session {
             cancel: Some(cancel),
+            ..self
+        }
+    }
+
+    /// The same session that sends the live events of its steps (step begin, phases and
+    /// copies of metrics) to `l`. The record is not changed by it.
+    #[must_use]
+    pub fn with_live(self, l: Arc<dyn LiveListener>) -> Session {
+        Session {
+            live: Some(l),
             ..self
         }
     }
@@ -479,26 +548,57 @@ impl Session {
         opts: &RunOptions,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let prepared = prepare(&self.reg, flow, opts).and_then(|p| {
-            let mut start = None;
-            if let Some(&first) = p.steps.first()
-                && let Some(j) = flow.steps[first].input
-            {
-                start = Some(
-                    self.store
-                        .load(&flow.steps[j].path, hash_of(&p, flow, j)?)?,
-                );
-            }
-            Ok((p, start))
-        });
-        let (p, start) = match prepared {
-            Ok(x) => x,
-            Err(e) => {
-                let _ = finish_all(sinks);
-                return Err(e);
-            }
-        };
-        self.run_prepared(flow, &p, opts, start, sinks)
+        let run = self.run_checked(flow, opts, None, sinks);
+        let finished = finish_all(sinks);
+        let report = run?;
+        finished.map(|()| report)
+    }
+
+    /// Starts a run that keeps `sinks` open across calls of [`Session::run_in`].
+    #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "the run belongs to this session; the signature is fixed by the plan"
+    )]
+    pub fn open_run(&mut self, sinks: Vec<Box<dyn Sink>>) -> OpenRun {
+        OpenRun::new(sinks, None)
+    }
+
+    /// Like [`Session::run_flow`], into the sinks of `run`, which are not finished. Steps
+    /// that ran in an earlier call are in the step store, so `flow` may continue them.
+    ///
+    /// # Errors
+    /// The errors of [`Session::run_flow`], except the errors of `finish`.
+    pub fn run_in(
+        &mut self,
+        run: &mut OpenRun,
+        flow: &Flow,
+        opts: &RunOptions,
+    ) -> Result<RunReport, Diagnostic> {
+        let start = run.start.take();
+        self.run_checked(flow, opts, start, &mut run.sinks)
+    }
+
+    /// Checks the flow, loads the input of the first selected step (unless `start` holds it)
+    /// and runs the steps. Does not finish the sinks.
+    fn run_checked(
+        &mut self,
+        flow: &Flow,
+        opts: &RunOptions,
+        mut start: Option<Loaded>,
+        sinks: &mut [Box<dyn Sink>],
+    ) -> Result<RunReport, Diagnostic> {
+        let p = prepare(&self.reg, flow, opts)?;
+        if start.is_none()
+            && let Some(&first) = p.steps.first()
+            && let Some(j) = flow.steps[first].input
+        {
+            start = Some(
+                self.store
+                    .load(&flow.steps[j].path, hash_of(&p, flow, j)?)?,
+            );
+        }
+        self.run_steps(flow, &p, opts, start, sinks)
     }
 
     /// Runs the selected steps of a checked flow.
@@ -557,7 +657,18 @@ impl Session {
         };
         let mut last = None;
         for (k, &i) in p.steps.iter().enumerate() {
-            let out = self.run_step(&cx, flow, p, k, i, (k == 0).then_some(&mut start), last);
+            let live = self.live_for(flow, i);
+            live.step_begin(&flow.steps[i].command);
+            let out = self.run_step(
+                &cx,
+                flow,
+                p,
+                k,
+                i,
+                (k == 0).then_some(&mut start),
+                last,
+                &live,
+            );
             for s in sinks.iter_mut() {
                 s.events(&out.events)?;
                 s.metrics(&out.metrics)?;
@@ -574,6 +685,20 @@ impl Session {
             last = Some(i);
         }
         Ok(report)
+    }
+
+    /// The live handle of step `i`: it forwards to the listener of the session, or does
+    /// nothing without one.
+    fn live_for(&self, flow: &Flow, i: usize) -> Live {
+        let Some(l) = &self.live else {
+            return Live::none();
+        };
+        let step = &flow.steps[i];
+        let phases = self
+            .reg
+            .command(&step.command)
+            .map_or(&[][..], |c| c.meta().phases);
+        Live::new(Arc::clone(l), step.path.as_str().to_owned(), phases)
     }
 
     /// An empty folder for the worker jobs of the step at `path`: `<root>/<path>`. A step path
@@ -729,6 +854,7 @@ impl Session {
         i: usize,
         start: Option<&mut Option<Loaded>>,
         last: Option<usize>,
+        live: &Live,
     ) -> StepOut {
         let step = &flow.steps[i];
         let path = step.path.as_str();
@@ -773,6 +899,8 @@ impl Session {
             scratch: Some(scratch_dir.clone()),
             ..Env::default()
         };
+        self.ctx.env.live = live.clone();
+        self.ctx.env.events.set_live(live.clone());
         for n in notes {
             self.ctx.env.emit(n);
         }

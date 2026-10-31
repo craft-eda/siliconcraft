@@ -11,6 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::diag::Severity;
 use sc_api::event::{Event, EventBody};
 use sc_api::json::canonical_bytes;
+use sc_api::live::LiveListener;
 use serde::Serialize;
 
 use crate::codes;
@@ -22,7 +23,8 @@ use crate::prepare::{RunOptions, prepare};
 use crate::registry::Registry;
 use crate::rundir::RunDir;
 use crate::session::{
-    RunReport, Session, check_resume_facts, check_run_settings, finish_all, hash_of,
+    CancelHandle, OpenRun, RunReport, Session, check_resume_facts, check_run_settings, finish_all,
+    hash_of,
 };
 use crate::sink::jsonl::JsonlSink;
 #[cfg(feature = "parquet")]
@@ -166,11 +168,54 @@ fn file_sinks(
     built
 }
 
+/// Rewrites `config.lock` of the run directory `run_dir` for `flow`, through a temporary
+/// file and a rename, so a reader never sees half a file. An interactive session calls it
+/// after each accepted line; the file then holds the flow so far.
+///
+/// # Errors
+/// The errors of [`prepare`]; `IO0002` if the file cannot be written.
+pub fn rewrite_config_lock(
+    reg: &Registry,
+    flow: &Flow,
+    opts: &RunOptions,
+    run_dir: &Path,
+) -> Result<(), Diagnostic> {
+    let p = prepare(reg, flow, opts)?;
+    let lock = config_lock(reg, flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
+    let tmp = run_dir.join("config.lock.tmp");
+    write_json(&tmp, &lock)?;
+    let target = run_dir.join("config.lock");
+    std::fs::rename(&tmp, &target).map_err(|e| io_error("write", &target, &e))
+}
+
 /// Runs a flow.
+///
+/// This is [`open_execution`], [`Session::run_in`] and [`OpenRun::finish`]. See
+/// [`open_execution`] for what is checked before the run directory is claimed.
+///
+/// # Errors
+/// The errors of [`open_execution`]; the first error of a sink. A failing step is no error:
+/// it shows in the report.
+pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnostic> {
+    let flow = inv.flow.clone();
+    let opts = inv.opts.clone();
+    let (mut session, mut run) =
+        open_execution(reg, inv, Vec::new(), None, CancelHandle::default())?;
+    let report = session.run_in(&mut run, &flow, &opts);
+    let finished = run.finish();
+    let report = report?;
+    finished.map(|()| report)
+}
+
+/// Checks a run, claims its run directory and opens its sinks, without running a step.
 ///
 /// Everything that can fail before a step runs is checked before the run directory is
 /// claimed: the flow, the resume input and its facts, `config.lock` and `run.threads`. A run
-/// that resumes always writes a new run directory and never writes the input run.
+/// that resumes always writes a new run directory and never writes the input run. The
+/// sinks are the terminal sink, the files of the run directory, the SARIF file and then
+/// `extra`. The session sends its live events to `live` and can be cancelled through
+/// `cancel`. Run steps with [`Session::run_in`] (one or more calls) and end with
+/// [`OpenRun::finish`].
 ///
 /// # Errors
 /// The errors of [`prepare`]; a run-start note that `diag.policy` denies; `APP0601` if the input run or its checkpoint is missing,
@@ -178,12 +223,18 @@ fn file_sinks(
 /// `--hermetic` for another build, `APP0704` if it records other facts than the flow
 /// derives, and `KRN0005` for a bad `run.threads` (all of these before any file is
 /// created); `APP0501` if the run directory is in use; `IO0002` if a file cannot be
-/// written. A failing step is no error: it shows in the report.
+/// written.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the signature takes the registry by value as the plan fixes"
 )]
-pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Diagnostic> {
+pub fn open_execution(
+    reg: Arc<Registry>,
+    mut inv: Invocation,
+    extra: Vec<Box<dyn Sink>>,
+    live: Option<Arc<dyn LiveListener>>,
+    cancel: CancelHandle,
+) -> Result<(Session, OpenRun), Diagnostic> {
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
@@ -198,7 +249,11 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
             inv.opts.hermetic,
         )?),
     };
-    let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone(), &inv.opts.workers)?;
+    let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone(), &inv.opts.workers)?
+        .with_cancel(cancel);
+    if let Some(l) = live {
+        session = session.with_live(l);
+    }
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
     if let Some((out, color)) = inv.terminal.take() {
         sinks.push(Box::new(TerminalSink::new(out, color)));
@@ -223,13 +278,20 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
         session = session.with_store(Box::new(store));
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
+    sinks.extend(extra);
+    let mut open = OpenRun::new(sinks, start);
+    let mut failed = None;
     if !notes.is_empty() {
-        for s in &mut sinks {
+        for s in open.sinks_mut() {
             if let Err(e) = s.events(&notes) {
-                let _ = finish_all(&mut sinks);
-                return Err(e);
+                failed = Some(e);
+                break;
             }
         }
     }
-    session.run_prepared(&inv.flow, &p, &inv.opts, start, &mut sinks)
+    if let Some(e) = failed {
+        let _ = open.finish();
+        return Err(e);
+    }
+    Ok((session, open))
 }
