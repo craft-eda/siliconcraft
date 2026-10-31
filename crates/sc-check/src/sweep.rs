@@ -7,13 +7,18 @@
 //!    class). A node of the second circuit that falls in the class of a node of the first is
 //!    a candidate pair.
 //! 3. In topological order, ask the solver whether each candidate pair can differ. A proven
-//!    pair is merged: its equality is added as clauses, so later queries see through it. A
-//!    pair that differs, or that the budget does not decide, is left alone.
+//!    pair is merged: its equality is added as clauses and the node of the second circuit is
+//!    replaced by its partner, so later cones read the first circuit through it. A pair that
+//!    the budget does not decide is left alone. A pair that differs gives a counterexample;
+//!    every 64 of them are simulated as one more word, which splits the classes.
 //! 4. Decide each output pair: simulation first (a differing pattern is a counterexample),
 //!    then the solver.
 //!
+//! Only the cones asked about are loaded, and the solver is restarted when it has grown, so
+//! a call costs about the size of its cones and not of the whole check.
+//!
 //! Simulation classes and SAT sweeping follow Kuehlmann et al. (2002) and Mishchenko et al.
-//! (2005); see the design page `equivalence`.
+//! (2005, 2006); see the design page `equivalence`.
 //!
 //! The check is a self-check of our own work. It is never the sign-off verdict.
 #![allow(
@@ -26,7 +31,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::Job;
 use sc_sat::{Budget, SatResult, SatSolver};
 
-use crate::cnf::Encoder;
+use crate::cnf::{Encoder, Side};
 use crate::codes::{CHK0001, CHK0002};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
 use crate::patterns::{Patterns, patterns};
@@ -211,14 +216,183 @@ fn control_kind(ir: &BitIr, p: &CutPoint) -> Option<sc_bit::SetReset> {
     }
 }
 
+/// The solver is restarted, and the cones are loaded again as they are asked for, when it
+/// holds more than this many variables and has answered [`RESTART_CALLS`] calls since its
+/// last restart. A call costs about the size of the loaded clauses, not of its cones, so the
+/// bound keeps the cost of a call near the size of the cones it asks about. Measured on the
+/// jobs of `synth.logic_opt`, see the design page `equivalence`.
+const RESTART_VARS: u32 = 2_000;
+
+/// The calls a solver answers at least between two restarts, so that cones shared by the
+/// queries that follow each other are loaded once.
+const RESTART_CALLS: u32 = 50;
+
+/// The counterexamples of candidate pairs that are collected, one pattern each, before they
+/// are simulated to split the classes.
+const CEX_BATCH: usize = 64;
+
+/// No class.
+const NONE: u32 = u32::MAX;
+
+/// The solver with the cones loaded so far.
+struct Miter<'a> {
+    irs: (&'a BitIr, &'a BitIr),
+    enc: Encoder,
+    /// Calls since the last restart.
+    calls: u32,
+}
+
+impl Miter<'_> {
+    fn lit(&mut self, s: &mut dyn SatSolver, side: Side, l: Lit) -> sc_sat::Lit {
+        self.enc.lit(s, self.irs, side, l)
+    }
+
+    /// Restarts the solver when it is due. Called before a query, never between encoding a
+    /// query and asking it.
+    fn restart_if_due(&mut self, s: &mut dyn SatSolver) {
+        if s.num_vars() > RESTART_VARS && self.calls >= RESTART_CALLS {
+            s.reset();
+            self.enc.forget();
+            self.calls = 0;
+        }
+    }
+
+    /// The value of each paired input under `model`, by the point of the first circuit. An
+    /// input that no loaded cone reads is 0: no queried literal depends on it.
+    fn witness(&self, pairs: &Pairs, model: &sc_sat::Model) -> Vec<bool> {
+        pairs
+            .inputs
+            .iter()
+            .map(|p| {
+                self.enc
+                    .var(Side::A, p.a.1.node())
+                    .is_some_and(|v| model.lit_value(v) != p.a.1.is_compl())
+            })
+            .collect()
+    }
+}
+
+/// The candidate classes: per node of each circuit its class (or [`NONE`]) and whether it is
+/// in it complemented, and per class its representative, the first node of the first
+/// circuit in topological order (the constant for class 0).
+struct Classes {
+    class_a: Vec<u32>,
+    flip_a: Vec<bool>,
+    class_b: Vec<u32>,
+    flip_b: Vec<bool>,
+    rep: Vec<Lit>,
+}
+
+impl Classes {
+    /// The classes of the simulation values: every node of the first circuit in a cone, and
+    /// every gate of the second circuit in a cone whose values a node of the first (or the
+    /// constant) has.
+    fn new(
+        (va, ta, mark_a): (&Values, &[NodeId], &[bool]),
+        (vb, tb, mark_b): (&Values, &[NodeId], &[bool]),
+        irb: &BitIr,
+        words: u32,
+    ) -> Classes {
+        let mut ids: std::collections::BTreeMap<Vec<u64>, u32> = std::collections::BTreeMap::new();
+        ids.insert(vec![0; words as usize], 0);
+        let mut c = Classes {
+            class_a: vec![NONE; mark_a.len()],
+            flip_a: vec![false; mark_a.len()],
+            class_b: vec![NONE; mark_b.len()],
+            flip_b: vec![false; mark_b.len()],
+            rep: vec![Lit::FALSE],
+        };
+        for &n in ta {
+            if !mark_a[n.raw() as usize] {
+                continue;
+            }
+            if let Some((key, flip)) = signature(va, n) {
+                let next = u32::try_from(c.rep.len()).unwrap_or(NONE);
+                let id = *ids.entry(key).or_insert(next);
+                if id == next {
+                    c.rep.push(Lit::new(n, flip));
+                }
+                c.class_a[n.raw() as usize] = id;
+                c.flip_a[n.raw() as usize] = flip;
+            }
+        }
+        for &n in tb {
+            if !mark_b[n.raw() as usize] || !is_gate(irb, n) {
+                continue;
+            }
+            if let Some((key, flip)) = signature(vb, n)
+                && let Some(&id) = ids.get(&key)
+            {
+                c.class_b[n.raw() as usize] = id;
+                c.flip_b[n.raw() as usize] = flip;
+            }
+        }
+        c
+    }
+
+    /// Splits the classes by one more word of values: the nodes of the first circuit, and
+    /// the nodes `rest` of the second that are still to be asked.
+    fn refine(&mut self, wa: &Values, wb: &Values, ta: &[NodeId], rest: &[NodeId]) {
+        let mut ids: std::collections::BTreeMap<(u32, u64), u32> =
+            std::collections::BTreeMap::new();
+        ids.insert((0, 0), 0);
+        let mut rep = vec![Lit::FALSE];
+        for &n in ta {
+            let i = n.raw() as usize;
+            if self.class_a[i] == NONE {
+                continue;
+            }
+            let l = Lit::new(n, self.flip_a[i]);
+            let Some(w) = wa.word(l, 0) else {
+                self.class_a[i] = NONE;
+                continue;
+            };
+            let next = u32::try_from(rep.len()).unwrap_or(NONE);
+            let id = *ids.entry((self.class_a[i], w)).or_insert(next);
+            if id == next {
+                rep.push(l);
+            }
+            self.class_a[i] = id;
+        }
+        for &n in rest {
+            let i = n.raw() as usize;
+            if self.class_b[i] == NONE {
+                continue;
+            }
+            let w = wb.word(Lit::new(n, self.flip_b[i]), 0);
+            self.class_b[i] = w
+                .and_then(|w| ids.get(&(self.class_b[i], w)).copied())
+                .unwrap_or(NONE);
+        }
+        self.rep = rep;
+    }
+}
+
+/// One word of patterns from up to 64 input assignments, assignment `k` in bit `k`. The bits
+/// after the last assignment are 0, which is an input assignment too.
+fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
+    let rows = (0..inputs)
+        .map(|i| {
+            cex.iter()
+                .enumerate()
+                .fold(0u64, |w, (k, a)| w | (u64::from(a[i]) << k))
+        })
+        .collect();
+    Patterns::from_rows(1, rows)
+}
+
 /// Compares module `a.1` of `a.0` with module `b.1` of `b.0` at the paired points.
 ///
-/// Both circuits are cut at their inputs, which share one free variable per pair, so a flop
-/// without reset is a free input and never 0. Each output pair is `Equal` (proved), `Differs`
-/// (with an assignment of the inputs) or `Undecided` (the budget ran out).
+/// Both circuits are cut at their inputs, and an input of the second circuit is its pair in
+/// the first, so a flop without reset is a free input and never 0. Each output pair is
+/// `Equal` (proved), `Differs` (with an assignment of the inputs) or `Undecided` (the budget
+/// ran out).
+///
+/// The solver is reset first and again whenever it has grown (`RESTART_VARS`), so
+/// any clauses it held before the call are dropped.
 ///
 /// The result is the same on every run: the patterns come from the seed, classes and queries
-/// go in topological order, and the solver is deterministic.
+/// go in topological order, the solver restarts at fixed points and is deterministic.
 ///
 /// # Errors
 /// `CHK0102` for a combinational loop and `CHK0103` when the pairs do not describe the
@@ -254,29 +428,24 @@ pub fn check_comb(
     let mark_a = cone(ira, &ta, cut_a.outputs.iter().map(|o| o.1));
     let mark_b = cone(irb, &tb, cut_b.outputs.iter().map(|o| o.1));
 
-    let mut ea = Encoder::new();
-    let mut eb = Encoder::new();
-    let mut in_vars = Vec::with_capacity(pairs.inputs.len());
+    // The check restarts the solver when it has grown, so it starts from no clauses too.
+    solver.reset();
+    let mut miter = Miter {
+        irs: (ira, irb),
+        enc: Encoder::new(ira.node_count(), irb.node_count()),
+        calls: 0,
+    };
     for p in &pairs.inputs {
-        let v = sc_sat::Lit::pos(solver.new_var());
-        in_vars.push(v);
-        ea.bind(p.a.1.node(), if p.a.1.is_compl() { !v } else { v });
-        eb.bind(p.b.1.node(), if p.b.1.is_compl() { !v } else { v });
+        let (la, lb) = (p.a.1, p.b.1);
+        miter.enc.replace(
+            lb.node(),
+            Lit::new(la.node(), la.is_compl() != lb.is_compl()),
+        );
     }
     let mut exhausted = false;
 
-    // Candidate classes: the first circuit's nodes in topological order, the constant first.
-    let mut reps: std::collections::BTreeMap<Vec<u64>, Lit> = std::collections::BTreeMap::new();
-    reps.insert(vec![0; pats.words() as usize], Lit::FALSE);
-    for &n in &ta {
-        if !mark_a[n.raw() as usize] {
-            continue;
-        }
-        if let Some((key, flip)) = signature(&va, n) {
-            reps.entry(key).or_insert(Lit::new(n, flip));
-        }
-    }
-    // Sweep the second circuit in topological order against them.
+    let mut classes = Classes::new((&va, &ta, &mark_a), (&vb, &tb, &mark_b), irb, pats.words());
+    // Sweep the second circuit in topological order against the classes.
     let sweep_span = tracing::info_span!(
         "check_sweep",
         nodes = tb.len(),
@@ -284,25 +453,38 @@ pub fn check_comb(
     )
     .entered();
     let mut sat_calls = 0u32;
-    for &n in &tb {
-        if !mark_b[n.raw() as usize] || !is_gate(irb, n) {
+    let mut cex: Vec<Vec<bool>> = Vec::new();
+    for (k, &n) in tb.iter().enumerate() {
+        if cex.len() >= CEX_BATCH {
+            if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
+                let wa = simulate(ira, ma, &cut_a, &word)?;
+                let wb = simulate(irb, mb, &cut_b, &word)?;
+                classes.refine(&wa, &wb, &ta, &tb[k..]);
+            }
+            cex.clear();
+        }
+        let c = classes.class_b[n.raw() as usize];
+        if c == NONE {
             continue;
         }
-        let Some((key, flip)) = signature(&vb, n) else {
-            continue;
-        };
-        let Some(&ra) = reps.get(&key) else {
-            continue;
-        };
-        let x = ea.lit(solver, ira, ra);
-        let y = eb.lit(solver, irb, Lit::new(n, flip));
+        let ra = classes.rep[c as usize];
+        let flip = classes.flip_b[n.raw() as usize];
+        miter.restart_if_due(solver);
+        let x = miter.lit(solver, Side::A, ra);
+        let y = miter.lit(solver, Side::B, Lit::new(n, flip));
         if x == y {
             continue;
         }
         sat_calls += 1;
+        miter.calls += 1;
         match can_differ(solver, x, y, opts.budget, job)? {
-            SatResult::Unsat(_) => merge(solver, x, y),
-            SatResult::Sat(_) => {}
+            SatResult::Unsat(_) => {
+                merge(solver, x, y);
+                // Node `n` is `ra` complemented by `flip`: later cones read the first circuit.
+                miter.enc.replace(n, if flip { ra.not() } else { ra });
+                miter.enc.alias(n, if flip { !x } else { x });
+            }
+            SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
             SatResult::Exhausted => exhausted = true,
         }
     }
@@ -325,15 +507,18 @@ pub fn check_comb(
         let kinds_differ = is_control(&p.a.0)
             && is_control(&p.b.0)
             && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+        miter.restart_if_due(solver);
         // A control that sets on one side and resets on the other differs whenever either
         // control is active, so ask the solver whether one can be.
         let early = if kinds_differ {
-            let x = ea.lit(solver, ira, la);
-            let y = eb.lit(solver, irb, lb);
+            let x = miter.lit(solver, Side::A, la);
+            let y = miter.lit(solver, Side::B, lb);
+            miter.calls += 1;
             match can_fire(solver, x, y, opts.budget, job)? {
-                SatResult::Sat(model) => Some(OutStatus::Differs(assignment(&|i| {
-                    model.lit_value(in_vars[i])
-                }))),
+                SatResult::Sat(model) => {
+                    let w = miter.witness(pairs, &model);
+                    Some(OutStatus::Differs(assignment(&|i| w[i])))
+                }
                 SatResult::Exhausted => {
                     exhausted = true;
                     Some(OutStatus::Undecided)
@@ -350,18 +535,20 @@ pub fn check_comb(
                 pats.bit(u32::try_from(i).unwrap_or(0), pattern)
             }))
         } else {
-            let x = ea.lit(solver, ira, la);
-            let y = eb.lit(solver, irb, lb);
+            let x = miter.lit(solver, Side::A, la);
+            let y = miter.lit(solver, Side::B, lb);
             if x == y {
                 OutStatus::Equal
             } else {
+                miter.calls += 1;
                 match can_differ(solver, x, y, opts.budget, job)? {
                     SatResult::Unsat(_) => {
                         merge(solver, x, y);
                         OutStatus::Equal
                     }
                     SatResult::Sat(model) => {
-                        OutStatus::Differs(assignment(&|i| model.lit_value(in_vars[i])))
+                        let w = miter.witness(pairs, &model);
+                        OutStatus::Differs(assignment(&|i| w[i]))
                     }
                     SatResult::Exhausted => {
                         exhausted = true;

@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - the patterns (`patterns.rs`): `Patterns`, `patterns(seed, inputs, words)` (SplitMix64, 64 patterns per word, one row per input);
 - the cut (`cut.rs`): `Cut`, `comb_cut`, `Pair`, `Pairs`, `pair` (pairing by key) and `id_key` (key by port name and bit and by element ID, for in-place passes). `CutPoint`, `SeqPin` and `TriPin` live in `sc-bit` and are re-exported; `sc_bit::name_key` is the key across circuits;
 - the simulator (`sim.rs`): `simulate`, `Values`, and the topological order the encoder and sweep share;
-- the encoder (`cnf.rs`): `Encoder`, lazy Tseitin encoding of cones;
+- the encoder (`cnf.rs`): `Encoder` and `Side`, lazy Tseitin encoding of the cones of both circuits in one solver, with nodes of the second circuit replaced by their proved (or paired) literal of the first;
 - the sweep (`sweep.rs`): `check_comb`, `CheckOpts`, `CheckReport`, `OutStatus`;
 - the knob set `CheckKnobs` (`knobs.rs`, namespace `check`), registered by `sc-app` and read by `synth.lower`;
 - the codes (`codes.rs`), prefix `CHK`, in `CODES`.

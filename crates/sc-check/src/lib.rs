@@ -19,7 +19,7 @@ pub mod patterns;
 pub mod sim;
 pub mod sweep;
 
-pub use cnf::Encoder;
+pub use cnf::{Encoder, Side};
 pub use codes::{CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CODES};
 pub use cut::{Cut, CutPoint, Pair, Pairs, SeqPin, TriPin, comb_cut, id_key, pair};
 pub use knobs::CheckKnobs;

@@ -15,7 +15,7 @@ use sc_check::{
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
-use sc_sat::{BatSolver, Budget};
+use sc_sat::{BatSolver, Budget, SatSolver};
 
 // ---- builders ----
 
@@ -32,14 +32,28 @@ enum Adder {
 /// An 8-bit adder without carry in: inputs `a[0..8]`, `b[0..8]`, outputs `s[0..8]`, `cout[0]`.
 /// `or_at` replaces the sum XOR of that bit by an OR.
 fn adder(kind: Adder, or_at: Option<usize>) -> (BitIr, BModuleId) {
-    const W: usize = 8;
     let mut ir = BitIr::new();
     let m = ir.add_module("add");
+    let (_, cout) = add_adder(&mut ir, m, kind, or_at, "");
+    ir.add_output(m, "cout", 0, cout).unwrap();
+    (ir, m)
+}
+
+/// Adds an 8-bit adder with inputs `a<lane>`, `b<lane>` and outputs `s<lane>`,
+/// `cout<lane>`, and gives its inputs and its carry out.
+fn add_adder(
+    ir: &mut BitIr,
+    m: BModuleId,
+    kind: Adder,
+    or_at: Option<usize>,
+    lane: &str,
+) -> (Vec<Lit>, Lit) {
+    const W: usize = 8;
     let a: Vec<Lit> = (0..W)
-        .map(|i| ir.add_input(m, "a", i as u32).unwrap())
+        .map(|i| ir.add_input(m, &format!("a{lane}"), i as u32).unwrap())
         .collect();
     let b: Vec<Lit> = (0..W)
-        .map(|i| ir.add_input(m, "b", i as u32).unwrap())
+        .map(|i| ir.add_input(m, &format!("b{lane}"), i as u32).unwrap())
         .collect();
     let p: Vec<Lit> = (0..W)
         .map(|i| ir.xor(m, a[i], b[i], None).unwrap())
@@ -53,7 +67,7 @@ fn adder(kind: Adder, or_at: Option<usize>) -> (BitIr, BModuleId) {
         Adder::Ripple => {
             for i in 0..W {
                 let t = ir.and(m, carry[i], p[i], None).unwrap();
-                carry[i + 1] = or(&mut ir, m, g[i], t);
+                carry[i + 1] = or(ir, m, g[i], t);
             }
         }
         Adder::Sklansky => {
@@ -64,7 +78,7 @@ fn adder(kind: Adder, or_at: Option<usize>) -> (BitIr, BModuleId) {
                     if (i >> l) & 1 == 1 {
                         let j = ((i >> l) << l) - 1;
                         let t = ir.and(m, op[i], og[j], None).unwrap();
-                        gg[i] = or(&mut ir, m, og[i], t);
+                        gg[i] = or(ir, m, og[i], t);
                         pp[i] = ir.and(m, op[i], op[j], None).unwrap();
                     }
                 }
@@ -74,13 +88,36 @@ fn adder(kind: Adder, or_at: Option<usize>) -> (BitIr, BModuleId) {
     }
     for i in 0..W {
         let s = if or_at == Some(i) {
-            or(&mut ir, m, p[i], carry[i])
+            or(ir, m, p[i], carry[i])
         } else {
             ir.xor(m, p[i], carry[i], None).unwrap()
         };
-        ir.add_output(m, "s", i as u32, s).unwrap();
+        ir.add_output(m, &format!("s{lane}"), i as u32, s).unwrap();
     }
-    ir.add_output(m, "cout", 0, carry[W]).unwrap();
+    let inputs = a.iter().chain(&b).copied().collect();
+    (inputs, carry[W])
+}
+
+/// `n` 8-bit adders of `kind` side by side in one module, lane `l` with inputs `a<l>`,
+/// `b<l>` and outputs `s<l>`, `cout<l>`. In each lane of `plant` the carry out is
+/// complemented when all 16 inputs of the lane are 1, a difference that one word of random
+/// patterns almost never sees.
+fn lanes(n: usize, kind: Adder, plant: &[usize]) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("lanes");
+    for l in 0..n {
+        let lane = l.to_string();
+        let (inputs, cout) = add_adder(&mut ir, m, kind, None, &lane);
+        let cout = if plant.contains(&l) {
+            let all = inputs
+                .iter()
+                .fold(Lit::TRUE, |acc, &x| ir.and(m, acc, x, None).unwrap());
+            ir.xor(m, cout, all, None).unwrap()
+        } else {
+            cout
+        };
+        ir.add_output(m, &format!("cout{lane}"), 0, cout).unwrap();
+    }
     (ir, m)
 }
 
@@ -785,4 +822,151 @@ fn simulation_matches_the_gates() {
         let want = (pats.row(0)[w] & pats.row(1)[w]) ^ !pats.row(2)[w];
         assert_eq!(v.word(y, w as u32), Some(want));
     }
+}
+
+/// Lanes enough that the two circuits have more nodes than the solver of the sweep holds
+/// before a restart, so a check restarts it several times.
+const LANES: usize = 256;
+
+#[test]
+fn a_large_check_restarts_the_solver_and_proves_every_output() {
+    let a = lanes(LANES, Adder::Ripple, &[]);
+    let b = lanes(LANES, Adder::Sklansky, &[]);
+    let pairs = paired(&a, &b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &opts(),
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(r.outputs.len(), LANES * 9);
+    assert!(r.all_equal(), "{r:?}");
+    assert!(!r.exhausted);
+    // The solver was restarted: it holds far fewer variables than the circuits have nodes.
+    let nodes = a.0.node_count() + b.0.node_count();
+    assert!(
+        solver.num_vars() * 2 < nodes,
+        "{} variables for {nodes} nodes",
+        solver.num_vars()
+    );
+}
+
+#[test]
+fn planted_differences_are_found_across_restarts() {
+    // Every fourth lane differs only when its 16 inputs are all 1, which one word of
+    // patterns does not hit: only SAT finds it, in lanes before and after the restarts.
+    // The AND chains of those lanes look constant in simulation, so the sweep refutes many
+    // candidates against the constant and refines the classes by their counterexamples.
+    let plant: Vec<usize> = (0..LANES).step_by(4).collect();
+    let a = lanes(LANES, Adder::Ripple, &[]);
+    let b = lanes(LANES, Adder::Sklansky, &plant);
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let r = run(&a, &b, &o);
+    let key = id_key(&a.0);
+    let of_lane =
+        |n: &str, l: usize| n.starts_with(&format!("a{l}[")) || n.starts_with(&format!("b{l}["));
+    let mut differs = 0;
+    for (k, (point, st)) in r.outputs.iter().enumerate() {
+        let name = key(point).unwrap();
+        let lane = plant
+            .iter()
+            .find(|&&l| name == format!("cout{l}[0]"))
+            .copied();
+        match (lane, st) {
+            (Some(l), OutStatus::Differs(cex)) => {
+                assert!(replay_differs(&a, &b, &pairs, k, cex), "{name}: {cex:?}");
+                // The witness sets the 16 inputs of its lane.
+                let mine: Vec<bool> = cex
+                    .iter()
+                    .filter(|c| of_lane(&key(&c.0).unwrap(), l))
+                    .map(|c| c.1)
+                    .collect();
+                assert_eq!(mine.len(), 16);
+                assert!(mine.iter().all(|&v| v), "{name}: {cex:?}");
+                differs += 1;
+            }
+            (None, OutStatus::Equal) => {}
+            _ => panic!("{name}: {st:?}"),
+        }
+    }
+    assert_eq!(differs, plant.len());
+    let diags = r.diagnostics(&key);
+    assert_eq!(diags.len(), plant.len());
+    assert!(diags.iter().all(|d| d.code().as_str() == CHK0001.as_str()));
+    // Simulation alone misses them: no pattern of the word sets all inputs of a lane.
+    let pats = sc_check::patterns(o.seed, pairs.inputs.len() as u32, 1);
+    let names: Vec<String> = pairs.inputs.iter().map(|q| key(&q.a.0).unwrap()).collect();
+    let lane_hit = |l: usize| {
+        let mine: Vec<u32> = (0..names.len() as u32)
+            .filter(|&i| of_lane(&names[i as usize], l))
+            .collect();
+        (0..64).any(|p| mine.iter().all(|&i| pats.bit(i, p)))
+    };
+    assert!(plant.iter().all(|&l| !lane_hit(l)), "a lane is all ones");
+}
+
+#[test]
+fn complemented_input_literals_are_paired_and_reported_by_point() {
+    // Every pair reads the input of the first circuit complemented: point value v is the
+    // node !x in the first circuit and the node u in the second. z is the AND of !v0 and
+    // !v1 on both sides, so it is equal only when the pairing keeps the complements. y is
+    // the AND of all 16 x (all points 0) against the constant 0; SAT must report the points,
+    // not the nodes, so the witness is all 0.
+    let build = |b_side: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("c");
+        let xs: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+        let (y, z) = if b_side {
+            let z = ir.and(m, xs[0].not(), xs[1].not(), None).unwrap();
+            (Lit::FALSE, z)
+        } else {
+            let y = xs
+                .iter()
+                .fold(Lit::TRUE, |acc, &x| ir.and(m, acc, x, None).unwrap());
+            (y, ir.and(m, xs[0], xs[1], None).unwrap())
+        };
+        ir.add_output(m, "y", 0, y).unwrap();
+        ir.add_output(m, "z", 0, z).unwrap();
+        (ir, m)
+    };
+    let (a, b) = (build(false), build(true));
+    let mut pairs = paired(&a, &b);
+    for p in &mut pairs.inputs {
+        p.a.1 = p.a.1.not();
+    }
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &o,
+        &mut BatSolver::new(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(*status(&r, port(&a, "z", 0)), OutStatus::Equal, "{r:?}");
+    let OutStatus::Differs(cex) = status(&r, port(&a, "y", 0)) else {
+        panic!("y differs: {r:?}");
+    };
+    assert!(cex.iter().all(|c| !c.1), "all points 0: {cex:?}");
+    let k = r
+        .outputs
+        .iter()
+        .position(|o| o.0 == port(&a, "y", 0))
+        .unwrap();
+    assert!(replay_differs(&a, &b, &pairs, k, cex));
+    // Simulation alone misses y: no pattern of the word has all points 0.
+    let pats = sc_check::patterns(o.seed, 16, 1);
+    assert!((0..64).all(|p| (0..16).any(|i| pats.bit(i, p))));
 }
