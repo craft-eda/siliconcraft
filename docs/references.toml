@@ -484,6 +484,14 @@ url = "https://www.rfc-editor.org/rfc/rfc8259"
 title = "The Rust standard library: Arc implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/sync.rs"
 
+[rust-box-layout]
+title = "The Rust standard library: Box implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/boxed.rs"
+
+[rust-global-alloc-layout]
+title = "The Rust standard library: allocation implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/alloc.rs"
+
 [rust-btree-layout]
 title = "The Rust standard library: B-tree node implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/collections/btree/node.rs"

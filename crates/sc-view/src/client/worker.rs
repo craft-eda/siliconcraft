@@ -1012,6 +1012,20 @@ fn internal_command(
         started: Instant::now(),
     })
 }
+/// Shared production command envelope; decimal formatting uses only stack state.
+pub(super) fn write_command_envelope<W: Write>(
+    writer: &mut W,
+    id: RequestId,
+    fields: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    write!(
+        writer,
+        "{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"command_request\",\"params\":",
+        id.0
+    )?;
+    fields(writer)?;
+    writer.write_all(b"}")
+}
 pub(super) fn encode_request(
     id: RequestId,
     request: &Request,
@@ -1050,7 +1064,14 @@ pub(super) fn encode_request(
         Request::NetQuery(q) => encode!("net_query", q),
         Request::TimingQuery(q) => encode!("timing_query", q),
         Request::HistoryQuery(q) => encode!("history_query", q),
-        Request::CommandRequest(q) => encode!("command_request", q),
+        Request::CommandRequest(q) => {
+            let mut payload = Vec::new();
+            write_command_envelope(&mut payload, id, |writer| {
+                serde_json::to_writer(writer, q).map_err(io::Error::other)
+            })
+            .map_err(unavailable)?;
+            Ok(payload)
+        }
         Request::Undo(q) => encode!("undo", q),
         Request::Redo(q) => encode!("redo", q),
         Request::CancelQuery(q) => encode!("cancel_query", q),

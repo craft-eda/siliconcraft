@@ -4,6 +4,7 @@
     reason = "transport deadlines and worker lifetime are runtime state, outside design results"
 )]
 mod decode;
+mod prepared;
 mod worker;
 use crate::{
     RequestId, Validate, ViewKey,
@@ -18,6 +19,7 @@ use crate::{
     tile::Tile,
 };
 pub use decode::{DecodedResponse, ResponseDecoder};
+pub use prepared::{CallerBuffer, CallerCredit, CommandPreparation, PreparedCommand};
 /// An asynchronous failure retains its exact typed fields and byte credit.
 pub type ClientError = ReplyHandle<ViewError>;
 #[cfg(test)]
@@ -3332,6 +3334,81 @@ mod worker_tests {
     #[test]
     fn held_engine_command_survives_renewal_timeout() {
         held_engine_command_survives(true);
+    }
+    #[test]
+    fn prepared_command_terminal_survives_display_change() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        handshake(&mut client, &mut peer);
+        let acquire = client
+            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .unwrap();
+        assert_eq!(receive(&mut peer).0, acquire.0);
+        let lease = Lease {
+            lease: LeaseId(7),
+            key: key(),
+            idle_ms: 60000,
+        };
+        respond(&mut peer, acquire.0, &lease);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.pending.contains_key(&acquire) {
+            client.poll();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let first = client.begin_view(lease.clone());
+        let buffer = client.reserve_caller_buffer(4096).unwrap();
+        let prepared = client
+            .command_preparation(key(), buffer)
+            .unwrap()
+            .encode(&crate::request::CommandRequest {
+                expected: key(),
+                registry_id: "db.stats".into(),
+                params: serde_json::json!({}),
+                knob_overrides: BTreeMap::new(),
+            })
+            .unwrap();
+        let command = client.submit_prepared_command(prepared).unwrap();
+        let (id, request) = receive(&mut peer);
+        assert_eq!(id, command.0);
+        assert_eq!(
+            request["params"]["expected"],
+            serde_json::to_value(key()).unwrap()
+        );
+        let second = client.begin_view(lease);
+        assert_ne!(first.generation, second.generation);
+        respond(
+            &mut peer,
+            command.0,
+            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[]}}}),
+        );
+        let terminal = loop {
+            let mut terminal = None;
+            for event in client.poll() {
+                if let ClientEvent::Response { request, reply } = event {
+                    assert_eq!(request, command);
+                    terminal = Some(reply.unwrap());
+                } else {
+                    panic!("unexpected disconnect");
+                }
+            }
+            if let Some(terminal) = terminal {
+                break terminal;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let ViewReply::Command(terminal) = terminal else {
+            panic!("wrong terminal response family");
+        };
+        assert_eq!(terminal.key, Some(key()));
+        let crate::response::CommandReportAvailability::Available { data } =
+            terminal.decode_report().unwrap()
+        else {
+            panic!("report unavailable");
+        };
+        assert_eq!(data.output["modules"], 17);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
     #[allow(
         clippy::too_many_lines,

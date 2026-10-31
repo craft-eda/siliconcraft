@@ -41,6 +41,55 @@ The first typed response is hello with request ID one. Ordinary queries are refu
 
 Response decoding selects the expected typed family from the outstanding request. It rejects duplicate or unknown envelope fields, malformed or unknown IDs, unexpected success families and key mismatches. A tile reply owns both its validated metadata and binary geometry. Neither half becomes displayable or cacheable alone. The decoder checks matching request, full key, tile ID, level of detail, requested layers and record limit. EOF between the halves is a parse error. Typed errors retain their code, kind, message, session, key and retry data, including a null-ID failure before hello.
 
+`negotiated_limits` exposes the actual post-hello minima. `reserve_caller_bytes`
+and `reserve_caller_buffer` admit declared retained caller backing through that
+same client ledger, before allocation. The fixed initialized completion buffer
+can hold text without a command binding. It moves into `command_preparation`
+without another allocation or reservation, and `into_buffer` returns the same
+backing. Preparation captures the exact client, connection, displayed generation,
+lease and full key. Its consuming worker-side `encode` validates the production
+`CommandRequest`, requires empty knob overrides, counts encoded bytes and checks
+the maximum-width request-ID envelope before writing into fixed storage. Shared
+production field serialization and envelope framing preserve typed wire bytes.
+
+`submit_prepared_command` checks that original binding and lease again, plus
+handshake readiness, negotiated limits and ordinary queue/in-flight capacity.
+It admits the exact final frame backing and the worker's credit-owner Arc layout
+while completion backing is still alive. Existing client bookkeeping covers
+queue, pending, flight and cancellation synchronization storage. Inline move-only
+wrappers add no heap allocation; byte backing stays charged once through its
+representation transfers. Standard fixed slice backing, Vec and Arc meet this
+ownership boundary without another dependency [@rust-vec-layout] [@rust-arc].
+The layout basis is Nix-pinned Rust 1.99.0, commit
+`b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`. Its `ArcInner<T>` has C field order,
+minimum alignment two, two atomic usize counters and T; `Arc::new` boxes this
+inner [@rust-arc-layout]. `Box::new` passes the full type layout to Global, whose
+runtime allocation passes its size and alignment to the allocator shim
+[@rust-box-layout] [@rust-global-alloc-layout]. The focused test independently
+lays out that source-defined inner and checks final admission against it: on
+aarch64-apple-darwin, Credit is 16 bytes/alignment eight, its offset is 16 and the
+inner is 32 bytes/alignment eight, including all padding. This bounds requested
+allocation layout; allocator bookkeeping, size classes and RSS are outside it.
+This is a pinned implementation basis, not a stable Arc ABI. A Rust standard
+library revision, target atomic layout or Arc allocation-path change requires
+rechecking that basis, the source mirror and reservation together.
+Submission copies at most the negotiated JSON/frame minimum plus bounded frame
+and envelope bytes, uses no parameter tree or I/O, and acquires a request ID only
+on successful ordinary enqueue. Busy and stale outcomes never retry. Engine
+scope preserves the real terminal response through later display changes. The
+server remains authoritative for engine readiness.
+
+This certificate covers declared retained backing, not process RSS or arbitrary
+temporary caller-owned parsing heaps. Schema decoding, clap construction,
+parameter Values and formatted help/errors remain caller-owned parser scratch
+and must die before a completion is published. Their peak memory and library
+preemption are outside this seam. The client creates no parser or parser worker.
+The focused framing measurement uses 1,048,494 encoded field bytes at negotiated
+J=1,048,576, with 16 optimized-build samples: median 30.084 microseconds and maximum
+94.041 microseconds for final admission/framing. This transport-only measurement
+does not measure a native console consumer. Reconsider final framing placement
+if consumer measurements exceed their frame target.
+
 The client has exactly two physical lease records, including pending acquisition and retirement. It honors the smaller negotiated per-client policy and never raises a caller's explicit one. Acquisition reserves a vacant record before queue admission; at most one acquisition is pending. Cancellation retains correlation and releases any undisclosed returned owner. A third acquisition is refused while two records remain occupied, including while a release reply is delayed.
 
 `stage_view` binds an acquired owned lease to a candidate without invalidating the display. `submit_view` validates its exact connection, unique view generation, LeaseId and full key. `promote_view` preserves the candidate token and retires the old display; `abandon_view` retires only the candidate. Release is deferred through ordinary capacity. A successful release or server-confirmed missing lease reclaims only its exact record. Local conservative expiry disables inspection but cannot prove remote disposal. Cached replies are invalidated only for their view; external immutable handles retain credit. Reply provenance includes connection, view generation and request ID. A return from A to B to A cannot revive the first A's reply. Identity counters fail closed on exhaustion. The compatible `begin_view` convenience installs or renews the display generation of an owned frozen lease without resetting its deadline. Expired inspection does not acquire another view.
