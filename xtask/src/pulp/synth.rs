@@ -88,6 +88,95 @@ pub(crate) struct Options {
     /// How many variants run at the same time.
     pub jobs: usize,
     pub dry: bool,
+    /// Stop after this step (a path of `STEPS`); the netlist is then not read.
+    pub to: Option<String>,
+    /// Capture a Tracy trace of each step (`bench corpus profile`).
+    pub profile: Option<Profile>,
+}
+
+/// A Tracy capture of each step.
+pub(crate) struct Profile {
+    /// The folder of `bin/tracy-capture` (`SC_TRACY_TOOLS`).
+    pub tools: PathBuf,
+    /// The `sc` built with the `tracy` feature.
+    pub sc: PathBuf,
+}
+
+/// The memory limit of a capture, in percent of the physical memory (`tracy-capture -m`).
+const CAPTURE_MEMORY_PERCENT: u32 = 10;
+
+/// Seconds `sc` waits for the capture to connect before its first span (`SC_TRACY_WAIT`).
+const CONNECT_WAIT_S: u64 = 10;
+
+/// A free TCP port on the loopback interface.
+fn free_port() -> Result<u16> {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).context("no free port")?;
+    Ok(l.local_addr()?.port())
+}
+
+/// A running `tracy-capture` and the port it listens to.
+struct Capture {
+    child: std::process::Child,
+    port: u16,
+    log: PathBuf,
+}
+
+/// Starts `tracy-capture` on a port of its own, writing `trace`. The client of the step gets the
+/// same port (`envs`) and connects to this capture only; the capture ends when the client does.
+fn start_capture(p: &Profile, trace: &Path, log: &Path) -> Result<Capture> {
+    let port = free_port()?;
+    let out = std::fs::File::create(log)?;
+    let child = Command::new(p.tools.join("bin/tracy-capture"))
+        .args(["-f", "-a", "127.0.0.1", "-p"])
+        .arg(port.to_string())
+        .arg("-m")
+        .arg(CAPTURE_MEMORY_PERCENT.to_string())
+        .arg("-o")
+        .arg(trace)
+        .stdout(out.try_clone()?)
+        .stderr(out)
+        .spawn()
+        .context("cannot start tracy-capture")?;
+    Ok(Capture {
+        child,
+        port,
+        log: log.to_path_buf(),
+    })
+}
+
+/// The environment of the client of a step that a capture on `port` serves.
+fn client_env(port: u16) -> Vec<(String, String)> {
+    vec![
+        ("TRACY_PORT".to_owned(), port.to_string()),
+        ("TRACY_ONLY_LOCALHOST".to_owned(), "1".to_owned()),
+        // Loopback only would listen on `::1`, and the capture connects to `127.0.0.1`.
+        ("TRACY_ONLY_IPV4".to_owned(), "1".to_owned()),
+        ("SC_TRACY_WAIT".to_owned(), CONNECT_WAIT_S.to_string()),
+    ]
+}
+
+/// Whether the capture printed that a client connected (`Timer resolution` follows the
+/// connection).
+fn connected(log: &str) -> bool {
+    log.contains("Timer resolution")
+}
+
+/// Ends a capture after its step. A capture that connected is given `secs` to save the trace;
+/// one that never connected is stopped after a few seconds. Only our own child is stopped.
+/// Returns whether a trace was recorded.
+fn finish_capture(mut c: Capture, secs: u64) -> bool {
+    let log = || std::fs::read_to_string(&c.log).unwrap_or_default();
+    let secs = if connected(&log()) { secs } else { 3 };
+    for _ in 0..secs * 10 {
+        if matches!(c.child.try_wait(), Ok(Some(_))) {
+            return connected(&log());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let seen = connected(&log());
+    let _ = c.child.kill();
+    let _ = c.child.wait();
+    seen
 }
 
 /// One step of one variant.
@@ -385,6 +474,7 @@ fn measure(
     cap_kib: u64,
     tag: &str,
     argv: &[String],
+    envs: &[(String, String)],
 ) -> Result<(Measured, String)> {
     let log = work.join(format!("{tag}.log"));
     let out = work.join(format!("{tag}.measure.json"));
@@ -401,6 +491,7 @@ fn measure(
         .arg(&out)
         .arg("--")
         .args(argv)
+        .envs(envs.iter().map(|(k, v)| (k, v)))
         .current_dir(work)
         .status()
         .context("cannot start `bench corpus measure`")?;
@@ -486,7 +577,33 @@ fn run_steps(
             return (steps, Some(fail));
         };
         let argv = step_argv(env.sc, i, sets);
-        let (got, log) = match measure(env.exe, work, (wall_left, cpu_left), cap_kib, step, &argv) {
+        let capture = env.o.profile.as_ref().and_then(|p| {
+            start_capture(
+                p,
+                &work.join(format!("{step}.tracy")),
+                &work.join(format!("{step}.capture.log")),
+            )
+            .map_err(|e| println!("{}: {e:#}", v.id))
+            .ok()
+        });
+        let envs = capture
+            .as_ref()
+            .map_or_else(Vec::new, |c| client_env(c.port));
+        let measured = measure(
+            env.exe,
+            work,
+            (wall_left, cpu_left),
+            cap_kib,
+            step,
+            &argv,
+            &envs,
+        );
+        if let Some(c) = capture
+            && !finish_capture(c, 600)
+        {
+            println!("{}: {step}: the capture saw no client; no trace", v.id);
+        }
+        let (got, log) = match measured {
             Ok(r) => r,
             Err(e) => {
                 let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
@@ -535,6 +652,9 @@ fn run_steps(
         if status != Status::Ok {
             return (steps, Some(((*step).to_owned(), status, first_error, code)));
         }
+        if env.o.to.as_deref() == Some(*step) {
+            break;
+        }
     }
     (steps, None)
 }
@@ -578,7 +698,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok((_, sets)) => {
             let (mut steps, failed) = run_steps(env, v, &work, &sets);
-            if failed.is_some() {
+            if failed.is_some() || env.o.to.is_some() {
                 (steps, failed, None)
             } else {
                 match netlist_totals(env, &work) {
@@ -675,7 +795,8 @@ fn run_parallel<T: Send>(
     clippy::disallowed_methods,
     reason = "the sweep id is the UTC start time"
 )]
-pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+/// Runs the sweep and returns the folder of its logs.
+pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     if generate(&pkg)? != m {
@@ -698,8 +819,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?
         .dont_use
         .clone();
-    let sc = crate::ref_designs::sc_binary(root)?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let plain_sc = crate::ref_designs::sc_binary(root)?;
+    let sclib = crate::ref_designs::build_sclib(root, &hd, &plain_sc)?;
+    let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
     let areas = liberty_areas(&std::fs::read_to_string(
         hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
     )?);
@@ -774,7 +896,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             path.strip_prefix(root).unwrap_or(&path).display()
         );
     }
-    Ok(())
+    Ok(logs)
 }
 
 #[cfg(test)]
@@ -1049,6 +1171,8 @@ mod tests {
             mem_cap_mib: Some(1024),
             jobs: 2,
             dry: true,
+            to: None,
+            profile: None,
         };
         let areas = BTreeMap::new();
         let env = Env {

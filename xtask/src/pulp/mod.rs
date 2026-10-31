@@ -9,6 +9,7 @@ mod elaborate;
 pub(crate) mod filelist;
 pub(crate) mod manifest;
 pub(crate) mod proctree;
+mod profile;
 pub(crate) mod results;
 pub(crate) mod slang_args;
 mod synth;
@@ -89,6 +90,28 @@ pub enum Action {
         /// Print the summary but write no result file.
         #[arg(long)]
         dry: bool,
+    },
+    /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
+    /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
+    /// 0.14.1 tools (`SC_TRACY_TOOLS`, `nix develop .#synth`). Writes `<step>.tracy`, the CSV
+    /// exports and the logs to the folder it prints, and prints the top zones by total and by
+    /// self time of each step with the CPU time and peak memory of the step. The ABC and slang
+    /// workers are other processes: they are in the CPU time and memory, not in the zones.
+    Profile {
+        /// The variant (`design.variant`).
+        #[arg(long = "variant", value_name = "ID")]
+        variant: String,
+        /// The last step to run: `load`, `read`, `elaborate`, `lower`, `opt`, `constraints`,
+        /// `map`, `ties`, `check` or `verilog`.
+        #[arg(long, value_name = "STEP", default_value = "opt")]
+        to: String,
+        /// The CPU time limit of the run, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
+        cpu_limit: u64,
+        /// Also record every allocation (the Tracy memory profile, `sc-cli` feature
+        /// `tracy-alloc`). Costly; off by default.
+        #[arg(long)]
+        alloc: bool,
     },
     /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
     /// JSON. Runs in its own process because the child rusage covers every child it reaped.
@@ -171,8 +194,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 mem_cap_mib: mem_cap.map(|g| g * 1024),
                 jobs: *jobs,
                 dry: *dry,
+                to: None,
+                profile: None,
             },
-        ),
+        )
+        .map(|_| ()),
+        Action::Profile {
+            variant,
+            to,
+            cpu_limit,
+            alloc,
+        } => profile::run(root, variant, to, *cpu_limit, *alloc),
         Action::ElaborateOne {
             variant,
             out,

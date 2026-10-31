@@ -147,7 +147,20 @@ pub fn init_subscriber_with(
 #[cfg(feature = "tracy")]
 pub fn init_tracy() {
     let _ = init_subscriber(None, None, true);
+    if let Some(secs) = std::env::var(TRACY_WAIT_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        && !tracy::wait_connected(std::time::Duration::from_secs(secs))
+    {
+        eprintln!("note: no Tracy client connected within {secs} s; going on without a trace");
+    }
 }
+
+/// The environment variable with the seconds `init_tracy` waits for a Tracy viewer or capture
+/// to connect. The Tracy layer records nothing until a client connects, so a short run needs the
+/// capture connected before its first span. Unset in normal runs; `bench corpus profile` sets
+/// it. After the time the run goes on without a trace (a note on stderr).
+pub const TRACY_WAIT_ENV: &str = "SC_TRACY_WAIT";
 
 #[cfg(test)]
 mod tests {
@@ -305,6 +318,15 @@ mod tests {
         init_tracy();
         init_tracy();
     }
+
+    #[cfg(feature = "tracy")]
+    #[test]
+    fn waiting_without_a_client_ends_at_the_limit() {
+        assert!(!tracy::wait_connected(std::time::Duration::from_millis(
+            100
+        )));
+        assert!(!tracy::wait_connected(std::time::Duration::ZERO));
+    }
 }
 
 /// The Tracy side: dynamic zone names for steps and phases, zone text for the other fields,
@@ -324,6 +346,22 @@ pub mod tracy {
     /// The global allocator of the memory profile (`sc-cli` feature `tracy-alloc`): the system allocator with a Tracy memory
     /// profile and no call stack (a call stack on every allocation is costly).
     pub type ProfiledSystem = tracing_tracy::client::ProfiledAllocator<std::alloc::System>;
+
+    /// Waits until a Tracy client is connected, at most `limit`. Returns whether it is.
+    #[must_use]
+    pub fn wait_connected(limit: std::time::Duration) -> bool {
+        let _ = Client::start();
+        // Counted in polls, not read from a clock: the wait never reaches a result.
+        let poll = std::time::Duration::from_millis(20);
+        let polls = limit.as_millis() / poll.as_millis();
+        for _ in 0..polls {
+            if Client::is_connected() {
+                return true;
+            }
+            std::thread::sleep(poll);
+        }
+        Client::is_connected()
+    }
 
     /// The profiled allocator for `#[global_allocator]`.
     #[must_use]
