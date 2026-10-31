@@ -90,6 +90,14 @@ impl Input {
     }
 }
 
+fn ordinary_capture_ready(inputs: &[Input], input_frame: usize, viewport_settled: bool) -> bool {
+    inputs
+        .iter()
+        .map(Input::frame)
+        .max()
+        .is_none_or(|last| input_frame > last && viewport_settled)
+}
+
 type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
 type ServiceCompletion = Arc<Mutex<Option<sc_ui::LocalExitObserver>>>;
 fn review_outcome(outcome: &Outcome) -> Result<(), String> {
@@ -201,6 +209,27 @@ fn inspect_paint(
 #[cfg(test)]
 mod image_tests {
     use super::*;
+    #[test]
+    fn scripted_capture_waits_for_last_input_and_settled_viewport() {
+        let inputs: Vec<Input> = serde_json::from_str(
+            r#"[{"type":"scroll","frame":0,"x":633.9408,"y":304.2686,"delta_y":1700},{"type":"press","frame":16,"x":633.9408,"y":304.2686},{"type":"release","frame":17,"x":633.9408,"y":304.2686}]"#,
+        )
+        .unwrap();
+        assert!(ordinary_capture_ready(&[], 0, false));
+        assert!(ordinary_capture_ready(&[], 0, true));
+        for dispatched in [0, 1, 16, 17] {
+            assert!(
+                !ordinary_capture_ready(&inputs, dispatched, true),
+                "capture accepted an undispatched frame17 release at input_frame={dispatched}"
+            );
+        }
+        assert!(
+            !ordinary_capture_ready(&inputs, 18, false),
+            "capture accepted the magnified overview while the zoom tile was unsettled"
+        );
+        assert!(ordinary_capture_ready(&inputs, 18, true));
+        assert!(ordinary_capture_ready(&inputs, 60, true));
+    }
     #[test]
     fn native_review_dispatch_accepts_click_slot_and_preserves_legacy_arguments() {
         let mut args = vec![
@@ -429,6 +458,15 @@ impl eframe::App for Review {
         let transient =
             matches!(&self.probe,Some(CaptureProbe::Console(probe)) if probe.transient());
         if ready
+            && (self.probe.is_some()
+                || !self.local
+                || ordinary_capture_ready(
+                    &self.inputs,
+                    self.input_frame,
+                    self.app
+                        .local_for_review()
+                        .is_some_and(|session| session.review_view_settled()),
+                ))
             && self.ready_frames
                 >= if transient {
                     1
@@ -455,6 +493,7 @@ impl eframe::App for Review {
                 source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
                 source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());
                 source["displayed"]["status"] = serde_json::json!(local.status);
+                source["displayed"]["viewport"] = serde_json::json!({"settled":local.review_view_settled(),"scale":local.viewport.scale(),"canvas":local.canvas,"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"records":local.scene.as_ref().map(|scene|scene.records().len()),"metadata":local.scene.as_ref().map(sc_render::Scene::metadata)});
                 source["displayed"]["scope"] = serde_json::json!(local.review_view().map(|(view,request)|serde_json::json!({"connection":view.connection,"lease":view.lease,"generation":view.generation,"key":view.key,"scene_request":request})));
                 source["displayed"]["logical_connections_visible"] = serde_json::json!(
                     local
@@ -562,7 +601,7 @@ impl eframe::App for Review {
                     _ => serde_json::Value::Null,
                 };
                 let open_error = self.app.local_error().map(str::to_owned);
-                let local=self.app.local_for_review().map(|local|serde_json::json!({"ready":local.ready(),"status":local.status,"disconnected":local.disconnected,"displayed":local.displayed_key(),"observed":local.observed_status(),"selected":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"full_bounds":local.inspection.full_bounds,"rows":local.inspection.rows.as_ref().map(|page|page.data.iter().take(16).collect::<Vec<_>>())}));
+                let local=self.app.local_for_review().map(|local|serde_json::json!({"ready":local.ready(),"settled":local.review_view_settled(),"scale":local.viewport.scale(),"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"status":local.status,"disconnected":local.disconnected,"displayed":local.displayed_key(),"observed":local.observed_status(),"selected":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"full_bounds":local.inspection.full_bounds,"rows":local.inspection.rows.as_ref().map(|page|page.data.iter().take(16).collect::<Vec<_>>())}));
                 let failure = serde_json::json!({"error":error,"probe":probe,"open_error":open_error,"local":local,"viewport":ctx.content_rect()});
                 if let Ok(file) = File::create(self.path.with_extension("failure.json")) {
                     let _ = serde_json::to_writer_pretty(file, &failure);
