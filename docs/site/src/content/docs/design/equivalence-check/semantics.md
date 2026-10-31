@@ -3,12 +3,12 @@ title: Semantics
 description: Which reading of SystemVerilog the equivalence verdict uses, rule by rule with its IEEE clause, where it departs from IEEE 1800 simulation, and the mutation controls that show each rule can fail.
 ---
 
-The verdict of the equivalence check is a statement about one reading of SystemVerilog. This page states it. The reading is the synthesis reading of IEEE 1364.1-2002 clause 5.5 [@ieee1364-1-2002, p. 13] with the operators of IEEE 1800-2023 [@ieee1800-2023]. The standards leave the model no free choice: where a rule below names a clause, the model implements that clause, and where it departs from IEEE 1800 simulation the deviation table says so and gives the reason.
+The verdict of the equivalence check is a statement about one reading of SystemVerilog. This page states it. The reading is the synthesis reading of IEEE 1364.1-2002 clause 5.5 [@ieee1364-1-2002, p. 13] with the operators of IEEE 1800-2023 [@ieee1800-2023]. Where a rule below names a clause, the model implements that clause. Where the standards leave the meaning of an unknown value open (an unknown `if` condition or `case` selector bit), the rule is the checker's own, and the deviation table says where it departs from IEEE 1800 simulation.
 
 ## Values
 
 - A run-time value is 0, 1 or x on two rails: a value rail and an x rail per bit. There is no z rail.
-- x on the right side of an assignment is a don't care [@ieee1364-1-2002, p. 13]. An unknown bit is a 0 or a 1 that the design does not fix.
+- x on the right side of an assignment is a don't care [@ieee1364-1-2002, p. 13]. An unknown bit of a condition or selector is treated as a 0 or a 1 that the design does not fix; this is the rule of the checker, not text of either standard.
 - A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
 - `===` and `!==` are `==` and `!=`, because a run-time value is never a real x.
 - A wildcard is a constant per-label mask: the labels of `casez`, `casex` and `case inside`, and the constant right operand of `==?` and `!=?`. A constant x or z in a label bit that no wildcard covers is refused with `EQV0311`. An x bit of the selector is never a wildcard.
@@ -23,21 +23,21 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 
 | Rule | Reading | Clause |
 |---|---|---|
-| Bitwise `~ & \| ^ ~^` | The tables of IEEE 1800 on 0, 1, x: a definite 0 makes `&` 0, a definite 1 makes `\|` 1. | 11.4.8, Tables 11-13 to 11-17 |
-| Reductions | The same tables folded over the bits. | 11.4.9 |
-| Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. | 11.4.7 |
-| Equality `== !=` | x if the operands differ in no defined bit and some bit is x; 0 or 1 when a defined bit decides. | 11.4.5 |
-| `===` `!==` | As `==` and `!=`. | 1364.1 clause 5.5 |
-| `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 |
-| `+ - * / %`, unary `-` | Any x operand bit gives x in every result bit. A division or modulus by zero gives x in every bit. | 11.4.3 |
-| `< <= > >=` | x when any operand bit is x. Signed operators read two's complement. | 11.4.4, 11.8.1 |
-| Shifts | A shift amount with an x bit gives x in every bit. | 11.4.10 |
-| `?:` | An x condition merges the two arms: a bit is defined only where both agree. | 11.4.11, Table 11-20 |
-| Concatenation, replication, extension | Bits keep their value and their x. | 11.4.12, 11.6 |
-| Bit and part select | A constant select keeps the bits. An x index, and every bit outside the value, read x. | 11.5.1 |
-| `if` | An x condition merges the two branches like `?:`. | 12.4 and 1364.1 clause 5.5 |
-| `case`, `casez`, `casex`, `case inside` | One n-way select. With a defined selector and labels the first matching item wins. An x bit of the selector, or of a label bit no wildcard covers, is an unknown 0 or 1. The result merges the items that some value of the unknown bits takes, and the default only if some value matches no label. An item hidden by an earlier label that surely matches is never taken. | 12.5, 1364.1 B.8 and B.9 |
-| `unique`, `priority` | The same merge as the plain form. | 12.4.2 |
+| Bitwise `~ & \| ^ ~^` | The tables of IEEE 1800 on 0, 1, x: a definite 0 makes `&` 0, a definite 1 makes `\|` 1. | 11.4.8, Tables 11-11 to 11-15 [@ieee1800-2023, p. 281] |
+| Reductions | The same tables folded over the bits. | 11.4.9 [@ieee1800-2023, p. 283] |
+| Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. | 11.4.7 [@ieee1800-2023, p. 280] |
+| Equality `== !=` | x if the operands differ in no defined bit and some bit is x; 0 or 1 when a defined bit decides. | 11.4.5 [@ieee1800-2023, p. 279] |
+| `===` `!==` | As `==` and `!=`. | Synthesis reading: a run-time value is never a real x |
+| `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 [@ieee1800-2023, p. 280]; constant patterns, 1364.1 clause 5.5 [@ieee1364-1-2002, p. 13] |
+| `+ - * / %`, unary `-` | Any x operand bit gives x in every result bit. A division or modulus by zero gives x in every bit. | 11.4.3 [@ieee1800-2023, p. 275] |
+| `< <= > >=` | x when any operand bit is x. Signed operators read two's complement. | 11.4.4 [@ieee1800-2023, p. 278], 11.8.1 |
+| Shifts | A shift amount with an x bit gives x in every bit. | 11.4.10 [@ieee1800-2023, p. 284] |
+| `?:` | An x condition merges the two arms: a bit is defined only where both agree. | 11.4.11, Table 11-20 [@ieee1800-2023, p. 285] |
+| Concatenation, replication, extension | Bits keep their value and their x. | 11.4.12 [@ieee1800-2023, p. 286], 11.6 |
+| Bit and part select | A constant select keeps the bits. An x index, and every bit outside the value, read x. | 11.5.1 [@ieee1800-2023, p. 295] |
+| `if` | An x condition merges the two branches like `?:`. | Checker rule; simulation is 12.4 [@ieee1800-2023, p. 315] |
+| `case`, `casez`, `casex`, `case inside` | One n-way select. With a defined selector and labels the first matching item wins. An x bit of the selector, or of a label bit no wildcard covers, is an unknown 0 or 1. The result merges the items that some value of the unknown bits takes, and the default only if some value matches no label. An item hidden by an earlier label that surely matches is never taken. | Label wildcards: 1364.1 clause 5.5 [@ieee1364-1-2002, p. 13]. Simulation: 12.5 [@ieee1800-2023, p. 320], 12.5.1 (p. 322), 12.5.4 for `case inside` (p. 324) |
+| `unique`, `priority` | The same merge as the plain form. | Checker rule; 12.4.2 and 12.5.3 [@ieee1800-2023, pp. 317, 323] |
 
 A select with wildcard labels decides labels that cannot overlap without enumeration. A group of labels that may overlap enumerates the possibly-x selector bits it tests, at most 12; a larger group is refused with `EQV0313`.
 
@@ -58,9 +58,9 @@ The model has one clock and one edge, or none. One step is one cycle.
 
 | Construct | IEEE 1800 simulation | The model | Reason |
 |---|---|---|---|
-| `if` on an x condition | Takes the else branch (12.4). | Merges both branches. | Synthesis does not know which way an unknown bit goes; 1364.1 clause 5.5 reads x as an unknown 0 or 1. |
-| `case`, `casez`, `casex`, `case inside` on an x selector bit | The x bit matches no label under `===`, so the default or no item (12.5). | Merges the items some value of the bit can take. | The same reading; the default is merged only when some value matches no label. |
-| `casez` and `casex` wildcards | A z (`casez`) or x and z (`casex`) in the selector or in the label is a wildcard (12.5.1). | Only constant label bits are wildcards, as a per-label mask. An x bit of the selector is an unknown value. | The synthesised select tests the label masks; 1364.1 B.8 and B.9. |
+| `if` on an x condition | Takes the else branch (12.4). | Merges both branches. | Hardware has no x: the condition is a 0 or a 1 that the design does not fix, so the result must hold for both. The simulation rule is a pessimism about the unknown that synthesis does not share. |
+| `case`, `casez`, `casex`, `case inside` on an x selector bit | The x bit matches no label under `===`, so the default or no item (12.5). | Merges the items some value of the bit can take. | The same reading as `if`; the default is merged only when some value matches no label. |
+| `casez` and `casex` wildcards | A z (`casez`) or x and z (`casex`) in the selector or in the label is a wildcard (12.5.1). | Only constant label bits are wildcards, as a per-label mask. An x bit of the selector is an unknown value. | The synthesised select tests the label masks (1364.1 clause 5.5 allows x, z and `?` in the case items of `casex` and `casez`), while a wildcard in the selector is a source of simulation and synthesis mismatch (1364.1 annex B.8 and B.9 [@ieee1364-1-2002, p. 98]). |
 | x or z in a label bit of a plain `case` | Matches by case equality. | Refused with `EQV0311`. | A synthesis tool cannot realise a match against x or z. |
 | z | A fourth value that operators propagate. | Refused except from a three-state driver. | No z rail: a z in logic is not a synthesisable meaning. |
 | `===` and `!==` | Compare x and z as values. | `==` and `!=`. | A run-time value is never a real x. |
@@ -73,7 +73,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 
 With the feature `mutation-controls`, `Rules::mutated(m)` makes the exact rules with one seeded fault. The feature is enabled only through dev-dependency edges; `cargo xtask layers` fails for a normal or build edge, or a feature that forwards it. Each rule check of `sc-equiv-model` runs with `Rules::exact()` in its named test and with every mutated rule set in `tests/mutations.rs`; every mutation must make at least one check fail, and the table says which.
 
-Every mutation is in exactly one of two lists. A model-level mutation is a fault of the blasters or the sequential encoder, caught by the check named below. A mapping-level mutation is a fault of the RTL mapping, caught by a named test of `sc-equiv-rtl`.
+Every mutation is in exactly one of two lists. A model-level mutation is a fault of the blasters or the sequential encoder, caught by the check named below. A mapping-level mutation is a fault of the RTL mapping; the model checks do not run it.
 
 | Mutation | Fault | Check that fails |
 |---|---|---|
@@ -91,4 +91,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |
-| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | `mutation_unique_violation_keeps_old_is_caught` |
+| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level, not run by the model checks |
