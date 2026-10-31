@@ -19,7 +19,7 @@
 //!
 //! A register is matched by function. The next-state function of each library flop is split
 //! into its synchronous part (data, enable, synchronous set or reset and their priority:
-//! [`SyncFn`]) and its asynchronous part (clear and preset). A register has a synchronous view
+//! `SyncFn`) and its asynchronous part (clear and preset). A register has a synchronous view
 //! (its data, enable and synchronous control) and, when its synchronous control is `x & en`, a
 //! second view in which `x` acts under the enable; its asynchronous control is the
 //! asynchronous view. Every view is tried against every flop whose asynchronous part fits,
