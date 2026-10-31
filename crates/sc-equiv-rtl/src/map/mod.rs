@@ -3,6 +3,7 @@
 
 pub mod array;
 pub mod cells;
+pub mod constant;
 pub mod expr;
 pub mod hier;
 pub mod iface;
