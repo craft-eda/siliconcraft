@@ -9,7 +9,8 @@
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::many_single_char_names,
-    reason = "a cut has at most six leaves, a module has fewer than MAX_NODES nodes, and a, b, i, j, k are cuts, cursors and the leaf limit of a merge"
+    clippy::expect_used,
+    reason = "a cut has at most six leaves, a module has fewer than MAX_NODES nodes, and a, b, i, j, k are cuts, cursors and the leaf limit of a merge, and every node a lookup asks for is in the sorted ID list that was built from the same module"
 )]
 
 use std::collections::BTreeMap;
@@ -91,9 +92,16 @@ fn row_mask(k: usize) -> u64 {
 }
 
 /// The cuts of the logic nodes of one module.
+///
+/// The tables are indexed by a dense local index: the position of a node in `ids`, the
+/// ascending IDs of the nodes that the module and its cuts know. A module costs memory in
+/// proportion to its own size, not to the size of the design.
 #[derive(Clone, Debug)]
 pub struct Cuts {
-    /// Slot of a node, or `NO_SLOT`.
+    /// The IDs of the known nodes, ascending: the nodes of the module, the constant and every
+    /// node that a consumer or a cut reads.
+    ids: Vec<u32>,
+    /// Slot of a node (by local index), or `NO_SLOT`.
     slot: Vec<u32>,
     sets: Vec<Vec<Cut>>,
     /// The area flow of the best cut of a node; zero for a cut point.
@@ -105,12 +113,25 @@ pub struct Cuts {
 const NO_SLOT: u32 = u32::MAX;
 
 impl Cuts {
+    /// The local index of `n`, or `None` when the cuts do not know it.
+    #[must_use]
+    pub fn index(&self, n: NodeId) -> Option<usize> {
+        self.ids.binary_search(&n.raw()).ok()
+    }
+
+    /// The nodes that the cuts know, ascending: the local index `i` of [`Cuts::index`] is the
+    /// position in this list.
+    #[must_use]
+    pub fn known(&self) -> &[u32] {
+        &self.ids
+    }
+
     /// The cuts of node `n`: the ranked cuts first, the trivial cut `{n}` last. A cut point
     /// has the trivial cut only. A node that is not in the module has no cuts.
     #[must_use]
     pub fn of(&self, n: NodeId) -> &[Cut] {
-        match self.slot.get(n.raw() as usize) {
-            Some(&s) if s != NO_SLOT => &self.sets[s as usize],
+        match self.index(n).map(|i| self.slot[i]) {
+            Some(s) if s != NO_SLOT => &self.sets[s as usize],
             _ => &[],
         }
     }
@@ -125,26 +146,22 @@ impl Cuts {
     /// The area flow of the best cut of `n`, zero for a cut point or an unknown node.
     #[must_use]
     pub fn flow(&self, n: NodeId) -> f64 {
-        self.flow.get(n.raw() as usize).copied().unwrap_or(0.0)
+        self.index(n).map_or(0.0, |i| self.flow[i])
     }
 
     /// The uses of `n` that the area flow divides by: fanins of logic nodes and every other
     /// consumer of a literal in the module, at least 1.
     #[must_use]
     pub fn fanout(&self, n: NodeId) -> u32 {
-        self.fanout
-            .get(n.raw() as usize)
-            .copied()
-            .unwrap_or(1)
-            .max(1)
+        self.index(n).map_or(1, |i| self.fanout[i]).max(1)
     }
 
     /// The nodes that have cuts, ascending.
     #[must_use]
     pub fn nodes(&self) -> Vec<NodeId> {
-        (0..self.slot.len())
+        (0..self.ids.len())
             .filter(|&i| self.slot[i] != NO_SLOT)
-            .map(|i| NodeId::new(i as u32))
+            .map(|i| NodeId::new(self.ids[i]))
             .collect()
     }
 
@@ -202,13 +219,27 @@ impl Price for Priced<'_> {
 /// clamped to 2 to 6 and `keep` to at least 1.
 #[must_use]
 pub fn enumerate(ir: &BitIr, m: BModuleId, k: u8, keep: u16) -> Cuts {
-    run(ir, m, k, keep, &mut Unit)
+    run(ir, m, &ir.nodes_of(m), k, keep, &mut Unit)
 }
 
 /// As [`enumerate`], with each cut priced at the smallest cell that implements its function
 /// (a function with no cell at the price of `k - 1` of the larger two-input gate).
 #[must_use]
 pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchLib) -> Cuts {
+    enumerate_priced_nodes(ir, m, &ir.nodes_of(m), k, keep, lib)
+}
+
+/// As [`enumerate_priced`], with the nodes of `m` given (`ir.nodes_of(m)`, ascending), so that a
+/// caller that maps many modules lists the nodes of all of them in one pass over the design.
+#[must_use]
+pub fn enumerate_priced_nodes(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    lib: &MatchLib,
+) -> Cuts {
     let est = lib.estimate();
     let gate = est
         .and2_um2
@@ -218,6 +249,7 @@ pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchL
     run(
         ir,
         m,
+        nodes,
         k,
         keep,
         &mut Priced {
@@ -270,46 +302,55 @@ impl CutMatcher {
     }
 }
 
-fn run(ir: &BitIr, m: BModuleId, k: u8, keep: u16, price: &mut dyn Price) -> Cuts {
+fn run(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    price: &mut dyn Price,
+) -> Cuts {
     let k = usize::from(k.clamp(2, MAX_LEAVES as u8));
     let keep = usize::from(keep.max(1));
-    let n_nodes = ir.node_count() as usize;
-    let nodes = ir.nodes_of(m);
-    let fanout = fanouts(ir, m, &nodes, n_nodes);
+    let (ids, fanout) = fanouts(ir, m, nodes);
+    let n_ids = ids.len();
+    let at = |n: NodeId| ids.binary_search(&n.raw()).expect("a known node");
     let mut cuts = Cuts {
-        slot: vec![NO_SLOT; n_nodes],
+        ids: ids.clone(),
+        slot: vec![NO_SLOT; n_ids],
         sets: Vec::new(),
-        flow: vec![0.0; n_nodes],
-        fanout: Vec::new(),
+        flow: vec![0.0; n_ids],
+        fanout,
     };
-    // 0 = new, 1 = on the stack, 2 = done.
-    let mut state = vec![0u8; n_nodes];
-    for &root in &nodes {
+    // 0 = new, 1 = on the stack, 2 = done; by local index.
+    let mut state = vec![0u8; n_ids];
+    for &root in nodes {
         if is_cut_point(ir, root) {
-            give_trivial(&mut cuts, root);
-            state[root.raw() as usize] = 2;
+            give_trivial(&mut cuts, at(root), root);
+            state[at(root)] = 2;
         }
     }
-    for &root in &nodes {
-        if state[root.raw() as usize] != 0 {
+    for &root in nodes {
+        if state[at(root)] != 0 {
             continue;
         }
         let mut stack = vec![root];
-        state[root.raw() as usize] = 1;
+        state[at(root)] = 1;
         while let Some(&n) = stack.last() {
             let mut pending = false;
             for f in ir.fanins(n) {
                 let c = f.node();
-                if c.raw() as usize >= n_nodes || state[c.raw() as usize] != 0 {
+                let ci = at(c);
+                if state[ci] != 0 {
                     continue;
                 }
                 if c.raw() == 0 || ir.node_module(c) != Some(m) || is_cut_point(ir, c) {
                     // A constant or a node outside the module is a leaf.
-                    give_trivial(&mut cuts, c);
-                    state[c.raw() as usize] = 2;
+                    give_trivial(&mut cuts, ci, c);
+                    state[ci] = 2;
                     continue;
                 }
-                state[c.raw() as usize] = 1;
+                state[ci] = 1;
                 stack.push(c);
                 pending = true;
             }
@@ -317,16 +358,14 @@ fn run(ir: &BitIr, m: BModuleId, k: u8, keep: u16, price: &mut dyn Price) -> Cut
                 continue;
             }
             stack.pop();
-            node_cuts(ir, n, k, keep, &fanout, price, &mut cuts);
-            state[n.raw() as usize] = 2;
+            node_cuts(ir, n, at(n), k, keep, price, &mut cuts);
+            state[at(n)] = 2;
         }
     }
-    cuts.fanout = fanout;
     cuts
 }
 
-fn give_trivial(cuts: &mut Cuts, n: NodeId) {
-    let i = n.raw() as usize;
+fn give_trivial(cuts: &mut Cuts, i: usize, n: NodeId) {
     if cuts.slot[i] != NO_SLOT {
         return;
     }
@@ -339,15 +378,12 @@ fn give_trivial(cuts: &mut Cuts, n: NodeId) {
     }]);
 }
 
-/// The number of uses of each node: fanins of logic nodes and every other consumer of a
-/// literal in the module. At least one, for the area-flow division.
-fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId], n: usize) -> Vec<u32> {
-    let mut fo = vec![0u32; n];
-    let mut use_lit = |l: Lit| {
-        if let Some(c) = fo.get_mut(l.node().raw() as usize) {
-            *c += 1;
-        }
-    };
+/// The known nodes of a module, ascending (its own nodes, the constant and every node that a
+/// consumer reads), and the number of uses of each: fanins of logic nodes and every other
+/// consumer of a literal in the module. At least one, for the area-flow division.
+fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId]) -> (Vec<u32>, Vec<u32>) {
+    let mut used: Vec<u32> = Vec::new();
+    let mut use_lit = |l: Lit| used.push(l.node().raw());
     for &x in nodes {
         if matches!(ir.node_kind(x), NodeKind::And | NodeKind::Xor) {
             ir.fanins(x).into_iter().for_each(&mut use_lit);
@@ -378,10 +414,21 @@ fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId], n: usize) -> Vec<u32> {
         use_lit(ir.tri_en(t));
         use_lit(ir.tri_data(t));
     }
+    let mut ids: Vec<u32> = nodes.iter().map(|n| n.raw()).collect();
+    ids.push(0);
+    ids.extend_from_slice(&used);
+    ids.sort_unstable();
+    ids.dedup();
+    let mut fo = vec![0u32; ids.len()];
+    for u in used {
+        if let Ok(i) = ids.binary_search(&u) {
+            fo[i] += 1;
+        }
+    }
     for c in &mut fo {
         *c = (*c).max(1);
     }
-    fo
+    (ids, fo)
 }
 
 /// The ranking: area flow, then leaf count, then leaf IDs.
@@ -400,9 +447,9 @@ fn rank(a: &Cut, b: &Cut) -> std::cmp::Ordering {
 fn node_cuts(
     ir: &BitIr,
     n: NodeId,
+    ni: usize,
     k: usize,
     keep: usize,
-    fanout: &[u32],
     price: &mut dyn Price,
     cuts: &mut Cuts,
 ) {
@@ -446,7 +493,7 @@ fn node_cuts(
         let spread: f64 = c
             .leaves()
             .iter()
-            .map(|l| cuts.flow(*l) / f64::from(fanout[l.raw() as usize]))
+            .map(|l| cuts.flow(*l) / f64::from(cuts.fanout(*l)))
             .sum();
         c.flow = price.area(c.tt, usize::from(c.len)) + spread;
     }
@@ -467,10 +514,9 @@ fn node_cuts(
         cand.sort_by(rank);
     }
     cand.truncate(keep);
-    let i = n.raw() as usize;
-    cuts.flow[i] = cand.first().map_or(0.0, |c| c.flow);
+    cuts.flow[ni] = cand.first().map_or(0.0, |c| c.flow);
     cand.push(Cut::new(&[n], 0b10));
-    cuts.slot[i] = cuts.sets.len() as u32;
+    cuts.slot[ni] = cuts.sets.len() as u32;
     cuts.sets.push(cand);
 }
 

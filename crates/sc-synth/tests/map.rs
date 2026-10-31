@@ -19,8 +19,8 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
-    SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513,
+    SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510,
+    SYN0511, SYN0512, SYN0513,
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
@@ -547,12 +547,152 @@ fn two_ports_one_flop() -> BitIr {
     ir
 }
 
+/// Many modules of different sizes, each with its own flop and logic, all instantiated by `top`.
+fn many_modules() -> BitIr {
+    let mut ir = BitIr::new();
+    let mut leaves = Vec::new();
+    for k in 0..24u32 {
+        let m = ir.add_module(&format!("m{k}"));
+        leaves.push((m, k % 7 + 3));
+        let clk = input(&mut ir, m, "clk", 0);
+        let ins: Vec<Lit> = (0..k % 7 + 2).map(|i| input(&mut ir, m, "a", i)).collect();
+        let mut acc = ins[0];
+        for (i, &x) in ins.iter().enumerate().skip(1) {
+            acc = if (i + k as usize).is_multiple_of(2) {
+                ir.and(m, acc, x, None).unwrap()
+            } else {
+                ir.and(m, acc.not(), x.not(), None).unwrap()
+            };
+        }
+        let q = dff(&mut ir, m, clk, acc, "q");
+        ir.add_output(m, "o", 0, q).unwrap();
+        ir.add_output(m, "p", 0, acc.not()).unwrap();
+    }
+    let top = ir.add_module("top");
+    for (k, (leaf, n)) in leaves.into_iter().enumerate() {
+        let ins: Vec<Lit> = (0..n)
+            .map(|i| input(&mut ir, top, &format!("i{k}"), i))
+            .collect();
+        let (_, outs) = ir.inst(top, leaf, &format!("u{k}"), &ins).unwrap();
+        for (i, lit) in (0u32..).zip(outs) {
+            ir.add_output(top, &format!("o{k}"), i, lit).unwrap();
+        }
+    }
+    ir
+}
+
+/// The modules are mapped in parallel and merged in module order: the written netlist is that
+/// of the serial pieces (`pieces`, module by module) in pools of 1, 2, 8 and 16 threads.
+#[test]
+fn many_modules_map_like_the_serial_pieces_at_any_thread_count() {
+    let ir = many_modules();
+    let (db, _) = mapped(&ir);
+    let want = verilog_of(&db.snapshot().design);
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+        let _ = t.commit("map");
+        (verilog_of(&db.snapshot().design), out.stats.clone())
+    };
+    let first = sc_kernel::determinism_check(run);
+    assert_eq!(first.0, want);
+    for threads in [1, 2, 8, 16] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            first,
+            "{threads} threads"
+        );
+    }
+}
+
+/// A library with the inverters only (no AND and no flop has a cell).
+fn inverters_only() -> MatchLib {
+    let dont_use: Vec<String> = "abcdefghjklmnopqrstuvwxyz"
+        .chars()
+        .map(|c| format!("sky130_fd_sc_hd__{c}*"))
+        .collect();
+    MatchLib::new(libs(), &DontUse::new(&dont_use).unwrap()).unwrap()
+}
+
+/// The error of a module that cannot be covered (`m0`) comes before the error of the sequential
+/// mapping of a later module (`m1` has a flop and the library none), as in the serial order.
+#[test]
+fn an_earlier_cover_error_comes_before_a_later_sequential_mapping_error() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m0");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let o = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    let m = ir.add_module("m1");
+    let clk = input(&mut ir, m, "clk", 0);
+    let d = input(&mut ir, m, "d", 0);
+    let q = dff(&mut ir, m, clk, d, "q");
+    ir.add_output(m, "o", 0, q).unwrap();
+    let lib = inverters_only();
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let err = map_design(&ir, &lib, libs(), &MapOpts::default(), &mut t).unwrap_err();
+        assert_eq!(err.len(), 1);
+        err[0].clone()
+    };
+    for threads in [1, 8] {
+        let err = sc_kernel::pool(threads).unwrap().install(run);
+        assert!(err.message.starts_with("module `m0`"), "{}", err.message);
+        assert_ne!(err.code(), SYN0404);
+    }
+    // Without the failing cover, the error is the one of the sequential mapping of `m1`.
+    let mut ir2 = BitIr::new();
+    let m = ir2.add_module("m1");
+    let clk = input(&mut ir2, m, "clk", 0);
+    let d = input(&mut ir2, m, "d", 0);
+    let q = dff(&mut ir2, m, clk, d, "q");
+    ir2.add_output(m, "o", 0, q).unwrap();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let err = map_design(&ir2, &lib, libs(), &MapOpts::default(), &mut t).unwrap_err();
+    assert_eq!(err[0].code(), SYN0404);
+}
+
+/// Modules `m0` (large, so the slowest), `m1` and `m2` that no cell of the library covers: the
+/// error is that of the lowest module whichever module fails first.
+#[test]
+fn the_error_of_the_lowest_module_is_reported_at_any_thread_count() {
+    let mut ir = BitIr::new();
+    for (k, width) in [(0, 6_000u32), (1, 3), (2, 3)] {
+        let m = ir.add_module(&format!("m{k}"));
+        let ins: Vec<Lit> = (0..width).map(|i| input(&mut ir, m, "a", i)).collect();
+        let mut acc = ins[0];
+        for &x in &ins[1..] {
+            acc = ir.and(m, acc, x, None).unwrap();
+        }
+        ir.add_output(m, "o", 0, acc).unwrap();
+    }
+    let lib = inverters_only();
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let err = map_design(&ir, &lib, libs(), &MapOpts::default(), &mut t).unwrap_err();
+        assert_eq!(err.len(), 1);
+        err[0].message.clone()
+    };
+    let first = sc_kernel::determinism_check(run);
+    assert!(first.starts_with("module `m0`"), "{first}");
+    for threads in [1, 2, 8, 16] {
+        for _ in 0..3 {
+            assert_eq!(sc_kernel::pool(threads).unwrap().install(run), first);
+        }
+    }
+}
+
 /// The pass is sequential, so its result must not depend on the pool it runs in: the same
 /// Verilog, statistics and notes in pools of 1, 2, 8 and 16 threads, and the same through
 /// `map_design` as through its pieces.
 #[test]
 fn map_is_deterministic() {
-    for ir in [design(), two_ports_one_flop()] {
+    for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
         let run = || {
             let mut db = new_db();
             let mut t = db.begin();
@@ -1056,4 +1196,91 @@ fn a_port_named_like_a_register_instance_keeps_its_name() {
     let names = instance_names(&db.snapshot().design);
     assert!(names.contains("q_reg_"), "{names:?}");
     assert!(!names.contains("q_reg"), "{names:?}");
+}
+
+/// Modules with a latch whose enable is active low, in a library without an active-low latch:
+/// each raises the note `SYN0402`. The notes come in module order, as the serial path gives
+/// them, whatever the pool.
+#[test]
+fn notes_of_many_modules_come_in_module_order() {
+    let no_low = MatchLib::new(
+        libs(),
+        &DontUse::new(&["*__dlxtn*", "*__dlxbn*", "*__dlrtn*", "*__dlrbn*"].map(str::to_owned))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut ir = BitIr::new();
+    let mut tops = Vec::new();
+    for k in 0..24u32 {
+        let m = ir.add_module(&format!("m{k:02}"));
+        let en = input(&mut ir, m, "en", 0);
+        let d = input(&mut ir, m, "d", 0);
+        let x = input(&mut ir, m, "x", 0);
+        let (_, q) = ir.latch(m, en.not(), d, "lat", None).unwrap();
+        let o = ir.and(m, q, x, None).unwrap();
+        ir.add_output(m, "o", 0, o).unwrap();
+        tops.push(m);
+    }
+    let top = ir.add_module("top");
+    for (k, leaf) in tops.into_iter().enumerate() {
+        let ins: Vec<Lit> = (0..3)
+            .map(|i| input(&mut ir, top, &format!("i{k}"), i))
+            .collect();
+        let (_, outs) = ir.inst(top, leaf, &format!("u{k}"), &ins).unwrap();
+        ir.add_output(top, &format!("o{k}"), 0, outs[0]).unwrap();
+    }
+    // The serial reference: the sequential mapping of each module in turn.
+    let mut work = ir.clone();
+    let mut want = Vec::new();
+    for m in ir.modules() {
+        let (map, _) =
+            sc_synth::map::map_seq_cuts(&mut work, m, &no_low, sc_bit::MAX_NODES, 6, 8).unwrap();
+        want.extend(map.notes.iter().map(|n| n.message.clone()));
+    }
+    assert_eq!(want.len(), 24);
+    assert!(want.windows(2).all(|w| w[0] < w[1]), "{want:?}");
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let out = map_design(&ir, &no_low, libs(), &MapOpts::default(), &mut t).unwrap();
+        out.notes
+            .iter()
+            .filter(|n| *n.code() == SYN0402)
+            .map(|n| n.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sc_kernel::determinism_check(run), want);
+    for threads in [1, 2, 8, 16] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            want,
+            "{threads} threads"
+        );
+    }
+}
+
+/// The tables of a module are sized by the module: the cuts of a small module of a design with a
+/// large one know a handful of nodes, not the nodes of the design.
+#[test]
+fn the_cuts_of_a_module_are_sized_by_the_module() {
+    let mut ir = BitIr::new();
+    let big = ir.add_module("big");
+    let ins: Vec<Lit> = (0..5_000).map(|i| input(&mut ir, big, "a", i)).collect();
+    let mut acc = ins[0];
+    for &x in &ins[1..] {
+        acc = ir.and(big, acc, x, None).unwrap();
+    }
+    ir.add_output(big, "o", 0, acc).unwrap();
+    let small = ir.add_module("small");
+    let a = input(&mut ir, small, "a", 0);
+    let b = input(&mut ir, small, "b", 0);
+    let o = ir.and(small, a, b, None).unwrap();
+    ir.add_output(small, "o", 0, o).unwrap();
+    assert!(ir.node_count() > 9_000);
+    let cuts = enumerate_priced(&ir, small, 6, 8, match_lib());
+    assert!(cuts.known().len() <= 8, "{}", cuts.known().len());
+    assert_eq!(cuts.mappable(o.node()).len(), 1);
+    // A node of the other module is unknown, not an index out of range.
+    assert_eq!(cuts.of(acc.node()), &[]);
+    assert_eq!(cuts.fanout(acc.node()), 1);
 }

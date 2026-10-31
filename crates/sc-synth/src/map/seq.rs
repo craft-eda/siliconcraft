@@ -866,19 +866,20 @@ fn bind_gate(
 
 // ---- the price of a build --------------------------------------------------------------------
 
-/// The depth of every node of module `m` on the best cuts: 0 for a cut point, else one more
-/// than its deepest leaf. Indexed by node.
-fn depths(ir: &BitIr, m: BModuleId, cuts: &Cuts) -> Vec<u32> {
-    let n = ir.node_count() as usize;
-    let mut depth = vec![u32::MAX; n];
-    for root in ir.nodes_of(m) {
+/// The depth of every node the cuts know on the best cuts: 0 for a cut point, else one more
+/// than its deepest leaf. Indexed by the local index of the cuts (`Cuts::index`), so it costs
+/// memory in proportion to the module.
+fn depths(cuts: &Cuts) -> Vec<u32> {
+    let ids = cuts.known();
+    let mut depth = vec![u32::MAX; ids.len()];
+    for root in 0..ids.len() {
         let mut stack = vec![root];
-        while let Some(&x) = stack.last() {
-            let xi = x.raw() as usize;
+        while let Some(&xi) = stack.last() {
             if depth[xi] != u32::MAX {
                 stack.pop();
                 continue;
             }
+            let x = NodeId::new(ids[xi]);
             let Some(cut) = cuts.mappable(x).first() else {
                 depth[xi] = 0;
                 stack.pop();
@@ -887,13 +888,14 @@ fn depths(ir: &BitIr, m: BModuleId, cuts: &Cuts) -> Vec<u32> {
             let mut ready = true;
             let mut deepest = 0;
             for l in cut.leaves() {
-                match depth.get(l.raw() as usize) {
-                    Some(&u32::MAX) if *l != x => {
+                let Some(li) = cuts.index(*l) else { continue };
+                match depth[li] {
+                    u32::MAX if *l != x => {
                         ready = false;
-                        stack.push(*l);
+                        stack.push(li);
                     }
-                    Some(&dv) if dv != u32::MAX => deepest = deepest.max(dv),
-                    _ => {}
+                    u32::MAX => {}
+                    dv => deepest = deepest.max(dv),
                 }
             }
             if ready {
@@ -919,8 +921,9 @@ struct Pricer<'a> {
 impl Pricer<'_> {
     fn arrival(&self, l: Lit) -> f64 {
         let d = self
-            .depth
-            .get(l.node().raw() as usize)
+            .cuts
+            .index(l.node())
+            .and_then(|i| self.depth.get(i))
             .copied()
             .unwrap_or(0);
         f64::from(if d == u32::MAX { 0 } else { d }) * self.level_ps
@@ -1051,7 +1054,6 @@ pub fn map_seq_within(
 ///
 /// # Errors
 /// As [`map_seq_within`].
-#[allow(clippy::too_many_lines, reason = "the phases of the pass in order")]
 pub fn map_seq_cuts(
     ir: &mut BitIr,
     m: BModuleId,
@@ -1060,6 +1062,26 @@ pub fn map_seq_cuts(
     cut_size: u8,
     keep: u16,
 ) -> Result<(SeqMap, Cuts), Vec<Diagnostic>> {
+    let map = map_seq_priced(ir, m, lib, limit, cut_size, keep)?;
+    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
+    Ok((map, cuts))
+}
+
+/// As [`map_seq_cuts`], without the cuts for the cover: the builds are priced on cuts of their
+/// own, and the caller enumerates the cuts of the result (`enumerate_priced_nodes`, which can
+/// run for many modules at once, as the module is not edited after this).
+///
+/// # Errors
+/// As [`map_seq_within`].
+#[allow(clippy::too_many_lines, reason = "the phases of the pass in order")]
+pub fn map_seq_priced(
+    ir: &mut BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    limit: u32,
+    cut_size: u8,
+    keep: u16,
+) -> Result<SeqMap, Vec<Diagnostic>> {
     let shapes = Shapes {
         flops: lib.flops().iter().filter_map(flop_shape).collect(),
         latches: lib.latches().iter().filter_map(latch_shape).collect(),
@@ -1125,7 +1147,7 @@ pub fn map_seq_cuts(
         lib,
         cuts: &cuts,
         matcher: CutMatcher::new(),
-        depth: depths(ir, m, &cuts),
+        depth: depths(&cuts),
         level_ps: dl.level_ps,
         uses,
     };
@@ -1154,9 +1176,6 @@ pub fn map_seq_cuts(
         });
     }
     drop_losers(ir, &made, &map.bindings).map_err(|d| vec![d])?;
-    // The cuts again, without the readers that the builds that lost added: the cover counts
-    // the uses of a node in its area flow.
-    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
     if !map.builds.is_empty() {
         let c = map.builds;
         map.notes.push(Diagnostic::new(
@@ -1168,7 +1187,7 @@ pub fn map_seq_cuts(
         ));
     }
     map.bindings.sort_by_key(|b| b.seq.raw());
-    Ok((map, cuts))
+    Ok(map)
 }
 
 /// Removes the logic of the builds that lost: every node the builder made that no pin of a
@@ -1474,7 +1493,7 @@ mod tests {
             lib: &ml,
             cuts: &cuts,
             matcher: CutMatcher::new(),
-            depth: depths(&ir, m, &cuts),
+            depth: depths(&cuts),
             level_ps: 1.0,
             uses: BTreeMap::new(),
         };

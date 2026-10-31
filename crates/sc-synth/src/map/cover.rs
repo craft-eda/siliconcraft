@@ -31,7 +31,8 @@
 
 #![allow(
     clippy::cast_possible_truncation,
-    reason = "a module has fewer than MAX_NODES nodes and a cut has at most six leaves"
+    clippy::expect_used,
+    reason = "a module has fewer than MAX_NODES nodes, a cut has at most six leaves, and every node a lookup asks for is in the sorted ID list that the cuts and the demands built"
 )]
 
 use std::collections::BTreeMap;
@@ -132,11 +133,11 @@ pub fn cover_demands(
     exact: u8,
     demands: &[Lit],
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, m, cuts, lib);
+    let mut st = State::new(ir, cuts, lib, demands);
     st.flow(&st.estimate(ir, demands));
     if let Some(d) = demands
         .iter()
-        .find(|d| !st.ok[d.node().raw() as usize][usize::from(d.is_compl())])
+        .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
     {
         return Err(st.explain(ir, m, cuts, lib, *d));
     }
@@ -221,11 +222,16 @@ fn reduce(c: &Cut) -> (Vec<NodeId>, u64) {
 
 // ---- the state --------------------------------------------------------------------------------
 
+/// Every table is indexed by a dense local index, the position of the node in `ids`, so a module
+/// costs memory in proportion to its own size and not to the size of the design. The local
+/// order is the order of the node IDs.
 struct State {
     inv_cell: LibCellId,
     inv_area: f64,
-    /// Logic nodes, fanins first.
-    order: Vec<u32>,
+    /// The IDs of the nodes the cover knows, ascending: those of the cuts and of the demands.
+    ids: Vec<u32>,
+    /// Logic nodes (local indices), fanins first.
+    order: Vec<usize>,
     logic: Vec<bool>,
     cands: Vec<Vec<Cand>>,
     imp: Vec<[Imp; 2]>,
@@ -237,12 +243,17 @@ struct State {
 const INF: f64 = f64::INFINITY;
 
 impl State {
-    fn new(ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib) -> State {
-        let n_nodes = ir.node_count() as usize;
+    fn new(ir: &BitIr, cuts: &Cuts, lib: &MatchLib, demands: &[Lit]) -> State {
+        let mut ids: Vec<u32> = cuts.known().to_vec();
+        ids.extend(demands.iter().map(|d| d.node().raw()));
+        ids.sort_unstable();
+        ids.dedup();
+        let n_nodes = ids.len();
         let (inv_cell, inv_area) = lib.inverter();
         let mut st = State {
             inv_cell,
             inv_area,
+            ids,
             order: Vec::new(),
             logic: vec![false; n_nodes],
             cands: vec![Vec::new(); n_nodes],
@@ -251,15 +262,31 @@ impl State {
             af: vec![[INF; 2]; n_nodes],
             refs: vec![[0; 2]; n_nodes],
         };
-        st.order = topological(ir, m, cuts);
+        st.order = topological(ir, cuts)
+            .into_iter()
+            .map(|n| st.loc(n))
+            .collect();
         for &n in &st.order {
-            st.logic[n as usize] = true;
+            st.logic[n] = true;
         }
         let mut matcher: BTreeMap<(u8, u64), Vec<Match>> = BTreeMap::new();
-        for &n in &st.order {
-            st.cands[n as usize] = candidates(cuts.mappable(NodeId::new(n)), lib, &mut matcher);
+        for oi in 0..st.order.len() {
+            let n = st.order[oi];
+            st.cands[n] = candidates(cuts.mappable(st.node(n)), lib, &mut matcher);
         }
         st
+    }
+
+    /// The local index of the node with ID `raw`.
+    fn loc(&self, raw: u32) -> usize {
+        self.ids
+            .binary_search(&raw)
+            .expect("a node the cover knows")
+    }
+
+    /// The node of a local index.
+    fn node(&self, n: usize) -> NodeId {
+        NodeId::new(self.ids[n])
     }
 
     fn is_logic(&self, n: usize) -> bool {
@@ -271,12 +298,12 @@ impl State {
     fn estimate(&self, ir: &BitIr, demands: &[Lit]) -> Vec<f64> {
         let mut uses = vec![0u32; self.cands.len()];
         for &n in &self.order {
-            for f in ir.fanins(NodeId::new(n)) {
-                uses[f.node().raw() as usize] += 1;
+            for f in ir.fanins(self.node(n)) {
+                uses[self.loc(f.node().raw())] += 1;
             }
         }
         for d in demands {
-            uses[d.node().raw() as usize] += 1;
+            uses[self.loc(d.node().raw())] += 1;
         }
         uses.into_iter().map(|u| f64::from(u.max(1))).collect()
     }
@@ -310,13 +337,13 @@ impl State {
             }
         }
         for oi in 0..self.order.len() {
-            let n = self.order[oi] as usize;
+            let n = self.order[oi];
             let mut direct = [(INF, Imp::None); 2];
             for (ci, c) in self.cands[n].iter().enumerate() {
                 let spread = |lits: &[(Lit, usize)]| -> Option<f64> {
                     let mut s = 0.0;
                     for (l, ph) in lits {
-                        let x = l.node().raw() as usize;
+                        let x = self.loc(l.node().raw());
                         if !self.ok[x][*ph] {
                             return None;
                         }
@@ -368,9 +395,9 @@ impl State {
                     Kind::Gate { .. } => c
                         .inputs()
                         .iter()
-                        .map(|l| (l.node().raw() as usize, usize::from(l.is_compl())))
+                        .map(|l| (self.loc(l.node().raw()), usize::from(l.is_compl())))
                         .collect(),
-                    Kind::Alias { leaf, flip } => vec![(leaf as usize, p ^ usize::from(flip))],
+                    Kind::Alias { leaf, flip } => vec![(self.loc(leaf), p ^ usize::from(flip))],
                 }
             }
         }
@@ -404,7 +431,7 @@ impl State {
     fn select(&mut self, demands: &[Lit]) {
         self.refs.iter_mut().for_each(|r| *r = [0; 2]);
         for d in demands {
-            self.bump(d.node().raw() as usize, usize::from(d.is_compl()), true);
+            self.bump(self.loc(d.node().raw()), usize::from(d.is_compl()), true);
         }
     }
 
@@ -432,9 +459,9 @@ impl State {
                     usize::from(out_neg) == p
                         && c.inputs()
                             .iter()
-                            .all(|l| self.ok[l.node().raw() as usize][usize::from(l.is_compl())])
+                            .all(|l| self.ok[self.loc(l.node().raw())][usize::from(l.is_compl())])
                 }
-                Kind::Alias { leaf, flip } => self.ok[leaf as usize][p ^ usize::from(flip)],
+                Kind::Alias { leaf, flip } => self.ok[self.loc(leaf)][p ^ usize::from(flip)],
             };
             if valid {
                 v.push(Imp::Cand(ci as u32));
@@ -453,7 +480,7 @@ impl State {
 
     fn exact(&mut self) {
         for oi in 0..self.order.len() {
-            let n = self.order[oi] as usize;
+            let n = self.order[oi];
             for p in 0..2 {
                 if self.refs[n][p] == 0 {
                     continue;
@@ -520,9 +547,9 @@ impl State {
                 break;
             };
             p ^= usize::from(flip);
-            n = leaf as usize;
+            n = self.loc(leaf);
         }
-        Lit::new(NodeId::new(n as u32), p == 1)
+        Lit::new(self.node(n), p == 1)
     }
 
     fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>) {
@@ -533,7 +560,7 @@ impl State {
                 if self.refs[n][p] == 0 {
                     continue;
                 }
-                let root = Lit::new(NodeId::new(n as u32), p == 1);
+                let root = Lit::new(self.node(n), p == 1);
                 match self.imp[n][p] {
                     Imp::None | Imp::Source => {}
                     Imp::Inv => gates.push(Gate {
@@ -552,7 +579,7 @@ impl State {
                                     .iter()
                                     .map(|l| {
                                         self.resolve(
-                                            l.node().raw() as usize,
+                                            self.loc(l.node().raw()),
                                             usize::from(l.is_compl()),
                                         )
                                     })
@@ -575,24 +602,25 @@ impl State {
         let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
         let mut rank = vec![usize::MAX; self.cands.len()];
         for (i, &n) in self.order.iter().enumerate() {
-            rank[n as usize] = i;
+            rank[n] = i;
         }
         let mut seen = vec![false; self.cands.len()];
-        let mut stack = vec![d.node().raw() as usize];
+        let mut stack = vec![self.loc(d.node().raw())];
         let mut found: Option<(usize, usize)> = None;
         while let Some(x) = stack.pop() {
             if std::mem::replace(&mut seen[x], true) || !failed(x) {
                 continue;
             }
             for l in self.cands[x].iter().flat_map(Cand::inputs) {
-                let y = l.node().raw() as usize;
+                let y = self.loc(l.node().raw());
                 if self.is_logic(y) && rank[y] > rank[x] && found.is_none_or(|f| (x, y) < f) {
                     found = Some((x, y));
                 }
                 stack.push(y);
             }
         }
-        let (x, y) = found.unwrap_or((d.node().raw() as usize, d.node().raw() as usize));
+        let (x, y) = found.unwrap_or((self.loc(d.node().raw()), self.loc(d.node().raw())));
+        let (x, y) = (self.ids[x] as usize, self.ids[y] as usize);
         let module = ir.module_name(m);
         Diagnostic::new(
             SYN0408,
@@ -608,7 +636,7 @@ impl State {
     fn explain(&self, ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib, d: Lit) -> Diagnostic {
         let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
         let mut seen = vec![false; self.cands.len()];
-        let mut stack = vec![d.node().raw() as usize];
+        let mut stack = vec![self.loc(d.node().raw())];
         let mut culprit: Option<usize> = None;
         while let Some(x) = stack.pop() {
             if std::mem::replace(&mut seen[x], true) || !failed(x) {
@@ -620,13 +648,13 @@ impl State {
             stack.extend(
                 self.cands[x]
                     .iter()
-                    .flat_map(|c| c.inputs().iter().map(|l| l.node().raw() as usize)),
+                    .flat_map(|c| c.inputs().iter().map(|l| self.loc(l.node().raw()))),
             );
             if self.is_logic(x) {
                 stack.extend(
-                    ir.fanins(NodeId::new(x as u32))
+                    ir.fanins(self.node(x))
                         .iter()
-                        .map(|l| l.node().raw() as usize),
+                        .map(|l| self.loc(l.node().raw())),
                 );
             }
         }
@@ -636,11 +664,13 @@ impl State {
             return self.unordered(ir, m, d);
         };
         let module = ir.module_name(m);
+        let node = self.node(n);
+        let n = node.raw() as usize;
         let mut cells: BTreeMap<LibCellId, &Excluded> = BTreeMap::new();
         let what;
         {
             let mut smallest: Option<(usize, u64)> = None;
-            for c in cuts.mappable(NodeId::new(n as u32)) {
+            for c in cuts.mappable(node) {
                 let (leaves, tt) = reduce(c);
                 for e in lib.excluded(tt, leaves.len() as u8) {
                     cells.insert(e.cell, e);
@@ -697,39 +727,39 @@ impl State {
 
 // ---- building the candidates ------------------------------------------------------------------
 
-/// The logic nodes of `m` with fanins first: a depth-first post-order from the lowest node ID,
-/// so the order is fixed by the IR.
-fn topological(ir: &BitIr, m: BModuleId, cuts: &Cuts) -> Vec<u32> {
-    let n_nodes = ir.node_count() as usize;
+/// The logic nodes of the module with fanins first (node IDs): a depth-first post-order from the
+/// lowest node ID, so the order is fixed by the IR.
+fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
     let logic = |n: NodeId| !cuts.mappable(n).is_empty();
-    let mut state = vec![0u8; n_nodes];
+    let at = |n: NodeId| cuts.index(n).expect("a node the cuts know");
+    let mut state = vec![0u8; cuts.known().len()];
     let mut order = Vec::new();
-    for root in ir.nodes_of(m) {
-        if !logic(root) || state[root.raw() as usize] != 0 {
+    for root in cuts.nodes() {
+        if !logic(root) || state[at(root)] != 0 {
             continue;
         }
         // A node is marked when it is entered, not when it is pushed: a fanin that another
         // fanin of the same node reads must come out first, so the fanins are taken one at a
         // time (`next` is the fanin to look at) and a node is emitted after all of them.
         let mut stack = vec![(root, 0usize)];
-        state[root.raw() as usize] = 1;
+        state[at(root)] = 1;
         while let Some(&mut (n, ref mut next)) = stack.last_mut() {
             let fanins = ir.fanins(n);
             let mut entered = None;
             while *next < fanins.len() {
                 let c = fanins[*next].node();
                 *next += 1;
-                if logic(c) && state[c.raw() as usize] == 0 {
+                if logic(c) && state[at(c)] == 0 {
                     entered = Some(c);
                     break;
                 }
             }
             if let Some(c) = entered {
-                state[c.raw() as usize] = 1;
+                state[at(c)] = 1;
                 stack.push((c, 0));
             } else {
                 stack.pop();
-                state[n.raw() as usize] = 2;
+                state[at(n)] = 2;
                 order.push(n.raw());
             }
         }
