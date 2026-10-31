@@ -498,3 +498,43 @@ proptest! {
         prop_assert_eq!(got, want);
     }
 }
+
+#[test]
+fn binary_gate_deltas_of_two_and_three_bytes_are_read() {
+    // 64 inputs: the gate 130 = 2 & 0 has the delta 130 - 2 = 128, coded 0x80 0x01, then the
+    // delta 2 - 0 = 2.
+    let mut f = b"aig 65 64 0 0 1\n".to_vec();
+    f.extend([0x80, 0x01, 0x02]);
+    let a = read(&f, "t.aig").unwrap();
+    assert_eq!(
+        a.ands,
+        [AigAnd {
+            lhs: 130,
+            rhs0: 2,
+            rhs1: 0
+        }]
+    );
+    // 9000 inputs: the gate 18002 = 2 & 0 has the delta 18000 = 0x4650, coded 0xd0 0x8c 0x01.
+    // A comment pads the file past the limit of implicit inputs (BIT0213).
+    let mut f = b"aig 9001 9000 0 0 1\n".to_vec();
+    f.extend([0xd0, 0x8c, 0x01, 0x02]);
+    f.extend(b"c\n");
+    f.extend(vec![b'x'; 1100]);
+    f.push(b'\n');
+    let a = read(&f, "t.aig").unwrap();
+    assert_eq!(
+        a.ands,
+        [AigAnd {
+            lhs: 18_002,
+            rhs0: 2,
+            rhs1: 0
+        }]
+    );
+    assert_eq!(a.inputs.len(), 9000);
+}
+
+#[test]
+fn binary_file_with_many_inputs_and_no_gate_is_read() {
+    let a = read(b"aig 100 100 0 1 0\n200\n", "t.aig").unwrap();
+    assert_eq!((a.inputs.len(), a.outputs.len()), (100, 1));
+}
