@@ -490,14 +490,47 @@ fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
 /// The result is the same on every run: the patterns come from the seed, classes and queries
 /// go in topological order, the solver restarts at fixed points and is deterministic.
 ///
+/// With [`CheckOpts::local`], outputs that the check leaves undecided are asked once more by
+/// a second check without the reduction, the local matching and the member search (the
+/// representative only), which merges other pairs:
+/// the two strategies decide different outputs, and each answer is exact, so an output keeps
+/// the answer of whichever check decided it.
+///
 /// # Errors
 /// `CHK0102` for a combinational loop and `CHK0103` when the pairs do not describe the
 /// modules (see [`simulate`]); `KRN0002` or `KRN0003` from the job.
+pub fn check_comb(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    opts: &CheckOpts,
+    solver: &mut dyn SatSolver,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
+    let mut report = check_once(a, b, pairs, opts, solver, job)?;
+    if !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
+        return Ok(report);
+    }
+    let plain = CheckOpts {
+        local: false,
+        members: 1,
+        ..*opts
+    };
+    let again = check_once(a, b, pairs, &plain, solver, job)?;
+    for (o, p) in report.outputs.iter_mut().zip(again.outputs) {
+        if o.1 == OutStatus::Undecided {
+            o.1 = p.1;
+        }
+    }
+    Ok(report)
+}
+
+/// One check of [`check_comb`] with the strategies of `opts`.
 #[allow(
     clippy::too_many_lines,
     reason = "one pass: simulate, sweep the candidates, decide the outputs"
 )]
-pub fn check_comb(
+fn check_once(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
     pairs: &Pairs,
@@ -761,9 +794,11 @@ struct Open {
 }
 
 /// Asks again, in rounds with the budget of a call doubled in each round, what the first
-/// budget left open: the candidate pairs of the sweep in the cones of the undecided outputs
-/// (in topological order, so a pair proved and merged makes the pairs after it easier), then
-/// the undecided outputs in the order of the pairs. Sweeping and the output queries both get
+/// budget left open: the undecided outputs in the order of the pairs, then the candidate
+/// pairs of the sweep in the cones of the outputs still undecided (in topological order, so
+/// a pair proved and merged makes the pairs after it and the outputs of the next round
+/// easier). The outputs come first so that the pairs never use up the budget of a round
+/// before an output that needs only that budget is asked. Sweeping and the output queries both get
 /// more effort in each round (Kuehlmann et al. 2002, p. 1389). The rounds stop when every
 /// output is decided, or before a call whose budget is above the conflicts of
 /// [`CheckOpts::escalation`] still left, so the escalation uses at most that many conflicts
@@ -783,7 +818,36 @@ fn escalate(
     let mut decided = 0u32;
     while outputs.iter().any(|o| o.1 == OutStatus::Undecided) {
         budget = budget.saturating_mul(ESCALATE_FACTOR);
-        // The open pairs in the cones of the undecided outputs, in topological order.
+        // The undecided outputs first, so that each gets the budget of every round.
+        for (k, p) in pairs.outputs.iter().enumerate() {
+            if outputs[k].1 != OutStatus::Undecided {
+                continue;
+            }
+            if budget > left {
+                return Ok(decided);
+            }
+            miter.restart_if_due(solver);
+            let before = solver.stats().conflicts;
+            let status = decide(
+                miter,
+                solver,
+                pairs,
+                (p.a.1, p.b.1, fire[k]),
+                sim,
+                Budget::conflicts(budget),
+                job,
+            )?;
+            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            if status != OutStatus::Undecided {
+                decided += 1;
+            }
+            outputs[k].1 = status;
+        }
+        if outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
+            break;
+        }
+        // Then the open pairs in the cones of the outputs still undecided, in topological
+        // order, for the next round.
         let mark = cone(
             irb,
             tb,
@@ -826,30 +890,6 @@ fn escalate(
                     open.remove(k);
                 }
             }
-        }
-        for (k, p) in pairs.outputs.iter().enumerate() {
-            if outputs[k].1 != OutStatus::Undecided {
-                continue;
-            }
-            if budget > left {
-                return Ok(decided);
-            }
-            miter.restart_if_due(solver);
-            let before = solver.stats().conflicts;
-            let status = decide(
-                miter,
-                solver,
-                pairs,
-                (p.a.1, p.b.1, fire[k]),
-                sim,
-                Budget::conflicts(budget),
-                job,
-            )?;
-            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
-            if status != OutStatus::Undecided {
-                decided += 1;
-            }
-            outputs[k].1 = status;
         }
     }
     Ok(decided)

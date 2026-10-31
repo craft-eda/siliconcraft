@@ -1074,9 +1074,9 @@ fn escalation_decides_outputs_that_the_first_budget_leaves_open() {
 
 #[test]
 fn escalation_asks_the_open_pairs_of_the_sweep_again() {
-    // At budget 0 every candidate pair of the sweep is left open. The rounds ask them again
-    // in the cones of the undecided outputs before the outputs, and merge those proved equal:
-    // the internal carries of the two adders are equal, so most pairs are merged.
+    // At budget 0 every candidate pair of the sweep is left open. After the outputs of a
+    // round, the rounds ask them again in the cones of the outputs still undecided and merge
+    // those proved equal: the internal carries of the two adders are equal.
     let a = adder(Adder::Ripple, None);
     let b = adder(Adder::Sklansky, None);
     let (r, _) = run_counted(&a, &b, &escalating(0));
@@ -1091,13 +1091,10 @@ fn escalation_asks_the_open_pairs_of_the_sweep_again() {
             ..opts()
         },
     );
-    // Most of the pairs that a sweep with a budget large enough for each of them merges (a
-    // round stops asking the pairs once their outputs are decided).
+    // The rounds merged pairs of the sweep (every merge at budget 0 is theirs), up to the
+    // pairs that a sweep with a budget large enough for each of them merges.
     assert!(sweep.merged >= 8, "{sweep:?}");
-    assert!(
-        r.merged + 2 >= sweep.merged && r.merged <= sweep.merged,
-        "{r:?} {sweep:?}"
-    );
+    assert!(r.merged >= 8 && r.merged <= sweep.merged, "{r:?} {sweep:?}");
 }
 
 #[test]
@@ -1446,4 +1443,39 @@ fn the_class_of_the_constant_is_not_reduced() {
     .unwrap();
     assert!(r.all_equal(), "{r:?}");
     assert_eq!(solver.stats().calls, 2, "{r:?}");
+}
+
+#[test]
+fn outputs_left_open_with_local_matching_are_asked_again_without_it() {
+    // At budget 0 the two adders are not matched locally (other structures) and their
+    // outputs stay open, so a second check without the reduction and local matching asks
+    // them again: the calls are those of that plain check and more.
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let o = |local: bool| CheckOpts {
+        budget: Budget::conflicts(0),
+        local,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let calls = |o: &CheckOpts| {
+        let pairs = paired(&a, &b);
+        let mut solver = BatSolver::new();
+        let r = check_comb(
+            (&a.0, a.1),
+            (&b.0, b.1),
+            &pairs,
+            o,
+            &mut solver,
+            &Job::default(),
+        )
+        .unwrap();
+        assert!(
+            r.outputs.iter().any(|x| x.1 == OutStatus::Undecided),
+            "{r:?}"
+        );
+        solver.stats().calls
+    };
+    let (with, plain) = (calls(&o(true)), calls(&o(false)));
+    assert!(with > plain, "{with} {plain}");
 }
