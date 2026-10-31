@@ -105,6 +105,10 @@ impl Frame<'_> {
 }
 
 /// A viewport of the wanted height pinned to the bottom of the screen.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent terminal state flags"
+)]
 pub struct InlineTerminal<W: Write> {
     pub(super) writer: W,
     pub(super) screen: Size,

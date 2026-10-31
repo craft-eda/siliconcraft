@@ -34,7 +34,7 @@ use crossterm::style::{
 };
 use crossterm::terminal::{Clear, ClearType};
 use ratatui::backend::IntoCrossterm;
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
 use ratatui::text::{Line, Span};
 
@@ -102,46 +102,8 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
     }
 
     let mut lines = lines;
-    if t.anchored {
-        // The room above the content of the viewport takes lines without scrolling: they are
-        // written on its first rows and the viewport starts below them.
-        let cap = if screen_height > 1 {
-            screen_height - 1
-        } else {
-            screen_height
-        };
-        let mut room = area.height.saturating_sub(t.wanted_height.min(cap));
-        let mut taken = 0;
-        let mut used = 0;
-        for line in &lines {
-            let r = u16::try_from(line.width().max(1).div_ceil(wrap_width)).unwrap_or(u16::MAX);
-            if r > room {
-                break;
-            }
-            room -= r;
-            used += r;
-            taken += 1;
-        }
-        if taken > 0 {
-            let mut y = area.top();
-            for line in &lines[..taken] {
-                let r = u16::try_from(line.width().max(1).div_ceil(wrap_width)).unwrap_or(u16::MAX);
-                queue!(t.writer, MoveTo(0, y))?;
-                write_history_line(&mut t.writer, line, wrap_width)?;
-                y += r;
-            }
-            area.y += used;
-            area.height -= used;
-            t.set_viewport_area(area);
-            t.dirty = true;
-            lines.drain(..taken);
-            if lines.is_empty() {
-                let c = t.cursor_pos;
-                queue!(t.writer, MoveTo(c.x, c.y))?;
-                t.writer.flush()?;
-                return Ok(());
-            }
-        }
+    if t.anchored && fill_room(t, &mut lines, wrap_width, &mut area)? {
+        return Ok(());
     }
     let mut last_cursor = t.cursor_pos;
     let writer = &mut t.writer;
@@ -222,6 +184,58 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
         t.set_viewport_area(area);
     }
     Ok(())
+}
+
+/// The room above the content of an anchored viewport takes lines without scrolling: they
+/// are written on its first rows and the viewport starts below them. Takes the lines it
+/// wrote off `lines`; true if none is left.
+fn fill_room<W: Write>(
+    t: &mut InlineTerminal<W>,
+    lines: &mut Vec<Line<'static>>,
+    wrap_width: usize,
+    area: &mut Rect,
+) -> io::Result<bool> {
+    let screen_height = t.screen.height;
+    let cap = if screen_height > 1 {
+        screen_height - 1
+    } else {
+        screen_height
+    };
+    let rows_of =
+        |l: &Line<'_>| u16::try_from(l.width().max(1).div_ceil(wrap_width)).unwrap_or(u16::MAX);
+    let mut room = area.height.saturating_sub(t.wanted_height.min(cap));
+    let mut taken = 0;
+    let mut used = 0;
+    for line in lines.iter() {
+        let r = rows_of(line);
+        if r > room {
+            break;
+        }
+        room -= r;
+        used += r;
+        taken += 1;
+    }
+    if taken == 0 {
+        return Ok(false);
+    }
+    let mut y = area.top();
+    for line in &lines[..taken] {
+        queue!(t.writer, MoveTo(0, y))?;
+        write_history_line(&mut t.writer, line, wrap_width)?;
+        y += rows_of(line);
+    }
+    area.y += used;
+    area.height -= used;
+    t.set_viewport_area(*area);
+    t.dirty = true;
+    lines.drain(..taken);
+    if lines.is_empty() {
+        let c = t.cursor_pos;
+        queue!(t.writer, MoveTo(c.x, c.y))?;
+        t.writer.flush()?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The viewport has no rows yet: write the lines where it starts, each followed by a line

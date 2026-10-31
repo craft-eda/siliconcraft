@@ -1477,7 +1477,12 @@ mod tests {
         assert_eq!(composer_row(&screen), at_start, "{:?}", screen.rows());
         assert!(screen.rows().iter().any(|r| r.contains("epoch")));
 
-        let long: String = (0..100).map(|i| format!("help line {i}\n")).collect();
+        let mut long = String::new();
+        for i in 0..100 {
+            long.push_str("help line ");
+            long.push_str(&i.to_string());
+            long.push('\n');
+        }
         app.handle(UiMsg::Text(long), 2);
         show(&mut app, &mut term, &mut screen);
         assert_eq!(composer_row(&screen), at_start, "{:?}", screen.rows());
