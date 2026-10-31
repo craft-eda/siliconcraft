@@ -9,8 +9,11 @@ sc_api::knobs! {
         sim_words: i64 = 16, range(1, 65_536), proposed, experimental, semantic;
         /// The conflicts that the read-back check of `synth.map` and `synth.check` may spend,
         /// per module, on outputs that the first query leaves undecided: they are asked again
-        /// in rounds, with the budget of a solver call doubled in each round. 0 turns the
-        /// escalation off.
+        /// in rounds, with the budget of a solver call doubled in each round, by both checks of
+        /// the module together. 0 turns the escalation off. The other conflicts of a module are
+        /// the reduction and the sweep: at most 16 calls per node of `sat.inproc_conflicts`
+        /// each, in each of the two checks, so the total is linear in the size of the module
+        /// with that constant, plus this allowance.
         escalation_conflicts: i64 = 4_194_304, range(0, 1_000_000_000_000), proposed, experimental, semantic;
         /// Whether the read-back check of `synth.map` and `synth.check` first reduces the
         /// circuit the netlist is compared with (equal gates of the classes that the netlist

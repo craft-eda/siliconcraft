@@ -1479,3 +1479,82 @@ fn outputs_left_open_with_local_matching_are_asked_again_without_it() {
     let (with, plain) = (calls(&o(true)), calls(&o(false)));
     assert!(with > plain, "{with} {plain}");
 }
+
+#[test]
+fn a_difference_simulation_does_not_see_is_found_with_every_step_on() {
+    // The setup of synth.map and synth.check: 16 words, 1000 conflicts a call, the default
+    // escalation, 16 members, reduction and local matching, and the second check. The carry
+    // out of lane 1 differs only when all 16 inputs of the lane are 1, which no pattern
+    // hits, so no step may merge it away: the difference is found by SAT and replayed.
+    let a = lanes(2, Adder::Ripple, &[]);
+    let b = lanes(2, Adder::Ripple, &[1]);
+    let o = CheckOpts {
+        sim_words: 16,
+        budget: Budget::conflicts(1000),
+        escalation: 4_194_304,
+        members: MEMBER_TRIES,
+        local: true,
+        seed: 11,
+    };
+    let pairs = paired(&a, &b);
+    let r = run(&a, &b, &o);
+    let bad = port(&a, "cout1", 0);
+    let k = r.outputs.iter().position(|x| x.0 == bad).unwrap();
+    let OutStatus::Differs(cex) = status(&r, bad) else {
+        panic!("cout1 differs: {r:?}");
+    };
+    assert!(replay_differs(&a, &b, &pairs, k, cex));
+    let key = id_key(&a.0);
+    let lane1: Vec<&(CutPoint, bool)> = cex
+        .iter()
+        .filter(|c| {
+            let n = key(&c.0).unwrap();
+            n.starts_with("a1[") || n.starts_with("b1[")
+        })
+        .collect();
+    assert_eq!(lane1.len(), 16, "{cex:?}");
+    assert!(
+        lane1.iter().all(|c| c.1),
+        "every input of lane 1 is 1: {cex:?}"
+    );
+    for (p, st) in &r.outputs {
+        if *p != bad {
+            assert_eq!(*st, OutStatus::Equal, "{}", key(p).unwrap());
+        }
+    }
+    let diags = r.diagnostics(&key);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code().as_str(), CHK0001.as_str());
+    assert!(
+        diags[0]
+            .message
+            .contains("output `cout1[0]` differs; counterexample: "),
+        "{}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn both_checks_share_one_escalation_allowance() {
+    // At budget 0 every conflict is spent by the escalation. With local matching the first
+    // check leaves outputs open and the second check runs; together they stay within the
+    // allowance of the module (a call may run a few conflicts over its budget).
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let o = |escalation: u64| CheckOpts {
+        budget: Budget::conflicts(0),
+        escalation,
+        members: MEMBER_TRIES,
+        local: true,
+        ..opts()
+    };
+    let (r, need) = run_counted(&a, &b, &o(1_000_000));
+    assert!(r.all_equal(), "{r:?}");
+    let allowance = need / 3;
+    let (r, used) = run_counted(&a, &b, &o(allowance));
+    assert!(used <= allowance + 9, "{used} of {allowance}");
+    assert!(
+        r.outputs.iter().any(|x| x.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+}

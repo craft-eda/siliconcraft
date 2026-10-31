@@ -507,7 +507,9 @@ pub fn check_comb(
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    let mut report = check_once(a, b, pairs, opts, solver, job)?;
+    // The escalation allowance of the module, shared by both checks.
+    let mut left = opts.escalation;
+    let mut report = check_once(a, b, pairs, opts, &mut left, solver, job)?;
     if !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
         return Ok(report);
     }
@@ -516,13 +518,22 @@ pub fn check_comb(
         members: 1,
         ..*opts
     };
-    let again = check_once(a, b, pairs, &plain, solver, job)?;
-    for (o, p) in report.outputs.iter_mut().zip(again.outputs) {
+    let again = check_once(a, b, pairs, &plain, &mut left, solver, job)?;
+    take_second(&mut report, again);
+    Ok(report)
+}
+
+/// Gives each output that `first` leaves undecided the answer of `second`, adds the merges of
+/// `second`, and sets `exhausted` to whether `second` ran out of budget or an output stays
+/// undecided: the outputs that the first check could not answer are answered by the second.
+fn take_second(first: &mut CheckReport, second: CheckReport) {
+    for (o, p) in first.outputs.iter_mut().zip(second.outputs) {
         if o.1 == OutStatus::Undecided {
             o.1 = p.1;
         }
     }
-    Ok(report)
+    first.merged += second.merged;
+    first.exhausted = second.exhausted || first.outputs.iter().any(|o| o.1 == OutStatus::Undecided);
 }
 
 /// One check of [`check_comb`] with the strategies of `opts`.
@@ -535,6 +546,7 @@ fn check_once(
     b: (&BitIr, BModuleId),
     pairs: &Pairs,
     opts: &CheckOpts,
+    left: &mut u64,
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
@@ -699,7 +711,7 @@ fn check_once(
         (pairs, &mut outputs, &fire),
         (irb, &tb, &mut open, &mut merged, &fanouts),
         sim,
-        opts,
+        (opts, left),
         job,
     )?;
     out_span.record("escalated", escalated);
@@ -810,10 +822,9 @@ fn escalate(
     (pairs, outputs, fire): (&Pairs, &mut [(CutPoint, OutStatus)], &[bool]),
     (irb, tb, open, merged, fanouts): (&BitIr, &[NodeId], &mut Vec<Open>, &mut u32, &Fanouts),
     sim: Sim<'_>,
-    opts: &CheckOpts,
+    (opts, left): (&CheckOpts, &mut u64),
     job: &Job,
 ) -> Result<u32, Diagnostic> {
-    let mut left = opts.escalation;
     let mut budget = opts.budget.conflicts.unwrap_or(0).max(1);
     let mut decided = 0u32;
     while outputs.iter().any(|o| o.1 == OutStatus::Undecided) {
@@ -823,7 +834,7 @@ fn escalate(
             if outputs[k].1 != OutStatus::Undecided {
                 continue;
             }
-            if budget > left {
+            if budget > *left {
                 return Ok(decided);
             }
             miter.restart_if_due(solver);
@@ -837,7 +848,7 @@ fn escalate(
                 Budget::conflicts(budget),
                 job,
             )?;
-            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            *left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
             if status != OutStatus::Undecided {
                 decided += 1;
             }
@@ -858,38 +869,39 @@ fn escalate(
                 .filter(|(_, o)| o.1 == OutStatus::Undecided)
                 .map(|(p, _)| p.b.1),
         );
-        let mut k = 0;
-        while k < open.len() {
-            let o = &open[k];
+        // The pairs still open after this round, rebuilt once per round in their order.
+        let mut kept = Vec::with_capacity(open.len());
+        let mut pending = std::mem::take(open).into_iter();
+        for o in pending.by_ref() {
             if miter.enc.replaced(o.n) {
-                open.remove(k);
                 continue;
             }
             if !mark[o.n.raw() as usize] {
-                k += 1;
+                kept.push(o);
                 continue;
             }
-            if budget > left {
-                return Ok(decided);
+            if budget > *left {
+                kept.push(o);
+                break;
             }
             miter.restart_if_due(solver);
             let before = solver.stats().conflicts;
-            let r = if opts.local && merge_local(miter, solver, fanouts, open[k].n) {
+            let r = if opts.local && merge_local(miter, solver, fanouts, o.n) {
                 SatResult::Unsat(Vec::new())
             } else {
-                prove_open(miter, solver, &open[k], Budget::conflicts(budget), job)?
+                prove_open(miter, solver, &o, Budget::conflicts(budget), job)?
             };
-            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            *left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
             match r {
-                SatResult::Exhausted => k += 1,
-                SatResult::Unsat(_) => {
-                    *merged += 1;
-                    open.remove(k);
-                }
-                SatResult::Sat(_) => {
-                    open.remove(k);
-                }
+                SatResult::Exhausted => kept.push(o),
+                SatResult::Unsat(_) => *merged += 1,
+                SatResult::Sat(_) => {}
             }
+        }
+        kept.extend(pending);
+        *open = kept;
+        if budget > *left {
+            return Ok(decided);
         }
     }
     Ok(decided)
@@ -1055,6 +1067,63 @@ mod tests {
         };
         ir.add_output(m, "y", 0, y).unwrap();
         (ir, m)
+    }
+
+    #[test]
+    fn the_second_check_answers_what_the_first_left_open() {
+        let p = |i: u32| CutPoint::Port {
+            name: sc_bit::BStrId::new(1),
+            bit: i,
+        };
+        let differs = OutStatus::Differs(vec![(p(9), true)]);
+        let mut first = CheckReport {
+            outputs: vec![
+                (p(0), OutStatus::Equal),
+                (p(1), OutStatus::Undecided),
+                (p(2), OutStatus::Undecided),
+            ],
+            exhausted: true,
+            merged: 3,
+        };
+        let second = CheckReport {
+            outputs: vec![
+                (p(0), OutStatus::Undecided),
+                (p(1), OutStatus::Equal),
+                (p(2), differs.clone()),
+            ],
+            exhausted: false,
+            merged: 4,
+        };
+        take_second(&mut first, second);
+        // An answer of the first check stays; the open ones take the answers of the second.
+        assert_eq!(
+            first.outputs,
+            vec![
+                (p(0), OutStatus::Equal),
+                (p(1), OutStatus::Equal),
+                (p(2), differs),
+            ]
+        );
+        assert_eq!(first.merged, 7);
+        assert!(
+            !first.exhausted,
+            "the second check decided every open output"
+        );
+        let mut open = CheckReport {
+            outputs: vec![(p(0), OutStatus::Undecided)],
+            exhausted: true,
+            merged: 0,
+        };
+        take_second(
+            &mut open,
+            CheckReport {
+                outputs: vec![(p(0), OutStatus::Undecided)],
+                exhausted: true,
+                merged: 0,
+            },
+        );
+        assert!(open.exhausted);
+        assert_eq!(open.outputs[0].1, OutStatus::Undecided);
     }
 
     #[test]
