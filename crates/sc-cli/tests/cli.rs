@@ -376,6 +376,16 @@ fn a_flow_without_steps_is_app0419() {
         "{err}"
     );
     assert!(!run.exists());
+    // The real binary without `--run-dir` would number one under `./.sc/runs`: none is made.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+        .args(["run", "empty.toml"])
+        .current_dir(d.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("APP0419"));
+    assert!(!d.path().join(".sc").exists());
 }
 
 /// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.

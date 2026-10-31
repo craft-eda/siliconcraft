@@ -363,6 +363,8 @@ fn start(
         color: io.color,
         trace,
         build: build.text.clone(),
+        #[cfg(test)]
+        test_sink: None,
     };
     let cancel = CancelHandle::default();
     let ext = Ext { input: drawn };

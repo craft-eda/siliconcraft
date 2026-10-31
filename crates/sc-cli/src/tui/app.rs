@@ -23,7 +23,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -119,6 +119,9 @@ pub(crate) struct Request {
     /// The trace filter (`--trace`), checked already.
     pub trace: Option<String>,
     pub build: String,
+    /// A sink the session thread builds first (tests).
+    #[cfg(test)]
+    pub test_sink: Option<fn() -> Box<dyn Sink>>,
 }
 
 /// What the loop starts besides the session: the input thread.
@@ -578,7 +581,6 @@ impl Sink for UiSink {
     }
 }
 
-/// Sends the live events to the main loop.
 /// Sends the live events to the main loop; waits while the channel is full.
 struct UiLive(SyncSender<UiMsg>);
 
@@ -638,9 +640,30 @@ fn run_threads(reg: &Registry, inv: &Invocation) -> u32 {
     std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
 
-/// The session thread: opens the run, runs the flow, then lines until `Quit`.
+/// The session thread: runs [`session`] and turns a panic that escapes it (outside a
+/// command, which the session catches as `KRN0004`: opening the run, a sink, the lock) into
+/// `APP0421` with the panic text and exit code 101. The panic hook of the guard prints
+/// nothing for this thread, so this is where the text reaches the user.
 fn engine_thread(req: Request, env: EngineEnv) {
     let _gone = SetOnDrop(Arc::clone(&env.gone));
+    let tx = env.tx.clone();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session(req, env)));
+    if let Err(payload) = ran {
+        let text = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic without a message".to_owned());
+        let _ = tx.send(UiMsg::Diag(Box::new(Diagnostic::new(
+            sc_app::codes::SESSION_PANICKED,
+            format!("the session of `sc run` panicked: {text}"),
+        ))));
+        let _ = tx.send(UiMsg::Done(101));
+    }
+}
+
+/// The session: opens the run, runs the flow, then lines until `Quit`.
+fn session(req: Request, env: EngineEnv) {
     let EngineEnv {
         tx,
         rx,
@@ -656,6 +679,10 @@ fn engine_thread(req: Request, env: EngineEnv) {
         let _ = tx.send(UiMsg::Done(1));
     };
     let mut extra: Vec<Box<dyn Sink>> = Vec::new();
+    #[cfg(test)]
+    if let Some(make) = req.test_sink {
+        extra.push(make());
+    }
     let mut live: Vec<Arc<dyn LiveListener>> = Vec::new();
     if let Some(w) = plain {
         extra.push(Box::new(PlainOut::new(w, req.color, View::new(&req.reg))));
@@ -765,6 +792,20 @@ pub(crate) fn main_loop(
     surface: &mut dyn Surface,
     signals: &dyn Signals,
 ) -> Exit {
+    let exit = turns(app, rx, surface, signals);
+    // Whatever way the loop ends, the rows it has taken reach the scrollback.
+    let lines = app.take_lines();
+    let _ = surface.insert(&lines);
+    exit
+}
+
+/// The turns of [`main_loop`] until it ends.
+fn turns(
+    app: &mut App,
+    rx: &Receiver<UiMsg>,
+    surface: &mut dyn Surface,
+    signals: &dyn Signals,
+) -> Exit {
     let mut clock = FrameClock::new();
     loop {
         if let Some(code) = signals.pending_exit() {
@@ -802,19 +843,24 @@ pub(crate) fn main_loop(
                 surface.resize(Size::new(w, h));
             }
             if let Some(exit) = app.handle(m, t) {
-                let lines = app.take_lines();
-                let _ = surface.insert(&lines);
                 return exit;
             }
         }
-        // The session thread ended without `Done` (it panicked): nothing more will come.
+        // The session thread has ended: take what it sent (its `Done` among it, if any)
+        // until the channel is empty; without a `Done` the run failed.
         if app.engine_gone.load(Ordering::SeqCst) {
-            while let Ok(m) = rx.try_recv() {
-                if let Some(exit) = app.handle(m, t) {
-                    return exit;
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => {
+                        if let Some(exit) = app.handle(m, t) {
+                            return exit;
+                        }
+                    }
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                        return Exit::Code(1);
+                    }
                 }
             }
-            return Exit::Code(1);
         }
         app.sample();
         if surface.draws() {
@@ -844,8 +890,6 @@ pub(crate) fn main_loop(
         }
         for m in surface.script(app) {
             if let Some(exit) = app.handle(m, clock.elapsed_ms()) {
-                let lines = app.take_lines();
-                let _ = surface.insert(&lines);
                 return exit;
             }
         }
@@ -1094,6 +1138,7 @@ mod tests {
             color: false,
             trace: None,
             build: build().text,
+            test_sink: None,
         }
     }
 
@@ -1753,6 +1798,99 @@ mod tests {
             let b = std::fs::read(plain.join(f)).unwrap();
             assert_ne!(a.len(), 0, "{f} is empty");
             assert!(a == b, "{f} differs");
+        }
+    }
+
+    #[test]
+    fn rows_taken_after_the_session_ended_reach_the_scrollback() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let (etx, _erx) = mpsc::channel();
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            etx,
+            true,
+            String::new(),
+        );
+        // The session sent more than one batch, its last step end and `Done`, and ended
+        // before the loop took any of it: the end and `Done` come through the drain.
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(UI_CHANNEL);
+        let begin = LiveEvent::StepBegin {
+            step: "s1".into(),
+            command: "t.quick".into(),
+        };
+        for _ in 0..=BATCH {
+            tx.send(UiMsg::Live(begin.clone())).unwrap();
+        }
+        tx.send(UiMsg::Record(Event {
+            step: "s1".into(),
+            body: sc_api::event::EventBody::StepEnd {
+                status: sc_api::event::StepStatus::Ok,
+                backends: std::collections::BTreeMap::new(),
+            },
+        }))
+        .unwrap();
+        tx.send(UiMsg::Done(0)).unwrap();
+        app.engine_gone.store(true, Ordering::SeqCst);
+        let mut surface = Script::new(&Arc::new(AtomicBool::new(true)), Vec::new());
+        let ended = main_loop(&mut app, &rx, &mut surface, &NoSignals);
+        assert_eq!(ended, Exit::Code(0));
+        let text = surface.inserted();
+        assert!(text.contains("\u{2713} s1"), "{text}");
+    }
+
+    /// A sink whose events panic: a panic of the session thread outside a command.
+    struct PanicSink;
+
+    impl Sink for PanicSink {
+        fn events(&mut self, _: &[Event]) -> Result<(), Diagnostic> {
+            panic!("the sink broke");
+        }
+    }
+
+    fn panic_sink() -> Box<dyn Sink> {
+        Box::new(PanicSink)
+    }
+
+    #[test]
+    fn a_panic_of_the_session_is_printed_and_fails_the_run() {
+        let release = Arc::new(AtomicBool::new(true));
+        let reg = registry(&release);
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[[step]]\npath = \"a\"\ncommand = \"t.quick\"\n";
+        let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+        for drawn in [true, false] {
+            let mut req = request(&reg, &dir.path().join(format!("run-{drawn}")));
+            req.inv.flow = flow.clone();
+            req.interactive = false;
+            req.test_sink = Some(panic_sink);
+            let mut script = Script::new(&release, Vec::new());
+            let surface: &mut dyn Surface = if drawn { &mut script } else { &mut Headless };
+            let plain = (!drawn).then(|| Box::new(io::sink()) as Box<dyn Write + Send>);
+            let (code, _, diags) = run_app(
+                req,
+                surface,
+                plain,
+                Ext { input: false },
+                &CancelHandle::default(),
+                None,
+                &NoSignals,
+            );
+            assert_eq!(code, 101, "drawn {drawn}");
+            let shown = if drawn {
+                script.inserted()
+            } else {
+                diags
+                    .iter()
+                    .map(|d| [d.code().as_str(), " ", &d.message, "\n"].concat())
+                    .collect()
+            };
+            assert!(
+                shown.contains("APP0421") && shown.contains("the sink broke"),
+                "drawn {drawn}: {shown}"
+            );
         }
     }
 }

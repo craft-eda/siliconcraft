@@ -152,6 +152,8 @@ pub const NO_SCROLL_REGIONS: Code = Code::error("APP0418");
 pub const FLOW_EMPTY: Code = Code::error("APP0419");
 /// `save` in an interactive `sc run` under `--hermetic`: the mode is not in the file.
 pub const SAVE_HERMETIC: Code = Code::note("APP0420");
+/// The session of `sc run` panicked outside a command.
+pub const SESSION_PANICKED: Code = Code::error("APP0421");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -610,6 +612,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SAVE_HERMETIC,
         summary: "save under --hermetic does not record the mode",
         explanation: "`save FILE` in an interactive `sc run` started with `--hermetic` wrote the flow, and a flow file has no place for hermetic mode, so a replay of the file checks the determinism opt-outs, Python hooks and the build id only if it is run with `--hermetic` again. The knobs of `--set` are in the file. Severity: note.",
+    },
+    CodeInfo {
+        code: SESSION_PANICKED,
+        summary: "the session of sc run panicked",
+        explanation: "The thread that runs the session of `sc run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,
