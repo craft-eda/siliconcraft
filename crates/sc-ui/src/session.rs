@@ -3,6 +3,8 @@
     reason = "session deadlines and process lifetime are runtime state"
 )]
 #[cfg(test)]
+mod console_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -533,6 +535,7 @@ pub(crate) mod test_support {
 
 /// One fixed-checkpoint session. Its owner never blocks the UI on a process or file.
 pub struct Session {
+    console: crate::console::Attachment,
     managed: Managed,
     client: Option<Client>,
     limits: Limits,
@@ -622,6 +625,7 @@ impl Session {
             start()?
         };
         Ok(Self {
+            console: crate::console::Attachment::Initializing,
             managed,
             client: None,
             limits: policy.limits.clone(),
@@ -674,11 +678,20 @@ impl Session {
         let events = self.client.as_mut().map_or_else(Vec::new, Client::poll);
         for event in events {
             match event {
-                ClientEvent::Disconnected(error) => self.fail(error.to_string()),
+                ClientEvent::Disconnected(error) => {
+                    let message = error.to_string();
+                    if let crate::console::Attachment::Ready(console) = &mut self.console {
+                        console.disconnected(error);
+                    }
+                    self.fail(message);
+                }
                 ClientEvent::Response {
                     request,
                     reply: Err(error),
                 } => {
+                    if self.route_console(request, Err(error.clone())) {
+                        continue;
+                    }
                     if self.handle_refresh_error(request, &error) {
                         continue;
                     }
@@ -709,7 +722,11 @@ impl Session {
                 ClientEvent::Response {
                     request,
                     reply: Ok(reply),
-                } => self.apply(request, reply),
+                } => {
+                    if !self.route_console(request, Ok(reply.clone())) {
+                        self.apply(request, reply);
+                    }
+                }
             }
         }
         if !self.disconnected
@@ -727,8 +744,89 @@ impl Session {
                 self.drive();
             }
         }
+        let displayed = self
+            .inspection_available()
+            .then(|| self.displayed_key())
+            .flatten();
+        if let (crate::console::Attachment::Ready(console), Some(client)) =
+            (&mut self.console, &mut self.client)
+        {
+            console.poll(client, displayed);
+        }
+    }
+    fn route_console(
+        &mut self,
+        request: RequestId,
+        reply: Result<ViewReply, sc_view::client::ClientError>,
+    ) -> bool {
+        if let crate::console::Attachment::Ready(console) = &mut self.console
+            && console.owns_request(request)
+        {
+            console.response(request, reply);
+            if let Some(client) = &mut self.client {
+                client.release_completed(request);
+            }
+            return true;
+        }
+        false
+    }
+    pub(crate) fn console_attachment(&mut self) -> &mut crate::console::Attachment {
+        &mut self.console
+    }
+    pub(crate) fn attach_console(&mut self, workers: &crate::SessionWorkers) {
+        use crate::console::{Attachment, Console};
+        if !matches!(
+            self.console,
+            Attachment::Initializing | Attachment::Finishing
+        ) || self.disconnected
+        {
+            return;
+        }
+        let Some(client) = &self.client else {
+            return;
+        };
+        let Some(key) = self.displayed_key().filter(|_| self.inspection_available()) else {
+            return;
+        };
+        if !workers.console_start_ready() {
+            self.console = Attachment::Finishing;
+            return;
+        }
+        self.console = match Console::start(client, key.session, workers) {
+            Ok(console) => Attachment::Ready(console),
+            Err(error) if error.kind == sc_view::error::ErrorKind::Busy => Attachment::Finishing,
+            Err(_) => Attachment::Unavailable,
+        };
+    }
+    pub(crate) fn run_console_line(&mut self) {
+        let displayed = self
+            .inspection_available()
+            .then(|| self.displayed_key())
+            .flatten();
+        if let (crate::console::Attachment::Ready(console), Some(client)) =
+            (&mut self.console, &self.client)
+        {
+            if console.editor.as_str().trim().is_empty() {
+                return;
+            }
+            let result = displayed.map_or_else(
+                || {
+                    Err(sc_view::error::ViewError::new(
+                        sc_view::error::ErrorKind::StaleView,
+                        "displayed identity is unavailable",
+                    ))
+                },
+                |expected| console.submit_line(client, expected),
+            );
+            if let Err(error) = result {
+                console.show_error(None, &error);
+            }
+        }
     }
     fn fail(&mut self, message: String) {
+        if let crate::console::Attachment::Ready(console) = &mut self.console {
+            console.connection_ended();
+        }
         self.status = if self.scene.is_some() {
             format!("Stale / disconnected: {message}")
         } else {

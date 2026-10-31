@@ -93,6 +93,11 @@ enum Command {
         /// Capture a truthful intermediate state in the maintained live acceptance.
         #[arg(long,requires="verify_live",value_parser=["ready","paused","unavailable","failed","open"],default_value="ready")]
         live_state: String,
+        /// Drive the actual connected Console editor and verify its native result.
+        #[arg(long, requires_all=["checkpoint","sc","console_state"], conflicts_with_all=["verify_local","verify_net","verify_live","expectations","verify_existing","input"])]
+        verify_console: bool,
+        #[arg(long, requires="verify_console", value_parser=["help","commands","query","readonly-refusal","busy","paused","finishing"], requires_if("paused","live"))]
+        console_state: Option<String>,
         /// Match independently derived checkpoint expectations before native capture.
         #[arg(long,requires="checkpoint",conflicts_with_all=["verify_local","verify_net","verify_existing"])]
         expectations: Option<PathBuf>,
@@ -222,6 +227,8 @@ fn main() -> Result<()> {
             command_run,
             verify_live,
             live_state,
+            verify_console,
+            console_state,
             expectations,
             empty,
             verify_existing,
@@ -281,6 +288,8 @@ fn main() -> Result<()> {
                     command_run_arg.unwrap_or(""),
                     if verify_live { "verify-live" } else { "" },
                     &live_state,
+                    if verify_console { "verify-console" } else { "" },
+                    console_state.as_deref().unwrap_or(""),
                 ],
             )?;
             if verify_live {
@@ -290,6 +299,9 @@ fn main() -> Result<()> {
                         .as_deref()
                         .ok_or_else(|| anyhow::anyhow!("Missing Work directory"))?,
                 )?;
+            }
+            if verify_console {
+                view::verify_console_capture(std::path::Path::new(output), command_run.as_deref())?;
             }
             Ok(())
         }
@@ -348,6 +360,74 @@ fn workspace_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_console_source_options() {
+        let base = ["xtask", "ui-review", "--output", "/tmp/console.png"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()));
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--verify-console",
+                "--console-state",
+                "query"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["--verify-console"],
+            vec!["--console-state", "query"],
+            vec![
+                "--checkpoint",
+                "source",
+                "--verify-console",
+                "--console-state",
+                "query",
+            ],
+            vec![
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--verify-console",
+                "--console-state",
+                "unknown",
+            ],
+        ] {
+            assert!(parse(&args).is_err());
+        }
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--live",
+                "--command-run",
+                "fresh-work",
+                "--verify-console",
+                "--console-state",
+                "paused"
+            ])
+            .is_ok()
+        );
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--verify-console",
+                "--console-state",
+                "query",
+                "--verify-local"
+            ])
+            .is_err()
+        );
+    }
     #[test]
     fn native_review_source_options_cannot_silently_fall_back_to_samples() {
         let base = ["xtask", "ui-review", "--output", "/tmp/capture.png"];

@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn console_panel_initializing_finishing_and_unavailable_are_explicit() {
+    fn labels(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    labels(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut session = crate::session::test_support::connected_session();
+    let ctx = egui::Context::default();
+    for width in [900.0, 1440.0] {
+        for (state, expected) in [
+            (
+                crate::console::Attachment::Initializing,
+                "Console initializing. Waiting for the connected display…",
+            ),
+            (
+                crate::console::Attachment::Finishing,
+                "Finishing the prior console parser. Commands are unavailable until it completes.",
+            ),
+            (
+                crate::console::Attachment::Unavailable,
+                "Console unavailable. Reopen the local session.",
+            ),
+        ] {
+            *session.console_attachment() = state;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    console::body(ui, &mut session);
+                },
+            );
+            output.textures_delta.clear();
+            let mut texts = vec![];
+            for shape in output.shapes {
+                labels(&shape.shape, &mut texts);
+            }
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+            assert!(!texts.iter().any(|text| text == "sc >"));
+            assert!(!texts.iter().any(|text| text == "Run"));
+        }
+    }
+}
+
+#[test]
 fn net_panel_reports_exact_partial_counts_and_unavailable_fields_from_decoded_page() {
     fn texts(shape: &egui::Shape, output: &mut Vec<String>) {
         match shape {

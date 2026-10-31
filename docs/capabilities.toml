@@ -1330,7 +1330,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "Native Craft workstation opens local checkpoints and explicit persistent live sessions with managed serving, status-polled canonical handover, pause, actual layout, DBU properties, paged hierarchy, search and bounded net endpoints with logical connections and scoped selection; empty startup and explicit sample reports; GUI command submission, connected timing, metrics and routed geometry unavailable"
+note = "Native Craft workstation opens local checkpoints and explicit persistent live sessions with managed serving, status-polled canonical handover, pause, actual layout, DBU properties, paged hierarchy, search and bounded net endpoints with logical connections and scoped selection; connected registry Console with shared parsing, help, command discovery and complete raw results; empty startup and explicit sample reports; connected timing, metrics, history and routed geometry unavailable"
 
 [[capability]]
 area = "GUI and visualisation"

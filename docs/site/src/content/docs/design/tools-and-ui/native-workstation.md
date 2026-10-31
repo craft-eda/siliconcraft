@@ -18,8 +18,9 @@ is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
 sample separately chooses the illustrative layout and reports. Connected
 inspection has actual geometry, properties, paged hierarchy, name search and
 bounded net endpoint inspection with logical connections.
-Timing, metrics, routed geometry and GUI command submission remain unavailable in
-that mode. The canvas document title names the displayed checkpoint, sample or
+Timing, metrics and routed geometry remain unavailable in
+that mode. The connected Console runs discovered registry lines, help and commands.
+The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
 
 The initial chrome uses the shared Medium Dark palette. Stored brightness is
@@ -155,10 +156,85 @@ placement, and an SDC mutation through a background second client. It compares a
 20 promoted instance bounds and selected properties with independently loaded
 accepted checkpoints. One center placement moves `b0` from `[460,0,1840,2720]`
 to `[1143,0,2523,2720]`. Keys, request IDs, policy, geometry, source SHA-256 and
-graceful exit 143 accompany captures. These local checks do not establish a command
-console, notification stream or full workspace qualification. The current host
+graceful exit 143 accompany captures. These local checks do not establish a
+notification stream or full workspace qualification. The current host
 clamps a requested 1512 by 982 point window to 1440 by 794 points; exact requested-size
 visual qualification is absent.
+
+### Connected Console
+
+The current local Session attaches one Console through its Workstation's shared
+worker tracker. Opening candidates have no parser. Registry discovery retains
+charged typed pages and an admitted page/row directory; only final cursor
+exhaustion with unique ascending IDs enables matching. It loads one selected
+description, never a schema catalog. The existing optional `sc-api/command_line`
+feature supplies classification and schema-backed parsing. Its existing licence,
+maintenance and workspace ownership make another parser crate unnecessary.
+
+One parked parser owns each operation through classification, descriptor wait,
+parse and encoding. A second submission returns Busy and is never replayed.
+Cancellation invalidates publication immediately; nonpreemptive library work
+keeps its owners until it returns. A retiring thread blocks another parser across
+Session replacement. Actual `JoinHandle::is_finished`, rather than a stop flag,
+releases that role. Shutdown signals and unparks all registered owners before
+joining any owner after the event loop [@rust-join-handle].
+
+The editor, directory, mailbox and completion share the Client's byte authority.
+UTF-8 insertion refuses before growth. A submitted input overlaps a separately
+admitted replacement editor and maximum negotiated completion backing. Only
+admitted text, charged asynchronous error handles, charged raw terminal reports
+or fixed unavailable outcomes cross publication. Schema, metadata, clap, JSON
+parameters and error/help scratch die on the parser before publication; their
+temporary heap and library-call latency are not a strict byte or preemption bound.
+Thread runtime/stack and renderer/font caches are separate lifetime concerns.
+Native selection replacement retains the selected bytes in the same fixed
+backing until insertion succeeds or refuses. Refusal restores the original
+UTF-8 bytes; deletion-only edits commit at the end of the editor paint. The
+toolkit collapses a refused replacement's selection to its restored end. Reporting
+the restored character extent keeps refused preedit text inside its composition,
+so a later valid preedit or commit replaces it. Active-range metadata remains
+the toolkit's visual metadata. Commit ends composition even when its replacement
+is refused; the restored text remains committed, with the cursor after it.
+Consecutive edits and active IME composition keep the toolkit's input ordering.
+Synchronous descriptor refusal formats into the operation's existing completion.
+After a consuming preparation or enqueue refusal, or before an operation has a
+completion, the Console retains fixed error kind/code, key and correlation
+metadata with a detail-unavailable message. It never allocates another maximum
+completion to report that refusal.
+Sized Arc reservations derive their concrete payload layouts from the pinned
+Rust allocation path [@rust-arc-layout] [@rust-box-layout] [@rust-global-alloc-layout].
+
+TextEdit undo snapshots are cleared after every paint. The Console separately
+pre-admits its persistent editor state, undo-control Arc, one preedit string up
+to editor capacity, and three surrounding-text slots up to 4000 bytes each.
+The pinned toolkit uses exact-capacity string construction for those slots;
+its observation clears compressed receipts before storing state. Reserving both
+receipt slots remains conservative. Active IME composition is preserved. The
+Console removes its owned Context/id state before refund, including replacement
+and connection end [@egui-console-state] [@egui-console-output] [@egui-console-editor]
+[@egui-console-store]. The pinned Rust `str::to_owned`, slice copying and String
+clone paths request the copied byte length. The source-bound capacity witness
+checks 4000-byte surrounding text, its clone and a 1048576-byte preedit copy
+[@rust-str-owned-layout] [@rust-slice-owned-layout] [@rust-string-clone-layout].
+Changing toolkit or standard-library allocation paths invalidates this basis.
+
+With J=1048576, the test build admits 2110424 bytes at Console startup, including
+the fixed test-gate slot and toolkit reservation. The tracker retains 64 bytes
+for its actual shared stop/control owners until retirement. The concrete
+admission test recovers each session's exact pre-Console client baseline after
+the final owners drop. Gated submission adds exactly 2097152 bytes for replacement
+editor and completion while retaining the original input. Production uses each
+compiled payload's actual Layout; the test-only gate does not assert an identical
+production mailbox size. This is requested allocation backing, not RSS.
+
+Run and Enter share Session dispatch. Help and command lists remain local; Run
+uses the sealed prepared-command seam and the original valid displayed key.
+Protocol refusals remain Console results. Engine terminals retain operation and
+request identity through later display changes. They do not install geometry:
+pause and resume use the same status/acquire/stage/promote path as external work.
+The incumbent scrolling output and centered editor retain only the latest result.
+History, undo/redo, knob controls, full generated CLI examples, remote sessions,
+timing, metrics and notification streams remain unavailable.
 
 Canvas, hierarchy and search share complete ObjectRef selection. Properties
 display returned name, master, location, orientation and status fields. Paged

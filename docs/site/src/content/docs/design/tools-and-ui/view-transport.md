@@ -7,7 +7,7 @@ CLI checkpoint serving loads a copied checkpoint through the application section
 
 `sc serve --run DISCOVERY -- CHECKPOINT` permits checked registered Query commands in a temporary command store. Query exports preserve their requested filesystem destinations. `--live --command-run WORK` explicitly claims a fresh RunDir and enables Mutation commands there. Either flag without the other is refused. Both modes preserve the source checkpoint. `--history-commands` overrides the shared 200 accepted-command policy; retained record bytes use resolved `json_bytes`. `APP1107` reports both values. The explicit no-writer library constructor remains available for query-only callers.
 
-The serving handle retains the worker and publication lifetime. Drop requests shutdown. `join` stops admission, abandons unstarted commands, cooperatively cancels running work, waits for its accepted/recovered boundary, joins service threads and removes owned discovery files. The command store survives until writer completion. Joining runs outside a producer path. The application supplies explicit protocol limits, publication capacities, polling interval, cancellation slots and accounting work bound. The native GUI opens explicit persistent local live services and follows accepted canonical state with pause and scoped handover; GUI command controls remain unavailable.
+The serving handle retains the worker and publication lifetime. Drop requests shutdown. `join` stops admission, abandons unstarted commands, cooperatively cancels running work, waits for its accepted/recovered boundary, joins service threads and removes owned discovery files. The command store survives until writer completion. Joining runs outside a producer path. The application supplies explicit protocol limits, publication capacities, polling interval, cancellation slots and accounting work bound. The native GUI opens explicit persistent local live services, runs discovered registry Console lines through the sealed preparation seam, and follows accepted canonical state with pause and scoped handover.
 
 The application's command policy selects a 10 ms poll interval, one cancellation slot, two publication handoff slots, four anchors and 100,000 accounting visits. `ServeConfig::resolve` reports these selected values and each omitted protocol limit. CLI `--poll-ms` and `--cancel-requests` override their values; `--limits` reads bounded JSON overrides through `LimitConfig`. Zero values and inconsistent limits fail. These settings are application policy, not checkpoint defaults.
 
@@ -86,9 +86,13 @@ and must die before a completion is published. Their peak memory and library
 preemption are outside this seam. The client creates no parser or parser worker.
 The focused framing measurement uses 1,048,494 encoded field bytes at negotiated
 J=1,048,576, with 16 optimized-build samples: median 30.084 microseconds and maximum
-94.041 microseconds for final admission/framing. This transport-only measurement
-does not measure a native console consumer. Reconsider final framing placement
-if consumer measurements exceed their frame target.
+94.041 microseconds for final admission/framing. The native Console consumer
+measurement separately uses 1,039,803 command-field bytes, above 99% of that J,
+through the real Session and Client. Eight optimized-build final-poll samples
+have median 52.166 microseconds and maximum 106.459 microseconds. The shared
+parser and descriptor wait run outside that measured UI poll. The read-only
+service returns its actual refusal after enqueue. Reconsider final framing
+placement if consumer measurements exceed their frame target.
 
 The client has exactly two physical lease records, including pending acquisition and retirement. It honors the smaller negotiated per-client policy and never raises a caller's explicit one. Acquisition reserves a vacant record before queue admission; at most one acquisition is pending. Cancellation retains correlation and releases any undisclosed returned owner. A third acquisition is refused while two records remain occupied, including while a release reply is delayed.
 

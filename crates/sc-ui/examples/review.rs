@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[path = "review/console.rs"]
+mod console;
 #[path = "review/live.rs"]
 mod live;
 #[path = "review/pixels.rs"]
@@ -89,13 +91,19 @@ impl Input {
 type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
 type ServiceCompletion = Arc<Mutex<Option<sc_ui::LocalExitObserver>>>;
 enum CaptureProbe {
+    Console(console::ConsoleProbe),
     Maintained(probe::LocalProbe),
     Source(source::SourceProbe),
     Live(Box<live::LiveProbe>),
 }
 impl CaptureProbe {
-    fn poll(&mut self, app: &mut sc_ui::Workstation) -> Result<Option<serde_json::Value>, String> {
+    fn poll(
+        &mut self,
+        app: &mut sc_ui::Workstation,
+        ctx: &egui::Context,
+    ) -> Result<Option<serde_json::Value>, String> {
         match self {
+            Self::Console(probe) => probe.poll(app, ctx),
             Self::Maintained(probe) => probe.poll(app),
             Self::Source(probe) => probe.poll(app),
             Self::Live(probe) => probe.poll(app),
@@ -199,6 +207,9 @@ impl eframe::App for Review {
             input.system_theme = Some(theme);
         }
         self.app.raw_input_hook(ctx, input);
+        if let Some(CaptureProbe::Console(probe)) = &mut self.probe {
+            probe.input(input);
+        }
         for event in self.inputs.iter().filter(|event| {
             event.frame() == self.input_frame && (!self.local || self.ready_frames > 0)
         }) {
@@ -242,7 +253,7 @@ impl eframe::App for Review {
                 return;
             }
             if let Some(probe) = &mut self.probe {
-                match probe.poll(&mut self.app) {
+                match probe.poll(&mut self.app, &ctx) {
                     Ok(Some(metadata)) => {
                         source = metadata;
                         true
@@ -267,8 +278,17 @@ impl eframe::App for Review {
         if ready {
             self.ready_frames += 1;
         }
-        if self.ready_frames >= if self.inputs.is_empty() { 20 } else { 60 }
-            && self.started.elapsed() >= Duration::from_millis(1500)
+        let transient =
+            matches!(&self.probe,Some(CaptureProbe::Console(probe)) if probe.transient());
+        if self.ready_frames
+            >= if transient {
+                1
+            } else if self.inputs.is_empty() {
+                20
+            } else {
+                60
+            }
+            && (transient || self.started.elapsed() >= Duration::from_millis(1500))
             && self.capture.is_none()
         {
             if let Some(local) = self.app.local_for_review() {
@@ -450,7 +470,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if !(4..=17).contains(&args.len()) {
+    if !(4..=19).contains(&args.len()) {
         return Err("Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)".into());
     }
     let path = PathBuf::from(&args[0]);
@@ -515,6 +535,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let work = args.get(14).filter(|s| !s.is_empty()).map(PathBuf::from);
     let verify_live = args.get(15).is_some_and(|s| s == "verify-live");
     let live_state = args.get(16).cloned().unwrap_or_else(|| "ready".into());
+    let verify_console = args.get(17).is_some_and(|s| s == "verify-console");
+    let console_state = args.get(18).cloned().unwrap_or_default();
+    if verify_console
+        && (checkpoint.is_none()
+            || executable.is_none()
+            || ![
+                "help",
+                "commands",
+                "query",
+                "readonly-refusal",
+                "busy",
+                "paused",
+                "finishing",
+            ]
+            .contains(&console_state.as_str())
+            || console_state == "paused" && !is_live
+            || verify
+            || verify_live
+            || args.get(12).is_some_and(|s| !s.is_empty()))
+    {
+        return Err("Console review requires explicit source, matching executable and compatible console state".into());
+    }
+    if !verify_console && !console_state.is_empty() {
+        return Err("Console state requires --verify-console".into());
+    }
     if !["ready", "paused", "unavailable", "failed", "open"].contains(&live_state.as_str()) {
         return Err("Unknown live review state".into());
     }
@@ -528,6 +573,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source_path = checkpoint.clone();
     let completion_probe = completion.clone();
     let completion_path = path.with_extension("completion.json");
+    let console_metadata_path = path.with_extension("json");
+    let console_work = work.clone();
     let service_completion: ServiceCompletion = Arc::new(Mutex::new(None));
     let service_completion_probe = service_completion.clone();
     let source_probe = if let Some(path) = args.get(12).filter(|path| !path.is_empty()) {
@@ -587,7 +634,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture: None,
                     outcome,
                     local,
-                    probe: if verify_live {
+                    probe: if verify_console {
+                        Some(CaptureProbe::Console(console::ConsoleProbe::new(
+                            console_state,
+                        )))
+                    } else if verify_live {
                         Some(CaptureProbe::Live(Box::new(live::LiveProbe::new(
                             completion_probe,
                             live_state,
@@ -621,6 +672,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .take()
             .and_then(|observer| observer.lock().ok().and_then(|exit| *exit));
         evidence["service_exit"] = serde_json::json!(exit);
+        if verify_console {
+            let metadata: serde_json::Value =
+                serde_json::from_reader(File::open(console_metadata_path)?)?;
+            evidence["mode"] = serde_json::json!("local_console");
+            evidence["console"] = metadata["source"]["console"].clone();
+            evidence["initial"] = metadata["source"]["initial"].clone();
+            evidence["observed"] = metadata["source"]["observed"].clone();
+            evidence["displayed"] = metadata["source"]["displayed"]["key"].clone();
+            if let Some(work) = console_work {
+                evidence["work"] = serde_json::json!({"path":work,"retained":work.is_dir()});
+            }
+            if let Some(line) = evidence["console"]["identity_painted"]
+                .as_str()
+                .and_then(|text| text.lines().next())
+            {
+                let words = line.split_whitespace().collect::<Vec<_>>();
+                if let ["operation", identity, "·", "request", request] = words.as_slice() {
+                    let (incarnation, operation) = identity
+                        .split_once(':')
+                        .ok_or("invalid painted operation identity")?;
+                    evidence["operation"] = serde_json::json!({"incarnation":incarnation.parse::<u64>()?,"operation":operation.parse::<u64>()?,"request":request.parse::<u64>()?});
+                }
+            }
+        }
         if let Some(path) = source_path {
             let after = checkpoint_digest(&path)?;
             if source_hash.as_ref() != Some(&after) {

@@ -319,6 +319,9 @@ impl Workstation {
                 self.diagnostics.push(error.clone());
             }
         }
+        if let Some(local) = &mut self.local {
+            local.attach_console(&self.workers);
+        }
     }
 
     fn initialize(cc: &eframe::CreationContext<'_>, saved: Option<&str>) -> Self {

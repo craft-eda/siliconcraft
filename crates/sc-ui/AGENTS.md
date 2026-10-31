@@ -11,7 +11,9 @@ Layer 6 native workstation shell, local checkpoint and persistent live sessions,
 - Poll one fixed SessionStatus at the negotiated cadence. Stage one exact candidate through the reviewed client and promote die, scene and inspection identity together. Pause retains displayed renewal; scoped expiry disables inspection while status transport remains usable.
 - Owner shutdown sends SIGTERM once, drains bounded nonblocking stderr through service completion, reaps, then finishes the proxy. There is no normal-close kill timeout.
 - Coordinates are source DBU. Fit design uses a full-domain Die query; fit selected uses same-key SelectionObject geometry, never clipped tile bounds.
-- Local inspection has no timing, metrics, routed geometry or GUI command submission. Accepted external commands can update live geometry. Samples are explicit and labelled.
+- The connected Console discovers the complete registry and runs shared-parser lines through its Session's Client. Retain admitted input/catalog/completion or real charged errors/raw reports, never a transcript or sample command. One tracked off-UI parser spans retiring sessions; only actual thread completion permits replacement. Engine terminals do not install geometry.
+- Local inspection has no timing, metrics or routed geometry. Live command geometry follows the existing paused/status/stage/promote path. Samples are explicit and labelled.
+- Console TextEdit clears editor undo snapshots each paint, pre-admits its named IME text/state owners, and removes its owned Context/id state before refund. Preserve active input composition.
 - Shared docking, themes and native menu integration belong to sc-craft-adapter.
 - Geometry and viewport transforms belong to sc-render.
 - Retain one charged net page. Net overlays borrow it; endpoint selection releases it and keeps only the selected endpoint's source geometry.

@@ -1,4 +1,5 @@
 //! Local inspection in the incumbent native panels.
+mod console;
 use crate::{inspection::Browse, session::Session};
 use sc_craft_adapter::docking::Panel;
 use sc_view::{
@@ -51,7 +52,7 @@ pub(super) fn body(
             ui.weak("Checkpoint inspection is read-only.");
         }
         Panel::Console => {
-            ui.weak("Commands are unavailable during checkpoint inspection.");
+            console::body(ui, session);
         }
         Panel::Metrics => {
             ui.weak("Metrics are unavailable for this checkpoint view.");

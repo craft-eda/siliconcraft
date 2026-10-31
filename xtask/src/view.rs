@@ -844,6 +844,94 @@ fn native_expectations(observed: &Value) -> Value {
 pub fn verify_live_capture(capture: &Path, work: &Path) -> Result<()> {
     verify_live_capture_at(capture, work, &capture.with_extension("independent.json"))
 }
+/// Verify native Console results and geometry against independently loaded sources.
+pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()> {
+    let metadata: Value = serde_json::from_slice(&std::fs::read(capture.with_extension("json"))?)?;
+    let source = &metadata["source"];
+    same(
+        "native.console.input_path",
+        &json!("actual native TextEdit and Run/Enter via raw_input_hook"),
+        &source["console"]["input_path"],
+    )?;
+    let state = source["state"]
+        .as_str()
+        .context("Console capture omitted state")?;
+    let checkpoint = Path::new(
+        source["source_checkpoint"]
+            .as_str()
+            .context("Console source checkpoint missing")?,
+    );
+    let (db, details) = load(checkpoint)?;
+    let snapshot = db.snapshot();
+    let properties: PropertyPage = serde_json::from_value(source["accepted_properties"].clone())?;
+    let (expected, bounds) = expected_instance(&snapshot.design, properties.object.raw)?;
+    same("native.console.source_properties", &expected, &properties)?;
+    let geometry = source["accepted_geometry"]
+        .as_array()
+        .context("Console geometry missing")?;
+    same("native.console.instance_count", &20, &geometry.len())?;
+    verify_source_instance_ids(&snapshot.design, geometry)?;
+    for record in geometry {
+        let object: ObjectId = serde_json::from_value(record["object"].clone())?;
+        let (_, want) = expected_instance(&snapshot.design, object.raw)?;
+        same(
+            "native.console.source_bounds",
+            &json!(want),
+            &record["bounds"],
+        )?;
+    }
+    let mut evidence = json!({"state":state,"source":details,"source_properties":expected,"bounds":bounds,"instances_verified":geometry.len(),"console":source["console"]});
+    if state == "query" || state == "paused" {
+        let raw = source["console"]["raw_report"]
+            .as_str()
+            .context("Console omitted real raw terminal report")?;
+        let report: Value = serde_json::from_str(raw)?;
+        same(
+            "native.console.report_availability",
+            &json!("available"),
+            &report["availability"],
+        )?;
+        if state == "query" {
+            same(
+                "native.console.query_instances",
+                &json!(20),
+                &report["data"]["output"]["insts"],
+            )?;
+        }
+        if state == "paused" {
+            same(
+                "native.console.command_cells",
+                &json!(20),
+                &report["data"]["output"]["cells"],
+            )?;
+            let work = work.context("Paused Console capture requires retained WORK")?;
+            let step = StepPath::parse("session_command.c1").map_err(diagnostic)?;
+            let accepted = sc_app::store::resolve_step(work, &step).map_err(diagnostic)?;
+            let (accepted_db, accepted_details) = load(&accepted)?;
+            let accepted_snapshot = accepted_db.snapshot();
+            let mut changed = 0;
+            for record in geometry {
+                let object: ObjectId = serde_json::from_value(record["object"].clone())?;
+                let (_, want) = expected_instance(&accepted_snapshot.design, object.raw)?;
+                if json!(want) != record["bounds"] {
+                    changed += 1;
+                }
+            }
+            anyhow::ensure!(
+                changed > 0,
+                "accepted placement changed no independently loaded coordinates"
+            );
+            evidence["accepted_checkpoint"] = accepted_details;
+            evidence["changed_source_instances"] = json!(changed);
+        }
+    }
+    std::fs::write(
+        capture.with_extension("independent.json"),
+        serde_json::to_vec_pretty(&evidence)?,
+    )?;
+    println!("Native Console capture matches 20 source instances and exact selected properties.");
+    Ok(())
+}
 fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> Result<()> {
     let metadata: Value = serde_json::from_slice(&std::fs::read(capture.with_extension("json"))?)?;
     let source = &metadata["source"];
@@ -881,6 +969,7 @@ fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> 
         .as_array()
         .context("capture omitted accepted geometry")?;
     same("native.live.instance_count", &20, &captured.len())?;
+    verify_source_instance_ids(&snapshot.design, captured)?;
     for record in captured {
         let object: ObjectId = serde_json::from_value(record["object"].clone())?;
         let (_, want) = expected_instance(&snapshot.design, object.raw)?;
@@ -890,6 +979,38 @@ fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> 
     std::fs::write(evidence_path, serde_json::to_vec_pretty(&evidence)?)?;
     println!(
         "Native live capture independently matches 20 accepted source instances and exact selected properties."
+    );
+    Ok(())
+}
+fn verify_source_instance_ids(design: &Design, captured: &[Value]) -> Result<()> {
+    let expected = (0..design.insts.len())
+        .filter(|&raw| *design.insts.alive.get(raw))
+        .map(|raw| {
+            Ok(ObjectId {
+                kind: ObjectKind::Instance,
+                raw: u32::try_from(raw).context("source instance ID exceeds u32")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    verify_instance_ids(expected.into_iter(), captured)
+}
+fn verify_instance_ids(expected: impl Iterator<Item = ObjectId>, captured: &[Value]) -> Result<()> {
+    let expected = expected.collect::<std::collections::BTreeSet<_>>();
+    let mut actual = std::collections::BTreeSet::new();
+    for record in captured {
+        let object: ObjectId = serde_json::from_value(record["object"].clone())?;
+        anyhow::ensure!(
+            object.kind == ObjectKind::Instance,
+            "native geometry identity is not an Instance"
+        );
+        anyhow::ensure!(
+            actual.insert(object),
+            "native capture repeats an instance identity"
+        );
+    }
+    anyhow::ensure!(
+        expected == actual,
+        "native captured instance identities differ from the source"
     );
     Ok(())
 }
@@ -1107,6 +1228,57 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_console_instance_set_rejects_duplicates_omissions_and_wrong_kind() {
+        let instance = |raw| ObjectId {
+            kind: ObjectKind::Instance,
+            raw,
+        };
+        let expected = [instance(0), instance(1)];
+        let captured = |objects: &[ObjectId]| {
+            objects
+                .iter()
+                .map(|object| json!({"object":object,"bounds":[0,0,1,1]}))
+                .collect::<Vec<_>>()
+        };
+        assert!(verify_instance_ids(expected.into_iter(), &captured(&expected)).is_ok());
+        assert_eq!(
+            verify_instance_ids(expected.into_iter(), &captured(&[instance(0), instance(0)]))
+                .unwrap_err()
+                .to_string(),
+            "native capture repeats an instance identity"
+        );
+        assert_eq!(
+            verify_instance_ids(expected.into_iter(), &captured(&[instance(0)]))
+                .unwrap_err()
+                .to_string(),
+            "native captured instance identities differ from the source"
+        );
+        assert_eq!(
+            verify_instance_ids(
+                expected.into_iter(),
+                &captured(&[
+                    instance(0),
+                    ObjectId {
+                        kind: ObjectKind::Net,
+                        raw: 1
+                    }
+                ])
+            )
+            .unwrap_err()
+            .to_string(),
+            "native geometry identity is not an Instance"
+        );
+        assert_eq!(
+            verify_instance_ids(
+                expected.into_iter(),
+                &captured(&[instance(0), instance(1), instance(2)])
+            )
+            .unwrap_err()
+            .to_string(),
+            "native captured instance identities differ from the source"
+        );
+    }
     #[test]
     #[ignore = "requires SC_UI_REPLAY_CAPTURE, SC_UI_REPLAY_SEQUENCE, SC_UI_REPLAY_STATE and fresh SC_UI_REPLAY_OUTPUT"]
     fn native_live_retained_capture_replays_exact_step_resolution() {

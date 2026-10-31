@@ -1,5 +1,6 @@
 //! Native workstation for local checkpoint inspection and explicit samples.
 mod app;
+mod console;
 mod inspection;
 mod model;
 mod panels;

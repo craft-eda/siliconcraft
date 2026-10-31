@@ -484,6 +484,34 @@ url = "https://www.rfc-editor.org/rfc/rfc8259"
 title = "The Rust standard library: Arc implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/sync.rs"
 
+[egui-console-state]
+title = "egui TextEdit state"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/text_edit/state.rs"
+
+[egui-console-output]
+title = "egui IME surrounding text output"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/data/output.rs"
+
+[egui-console-editor]
+title = "egui TextEdit widget"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/text_edit/builder.rs"
+
+[egui-console-store]
+title = "egui IdTypeMap"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/util/id_type_map.rs"
+
+[rust-str-owned-layout]
+title = "The Rust standard library: owned string slices"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/str.rs"
+
+[rust-slice-owned-layout]
+title = "The Rust standard library: owned slices"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/slice.rs"
+
+[rust-string-clone-layout]
+title = "The Rust standard library: String implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/string.rs"
+
 [rust-box-layout]
 title = "The Rust standard library: Box implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/boxed.rs"

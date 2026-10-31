@@ -4021,6 +4021,7 @@ dependencies = [
  "egui",
  "png 0.18.1",
  "rustix 1.1.5",
+ "sc-api",
  "sc-core",
  "sc-craft-adapter",
  "sc-render",
