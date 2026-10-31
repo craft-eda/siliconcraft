@@ -36,6 +36,7 @@ rule_tests! {
     clock_read_as_data_is_eqv0316 => seq::check_clock_read_as_data,
     gated_clock_read_as_data_is_eqv0316 => seq::check_gated_clock_read_as_data,
     standard_clock_gate_becomes_enable => seq::check_standard_clock_gate_becomes_enable,
+    gate_latch_through_identity_copy => seq::check_gate_latch_through_identity_copy,
     gate_latch_holds_no_state => seq::check_gate_latch_holds_no_state,
     x_label_on_async_reset_output_is_eqv0311 => seq::check_x_label_on_async_reset_output_is_eqv0311,
     node_reads_async_reset_output => seq::check_node_reads_async_reset_output,

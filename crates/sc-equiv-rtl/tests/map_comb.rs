@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152};
+use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 
@@ -369,9 +369,10 @@ fn assigned_variable_is_defined_only_if_every_path_is() {
 }
 
 #[test]
-fn always_latch_is_refused() {
+fn always_latch_other_than_clock_gate_is_eqv0122() {
     let d = err("comb_latch_block");
-    assert_eq!(*d[0].code(), EQV0101);
+    assert_eq!(*d[0].code(), EQV0155);
+    assert!(d[0].message.contains("clock gate form"), "{}", d[0].message);
 }
 
 #[test]

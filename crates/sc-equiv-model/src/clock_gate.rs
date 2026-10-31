@@ -242,18 +242,34 @@ impl Tracer<'_> {
         true
     }
 
-    /// Tries to recognise latch `l` as the latch of a standard gate.
+    /// Tries to recognise latch `l` as the latch of a standard gate. The output of the latch may
+    /// pass identity copies (a one-bit concatenation, as the mapping of a variable writes) before
+    /// the `and`; the copies are dropped with the gate.
     fn try_latch(&mut self, l: usize) -> bool {
         let lt = &self.flat.module.latches[l];
-        let Some(&c) = self.canon.get(&lt.en) else {
+        let (q, en) = (lt.q, lt.en);
+        let Some(&c) = self.canon.get(&en) else {
             return false;
         };
-        let readers: Vec<(SigId, Read)> = self.reads_of(lt.q).to_vec();
+        let mut readers: Vec<(SigId, Read)> = Vec::new();
+        let mut copies: Vec<usize> = Vec::new();
+        let mut work = vec![q];
+        while let Some(s) = work.pop() {
+            for &(_, r) in self.reads_of(s) {
+                match r {
+                    Read::Node(i) if self.is_identity(i as usize) => {
+                        copies.push(i as usize);
+                        work.push(self.flat.module.nodes[i as usize].out);
+                    }
+                    _ => readers.push((s, r)),
+                }
+            }
+        }
         if readers.is_empty() {
             return false;
         }
         let mut ands = Vec::new();
-        for (_, r) in readers {
+        for (from, r) in readers {
             let Read::Node(i) = r else {
                 return false;
             };
@@ -262,17 +278,20 @@ impl Tracer<'_> {
                 return false;
             }
             let (a, b) = (node.args[0], node.args[1]);
-            let other = if a == lt.q {
+            let other = if a == from {
                 b
-            } else if b == lt.q {
+            } else if b == from {
                 a
             } else {
                 return false;
             };
-            if other == lt.q || self.canon.get(&other) != Some(&c) {
+            if other == from || self.canon.get(&other) != Some(&c) {
                 return false;
             }
             ands.push((i as usize, other, node.out));
+        }
+        for i in copies {
+            self.gates.skip_node[i] = true;
         }
         for (i, other, out) in ands {
             self.gates.skip_node[i] = true;

@@ -107,21 +107,19 @@ fn reads_every_fixture() {
 fn structural_kinds_are_supported_and_the_rest_is_noted() {
     let (_, notes) = load("read_empty");
     assert!(notes.is_empty(), "{notes:?}");
-    let (ast, notes) = load("read_seq");
+    let (ast, notes) = load("read_delay");
     assert!(notes.iter().all(|d| d.code().as_str() == EQV0108.as_str()));
     let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
     let block = text
         .iter()
-        .find(|m| m.contains("`TimingControlKind::SignalEvent`"))
-        .expect("SignalEvent is noted");
-    assert!(block.contains("read 2 times"), "{block}");
-    assert!(block.contains("read_seq.sv:17:15"), "{block}");
-    assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
+        .find(|m| m.contains("`TimingControlKind::Delay`"))
+        .expect("Delay is noted");
     assert!(
-        ast.nodes()
-            .iter()
-            .any(|n| n.kind == "SignalEvent" && n.refused)
+        block.contains("read 1 time at read_delay.sv:6:5"),
+        "{block}"
     );
+    assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
+    assert!(ast.nodes().iter().any(|n| n.kind == "Delay" && n.refused));
     assert!(
         ast.nodes()
             .iter()
@@ -493,22 +491,18 @@ fn only_the_target_accessor_follows_a_link_and_it_can_fail() {
 
 #[test]
 fn a_refused_child_under_a_supported_parent_refuses() {
-    let (ast, _) = load("read_seq");
-    // The timing control of a clocked block is refused; its parent statement is supported.
+    let (ast, _) = load("read_delay");
+    // Some node of the file is of a refused kind (the reader keeps it, `node` refuses it).
     let port = ast
         .nodes()
         .iter()
-        .position(|n| n.kind == "EventList")
+        .position(|n| n.refused)
         .map(|i| sc_equiv_rtl::ast::NodeId(u32::try_from(i).unwrap()))
-        .expect("an event list");
+        .expect("a refused node");
     let port = &port;
     let e = ast.node(*port).unwrap_err();
     assert_eq!(e.code(), &EQV0101);
-    assert!(
-        e.message.contains("TimingControlKind::EventList"),
-        "{}",
-        e.message
-    );
+    assert!(e.message.contains("is not supported"), "{}", e.message);
     // `child` refuses the same way, and a supported child passes.
     let inst = ast.root_members()[1];
     let inst = ast.node(inst).unwrap();

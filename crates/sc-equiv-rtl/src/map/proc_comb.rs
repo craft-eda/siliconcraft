@@ -58,11 +58,11 @@ use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0151, EQV0152};
+use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156};
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
-use crate::map::hier::{BodyMap, not_mapped};
-use crate::map::stream;
+use crate::map::hier::BodyMap;
+use crate::map::{proc_ff, stream};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -154,6 +154,10 @@ pub enum Assign {
     Blocking,
     /// Nonblocking assignments (`<=`): every read sees the value before the block (10.4.2).
     NonBlocking,
+    /// Both kinds in one block (a clocked block with block-local temporaries and loop
+    /// variables): a variable written by a blocking assignment is read at its current value
+    /// (10.4.1), every other read sees the value before the block (10.4.2).
+    Mixed,
 }
 
 /// What an assignment writes.
@@ -210,6 +214,11 @@ impl SymState {
 pub struct Lowered {
     /// The states.
     pub syms: BTreeMap<NodeId, SymState>,
+    /// The signals that carry the value of a `unique` or `priority` construct on the path that
+    /// matches no item (the violation of 12.4.2 and 12.5.3), with the bits that value takes. A
+    /// reader that wants the constant a construct leaves in a variable treats those bits as
+    /// don't-care.
+    pub violation: HashMap<SigId, Vec<bool>>,
 }
 
 /// Lowers the statements `stmts` in order: blocking (`mode` [`Assign::Blocking`]) or nonblocking
@@ -227,9 +236,27 @@ pub struct Lowered {
 /// the assignment, `EQV0152` for statements nested deeper than 256 levels, and the errors of
 /// the expression rules.
 pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lowered> {
+    lower_with(ctx, stmts, mode, false)
+}
+
+/// As [`lower_stmts`], but a variable no path assigns keeps the value of its own signal instead
+/// of x: the lowering of a clocked block, where a register holds. The state still records the
+/// bits a path assigns, so `assigned` is false for the held bits.
+///
+/// # Errors
+///
+/// As [`lower_stmts`].
+pub fn lower_stmts_held(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lowered> {
+    lower_with(ctx, stmts, mode, true)
+}
+
+fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) -> R<Lowered> {
     let mut l = Lower {
         ctx,
         mode,
+        hold,
+        blocking: BTreeSet::new(),
+        nonblocking: BTreeSet::new(),
         env: BTreeMap::new(),
         frames: Vec::new(),
         early: Vec::new(),
@@ -239,6 +266,7 @@ pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lo
         iters: 0,
         loop_frames: None,
         known_depth: BTreeMap::new(),
+        violation: HashMap::new(),
     };
     for s in stmts {
         l.stmt(s)?;
@@ -260,11 +288,14 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
 /// # Errors
 ///
 /// `EQV0122` for a bit that some path leaves unassigned (an inferred latch), `EQV0112` for a bit
-/// with another driver, and the errors of [`lower_stmts`]. An `always_latch` block is `EQV0101`.
+/// with another driver, and the errors of [`lower_stmts`]. An `always_latch` block, and an
+/// `always @*` block of the clock gate latch form, are mapped by [`proc_ff::map_latch`].
 pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let ast = bm.ctx.ast;
-    if matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "AlwaysLatch") {
-        return Err(not_mapped(block, "an always_latch block"));
+    if matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "AlwaysLatch")
+        || (is_star_block(ast, block) && proc_ff::is_gate_latch(ast, block))
+    {
+        return proc_ff::map_latch(bm, block);
     }
     let mut body = child(ast, block, "body")?;
     if body.kind == "Timed" {
@@ -394,6 +425,14 @@ pub(super) enum Jump {
 pub(super) struct Lower<'c, 'a> {
     pub(super) ctx: &'c mut ExprCtx<'a>,
     pub(super) mode: Assign,
+    /// Whether an unassigned variable holds the value of its signal (a clocked block).
+    pub(super) hold: bool,
+    /// The variables a blocking assignment has written (for [`Assign::Mixed`]).
+    pub(super) blocking: BTreeSet<NodeId>,
+    /// The variables a nonblocking assignment has written (for [`Assign::Mixed`]).
+    pub(super) nonblocking: BTreeSet<NodeId>,
+    /// The violation signals, see [`Lowered::violation`].
+    pub(super) violation: HashMap<SigId, Vec<bool>>,
     /// The variables written so far on the current path.
     pub(super) env: BTreeMap<NodeId, SymState>,
     /// One log for each open branch: the state a variable had before the branch changed it.
@@ -447,7 +486,10 @@ impl Lower<'_, '_> {
                 )));
             }
         }
-        Ok(Lowered { syms: self.env })
+        Ok(Lowered {
+            syms: self.env,
+            violation: self.violation,
+        })
     }
 
     // ---- statements ----
@@ -563,6 +605,9 @@ impl Lower<'_, '_> {
         let mut reads = Vec::new();
         for r in roots {
             self.scan_reads(r, &mut reads);
+        }
+        if self.mode == Assign::Mixed {
+            reads.retain(|(sym, _, _)| self.blocking.contains(sym));
         }
         // The bits to read from the signal of the variable, for each variable in the env.
         let mut need: BTreeMap<NodeId, Vec<bool>> = BTreeMap::new();
@@ -745,7 +790,7 @@ impl Lower<'_, '_> {
             ));
         };
         let w = self.ctx.width(orig);
-        let cur = self.fill(sym, w)?;
+        let cur = if self.hold { orig } else { self.fill(sym, w)? };
         let n = w as usize;
         Ok(SymState {
             cur,
@@ -831,7 +876,7 @@ impl Lower<'_, '_> {
     pub(super) fn assign(&mut self, a: &Node) -> R<()> {
         let ast = self.ctx.ast;
         let nonblocking = matches!(a.get("isNonBlocking"), Some(Value::Bool(true)));
-        if nonblocking != (self.mode == Assign::NonBlocking) {
+        if self.mode != Assign::Mixed && nonblocking != (self.mode == Assign::NonBlocking) {
             return Err(unsupported(
                 a,
                 if nonblocking {
@@ -854,6 +899,31 @@ impl Lower<'_, '_> {
             self.unbind(saved);
             r?
         };
+        if self.mode == Assign::Mixed {
+            let syms: Vec<NodeId> = match &target {
+                Target::Static(parts) => parts.iter().map(|p| p.symbol).collect(),
+                Target::Dynamic(d) => vec![d.symbol],
+            };
+            for sym in syms {
+                let (own, other) = if nonblocking {
+                    (&mut self.nonblocking, &self.blocking)
+                } else {
+                    (&mut self.blocking, &self.nonblocking)
+                };
+                if other.contains(&sym) {
+                    let name = ast.node(sym).map_err(one)?.name.clone();
+                    return Err(one(Diagnostic::new(
+                        EQV0156,
+                        format!(
+                            "the block writes `{name}` with both blocking and nonblocking \
+                             assignments (line {})",
+                            a.span.map_or(0, |s| s.line)
+                        ),
+                    )));
+                }
+                own.insert(sym);
+            }
+        }
         let value = if a.get("op").is_some() {
             // `a op= b` is `a = a op b` (11.4.1); the right side holds the reference.
             let cur = self.read(left)?;
@@ -1008,6 +1078,7 @@ impl Lower<'_, '_> {
         let fill = self.fill(sym, w)?;
         let mut st = base.clone();
         st.cur = self.mix(base.cur, fill, written_any)?;
+        self.violation.insert(st.cur, written_any.to_vec());
         let two_state = !self.four_state(sym)?;
         for (b, w) in written_any.iter().enumerate() {
             if *w {

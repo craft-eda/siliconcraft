@@ -106,6 +106,12 @@ pub const EQV0151: Code = Code::error("EQV0151");
 pub const EQV0152: Code = Code::error("EQV0152");
 /// A `break` or `continue` under a condition that is not a constant.
 pub const EQV0153: Code = Code::error("EQV0153");
+/// An always block with an asynchronous reset edge is not in the supported form.
+pub const EQV0154: Code = Code::error("EQV0154");
+/// A latch is not in the clock gate form.
+pub const EQV0155: Code = Code::error("EQV0155");
+/// A variable is written by blocking and nonblocking assignments in one block.
+pub const EQV0156: Code = Code::error("EQV0156");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -553,7 +559,35 @@ pub const CODES: &[CodeInfo] = &[
                       `if` or `case` whose condition the mapping cannot fold to a constant, \
                       so which iteration leaves the loop depends on a signal. The mapping \
                       unrolls the loop and needs the jump known. Guard the jump with a \
-                      condition of constants and loop variables, or remove it. \
+                      condition of constants and loop variables, or remove it. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0154,
+        summary: "asynchronous reset block not in the supported form",
+        explanation: "An always block has a clock edge and a reset edge in its event list, \
+                      but its body is not one `if` that tests the reset signal of the \
+                      list at the level the edge names. The mapping reads the flip-flop \
+                      idiom only: `always_ff @(posedge clk or negedge rst_n) if (!rst_n) \
+                      ... else ...`. Write the body as that single `if`, with the reset \
+                      test matching the edge (`negedge` is active low). Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0155,
+        summary: "latch not in the clock gate form",
+        explanation: "An always_latch block, or an always @* block of the same shape, \
+                      describes a latch other than the standard clock gate: a latch \
+                      transparent while a signal is low (`if (!c) q = d;`, no else) that \
+                      assigns every bit it writes on every path. The mapping accepts no \
+                      other latch. Write the clock gate form or a register. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0156,
+        summary: "blocking and nonblocking writes to one variable",
+        explanation: "A procedural block writes one variable with both a blocking and a \
+                      nonblocking assignment. IEEE 1364.1-2002 does not allow this for \
+                      synthesis, and the order of the two effects is not defined by a \
+                      single rule the mapping can apply. Use one kind for each variable. \
                       Severity: error.",
     },
 ];

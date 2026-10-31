@@ -215,6 +215,10 @@ fn all_checks() -> Vec<Check> {
             seq::check_standard_clock_gate_becomes_enable,
         ),
         (
+            "seq::check_gate_latch_through_identity_copy",
+            seq::check_gate_latch_through_identity_copy,
+        ),
+        (
             "seq::check_gate_latch_holds_no_state",
             seq::check_gate_latch_holds_no_state,
         ),

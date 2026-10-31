@@ -471,6 +471,11 @@ impl Lower<'_, '_> {
             if self.ctx.consts.contains_key(&sym) {
                 continue;
             }
+            // A variable a nonblocking assignment wrote holds its next-state value in `env`,
+            // which no read sees.
+            if self.mode == Assign::Mixed && self.nonblocking.contains(&sym) {
+                continue;
+            }
             let Some(st) = self.env.get(&sym) else {
                 continue;
             };
@@ -500,7 +505,9 @@ impl Lower<'_, '_> {
     /// current value is then replaced by that constant, so the cone stays one operator deep.
     pub(super) fn refresh_known(&mut self, sym: NodeId) {
         let depth = self.known_depth.get(&sym).copied().unwrap_or(0);
-        let folded = if self.frames.len() <= depth {
+        let folded = if self.frames.len() <= depth
+            && !(self.mode == Assign::Mixed && self.nonblocking.contains(&sym))
+        {
             self.env
                 .get(&sym)
                 .filter(|s| s.assigned.iter().all(|a| *a))

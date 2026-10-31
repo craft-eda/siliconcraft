@@ -869,6 +869,69 @@ pub fn check_standard_clock_gate_becomes_enable(rules: &Rules) -> Res {
     Ok(())
 }
 
+/// The latch output may pass a one-bit identity copy (the mapping of a variable) before the `and`.
+pub fn check_gate_latch_through_identity_copy(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let q = b.sig(1);
+    b.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en: clk,
+        en_level: Level::Low,
+        d: en,
+        q,
+    });
+    let copy = b.node(Op::Concat, &[q], 1);
+    let gclk = b.node(Op::And, &[clk, copy], 1);
+    let rq = b.sig(1);
+    let nq = b.node(Op::Not, &[rq], 1);
+    b.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk: gclk,
+        edge: Edge::Pos,
+        d: nq,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: Some(Bits4::from_u64(1, 0)),
+        q: rq,
+    });
+    b.output("q", rq);
+    let m = model(vec![b.0]);
+    let steps: Vec<Vec<bool>> = [true, false, true, true, false]
+        .iter()
+        .map(|e| vec![*e])
+        .collect();
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[rq])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(1), Some(0), Some(1)],
+        )?;
+    }
+    // A second reader of the copy is not a gate.
+    let mut b2 = B::new("top");
+    let clk = b2.input("clk", 1);
+    let en = b2.input("en", 1);
+    let q = b2.sig(1);
+    b2.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en: clk,
+        en_level: Level::Low,
+        d: en,
+        q,
+    });
+    let copy = b2.node(Op::Concat, &[q], 1);
+    let gclk = b2.node(Op::And, &[clk, copy], 1);
+    let (_, rq) = b2.reg(gclk, copy, 1);
+    b2.output("q", rq);
+    let found = codes(clock_nets_with(&model(vec![b2.0]), &pos("clk"), rules));
+    has(&found, "EQV0314", "standard clock gate form")
+}
+
 pub fn check_gate_latch_holds_no_state(rules: &Rules) -> Res {
     let (m, q) = gate_design(false);
     // The latch of the gate holds no state across steps: only the register has AIG latches.
