@@ -36,13 +36,20 @@ use crate::ir::{Base, Bit4, Op, SelectForm};
 use crate::rules::Rules;
 
 /// A graph builder with constant folding and structural sharing.
-struct G<'a> {
+pub(crate) struct G<'a> {
     aig: &'a mut AigBuilder,
     ands: HashMap<(u32, u32), Lit>,
 }
 
-impl G<'_> {
-    fn and(&mut self, a: Lit, b: Lit) -> Lit {
+impl<'a> G<'a> {
+    pub(crate) fn new(aig: &'a mut AigBuilder) -> G<'a> {
+        G {
+            aig,
+            ands: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn and(&mut self, a: Lit, b: Lit) -> Lit {
         if a == Lit::FALSE || b == Lit::FALSE || a == !b {
             return Lit::FALSE;
         }
@@ -61,17 +68,17 @@ impl G<'_> {
         l
     }
 
-    fn or(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn or(&mut self, a: Lit, b: Lit) -> Lit {
         !self.and(!a, !b)
     }
 
-    fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn xor(&mut self, a: Lit, b: Lit) -> Lit {
         let l = self.and(a, !b);
         let r = self.and(!a, b);
         self.or(l, r)
     }
 
-    fn mux(&mut self, s: Lit, t: Lit, e: Lit) -> Lit {
+    pub(crate) fn mux(&mut self, s: Lit, t: Lit, e: Lit) -> Lit {
         if s == Lit::TRUE || t == e {
             return t;
         }
@@ -83,11 +90,11 @@ impl G<'_> {
         self.or(l, r)
     }
 
-    fn and_all(&mut self, bits: impl IntoIterator<Item = Lit>) -> Lit {
+    pub(crate) fn and_all(&mut self, bits: impl IntoIterator<Item = Lit>) -> Lit {
         bits.into_iter().fold(Lit::TRUE, |acc, b| self.and(acc, b))
     }
 
-    fn or_all(&mut self, bits: impl IntoIterator<Item = Lit>) -> Lit {
+    pub(crate) fn or_all(&mut self, bits: impl IntoIterator<Item = Lit>) -> Lit {
         bits.into_iter().fold(Lit::FALSE, |acc, b| self.or(acc, b))
     }
 
@@ -95,7 +102,7 @@ impl G<'_> {
         bits.into_iter().fold(Lit::FALSE, |acc, b| self.xor(acc, b))
     }
 
-    fn free(&mut self) -> Lit {
+    pub(crate) fn free(&mut self) -> Lit {
         let n = self.aig.num_inputs();
         self.aig.input(format!("free{n}"))
     }

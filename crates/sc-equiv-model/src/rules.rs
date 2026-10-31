@@ -31,12 +31,21 @@ pub enum Mutation {
     ShiftXAmountIsZero,
     /// A dynamic slice with an x index reads at index 0.
     DynSliceXIndexIsZero,
-    /// An x on an asynchronous reset is ignored.
+    /// An x on an asynchronous reset is ignored by the stored next value (the visible output
+    /// is a conditional; `CondOnXTakesFalse` covers it).
     AsyncResetOnXIgnored,
     /// An unreset gold register starts at 0 instead of x.
     UnresetGoldStartsZero,
-    /// A clock gate latch is ignored: the gated clock follows `clk & (en | te)` directly.
+    /// A clock gate latch is ignored: the form `clk & (en | te)` without a latch is accepted as a
+    /// clock gate.
     ClockGateLatchIgnored,
+    /// An x on a register control (reset, enable or gate enable) makes every bit of the stored
+    /// next value x instead of the merge, which keeps the bits where the two values agree. The
+    /// visible output of an asynchronous reset is a conditional and is not changed.
+    ResetXMakesAllX,
+    /// The analysis of constant x and z label bits forgets the constants: a select label with an
+    /// x bit that no wildcard covers is not refused.
+    LabelXzTaintDropped,
 }
 
 /// The rule set the blasters apply.

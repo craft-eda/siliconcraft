@@ -15,7 +15,7 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 ## Mapping
 
 - `to_model` returns a `Verified` model: the verifier of the model has accepted it. Tests that need the mapping before the verifier use the private `map_ir` (unit tests in `src/to_model.rs`).
-- A Word latch becomes a model `Latch` with a high enable. The decision on latches belongs to Task 18.
+- A Word latch becomes a model `Latch` with a high enable, and a falling edge register has `not clk` as its clock. The model's one-clock encoding reads both as the other level of the clock and the other edge, and accepts only the latch of a standard clock gate.
 - Selects are emitted as `Mux` with the condition form.
 - Register flags and the predicate of an `icmp` are read with `WordIr::reg_shape` and `WordIr::icmp_pred` of `sc-word`, not from the attribute words. A shape the verifier of the Word IR would refuse is `EQV0216`.
 - `cycles.rs` follows the bounds of the format page; `Bounds` is a parameter so tests can use small ones.

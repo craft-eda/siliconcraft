@@ -1,1 +1,1181 @@
-//! Registers, resets and clocks.
+//! Registers, resets and clocks: the one-clock encoding.
+//!
+//! [`clock_nets`] flattens the hierarchy and traces the clock of the run through identity
+//! copies and recognised clock gates (see [`crate::clock_gate`]); [`one_clock`] encodes the
+//! flattened design into an AIG, one step per clock cycle.
+//!
+//! # Semantics
+//!
+//! A step is one clock cycle: the values of a step are the values just before the active edge,
+//! and a register takes its next value at the edge. The stored value of a register is `S`; the
+//! value its output shows in a step is `q`. The controls of a register act in this order,
+//! highest priority first (IEEE 1800-2023 9.4.2 for the edge, 9.2.2.4 for the flip-flop
+//! process):
+//!
+//! 1. the asynchronous reset, active in this step: `q` is the reset value at once and the
+//!    stored value is the reset value; an x on the reset merges the reset value with the held
+//!    or next value (a bit is defined only where both agree);
+//! 2. the clock enable of a recognised clock gate: without an edge the register holds;
+//! 3. the synchronous reset, which takes effect at the next step whether or not `en` is
+//!    active;
+//! 4. the enable `en`, which holds the register while 0.
+//!
+//! An x on any of these controls merges the two values it chooses between. A register without
+//! `init` starts at x in the dual encoding and at a free value in the two-valued one; with
+//! `init` it starts at that value, and an x bit of it is x (dual) or free (two-valued).
+//!
+//! # Clocks and gates
+//!
+//! The clock of the run is one top input port and one edge. A register on the inverse of a clock
+//! net (`not clk`, as the Word IR writes a falling edge) is the register on the other edge of
+//! that net, and the latch of a clock gate on `not clk` with a high enable is the latch with a
+//! low enable on `clk`. Tracing makes this change in the model before it recognises gates. A
+//! [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`, is accepted for
+//! either edge: the enable decides whether the edge of the run happens, and the recognition of
+//! the latch form is for the positive edge only.
+//!
+//! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
+//! instance port or an identity copy, and nothing else: an input of a library cell is a read as
+//! data and is refused like any other (`EQV0316`).
+//!
+//! # Latches
+//!
+//! A latch has no per-step encoding of its own. The only latch that one-clock mode accepts is
+//! the latch of a standard clock gate (transparent while the clock is low, read only by the
+//! `and` that forms the gated clock). It holds no state across steps: at the edge of a step it
+//! holds the enable of that step, so the gate enable is that signal. Every other latch is
+//! refused (`EQV0314`), so a loop through a transparent latch never reaches the encoder.
+//!
+//! # Cost
+//!
+//! Flattening, tracing and encoding are linear in the size of the flattened design (plus a
+//! logarithmic factor for the maps and one sort of the read table). The output of a register
+//! with an asynchronous reset is one merge node per register, so the nodes go through the
+//! blaster in one topological pass. Besides the cost of the blasters, the only other work is the
+//! diagnosis of a loop through an asynchronous reset. It runs only when that loop is found and
+//! is linear. No step is quadratic.
+
+#![allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    reason = "bits a, b, d, e, g, s are the names of the rules; Rules is passed by reference like in the blasters"
+)]
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use sc_api::diag::Diagnostic;
+
+use crate::aig::{AigBuilder, Init, LatchId, Lit};
+use crate::blast::logic::{self, G};
+use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
+use crate::clock_gate::{self, Gates, NetSrc};
+use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322};
+use crate::ir::{
+    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, ModuleId, Node, Op, SelectForm, SigId,
+};
+use crate::rules::Rules;
+use crate::verify::verify;
+
+/// The clock of a run.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ClockSpec {
+    /// No clock: the design is purely combinational.
+    None,
+    /// One clock port of the top module and its active edge.
+    One {
+        /// The text of the clock port name.
+        port: String,
+        /// The active edge.
+        edge: Edge,
+    },
+}
+
+/// Where an item of the flattened design came from: the instance path and the position in its
+/// module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Origin {
+    pub path: u32,
+    pub index: u32,
+}
+
+/// What a node of the flattened design stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NodeKind {
+    /// A node of a module of the model.
+    Plain,
+    /// A node that `lower_async` added for the asynchronous reset of this register.
+    AsyncReset(usize),
+}
+
+/// The design with all instances of modules inlined. Signals joined by an instance port are one
+/// signal; the representative is the signal with the lowest number, so the signals of the top
+/// module keep their numbers where they are the representative.
+#[derive(Debug)]
+pub(crate) struct Flat {
+    pub module: crate::ir::Module,
+    /// The flat signal of each signal of the top module.
+    pub top_map: Vec<SigId>,
+    pub inputs: Vec<(String, SigId)>,
+    pub outputs: Vec<(String, SigId)>,
+    /// The instance paths, each ending in `/`; the top module is the empty path.
+    pub paths: Vec<String>,
+    pub node_org: Vec<Origin>,
+    /// What each node stands for.
+    pub node_kind: Vec<NodeKind>,
+    pub reg_org: Vec<Origin>,
+    pub latch_org: Vec<Origin>,
+    pub gate_org: Vec<Origin>,
+    /// The signals bound to inputs of library cell instances: path, instance, port, signal.
+    pub cell_in: Vec<(u32, String, String, SigId)>,
+    /// The signals driven by outputs of library cell instances: path, instance, port, signal.
+    pub cell_out: Vec<(u32, String, String, SigId)>,
+    /// For a register with an asynchronous reset: the node that merges the reset value with the
+    /// stored value into the output of the register, and the signal of the reset value.
+    pub reg_mux: Vec<Option<(usize, SigId)>>,
+}
+
+impl Flat {
+    /// `the top module` or `instance <path>`.
+    pub(crate) fn place(&self, o: Origin) -> String {
+        let p = &self.paths[o.path as usize];
+        if p.is_empty() {
+            "the top module".to_owned()
+        } else {
+            format!("instance `{}`", p.trim_end_matches('/'))
+        }
+    }
+
+    pub(crate) fn reg_label(&self, i: usize) -> String {
+        let o = self.reg_org[i];
+        let r = &self.module.regs[i];
+        if r.name.0.is_empty() {
+            format!("register {} in {}", o.index, self.place(o))
+        } else {
+            format!("register `{}` in {}", r.name, self.place(o))
+        }
+    }
+
+    pub(crate) fn latch_label(&self, i: usize) -> String {
+        let o = self.latch_org[i];
+        let l = &self.module.latches[i];
+        if l.name.0.is_empty() {
+            format!("latch {} in {}", o.index, self.place(o))
+        } else {
+            format!("latch `{}` in {}", l.name, self.place(o))
+        }
+    }
+
+    pub(crate) fn gate_label(&self, i: usize) -> String {
+        let o = self.gate_org[i];
+        format!("clock gate {} in {}", o.index, self.place(o))
+    }
+
+    pub(crate) fn node_label(&self, i: usize) -> String {
+        match self.node_kind[i] {
+            NodeKind::AsyncReset(r) => {
+                return format!("the asynchronous reset of {}", self.reg_label(r));
+            }
+            NodeKind::Plain => {}
+        }
+        let o = self.node_org[i];
+        let op = format!("{:?}", self.module.nodes[i].op);
+        let op = op
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        format!("node {} ({op}) in {}", o.index, self.place(o))
+    }
+
+    pub(crate) fn width(&self, s: SigId) -> u32 {
+        self.module.sigs[s.index()].width
+    }
+}
+
+struct Flattener<'m> {
+    m: &'m Model,
+    parent: Vec<u32>,
+    widths: Vec<u32>,
+    flat: Flat,
+    ports: Vec<Option<BTreeMap<String, SigId>>>,
+}
+
+impl Flattener<'_> {
+    fn find(&mut self, mut x: u32) -> u32 {
+        while self.parent[x as usize] != x {
+            let p = self.parent[x as usize];
+            self.parent[x as usize] = self.parent[p as usize];
+            x = self.parent[x as usize];
+        }
+        x
+    }
+
+    fn union(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.parent[hi as usize] = lo;
+        }
+    }
+
+    fn alloc(&mut self, mid: ModuleId) -> u32 {
+        let base = u32::try_from(self.widths.len()).unwrap_or(u32::MAX);
+        let module = &self.m.modules[mid.index()];
+        for (k, s) in module.sigs.iter().enumerate() {
+            self.widths.push(s.width);
+            self.parent
+                .push(base + u32::try_from(k).unwrap_or(u32::MAX));
+        }
+        base
+    }
+
+    fn port_sig(&mut self, mid: ModuleId, port: &str) -> Option<SigId> {
+        let m = self.m;
+        self.ports[mid.index()]
+            .get_or_insert_with(|| {
+                m.modules[mid.index()]
+                    .ports
+                    .iter()
+                    .map(|p| (p.name.to_string(), p.sig))
+                    .collect()
+            })
+            .get(port)
+            .copied()
+    }
+
+    fn expand(&mut self, mid: ModuleId, base: u32, path: u32) -> Result<(), Vec<Diagnostic>> {
+        let m = self.m;
+        let module = &m.modules[mid.index()];
+        let sh = |s: SigId| SigId(s.0 + base);
+        let org = |k: usize| Origin {
+            path,
+            index: u32::try_from(k).unwrap_or(u32::MAX),
+        };
+        for (k, n) in module.nodes.iter().enumerate() {
+            let mut n = n.clone();
+            map_node(&mut n, &sh);
+            self.flat.module.nodes.push(n);
+            self.flat.node_org.push(org(k));
+            self.flat.node_kind.push(NodeKind::Plain);
+        }
+        for (k, r) in module.regs.iter().enumerate() {
+            let mut r = r.clone();
+            map_reg(&mut r, &sh);
+            self.flat.module.regs.push(r);
+            self.flat.reg_org.push(org(k));
+        }
+        for (k, l) in module.latches.iter().enumerate() {
+            let mut l = l.clone();
+            l.en = sh(l.en);
+            l.d = sh(l.d);
+            l.q = sh(l.q);
+            self.flat.module.latches.push(l);
+            self.flat.latch_org.push(org(k));
+        }
+        for (k, g) in module.clock_gates.iter().enumerate() {
+            let mut g = g.clone();
+            map_gate(&mut g, &sh);
+            self.flat.module.clock_gates.push(g);
+            self.flat.gate_org.push(org(k));
+        }
+        let prefix = self.flat.paths[path as usize].clone();
+        for inst in &module.insts {
+            match &inst.target {
+                InstTarget::Module(c) => {
+                    let cbase = self.alloc(*c);
+                    let cpath = u32::try_from(self.flat.paths.len()).unwrap_or(u32::MAX);
+                    self.flat.paths.push(format!("{prefix}{}/", inst.name));
+                    self.expand(*c, cbase, cpath)?;
+                    for conn in &inst.conns {
+                        let Some(ps) = self.port_sig(*c, &conn.port) else {
+                            return Err(vec![Diagnostic::new(
+                                EQV0308,
+                                format!(
+                                    "instance `{prefix}{}` binds port `{}`, which module `{}` \
+                                     does not have",
+                                    inst.name,
+                                    conn.port,
+                                    m.modules[c.index()].name
+                                ),
+                            )]);
+                        };
+                        self.union(cbase + ps.0, base + conn.sig.0);
+                    }
+                }
+                InstTarget::Cell(_) => {
+                    for conn in &inst.conns {
+                        match conn.dir {
+                            Dir::Out => self.flat.cell_out.push((
+                                path,
+                                inst.name.clone(),
+                                conn.port.clone(),
+                                sh(conn.sig),
+                            )),
+                            Dir::In => self.flat.cell_in.push((
+                                path,
+                                inst.name.clone(),
+                                conn.port.clone(),
+                                sh(conn.sig),
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn map_node(n: &mut Node, f: &impl Fn(SigId) -> SigId) {
+    n.out = f(n.out);
+    for a in &mut n.args {
+        *a = f(*a);
+    }
+    if let Op::Tristate { en, d } = &mut n.op {
+        *en = f(*en);
+        *d = f(*d);
+    }
+}
+
+fn map_reg(r: &mut crate::ir::Reg, f: &impl Fn(SigId) -> SigId) {
+    r.clk = f(r.clk);
+    r.d = f(r.d);
+    r.q = f(r.q);
+    r.en = r.en.map(f);
+    if let Some((s, _)) = &mut r.sync_rst {
+        *s = f(*s);
+    }
+    if let Some((s, _, _)) = &mut r.async_rst {
+        *s = f(*s);
+    }
+}
+
+fn map_gate(g: &mut crate::ir::ClockGate, f: &impl Fn(SigId) -> SigId) {
+    g.clk = f(g.clk);
+    g.en = f(g.en);
+    g.te = f(g.te);
+    g.gclk = f(g.gclk);
+}
+
+/// Inlines every instance of a module. An instance of a library cell becomes free values on its
+/// outputs; its inputs are only recorded.
+fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
+    let mut fl = Flattener {
+        m,
+        parent: Vec::new(),
+        widths: Vec::new(),
+        flat: Flat {
+            module: crate::ir::Module {
+                name: "flat".to_owned(),
+                ports: Vec::new(),
+                sigs: Vec::new(),
+                nodes: Vec::new(),
+                regs: Vec::new(),
+                latches: Vec::new(),
+                clock_gates: Vec::new(),
+                insts: Vec::new(),
+            },
+            top_map: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            paths: vec![String::new()],
+            node_org: Vec::new(),
+            node_kind: Vec::new(),
+            reg_org: Vec::new(),
+            latch_org: Vec::new(),
+            gate_org: Vec::new(),
+            cell_in: Vec::new(),
+            cell_out: Vec::new(),
+            reg_mux: Vec::new(),
+        },
+        ports: vec![None; m.modules.len()],
+    };
+    let base = fl.alloc(m.top);
+    fl.expand(m.top, base, 0)?;
+    let total = fl.widths.len();
+    let rep: Vec<u32> = (0..total)
+        .map(|i| fl.find(u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let f = |s: SigId| SigId(rep[s.index()]);
+    let widths = std::mem::take(&mut fl.widths);
+    let mut flat = fl.flat;
+    flat.module.sigs = widths
+        .iter()
+        .map(|w| crate::ir::Sig {
+            width: *w,
+            name: None,
+        })
+        .collect();
+    for n in &mut flat.module.nodes {
+        map_node(n, &f);
+    }
+    for r in &mut flat.module.regs {
+        map_reg(r, &f);
+    }
+    for l in &mut flat.module.latches {
+        l.en = f(l.en);
+        l.d = f(l.d);
+        l.q = f(l.q);
+    }
+    for g in &mut flat.module.clock_gates {
+        map_gate(g, &f);
+    }
+    for c in flat.cell_in.iter_mut().chain(flat.cell_out.iter_mut()) {
+        c.3 = f(c.3);
+    }
+    let top = &m.modules[m.top.index()];
+    flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
+    for p in &top.ports {
+        let entry = (p.name.to_string(), f(p.sig));
+        match p.dir {
+            Dir::In => flat.inputs.push(entry),
+            Dir::Out => flat.outputs.push(entry),
+        }
+    }
+    lower_async(&mut flat);
+    Ok(flat)
+}
+
+/// Gives every register with an asynchronous reset a merge node: the output `q` of the register
+/// becomes `rst_active ? reset_value : stored` (a conditional, so an x reset merges, IEEE
+/// 1800-2023 11.4.11 Table 11-20) and the register's own `q` becomes the stored value. The
+/// nodes that read the output then sit in the one topological pass of the combinational
+/// blaster, with its z and x-label analysis.
+fn lower_async(flat: &mut Flat) {
+    flat.reg_mux = vec![None; flat.module.regs.len()];
+    for i in 0..flat.module.regs.len() {
+        let Some((rst, level, value)) = flat.module.regs[i].async_rst.clone() else {
+            continue;
+        };
+        let q = flat.module.regs[i].q;
+        let w = flat.width(q);
+        let org = Origin {
+            path: flat.reg_org[i].path,
+            index: 0,
+        };
+        let sig = |flat: &mut Flat, width: u32| {
+            flat.module.sigs.push(crate::ir::Sig { width, name: None });
+            SigId(u32::try_from(flat.module.sigs.len() - 1).unwrap_or(u32::MAX))
+        };
+        let stored = sig(flat, w);
+        let rv = sig(flat, w);
+        let node = |flat: &mut Flat, op: Op, args: Vec<SigId>, out: SigId| {
+            flat.module.nodes.push(Node { op, args, out });
+            flat.node_org.push(org);
+            flat.node_kind.push(NodeKind::AsyncReset(i));
+            flat.module.nodes.len() - 1
+        };
+        node(flat, Op::Const(value), Vec::new(), rv);
+        let sel = match level {
+            Level::High => rst,
+            Level::Low => {
+                let n = sig(flat, 1);
+                node(flat, Op::Not, vec![rst], n);
+                n
+            }
+        };
+        let mux = node(
+            flat,
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            vec![sel, rv, stored],
+            q,
+        );
+        flat.module.regs[i].q = stored;
+        flat.reg_mux[i] = Some((mux, rv));
+    }
+}
+
+/// The traced clock nets of a design, ready for [`one_clock`].
+#[derive(Debug)]
+pub struct ClockNets {
+    spec: ClockSpec,
+    flat: Flat,
+    root: Option<SigId>,
+    gates: Option<Gates>,
+}
+
+impl ClockNets {
+    /// The clock of the run.
+    #[must_use]
+    pub fn spec(&self) -> &ClockSpec {
+        &self.spec
+    }
+}
+
+/// Traces the top clock port through instance ports, identity copies and recognised clock
+/// gates, and checks every register, latch and clock gate against it.
+///
+/// With [`ClockSpec::None`] the design must have no register, latch or clock gate.
+///
+/// # Errors
+///
+/// The diagnostics of the verifier when the model is not valid, `EQV0319` when the clock port
+/// is not a one-bit input of the top module, `EQV0315` for sequential items under clock
+/// `none`, and `EQV0314`, `EQV0316`, `EQV0317` and `EQV0318` for the clock rules.
+pub fn clock_nets(m: &Model, clock: &ClockSpec) -> Result<ClockNets, Vec<Diagnostic>> {
+    clock_nets_with(m, clock, &Rules::exact())
+}
+
+/// As [`clock_nets`], with a rule set (for the seeded mutations).
+///
+/// # Errors
+///
+/// As [`clock_nets`].
+pub fn clock_nets_with(
+    m: &Model,
+    clock: &ClockSpec,
+    rules: &Rules,
+) -> Result<ClockNets, Vec<Diagnostic>> {
+    verify(m)?;
+    let mut flat = flatten(m)?;
+    match clock {
+        ClockSpec::None => {
+            let fm = &flat.module;
+            let mut diags = Vec::new();
+            if !fm.regs.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} registers, the first is {}",
+                        fm.regs.len(),
+                        flat.reg_label(0)
+                    ),
+                ));
+            }
+            if !fm.latches.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} latches, the first is {}",
+                        fm.latches.len(),
+                        flat.latch_label(0)
+                    ),
+                ));
+            }
+            if !fm.clock_gates.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} clock gates, the first is {}",
+                        fm.clock_gates.len(),
+                        flat.gate_label(0)
+                    ),
+                ));
+            }
+            if diags.is_empty() {
+                Ok(ClockNets {
+                    spec: clock.clone(),
+                    flat,
+                    root: None,
+                    gates: None,
+                })
+            } else {
+                Err(diags)
+            }
+        }
+        ClockSpec::One { port, edge } => {
+            let top = &m.modules[m.top.index()];
+            let Some(p) = top
+                .ports
+                .iter()
+                .find(|p| p.dir == Dir::In && p.name.to_string() == *port)
+            else {
+                return Err(vec![Diagnostic::new(
+                    EQV0319,
+                    format!("the top module has no input port `{port}`"),
+                )]);
+            };
+            let w = top.sigs[p.sig.index()].width;
+            if w != 1 {
+                return Err(vec![Diagnostic::new(
+                    EQV0319,
+                    format!("the clock port `{port}` has width {w}, but a clock is one bit"),
+                )]);
+            }
+            let root = flat.top_map[p.sig.index()];
+            let gates = clock_gate::trace(&mut flat, root, *edge, rules)?;
+            Ok(ClockNets {
+                spec: clock.clone(),
+                flat,
+                root: Some(root),
+                gates: Some(gates),
+            })
+        }
+    }
+}
+
+// ---- the encoding -----------------------------------------------------------------------------
+
+fn refusal_diag(r: &Refusal) -> Diagnostic {
+    r.diagnostic("flat design")
+        .unwrap_or_else(|| Diagnostic::new(EQV0320, r.to_string()))
+}
+
+/// IEEE 1364.1-2002 5.5: a z may reach a three-state driver and nothing else, and the controls and
+/// the data of a register or a latch are logic. The z map is the one of the blaster: when the
+/// model has a z source, every input may be z. The asynchronous reset is a node (the merge of
+/// `lower_async`) and the blaster checks it.
+fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic> {
+    let fm = &flat.module;
+    let z_bit = |s: SigId| zmap.get(&s).and_then(|b| b.iter().position(|z| *z));
+    let mut out = Vec::new();
+    // The labels are built only for an item that has a z, and at most `MAX_Z_DIAGS` items are
+    // reported: a design with a pad on every register would otherwise print one line per bit
+    // of the design.
+    let mut check = |sig: SigId, what: &str, who: &dyn Fn() -> String| {
+        if out.len() >= MAX_Z_DIAGS {
+            return;
+        }
+        if let Some(bit) = z_bit(sig) {
+            out.push(Diagnostic::new(
+                EQV0311,
+                format!("{}: the {what} may be z at bit {bit}", who()),
+            ));
+        }
+    };
+    for (i, r) in fm.regs.iter().enumerate() {
+        let who = || flat.reg_label(i);
+        check(r.d, "data", &who);
+        if let Some(e) = r.en {
+            check(e, "enable", &who);
+        }
+        if let Some((s, _)) = &r.sync_rst {
+            check(*s, "synchronous reset", &who);
+        }
+    }
+    for (i, g) in fm.clock_gates.iter().enumerate() {
+        let who = || flat.gate_label(i);
+        check(g.en, "enable", &who);
+        check(g.te, "test enable", &who);
+    }
+    for (i, l) in fm.latches.iter().enumerate() {
+        check(l.d, "data", &|| flat.latch_label(i));
+    }
+    out
+}
+
+/// The most items that `z_on_inputs` reports; the first ones in the order of the design.
+const MAX_Z_DIAGS: usize = 16;
+
+/// The message of a refusal at a node of the flattened design, with the label of the node and not
+/// its position in the list that the blaster was given.
+fn refusal_text(flat: &Flat, node: usize, r: &Refusal) -> String {
+    let label = flat.node_label(node);
+    match r {
+        Refusal::ZOperand { bit, .. }
+            if matches!(flat.node_kind[node], NodeKind::AsyncReset(_)) =>
+        {
+            format!("{label} may be z at bit {bit}")
+        }
+        Refusal::Internal { .. } => format!("{label}: {r}"),
+        _ => r.describe(&label),
+    }
+}
+
+fn one(d: Diagnostic) -> Vec<Diagnostic> {
+    vec![d]
+}
+
+/// The control as it is for `High`, inverted for `Low`.
+fn active(s: XLit, level: Level) -> XLit {
+    match level {
+        Level::High => s,
+        Level::Low => XLit { v: !s.v, x: s.x },
+    }
+}
+
+#[cfg(feature = "mutation-controls")]
+fn all_x(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ResetXMakesAllX)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn all_x(_rules: &Rules) -> bool {
+    false
+}
+
+#[cfg(feature = "mutation-controls")]
+fn x_reset_ignored(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::AsyncResetOnXIgnored)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn x_reset_ignored(_rules: &Rules) -> bool {
+    false
+}
+
+#[cfg(feature = "mutation-controls")]
+fn unreset_zero(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::UnresetGoldStartsZero)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn unreset_zero(_rules: &Rules) -> bool {
+    false
+}
+
+/// The asynchronous reset control: an x reset counts as not active under the seeded fault.
+fn async_ctl(g: &mut G<'_>, rules: &Rules, sel: XLit) -> XLit {
+    if x_reset_ignored(rules) {
+        XLit {
+            v: g.and(sel.v, !sel.x),
+            x: Lit::FALSE,
+        }
+    } else {
+        sel
+    }
+}
+
+/// `sel ? a : b` per bit, with an x select giving the merge: a bit is defined only where `a`
+/// and `b` are defined and equal (IEEE 1800-2023 11.4.11, Table 11-20).
+fn mux_x(g: &mut G<'_>, rules: &Rules, sel: XLit, a: &[XLit], b: &[XLit]) -> Vec<XLit> {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| {
+            let v = g.mux(sel.v, a.v, b.v);
+            let inner = g.mux(sel.v, a.x, b.x);
+            let x = if sel.x == Lit::FALSE {
+                inner
+            } else if all_x(rules) {
+                g.mux(sel.x, Lit::TRUE, inner)
+            } else {
+                let diff = g.xor(a.v, b.v);
+                let any = g.or(a.x, b.x);
+                let merge = g.or(any, diff);
+                g.mux(sel.x, merge, inner)
+            };
+            XLit { v, x }
+        })
+        .collect()
+}
+
+/// `a & b` on defined-or-x bits (a 0 dominates an x).
+pub(crate) fn and_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
+    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
+    let one = g.and(a1, b1);
+    let a0 = g.and(!a.v, !a.x);
+    let b0 = g.and(!b.v, !b.x);
+    let zero = g.or(a0, b0);
+    let some = g.or(one, zero);
+    XLit { v: one, x: !some }
+}
+
+/// `a | b` on defined-or-x bits (a 1 dominates an x).
+pub(crate) fn or_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
+    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
+    let one = g.or(a1, b1);
+    let a0 = g.and(!a.v, !a.x);
+    let b0 = g.and(!b.v, !b.x);
+    let zero = g.and(a0, b0);
+    let some = g.or(one, zero);
+    XLit { v: one, x: !some }
+}
+
+struct State {
+    /// The stored value, bit 0 first.
+    stored: Vec<XLit>,
+    /// The latches behind it: value and, in the dual encoding, x.
+    ids: Vec<(LatchId, Option<LatchId>)>,
+}
+
+fn reg_state(
+    aig: &mut AigBuilder,
+    enc: Encoding,
+    rules: &Rules,
+    label: &str,
+    width: u32,
+    init: Option<&Bits4>,
+) -> State {
+    let mut stored = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..width as usize {
+        let bit = init.and_then(|b| b.bits().get(i).copied());
+        let name = if width == 1 {
+            label.to_owned()
+        } else {
+            format!("{label}[{i}]")
+        };
+        let (vi, xi) = match (enc, bit) {
+            (Encoding::Dual, None) => (
+                Init::Zero,
+                Some(if unreset_zero(rules) {
+                    Init::Zero
+                } else {
+                    Init::One
+                }),
+            ),
+            (Encoding::Dual, Some(Bit4::Zero)) => (Init::Zero, Some(Init::Zero)),
+            (Encoding::Dual, Some(Bit4::One)) => (Init::One, Some(Init::Zero)),
+            (Encoding::Dual, Some(Bit4::X | Bit4::Z)) => (Init::Zero, Some(Init::One)),
+            (Encoding::Two, None | Some(Bit4::X | Bit4::Z)) => (Init::Free, None),
+            (Encoding::Two, Some(Bit4::Zero)) => (Init::Zero, None),
+            (Encoding::Two, Some(Bit4::One)) => (Init::One, None),
+        };
+        let v = aig.latch(name.clone(), vi);
+        let x = xi.map(|xi| aig.latch(format!("{name}.x"), xi));
+        stored.push(XLit {
+            v: aig.latch_lit(v),
+            x: x.map_or(Lit::FALSE, |x| aig.latch_lit(x)),
+        });
+        ids.push((v, x));
+    }
+    State { stored, ids }
+}
+
+/// Encodes the design into `aig`, one step per clock cycle, and returns the bits of the signals
+/// of the top module.
+///
+/// With [`ClockSpec::None`] the design is purely combinational. Otherwise every register
+/// becomes AIG latches (dual: a value latch and an x latch, the x latch starting at 1; two:
+/// free value latches), and the clock enables of recognised clock gates become enables of the
+/// registers they clock. The AIG inputs are the input ports of the top module except the clock,
+/// bit 0 first, in port order. The free values (a `Free` node, an x bit of a constant in the
+/// two-valued encoding, the output of a library cell) are inputs named `free<n>` that the
+/// blasters add after them. The clock port and the clock nets have no value.
+///
+/// # Errors
+///
+/// `EQV0311`, `EQV0313` and `EQV0320` for the refusals of the blasters, `EQV0322` for a
+/// combinational loop through an asynchronous reset, and `EQV0320` when `nets` is not the trace
+/// of `m`.
+#[allow(clippy::too_many_lines, reason = "one pass per phase of the encoding")]
+pub fn one_clock(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+) -> Result<Blasted, Vec<Diagnostic>> {
+    let flat = &nets.flat;
+    let fm = &flat.module;
+    if m.modules
+        .get(m.top.index())
+        .is_none_or(|t| t.sigs.len() != flat.top_map.len())
+    {
+        return Err(one(Diagnostic::new(
+            EQV0320,
+            "the clock nets belong to another model",
+        )));
+    }
+    let empty = Gates::default();
+    let gates = nets.gates.as_ref().unwrap_or(&empty);
+
+    // Inputs.
+    let mut values: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
+    for (name, sig) in &flat.inputs {
+        if Some(*sig) == nets.root {
+            continue;
+        }
+        let w = flat.width(*sig);
+        let bits = (0..w)
+            .map(|i| {
+                let n = if w == 1 {
+                    name.clone()
+                } else {
+                    format!("{name}[{i}]")
+                };
+                XLit::defined(aig.input(n))
+            })
+            .collect();
+        values.insert(*sig, bits);
+    }
+
+    // The outputs of library cell instances are free values.
+    for (path, inst, port, sig) in &flat.cell_out {
+        let w = flat.width(*sig);
+        let bits = (0..w)
+            .map(|i| {
+                let n = format!("{}{inst}.{port}", flat.paths[*path as usize]);
+                XLit::defined(aig.input(if w == 1 { n } else { format!("{n}[{i}]") }))
+            })
+            .collect();
+        values.insert(*sig, bits);
+    }
+
+    // Register state: the stored value of every register is an input of the nodes.
+    let mut states: Vec<State> = Vec::with_capacity(fm.regs.len());
+    let mut stored: HashSet<SigId> = HashSet::new();
+    for (i, r) in fm.regs.iter().enumerate() {
+        let o = flat.reg_org[i];
+        let prefix = &flat.paths[o.path as usize];
+        let label = if r.name.0.is_empty() {
+            format!("{prefix}reg{}", o.index)
+        } else {
+            format!("{prefix}{}", r.name)
+        };
+        states.push(reg_state(
+            aig,
+            enc,
+            rules,
+            &label,
+            flat.width(r.q),
+            r.init.as_ref(),
+        ));
+        values.insert(r.q, states[i].stored.clone());
+        stored.insert(r.q);
+    }
+
+    // Combinational nodes in one topological pass. The output of a register with an
+    // asynchronous reset is the merge node of `lower_async`, so the nodes that read it and the
+    // z and x-label analysis of the blaster see it like any other node.
+    // The bits that may be z: when the model has a z source, the top inputs and the outputs of
+    // library cells. A register or a latch never holds a z, because a z on its data is refused
+    // below.
+    let mut input_z: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    if m.has_z_source() {
+        for s in values.keys().filter(|s| !stored.contains(s)) {
+            input_z.insert(*s, vec![true; flat.width(*s) as usize]);
+        }
+    }
+    let live: Vec<usize> = (0..fm.nodes.len())
+        .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
+        .collect();
+    {
+        let mut sub = fm.clone();
+        sub.nodes = live.iter().map(|i| fm.nodes[*i].clone()).collect();
+        sub.regs.clear();
+        sub.latches.clear();
+        sub.clock_gates.clear();
+        let (b, zmap) =
+            blast::comb_with_z(&sub, enc, rules, aig, &values, &input_z).map_err(|e| {
+                let at = match &e {
+                    Refusal::ZOperand { node, .. }
+                    | Refusal::LabelXz { node, .. }
+                    | Refusal::SelectTooWide { node, .. } => live.get(*node).copied(),
+                    Refusal::Internal { .. } => None,
+                };
+                let d = match &e {
+                    Refusal::Internal { stage: "comb", .. } => loop_diag(flat, &live, &values, &e),
+                    _ => refusal_diag(&e),
+                };
+                one(match at {
+                    Some(i) => d.with_message(refusal_text(flat, i, &e)),
+                    None => d,
+                })
+            })?;
+        values = b.sigs;
+        let bad = z_on_inputs(flat, &zmap);
+        if !bad.is_empty() {
+            return Err(bad);
+        }
+    }
+
+    // Clock enables of the nets.
+    let mut net_en: HashMap<SigId, XLit> = HashMap::new();
+    {
+        let mut g = G::new(aig);
+        let t = XLit::defined(Lit::TRUE);
+        for &n in &gates.order {
+            let en = match gates.nets[&n] {
+                NetSrc::Root => t,
+                NetSrc::Alias(s) => net_en[&s],
+                NetSrc::Latch { src, latch } => {
+                    let d = bit0(&values, fm.latches[latch].d)?;
+                    and_x(&mut g, net_en[&src], d)
+                }
+                NetSrc::Gate { src, gate } => {
+                    let cg = &fm.clock_gates[gate];
+                    let (e, te) = (bit0(&values, cg.en)?, bit0(&values, cg.te)?);
+                    let either = or_x(&mut g, e, te);
+                    and_x(&mut g, net_en[&src], either)
+                }
+                NetSrc::Bare { src, other } => {
+                    let d = bit0(&values, other)?;
+                    and_x(&mut g, net_en[&src], d)
+                }
+            };
+            net_en.insert(n, en);
+        }
+    }
+
+    // Next states.
+    let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
+    for (ri, r) in fm.regs.iter().enumerate() {
+        let st = &states[ri];
+        let d = values
+            .get(&r.d)
+            .ok_or_else(|| {
+                one(Diagnostic::new(
+                    EQV0320,
+                    format!("{} reads a signal without a value", flat.reg_label(ri)),
+                ))
+            })?
+            .clone();
+        let en = r.en.map(|s| bit0(&values, s)).transpose()?;
+        let srst = match &r.sync_rst {
+            Some((s, v)) => Some((bit0(&values, *s)?, const_bits(v, enc, rules, aig)?)),
+            None => None,
+        };
+        let arst = match (&r.async_rst, flat.reg_mux[ri]) {
+            (Some((s, l, _)), Some((_, rv))) => Some((
+                active(bit0(&values, *s)?, *l),
+                values.get(&rv).cloned().ok_or_else(|| {
+                    one(Diagnostic::new(
+                        EQV0320,
+                        format!("{} has no reset value", flat.reg_label(ri)),
+                    ))
+                })?,
+            )),
+            _ => None,
+        };
+        let edge_en = net_en.get(&r.clk).copied();
+        let mut g = G::new(aig);
+        let mut next = d;
+        if let Some(en) = en {
+            next = mux_x(&mut g, rules, en, &next, &st.stored);
+        }
+        if let Some((s, v)) = &srst {
+            next = mux_x(&mut g, rules, *s, v, &next);
+        }
+        if let Some(e) = edge_en.filter(|e| *e != XLit::defined(Lit::TRUE)) {
+            next = mux_x(&mut g, rules, e, &next, &st.stored);
+        }
+        if let Some((sel, v)) = &arst {
+            let sel = async_ctl(&mut g, rules, *sel);
+            next = mux_x(&mut g, rules, sel, v, &next);
+        }
+        for (k, (v, x)) in st.ids.iter().enumerate() {
+            nexts.push((*v, next[k].v));
+            if let Some(x) = x {
+                nexts.push((*x, next[k].x));
+            }
+        }
+    }
+    for (id, lit) in nexts {
+        aig.set_next(id, lit);
+    }
+
+    let mut sigs = BTreeMap::new();
+    for (i, f) in flat.top_map.iter().enumerate() {
+        if let Some(b) = values.get(f) {
+            sigs.insert(SigId(u32::try_from(i).unwrap_or(u32::MAX)), b.clone());
+        }
+    }
+    Ok(Blasted { sigs })
+}
+
+fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
+    values
+        .get(&s)
+        .and_then(|b| b.first().copied())
+        .ok_or_else(|| {
+            one(Diagnostic::new(
+                EQV0320,
+                format!("signal {} has no value", s.0),
+            ))
+        })
+}
+
+fn const_bits(
+    c: &Bits4,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+) -> Result<Vec<XLit>, Vec<Diagnostic>> {
+    logic::blast(&Op::Const(c.clone()), &[], c.width(), enc, rules, aig)
+        .map_err(|e| one(refusal_diag(&e)))
+}
+
+/// Names the registers whose asynchronous reset is in a combinational loop: the nodes that the
+/// topological pass could not order, without the nodes that only read the loop. The verifier
+/// treats a register as a cut, so a loop through the reset of a register passes it.
+fn loop_diag(
+    flat: &Flat,
+    live: &[usize],
+    values: &BTreeMap<SigId, Vec<XLit>>,
+    refusal: &Refusal,
+) -> Diagnostic {
+    let fm = &flat.module;
+    let mut def: HashMap<SigId, usize> = HashMap::new();
+    for &i in live {
+        def.insert(fm.nodes[i].out, i);
+    }
+    let reads = |i: usize| -> Vec<SigId> {
+        let n = &fm.nodes[i];
+        let mut r = n.args.clone();
+        if let Op::Tristate { en, d } = n.op {
+            r.push(en);
+            r.push(d);
+        }
+        r
+    };
+    let mut waiting: HashMap<usize, usize> = HashMap::new();
+    let mut users: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut queue = Vec::new();
+    for &i in live {
+        let mut count = 0;
+        for s in reads(i) {
+            if values.contains_key(&s) {
+                continue;
+            }
+            count += 1;
+            if let Some(&j) = def.get(&s) {
+                users.entry(j).or_default().push(i);
+            }
+        }
+        waiting.insert(i, count);
+        if count == 0 {
+            queue.push(i);
+        }
+    }
+    let mut done: HashSet<usize> = HashSet::new();
+    while let Some(i) = queue.pop() {
+        done.insert(i);
+        for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
+            if let Some(w) = waiting.get_mut(&u) {
+                *w -= 1;
+                if *w == 0 {
+                    queue.push(u);
+                }
+            }
+        }
+    }
+    let mut stuck: HashSet<usize> = live.iter().copied().filter(|i| !done.contains(i)).collect();
+    // Peel the nodes that no stuck node reads.
+    let mut readers: HashMap<usize, usize> = stuck.iter().map(|i| (*i, 0)).collect();
+    for &i in &stuck {
+        for s in reads(i) {
+            if let Some(j) = def.get(&s).filter(|j| stuck.contains(j)) {
+                *readers.entry(*j).or_default() += 1;
+            }
+        }
+    }
+    let mut peel: Vec<usize> = readers
+        .iter()
+        .filter(|(_, c)| **c == 0)
+        .map(|(i, _)| *i)
+        .collect();
+    while let Some(i) = peel.pop() {
+        stuck.remove(&i);
+        for s in reads(i) {
+            let Some(j) = def.get(&s).filter(|j| stuck.contains(j)) else {
+                continue;
+            };
+            if let Some(c) = readers.get_mut(j) {
+                *c -= 1;
+                if *c == 0 {
+                    peel.push(*j);
+                }
+            }
+        }
+    }
+    let regs: Vec<usize> = (0..fm.regs.len())
+        .filter(|r| flat.reg_mux[*r].is_some_and(|(n, _)| stuck.contains(&n)))
+        .collect();
+    if regs.is_empty() {
+        return Diagnostic::new(EQV0320, refusal.to_string());
+    }
+    let names: Vec<String> = regs.iter().map(|r| flat.reg_label(*r)).collect();
+    Diagnostic::new(
+        EQV0322,
+        format!(
+            "the asynchronous reset of {} depends on the output of the register through \
+             combinational logic ({} nodes in the loop)",
+            names.join(", "),
+            stuck.len()
+        ),
+    )
+}

@@ -35,6 +35,30 @@ pub const EQV0313: Code = Code::error("EQV0313");
 /// The loop check passed a bound before it could decide a cycle through an instance.
 pub const EQV0321: Code = Code::error("EQV0321");
 
+/// A latch is not in the standard clock gate form.
+pub const EQV0314: Code = Code::error("EQV0314");
+
+/// Clock `none`, but the design has a register, a latch or a clock gate.
+pub const EQV0315: Code = Code::error("EQV0315");
+
+/// A clock or a gated clock is read as data.
+pub const EQV0316: Code = Code::error("EQV0316");
+
+/// A register or a clock gate is on another clock or another edge.
+pub const EQV0317: Code = Code::error("EQV0317");
+
+/// A clock reaches a clock input through logic other than a recognised clock gate.
+pub const EQV0318: Code = Code::error("EQV0318");
+
+/// The clock port is not a one-bit input port of the top module.
+pub const EQV0319: Code = Code::error("EQV0319");
+
+/// The encoder gave up on a design (a bug or a missing piece).
+pub const EQV0320: Code = Code::error("EQV0320");
+
+/// The asynchronous reset of a register depends on the register's own output.
+pub const EQV0322: Code = Code::error("EQV0322");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -128,12 +152,15 @@ pub const CODES: &[CodeInfo] = &[
                       `casez`, `casex` or `case inside` label or of the constant right operand \
                       of `==?` and `!=?`. Two uses are refused. First, a z reaches an operand of \
                       logic other than a three-state driver: an operator, a condition, a select \
-                      selector or a dynamic slice index. A z comes from a constant with a z bit \
+                      selector, a dynamic slice index, or the data or a control of a \
+                      register, a latch or a clock gate. A z comes from a constant with a z bit \
                       that reaches more than wildcard label bits, from a three-state driver \
                       output, and, when the design has either of these, from every input of a \
                       module. Second, a bit of a select label that a constant x or z reaches is \
                       not covered by the wildcard mask of its item. The message names the \
-                      module node, the op, the operand or the item and the lowest bit. Rewrite \
+                      module node, the op, the operand or the item and the lowest bit; for \
+                      the data or a control of a register, a latch or a clock gate it names \
+                      that item, the input and the lowest bit. Rewrite \
                       the source without the z, or cover the label bit with a wildcard. \
                       Severity: error.",
     },
@@ -171,5 +198,88 @@ pub const CODES: &[CodeInfo] = &[
                       The model may or may not have a loop. The message names the module, the \
                       bound that was passed and the signals or bits of the cycle. Split the \
                       module or the callee, or cut the cycle with a register. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0314,
+        summary: "latch is not in the standard clock gate form",
+        explanation: "One-clock mode accepts a latch only as the latch of a clock gate: it \
+                      is transparent while the clock is low (clock edge positive), its data \
+                      is the gate enable, and its output is read only by `and` nodes whose \
+                      other operand is that same clock; each such `and` output is a gated \
+                      clock. Any other latch is refused, including a latch that is \
+                      transparent while the clock is high, a latch whose output is read as \
+                      data, and a data latch. The message names the module path and the \
+                      latch. Write the gate in the standard form or use a clock gate cell. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0315,
+        summary: "clock none, but the design has sequential items",
+        explanation: "The clock was given as `none`, which means the design is purely \
+                      combinational, but the design (with its instances) has a register, a \
+                      latch or a clock gate. The message names the first of each kind and \
+                      their numbers. Name the clock port, or remove the sequential items. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0316,
+        summary: "clock or gated clock is read as data",
+        explanation: "One-clock mode has no clock value inside a step. The clock, a gated \
+                      clock or an identity copy of them may only clock a register, enter a \
+                      clock gate, form a gated clock in the standard form, or pass through \
+                      an instance port. Any other use is refused: an operand of a node, the \
+                      data, enable or reset of a register, the data of a latch, the enable of \
+                      a clock gate, a tri-state driver, an input of a library cell instance, \
+                      or an output port of the top module. \
+                      The message names the module path, the reader and the clock. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0317,
+        summary: "register or clock gate on another clock or edge",
+        explanation: "A register or a clock gate is not clocked by the clock of the run or \
+                      by a clock gated from it, or a register is clocked on the other edge \
+                      than the one given for the run. One-clock mode checks one clock and \
+                      one edge. The message names the module path, the item and the reason. \
+                      Name the right clock and edge, or split the design. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0318,
+        summary: "clock reaches a clock input through logic other than a clock gate",
+        explanation: "A node other than an identity copy or the `and` of a standard clock \
+                      gate reads the clock or a gated clock, and its result clocks a \
+                      register, a clock gate or a latch. An inverter whose result only clocks \
+                      registers or enables latches is not logic: it is the other edge of the \
+                      clock or the other level of the latch, and is accepted. Any other \
+                      inversion, and a clock that is divided or combined by logic, has a \
+                      value inside a step, which one-clock mode does not model. The message names the module path and the node. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0319,
+        summary: "clock port not found or not one bit",
+        explanation: "The port named as the clock is not an input port of the top module, or \
+                      it is not one bit wide. The message names the port and the reason. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0320,
+        summary: "the encoder gave up on the design",
+        explanation: "A blaster or the sequential encoder returned an internal refusal: a \
+                      bug or a part of the encoder that is not written yet, never a property \
+                      of the design that the user can fix. The message names the stage and \
+                      what happened. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0322,
+        summary: "asynchronous reset depends on its own register",
+        explanation: "The asynchronous reset of a register is computed from the output of \
+                      the same register, or of registers whose resets depend on each other, \
+                      through combinational logic only. The output of a register with an \
+                      asynchronous reset shows the reset value as soon as the reset is \
+                      active, so such a path is a combinational loop that the verifier does \
+                      not see (it takes a register as a cut). The message names the \
+                      registers and the number of nodes in the loop. Break the loop with a \
+                      register in the reset path. Severity: error.",
     },
 ];

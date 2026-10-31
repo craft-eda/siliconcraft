@@ -156,39 +156,45 @@ impl Refusal {
         };
         Some(Diagnostic::new(code, format!("module `{module}`: {self}")))
     }
+
+    /// The text of the refusal when `label` names the node it is about. [`fmt::Display`] uses the
+    /// position of the node in the module that was blasted; a caller that has the node in a
+    /// larger design passes its own label.
+    #[must_use]
+    pub fn describe(&self, label: &str) -> String {
+        match self {
+            Refusal::Internal { stage, message } => {
+                format!("internal refusal in {stage}: {message}")
+            }
+            Refusal::ZOperand { operand, bit, .. } => {
+                format!("{label} has an operand {operand} that may be z at bit {bit}")
+            }
+            Refusal::LabelXz { item, bit, .. } => format!(
+                "{label} has a label {item} with an x or z at bit {bit} that no wildcard covers"
+            ),
+            Refusal::SelectTooWide {
+                labels,
+                bits,
+                limit,
+                ..
+            } => format!(
+                "{label} has a group of {labels} overlapping wildcard labels that test {bits} \
+                 possibly-x selector bits, more than the limit of {limit}"
+            ),
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Refusal::Internal { stage, message } => {
-                write!(f, "internal refusal in {stage}: {message}")
+        let label = match self {
+            Refusal::Internal { .. } => String::new(),
+            Refusal::ZOperand { node, op, .. } => format!("node {node} ({op})"),
+            Refusal::LabelXz { node, .. } | Refusal::SelectTooWide { node, .. } => {
+                format!("node {node} (Select)")
             }
-            Refusal::ZOperand {
-                node,
-                op,
-                operand,
-                bit,
-            } => write!(
-                f,
-                "node {node} ({op}) has an operand {operand} that may be z at bit {bit}"
-            ),
-            Refusal::LabelXz { node, item, bit } => write!(
-                f,
-                "node {node} (Select) has a label {item} with an x or z at bit {bit} that no \
-                 wildcard covers"
-            ),
-            Refusal::SelectTooWide {
-                node,
-                labels,
-                bits,
-                limit,
-            } => write!(
-                f,
-                "node {node} (Select) has a group of {labels} overlapping wildcard labels that \
-                 test {bits} possibly-x selector bits, more than the limit of {limit}"
-            ),
-        }
+        };
+        f.write_str(&self.describe(&label))
     }
 }
 
@@ -263,6 +269,24 @@ pub fn comb(
         &BTreeMap::new(),
         design_has_z || m.has_z_source(),
     )
+    .map(|(b, _)| b)
+}
+
+/// As [`comb_z`], and also returns the bits of every signal that may be z, so that the caller can
+/// check the signals that it reads as logic itself (the controls of a register).
+///
+/// # Errors
+///
+/// As [`comb`].
+pub fn comb_with_z(
+    m: &Module,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    inputs: &BTreeMap<SigId, Vec<XLit>>,
+    input_z: &BTreeMap<SigId, Vec<bool>>,
+) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false)
 }
 
 /// The precise form of [`comb`]: `input_z` holds the bits of the inputs that may be z (bit 0
@@ -281,7 +305,7 @@ pub fn comb_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<Blasted, Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false)
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false).map(|(b, _)| b)
 }
 
 #[allow(clippy::too_many_lines, reason = "one pass over the nodes")]
@@ -293,7 +317,7 @@ fn comb_inner(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
     z_source: bool,
-) -> Result<Blasted, Refusal> {
+) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
     let mut values: BTreeMap<SigId, Vec<XLit>> = inputs.clone();
     let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
     for (i, n) in m.nodes.iter().enumerate() {
@@ -355,15 +379,20 @@ fn comb_inner(
         let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &umap, *a)).collect();
         check_x_z_use(i, n, &arg_z, &arg_u)?;
         zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
+        let u = taint(
+            &n.op,
+            &arg_u,
+            width,
+            |b| matches!(b, Bit4::X | Bit4::Z),
+            false,
+        );
         umap.insert(
             n.out,
-            taint(
-                &n.op,
-                &arg_u,
-                width,
-                |b| matches!(b, Bit4::X | Bit4::Z),
-                false,
-            ),
+            if drops_label_taint(rules) {
+                Vec::new()
+            } else {
+                u
+            },
         );
         let bits = match OpClass::of(&n.op) {
             OpClass::Logic => {
@@ -389,7 +418,17 @@ fn comb_inner(
             format!("{} nodes are in a combinational loop", m.nodes.len() - done),
         ));
     }
-    Ok(Blasted { sigs: values })
+    Ok((Blasted { sigs: values }, zmap))
+}
+
+#[cfg(feature = "mutation-controls")]
+fn drops_label_taint(rules: Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::LabelXzTaintDropped)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn drops_label_taint(_rules: Rules) -> bool {
+    false
 }
 
 /// The tainted bits of a signal, as wide as the signal (a signal with no entry has none), so

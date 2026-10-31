@@ -1,10 +1,1700 @@
-//! Per-rule tests of registers, resets and clocks (filled with the sequential rules).
-//! The `check_*` functions of the sequential rules (filled by Task 18). Planned tests for the
-//! control order of a register (asynchronous reset over synchronous reset over enable):
+//! Per-rule tests of registers, resets and clock gates, from IEEE 1800-2023 [@ieee1800-2023].
 //!
-//! - `reg_async_reset_beats_sync_reset_and_enable`
-//! - `reg_sync_reset_beats_enable`
-//! - `reg_sync_reset_loads_at_the_next_step_with_enable_low`
-//! - `reg_enable_low_holds_without_reset`
-//! - `reg_async_reset_x_merges_reset_value_with_held_or_next`
-//! - `reg_unreset_dual_starts_x_two_valued_starts_free`
+//! Every `check_<rule>` encodes a small design with the given rules, runs the AIG on input
+//! sequences through `sc_equiv_aig::eval`, and compares the register outputs with expected
+//! values written from the clauses: 9.4.2 (the event control of the flip-flop process), 9.2.2.4
+//! (`always_ff`: the process runs at the clock event, a reset in the event list acts at once)
+//! and 11.4.11 (a conditional on an x condition merges its arms, Table 11-20). The expected
+//! values are literal data in the checks, not computed by the encoder. Values are compared bit
+//! by bit: an x bit is `None`.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::needless_pass_by_value,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    clippy::unwrap_used,
+    reason = "small test harness"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
+use sc_equiv_model::blast::{Encoding, XLit};
+use sc_equiv_model::ir::{
+    Bit4, Bits4, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model, Module,
+    ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
+};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+
+pub type Res = Result<(), String>;
+type Bx = Vec<Option<bool>>;
+
+// ---- builders -----------------------------------------------------------------------------
+
+pub struct B(pub Module);
+
+impl B {
+    pub fn new(name: &str) -> B {
+        B(Module {
+            name: name.to_owned(),
+            ports: vec![],
+            sigs: vec![],
+            nodes: vec![],
+            regs: vec![],
+            latches: vec![],
+            clock_gates: vec![],
+            insts: vec![],
+        })
+    }
+    pub fn sig(&mut self, width: u32) -> SigId {
+        self.0.sigs.push(Sig { width, name: None });
+        SigId(u32::try_from(self.0.sigs.len() - 1).unwrap())
+    }
+    pub fn input(&mut self, name: &str, width: u32) -> SigId {
+        let sig = self.sig(width);
+        self.0.ports.push(Port {
+            name: DeclName::parse(name).unwrap(),
+            dir: Dir::In,
+            sig,
+        });
+        sig
+    }
+    pub fn output(&mut self, name: &str, sig: SigId) {
+        self.0.ports.push(Port {
+            name: DeclName::parse(name).unwrap(),
+            dir: Dir::Out,
+            sig,
+        });
+    }
+    pub fn node(&mut self, op: Op, args: &[SigId], width: u32) -> SigId {
+        let out = self.sig(width);
+        self.0.nodes.push(Node {
+            op,
+            args: args.to_vec(),
+            out,
+        });
+        out
+    }
+    pub fn konst(&mut self, c: Bits4) -> SigId {
+        let w = c.width();
+        self.node(Op::Const(c), &[], w)
+    }
+    /// A register; returns its position and its output.
+    pub fn reg(&mut self, clk: SigId, d: SigId, width: u32) -> (usize, SigId) {
+        let q = self.sig(width);
+        self.0.regs.push(Reg {
+            name: RegName(vec![]),
+            clk,
+            edge: Edge::Pos,
+            d,
+            en: None,
+            sync_rst: None,
+            async_rst: None,
+            init: None,
+            q,
+        });
+        (self.0.regs.len() - 1, q)
+    }
+}
+
+pub fn model(modules: Vec<Module>) -> Model {
+    Model {
+        modules,
+        top: ModuleId(0),
+    }
+}
+
+fn pos(clk: &str) -> ClockSpec {
+    ClockSpec::One {
+        port: clk.to_owned(),
+        edge: Edge::Pos,
+    }
+}
+
+fn bits(w: u32, v: u64) -> Vec<bool> {
+    (0..w).map(|i| v >> i & 1 == 1).collect()
+}
+
+fn cat(parts: &[Vec<bool>]) -> Vec<bool> {
+    parts.concat()
+}
+
+fn num(b: &[Option<bool>]) -> Option<u64> {
+    b.iter()
+        .enumerate()
+        .try_fold(0u64, |acc, (i, bit)| bit.map(|v| acc | (u64::from(v) << i)))
+}
+
+fn word(w: u32, v: u64) -> Bx {
+    bits(w, v).into_iter().map(Some).collect()
+}
+
+fn msgs(d: &[Diagnostic]) -> Vec<(String, String)> {
+    d.iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+fn fmt(d: &[Diagnostic]) -> String {
+    msgs(d)
+        .iter()
+        .map(|(c, m)| format!("{c}: {m}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Encodes `m` and returns the AIG with the bits of `outs`.
+fn encode(
+    m: &Model,
+    clock: &ClockSpec,
+    enc: Encoding,
+    rules: &Rules,
+    outs: &[SigId],
+) -> Result<(Aig, Vec<Vec<XLit>>), String> {
+    let nets = clock_nets_with(m, clock, rules).map_err(|d| fmt(&d))?;
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(m, &nets, enc, rules, &mut b).map_err(|d| fmt(&d))?;
+    let lits = outs
+        .iter()
+        .map(|s| {
+            blasted
+                .sigs
+                .get(s)
+                .cloned()
+                .ok_or_else(|| format!("sig {} has no value", s.0))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((b.finish().map_err(|e| e.to_string())?, lits))
+}
+
+/// The values of `outs` in every step: per step, per output, per bit (`None` is x).
+fn run(
+    m: &Model,
+    clock: &ClockSpec,
+    enc: Encoding,
+    rules: &Rules,
+    steps: &[Vec<bool>],
+    init: &[bool],
+    outs: &[SigId],
+) -> Result<Vec<Vec<Bx>>, String> {
+    let (aig, lits) = encode(m, clock, enc, rules, outs)?;
+    let init: Vec<bool> = aig
+        .latches()
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match l.init {
+            Init::One => true,
+            Init::Zero => false,
+            Init::Free => init.get(i).copied().unwrap_or(false),
+        })
+        .collect();
+    let trace = Trace {
+        init,
+        steps: steps.to_vec(),
+    };
+    trace.check_shape(&aig).map_err(|e| e.to_string())?;
+    let ev = eval(&aig, &trace);
+    Ok((0..steps.len())
+        .map(|t| {
+            lits.iter()
+                .map(|bs| {
+                    bs.iter()
+                        .map(|b| (!ev.value(t, b.x)).then(|| ev.value(t, b.v)))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect())
+}
+
+fn expect_nums(what: &str, got: &[Vec<Bx>], out: usize, want: &[Option<u64>]) -> Res {
+    let g: Vec<Option<u64>> = got.iter().map(|s| num(&s[out])).collect();
+    if g == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: the clause gives {want:?}, the encoding gives {g:?}"
+        ))
+    }
+}
+
+fn expect_bits(what: &str, got: &[Vec<Bx>], out: usize, want: &[Bx]) -> Res {
+    let g: Vec<Bx> = got.iter().map(|s| s[out].clone()).collect();
+    if g == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: the clause gives {want:?}, the encoding gives {g:?}"
+        ))
+    }
+}
+
+fn codes(r: Result<impl Sized, Vec<Diagnostic>>) -> Vec<(String, String)> {
+    match r {
+        Ok(_) => vec![],
+        Err(d) => msgs(&d),
+    }
+}
+
+fn has(found: &[(String, String)], code: &str, needle: &str) -> Res {
+    if found.iter().any(|(c, m)| c == code && m.contains(needle)) {
+        Ok(())
+    } else {
+        Err(format!("expected {code} with `{needle}`, found {found:#?}"))
+    }
+}
+
+const BOTH: [Encoding; 2] = [Encoding::Dual, Encoding::Two];
+
+// ---- registers and resets -------------------------------------------------------------------
+
+/// 9.2.2.4: a reset in the sensitivity list acts at once, not at the next clock event. With
+/// `always_ff @(posedge clk or posedge rst)` the output is the reset value in the step where
+/// `rst` is 1, and the stored value is the reset value afterwards.
+pub fn check_async_reset_visible_in_active_step(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 2)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    // (d, rst) per step. Step 1: rst is 1 while the stored value is 1: q shows 2 at once.
+    // Step 2: the stored value is the reset value 2. Step 3: d of step 2 is captured.
+    let steps =
+        [(1, false), (1, true), (3, false), (3, false)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(2), Some(2), Some(3)],
+        )?;
+    }
+    // An active-low reset.
+    let mut b2 = B::new("top");
+    let clk = b2.input("clk", 1);
+    let d = b2.input("d", 2);
+    let rst = b2.input("rst", 1);
+    let (r, q) = b2.reg(clk, d, 2);
+    b2.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b2.0.regs[r].async_rst = Some((rst, Level::Low, Bits4::from_u64(2, 2)));
+    b2.output("q", q);
+    let m2 = model(vec![b2.0]);
+    let steps = [(1, true), (1, false), (3, true)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
+    let got = run(&m2, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    expect_nums("active low", &got, 0, &[Some(0), Some(2), Some(2)])
+}
+
+/// 9.2.2.4: a synchronous reset is read at the clock event, so it loads at the next step; the
+/// control order of the model puts it over the enable.
+pub fn check_sync_reset_acts_next_step(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let e = b.input("e", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 3)));
+    b.0.regs[r].en = Some(e);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    // (d, rst, e). Step 1 has rst = 1 and e = 0: q still shows the captured d = 1, and the
+    // reset value 3 is loaded although e is 0. Step 3 shows 3 (held, e = 0 in step 2).
+    let steps = [
+        (1, false, true),
+        (1, true, false),
+        (2, false, false),
+        (2, false, true),
+    ]
+    .map(|(d, r, e)| cat(&[bits(2, d), vec![r], vec![e]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(3), Some(3)],
+        )?;
+    }
+    Ok(())
+}
+
+/// 11.4.11 Table 11-20: an x control merges its two values. An x asynchronous reset merges the
+/// reset value with the held value (the visible output) and with the next value (the stored
+/// value). The reset is `x & a`: x while the input `a` is 1, a definite 0 while `a` is 0
+/// (Table 11-13).
+pub fn check_async_reset_x_merges(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let a = b.input("a", 1);
+    let x = b.konst(Bits4::repeat(Bit4::X, 1));
+    let rst = b.node(Op::And, &[x, a], 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 1)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps =
+        [(1, true), (2, true), (0, false), (0, false)].map(|(d, a)| cat(&[bits(2, d), vec![a]]));
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    // Step 0: reset value 01 against stored 00: bit 0 differs (x), bit 1 agrees (0). Stored
+    //   next = merge(01, d = 01) = 01.
+    // Step 1: q = merge(01, 01) = 01. Stored next = merge(01, d = 10) = xx.
+    // Step 2: the reset is a definite 0, so q is the stored value xx. Stored next = d = 00.
+    // Step 3: q = 00.
+    expect_bits(
+        "x reset",
+        &got,
+        0,
+        &[
+            vec![None, Some(false)],
+            word(2, 1),
+            vec![None, None],
+            word(2, 0),
+        ],
+    )
+}
+
+/// 9.4.2 and 6.8: a variable that nothing has written is x until the first event. Gold starts
+/// x; a register with a synchronous reset only is not reset at the start either.
+pub fn check_unreset_gold_starts_x(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 0)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [(3, false), (2, false)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    expect_bits("gold", &got, 0, &[vec![None, None], word(2, 3)])
+}
+
+/// The implementation side has no x: a register without an initial value starts at a free
+/// value, so both values occur in step 0 and nothing else is fixed.
+pub fn check_unreset_impl_is_free(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let (_, q) = b.reg(clk, d, 1);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let (aig, _) = encode(&m, &pos("clk"), Encoding::Two, rules, &[q])?;
+    if aig.latches().len() != 1 {
+        return Err(format!("{} latches, want 1", aig.latches().len()));
+    }
+    let steps = [vec![false], vec![false]];
+    let a = run(
+        &m,
+        &pos("clk"),
+        Encoding::Two,
+        rules,
+        &steps,
+        &[false],
+        &[q],
+    )?;
+    let b2 = run(&m, &pos("clk"), Encoding::Two, rules, &steps, &[true], &[q])?;
+    if num(&a[0][0]) != Some(0) || num(&b2[0][0]) != Some(1) {
+        return Err(format!(
+            "step 0 must follow the free initial value, got {:?} and {:?}",
+            a[0][0], b2[0][0]
+        ));
+    }
+    Ok(())
+}
+
+/// `Reg.init` sets the initial value: dual, the value and x latches start at the value's bits;
+/// two-valued, the defined bits start at their value and the x bits are free.
+pub fn check_reg_init_sets_initial_value(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 3);
+    let (r, q) = b.reg(clk, d, 3);
+    b.0.regs[r].init = Some(Bits4::new(vec![Bit4::One, Bit4::Zero, Bit4::X]));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [bits(3, 5), bits(3, 5)];
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    expect_bits(
+        "dual",
+        &got,
+        0,
+        &[vec![Some(true), Some(false), None], word(3, 5)],
+    )?;
+    // Two-valued: bits 0 and 1 are fixed, bit 2 follows the free initial value.
+    let lo = run(
+        &m,
+        &pos("clk"),
+        Encoding::Two,
+        rules,
+        &steps,
+        &[false; 3],
+        &[q],
+    )?;
+    let hi = run(
+        &m,
+        &pos("clk"),
+        Encoding::Two,
+        rules,
+        &steps,
+        &[true; 3],
+        &[q],
+    )?;
+    if lo[0][0] != vec![Some(true), Some(false), Some(false)]
+        || hi[0][0] != vec![Some(true), Some(false), Some(true)]
+    {
+        return Err(format!(
+            "two-valued init: got {:?} and {:?}",
+            lo[0][0], hi[0][0]
+        ));
+    }
+    Ok(())
+}
+
+/// The enable holds the register while 0 and no reset is active.
+pub fn check_enable_holds(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let e = b.input("e", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].en = Some(e);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps =
+        [(3, true), (1, false), (2, true), (0, false)].map(|(d, e)| cat(&[bits(2, d), vec![e]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(3), Some(3), Some(2)],
+        )?;
+    }
+    // An x enable merges the held and the next value.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let e = b.konst(Bits4::repeat(Bit4::X, 1));
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 1));
+    b.0.regs[r].en = Some(e);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [bits(2, 1), bits(2, 3), bits(2, 3)];
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    // Held 01, next 01: defined. Then held 01, next 11: bit 1 is x. Then x stays x there.
+    expect_bits(
+        "x enable",
+        &got,
+        0,
+        &[word(2, 1), word(2, 1), vec![Some(true), None]],
+    )
+}
+
+// ---- clock tracing --------------------------------------------------------------------------
+
+pub fn check_clock_none_combinational(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let a = b.input("a", 2);
+    let c = b.input("c", 2);
+    let y = b.node(Op::And, &[a, c], 2);
+    b.output("y", y);
+    let m = model(vec![b.0]);
+    let steps = [(3, 1), (2, 3)].map(|(a, c)| cat(&[bits(2, a), bits(2, c)]));
+    for enc in BOTH {
+        let (aig, _) = encode(&m, &ClockSpec::None, enc, rules, &[y])?;
+        if !aig.latches().is_empty() {
+            return Err("a combinational design has no AIG latch".to_owned());
+        }
+        let got = run(&m, &ClockSpec::None, enc, rules, &steps, &[], &[y])?;
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(1), Some(2)])?;
+    }
+    Ok(())
+}
+
+pub fn check_clock_none_with_register(rules: &Rules) -> Res {
+    // A register.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let (_, q) = b.reg(clk, d, 1);
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &ClockSpec::None, rules));
+    has(
+        &found,
+        "EQV0315",
+        "has 1 registers, the first is register 0 in the top module",
+    )?;
+    // A latch.
+    let mut b = B::new("top");
+    let en = b.input("en", 1);
+    let d = b.input("d", 1);
+    let q = b.sig(1);
+    b.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en,
+        en_level: Level::High,
+        d,
+        q,
+    });
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &ClockSpec::None, rules));
+    has(&found, "EQV0315", "has 1 latches")?;
+    // A register inside an instance.
+    let mut sub = B::new("sub");
+    let sc = sub.input("clk", 1);
+    let sd = sub.input("d", 1);
+    let (_, sq) = sub.reg(sc, sd, 1);
+    sub.output("q", sq);
+    let mut top = B::new("top");
+    let c = top.input("clk", 1);
+    let d = top.input("d", 1);
+    let q = top.sig(1);
+    top.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            Conn {
+                port: "clk".into(),
+                dir: Dir::In,
+                sig: c,
+            },
+            Conn {
+                port: "d".into(),
+                dir: Dir::In,
+                sig: d,
+            },
+            Conn {
+                port: "q".into(),
+                dir: Dir::Out,
+                sig: q,
+            },
+        ],
+    });
+    top.output("q", q);
+    let found = codes(clock_nets_with(
+        &model(vec![top.0, sub.0]),
+        &ClockSpec::None,
+        rules,
+    ));
+    has(&found, "EQV0315", "instance `u`")
+}
+
+pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
+    let mut sub = B::new("sub");
+    let sc = sub.input("clk", 1);
+    let sd = sub.input("d", 2);
+    let (r, sq) = sub.reg(sc, sd, 2);
+    sub.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    sub.output("q", sq);
+    let mut top = B::new("top");
+    let c = top.input("clk", 1);
+    let d = top.input("d", 2);
+    let q = top.sig(2);
+    top.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            Conn {
+                port: "clk".into(),
+                dir: Dir::In,
+                sig: c,
+            },
+            Conn {
+                port: "d".into(),
+                dir: Dir::In,
+                sig: d,
+            },
+            Conn {
+                port: "q".into(),
+                dir: Dir::Out,
+                sig: q,
+            },
+        ],
+    });
+    top.output("q", q);
+    let m = model(vec![top.0, sub.0]);
+    let steps = [2, 1, 3].map(|d| bits(2, d));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(2), Some(1)])?;
+    }
+    // The clock into a callee that reads it as data is refused in the callee.
+    let mut sub = B::new("sub");
+    let sc = sub.input("clk", 1);
+    let y = sub.node(Op::Not, &[sc], 1);
+    sub.output("y", y);
+    let mut top = B::new("top");
+    let c = top.input("clk", 1);
+    let y = top.sig(1);
+    top.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            Conn {
+                port: "clk".into(),
+                dir: Dir::In,
+                sig: c,
+            },
+            Conn {
+                port: "y".into(),
+                dir: Dir::Out,
+                sig: y,
+            },
+        ],
+    });
+    top.output("y", y);
+    let found = codes(clock_nets_with(
+        &model(vec![top.0, sub.0]),
+        &pos("clk"),
+        rules,
+    ));
+    has(&found, "EQV0316", "node 0 (Not) in instance `u`")
+}
+
+pub fn check_clock_traced_through_identity_assign(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let c1 = b.node(Op::Concat, &[clk], 1);
+    let c2 = b.node(Op::Slice { lo: 0, width: 1 }, &[c1], 1);
+    let (r, q) = b.reg(c2, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [2, 1].map(|d| bits(2, d));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(2)])?;
+    }
+    Ok(())
+}
+
+pub fn check_clock_read_as_data(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let a = b.input("a", 1);
+    let y = b.node(Op::And, &[clk, a], 1);
+    b.output("y", y);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0316",
+        "read as data by node 0 (And) in the top module",
+    )?;
+    // The clock as the data of a register.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let (_, q) = b.reg(clk, clk, 1);
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(&found, "EQV0316", "the data of register 0")?;
+    // The clock on an output port.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    b.output("c", clk);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(&found, "EQV0316", "output port `c`")?;
+    // Logic on the clock that clocks a register is a different refusal.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let a = b.input("a", 1);
+    let n = b.node(Op::Or, &[clk, a], 1);
+    let (_, q) = b.reg(n, d, 1);
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(&found, "EQV0318", "node 0 (Or)")?;
+    if found.iter().any(|(c, _)| c == "EQV0316" || c == "EQV0317") {
+        return Err(format!("only EQV0318 expected, found {found:#?}"));
+    }
+    // An inverted clock that is also read as data is not an edge: logic.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let n = b.node(Op::Not, &[clk], 1);
+    let (_, q) = b.reg(n, d, 1);
+    b.output("q", q);
+    b.output("n", n);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(&found, "EQV0318", "node 0 (Not)")?;
+    // A clock on the input of a library cell is read as data.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let y = b.sig(1);
+    b.0.insts.push(Inst {
+        name: "icg".to_owned(),
+        target: InstTarget::Cell(sc_equiv_model::ir::CellTarget::new("ICG")),
+        conns: vec![
+            Conn {
+                port: "CK".into(),
+                dir: Dir::In,
+                sig: clk,
+            },
+            Conn {
+                port: "Q".into(),
+                dir: Dir::Out,
+                sig: y,
+            },
+        ],
+    });
+    b.output("y", y);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0316",
+        "input `CK` of library cell instance `icg`",
+    )
+}
+
+pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {
+    let (m, _) = gate_design(true);
+    let mut m = m;
+    let top = &mut m.modules[0];
+    let g = top.clock_gates[0].gclk;
+    top.ports.push(Port {
+        name: DeclName::parse("g").unwrap(),
+        dir: Dir::Out,
+        sig: g,
+    });
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0316", "output port `g`")?;
+    // The `and` output of a latch gate read as data.
+    let (mut m, _) = gate_design(false);
+    let top = &mut m.modules[0];
+    let g = top
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::And))
+        .unwrap()
+        .out;
+    top.ports.push(Port {
+        name: DeclName::parse("g").unwrap(),
+        dir: Dir::Out,
+        sig: g,
+    });
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0316", "output port `g`")
+}
+
+// ---- clock gates ----------------------------------------------------------------------------
+
+/// A toggle register behind a gate. With `node` the gate is a `ClockGate` node with `en` and
+/// `te` inputs; otherwise it is the standard latch form with one input `en` (and `te` is
+/// absent). Returns the model and the register output.
+pub fn gate_design(node: bool) -> (Model, SigId) {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let gclk;
+    if node {
+        let te = b.input("te", 1);
+        gclk = b.sig(1);
+        b.0.clock_gates
+            .push(sc_equiv_model::ir::ClockGate { clk, en, te, gclk });
+    } else {
+        let q = b.sig(1);
+        b.0.latches.push(Latch {
+            name: RegName(vec![]),
+            en: clk,
+            en_level: Level::Low,
+            d: en,
+            q,
+        });
+        gclk = b.node(Op::And, &[clk, q], 1);
+    }
+    let rq = b.sig(1);
+    let nq = b.node(Op::Not, &[rq], 1);
+    b.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk: gclk,
+        edge: Edge::Pos,
+        d: nq,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: Some(Bits4::from_u64(1, 0)),
+        q: rq,
+    });
+    b.output("q", rq);
+    (model(vec![b.0]), rq)
+}
+
+pub fn check_standard_clock_gate_becomes_enable(rules: &Rules) -> Res {
+    let (m, q) = gate_design(false);
+    let steps: Vec<Vec<bool>> = [true, false, true, true, false]
+        .iter()
+        .map(|e| vec![*e])
+        .collect();
+    // The register toggles at the edge of a step whose enable is 1.
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(1), Some(0), Some(1)],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn check_gate_latch_holds_no_state(rules: &Rules) -> Res {
+    let (m, q) = gate_design(false);
+    // The latch of the gate holds no state across steps: only the register has AIG latches.
+    let (dual, _) = encode(&m, &pos("clk"), Encoding::Dual, rules, &[q])?;
+    let (two, _) = encode(&m, &pos("clk"), Encoding::Two, rules, &[q])?;
+    if dual.latches().len() != 2 || two.latches().len() != 1 {
+        return Err(format!(
+            "AIG latches: dual {}, two-valued {}; want 2 and 1",
+            dual.latches().len(),
+            two.latches().len()
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_clock_gate_te_opens_gate(rules: &Rules) -> Res {
+    let (m, q) = gate_design(true);
+    // (en, te): closed, te only, en only, closed.
+    let steps =
+        [(false, false), (false, true), (true, false), (false, false)].map(|(e, t)| vec![e, t]);
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(0), Some(1), Some(0)],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn check_x_gate_enable_merges_held_and_next(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let en = b.konst(Bits4::repeat(Bit4::X, 1));
+    let te = b.konst(Bits4::repeat(Bit4::Zero, 1));
+    let gclk = b.sig(1);
+    b.0.clock_gates
+        .push(sc_equiv_model::ir::ClockGate { clk, en, te, gclk });
+    let (r, q) = b.reg(gclk, d, 1);
+    b.0.regs[r].init = Some(Bits4::from_u64(1, 0));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [vec![false], vec![true], vec![true]];
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    // Held 0 and next 0 agree: 0. Held 0 and next 1 differ: x. x stays x while next is 1.
+    expect_bits(
+        "x gate",
+        &got,
+        0,
+        &[vec![Some(false)], vec![Some(false)], vec![None]],
+    )
+}
+
+pub fn check_latch_transparent_high_is_refused(rules: &Rules) -> Res {
+    let (mut m, _) = gate_design(false);
+    m.modules[0].latches[0].en_level = Level::High;
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0314",
+        "latch 0 in the top module is not in the standard clock gate form",
+    )
+}
+
+pub fn check_or_form_is_refused(rules: &Rules) -> Res {
+    let (mut m, _) = gate_design(false);
+    for n in &mut m.modules[0].nodes {
+        if matches!(n.op, Op::And) {
+            n.op = Op::Or;
+        }
+    }
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0314", "latch 0")?;
+    has(&found, "EQV0318", "node 0 (Or)")
+}
+
+/// A bare `clk & enable` without a latch is no clock gate: its enable could change while the
+/// clock is high.
+pub fn check_and_without_latch_is_refused(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let d = b.input("d", 1);
+    let g = b.node(Op::And, &[clk, en], 1);
+    let (_, q) = b.reg(g, d, 1);
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(&found, "EQV0318", "node 0 (And)")
+}
+
+pub fn check_gate_on_other_clock_is_refused(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let clk2 = b.input("clk2", 1);
+    let d = b.input("d", 1);
+    let (_, q) = b.reg(clk2, d, 1);
+    let _ = clk;
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0317",
+        "register 0 in the top module is not clocked by the clock",
+    )?;
+    // A clock gate node on the other clock.
+    let (mut m, _) = gate_design(true);
+    let top = &mut m.modules[0];
+    let c2 = SigId(u32::try_from(top.sigs.len()).unwrap());
+    top.sigs.push(Sig {
+        width: 1,
+        name: None,
+    });
+    top.ports.push(Port {
+        name: DeclName::parse("clk2").unwrap(),
+        dir: Dir::In,
+        sig: c2,
+    });
+    top.clock_gates[0].clk = c2;
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0317", "clock gate 0 in the top module")
+}
+
+pub fn check_negedge_reg_is_refused(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let (r, q) = b.reg(clk, d, 1);
+    b.0.regs[r].edge = Edge::Neg;
+    b.output("q", q);
+    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0317",
+        "clocked on the Neg edge, but the run uses the Pos edge",
+    )
+}
+
+/// The verifier takes a latch as a cut point of a combinational path, so a loop through a
+/// latch passes it. One-clock mode accepts no latch except the standard gate latch, so the
+/// loop is refused before any encoding.
+pub fn check_loop_through_latch_is_refused(rules: &Rules) -> Res {
+    // A data latch whose data depends on its own output.
+    let mut b = B::new("top");
+    let _clk = b.input("clk", 1);
+    let g = b.input("g", 1);
+    let a = b.input("a", 1);
+    let q = b.sig(1);
+    let d = b.node(Op::Xor, &[q, a], 1);
+    b.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en: g,
+        en_level: Level::High,
+        d,
+        q,
+    });
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    sc_equiv_model::verify::verify(&m)
+        .map_err(|d| format!("the verifier must pass: {}", fmt(&d)))?;
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0314", "latch 0 in the top module")?;
+    // A gate latch whose output is also read by its own data logic.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let q = b.sig(1);
+    let d = b.node(Op::Not, &[q], 1);
+    b.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en: clk,
+        en_level: Level::Low,
+        d,
+        q,
+    });
+    let g = b.node(Op::And, &[clk, q], 1);
+    let a = b.input("a", 1);
+    let (_, rq) = b.reg(g, a, 1);
+    b.output("q", rq);
+    let m = model(vec![b.0]);
+    sc_equiv_model::verify::verify(&m)
+        .map_err(|d| format!("the verifier must pass: {}", fmt(&d)))?;
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(&found, "EQV0314", "latch 0 in the top module")
+}
+
+/// The latch form against the enable form: two half-steps per cycle (the clock low, then high),
+/// the clock starting high with every latch state, every enable value in that first high phase
+/// and every history of four cycles of (enable while low, enable while high). The reference is
+/// a half-step simulation of the latch (transparent while the clock is low; a process on
+/// `posedge gclk` with `gclk = clk & q` runs at a 0 to 1 change of `gclk`, IEEE 1800-2023
+/// 9.4.2) written here: it holds while the clock is high, so an enable that changes in the high
+/// phase makes no edge. The encoding sees only the enable of each cycle. Both encodings.
+pub fn check_gate_rule_matches_latch_form_exhaustively(rules: &Rules) -> Res {
+    let (m, q) = gate_design(false);
+    let (mut count, mut differs) = (0, 0);
+    for enc in BOTH {
+        let (aig, lits) = encode(&m, &pos("clk"), enc, rules, &[q])?;
+        for s in [false, true] {
+            for b_init in [false, true] {
+                for hist in 0u32..256 {
+                    let cycle = |i: usize| -> (bool, bool) {
+                        let h = hist >> (2 * i) & 3;
+                        (h & 1 == 1, h & 2 == 2)
+                    };
+                    let (mut clk, mut latch, mut r) = (true, s, false);
+                    // The first high phase: the latch holds `s` whatever the enable `b_init`
+                    // does. A gate without the latch follows the enable and would see an edge.
+                    let mut gclk = clk && latch;
+                    let (mut bg, mut br) = (b_init, false);
+                    let mut want = Vec::new();
+                    let mut broken = Vec::new();
+                    for i in 0..4 {
+                        let (low_en, high_en) = cycle(i);
+                        want.push(r);
+                        broken.push(br);
+                        for (c, en) in [(false, low_en), (true, high_en)] {
+                            let g2 = c && en;
+                            if g2 && !bg {
+                                br = !br;
+                            }
+                            bg = g2;
+                            clk = c;
+                            if !clk {
+                                latch = en;
+                            }
+                            let g = clk && latch;
+                            if g && !gclk {
+                                r = !r;
+                            }
+                            gclk = g;
+                        }
+                    }
+                    if broken != want {
+                        differs += 1;
+                    }
+                    let trace = Trace {
+                        init: vec![false; aig.latches().len()],
+                        steps: (0..4).map(|i| vec![cycle(i).0]).collect(),
+                    };
+                    let ev = eval(&aig, &trace);
+                    let got: Vec<bool> = (0..4).map(|t| ev.value(t, lits[0][0].v)).collect();
+                    let x: Vec<bool> = (0..4).map(|t| ev.value(t, lits[0][0].x)).collect();
+                    if got != want || x.iter().any(|b| *b) {
+                        return Err(format!(
+                            "{enc:?}, latch state {s}, history {hist:08b}: the latch form gives \
+                             {want:?}, the enable form gives {got:?} (x {x:?})"
+                        ));
+                    }
+                    count += 1;
+                }
+            }
+        }
+    }
+    // The reference must tell a gate with a latch from one without.
+    if count == 2048 && differs > 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{count} cases, {differs} where a gate without latch differs"
+        ))
+    }
+}
+
+// ---- control order, nested gates, x controls ----------------------------------------------------
+
+/// A `ClockGate` node with a constant 0 test enable; returns the gated clock.
+fn gate(b: &mut B, clk: SigId, en: SigId) -> SigId {
+    let te = b.konst(Bits4::from_u64(1, 0));
+    let gclk = b.sig(1);
+    b.0.clock_gates
+        .push(sc_equiv_model::ir::ClockGate { clk, en, te, gclk });
+    gclk
+}
+
+/// A select (`case`) on the output of a register with an asynchronous reset, with a constant x
+/// bit in a label that no wildcard covers: 1364.1 5.5 refuses it (`EQV0311`). The label is read
+/// by a node that follows the asynchronous reset, so the analysis must see it there.
+pub fn check_x_label_on_async_reset_output_is_eqv0311(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 1)));
+    let label = b.konst(Bits4::new(vec![Bit4::One, Bit4::X]));
+    let one = b.konst(Bits4::from_u64(1, 1));
+    let zero = b.konst(Bits4::from_u64(1, 0));
+    let y = b.node(
+        Op::Select {
+            form: sc_equiv_model::ir::SelectForm::Case,
+            wild: vec![],
+        },
+        &[q, label, one, zero],
+        1,
+    );
+    b.output("y", y);
+    let m = model(vec![b.0]);
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    has(
+        &found,
+        "EQV0311",
+        "node 3 (Select) in the top module has a label 0 with an x or z at bit 1",
+    )
+}
+
+/// The output of a register with an asynchronous reset is the reset value in the step where the
+/// reset is active, also for the nodes that read it (9.2.2.4: the reset acts at once).
+pub fn check_node_reads_async_reset_output(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 2)));
+    let y = b.node(Op::Not, &[q], 2);
+    b.output("y", y);
+    let m = model(vec![b.0]);
+    let steps = [(1, false), (1, true), (3, false)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[y])?;
+        // q is 0, 2 (reset active), 2 (stored reset value): y = ~q.
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(3), Some(1), Some(1)])?;
+    }
+    Ok(())
+}
+
+/// The verifier takes a register as a cut. A reset that is computed from the output of its own
+/// register is a loop: the output shows the reset value as soon as the reset is active.
+pub fn check_async_reset_loop_is_eqv0322(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let q = b.sig(1);
+    let rst = b.node(Op::Not, &[q], 1);
+    b.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk,
+        edge: Edge::Pos,
+        d,
+        en: None,
+        sync_rst: None,
+        async_rst: Some((rst, Level::High, Bits4::from_u64(1, 1))),
+        init: None,
+        q,
+    });
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    sc_equiv_model::verify::verify(&m)
+        .map_err(|d| format!("the verifier must pass: {}", fmt(&d)))?;
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    has(
+        &found,
+        "EQV0322",
+        "the asynchronous reset of register 0 in the top module depends on the output",
+    )?;
+    if found.iter().any(|(c, _)| c == "EQV0320") {
+        return Err(format!("EQV0322 only, found {found:#?}"));
+    }
+    Ok(())
+}
+
+/// A closed gate means no edge: a synchronous reset is read at the edge, so it does not load
+/// while the gate is closed (9.4.2: the process does not run).
+pub fn check_sync_reset_needs_the_gate_edge(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let g = gate(&mut b, clk, en);
+    let (r, q) = b.reg(g, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 3)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    // (en, d, rst): the gate is closed in step 0 with rst = 1; open in step 1 with rst = 0.
+    let steps = [(false, 1, true), (true, 2, false), (false, 0, false)]
+        .map(|(e, d, r)| cat(&[vec![e], bits(2, d), vec![r]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(0), Some(2)])?;
+    }
+    Ok(())
+}
+
+/// An asynchronous reset acts without an edge, also while the gate is closed.
+pub fn check_async_reset_beats_a_closed_gate(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let d = b.input("d", 2);
+    let rst = b.input("rst", 1);
+    let g = gate(&mut b, clk, en);
+    let (r, q) = b.reg(g, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 3)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [(false, 1, false), (false, 1, true), (false, 1, false)]
+        .map(|(e, d, r)| cat(&[vec![e], bits(2, d), vec![r]]));
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        // Step 1: the reset is active (3 at once) and the stored value becomes 3 with the gate
+        // closed; step 2 shows it.
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(3), Some(3)])?;
+    }
+    Ok(())
+}
+
+/// A gate on a gated clock: the edge needs both enables.
+pub fn check_nested_gates_need_both_enables(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let e1 = b.input("e1", 1);
+    let e2 = b.input("e2", 1);
+    let g1 = gate(&mut b, clk, e1);
+    let g2 = gate(&mut b, g1, e2);
+    let rq = b.sig(1);
+    let nq = b.node(Op::Not, &[rq], 1);
+    b.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk: g2,
+        edge: Edge::Pos,
+        d: nq,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: Some(Bits4::from_u64(1, 0)),
+        q: rq,
+    });
+    b.output("q", rq);
+    let m = model(vec![b.0]);
+    // (e1, e2): both, only e1, only e2, both, neither.
+    let steps = [
+        (true, true),
+        (true, false),
+        (false, true),
+        (true, true),
+        (false, false),
+    ]
+    .map(|(a, c)| vec![a, c]);
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[rq])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(1), Some(1), Some(0)],
+        )?;
+    }
+    Ok(())
+}
+
+/// An x synchronous reset merges the reset value with the next value.
+pub fn check_x_sync_reset_merges(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let rst = b.konst(Bits4::repeat(Bit4::X, 1));
+    let (r, q) = b.reg(clk, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 3)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [1, 3, 3].map(|d| bits(2, d));
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    // merge(11, 01) = 1x; merge(11, 11) = 11.
+    expect_bits(
+        "x sync reset",
+        &got,
+        0,
+        &[word(2, 0), vec![Some(true), None], word(2, 3)],
+    )
+}
+
+/// An x data input of the latch of a standard gate is an x enable: the register merges its held
+/// and next value (toggle: they differ, so the bit is x from step 1 on).
+pub fn check_x_latch_gate_enable_merges(rules: &Rules) -> Res {
+    let (mut m, q) = gate_design(false);
+    let top = &mut m.modules[0];
+    let x = SigId(u32::try_from(top.sigs.len()).unwrap());
+    top.sigs.push(Sig {
+        width: 1,
+        name: None,
+    });
+    top.nodes.push(Node {
+        op: Op::Const(Bits4::repeat(Bit4::X, 1)),
+        args: vec![],
+        out: x,
+    });
+    top.latches[0].d = x;
+    let steps = [vec![false], vec![false], vec![false]];
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    expect_bits(
+        "x latch gate",
+        &got,
+        0,
+        &[vec![Some(false)], vec![None], vec![None]],
+    )
+}
+
+/// A gated clock that crosses an instance port clocks the register inside the instance.
+pub fn check_gated_clock_across_an_instance_port(rules: &Rules) -> Res {
+    let mut sub = B::new("sub");
+    let sc = sub.input("clk", 1);
+    let rq = sub.sig(1);
+    let nq = sub.node(Op::Not, &[rq], 1);
+    sub.0.regs.push(Reg {
+        name: RegName(vec![]),
+        clk: sc,
+        edge: Edge::Pos,
+        d: nq,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: Some(Bits4::from_u64(1, 0)),
+        q: rq,
+    });
+    sub.output("q", rq);
+    let mut top = B::new("top");
+    let clk = top.input("clk", 1);
+    let en = top.input("en", 1);
+    let g = gate(&mut top, clk, en);
+    let q = top.sig(1);
+    top.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            Conn {
+                port: "clk".into(),
+                dir: Dir::In,
+                sig: g,
+            },
+            Conn {
+                port: "q".into(),
+                dir: Dir::Out,
+                sig: q,
+            },
+        ],
+    });
+    top.output("q", q);
+    let m = model(vec![top.0, sub.0]);
+    let steps: Vec<Vec<bool>> = [true, false, true, true].iter().map(|e| vec![*e]).collect();
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(1), Some(0)],
+        )?;
+    }
+    Ok(())
+}
+
+/// The inverse of the clock is the other edge: a register on `not clk` is the falling edge
+/// register, and a latch enabled by `not clk` at a high level is the gate latch of the clock.
+pub fn check_inverted_clock_is_the_other_edge(rules: &Rules) -> Res {
+    // A register at the positive edge of `not clk`.
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 2);
+    let n = b.node(Op::Not, &[clk], 1);
+    let (r, q) = b.reg(n, d, 2);
+    b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let neg = ClockSpec::One {
+        port: "clk".to_owned(),
+        edge: Edge::Neg,
+    };
+    let steps = [2, 1, 3].map(|d| bits(2, d));
+    for enc in BOTH {
+        let got = run(&m, &neg, enc, rules, &steps, &[], &[q])?;
+        expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(2), Some(1)])?;
+    }
+    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+    has(
+        &found,
+        "EQV0317",
+        "clocked on the Neg edge, but the run uses the Pos edge",
+    )?;
+    // The standard gate latch enabled through a `not`.
+    let (mut m, q) = gate_design(false);
+    let top = &mut m.modules[0];
+    let clk = top.ports[0].sig;
+    let n = SigId(u32::try_from(top.sigs.len()).unwrap());
+    top.sigs.push(Sig {
+        width: 1,
+        name: None,
+    });
+    top.nodes.push(Node {
+        op: Op::Not,
+        args: vec![clk],
+        out: n,
+    });
+    top.latches[0].en = n;
+    top.latches[0].en_level = Level::High;
+    let steps: Vec<Vec<bool>> = [true, false, true, true, false]
+        .iter()
+        .map(|e| vec![*e])
+        .collect();
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+        expect_nums(
+            &format!("{enc:?}"),
+            &got,
+            0,
+            &[Some(0), Some(1), Some(1), Some(0), Some(1)],
+        )?;
+    }
+    Ok(())
+}
+
+/// A z on an asynchronous reset is a z into logic: EQV0311, named by the register and not by an
+/// internal node number.
+pub fn check_z_on_async_reset_names_the_register(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let rst = b.konst(Bits4::repeat(Bit4::Z, 1));
+    let (r, q) = b.reg(clk, d, 1);
+    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(1, 0)));
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    has(
+        &found,
+        "EQV0311",
+        "the asynchronous reset of register 0 in the top module may be z at bit 0",
+    )?;
+    if found.iter().any(|(_, m)| m.contains("4294967295")) {
+        return Err(format!(
+            "no internal node number expected, found {found:#?}"
+        ));
+    }
+    Ok(())
+}
+
+// ---- z on the controls and data of registers and latches ---------------------------------------
+
+#[derive(Clone, Copy)]
+enum ZInto {
+    Data,
+    Enable,
+    SyncReset,
+    GateEnable,
+    GateTest,
+    LatchData,
+}
+
+/// A z constant into one control or data input is a z into logic (IEEE 1364.1-2002 5.5): EQV0311
+/// naming the input. Every other input of the design is a constant 0, so only that input is
+/// named.
+fn z_into(which: ZInto, rules: &Rules) -> Res {
+    let (m, want) = if matches!(which, ZInto::LatchData) {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let z = b.konst(Bits4::repeat(Bit4::Z, 1));
+        let zero = b.konst(Bits4::from_u64(1, 0));
+        let lq = b.sig(1);
+        b.0.latches.push(Latch {
+            name: RegName(vec![]),
+            en: clk,
+            en_level: Level::Low,
+            d: z,
+            q: lq,
+        });
+        let g = b.node(Op::And, &[clk, lq], 1);
+        let (_, q) = b.reg(g, zero, 1);
+        b.output("q", q);
+        let m = model(vec![b.0]);
+        (m, "latch 0 in the top module: the data may be z at bit 0")
+    } else {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let z = b.konst(Bits4::repeat(Bit4::Z, 1));
+        let zero = b.konst(Bits4::from_u64(1, 0));
+        let (data, clock, want) = match which {
+            ZInto::Data => (
+                z,
+                clk,
+                "register 0 in the top module: the data may be z at bit 0",
+            ),
+            ZInto::GateEnable | ZInto::GateTest => {
+                let gclk = b.sig(1);
+                let (en, te, want) = if matches!(which, ZInto::GateEnable) {
+                    (
+                        z,
+                        zero,
+                        "clock gate 0 in the top module: the enable may be z at bit 0",
+                    )
+                } else {
+                    (
+                        zero,
+                        z,
+                        "clock gate 0 in the top module: the test enable may be z at bit 0",
+                    )
+                };
+                b.0.clock_gates
+                    .push(sc_equiv_model::ir::ClockGate { clk, en, te, gclk });
+                (zero, gclk, want)
+            }
+            _ => (zero, clk, ""),
+        };
+        let (r, q) = b.reg(clock, data, 1);
+        let want = match which {
+            ZInto::Enable => {
+                b.0.regs[r].en = Some(z);
+                "register 0 in the top module: the enable may be z at bit 0"
+            }
+            ZInto::SyncReset => {
+                b.0.regs[r].sync_rst = Some((z, Bits4::from_u64(1, 1)));
+                "register 0 in the top module: the synchronous reset may be z at bit 0"
+            }
+            _ => want,
+        };
+        b.output("q", q);
+        (model(vec![b.0]), want)
+    };
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    has(&found, "EQV0311", want)
+}
+
+pub fn check_z_on_register_data(rules: &Rules) -> Res {
+    z_into(ZInto::Data, rules)
+}
+
+pub fn check_z_on_register_enable(rules: &Rules) -> Res {
+    z_into(ZInto::Enable, rules)
+}
+
+pub fn check_z_on_sync_reset(rules: &Rules) -> Res {
+    z_into(ZInto::SyncReset, rules)
+}
+
+pub fn check_z_on_gate_enable(rules: &Rules) -> Res {
+    z_into(ZInto::GateEnable, rules)
+}
+
+pub fn check_z_on_gate_test_enable(rules: &Rules) -> Res {
+    z_into(ZInto::GateTest, rules)
+}
+
+pub fn check_z_on_latch_data(rules: &Rules) -> Res {
+    z_into(ZInto::LatchData, rules)
+}
+
+/// With a z source in the design, a top input and the output of a library cell may be z; the
+/// stored value of a register never is, because a z on its data is refused. So a shift register
+/// behind a pad is refused at the pad, not at the second stage.
+pub fn check_z_source_taints_inputs_and_cell_outputs_not_register_state(rules: &Rules) -> Res {
+    let build = |z_source: bool| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let a = b.input("a", 1);
+        let y = b.sig(1);
+        b.0.insts.push(Inst {
+            name: "u".to_owned(),
+            target: InstTarget::Cell(sc_equiv_model::ir::CellTarget::new("BUF")),
+            conns: vec![
+                Conn {
+                    port: "A".into(),
+                    dir: Dir::In,
+                    sig: a,
+                },
+                Conn {
+                    port: "Y".into(),
+                    dir: Dir::Out,
+                    sig: y,
+                },
+            ],
+        });
+        if z_source {
+            let z = b.konst(Bits4::repeat(Bit4::Z, 1));
+            let (_, q0) = b.reg(clk, z, 1);
+            b.output("q0", q0);
+        }
+        let (_, q1) = b.reg(clk, a, 1);
+        let (_, q2) = b.reg(clk, q1, 1);
+        let (_, q3) = b.reg(clk, y, 1);
+        b.output("q2", q2);
+        b.output("q3", q3);
+        (model(vec![b.0]), q2)
+    };
+    // No z source: nothing is refused and the shift register shifts.
+    let (m, q2) = build(false);
+    let steps = [vec![true, false], vec![false, false], vec![false, false]];
+    let got = run(&m, &pos("clk"), Encoding::Two, rules, &steps, &[], &[q2])?;
+    expect_nums("no z source", &got, 0, &[Some(0), Some(0), Some(1)])?;
+    // A z source: register 0 (the z), register 1 (a top input) and register 3 (a cell output)
+    // are named; register 2 reads a register and is not.
+    let (m, _) = build(true);
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    for r in [0, 1, 3] {
+        has(
+            &found,
+            "EQV0311",
+            &format!("register {r} in the top module: the data may be z at bit 0"),
+        )?;
+    }
+    if found.iter().any(|(_, m)| m.contains("register 2 ")) {
+        return Err(format!("register 2 reads a register, found {found:#?}"));
+    }
+    Ok(())
+}
