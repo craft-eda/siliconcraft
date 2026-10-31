@@ -21,7 +21,7 @@ namespace sc {
 // number in the order of first appearance in the output (1, 2, ...). Only the members that the
 // serializer writes addresses in are read (`kLinkMembers` in astjson.cpp), as tokens of the JSON
 // text: every other number and string, a constant or a name of the design, passes through
-// unchanged. The definitions of equal names are ordered by source location. It elaborates the
+// unchanged. A type is written once: a later use of it is cut to its `name`, `kind` and `addr`, a range that stays in its file loses `source_file_end`, and the indentation is left out (see `SlimBuf` in astjson.cpp). The definitions of equal names are ordered by source location. It elaborates the
 // whole design first, as the driver does, and streams the text to `out` as the serializer
 // flushes it. The result is false when a type name with parameters (`C#(...)`) was written: it
 // may hold an address that is not renumbered.

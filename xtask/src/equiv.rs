@@ -17,7 +17,7 @@
 mod control;
 mod kinds;
 mod measure;
-mod record;
+pub(crate) mod record;
 
 use std::path::Path;
 

@@ -8,8 +8,9 @@
 //!   version, the translate-off formats, unknown modules, the regions the note counts), so a
 //!   worker that ignores the bundle fails;
 //! - the driver control: the plain slang driver, given the flags of the page
-//!   `design/equivalence-check/slang-settings`, writes the same JSON as the worker, once its
-//!   addresses are renumbered the same way.
+//!   `design/equivalence-check/slang-settings`, writes the same AST as the worker: both are read by the reader of
+//!   `sc-equiv-rtl` and their canonical dumps are equal (the worker writes a type once; the
+//!   reader resolves the references).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -21,6 +22,7 @@ use sc_frontend::exchange::bundle::{
 };
 
 use super::{Case, Worker, case_bundle, first_difference};
+use crate::equiv::record;
 
 /// The exit code of the worker in `--ast-json` mode when there are errors.
 const EXIT_ERRORS: i32 = 3;
@@ -37,17 +39,18 @@ pub(crate) struct AstRun {
 
 /// Checks that `bytes` is what slang's AST serializer writes at the top level: the text starts
 /// with the object member `design`, has the member `definitions` at the first level and ends
-/// with the closing brace. slang writes this envelope itself (pretty printed, two spaces), so
-/// the check reads it as text; a design may nest deeper than a JSON reader allows.
+/// with the closing brace. slang writes this envelope itself, one member or bracket to a line
+/// (the worker leaves the indentation out), so the check reads it as text; a design may nest
+/// deeper than a JSON reader allows.
 pub(super) fn shape(bytes: &[u8]) -> std::result::Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-    if !text.starts_with("{\n  \"design\": {\n") {
+    if !text.starts_with("{\n\"design\": {\n") {
         return Err("does not start with the member `design`".into());
     }
     if !text.trim_end().ends_with("\n}") {
         return Err("does not end with the closing brace".into());
     }
-    if text.matches("\n  \"definitions\": [").count() != 1 {
+    if text.matches("\n\"definitions\": [").count() != 1 {
         return Err("has not exactly one first-level `definitions`".into());
     }
     if text.contains("\"sc-slang-exchange\"") {
@@ -456,7 +459,7 @@ fn link_prefixes(text: &str, tail: &str) -> Vec<String> {
 /// The source lines of the definitions named `inner` in the `definitions` array of `json`, in
 /// the order of the array.
 fn inner_lines(json: &str) -> Vec<u64> {
-    let defs = json.split("\n  \"definitions\": [").nth(1).unwrap_or("");
+    let defs = json.split("\n\"definitions\": [").nth(1).unwrap_or("");
     let mut out = Vec::new();
     let mut inside = false;
     for line in defs.lines() {
@@ -693,14 +696,27 @@ pub(super) fn driver_control(worker: &Worker, cases: &[Case]) -> Result<(usize, 
             continue;
         };
         let ours = worker.ast_json(&case_bundle(case, false))?;
-        let want = renumber(&text);
+        // The worker writes a type once and refers to it by `addr` afterwards, and leaves out
+        // the end file of a range that stays in its file; the driver writes both in full. Both
+        // texts are read by the reader of `sc-equiv-rtl`, which interns a node by its address,
+        // and compared as canonical dumps (the same as `cargo xtask equiv control`).
         compared += 1;
-        if let Some(at) = first_difference(want.as_bytes(), &ours.json) {
-            let line = want[..at.min(want.len())].matches('\n').count() + 1;
-            failures.push(format!(
-                "{}: the worker differs from the slang driver at byte {at} (line {line})",
-                case.name
-            ));
+        match (record::dump(text.as_bytes()), record::dump(&ours.json)) {
+            (Ok(want), Ok(got)) => {
+                if let Some((line, d, w)) = record::first_difference_line(&want, &got) {
+                    failures.push(format!(
+                        "{}: the dumps differ at line {line}: driver `{d}`, worker `{w}`",
+                        case.name
+                    ));
+                }
+            }
+            (want, got) => {
+                for (who, r) in [("driver", want), ("worker", got)] {
+                    if let Err(e) = r {
+                        failures.push(format!("{}: {who}: {e}", case.name));
+                    }
+                }
+            }
         }
     }
     if compared == 0 {
@@ -718,7 +734,7 @@ mod tests {
     use super::*;
 
     const GOOD: &str =
-        "{\n  \"design\": {\n    \"name\": \"$root\"\n  },\n  \"definitions\": [\n  ]\n}\n";
+        "{\n\"design\": {\n\"name\": \"$root\"\n},\n\"definitions\": [\n]\n}\n";
 
     #[test]
     fn shape_accepts_the_envelope_of_slang() {
@@ -733,16 +749,16 @@ mod tests {
                 "does not start",
             ),
             (
-                &GOOD.replace("  \"design\"", "  \"other\""),
+                &GOOD.replace("\"design\"", "\"other\""),
                 "does not start",
             ),
-            (&GOOD.replace("\n}\n", "\n  \n"), "closing brace"),
+            (&GOOD.replace("\n}\n", "\n \n"), "closing brace"),
             (
-                &GOOD.replace("  \"definitions\"", "  \"defs\""),
+                &GOOD.replace("\"definitions\"", "\"defs\""),
                 "exactly one",
             ),
             (
-                &GOOD.replace("  ]\n}", "  ],\n  \"definitions\": [\n  ]\n}"),
+                &GOOD.replace("]\n}", "],\n\"definitions\": [\n]\n}"),
                 "exactly one",
             ),
             (
@@ -858,7 +874,7 @@ mod tests {
 
     #[test]
     fn inner_lines_reads_the_definitions_in_order() {
-        let json = "{\n  \"design\": {\n    \"name\": \"inner\",\n    \"source_line\": 99\n  },\n  \"definitions\": [\n    {\n      \"name\": \"inner\",\n      \"kind\": \"Definition\",\n      \"source_line\": 7,\n      \"x\": 1\n    },\n    {\n      \"name\": \"m\",\n      \"source_line\": 1\n    },\n    {\n      \"name\": \"inner\",\n      \"source_line\": 3\n    }\n  ]\n}\n";
+        let json = "{\n\"design\": {\n    \"name\": \"inner\",\n    \"source_line\": 99\n  },\n\"definitions\": [\n    {\n      \"name\": \"inner\",\n      \"kind\": \"Definition\",\n      \"source_line\": 7,\n      \"x\": 1\n    },\n    {\n      \"name\": \"m\",\n      \"source_line\": 1\n    },\n    {\n      \"name\": \"inner\",\n      \"source_line\": 3\n    }\n  ]\n}\n";
         assert_eq!(inner_lines(json), vec![7, 3]);
     }
 

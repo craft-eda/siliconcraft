@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "slang/ast/ASTSerializer.h"
@@ -211,6 +212,200 @@ private:
     std::unordered_map<std::string, size_t> ids_;
 };
 
+// A stream buffer that shortens the pretty printed text of the serializer (after the renumbering
+// of AddrBuf, so it sees the numbers) without changing what it says:
+//
+// - A type is written in full once. slang writes the type of every symbol and expression in
+//   full at each use (a scalar, a packed array, a net type). The first use stays; a later use
+//   (an object that is the value of a type member and whose `addr` was written before) is a
+//   reference: an object with the `name`, `kind` and `addr` of the type and nothing else. The
+//   reader finds the type by `addr`, the same way it does for a type written again in full.
+// - The indentation is left out; the text keeps a line for each member and bracket.
+// - The end file of a source range (`source_file_end`) is left out when it is the start file
+//   (`source_file_start`), which it is but for a range that crosses files. Lines and columns,
+//   and every other member, stay.
+//
+// It reads the text by lines. This is sound for the writer of slang: pretty printing puts every
+// member and every bracket on a line of its own and indents by depth (two spaces); a string
+// never holds a raw line break; a line that ends in `{` opens an object.
+class SlimBuf : public std::streambuf {
+public:
+    explicit SlimBuf(std::ostream& sink) : sink_(sink) {}
+
+    // Flushes a last line that has no line break.
+    void finish() {
+        if (!line_.empty()) lineDone();
+        line_.clear();
+    }
+
+protected:
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        for (std::streamsize i = 0; i < n; i++) put(s[i]);
+        return n;
+    }
+    int_type overflow(int_type c) override {
+        if (!traits_type::eq_int_type(c, traits_type::eof())) put(traits_type::to_char_type(c));
+        return traits_type::not_eof(c);
+    }
+
+private:
+    enum class Mode { Pass, Head, Skip };
+
+    // The members whose value is a type (see kLinkMembers: where the serializer passes a type
+    // to `write`).
+    static bool isTypeMember(std::string_view key) {
+        static constexpr std::string_view keys[] = {"type",      "baseType",   "elementType",
+                                                    "indexType", "returnType", "targetType",
+                                                    "target",    "netType"};
+        for (auto k : keys)
+            if (key == k) return true;
+        return false;
+    }
+
+    void put(char c) {
+        if (c != '\n') {
+            line_ += c;
+            return;
+        }
+        lineDone();
+        line_.clear();
+    }
+
+    // Writes a line without its indentation: the depth of a design is large, and the spaces were
+    // two thirds of the text. A line stays one member or bracket.
+    void emit(const std::string& line) {
+        size_t from = line.find_first_not_of(' ');
+        if (from == std::string::npos) from = line.size();
+        sink_.write(line.data() + from, static_cast<std::streamsize>(line.size() - from));
+        sink_.put('\n');
+    }
+
+    static bool startsWith(std::string_view s, std::string_view p) {
+        return s.substr(0, p.size()) == p;
+    }
+
+    static std::string_view withoutComma(std::string_view s) {
+        if (!s.empty() && s.back() == ',') s.remove_suffix(1);
+        return s;
+    }
+
+    // True for the line to leave out: `"source_file_end": "<f>"` right after the same start file.
+    bool dropped(std::string_view body) {
+        constexpr std::string_view start = "\"source_file_start\": ";
+        constexpr std::string_view end = "\"source_file_end\": ";
+        if (startsWith(body, start)) {
+            startFile_ = std::string(withoutComma(body.substr(start.size())));
+            return false;
+        }
+        if (startsWith(body, end)) {
+            bool same = !startFile_.empty() && withoutComma(body.substr(end.size())) == startFile_;
+            startFile_.clear();
+            return same;
+        }
+        return false;
+    }
+
+    // The number of an `"addr": <n>` line, or empty.
+    static std::string addrOf(std::string_view body) {
+        constexpr std::string_view addr = "\"addr\": ";
+        if (!startsWith(body, addr)) return {};
+        return std::string(withoutComma(body.substr(addr.size())));
+    }
+
+    // The key of a line that opens an object as the value of a member: `"key": {`.
+    static std::string_view openKey(std::string_view body) {
+        if (body.size() < 6 || body.front() != '"' || body.back() != '{') return {};
+        auto close = body.find("\": {");
+        if (close == std::string_view::npos || close + 4 != body.size()) return {};
+        return body.substr(1, close - 1);
+    }
+
+    void lineDone() {
+        size_t indent = line_.find_first_not_of(' ');
+        if (indent == std::string::npos) {
+            emit(line_);
+            return;
+        }
+        std::string_view body = std::string_view(line_).substr(indent);
+        switch (mode_) {
+        case Mode::Skip:
+            if (indent == indent_ && body.front() == '}') {
+                stub(line_);
+                mode_ = Mode::Pass;
+            }
+            return;
+        case Mode::Head:
+            if (indent == indent_ + 2 && body.front() == '"') {
+                if (dropped(body)) return;
+                std::string num = addrOf(body);
+                if (num.empty()) {
+                    head_.push_back(line_);
+                    return;
+                }
+                if (written_.count(num)) {
+                    addrLine_ = line_;
+                    mode_ = Mode::Skip;
+                    return;
+                }
+                written_.insert(num);
+                flushHead();
+                emit(line_);
+                mode_ = Mode::Pass;
+                return;
+            }
+            // An object without an `addr` before its first nested member or its end.
+            flushHead();
+            mode_ = Mode::Pass;
+            break;
+        case Mode::Pass:
+            break;
+        }
+        if (dropped(body)) return;
+        if (auto num = addrOf(body); !num.empty()) written_.insert(num);
+        if (isTypeMember(openKey(body))) {
+            mode_ = Mode::Head;
+            indent_ = indent;
+            open_ = line_;
+            head_.clear();
+            return;
+        }
+        emit(line_);
+    }
+
+    void flushHead() {
+        emit(open_);
+        for (auto& l : head_) emit(l);
+        head_.clear();
+    }
+
+    // The reference that stands for a type written before: its name, kind and addr. `close` is
+    // the line that ends the object it replaces.
+    void stub(const std::string& close) {
+        emit(open_);
+        for (std::string_view key : {"\"name\": ", "\"kind\": "}) {
+            for (auto& l : head_) {
+                if (startsWith(std::string_view(l).substr(indent_ + 2), key)) {
+                    emit(std::string(withoutComma(l)) + ",");
+                    break;
+                }
+            }
+        }
+        emit(std::string(withoutComma(addrLine_)));
+        emit(close);
+        head_.clear();
+    }
+
+    std::ostream& sink_;
+    std::string line_;
+    Mode mode_ = Mode::Pass;
+    size_t indent_ = 0;
+    std::string open_;
+    std::string addrLine_;
+    std::vector<std::string> head_;
+    std::string startFile_;
+    std::unordered_set<std::string> written_;
+};
+
 // The body of `printASTJson` of the slang driver (`tools/driver/slang_main.cpp`) for an empty
 // scope list, with source information and detailed types, to `out`. A fresh serializer: its
 // set of printed enums starts empty, so both passes write the same text.
@@ -260,9 +455,12 @@ bool writeAstJson(slang::ast::Compilation& compilation, std::ostream& out) {
                          return a->location.offset() < b->location.offset();
                      });
 
-    AddrBuf renumber(out);
+    SlimBuf slim(out);
+    std::ostream slimmed(&slim);
+    AddrBuf renumber(slimmed);
     std::ostream numbered(&renumber);
     serializeTo(compilation, definitions, numbered);
+    slim.finish();
     return !renumber.nested();
 }
 
