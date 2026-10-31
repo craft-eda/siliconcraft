@@ -19,32 +19,10 @@ use crate::{
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
 
-/// The mutation control run of the equivalence model: every seeded rule fault must be caught by
-/// at least one rule check.
-const MUTATION_CONTROLS: &[&str] = &[
-    "nextest",
-    "run",
-    "-p",
-    "sc-equiv-model",
-    "--features",
-    "mutation-controls",
-    "--locked",
-];
-
 /// The checks of the repository's text: files and commit messages.
 fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
     trailers::check(root)
-}
-
-/// The mutation control run, with the fixed property test seed.
-fn mutation_controls() -> Result<()> {
-    cmd::run_with(
-        "cargo",
-        MUTATION_CONTROLS,
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )
 }
 
 /// The profiling feature must keep building.
@@ -131,7 +109,6 @@ pub fn run() -> Result<()> {
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
-    mutation_controls()?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
     coverage::run()?;
@@ -177,31 +154,31 @@ fn sc_cli_without_tui() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// The text of `run` (before this test module).
-    fn run_text() -> &'static str {
-        let src = include_str!("ci.rs");
-        let start = src.find("pub fn run()").unwrap_or(0);
-        let end = src.find("#[cfg(test)]").unwrap_or(src.len());
-        &src[start..end]
-    }
-
+    /// The mutation controls of `sc-equiv-model` run in the workspace test step: the crate names
+    /// itself as a dev-dependency with the feature, so its test builds have it on, and
+    /// `tests/mutations.rs` does not compile without it. No separate step runs them again.
     #[test]
     fn ci_runs_mutation_controls() {
+        let ci = include_str!("ci.rs");
+        let run =
+            &ci[ci.find("pub fn run()").unwrap_or(0)..ci.find("#[cfg(test)]").unwrap_or(ci.len())];
+        let live: Vec<&str> = run
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
         assert!(
-            run_text().contains("mutation_controls()?;"),
-            "the step list of ci.rs must run the mutation controls"
+            live.iter().any(|l| l.trim() == "\"--workspace\","),
+            "the workspace test step must stay"
         );
-        let pos = MUTATION_CONTROLS.iter().position(|a| *a == "--features");
-        assert_eq!(
-            pos.and_then(|i| MUTATION_CONTROLS.get(i + 1)),
-            Some(&"mutation-controls")
+        let manifest = include_str!("../../crates/sc-equiv-model/Cargo.toml");
+        let dev = manifest
+            .split("[dev-dependencies]")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(
+            dev.lines().any(|l| l.starts_with("sc-equiv-model")
+                && l.contains("features = [\"mutation-controls\"]")),
+            "the self dev-dependency that turns on mutation-controls is missing"
         );
-        assert!(MUTATION_CONTROLS.contains(&"sc-equiv-model"));
-        let src = include_str!("ci.rs");
-        let helper = src.find("fn mutation_controls()").unwrap_or(0);
-        let body = &src[helper..helper + 200];
-        assert!(body.contains("MUTATION_CONTROLS") && body.contains("PROPTEST_RNG_SEED"));
     }
 }

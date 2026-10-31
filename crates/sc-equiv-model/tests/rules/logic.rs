@@ -45,35 +45,35 @@ fn idx(b: Bit4) -> usize {
     }
 }
 
-/// Table 11-13 (bitwise and), rows and columns in the order 0, 1, x, z.
+/// Table 11-11 (bitwise and), rows and columns in the order 0, 1, x, z.
 const AND_T: [[Bit4; 4]; 4] = [
     [Zero, Zero, Zero, Zero],
     [Zero, One, X, X],
     [Zero, X, X, X],
     [Zero, X, X, X],
 ];
-/// Table 11-14 (bitwise or).
+/// Table 11-12 (bitwise or).
 const OR_T: [[Bit4; 4]; 4] = [
     [Zero, One, X, X],
     [One, One, One, One],
     [X, One, X, X],
     [X, One, X, X],
 ];
-/// Table 11-15 (bitwise xor).
+/// Table 11-13 (bitwise xor).
 const XOR_T: [[Bit4; 4]; 4] = [
     [Zero, One, X, X],
     [One, Zero, X, X],
     [X, X, X, X],
     [X, X, X, X],
 ];
-/// Table 11-16 (bitwise xnor).
+/// Table 11-14 (bitwise xnor).
 const XNOR_T: [[Bit4; 4]; 4] = [
     [One, Zero, X, X],
     [Zero, One, X, X],
     [X, X, X, X],
     [X, X, X, X],
 ];
-/// Table 11-17 (bitwise not).
+/// Table 11-15 (bitwise not).
 const NOT_T: [Bit4; 4] = [One, Zero, X, X];
 
 fn known(b: Bit4) -> Option<bool> {
@@ -629,35 +629,35 @@ pub fn check_free(rules: &Rules) -> Res {
     )
 }
 
-// ---- bitwise (11.4.8, Tables 11-13 to 11-17) --------------------------------------------------
+// ---- bitwise (11.4.8, Tables 11-11 to 11-15) --------------------------------------------------
 
-/// `~`, Table 11-17.
+/// `~`, Table 11-15.
 pub fn check_not(rules: &Rules) -> Res {
     unary(rules, "not", Op::Not, 3, 3, &|a| {
         a.iter().map(|b| NOT_T[idx(*b)]).collect()
     })
 }
 
-/// `&`, Table 11-13.
+/// `&`, Table 11-11.
 pub fn check_and(rules: &Rules) -> Res {
     binary(rules, "and", Op::And, (3, 3), 3, &|a, b| {
         table(&AND_T, a, b)
     })
 }
 
-/// `|`, Table 11-14.
+/// `|`, Table 11-12.
 pub fn check_or(rules: &Rules) -> Res {
     binary(rules, "or", Op::Or, (3, 3), 3, &|a, b| table(&OR_T, a, b))
 }
 
-/// `^`, Table 11-15.
+/// `^`, Table 11-13.
 pub fn check_xor(rules: &Rules) -> Res {
     binary(rules, "xor", Op::Xor, (3, 3), 3, &|a, b| {
         table(&XOR_T, a, b)
     })
 }
 
-/// `~^`, Table 11-16.
+/// `~^`, Table 11-14.
 pub fn check_xnor(rules: &Rules) -> Res {
     binary(rules, "xnor", Op::Xnor, (3, 3), 3, &|a, b| {
         table(&XNOR_T, a, b)

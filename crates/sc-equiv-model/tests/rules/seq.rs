@@ -331,7 +331,7 @@ pub fn check_sync_reset_acts_next_step(rules: &Rules) -> Res {
 /// 11.4.11 Table 11-20: an x control merges its two values. An x asynchronous reset merges the
 /// reset value with the held value (the visible output) and with the next value (the stored
 /// value). The reset is `x & a`: x while the input `a` is 1, a definite 0 while `a` is 0
-/// (Table 11-13).
+/// (Table 11-11).
 pub fn check_async_reset_x_merges(rules: &Rules) -> Res {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);

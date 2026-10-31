@@ -5,8 +5,11 @@
 //! the shared rule files (`rules/{logic,arith,seq}.rs`, the same functions that the named tests
 //! call with `Rules::exact()`) with `Rules::mutated(m)` and requires that at least one fails,
 //! and that the check named in the table is among the ones that fail. A mapping-level mutation
-//! is a fault of the RTL mapping: a named test of `sc-equiv-rtl` catches it, and
-//! `MAPPING_LEVEL` lists the pair.
+//! is a fault of the RTL mapping; this crate has no test that catches it, and `MAPPING_LEVEL`
+//! lists the mutation with the name of the test that will.
+//!
+//! The crate names itself as a dev-dependency with the feature `mutation-controls`, so the
+//! workspace test run has it on; without it this file does not compile.
 
 #![allow(
     clippy::trivially_copy_pass_by_ref,
@@ -14,6 +17,9 @@
     clippy::expect_used,
     reason = "test code: the checks take the one-byte rule set by reference like the other rule files; one long table"
 )]
+
+#[cfg(not(feature = "mutation-controls"))]
+compile_error!("tests/mutations.rs needs the feature mutation-controls");
 
 mod rules;
 
@@ -460,32 +466,26 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[(
     "mutation_unique_violation_keeps_old_is_caught",
 )];
 
-/// The names of the checks that fail under `rules`.
-fn failing(rules: &Rules) -> Vec<&'static str> {
-    all_checks()
-        .into_iter()
-        .filter(|(_, f)| f(rules).is_err())
-        .map(|(name, _)| name)
-        .collect()
-}
-
-#[test]
-fn the_exact_rules_pass_every_check() {
-    let bad = failing(&Rules::exact());
-    assert!(bad.is_empty(), "failing under the exact rules: {bad:?}");
-}
-
-/// Runs every check under one mutation and requires that the check of the table fails.
+/// Requires that the check of the table fails under one mutation.
 fn caught(m: Mutation) {
     let Some((_, named)) = MODEL_LEVEL.iter().find(|(x, _)| *x == m) else {
         panic!("{m:?} is not in MODEL_LEVEL");
     };
-    let bad = failing(&Rules::mutated(m));
-    assert!(!bad.is_empty(), "{m:?} is caught by no check");
-    assert!(
-        bad.contains(named),
-        "{m:?} does not fail {named}; fails {bad:?}"
-    );
+    let rules = Rules::mutated(m);
+    let checks = all_checks();
+    let Some((_, check)) = checks.iter().find(|(n, _)| n == named) else {
+        panic!("{m:?} names the unknown check {named}");
+    };
+    if check(&rules).is_err() {
+        return;
+    }
+    // The named check passed: say which checks do fail, to help the fix.
+    let bad: Vec<&str> = checks
+        .iter()
+        .filter(|(_, f)| f(&rules).is_err())
+        .map(|(n, _)| *n)
+        .collect();
+    panic!("{m:?} does not fail {named}; fails {bad:?}");
 }
 
 /// One test per model-level mutation, so that nextest runs them in parallel.
@@ -520,9 +520,9 @@ model_mutation_tests! {
     model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
 }
 
-/// Every model-level mutation has a test above, and only those.
+/// The table and the tests above agree: every model-level mutation has a test, and only those.
 #[test]
-fn every_model_mutation_is_caught() {
+fn every_model_mutation_has_a_test() {
     assert_eq!(MODEL_TESTS.len(), MODEL_LEVEL.len());
     for (m, _) in MODEL_LEVEL {
         let name = format!("Mutation::{m:?}");
@@ -549,17 +549,24 @@ fn mutation_if_on_x_takes_else_is_caught() {
 fn declared_variants() -> Vec<String> {
     let src = include_str!("../src/rules.rs");
     let start = src.find("pub enum Mutation {").expect("enum Mutation");
-    let body = &src[start..];
+    let body = &src[start + "pub enum Mutation {".len()..];
     let end = body.find("\n}").expect("end of enum");
-    body[..end]
-        .lines()
-        .filter_map(|l| {
-            let name = l.strip_prefix("    ")?.strip_suffix(',')?;
-            name.chars()
-                .all(char::is_alphanumeric)
-                .then(|| name.to_owned())
-        })
-        .collect()
+    let mut out = Vec::new();
+    for line in body[..end].lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("///") || t.starts_with("#[") {
+            continue;
+        }
+        // Anything else must be a variant `Name,`; a line that is not is not guessed at.
+        let name = t
+            .strip_suffix(',')
+            .filter(|n| !n.is_empty() && n.chars().all(char::is_alphanumeric));
+        let Some(name) = name else {
+            panic!("cannot read the line of enum Mutation: {line:?}");
+        };
+        out.push(name.to_owned());
+    }
+    out
 }
 
 #[test]
@@ -570,7 +577,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert!(declared.len() >= 15, "the enum was not read: {declared:?}");
+    assert_eq!(declared.len(), 15, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
@@ -610,10 +617,19 @@ fn every_rule_check_is_run() {
         ("arith", include_str!("rules/arith.rs")),
     ] {
         for line in src.lines() {
-            let Some(rest) = line.strip_prefix("pub fn check_") else {
+            let t = line.trim_start();
+            let Some(at) = t.find("fn check_") else {
                 continue;
             };
-            let name = rest.split('(').next().unwrap_or("");
+            // `pub fn`, `pub(crate) fn`, `pub(super) fn` and the indented forms; private helpers are not checks.
+            let prefix = t[..at].trim();
+            if !prefix.starts_with("pub") {
+                continue;
+            }
+            let name = t[at + "fn check_".len()..]
+                .split(['(', '<'])
+                .next()
+                .unwrap_or("");
             if family == "arith" && name == "gate_counts" {
                 continue;
             }

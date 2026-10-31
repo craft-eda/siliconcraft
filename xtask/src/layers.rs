@@ -678,12 +678,12 @@ fn dependency_violations(
 }
 
 /// The feature `mutation-controls` of `sc-equiv-model` may be turned on by a dev-dependency
-/// edge only. A normal or build edge that names it, or a feature of another crate that
-/// forwards it, would ship the seeded faults.
+/// edge only. Refused: a normal or build edge that names it; a feature of another crate that
+/// forwards it (`dep/feature` or the weak `dep?/feature`, also through a renamed dependency);
+/// and a feature of `sc-equiv-model` itself, `default` included, that enables it directly or
+/// through other features.
 fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
     let mut out = Vec::new();
-    let forwarded = format!("{MUTATION_CRATE}/{MUTATION_FEATURE}");
-    let forwarded_weak = format!("{MUTATION_CRATE}?/{MUTATION_FEATURE}");
     for pkg in &meta.packages {
         for dep in &pkg.dependencies {
             if dep.name == MUTATION_CRATE
@@ -698,16 +698,57 @@ fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
                 ));
             }
         }
+        if pkg.name == MUTATION_CRATE {
+            out.extend(own_feature_violations(pkg));
+            continue;
+        }
         for (name, on) in &pkg.features {
-            if pkg.name != MUTATION_CRATE
-                && on.iter().any(|f| *f == forwarded || *f == forwarded_weak)
-            {
-                out.push(format!(
-                    "feature {name} of {} forwards {MUTATION_FEATURE} of {MUTATION_CRATE}; \
-                     only a dev-dependency may turn it on",
-                    pkg.name
-                ));
+            for item in on {
+                let Some((dep, feature)) = item.split_once('/') else {
+                    continue;
+                };
+                let dep = dep.strip_suffix('?').unwrap_or(dep);
+                let reaches = pkg.dependencies.iter().any(|d| {
+                    d.name == MUTATION_CRATE && d.rename.as_deref().unwrap_or(&d.name) == dep
+                });
+                if reaches && feature == MUTATION_FEATURE {
+                    out.push(format!(
+                        "feature {name} of {} forwards {MUTATION_FEATURE} of {MUTATION_CRATE} \
+                         ({item}); only a dev-dependency may turn it on",
+                        pkg.name
+                    ));
+                }
             }
+        }
+    }
+    out
+}
+
+/// The features of `sc-equiv-model` that turn `mutation-controls` on, other than the feature
+/// itself.
+fn own_feature_violations(pkg: &Package) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in pkg.features.keys().filter(|n| *n != MUTATION_FEATURE) {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![name.as_str()];
+        while let Some(f) = todo.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            if f == MUTATION_FEATURE {
+                out.push(format!(
+                    "feature {name} of {MUTATION_CRATE} enables {MUTATION_FEATURE}; only a \
+                     dev-dependency may turn it on"
+                ));
+                break;
+            }
+            todo.extend(
+                pkg.features
+                    .get(f)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            );
         }
     }
     out
@@ -1178,15 +1219,61 @@ mod tests {
             mutation_feature_violations(&mutation_world(None, &["other"])),
             Vec::<String>::new()
         );
-        // A feature that forwards it fails too.
+        // A feature that forwards it fails too, in the strong and the weak form.
+        for item in [
+            format!("{MUTATION_CRATE}/{MUTATION_FEATURE}"),
+            format!("{MUTATION_CRATE}?/{MUTATION_FEATURE}"),
+        ] {
+            let mut m = mutation_world(None, &[]);
+            m.packages[0]
+                .features
+                .insert("fault".to_owned(), vec![item]);
+            let v = mutation_feature_violations(&m);
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].contains("forwards"), "{v:?}");
+        }
+        // Forwarding through a renamed dependency fails.
         let mut m = mutation_world(None, &[]);
-        m.packages[0].features.insert(
-            "fault".to_owned(),
-            vec![format!("{MUTATION_CRATE}/{MUTATION_FEATURE}")],
-        );
+        m.packages[0].dependencies[0].rename = Some("m".to_owned());
+        m.packages[0]
+            .features
+            .insert("f".to_owned(), vec![format!("m/{MUTATION_FEATURE}")]);
         let v = mutation_feature_violations(&m);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("forwards"), "{v:?}");
+        // A feature of another dependency of the same name is not the crate.
+        m.packages[0]
+            .features
+            .insert("g".to_owned(), vec![format!("other/{MUTATION_FEATURE}")]);
+        assert_eq!(mutation_feature_violations(&m).len(), 1);
+        // The crate's own features: the feature itself is fine, `default` and any chain
+        // to it are not.
+        let own = |features: &[(&str, &[&str])]| Metadata {
+            packages: vec![Package {
+                id: MUTATION_CRATE.to_owned(),
+                name: MUTATION_CRATE.to_owned(),
+                features: features
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.iter().map(|x| (*x).to_owned()).collect()))
+                    .collect(),
+                ..Default::default()
+            }],
+            workspace_members: vec![MUTATION_CRATE.to_owned()],
+        };
+        assert_eq!(
+            mutation_feature_violations(&own(&[(MUTATION_FEATURE, &[])])),
+            Vec::<String>::new()
+        );
+        let v = mutation_feature_violations(&own(&[
+            (MUTATION_FEATURE, &[]),
+            ("default", &[MUTATION_FEATURE]),
+        ]));
+        assert_eq!(v.len(), 1, "{v:?}");
+        let v = mutation_feature_violations(&own(&[
+            (MUTATION_FEATURE, &[]),
+            ("default", &["a"]),
+            ("a", &[MUTATION_FEATURE]),
+        ]));
+        assert_eq!(v.len(), 2, "{v:?}");
     }
 
     #[test]

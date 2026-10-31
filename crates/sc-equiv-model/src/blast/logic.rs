@@ -2,7 +2,7 @@
 //!
 //! Values are 0, 1 and x on two rails (a value rail and an x rail per bit), no z rail: the
 //! synthesis reading of IEEE 1364.1-2002 clause 5.5 (p. 13) with the operator semantics of
-//! IEEE 1800-2023: bitwise operators (11.4.8, Tables 11-13 to 11-17), reductions (11.4.9),
+//! IEEE 1800-2023: bitwise operators (11.4.8, Tables 11-11 to 11-15), reductions (11.4.9),
 //! logical operators (11.4.7), equality operators (11.4.5 and 11.4.6), shifts (11.4.10), the
 //! conditional operator (11.4.11, Table 11-20) and bit and part selects (11.5.1). `===` and
 //! `!==` are `==` and `!=` (a run-time value is never a real x). The value rail of a bit whose
@@ -387,7 +387,7 @@ fn dual(
     }
 }
 
-/// 11.4.8, Tables 11-13 to 11-17.
+/// 11.4.8, Tables 11-11 to 11-15.
 fn bitwise(g: &mut G<'_>, op: &Op, a: XLit, b: XLit, rules: Rules) -> XLit {
     match op {
         Op::And => {

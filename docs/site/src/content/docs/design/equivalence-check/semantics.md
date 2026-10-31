@@ -9,17 +9,17 @@ The verdict of the equivalence check is a statement about one reading of SystemV
 
 - A run-time value is 0, 1 or x on two rails: a value rail and an x rail per bit. There is no z rail.
 - x on the right side of an assignment is a don't care [@ieee1364-1-2002, p. 13]. An unknown bit of a condition or selector is treated as a 0 or a 1 that the design does not fix; this is the rule of the checker, not text of either standard.
-- A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
+- A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. A three-state driver itself is refused today with `EQV0320`, so the check does not yet accept a design that has one. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
 - `===` and `!==` are `==` and `!=`, because a run-time value is never a real x.
-- A wildcard is a constant per-label mask: the labels of `casez`, `casex` and `case inside`, and the constant right operand of `==?` and `!=?`. A constant x or z in a label bit that no wildcard covers is refused with `EQV0311`. An x bit of the selector is never a wildcard.
+- A wildcard is a constant per-label mask: the labels of `casez`, `casex` and `case inside`, and the constant right operand of `==?` and `!=?`. 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in the case items of `casex` and `casez` [@ieee1364-1-2002, p. 13]; the constant pattern of `==?` is the checker's rule. A constant x or z in a label bit that no wildcard covers is refused with `EQV0311`. An x bit of the selector is never a wildcard.
 
 The gold side keeps the x rail (the `Dual` encoding, the four-state tables of IEEE 1800 on 0, 1 and x). The implementation side is two-valued (the `Two` encoding): every x source is a free value, so an implementation may choose any value where gold has x. Equivalence therefore is refinement: the implementation equals gold wherever gold is defined.
 
-The frontend, not the model, decides what is constant at elaboration time. An `if` whose condition reads an x or z constant is evaluated three-valued and takes its branch only on a known 1; a plain `case` on a constant x or z selector uses case equality. The model sees the result of that choice and states no rule for it.
+The frontend converts an x or z constant that is assigned to a two-state type as IEEE 1800-2023 6.11.2 says (the unknown bits become 0, [@ieee1800-2023, p. 110]) and warns with `RTL0423`; the model sees the converted value. The frontend, not the model, decides what is constant at elaboration time. An `if` whose condition reads an x or z constant is evaluated three-valued and takes its branch only on a known 1; a plain `case` on a constant x or z selector uses case equality. The model sees the result of that choice and states no rule for it.
 
 ## Rules
 
-Propagation is exact per the rule: a rule gives x in exactly the bits and cases it names, never more and never less. Each row below is checked by a rule check that also runs under mutation (see the last section).
+Propagation is exact per the rule: a rule gives x in exactly the bits and cases it names, never more and never less. The rule is applied to the values of the operands of each operator, and x is not tracked as a variable: `r ^ r` of a register `r` that has not been reset is x, not 0, because the table gives x for x ^ x (11.4.8, Table 11-13 [@ieee1800-2023, p. 282]). Each row below is checked by a rule check that also runs under mutation (see the last section).
 
 | Rule | Reading | Clause |
 |---|---|---|
@@ -28,7 +28,7 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 | Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. | 11.4.7 [@ieee1800-2023, p. 280] |
 | Equality `== !=` | x if the operands differ in no defined bit and some bit is x; 0 or 1 when a defined bit decides. | 11.4.5 [@ieee1800-2023, p. 279] |
 | `===` `!==` | As `==` and `!=`. | Synthesis reading: a run-time value is never a real x |
-| `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 [@ieee1800-2023, p. 280]; constant patterns, 1364.1 clause 5.5 [@ieee1364-1-2002, p. 13] |
+| `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 [@ieee1800-2023, p. 280]; the constant pattern is the checker's rule |
 | `+ - * / %`, unary `-` | Any x operand bit gives x in every result bit. A division or modulus by zero gives x in every bit. | 11.4.3 [@ieee1800-2023, p. 275] |
 | `< <= > >=` | x when any operand bit is x. Signed operators read two's complement. | 11.4.4 [@ieee1800-2023, p. 278], 11.8.1 |
 | Shifts | A shift amount with an x bit gives x in every bit. | 11.4.10 [@ieee1800-2023, p. 284] |
@@ -46,7 +46,7 @@ A select with wildcard labels decides labels that cannot overlap without enumera
 The model has one clock and one edge, or none. One step is one cycle.
 
 - The controls of a register act in this order, highest first: asynchronous reset, the edge of a clock gate, synchronous reset, enable.
-- The output of a register with an asynchronous reset is the reset value in the step where the reset is active, and the stored value is the reset value.
+- The output of a register with an asynchronous reset is the reset value in the step where the reset is active, and the stored value is the reset value. An x reset merges the reset value with the next value (the value after data, enable, synchronous reset and gate edge are applied), not with the held value; the output is a conditional on the reset.
 - A synchronous reset loads at the next step, whatever the enable.
 - An x control merges the two values it chooses between, bit by bit (11.4.11, Table 11-20). It does not make every bit x.
 - A register without an initial value starts at x on the gold side and at a free value on the implementation side.
@@ -59,15 +59,17 @@ The model has one clock and one edge, or none. One step is one cycle.
 | Construct | IEEE 1800 simulation | The model | Reason |
 |---|---|---|---|
 | `if` on an x condition | Takes the else branch (12.4). | Merges both branches. | Hardware has no x: the condition is a 0 or a 1 that the design does not fix, so the result must hold for both. The simulation rule is a pessimism about the unknown that synthesis does not share. |
-| `case`, `casez`, `casex`, `case inside` on an x selector bit | The x bit matches no label under `===`, so the default or no item (12.5). | Merges the items some value of the bit can take. | The same reading as `if`; the default is merged only when some value matches no label. |
-| `casez` and `casex` wildcards | A z (`casez`) or x and z (`casex`) in the selector or in the label is a wildcard (12.5.1). | Only constant label bits are wildcards, as a per-label mask. An x bit of the selector is an unknown value. | The synthesised select tests the label masks (1364.1 clause 5.5 allows x, z and `?` in the case items of `casex` and `casez`), while a wildcard in the selector is a source of simulation and synthesis mismatch (1364.1 annex B.8 and B.9 [@ieee1364-1-2002, p. 98]). |
+| `case` and `casez` on an x selector bit | The x bit is matched as a value (`===`): it matches only a label bit that is x, so with 0 and 1 labels no item matches and the default is taken (12.5, p. 320). | Merges the items some value of the bit can take. | The same reading as `if`; the default is merged only when some value matches no label. |
+| `case inside` on an x selector bit | The inside operator gives x for the item, which is no match (12.5.4, p. 324). | Merges the items some value of the bit can take. | The same reading as `if`. |
+| `casex` on an x or z selector bit, `casez` on a z selector bit | The bit is a don't care and matches every item (12.5.1, p. 322). | An x bit of the selector is an unknown value that merges the items it can take; a z bit is refused with `EQV0311`. | The synthesised select tests the label masks only; a wildcard in the selector is a source of simulation and synthesis mismatch (1364.1 annex B.8 and B.9 [@ieee1364-1-2002, p. 98]). |
+| `casez` and `casex` wildcards in a label | A z (`casez`) or x and z (`casex`) in a label is a wildcard (12.5.1, p. 322). | The same, as a constant per-label mask. | 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in those of `casex` and `casez`. |
 | x or z in a label bit of a plain `case` | Matches by case equality. | Refused with `EQV0311`. | A synthesis tool cannot realise a match against x or z. |
-| z | A fourth value that operators propagate. | Refused except from a three-state driver. | No z rail: a z in logic is not a synthesisable meaning. |
-| `===` and `!==` | Compare x and z as values. | `==` and `!=`. | A run-time value is never a real x. |
+| z | A fourth value that operators propagate. | Refused with `EQV0311` except from a three-state driver, which is itself refused with `EQV0320`. | No z rail: a z in logic is not a synthesisable meaning. |
+| `===` and `!==` | Compare x and z as values: x matches x, z matches z. | `==` and `!=`. | A run-time value is never a real x. |
 | x on a clock | A possible edge. | Not representable: the clock is not data, and one clock with one edge steps the model. | One-clock mode. |
 | Register not reset | Starts at x. | Gold starts at x, the implementation at a free value. | Refinement: the implementation may choose. |
 | Implementation x | A four-state value. | A free value. | The implementation side is two-valued. |
-| x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset and held values. | The if rule above. |
+| x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset value with the next value. | The if rule above. |
 
 ## Mutation controls
 
