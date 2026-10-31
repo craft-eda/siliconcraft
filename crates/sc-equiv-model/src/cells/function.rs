@@ -17,8 +17,8 @@
 //!   output), variable2 its complement. At the active edge of `clocked_on` variable1 takes
 //!   `next_state`; `next_state` may name variable1 but not variable2. `clear` and `preset`
 //!   are the active values of the asynchronous controls (Table 11, p. 161): clear active
-//!   gives 0, preset active gives 1, both active give `clear_preset_var1` for variable1 and
-//!   `clear_preset_var2` for variable2.
+//!   gives 0, preset active gives 1; both active give `clear_preset_var1` for variable1 and
+//!   `clear_preset_var2` for variable2, which the checker does not build.
 //! - `latch` \[@liberty-rm, p. 183\] is not blasted: the checker accepts a latch only as the
 //!   integrated clock gate, which [`CellLib::split_gate`] takes apart.
 //!
@@ -27,15 +27,10 @@
 //! rising-edge device), so `"CLK"` is a positive edge of `CLK` and `"!CLK_N"` the rising edge of
 //! `!CLK_N`, which is the falling edge of `CLK_N`. Other expressions are refused.
 //!
-//! Clear and preset together. The model register has one asynchronous control with a constant
-//! value, so a flip-flop with both is built from one register `R` and two gates. With
-//! `v` = `clear_preset_var1` (`H` or `L`, and `clear_preset_var2` its complement),
-//! `c` = `clear` and `p` = `preset`: `c_e` is `c & !p` when `v` is `H` and `c` when it is `L`;
-//! `p_e` is `p` when `v` is `H` and `p & !c` when it is `L`. `R` has the asynchronous reset
-//! `c_e` to 0 and the data `next_state | p_e`; the state variable is `R.q | p_e`. This is the
-//! Table 11 behaviour: clear alone gives 0, preset alone gives 1, both give `v`; and it matches
-//! the register rules of the model, where an asynchronous control acts in its own step and the
-//! stored value takes it at the same step.
+//! Clear and preset together are refused (`EQV0338`): the model register has one asynchronous
+//! control with a constant value, and an encoding with extra gates would lose a preset that
+//! arrives while a clock gate is closed. The cell can be built once the IR has a register with
+//! both asynchronous controls.
 //!
 //! x propagates by the operator rules of the model: the gold side (`Dual`) and the
 //! implementation side (`Two`) read the same module.
@@ -72,9 +67,8 @@ use crate::ir::{
 /// pin without a `function` next to outputs with one. `EQV0337` for a sequential element the
 /// model has no form for: a latch, a two-stage flip-flop, a `clocked_on` that is not a pin or
 /// the inverse of a pin, a flip-flop without `clocked_on` or `next_state`, a `next_state` that
-/// names the second state variable. `EQV0338` for a flip-flop with `clear` and `preset` whose
-/// `clear_preset_var1` is missing or not `L` or `H`, or whose `clear_preset_var2` is not the
-/// complement of it.
+/// names the second state variable. `EQV0338` for a flip-flop with both `clear` and `preset`.
+/// `EQV0336` also for a pin whose direction is not `input` or `output`.
 pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Vec<Diagnostic>> {
     let Some(info) = lib.get(cell) else {
         return Err(vec![Diagnostic::new(
@@ -300,7 +294,9 @@ impl Build {
         }
         for (pin, name, port_sig) in outs {
             let Some(o) = logic.outputs.iter().find(|o| o.pin == pin) else {
-                continue;
+                return function_err(format!(
+                    "internal error: no logic row for output pin `{pin}`"
+                ));
             };
             let Some(f) = &o.function else {
                 return function_err(format!("the output pin `{pin}` has no function"));
@@ -399,32 +395,23 @@ impl Build {
             Some(e) => Some(self.expr(e, &scope, "`preset`")?),
             None => None,
         };
-        let zero = Bits4::from_u64(1, 0);
-        let one = Bits4::from_u64(1, 1);
-        // The state variable and the controls of the register.
-        let (iq, d_extra, async_rst) = match (c, p) {
-            (None, None) => (q, None, None),
-            (Some(c), None) => (q, None, Some((c, zero))),
-            (None, Some(p)) => (q, None, Some((p, one))),
-            (Some(c), Some(p)) => {
-                let high = Self::clear_preset(seq)?;
-                let np = self.node(Op::Not, &[p]);
-                let nc = self.node(Op::Not, &[c]);
-                let (c_e, p_e) = if high {
-                    (self.node(Op::And, &[c, np]), p)
-                } else {
-                    (c, self.node(Op::And, &[p, nc]))
-                };
-                let iq = self.node(Op::Or, &[q, p_e]);
-                (iq, Some(p_e), Some((c_e, zero)))
+        let async_rst = match (c, p) {
+            (None, None) => None,
+            (Some(c), None) => Some((c, Level::High, Bits4::from_u64(1, 0))),
+            (None, Some(p)) => Some((p, Level::High, Bits4::from_u64(1, 1))),
+            (Some(_), Some(_)) => {
+                return Err(Fail {
+                    kind: Kind::ClearPreset,
+                    why: "has both `clear` and `preset`, but the model register has one \
+                          asynchronous control"
+                        .to_owned(),
+                });
             }
         };
+        let iq = q;
         scope.insert(state_var.clone(), iq);
         let ns = self.expr(next, &scope, "`next_state`")?;
-        let d = match d_extra {
-            Some(p_e) => self.node(Op::Or, &[ns, p_e]),
-            None => ns,
-        };
+        let d = ns;
         let name = DeclName::parse(state_var).map_err(|e| Fail {
             kind: Kind::Seq,
             why: format!("the state variable `{state_var}` is not a register name: {e}"),
@@ -436,48 +423,12 @@ impl Build {
             d,
             en: None,
             sync_rst: None,
-            async_rst: async_rst.map(|(s, v)| (s, Level::High, v)),
+            async_rst,
             init: None,
             q,
         });
         let iqn = self.node(Op::Not, &[iq]);
         Ok((iq, Some(iqn)))
-    }
-
-    /// Whether the cell with both `clear` and `preset` sets variable1 to 1 when both are
-    /// active (`H`), or to 0 (`L`).
-    fn clear_preset(seq: &SeqFn) -> Result<bool, Fail> {
-        let bad = |why: String| {
-            Err(Fail {
-                kind: Kind::ClearPreset,
-                why,
-            })
-        };
-        let level = |v: &str| match v.trim() {
-            "H" => Some(true),
-            "L" => Some(false),
-            _ => None,
-        };
-        let Some(v1) = &seq.clear_preset_var1 else {
-            return bad("has `clear` and `preset` but no `clear_preset_var1`".to_owned());
-        };
-        let Some(h1) = level(v1) else {
-            return bad(format!(
-                "has `clear_preset_var1 : {v1}`; the model takes `H` or `L` (not `N`, `T` or `X`)"
-            ));
-        };
-        if let Some(v2) = &seq.clear_preset_var2 {
-            match level(v2) {
-                Some(h2) if h2 != h1 => {}
-                _ => {
-                    return bad(format!(
-                        "has `clear_preset_var2 : {v2}`, which is not the complement of \
-                         `clear_preset_var1 : {v1}`"
-                    ));
-                }
-            }
-        }
-        Ok(h1)
     }
 }
 

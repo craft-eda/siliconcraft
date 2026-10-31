@@ -288,6 +288,7 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
     let mut flops = 0;
     let mut gates_or_empty = 0;
     let mut refused_latch = Vec::new();
+    let mut refused_both = Vec::new();
     let mut refused_other = Vec::new();
     for c in lib.cells() {
         match functional_module(lib, &c.name) {
@@ -317,6 +318,8 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                 let code = d[0].code().as_str();
                 if code == "EQV0337" && d[0].message.contains("latch") {
                     refused_latch.push(c.name.clone());
+                } else if code == "EQV0338" {
+                    refused_both.push(c.name.clone());
                 } else {
                     refused_other.push((c.name.clone(), code.to_owned()));
                 }
@@ -349,7 +352,8 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
         refused_other.is_empty(),
         "refused for another reason: {refused_other:?}"
     );
-    assert_eq!((built, flops, gates_or_empty), (392, 45, 18));
+    assert_eq!(refused_both.len(), 6, "{refused_both:?}");
+    assert_eq!((built, flops, gates_or_empty), (386, 39, 18));
 }
 
 #[test]
@@ -600,45 +604,6 @@ fn preset_gives_one_at_once() {
     );
 }
 
-/// Table 11, p. 161, last row: both active gives `clear_preset_var1` for the state variable
-/// and `clear_preset_var2` for its complement; either alone gives 0 / 1. After the controls
-/// release, the stored value is what they left.
-#[test]
-fn clear_and_preset_together_follow_clear_preset_var() {
-    let lib = lib_of(FF);
-    // (D, RB, SB) per step; RB and SB are active low.
-    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
-    let rows = [
-        r(false, true, true),   // 0: idle, initial 0
-        r(false, true, true),   // 1: D = 0 captured, 0
-        r(false, false, true),  // 2: clear alone: 0
-        r(false, true, false),  // 3: preset alone: 1
-        r(false, true, true),   // 4: released, stored 1
-        r(false, true, true),   // 5: D = 0 captured: 0
-        r(false, false, false), // 6: both active
-        r(false, true, true),   // 7: released: the state both left
-        r(false, true, true),   // 8: D = 0 captured
-        r(true, false, false),  // 9: both again, from state 0
-        r(true, true, false),   // 10: preset alone
-        r(false, true, true),   // 11
-    ];
-    let h = q_of(&lib, "DFFH", &pos(), "Q", &rows);
-    assert_eq!(
-        h,
-        [0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1].map(|b| Some(b == 1)),
-        "var1 = H: both active gives 1"
-    );
-    let l = q_of(&lib, "DFFL", &pos(), "Q", &rows);
-    assert_eq!(
-        l,
-        [0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1].map(|b| Some(b == 1)),
-        "var1 = L: both active gives 0"
-    );
-    // The complement output follows var2.
-    let hn = q_of(&lib, "DFFH", &pos(), "QN", &rows);
-    assert_eq!(hn, h.iter().map(|b| b.map(|v| !v)).collect::<Vec<_>>());
-}
-
 #[test]
 fn next_state_may_read_the_state_variable() {
     let lib = lib_of(FF);
@@ -713,20 +678,19 @@ fn the_inverted_clock_is_a_falling_edge() {
 }
 
 #[test]
-fn sky130_flops_with_clear_and_preset_build_and_follow_var1() {
+fn flops_with_clear_and_preset_are_refused() {
     let (lib, _) = sky();
-    // dfbbp: clear_preset_var1 H, var2 L; both asynchronous controls active low.
-    let r = |d, rb, sb| vec![("D", d), ("RESET_B", rb), ("SET_B", sb)];
-    let rows = [
-        r(false, true, true),
-        r(false, true, true),
-        r(true, false, false),
-        r(false, true, true),
-    ];
-    let got = q_of(lib, "sky130_fd_sc_hd__dfbbp_1", &pos(), "Q", &rows);
-    assert_eq!(got, [Some(false), Some(false), Some(true), Some(true)]);
-    let n = q_of(lib, "sky130_fd_sc_hd__dfbbp_1", &pos(), "Q_N", &rows);
-    assert_eq!(n, [Some(true), Some(true), Some(false), Some(false)]);
+    for c in ["dfbbp_1", "dfbbn_1"] {
+        refused(
+            lib,
+            &format!("sky130_fd_sc_hd__{c}"),
+            "EQV0338",
+            "has both `clear` and `preset`",
+        );
+    }
+    let flib = lib_of(FF);
+    refused(&flib, "DFFH", "EQV0338", "one asynchronous control");
+    refused(&flib, "DFFL", "EQV0338", "one asynchronous control");
 }
 
 // ---- three-state ------------------------------------------------------------------------------
@@ -813,15 +777,17 @@ library (t) {
     pin (Q) { direction : output; function : "IQ"; }
     ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "R"; preset : "S"; }
   }
-  cell (VARN) {
-    pin (C) { direction : input; } pin (D) { direction : input; } pin (R) { direction : input; } pin (S) { direction : input; }
-    pin (Q) { direction : output; function : "IQ"; }
-    ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "R"; preset : "S"; clear_preset_var1 : N; clear_preset_var2 : N; }
+  cell (INOUT) {
+    pin (A) { direction : input; } pin (IO) { direction : inout; }
+    pin (Z) { direction : output; function : "A"; }
   }
-  cell (VARSAME) {
-    pin (C) { direction : input; } pin (D) { direction : input; } pin (R) { direction : input; } pin (S) { direction : input; }
-    pin (Q) { direction : output; function : "IQ"; }
-    ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "R"; preset : "S"; clear_preset_var1 : H; clear_preset_var2 : H; }
+  cell (INTERNAL) {
+    pin (A) { direction : input; } pin (N) { direction : internal; }
+    pin (Z) { direction : output; function : "A"; }
+  }
+  cell (NODIR) {
+    pin (A) { direction : input; } pin (P) { capacitance : 1; }
+    pin (Z) { direction : output; function : "A"; }
   }
   cell (UNK) {
     pin (A) { direction : input; }
@@ -855,9 +821,10 @@ library (t) {
     refused(&lib, "GCLK", "EQV0337", "not a pin or the inverse of a pin");
     refused(&lib, "NOCLK", "EQV0337", "without `clocked_on`");
     refused(&lib, "QNNEXT", "EQV0337", "second state variable `IQN`");
-    refused(&lib, "NOVAR", "EQV0338", "no `clear_preset_var1`");
-    refused(&lib, "VARN", "EQV0338", "`clear_preset_var1 : N`");
-    refused(&lib, "VARSAME", "EQV0338", "not the complement");
+    refused(&lib, "NOVAR", "EQV0338", "has both `clear` and `preset`");
+    refused(&lib, "INOUT", "EQV0336", "direction `inout`");
+    refused(&lib, "INTERNAL", "EQV0336", "direction `internal`");
+    refused(&lib, "NODIR", "EQV0336", "direction `(none)`");
     refused(&lib, "UNK", "EQV0336", "names `VPWR`");
     refused(&lib, "BAD", "EQV0336", "function of pin `Z`");
     refused(&lib, "HALF", "EQV0336", "pin `Y` has no function");

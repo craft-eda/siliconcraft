@@ -302,6 +302,18 @@ fn fill_logic(cell: &Cell, pins: &[PinRow<'_>], out: &mut CellLogic) -> Result<(
     if cell.has_statetable {
         return Err("the cell has a statetable group, which the checker does not blast".into());
     }
+    if let Some(p) = cell.pins.iter().find(|p| {
+        !matches!(
+            p.direction.as_deref().map(str::trim),
+            Some("input" | "output")
+        )
+    }) {
+        return Err(format!(
+            "the pin `{}` has direction `{}`, but the model has only input and output",
+            p.name,
+            p.direction.as_deref().unwrap_or("(none)")
+        ));
+    }
     for p in pins.iter().filter(|p| p.dir == Dir::Out) {
         out.outputs.push(OutputFn {
             pin: p.name.clone(),

@@ -99,7 +99,7 @@ pub const EQV0335: Code = Code::error("EQV0335");
 pub const EQV0336: Code = Code::error("EQV0336");
 /// A sequential element of a library cell has no form in the model.
 pub const EQV0337: Code = Code::error("EQV0337");
-/// A flip-flop with clear and preset has no usable `clear_preset_var1` and `clear_preset_var2`.
+/// A flip-flop of a library cell has both clear and preset.
 pub const EQV0338: Code = Code::error("EQV0338");
 
 /// The codes of this crate.
@@ -476,13 +476,12 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0338,
-        summary: "clear and preset without a usable clear_preset_var",
-        explanation: "A flip-flop of a library cell has both `clear` and `preset`, so the \
-                      state while both are active comes from `clear_preset_var1` and \
-                      `clear_preset_var2` (Liberty Reference Manual, Table 11). The model \
-                      needs `clear_preset_var1` to be `H` or `L` and `clear_preset_var2`, if \
-                      given, to be its complement. The attribute is missing, is `N`, `T` or \
-                      `X`, or the two are not complements. The message names the cell and \
-                      the value. Fix the library. Severity: error.",
+        summary: "flip-flop with both clear and preset",
+        explanation: "A flip-flop of a library cell has both `clear` and `preset`. The model \
+                      register has one asynchronous control with a constant value, so the \
+                      cell cannot be built; an encoding with extra gates would lose a preset \
+                      that arrives while a clock gate is closed. The message names the cell. \
+                      Leave the cell out of the netlist, or wait for a register with both \
+                      controls. Severity: error.",
     },
 ];
