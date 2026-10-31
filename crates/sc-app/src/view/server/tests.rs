@@ -44,6 +44,8 @@ fn fixture(limits: Limits, nets: u32) -> Fixture {
     catalog.synchronize();
     let credit = catalog.budget().reserve(4096).unwrap();
     let s = Arc::new(Shared {
+        wake: readiness::Wake::new().unwrap(),
+        readiness_failed: AtomicBool::new(false),
         state: Mutex::new(State {
             clients: vec![],
             queue: VecDeque::new(),
@@ -78,8 +80,8 @@ fn client(s: &Shared, id: u64) -> (Arc<Client>, UnixStream) {
     (
         Arc::new(Client {
             id: ClientId(id),
+            socket,
             state: Mutex::new(Connection {
-                socket,
                 input: Input::new(),
                 hello: true,
                 last_id: 0,
@@ -438,7 +440,7 @@ fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress
     let fill = [0; 4096];
     let mut filled = 0;
     loop {
-        match c.socket.write(&fill) {
+        match (&f.client.socket).write(&fill) {
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             Err(e) => panic!("{e}"),
@@ -556,7 +558,7 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
     let padding = [0; 4096];
     let mut filled = 0usize;
     loop {
-        match c.socket.write(&padding) {
+        match (&f.client.socket).write(&padding) {
             Ok(n) => filled = filled.checked_add(n).unwrap(),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             Err(e) => panic!("{e}"),
@@ -658,9 +660,10 @@ fn idle_scheduler_handoff_keeps_the_condition_variable_wait_path() {
     let worker = thread::Builder::new()
         .spawn(move || {
             entered.send(()).unwrap();
-            let _state = lock(&shared.state);
+            let state = lock(&shared.state);
             worker_acquired.store(true, Ordering::Release);
-            shared.changed.notify_all();
+            drop(state);
+            external_changed(&shared);
         })
         .unwrap();
     ready.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -713,10 +716,9 @@ fn productive_client_quantum_writes_one_frame_before_the_other_client() {
     }
     let mut filled = 0;
     {
-        let mut c = lock(&other.state);
         for padding in [&[0u8; 4096][..], &[0u8; 1][..]] {
             loop {
-                match c.socket.write(padding) {
+                match (&other.socket).write(padding) {
                     Ok(n) => filled += n,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e) => panic!("{e}"),
@@ -737,6 +739,596 @@ fn productive_client_quantum_writes_one_frame_before_the_other_client() {
     assert!(lock(&other.state).output.is_empty());
     assert_eq!(stream_reply(&mut peer).unwrap()["result"], "second");
     assert_eq!(stream_reply(&mut f.peer).unwrap()["result"], "second");
+}
+
+#[test]
+fn readiness_reports_real_out_after_a_blocked_socket_is_drained() {
+    use rustix::event::PollFlags;
+    let mut f = fixture(
+        Limits {
+            json_bytes: 8_388_608,
+            ..Limits::default()
+        },
+        0,
+    );
+    let mut filled = 0;
+    for bytes in [&[0u8; 4096][..], &[0u8; 1][..]] {
+        loop {
+            match (&f.client.socket).write(bytes) {
+                Ok(n) => {
+                    assert!(n > 0);
+                    filled += n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+    let expected = {
+        let mut c = lock(&f.client.state);
+        let out = wire::success(&f.s, &*c, 1, &"x".repeat(filled + 8192), None).unwrap();
+        let bytes = out.bytes.clone();
+        publish(&mut c, out).unwrap();
+        bytes
+    };
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&f.client));
+    assert!(!progress_clients(&f.s, &mut state, false));
+    assert_eq!(lock(&f.client.state).output[0].written, 0);
+    f.s.wake.notify().unwrap();
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries.capacity(),
+        usize::try_from(f.s.limits.connections).unwrap()
+    );
+    assert!(readiness::scratch_bytes(entries.capacity()).unwrap() > 0);
+    drop(state);
+    let mut drain = vec![0; filled];
+    f.peer.read_exact(&mut drain).unwrap();
+    let events = readiness::wait(&f.s, &entries).unwrap();
+    assert!(
+        events.contains(PollFlags::OUT),
+        "kernel must report newly writable output: {events:?}"
+    );
+    drop(entries);
+    let mut state = lock(&f.s.state);
+    assert!(progress_clients(&f.s, &mut state, false));
+    drop(state);
+    let mut received = [0; 8192];
+    let count = f.peer.read(&mut received).unwrap();
+    assert!(count > 0);
+    assert_eq!(&received[..count], &expected[..count]);
+}
+
+#[test]
+fn readiness_interests_omit_empty_output_and_contended_clients_then_retry() {
+    use rustix::event::PollFlags;
+    let mut f = fixture(Limits::default(), 0);
+    let (other, mut peer) = client(&f.s, 2);
+    let mut state = lock(&f.s.state);
+    state
+        .clients
+        .extend([Arc::clone(&f.client), Arc::clone(&other)]);
+    let held = lock(&f.client.state);
+    f.peer.write_all(&[1]).unwrap();
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(Arc::ptr_eq(&entries[0].client, &other));
+    assert_eq!(entries[0].interests, PollFlags::IN);
+    drop(held);
+    drop(state);
+    assert!(
+        readiness::wait(&f.s, &entries).unwrap().is_empty(),
+        "omitted client uses bounded timeout"
+    );
+    peer.write_all(&[2]).unwrap();
+    let events = readiness::wait_with(&f.s, &entries, |fds, timeout| {
+        assert!(f.s.state.try_lock().is_ok());
+        assert!(other.state.try_lock().is_ok());
+        rustix::event::poll(fds, Some(timeout))
+    })
+    .unwrap();
+    assert_eq!(events, PollFlags::IN);
+    drop(entries);
+    let mut state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert_eq!(entries.len(), 2);
+    drop(entries);
+    assert!(progress_clients(&f.s, &mut state, false));
+    assert_eq!(lock(&f.client.state).input.have, 1);
+    assert_eq!(lock(&other.state).input.have, 1);
+}
+
+#[test]
+fn readiness_attachment_and_shutdown_are_visible_on_both_sides_of_the_cut() {
+    use rustix::event::PollFlags;
+    let f = fixture(Limits::default(), 0);
+    f.s.catalog.allocate_client().unwrap();
+    let server = ReadOnlyServer {
+        shared: Arc::clone(&f.s),
+        threads: Mutex::new(vec![]),
+    };
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    server.attach(socket).unwrap();
+    let state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert_eq!(entries.len(), 1, "attachment before cut is in the snapshot");
+    drop(state);
+    let (socket, _second_peer) = UnixStream::pair().unwrap();
+    server.attach(socket).unwrap();
+    assert!(
+        readiness::wait(&f.s, &entries)
+            .unwrap()
+            .contains(PollFlags::IN),
+        "attachment after cut leaves a wake"
+    );
+    drop(entries);
+    let state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert_eq!(entries.len(), 2);
+    drop(state);
+    let events = readiness::wait_with(&f.s, &entries, |fds, timeout| {
+        request_shutdown(&f.s);
+        rustix::event::poll(fds, Some(timeout))
+    })
+    .unwrap();
+    assert!(
+        events.contains(PollFlags::IN),
+        "shutdown during poll wakes its descriptor"
+    );
+    drop(entries);
+    let mut state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    let called = std::cell::Cell::new(false);
+    assert!(
+        readiness::wait_with(&f.s, &entries, |_, _| {
+            called.set(true);
+            Ok(0)
+        })
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        !called.get(),
+        "consumed shutdown is handled without polling"
+    );
+    drop(entries);
+    assert!(!progress_clients(&f.s, &mut state, true));
+    assert!(state.clients.is_empty());
+}
+
+#[test]
+fn readiness_publication_after_snapshot_cut_cannot_be_drained_away() {
+    use rustix::event::PollFlags;
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    let task = queue.pop_front().unwrap();
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&f.client));
+    let entries = readiness::snapshot_with(&f.s, &state, || {
+        complete(&f.s, &task, |c| wire::success(&f.s, c, 1, &"done", None)).unwrap();
+    })
+    .unwrap();
+    assert_eq!(entries[0].interests, PollFlags::IN);
+    drop(state);
+    assert_eq!(readiness::wait(&f.s, &entries).unwrap(), PollFlags::IN);
+    drop(entries);
+    let state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert!(entries[0].interests.contains(PollFlags::OUT));
+    drop(state);
+    assert!(
+        readiness::wait(&f.s, &entries)
+            .unwrap()
+            .contains(PollFlags::OUT)
+    );
+}
+
+#[test]
+fn readiness_async_cancel_validation_and_terminal_close_notify_after_the_cut() {
+    use rustix::event::PollFlags;
+    for cancelled in [true, false] {
+        let f = fixture(Limits::default(), 1);
+        let mut queue = VecDeque::new();
+        search(&f.s, &f.client, 1, "n0", &mut queue);
+        let task = queue.pop_front().unwrap();
+        let mut state = lock(&f.s.state);
+        state.clients.push(Arc::clone(&f.client));
+        let entries = readiness::snapshot(&f.s, &state).unwrap();
+        drop(state);
+        if cancelled {
+            lock(&f.client.state).active[0].job.cancel();
+        } else {
+            lock(&f.client.state).leases.clear();
+        }
+        assert!(prepare_query(&f.s, &task).is_none());
+        assert_eq!(readiness::wait(&f.s, &entries).unwrap(), PollFlags::IN);
+        assert_error(
+            &last(&f.client),
+            if cancelled {
+                "cancelled"
+            } else {
+                "lease_expired"
+            },
+            if cancelled {
+                "view query cancelled"
+            } else {
+                "connection lease expired"
+            },
+        );
+    }
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    let task = queue.pop_front().unwrap();
+    let job = lock(&f.client.state).active[0].job.clone();
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&f.client));
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    drop(state);
+    lock(&f.client.state)
+        .output_budget
+        .closed
+        .store(true, Ordering::Release);
+    run_query(&f.s, &task, &job);
+    assert!(lock(&f.client.state).closed);
+    assert_eq!(readiness::wait(&f.s, &entries).unwrap(), PollFlags::IN);
+    drop(entries);
+    assert!(!progress_clients(&f.s, &mut lock(&f.s.state), false));
+    assert!(job.is_cancelled());
+    assert!(!f.s.readiness_failed.load(Ordering::Acquire));
+}
+
+#[test]
+fn readiness_interruptions_and_error_flags_have_bounded_explicit_results() {
+    use rustix::event::{PollFd, PollFlags};
+    for kind in [io::ErrorKind::Interrupted, io::ErrorKind::WouldBlock] {
+        let calls = std::cell::Cell::new(0);
+        assert_eq!(
+            readiness::write_once(|| {
+                calls.set(calls.get() + 1);
+                Err(io::Error::from(kind))
+            }),
+            Ok(())
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(readiness::read_once(|| Err(io::Error::from(kind))), Ok(()));
+    }
+    for result in [Ok(0), Err(io::Error::from(io::ErrorKind::BrokenPipe))] {
+        assert_eq!(readiness::write_once(|| result), Err(()));
+    }
+    assert_eq!(readiness::read_once(|| Ok(0)), Err(()));
+    assert_eq!(
+        readiness::read_once(|| Err(io::Error::from(io::ErrorKind::BrokenPipe))),
+        Err(())
+    );
+    let f = fixture(Limits::default(), 0);
+    let state = lock(&f.s.state);
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    drop(state);
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        readiness::wait_with(&f.s, &entries, |_, _| {
+            calls.set(calls.get() + 1);
+            Err(rustix::io::Errno::INTR)
+        })
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(calls.get(), 1, "poll interruption returns to a full scan");
+    assert!(readiness::wait_with(&f.s, &entries, |_, _| Err(rustix::io::Errno::IO)).is_err());
+    let descriptors = [PollFd::new(&f.s.wake.reader, PollFlags::IN)];
+    assert!(readiness::polled(&descriptors, Err(rustix::io::Errno::IO)).is_err());
+    assert!(readiness::bad_events(PollFlags::NVAL, false));
+    assert!(readiness::bad_events(PollFlags::HUP, true));
+    assert!(readiness::bad_events(PollFlags::ERR, true));
+    assert!(!readiness::bad_events(
+        PollFlags::HUP | PollFlags::ERR,
+        false
+    ));
+}
+
+#[test]
+fn readiness_worker_notifications_do_not_self_wake_and_shutdown_writes_once() {
+    let f = fixture(Limits::default(), 0);
+    for _ in 0..3 {
+        notify_workers(&f.s);
+    }
+    let mut byte = [0];
+    assert_eq!(
+        (&f.s.wake.reader).read(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    {
+        let mut c = lock(&f.client.state);
+        result(&f.s, &mut c, 1, &"synchronous").unwrap();
+    }
+    assert_eq!(
+        (&f.s.wake.reader).read(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    request_shutdown(&f.s);
+    assert_eq!((&f.s.wake.reader).read(&mut byte).unwrap(), 1);
+    request_shutdown(&f.s);
+    assert_eq!(
+        (&f.s.wake.reader).read(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn readiness_partial_startup_cleanup_wakes_a_started_poll_before_join() {
+    use rustix::event::PollFlags;
+    let mut f = fixture(Limits::default(), 0);
+    let interval = Duration::from_millis(f.s.limits.query_soft_deadline_ms);
+    Arc::get_mut(&mut f.s).unwrap().config.poll_interval = interval;
+    let shared = Arc::clone(&f.s);
+    let observed = Arc::new(AtomicBool::new(false));
+    let worker_observed = Arc::clone(&observed);
+    let (entered, ready) = std::sync::mpsc::sync_channel(0);
+    let handle = thread::Builder::new()
+        .spawn(move || {
+            let state = lock(&shared.state);
+            let entries = readiness::snapshot(&shared, &state).unwrap();
+            drop(state);
+            let events = readiness::wait_with(&shared, &entries, |fds, timeout| {
+                entered.send(()).unwrap();
+                rustix::event::poll(fds, Some(timeout))
+            })
+            .unwrap();
+            worker_observed.store(events.contains(PollFlags::IN), Ordering::Release);
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    stop_started_threads(&f.s, vec![handle]);
+    assert!(observed.load(Ordering::Acquire));
+    assert!(f.s.closed.load(Ordering::Acquire));
+}
+
+#[test]
+fn readiness_fatal_wake_cleanup_and_join_priorities_are_explicit() {
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    let job = lock(&f.client.state).active[0].job.clone();
+    lock(&f.s.state).clients.push(Arc::clone(&f.client));
+    f.s.wake.writer.shutdown(Shutdown::Write).unwrap();
+    let shared = Arc::clone(&f.s);
+    let handle = thread::Builder::new()
+        .spawn(move || scheduler(&shared))
+        .unwrap();
+    handle.join().unwrap();
+    assert!(f.s.readiness_failed.load(Ordering::Acquire));
+    assert!(f.s.closed.load(Ordering::Acquire));
+    assert!(lock(&f.s.state).clients.is_empty());
+    assert!(job.is_cancelled());
+    let server = ReadOnlyServer {
+        shared: Arc::clone(&f.s),
+        threads: Mutex::new(vec![]),
+    };
+    let failure = server.join().unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::Unavailable);
+    assert_eq!(failure.message, "view readiness failed");
+    let panic = thread::Builder::new()
+        .spawn(|| panic!("controlled server thread failure"))
+        .unwrap();
+    lock(&server.threads).push(panic);
+    let failure = server.join().unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::Internal);
+    assert_eq!(failure.message, "view server thread failed");
+    let f = fixture(Limits::default(), 0);
+    f.s.wake.writer.shutdown(Shutdown::Write).unwrap();
+    external_changed(&f.s);
+    assert!(f.s.readiness_failed.load(Ordering::Acquire));
+    assert!(f.s.closed.load(Ordering::Acquire));
+}
+
+#[test]
+fn readiness_scratch_and_final_snapshot_owner_are_fully_charged() {
+    use rustix::event::PollFd;
+    for connections in [1, 2, 8] {
+        let f = fixture(
+            Limits {
+                connections,
+                ..Limits::default()
+            },
+            0,
+        );
+        lock(&f.s.state).clients.push(Arc::clone(&f.client));
+        drop(lock(&f.client.state));
+        let ((capacity, descriptor_count), measured) = sc_alloc_probe::measure_peak(|| {
+            let entries = {
+                let state = lock(&f.s.state);
+                readiness::snapshot(&f.s, &state).unwrap()
+            };
+            let mut descriptor_count = 0;
+            readiness::wait_with(&f.s, &entries, |fds, _| {
+                descriptor_count = fds.len();
+                Ok(0)
+            })
+            .unwrap();
+            (entries.capacity(), descriptor_count)
+        });
+        assert!(measured.valid, "{measured:?}");
+        assert_eq!(measured.live_bytes, 0);
+        assert_eq!(capacity, usize::try_from(connections).unwrap());
+        assert_eq!(descriptor_count, 2);
+        assert_eq!(
+            measured.peak_bytes,
+            readiness::scratch_bytes(capacity).unwrap()
+        );
+        println!(
+            "connections={connections} entry={} pollfd={} bytes={} peak={} live={}",
+            std::mem::size_of::<readiness::SnapshotEntry>(),
+            std::mem::size_of::<PollFd<'static>>(),
+            readiness::scratch_bytes(capacity).unwrap(),
+            measured.peak_bytes,
+            measured.live_bytes
+        );
+    }
+    let f = fixture(Limits::default(), 0);
+    let baseline = f.s.catalog.budget().available_bytes();
+    let (client, _peer) = client(&f.s, 2);
+    let retained = f.s.catalog.budget().available_bytes();
+    let worker_owner = Arc::clone(&client);
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&client));
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    lock(&client.state).closed = true;
+    assert!(!progress_clients(&f.s, &mut state, false));
+    drop(state);
+    drop(client);
+    assert_eq!(f.s.catalog.budget().available_bytes(), retained);
+    drop(entries);
+    assert_eq!(f.s.catalog.budget().available_bytes(), retained);
+    drop(worker_owner);
+    assert_eq!(f.s.catalog.budget().available_bytes(), baseline);
+}
+
+#[test]
+fn readiness_capacity_failure_uses_nonpolling_cleanup_and_static_join_error() {
+    let mut f = fixture(Limits::default(), 0);
+    Arc::get_mut(&mut f.s).unwrap().limits.connections = u64::MAX;
+    let state = lock(&f.s.state);
+    let returned = wait_after_pass(&f.s, state, false).unwrap();
+    drop(returned);
+    assert!(f.s.readiness_failed.load(Ordering::Acquire));
+    assert!(f.s.closed.load(Ordering::Acquire));
+    let server = ReadOnlyServer {
+        shared: Arc::clone(&f.s),
+        threads: Mutex::new(vec![]),
+    };
+    let failure = server.join().unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::Unavailable);
+    assert_eq!(failure.message, "view readiness failed");
+    let layout = readiness::scratch_bytes(usize::MAX).unwrap_err();
+    assert_eq!(layout.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(layout.message, "view wait descriptor count overflow");
+}
+
+#[test]
+fn readiness_saturated_wake_keeps_durable_output_and_backlog_finishes() {
+    use rustix::event::PollFlags;
+    let f = fixture(Limits::default(), 0);
+    let mut written = 0usize;
+    for bytes in [&[1u8; 8192][..], &[1u8; 1][..]] {
+        loop {
+            match (&f.s.wake.writer).write(bytes) {
+                Ok(n) => {
+                    assert!(n > 0);
+                    written += n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+    assert!(written > 0);
+    {
+        let mut c = lock(&f.client.state);
+        result(&f.s, &mut c, 1, &"saturated").unwrap();
+    }
+    external_changed(&f.s);
+    assert!(!f.s.readiness_failed.load(Ordering::Acquire));
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&f.client));
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    assert!(entries[0].interests.contains(PollFlags::OUT));
+    drop(entries);
+    lock(&f.client.state).closed = true;
+    assert!(!progress_clients(&f.s, &mut state, false));
+    for _ in 0..=written.div_ceil(8192) {
+        drop(readiness::snapshot(&f.s, &state).unwrap());
+    }
+    let entries = readiness::snapshot(&f.s, &state).unwrap();
+    drop(state);
+    assert!(
+        readiness::wait(&f.s, &entries).unwrap().is_empty(),
+        "consumed external wake backlog must not spin"
+    );
+}
+
+#[test]
+fn readiness_startup_admits_each_scratch_cell_and_refuses_before_backing() {
+    use rustix::event::PollFd;
+    let mut charges = [0; 2];
+    for (position, connections) in [1, 2].into_iter().enumerate() {
+        let limits = Limits {
+            connections,
+            ..Limits::default()
+        };
+        let (catalog, _publisher) = ViewCatalog::new(
+            &limits,
+            super::super::ViewConfig {
+                handoff_slots: 2,
+                anchors: 4,
+                poll_interval: Duration::from_millis(1),
+            },
+            Arc::new(super::super::SystemClock::default()),
+        )
+        .unwrap();
+        let catalog = Arc::new(catalog);
+        let before = catalog.budget().available_bytes();
+        let config = ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        };
+        let server = ReadOnlyServer::new(
+            Arc::clone(&catalog),
+            SessionId([9; 16]),
+            limits.clone(),
+            config,
+        )
+        .unwrap();
+        charges[position] = before - catalog.budget().available_bytes();
+        server.join().unwrap();
+        drop(server);
+        assert_eq!(catalog.budget().available_bytes(), before);
+        let held = catalog
+            .budget()
+            .reserve(before - (charges[position] - 1))
+            .unwrap();
+        let ((kind, message_matches), measured) = sc_alloc_probe::measure_peak(|| {
+            let failure = match ReadOnlyServer::new(
+                Arc::clone(&catalog),
+                SessionId([9; 16]),
+                limits.clone(),
+                config,
+            ) {
+                Err(failure) => failure,
+                Ok(server) => {
+                    server.join().unwrap();
+                    panic!("unadmitted server started");
+                }
+            };
+            (
+                failure.kind,
+                failure.message == "view byte budget exhausted",
+            )
+        });
+        assert_eq!(kind, ErrorKind::ResourceExhausted);
+        assert!(message_matches);
+        assert!(measured.valid, "{measured:?}");
+        assert_eq!(measured.live_bytes, 0);
+        assert_eq!(
+            measured.peak_bytes,
+            "view byte budget exhausted".len(),
+            "only the fixed error message allocates before admission"
+        );
+        drop(held);
+    }
+    let lease_bytes = sc_db::accounting::fresh_vec_layout::<Lease>(1)
+        .unwrap()
+        .size();
+    assert_eq!(
+        charges[1] - charges[0],
+        std::mem::size_of::<Arc<Client>>()
+            + lease_bytes
+            + std::mem::size_of::<readiness::SnapshotEntry>()
+            + std::mem::size_of::<PollFd<'static>>()
+    );
 }
 
 #[test]

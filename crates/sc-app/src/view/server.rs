@@ -3,6 +3,7 @@
 //! One nonblocking I/O scheduler owns socket progress and deadline scans. Separate
 //! workers own query execution. No server path calls or cancels an engine job.
 pub(crate) mod output;
+mod readiness;
 #[cfg(test)]
 mod tests;
 pub(crate) mod wire;
@@ -118,7 +119,6 @@ pub(crate) struct Output {
     _claim: output::Claim,
 }
 struct Connection {
-    socket: UnixStream,
     input: Input,
     hello: bool,
     last_id: u64,
@@ -131,6 +131,7 @@ struct Connection {
 }
 struct Client {
     id: ClientId,
+    socket: UnixStream,
     state: Mutex<Connection>,
     _credit: ViewReservation,
 }
@@ -186,6 +187,8 @@ struct State {
     queue: VecDeque<Task>,
 }
 struct Shared {
+    wake: readiness::Wake,
+    readiness_failed: AtomicBool,
     state: Mutex<State>,
     changed: Condvar,
     closed: AtomicBool,
@@ -250,6 +253,7 @@ impl ReadOnlyServer {
             ));
         }
         output::control_bytes(&limits, config.cancel_requests)?;
+        readiness::validate_interval(config.poll_interval)?;
         if !catalog.matches_policy(&limits) {
             return Err(error(
                 ErrorKind::InvalidParams,
@@ -274,6 +278,7 @@ impl ReadOnlyServer {
         let count = workers
             .checked_add(1)
             .ok_or_else(|| exhausted("server thread count overflow"))?;
+        let wait_bytes = readiness::scratch_bytes(connections)?;
         let fixed = connections
             .checked_mul(std::mem::size_of::<Arc<Client>>())
             .and_then(|n| n.checked_add(lease_bytes.checked_mul(connections)?))
@@ -283,6 +288,7 @@ impl ReadOnlyServer {
                 n.checked_add(std::mem::size_of::<Shared>() + std::mem::size_of::<Self>() + 64)
             })
             .and_then(|n| n.checked_add(super::publication::synchronization_bytes(1)?))
+            .and_then(|n| n.checked_add(wait_bytes))
             .ok_or_else(|| exhausted("server bookkeeping size overflow"))?;
         let credit = catalog.budget().reserve(fixed)?;
         let clients = vector(connections)?;
@@ -291,6 +297,8 @@ impl ReadOnlyServer {
             .try_reserve_exact(queue_capacity)
             .map_err(|_| exhausted("cannot allocate query queue"))?;
         let shared = Arc::new(Shared {
+            wake: readiness::Wake::new()?,
+            readiness_failed: AtomicBool::new(false),
             state: Mutex::new(State { clients, queue }),
             changed: Condvar::new(),
             closed: AtomicBool::new(false),
@@ -321,11 +329,7 @@ impl ReadOnlyServer {
             if let Ok(handle) = spawn {
                 threads.push(handle);
             } else {
-                shared.closed.store(true, Ordering::Release);
-                shared.changed.notify_all();
-                for handle in threads {
-                    let _ = handle.join();
-                }
+                stop_started_threads(&shared, threads);
                 return Err(error(
                     ErrorKind::Unavailable,
                     "cannot start view server thread",
@@ -399,8 +403,8 @@ impl ReadOnlyServer {
         let id = s.catalog.allocate_client()?;
         state.clients.push(Arc::new(Client {
             id,
+            socket,
             state: Mutex::new(Connection {
-                socket,
                 input: Input::new(),
                 hello: false,
                 last_id: 0,
@@ -413,13 +417,14 @@ impl ReadOnlyServer {
             }),
             _credit: credit,
         }));
+        drop(state);
+        external_changed(s);
         s.changed.notify_all();
         Ok(())
     }
     /// Request nonblocking shutdown. The scheduler interrupts all owned streams.
     pub fn shutdown(&self) {
-        self.shared.closed.store(true, Ordering::Release);
-        self.shared.changed.notify_all();
+        request_shutdown(&self.shared);
     }
     /// Wait for server threads. Never call on the producer path.
     ///
@@ -434,9 +439,33 @@ impl ReadOnlyServer {
         }
         if failed {
             Err(error(ErrorKind::Internal, "view server thread failed"))
+        } else if self.shared.readiness_failed.load(Ordering::Acquire) {
+            Err(error(ErrorKind::Unavailable, "view readiness failed"))
         } else {
             Ok(())
         }
+    }
+}
+fn readiness_failed(s: &Shared) {
+    s.readiness_failed.store(true, Ordering::Release);
+    s.closed.store(true, Ordering::Release);
+    s.changed.notify_all();
+}
+fn external_changed(s: &Shared) {
+    if !s.readiness_failed.load(Ordering::Acquire) && s.wake.notify().is_err() {
+        readiness_failed(s);
+    }
+}
+fn request_shutdown(s: &Shared) {
+    if !s.closed.swap(true, Ordering::AcqRel) {
+        external_changed(s);
+    }
+    s.changed.notify_all();
+}
+fn stop_started_threads(s: &Shared, threads: Vec<JoinHandle<()>>) {
+    request_shutdown(s);
+    for handle in threads {
+        let _ = handle.join();
     }
 }
 impl Drop for ReadOnlyServer {
@@ -471,7 +500,7 @@ fn disconnect(s: &Shared, client: &Client, c: &mut Connection) {
     c.output_bytes = 0;
     c.leases.clear();
     c.input = Input::new();
-    let _ = c.socket.shutdown(Shutdown::Both);
+    let _ = client.socket.shutdown(Shutdown::Both);
     s.catalog.disconnect(client.id);
 }
 fn scheduler(s: &Shared) {
@@ -484,9 +513,12 @@ fn scheduler(s: &Shared) {
             s.changed.notify_all();
             return;
         }
-        s.changed.notify_all();
+        notify_workers(s);
         state = wait_after_pass(s, state, productive).unwrap_or_else(|| lock(&s.state));
     }
+}
+fn notify_workers(s: &Shared) {
+    s.changed.notify_all();
 }
 fn progress_clients(s: &Shared, state: &mut State, closed: bool) -> bool {
     let mut productive = false;
@@ -519,7 +551,7 @@ fn progress_clients(s: &Shared, state: &mut State, closed: bool) -> bool {
     productive
 }
 fn wait_after_pass<'a>(
-    s: &Shared,
+    s: &'a Shared,
     state: MutexGuard<'a, State>,
     productive: bool,
 ) -> Option<MutexGuard<'a, State>> {
@@ -527,12 +559,23 @@ fn wait_after_pass<'a>(
         drop(state);
         return None;
     }
-    Some(
-        s.changed
-            .wait_timeout(state, s.config.poll_interval)
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0,
-    )
+    if s.closed.load(Ordering::Acquire) || s.readiness_failed.load(Ordering::Acquire) {
+        return Some(
+            s.changed
+                .wait_timeout(state, s.config.poll_interval)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0,
+        );
+    }
+    let entries = readiness::snapshot(s, &state);
+    drop(state);
+    if entries
+        .and_then(|entries| readiness::wait(s, &entries))
+        .is_err()
+    {
+        readiness_failed(s);
+    }
+    Some(lock(&s.state))
 }
 #[allow(
     clippy::too_many_lines,
@@ -557,7 +600,7 @@ fn progress(
     }
     // At most one bounded read and write per client per scheduler pass.
     if let Some(front) = c.output.front_mut() {
-        match c.socket.write(&front.bytes[front.written..]) {
+        match (&client.socket).write(&front.bytes[front.written..]) {
             Ok(0) => return Err(error(ErrorKind::Unavailable, "stream closed during output")),
             Ok(n) => {
                 front.written += n;
@@ -583,7 +626,7 @@ fn progress(
     }
     let input = &mut c.input;
     if input.have < HEADER_BYTES {
-        match c.socket.read(&mut input.header[input.have..]) {
+        match (&client.socket).read(&mut input.header[input.have..]) {
             Ok(0) => return Err(error(ErrorKind::Parse, "EOF in stream")),
             Ok(n) => {
                 input.have += n;
@@ -615,7 +658,7 @@ fn progress(
         input.boundary = Some(boundary);
     }
     if input.read < input.payload.len() {
-        match c.socket.read(&mut input.payload[input.read..]) {
+        match (&client.socket).read(&mut input.payload[input.read..]) {
             Ok(0) => return Err(error(ErrorKind::Parse, "truncated frame at EOF")),
             Ok(n) => {
                 input.read += n;
@@ -1146,6 +1189,8 @@ fn prepare_query(s: &Shared, task: &Task) -> Option<Job> {
         if respond_error(s, &mut c, task.id, e).is_err() {
             c.closed = true;
         }
+        drop(c);
+        external_changed(s);
         return None;
     }
     let job = active.job.clone();
@@ -1158,6 +1203,8 @@ fn prepare_query(s: &Shared, task: &Task) -> Option<Job> {
         if respond_error(s, &mut c, task.id, e).is_err() {
             c.closed = true;
         }
+        drop(c);
+        external_changed(s);
         return None;
     }
     Some(job)
@@ -1209,6 +1256,7 @@ fn run_query(s: &Shared, task: &Task, job: &Job) {
         && complete(s, task, |c| wire::failure(s, c, task.id, e, None)).is_err()
     {
         lock(&task.client.state).closed = true;
+        external_changed(s);
     }
 }
 fn complete(
@@ -1257,6 +1305,8 @@ fn complete(
         output?
     };
     publish(&mut c, output)?;
+    drop(c);
+    external_changed(s);
     Ok(())
 }
 fn encode_query<T: serde::Serialize>(
