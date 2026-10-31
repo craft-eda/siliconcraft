@@ -48,13 +48,17 @@ impl Tool {
 }
 
 /// The same native viewport is used by the app and the review capture.
-#[must_use]
-pub fn native_options() -> eframe::NativeOptions {
-    eframe::NativeOptions {
+///
+/// # Errors
+/// Returns the PNG decode error if the committed application icon is invalid.
+pub fn native_options() -> Result<eframe::NativeOptions, Box<dyn std::error::Error>> {
+    let icon = eframe::icon_data::from_png_bytes(sc_craft_adapter::brand::APP_ICON_PNG)?;
+    Ok(eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: window::decorate(
             egui::ViewportBuilder::default()
                 .with_title("SiliconCraft")
+                .with_icon(icon)
                 .with_inner_size([1512.0, 982.0])
                 .with_min_inner_size([900.0, 600.0])
                 .with_drag_and_drop(true)
@@ -63,7 +67,7 @@ pub fn native_options() -> eframe::NativeOptions {
                 .with_title_shown(false),
         ),
         ..Default::default()
-    }
+    })
 }
 
 #[cfg(test)]
@@ -886,6 +890,23 @@ mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers};
     use sc_craft_adapter::docking::Panel;
+
+    #[test]
+    fn native_viewport_uses_supplied_app_icon() {
+        let options = native_options().unwrap();
+        let icon = options.viewport.icon.expect("supplied app icon");
+        #[cfg(target_os = "macos")]
+        assert_eq!((icon.width, icon.height), (512, 512));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert!(
+            icon.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[1] > p[0].saturating_add(50))
+        );
+    }
 
     fn collect_status_text(
         shape: &egui::Shape,

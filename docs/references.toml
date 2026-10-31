@@ -15,6 +15,26 @@
 
 # Standards and format references
 
+[vectorcraft-app-icon]
+title = "VectorCraft application icon assets"
+url = "https://github.com/storytold/vectorcraft/blob/1a2a48580c1ced4ad3f088b9b8675b519f3db7f4/assets/app-icon/README.md"
+
+[eframe-app-icon]
+title = "eframe native application icon integration"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/eframe/src/native/app_icon.rs"
+
+[resvg-0451]
+title = "resvg 0.45.1"
+url = "https://docs.rs/crate/resvg/0.45.1"
+
+[icns-050]
+title = "icns 0.5.0"
+url = "https://docs.rs/crate/icns/0.5.0"
+
+[apple-high-resolution-icons]
+title = "High Resolution Guidelines for OS X: Optimizing for High Resolution"
+url = "https://developer.apple.com/library/archive/documentation/GraphicsAnimation/Conceptual/HighResolutionOSX/Optimizing/Optimizing.html"
+
 [kurbo-0131]
 title = "kurbo 0.13.1"
 url = "https://docs.rs/crate/kurbo/0.13.1"

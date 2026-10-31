@@ -1809,6 +1809,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "icns"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f55019ac1db606ff01afed8a9d18d91b83e6463da421084f767c89026467b619"
+dependencies = [
+ "byteorder",
+ "png 0.18.1",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5899,8 +5909,10 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "icns",
  "parquet",
  "pulldown-cmark",
+ "resvg",
  "sc-api",
  "sc-app",
  "sc-bit",

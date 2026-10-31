@@ -4,6 +4,8 @@
 
 Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, and `layers.toml` here does not check its dependencies. It uses `sc-api`, `sc-app`, `sc-cli`, `sc-db`, `sc-io`, `sc-kernel` and `sc-libbuild` to generate docs, check registries and run the benchmarks.
 
+- `brand render` writes a bounded transparent PNG; `brand generate` writes the committed application PNG and ICNS exports from the canonical SVG. Both refuse existing output files. The renderer and encoder are tooling-only dependencies.
+
 - `layers.toml` holds the layer of each platform crate. A new crate gets a layer and, if needed, a `same-layer` entry.
 - Gate: `nix develop -c cargo xtask ci`.
 - `oracle bookshelf`, `bench ispd2005` and `ispd2005-stats` need the ISPD 2005 benchmarks (`nix develop .#bench`). They are not part of CI, and CI does not fetch the benchmarks.

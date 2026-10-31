@@ -2,6 +2,7 @@
 //! scripts are needed: `cargo xtask <command>`.
 
 mod bench;
+mod brand;
 mod cache;
 mod capabilities;
 mod ci;
@@ -47,6 +48,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Render the supplied brand artwork without changing its colours or proportions.
+    Brand {
+        #[command(subcommand)]
+        action: brand::Action,
+    },
     /// Run every CI check: format, lint, test, licences, layering, docs build.
     Ci,
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
@@ -213,6 +219,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     validate_review_options(&cli.command)?;
     match cli.command {
+        Command::Brand { action } => brand::run(action),
         Command::Ci => ci::run(),
         Command::Coverage => coverage::run(),
         Command::UiReview {

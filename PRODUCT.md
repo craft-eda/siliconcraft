@@ -38,12 +38,14 @@ Every GUI action maps to a command the CLI, Python and agents can run too; nothi
 - Every panel reads from the same live snapshot (epoch); the canvas renders tiles with level of detail.
 - Diagnostics have codes, severities, spans and object locations; reports are deterministic.
 - No vendor product names or proprietary terms anywhere in the product; terms from `GLOSSARY.md`.
-- Undecided: theme default, the mascot and the app colour.
+- Undecided: theme default.
 
 ## Brand Commitments
 
 - Name: SiliconCraft.
-- Visual family: the user wants the clean professional creative-tool look of Adobe tools and of VectorCraft (github.com/storytold/vectorcraft), whose UI uses Lucide icons. Decided: in-app icons are Lucide plus EDA glyphs drawn in the same grid, and the app icon follows the same Craft template as VectorCraft (engraving-style mascot, three colours, rounded tile).
+- Visual family: a clean professional creative-tool look, with Lucide plus EDA glyphs drawn in the same grid.
+- Brand palette: turquoise `#22D3C5`, navy `#141B24`, near-white `#F4F7FA`. Geometry cyan `#00FFFF` is a separate canvas colour.
+- App icon: the supplied engraving-style hand laying chip-shaped bricks on turquoise. The canonical SVG, including its metadata, is preserved unchanged in `assets/app-icon/siliconcraft.svg`. Platform exports preserve the artwork and colours.
 
 ## Evidence on Hand
 

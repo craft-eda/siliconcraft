@@ -595,6 +595,38 @@ The image captures the main viewport only, not detached native windows.
 Captures establish visual evidence; model tests establish arithmetic and
 interaction contracts. Neither qualifies performance for production designs.
 
+### Application identity
+
+The brand palette is turquoise `#22D3C5`, navy `#141B24` and near-white
+`#F4F7FA`. Geometry cyan `#00FFFF` remains separate. The app icon depicts a hand
+laying chip-shaped bricks. `assets/app-icon/siliconcraft.svg` preserves the
+supplied source and metadata unchanged; its README records its SHA-256.
+
+The asset layout follows the published application asset example: a canonical
+SVG and committed PNG and ICNS exports. The application decodes only its PNG,
+through the existing eframe PNG helper; a decode failure fails startup.
+The non-macOS viewport uses the 256-pixel full artwork. The macOS viewport uses
+512 pixels with the artwork centered at 824/1024 of the transparent canvas.
+No corner mask or colour conversion changes the supplied drawing.
+[@vectorcraft-app-icon]
+
+The pinned eframe native integration passes the viewport icon to its application
+icon setter. On macOS that setter installs the running Dock and app-switcher
+icon through the platform application API. X11 uses the window icon. Wayland
+launcher integration is not supplied. The ICNS is a packaging asset, not an
+installer. [@eframe-app-icon]
+
+`cargo xtask brand` prepares bounded 16 to 1024 pixel exports with the already
+locked resvg 0.45.1 (Apache-2.0 OR MIT), preserving aspect ratio and transparency.
+The xtask-only icns 0.5.0 crate (MIT, Rust 1.87, maintained releases in February
+and September 2026) encodes ten explicit modern RGBA representations: 16, 32,
+128, 256 and 512 points at 1x and 2x density. Only its PNG feature is enabled;
+its JPEG 2000 dependency is excluded. This reuses the existing PNG dependency
+and avoids maintaining a format encoder. The sizes follow the platform's
+published high-resolution icon set. Reconsider these choices if the native
+integration changes or the maintained encoders cannot preserve the required
+representations. [@resvg-0451] [@icns-050] [@apple-high-resolution-icons]
+
 ## Revisit when
 
 A shared component cannot express a documented workstation interaction, the

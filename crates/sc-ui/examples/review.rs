@@ -822,7 +822,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let local = checkpoint.is_some();
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let result = Arc::clone(&outcome);
-    let mut options = sc_ui::native_options();
+    let mut options = sc_ui::native_options()?;
     options.persistence_path = None;
     options.persist_window = false;
     options.viewport = options

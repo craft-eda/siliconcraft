@@ -6,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    let options = sc_ui::native_options();
+    let options = sc_ui::native_options()?;
     sc_ui::with_local_shutdown(|workers| {
         eframe::run_native(
             "SiliconCraft",
