@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_rtl::ast::{Ast, Value};
-use sc_equiv_rtl::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107};
+use sc_equiv_rtl::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107, EQV0108};
 use sc_equiv_rtl::json::{MAX_DEPTH, read};
 
 fn dir(sub: &str) -> PathBuf {
@@ -83,7 +83,7 @@ fn permute_addresses(text: &str) -> String {
 #[test]
 fn reads_every_fixture() {
     let cases = cases();
-    assert!(cases.len() >= 5, "{cases:?}");
+    assert!(cases.len() >= 6, "{cases:?}");
     for name in &cases {
         let (ast, _) = load(name);
         // The top instance carries the name of the case.
@@ -92,7 +92,7 @@ fn reads_every_fixture() {
         assert_eq!(tops[0].instance.name, *name);
         let body = tops[0].body.expect("an instance has a body");
         assert_eq!(body.kind, "InstanceBody");
-        assert_eq!(ast.node(ast.root).kind, "Root");
+        assert_eq!(ast.inspect(ast.root).kind, "Root");
         assert!(!ast.definitions.is_empty(), "{name}");
         assert!(!ast.files.is_empty(), "{name}");
         assert!(
@@ -108,7 +108,7 @@ fn structural_kinds_are_supported_and_the_rest_is_noted() {
     let (_, notes) = load("read_empty");
     assert!(notes.is_empty(), "{notes:?}");
     let (ast, notes) = load("read_comb");
-    assert!(notes.iter().all(|d| d.code().as_str() == EQV0101.as_str()));
+    assert!(notes.iter().all(|d| d.code().as_str() == EQV0108.as_str()));
     let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
     let port = text
         .iter()
@@ -150,7 +150,7 @@ fn links_resolve_inside_the_file() {
     let Some(Value::Link(l)) = port.get("internalSymbol") else {
         panic!("no link")
     };
-    let target = ast.node(l.target.expect("resolved"));
+    let target = ast.inspect(ast.target(l).expect("resolved"));
     assert_eq!((target.kind.as_str(), target.name.as_str()), ("Net", "a"));
     // The default net type is never written: an unwritten link, not an error.
     let (empty, _) = load("read_empty");
@@ -373,4 +373,158 @@ fn random_bytes_never_panic() {
     }
     #[cfg(feature = "testing")]
     sc_equiv_rtl::fuzz::fuzz_one(&base);
+}
+
+/// A root with the members `members` (JSON text) and no definitions.
+fn root_with(members: &str) -> String {
+    format!(
+        r#"{{"design":{{"name":"$root","kind":"Root","addr":1,"members":[{members}]}},"definitions":[]}}"#
+    )
+}
+
+const PORT_DANGLING: &str = r#"{"name":"x","kind":"Port","addr":10,"internalSymbol":"11 x"}"#;
+
+fn instance_with_connection(port: &str) -> String {
+    format!(r#"{{"name":"u","kind":"Instance","addr":3,"connections":[{{"port":{port}}}]}}"#)
+}
+
+#[test]
+fn a_repeated_key_is_eqv0104() {
+    let good = root_with("");
+    assert!(read(good.as_bytes()).is_ok());
+    let dup = good.replacen(r#""addr":1,"#, r#""addr":1,"addr":2,"#, 1);
+    let d = err(&dup);
+    assert_eq!(d[0].code(), &EQV0104);
+    assert!(
+        d[0].message.contains("addr") && d[0].message.contains("repeated"),
+        "{}",
+        d[0].message
+    );
+    // At the top and in a plain object too.
+    let top = good.replacen(
+        r#""definitions":[]"#,
+        r#""definitions":[],"definitions":[]"#,
+        1,
+    );
+    assert_eq!(err(&top)[0].code(), &EQV0104);
+    let plain = root_with(r#"{"name":"n","kind":"Port","addr":5,"o":{"k":1,"k":2}}"#);
+    assert_eq!(err(&plain)[0].code(), &EQV0104);
+}
+
+#[test]
+fn an_unknown_top_level_member_is_eqv0104() {
+    let json = root_with("").replacen(r#""definitions":[]"#, r#""definitions":[],"extra":1"#, 1);
+    let d = err(&json);
+    assert_eq!(d[0].code(), &EQV0104);
+    assert!(d[0].message.contains("extra"), "{}", d[0].message);
+}
+
+#[test]
+fn a_repeated_address_must_be_the_same_node() {
+    let a = r#"{"name":"a","kind":"Port","addr":10,"source_file":"f.sv","source_line":1,"source_column":1}"#;
+    assert!(read(root_with(&format!("{a},{a}")).as_bytes()).is_ok());
+    let other_name = a.replace(r#""name":"a""#, r#""name":"b""#);
+    assert_eq!(
+        err(&root_with(&format!("{a},{other_name}")))[0].code(),
+        &EQV0104
+    );
+    let other_span = a.replace(r#""source_line":1"#, r#""source_line":2"#);
+    assert_eq!(
+        err(&root_with(&format!("{a},{other_span}")))[0].code(),
+        &EQV0104
+    );
+    let other_kind = a.replace("Port", "Net");
+    assert_eq!(
+        err(&root_with(&format!("{a},{other_kind}")))[0].code(),
+        &EQV0104
+    );
+}
+
+#[test]
+fn links_inside_connections_may_dangle_unless_the_node_is_met_elsewhere() {
+    // Only under `connections`: the body the port links into is not written.
+    let only = root_with(&instance_with_connection(PORT_DANGLING));
+    assert!(read(only.as_bytes()).is_ok());
+    // The same port node (same address) first under `connections`, then as a member: checked.
+    let both = root_with(&format!(
+        "{},{}",
+        instance_with_connection(PORT_DANGLING),
+        PORT_DANGLING
+    ));
+    let d = err(&both);
+    assert_eq!(d[0].code(), &EQV0105);
+    assert!(d[0].message.contains("internalSymbol"), "{}", d[0].message);
+    // As a plain member alone it is checked as well.
+    assert_eq!(err(&root_with(PORT_DANGLING))[0].code(), &EQV0105);
+}
+
+#[test]
+fn two_identical_instances_read_with_unwritten_links_in_connections() {
+    let (ast, _) = load("read_twins");
+    let leafs = ast
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == "Instance" && n.name.starts_with('u'))
+        .count();
+    assert_eq!(leafs, 2);
+    // The second instance's connections link into a body the file does not hold.
+    assert!(
+        ast.unwritten_links().len() > 1,
+        "{:?}",
+        ast.unwritten_links()
+    );
+}
+
+#[test]
+fn only_the_target_accessor_follows_a_link_and_it_can_fail() {
+    let (empty, _) = load("read_empty");
+    let def = empty.inspect(empty.definitions[0]);
+    let Some(Value::Link(wire)) = def.get("defaultNetType") else {
+        panic!("no link")
+    };
+    let e = empty.target(wire).unwrap_err();
+    assert_eq!(e.code(), &EQV0105);
+    assert!(e.message.contains("wire"), "{}", e.message);
+}
+
+#[test]
+fn a_refused_child_under_a_supported_parent_refuses() {
+    let (ast, _) = load("read_comb");
+    let top = &ast.top_instances()[0];
+    let body = top.body.expect("body");
+    let Some(Value::List(members)) = body.get("members") else {
+        panic!("members")
+    };
+    let Some(Value::Node(port)) = members.first() else {
+        panic!("first member")
+    };
+    // The body is supported; its first member, a Port, is refused.
+    assert_eq!(ast.inspect(*port).kind, "Port");
+    let e = ast.node(*port).unwrap_err();
+    assert_eq!(e.code(), &EQV0101);
+    assert!(e.message.contains("SymbolKind::Port"), "{}", e.message);
+    // `child` refuses the same way, and a supported child passes.
+    let inst = ast.root_members()[1];
+    let inst = ast.node(inst).unwrap();
+    assert!(ast.child(inst, "body").unwrap().is_some());
+    assert!(ast.child(inst, "nothing").unwrap().is_none());
+    let mut refused = inst.clone();
+    refused.fields.push(("port".to_owned(), Value::Node(*port)));
+    assert_eq!(ast.child(&refused, "port").unwrap_err().code(), &EQV0101);
+}
+
+#[test]
+fn deep_lists_inside_a_node_are_eqv0106_and_the_rest_dumps_on_a_small_stack() {
+    let nest = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+    let field = |n: usize| format!(r#"{{"name":"n","kind":"Port","addr":5,"o":{}}}"#, nest(n));
+    let d = err(&root_with(&field(65)));
+    assert_eq!(d[0].code(), &EQV0106);
+    assert!(d[0].message.contains("64"), "{}", d[0].message);
+    // At the cap it reads, and dump, clone, compare and drop run on this test thread.
+    let (ast, _) = read(root_with(&field(64)).as_bytes()).unwrap();
+    let dump = ast.canonical_dump();
+    assert!(dump.contains("[[[["));
+    let copy = ast.clone();
+    assert_eq!(copy, ast);
+    drop(copy);
 }

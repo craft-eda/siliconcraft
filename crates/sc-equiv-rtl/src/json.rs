@@ -26,10 +26,15 @@ use std::collections::{BTreeMap, HashMap};
 use sc_api::coverage::{Construct, Support};
 use sc_api::diag::Diagnostic;
 use serde::Deserialize;
-use serde_json::Value as Json;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
 
 use crate::ast::{Ast, Link, Node, NodeId, Span, Value};
-use crate::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107};
+
+/// The deepest nesting of lists and plain objects inside one node. A node is an arena entry, so
+/// only these nest in a [`Value`]; the cap keeps dump, clone, compare and drop of a value inside
+/// the stack of any thread.
+pub const MAX_VALUE_DEPTH: usize = 64;
+use crate::codes::{EQV0102, EQV0104, EQV0105, EQV0106, EQV0107, EQV0108, EQV0109, EQV0110};
 
 /// The structural kinds the reader needs, as `Supported` rows (context: the enum, name: the
 /// value). The other kinds are read into the arena too and marked `refused`.
@@ -150,16 +155,17 @@ pub fn nesting_exceeds(json: &[u8], cap: usize) -> Option<usize> {
 
 /// Reads the AST JSON of the worker's `--ast-json` mode.
 ///
-/// On success the notes are the refusals the mapping meets if it reaches a construct it does not
-/// support: one `EQV0101` per refused kind, with the first position and the count. The reader
-/// itself reads every kind of the inventory; the mapping decides what it walks.
+/// On success the notes say which refused kinds (`EQV0108`) and ignored kinds (`EQV0109`) the file
+/// holds, with the first position and the count. The reader reads every kind of the inventory;
+/// the mapping decides what it walks and refuses (`EQV0101`) through `Ast::node`.
 ///
 /// # Errors
 ///
 /// `EQV0106` if the nesting is above [`MAX_DEPTH`] (checked before the text is parsed),
 /// `EQV0104` if the text is not what the serializer writes, `EQV0102` for a kind that is not in
 /// the inventory of the pinned slang, `EQV0105` for a link to a symbol the file must hold and
-/// does not, `EQV0107` for a constant that is not in slang's printed form.
+/// does not, `EQV0107` for a constant that is not in slang's printed form, and `EQV0110` if the
+/// thread cannot be started.
 pub fn read(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
     if let Some(at) = nesting_exceeds(json, MAX_DEPTH) {
         return Err(vec![Diagnostic::new(
@@ -180,9 +186,103 @@ pub fn read(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
         // A panic of the reader is a bug that the caller must see.
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
         Err(e) => Err(vec![Diagnostic::new(
-            EQV0106,
-            format!("cannot get the stack to read the slang AST JSON: {e}"),
+            EQV0110,
+            format!("cannot start the thread to read the slang AST JSON: {e}"),
         )]),
+    }
+}
+
+/// A parsed JSON value. Objects keep their member order; a repeated key is an error.
+enum Tree {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(Vec<Tree>),
+    Obj(Vec<(String, Tree)>),
+}
+
+impl Tree {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Tree::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Tree::Num(n) => n.parse().ok(),
+            _ => None,
+        }
+    }
+}
+
+struct TreeVisitor;
+
+impl<'de> Visitor<'de> for TreeVisitor {
+    type Value = Tree;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Tree, E> {
+        Ok(Tree::Null)
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Tree, E> {
+        Ok(Tree::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Tree, E> {
+        Ok(Tree::Num(v.to_string()))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Tree, E> {
+        Ok(Tree::Num(v.to_string()))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Tree, E> {
+        serde_json::Number::from_f64(v)
+            .map(|n| Tree::Num(n.to_string()))
+            .ok_or_else(|| E::custom("a number that is not finite"))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Tree, E> {
+        Ok(Tree::Str(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Tree, E> {
+        Ok(Tree::Str(v))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Tree, A::Error> {
+        let mut out = Vec::new();
+        while let Some(item) = seq.next_element::<Tree>()? {
+            out.push(item);
+        }
+        Ok(Tree::Arr(out))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Tree, A::Error> {
+        let mut out: Vec<(String, Tree)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(de::Error::custom(format!(
+                    "the key `{key}` is repeated in one object"
+                )));
+            }
+            out.push((key, map.next_value::<Tree>()?));
+        }
+        Ok(Tree::Obj(out))
+    }
+}
+
+impl<'de> Deserialize<'de> for Tree {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Tree, D::Error> {
+        d.deserialize_any(TreeVisitor)
     }
 }
 
@@ -193,24 +293,31 @@ fn malformed(message: impl Into<String>) -> Vec<Diagnostic> {
 fn parse(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
     let mut de = serde_json::Deserializer::from_slice(json);
     de.disable_recursion_limit();
-    let value = Json::deserialize(&mut de)
+    let value = Tree::deserialize(&mut de)
         .map_err(|e| malformed(format!("the slang AST JSON does not parse: {e}")))?;
     de.end()
         .map_err(|e| malformed(format!("the slang AST JSON has text after its end: {e}")))?;
-    let Json::Object(mut top) = value else {
+    let Tree::Obj(top) = value else {
         return Err(malformed("the slang AST JSON is not an object"));
     };
-    let design = top
-        .remove("design")
-        .ok_or_else(|| malformed("the slang AST JSON has no member `design`"))?;
-    let definitions = top
-        .remove("definitions")
-        .ok_or_else(|| malformed("the slang AST JSON has no member `definitions`"))?;
-    let Json::Array(definitions) = definitions else {
-        return Err(malformed("`definitions` is not an array"));
+    let (mut design, mut definitions) = (None, None);
+    for (key, v) in top {
+        match key.as_str() {
+            "design" => design = Some(v),
+            "definitions" => definitions = Some(v),
+            other => {
+                return Err(malformed(format!(
+                    "the slang AST JSON has the member `{other}`, which the serializer does not write at the top"
+                )));
+            }
+        }
+    }
+    let design = design.ok_or_else(|| malformed("the slang AST JSON has no member `design`"))?;
+    let Some(Tree::Arr(definitions)) = definitions else {
+        return Err(malformed("`definitions` is missing or is not an array"));
     };
     let mut b = Builder::default();
-    let Value::Node(root) = b.value("design", design).map_err(|d| vec![d])? else {
+    let Value::Node(root) = b.value("design", design, 0).map_err(|d| vec![d])? else {
         return Err(malformed("`design` is not a node"));
     };
     if b.nodes[root.index()].kind != "Root" {
@@ -218,12 +325,14 @@ fn parse(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
     }
     let mut defs = Vec::new();
     for d in definitions {
-        match b.value("definitions", d).map_err(|e| vec![e])? {
+        match b.value("definitions", d, 0).map_err(|e| vec![e])? {
             Value::Node(id) => defs.push(id),
             _ => return Err(malformed("an entry of `definitions` is not a node")),
         }
     }
-    b.resolve()?;
+    let mut roots = vec![root];
+    roots.extend(&defs);
+    b.resolve(&roots)?;
     let notes = b.notes();
     Ok((
         Ast {
@@ -243,10 +352,10 @@ struct Builder {
     files: Vec<String>,
     file_index: HashMap<String, u32>,
     by_addr: HashMap<u64, NodeId>,
-    /// True while the value of a member `connections` is read.
-    in_connections: bool,
     /// Refused kinds: the count and the first position. Ordered for the notes.
     refused: BTreeMap<(&'static str, String), (u64, Option<Span>)>,
+    /// Ignored kinds, as `refused`.
+    ignored: BTreeMap<(&'static str, String), (u64, Option<Span>)>,
 }
 
 impl Builder {
@@ -261,26 +370,35 @@ impl Builder {
         Ok(i)
     }
 
-    fn value(&mut self, key: &str, v: Json) -> Result<Value, Diagnostic> {
+    /// `depth` counts the lists and plain objects around this value inside the node.
+    fn value(&mut self, key: &str, v: Tree, depth: usize) -> Result<Value, Diagnostic> {
+        if depth >= MAX_VALUE_DEPTH && matches!(v, Tree::Arr(_) | Tree::Obj(_)) {
+            return Err(Diagnostic::new(
+                EQV0106,
+                format!(
+                    "`{key}` nests lists or objects deeper than {MAX_VALUE_DEPTH} levels inside one node"
+                ),
+            ));
+        }
         Ok(match v {
-            Json::Null => Value::Null,
-            Json::Bool(b) => Value::Bool(b),
-            Json::Number(n) => Value::Num(n.to_string()),
-            Json::String(s) => string_value(key, s, self.in_connections)?,
-            Json::Array(items) => {
+            Tree::Null => Value::Null,
+            Tree::Bool(b) => Value::Bool(b),
+            Tree::Num(n) => Value::Num(n),
+            Tree::Str(s) => string_value(key, s)?,
+            Tree::Arr(items) => {
                 let mut out = Vec::new();
                 for item in items {
-                    out.push(self.value(key, item)?);
+                    out.push(self.value(key, item, depth + 1)?);
                 }
                 Value::List(out)
             }
-            Json::Object(map) => {
-                if map.get("kind").is_some_and(Json::is_string) {
+            Tree::Obj(map) => {
+                if map.iter().any(|(k, v)| k == "kind" && v.as_str().is_some()) {
                     Value::Node(self.node(map)?)
                 } else {
                     let mut out = Vec::new();
                     for (k, item) in map {
-                        let v = self.value(&k, item)?;
+                        let v = self.value(&k, item, depth + 1)?;
                         out.push((k, v));
                     }
                     Value::Obj(out)
@@ -290,7 +408,7 @@ impl Builder {
     }
 
     #[allow(clippy::too_many_lines, reason = "one pass over the members of a node")]
-    fn node(&mut self, map: serde_json::Map<String, Json>) -> Result<NodeId, Diagnostic> {
+    fn node(&mut self, map: Vec<(String, Tree)>) -> Result<NodeId, Diagnostic> {
         let mut kind = String::new();
         let mut name = String::new();
         let mut addr = None;
@@ -298,8 +416,8 @@ impl Builder {
         let mut rest = Vec::new();
         for (k, v) in map {
             match (k.as_str(), v) {
-                ("kind", Json::String(s)) => kind = s,
-                ("name", Json::String(s)) => name = s,
+                ("kind", Tree::Str(s)) => kind = s,
+                ("name", Tree::Str(s)) => name = s,
                 ("addr", v) => {
                     addr = Some(
                         v.as_u64()
@@ -322,23 +440,6 @@ impl Builder {
                 (_, v) => rest.push((k, v)),
             }
         }
-        if let Some(a) = addr
-            && let Some(&seen) = self.by_addr.get(&a)
-        {
-            // The same symbol or type written again (a type is written in full at each use).
-            return if self.nodes[seen.index()].kind == kind {
-                Ok(seen)
-            } else {
-                Err(Diagnostic::new(
-                    EQV0104,
-                    format!(
-                        "one address names `{kind}` and `{}`",
-                        self.nodes[seen.index()].kind
-                    ),
-                ))
-            };
-        }
-        let (context, support) = classify(&kind, addr.is_some())?;
         let span = match pos.finish()? {
             Some((file, a, b, c, d)) => Some(Span {
                 file: self.file(&file)?,
@@ -349,13 +450,32 @@ impl Builder {
             }),
             None => None,
         };
+        if let Some(a) = addr
+            && let Some(&seen) = self.by_addr.get(&a)
+        {
+            // The same symbol or type written again (a type is written in full at each use).
+            let first = &self.nodes[seen.index()];
+            return if first.kind == kind && first.name == name && first.span == span {
+                Ok(seen)
+            } else {
+                Err(Diagnostic::new(
+                    EQV0104,
+                    format!(
+                        "one address names `{kind}` `{name}` and `{}` `{}`, or the same node at two positions",
+                        first.kind, first.name
+                    ),
+                ))
+            };
+        }
+        let (context, support) = classify(&kind, addr.is_some())?;
         let refused = !matches!(support, Support::Supported | Support::Ignored);
-        if refused {
-            let e = self
-                .refused
-                .entry((context, kind.clone()))
-                .or_insert((0, span));
-            e.0 += 1;
+        let table = match support {
+            Support::Supported => None,
+            Support::Ignored => Some(&mut self.ignored),
+            _ => Some(&mut self.refused),
+        };
+        if let Some(table) = table {
+            table.entry((context, kind.clone())).or_insert((0, span)).0 += 1;
         }
         let id = NodeId(
             u32::try_from(self.nodes.len())
@@ -375,28 +495,47 @@ impl Builder {
         }
         let mut fields = Vec::new();
         for (k, v) in rest {
-            let outer = self.in_connections;
-            self.in_connections |= k == "connections";
-            let v = self.value(&k, v);
-            self.in_connections = outer;
-            fields.push((k, v?));
+            let v = self.value(&k, v, 0)?;
+            fields.push((k, v));
         }
         self.nodes[id.index()].fields = fields;
         Ok(id)
     }
 
-    /// Points every link at its node; a strict link without a node is `EQV0105`.
-    fn resolve(&mut self) -> Result<(), Vec<Diagnostic>> {
-        let by_addr = std::mem::take(&mut self.by_addr);
-        let mut failures = Vec::new();
-        let mut total = 0usize;
+    /// Points every link at its node. A strict link that names no node is `EQV0105`, for the
+    /// nodes that the walk from the root and the definitions reaches without passing a member
+    /// `connections`: slang writes the body of identical instances once, so a port inside
+    /// `connections` can link into a body the file does not hold. A node that is met under
+    /// `connections` first and elsewhere later is reached by the walk and checked.
+    fn resolve(&mut self, roots: &[NodeId]) -> Result<(), Vec<Diagnostic>> {
         for node in &mut self.nodes {
-            let owner = format!("{}::{} `{}`", node.context, node.kind, node.name);
-            for (key, v) in &mut node.fields {
-                resolve_value(key, v, &by_addr, &owner, &mut failures, &mut total);
+            for (_, v) in &mut node.fields {
+                point(v, &self.by_addr);
             }
         }
-        self.by_addr = by_addr;
+        let mut checked = vec![false; self.nodes.len()];
+        let mut stack: Vec<NodeId> = roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            if std::mem::replace(&mut checked[id.index()], true) {
+                continue;
+            }
+            for (key, v) in &self.nodes[id.index()].fields {
+                if key != "connections" {
+                    children(v, &mut stack);
+                }
+            }
+        }
+        let mut failures = Vec::new();
+        let mut total = 0usize;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !checked[i] {
+                continue;
+            }
+            let owner = format!("{}::{} `{}`", node.context, node.kind, node.name);
+            for (key, v) in &node.fields {
+                check_links(key, v, &owner, &mut failures, &mut total);
+            }
+        }
         if failures.is_empty() {
             return Ok(());
         }
@@ -412,27 +551,37 @@ impl Builder {
         Err(failures)
     }
 
+    /// One note per refused kind (`EQV0108`) and per ignored kind (`EQV0109`), in order.
     fn notes(&self) -> Vec<Diagnostic> {
+        let files = &self.files;
+        let one = |code: sc_api::diag::Code,
+                   what: &str,
+                   entry: (&(&'static str, String), &(u64, Option<Span>))| {
+            let ((context, kind), (count, span)) = entry;
+            let at = span.map_or_else(String::new, |s| {
+                format!(
+                    " at {}:{}:{}",
+                    files.get(s.file as usize).map_or("?", String::as_str),
+                    s.line,
+                    s.column
+                )
+            });
+            Diagnostic::new(
+                code,
+                format!(
+                    "the file holds the slang construct `{context}::{kind}`, which the equivalence RTL mapping {what} (read {}{at})",
+                    sc_api::coverage::times(*count)
+                ),
+            )
+        };
         self.refused
             .iter()
-            .map(|((context, kind), (count, span))| {
-                let at = span.map_or_else(String::new, |s| {
-                    format!(
-                        " at {}:{}:{}",
-                        self.files.get(s.file as usize).map_or("?", String::as_str),
-                        s.line,
-                        s.column
-                    )
-                });
-                Diagnostic::new(
-                    EQV0101,
-                    format!(
-                        "slang construct `{context}::{kind}` is not supported by the equivalence \
-                         RTL mapping (read {}{at})",
-                        sc_api::coverage::times(*count)
-                    ),
-                )
-            })
+            .map(|e| one(EQV0108, "refuses", e))
+            .chain(
+                self.ignored
+                    .iter()
+                    .map(|e| one(EQV0109, "reads and drops", e)),
+            )
             .collect()
     }
 }
@@ -472,7 +621,7 @@ struct Position {
 }
 
 impl Position {
-    fn set(&mut self, key: &str, v: &Json) -> Result<(), Diagnostic> {
+    fn set(&mut self, key: &str, v: &Tree) -> Result<(), Diagnostic> {
         self.any = true;
         let bad = || Diagnostic::new(EQV0104, format!("`{key}` is not in the form slang writes"));
         match key {
@@ -520,19 +669,18 @@ impl Position {
 }
 
 /// The value of a string member: a link, a constant or plain text.
-fn string_value(key: &str, s: String, in_connections: bool) -> Result<Value, Diagnostic> {
+fn string_value(key: &str, s: String) -> Result<Value, Diagnostic> {
     if LINK_MEMBERS.contains(&key) {
         let digits = s.bytes().take_while(u8::is_ascii_digit).count();
         if digits > 0 && s.as_bytes().get(digits) == Some(&b' ') {
             let addr = s[..digits].parse::<u64>().map_err(|_| {
                 Diagnostic::new(EQV0104, format!("the address of `{key}` is too large"))
             })?;
-            return Ok(Value::Link(Link {
+            return Ok(Value::Link(Link::new(
                 addr,
-                strict: STRICT_LINKS.contains(&key) && !in_connections,
-                name: s[digits + 1..].to_owned(),
-                target: None,
-            }));
+                STRICT_LINKS.contains(&key),
+                s[digits + 1..].to_owned(),
+            )));
         }
     }
     if CONSTANT_MEMBERS.contains(&key) {
@@ -547,40 +695,50 @@ fn string_value(key: &str, s: String, in_connections: bool) -> Result<Value, Dia
     Ok(Value::Str(s))
 }
 
-fn resolve_value(
+fn point(v: &mut Value, by_addr: &HashMap<u64, NodeId>) {
+    match v {
+        Value::Link(l) => l.set_target(by_addr.get(&l.addr).copied()),
+        Value::List(items) => items.iter_mut().for_each(|i| point(i, by_addr)),
+        Value::Obj(items) => items.iter_mut().for_each(|(_, i)| point(i, by_addr)),
+        _ => {}
+    }
+}
+
+fn children(v: &Value, out: &mut Vec<NodeId>) {
+    match v {
+        Value::Node(id) => out.push(*id),
+        Value::List(items) => items.iter().for_each(|i| children(i, out)),
+        Value::Obj(items) => items.iter().for_each(|(_, i)| children(i, out)),
+        _ => {}
+    }
+}
+
+fn check_links(
     key: &str,
-    v: &mut Value,
-    by_addr: &HashMap<u64, NodeId>,
+    v: &Value,
     owner: &str,
     failures: &mut Vec<Diagnostic>,
     total: &mut usize,
 ) {
     match v {
-        Value::Link(l) => {
-            l.target = by_addr.get(&l.addr).copied();
-            if l.target.is_none() && l.strict {
-                *total += 1;
-                if failures.len() < MAX_LISTED {
-                    failures.push(Diagnostic::new(
-                        EQV0105,
-                        format!(
-                            "`{key}` of {owner} links to `{}`, which the file does not hold",
-                            l.name
-                        ),
-                    ));
-                }
+        Value::Link(l) if l.strict && l.is_unresolved() => {
+            *total += 1;
+            if failures.len() < MAX_LISTED {
+                failures.push(Diagnostic::new(
+                    EQV0105,
+                    format!(
+                        "`{key}` of {owner} links to `{}`, which the file does not hold",
+                        l.name
+                    ),
+                ));
             }
         }
-        Value::List(items) => {
-            for i in items {
-                resolve_value(key, i, by_addr, owner, failures, total);
-            }
-        }
-        Value::Obj(items) => {
-            for (k, i) in items {
-                resolve_value(k, i, by_addr, owner, failures, total);
-            }
-        }
+        Value::List(items) => items
+            .iter()
+            .for_each(|i| check_links(key, i, owner, failures, total)),
+        Value::Obj(items) => items
+            .iter()
+            .for_each(|(k, i)| check_links(k, i, owner, failures, total)),
         _ => {}
     }
 }

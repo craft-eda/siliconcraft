@@ -11,6 +11,10 @@
 
 use std::fmt::Write as _;
 
+use sc_api::diag::Diagnostic;
+
+use crate::codes::{EQV0101, EQV0105};
+
 /// The index of a node in the arena of an [`Ast`], in creation order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
@@ -39,19 +43,38 @@ pub struct Span {
     pub end_column: u32,
 }
 
-/// A link to another symbol of the file.
+/// A link to another symbol of the file. The only way to follow it is [`Ast::target`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     /// The address slang printed. Opaque: used by the reader to find the target only.
     pub(crate) addr: u64,
-    /// True if slang always writes the target symbol into the file (`internalSymbol`, `member`,
-    /// ...), so a missing target is an error.
+    /// True if slang writes the target into the file for a node the walk from the root reaches
+    /// (`internalSymbol`, `definition`, `body`), so a missing target is `EQV0105` at read time.
     pub(crate) strict: bool,
-    /// The name slang printed after the address.
+    /// The name slang printed after the address. For messages only.
     pub name: String,
-    /// The node the link names, `None` if slang does not write the symbol into the file (a
-    /// built-in net type, the variable of a generate loop). See `Ast::unwritten_links`.
-    pub target: Option<NodeId>,
+    /// The node the link names, `None` if the file does not hold it (a built-in net type, the
+    /// variable of a generate loop, a symbol inside `connections`).
+    target: Option<NodeId>,
+}
+
+impl Link {
+    pub(crate) fn new(addr: u64, strict: bool, name: String) -> Self {
+        Link {
+            addr,
+            strict,
+            name,
+            target: None,
+        }
+    }
+
+    pub(crate) fn set_target(&mut self, target: Option<NodeId>) {
+        self.target = target;
+    }
+
+    pub(crate) fn is_unresolved(&self) -> bool {
+        self.target.is_none()
+    }
 }
 
 /// The value of a member of a node.
@@ -128,15 +151,67 @@ pub struct InstanceView<'a> {
 }
 
 impl Ast {
-    /// The node with this id.
+    /// The node with this id, for a mapping rule: a node of a kind the mapping refuses is
+    /// `EQV0101`, so a rule cannot read a refused construct by accident. This is the only
+    /// accessor a mapping uses to read a child.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` if the node is of a refused kind.
+    ///
+    /// # Panics
+    ///
+    /// If the id is not one of this arena.
+    pub fn node(&self, id: NodeId) -> Result<&Node, Diagnostic> {
+        let n = self.inspect(id);
+        if n.refused {
+            return Err(Diagnostic::new(
+                EQV0101,
+                format!(
+                    "slang construct `{}::{}` is not supported by the equivalence RTL mapping",
+                    n.context, n.kind
+                ),
+            ));
+        }
+        Ok(n)
+    }
+
+    /// The node with this id whatever its kind, for tests and dumps. A mapping rule uses
+    /// [`Ast::node`].
     ///
     /// # Panics
     ///
     /// If the id is not one of this arena.
     #[must_use]
     #[allow(clippy::indexing_slicing, reason = "ids come from this arena")]
-    pub fn node(&self, id: NodeId) -> &Node {
+    pub fn inspect(&self, id: NodeId) -> &Node {
         &self.nodes[id.index()]
+    }
+
+    /// The node a link names.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0105` if the file does not hold the symbol.
+    pub fn target(&self, link: &Link) -> Result<NodeId, Diagnostic> {
+        link.target.ok_or_else(|| {
+            Diagnostic::new(
+                EQV0105,
+                format!("the link to `{}` names no symbol of the file", link.name),
+            )
+        })
+    }
+
+    /// The child node under `key` of `parent`: `None` if the member is absent or is not a node.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` if the child is of a refused kind.
+    pub fn child(&self, parent: &Node, key: &str) -> Result<Option<&Node>, Diagnostic> {
+        match parent.get(key) {
+            Some(Value::Node(id)) => self.node(*id).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Every node in creation order.
@@ -148,7 +223,7 @@ impl Ast {
     /// The members of the root: the compilation units and the top instances.
     #[must_use]
     pub fn root_members(&self) -> Vec<NodeId> {
-        match self.node(self.root).get("members") {
+        match self.inspect(self.root).get("members") {
             Some(Value::List(items)) => items
                 .iter()
                 .filter_map(|v| match v {
@@ -165,12 +240,12 @@ impl Ast {
     pub fn top_instances(&self) -> Vec<InstanceView<'_>> {
         self.root_members()
             .into_iter()
-            .map(|id| self.node(id))
+            .map(|id| self.inspect(id))
             .filter(|n| n.context == "SymbolKind" && n.kind == "Instance")
             .map(|instance| InstanceView {
                 instance,
                 body: match instance.get("body") {
-                    Some(Value::Node(b)) => Some(self.node(*b)),
+                    Some(Value::Node(b)) => Some(self.inspect(*b)),
                     _ => None,
                 },
             })
@@ -229,7 +304,7 @@ impl Ast {
 
 fn collect_unwritten<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
     match v {
-        Value::Link(l) if l.target.is_none() => out.push(&l.name),
+        Value::Link(l) if l.is_unresolved() => out.push(&l.name),
         Value::List(items) => items.iter().for_each(|i| collect_unwritten(i, out)),
         Value::Obj(items) => items.iter().for_each(|(_, i)| collect_unwritten(i, out)),
         _ => {}

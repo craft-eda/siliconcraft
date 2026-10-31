@@ -14,6 +14,12 @@ pub const EQV0105: Code = Code::error("EQV0105");
 pub const EQV0106: Code = Code::error("EQV0106");
 /// A constant value of the slang AST JSON is not in the form slang prints.
 pub const EQV0107: Code = Code::error("EQV0107");
+/// The file holds a kind that the mapping refuses (a note).
+pub const EQV0108: Code = Code::note("EQV0108");
+/// The file holds a kind that the mapping reads and drops (a note).
+pub const EQV0109: Code = Code::note("EQV0109");
+/// The reader cannot start its thread.
+pub const EQV0110: Code = Code::error("EQV0110");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -58,11 +64,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0106,
         summary: "slang AST JSON nests too deep",
-        explanation: "The brackets and braces of the slang AST JSON nest deeper than the cap \
-                      of the reader (65536 levels, far above what a design of the supported \
-                      constructs writes). The reader counts the depth of the raw bytes before \
-                      it parses, so deep input cannot overflow the stack. The file is not the \
-                      output of slang's serializer. Severity: error.",
+        explanation: "The slang AST JSON nests deeper than the reader accepts: more than 8192 \
+                      levels of brackets and braces, or more than 64 levels of lists and plain \
+                      objects inside one node. The reader counts the depth of the raw bytes \
+                      before it parses, so deep input cannot overflow the stack. The file is \
+                      not the output of slang's serializer, or a design needs a larger cap. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0107,
@@ -72,5 +79,28 @@ pub const CODES: &[CodeInfo] = &[
                       integer, a sized literal such as `4'b10x1` with digits of its base, or a \
                       real number. The reader does not guess a value from text it does not \
                       know. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0108,
+        summary: "the file holds a construct the mapping refuses",
+        explanation: "The slang AST JSON holds a node of a kind, named by its slang enum and \
+                      value, that the equivalence RTL mapping refuses. The note gives the \
+                      first position and the count. The check refuses the design with EQV0101 \
+                      only if a mapping rule reads such a node. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0109,
+        summary: "the file holds a construct the mapping reads and drops",
+        explanation: "The slang AST JSON holds a node of a kind that the equivalence RTL \
+                      mapping reads and drops without meaning. The note gives the first \
+                      position and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0110,
+        summary: "cannot start the thread of the slang AST JSON reader",
+        explanation: "The reader parses on a thread with a stack for the deepest nesting it \
+                      accepts, and the system refused to start it, usually for lack of memory \
+                      or address space. Nothing was read. Free memory and run again. \
+                      Severity: error.",
     },
 ];

@@ -4,7 +4,6 @@
 pub mod ast;
 pub mod codes;
 pub mod constructs;
-pub mod driver;
 #[cfg(feature = "testing")]
 pub mod fuzz;
 pub mod json;

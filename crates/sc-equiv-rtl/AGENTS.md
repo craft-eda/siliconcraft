@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the own mapping rules into the equivalence model (`map/`), the construct table and the driver of the pinned slang binary. Codes `EQV0100` to `EQV0199`. The mapping is written from the IEEE 1800 text and the spec, never from Yosys output, the slang worker exchange or the Word IR.
+Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the own mapping rules into the equivalence model (`map/`), the construct table. Codes `EQV0100` to `EQV0199`. The mapping is written from the IEEE 1800 text and the spec, never from Yosys output, the slang worker exchange or the Word IR.
 
 ## Dependency rule
 
