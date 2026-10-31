@@ -45,9 +45,7 @@ use sc_kernel::Job;
 use sc_sat::BatSolver;
 
 use super::netlist::{TriShape, split_selectors, tri_shape};
-use super::seq::{
-    FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape,
-};
+use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,

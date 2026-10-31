@@ -43,8 +43,8 @@ pub use map::{
     map_design_with, map_seq, map_seq_cuts, map_seq_within, reg_name, write,
 };
 pub use matchlib::{
-    AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell, tie_output,
-    usable,
+    AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell,
+    tie_output, usable,
 };
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};

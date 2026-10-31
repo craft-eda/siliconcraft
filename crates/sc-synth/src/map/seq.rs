@@ -258,7 +258,7 @@ pub(crate) fn sync_fn_of(f: &Function) -> Option<SyncFn> {
             let want = bits >> r & 1 == 1;
             match state {
                 Some(s) => c.eval(pin, r >> s & 1 == 1) == want,
-                None => c.eval(&pin, false) == want && c.eval(&pin, true) == want,
+                None => c.eval(pin, false) == want && c.eval(pin, true) == want,
             }
         })
     };
@@ -437,9 +437,16 @@ pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
 
 enum Plan {
     /// A register and the flops whose asynchronous part fits it.
-    Dff { shapes: Vec<usize> },
-    Latch { shape: usize },
-    Gate { shape: usize, fold_test: bool },
+    Dff {
+        shapes: Vec<usize>,
+    },
+    Latch {
+        shape: usize,
+    },
+    Gate {
+        shape: usize,
+        fold_test: bool,
+    },
 }
 
 /// The level at which a pin that is driven by `l` sees an active control: a control is active
@@ -648,6 +655,10 @@ fn views(ir: &BitIr, info: &SeqInfo) -> Vec<View> {
 }
 
 /// A candidate build of one register on one flop.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what the build does with each control"
+)]
 #[derive(Clone, Debug)]
 struct Build {
     shape: usize,
@@ -665,7 +676,11 @@ struct Build {
 
 /// The build of the register `info` seen as `v` on flop `s`, by the ladder of the module
 /// documentation. The asynchronous part of `s` fits.
-#[allow(clippy::too_many_lines, reason = "one arm per rung of the ladder")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one arm per rung of the ladder; b, v, s, d, e, c, q, x are the builder, the view, the flop and the roles of the literals"
+)]
 fn build_dff(
     b: &mut Builder<'_>,
     info: &SeqInfo,
@@ -715,9 +730,7 @@ fn build_dff(
     let mut en_lit: Option<(Lit, Vec<(Lit, f64)>)> = None;
     let mut ctl_lit: Option<Lit> = None;
     let enable_in = v.en.is_some() && sf.en.is_some();
-    let ctl_pin = sf
-        .ctl
-        .filter(|c| v.ctl.is_some_and(|(_, k)| k == c.kind));
+    let ctl_pin = sf.ctl.filter(|c| v.ctl.is_some_and(|(_, k)| k == c.kind));
     // The enable out of the flop: a multiplexer in front of `d`.
     let take_enable_out = |b: &mut Builder<'_>,
                            out: &mut Build,
@@ -905,7 +918,11 @@ struct Pricer<'a> {
 
 impl Pricer<'_> {
     fn arrival(&self, l: Lit) -> f64 {
-        let d = self.depth.get(l.node().raw() as usize).copied().unwrap_or(0);
+        let d = self
+            .depth
+            .get(l.node().raw() as usize)
+            .copied()
+            .unwrap_or(0);
         f64::from(if d == u32::MAX { 0 } else { d }) * self.level_ps
     }
 
@@ -938,7 +955,11 @@ impl Pricer<'_> {
             let leaves: f64 = c.leaves().iter().map(|x| self.share(*x)).sum();
             best = best.min(cell + leaves);
         }
-        if best.is_finite() { best } else { self.cuts.flow(n) }
+        if best.is_finite() {
+            best
+        } else {
+            self.cuts.flow(n)
+        }
     }
 
     /// The area that `new` adds to the literals it is made of, shared by the registers that
@@ -1030,6 +1051,7 @@ pub fn map_seq_within(
 ///
 /// # Errors
 /// As [`map_seq_within`].
+#[allow(clippy::too_many_lines, reason = "the phases of the pass in order")]
 pub fn map_seq_cuts(
     ir: &mut BitIr,
     m: BModuleId,
@@ -1063,12 +1085,12 @@ pub fn map_seq_cuts(
             region,
             made,
         };
-        let res = match plan {
+        let bound = match plan {
             Plan::Dff { shapes: fit } => {
-                let vs = views(b.ir, &info);
+                let seen = views(b.ir, &info);
                 let mut builds = Vec::new();
                 for &i in fit {
-                    for v in &vs {
+                    for v in &seen {
                         builds.push(
                             build_dff(&mut b, &info, v, i, &shapes.flops[i], dl)
                                 .map_err(|d| vec![d])?,
@@ -1081,7 +1103,7 @@ pub fn map_seq_cuts(
             _ => Some(bind_one(&mut b, *seq, &info, plan, &shapes).map_err(|d| vec![d])?),
         };
         made = b.made;
-        if let Some(binding) = res {
+        if let Some(binding) = bound {
             if let Some(note) = latch_note(&info, plan, &shapes, &module, &name) {
                 map.notes.push(note);
             }
@@ -1181,10 +1203,10 @@ fn drop_losers(
 /// longest path of the module `crit` plus the setup time of its own data pin; then the
 /// smallest area among the builds whose data path (with that bound as the floor) is less than
 /// one level of logic longer than the shortest one. The estimate does not tell paths apart by
-/// less, so a flop is not changed for a setup time a few ps shorter. Ties go to the lower cell, then the earlier build. Returns the build and
-/// whether the delay decided.
+/// less, so a flop is not changed for a setup time a few ps shorter. Ties go to the lower cell,
+/// then the earlier build. Returns the build and whether the delay decided.
 fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> (usize, bool) {
-    let priced: Vec<(f64, f64, LibCellId)> = builds
+    let costs: Vec<(f64, f64, LibCellId)> = builds
         .iter()
         .map(|b| {
             let s = &sh.flops[b.shape];
@@ -1193,31 +1215,30 @@ fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> 
         .collect();
     let pick = |key: &dyn Fn(usize) -> (f64, f64)| -> usize {
         let mut best = 0;
-        for i in 1..priced.len() {
+        for i in 1..costs.len() {
             let (a, b) = (key(i), key(best));
-            let ord = a
-                .0
-                .total_cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(priced[i].2.cmp(&priced[best].2));
+            let ord =
+                a.0.total_cmp(&b.0)
+                    .then(a.1.total_cmp(&b.1))
+                    .then(costs[i].2.cmp(&costs[best].2));
             if ord.is_lt() {
                 best = i;
             }
         }
         best
     };
-    let by_area = pick(&|i| (priced[i].0, priced[i].1));
+    let by_area = pick(&|i| (costs[i].0, costs[i].1));
     let a = &builds[by_area];
     let bound = crit + sh.flops[a.shape].setup(sh.flops[a.shape].sync.d);
     // The fastest data path, and every build less than one level of logic slower than it. When
     // the build of the smallest area is within the bound, every build within it is as fast.
     let unit = pricer.level_ps.max(1.0);
-    let fastest = priced
+    let fastest = costs
         .iter()
         .map(|p| p.1.max(bound))
         .fold(f64::INFINITY, f64::min);
-    let slow = |i: usize| f64::from(u8::from(priced[i].1.max(bound) >= fastest + unit));
-    let by_delay = pick(&|i| (slow(i), priced[i].0));
+    let slow = |i: usize| f64::from(u8::from(costs[i].1.max(bound) >= fastest + unit));
+    let by_delay = pick(&|i| (slow(i), costs[i].0));
     (by_delay, by_delay != by_area)
 }
 
@@ -1530,9 +1551,12 @@ mod tests {
             );
         }
         // A scan multiplexer is no enable and no control.
-        let scan = table(vec![Pin(0), Pin(1), Pin(2)], |x| {
-            if x(2) { x(1) } else { x(0) }
-        });
+        let scan = table(
+            vec![Pin(0), Pin(1), Pin(2)],
+            |x| {
+                if x(2) { x(1) } else { x(0) }
+            },
+        );
         assert_eq!(sync_fn_of(&scan), None);
     }
 }

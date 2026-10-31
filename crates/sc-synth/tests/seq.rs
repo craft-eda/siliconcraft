@@ -234,7 +234,7 @@ fn make_dff(cfg: Cfg) -> Fix {
     make_dff_through(cfg, None)
 }
 
-/// As [`make_dff`]; with `through` net 1 (the data) or net 2 (the enable) is ANDed with the
+/// As [`make_dff`]; with `through` net 1 (the data) or net 2 (the enable) is the AND with the
 /// long path, so the register is on the longest path of the module. Such a fixture is mapped,
 /// not simulated.
 fn make_dff_through(cfg: Cfg, through: Option<usize>) -> Fix {
@@ -1464,7 +1464,9 @@ fn a_nearly_full_ir_is_refused_before_any_edit() {
     assert_eq!(errs.len(), 1);
     assert_eq!(*errs[0].code(), sc_bit::BIT0002);
     assert!(
-        errs[0].message.contains(&format!("up to {DFF_NODES} more nodes"))
+        errs[0]
+            .message
+            .contains(&format!("up to {DFF_NODES} more nodes"))
             && errs[0].message.contains(&format!("it has {count}")),
         "{}",
         errs[0].message
@@ -1575,7 +1577,8 @@ fn sync_reset_flop(en_first: bool) -> LibSet {
         if m.name != "sky130_fd_sc_hd__dfbbp_1" {
             return;
         }
-        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let pin =
+            |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
         let (d, e, r) = (pin("D"), pin("RESET_B"), pin("SET_B"));
         let vars = vec![FnVar::Pin(d), FnVar::Pin(e), FnVar::Pin(r), FnVar::State(0)];
         let mut bits = 0u64;
@@ -1691,7 +1694,11 @@ fn the_delay_of_the_data_path_decides_on_the_longest_path() {
     // plain flop and inside the flop with an enable pin).
     let pricey = edited(|m| {
         if m.name.contains("edfx") {
-            m.area_um2 = Some(if m.name.ends_with("edfxtp_1") { 40.0 } else { 45.0 });
+            m.area_um2 = Some(if m.name.ends_with("edfxtp_1") {
+                40.0
+            } else {
+                45.0
+            });
         }
     });
     let lib = mlib(&pricey, &[]);
@@ -1709,7 +1716,11 @@ fn the_delay_of_the_data_path_decides_on_the_longest_path() {
         if !m.name.contains("edfx") {
             return;
         }
-        m.area_um2 = Some(if m.name.ends_with("edfxtp_1") { 19.0 } else { 25.0 });
+        m.area_um2 = Some(if m.name.ends_with("edfxtp_1") {
+            19.0
+        } else {
+            25.0
+        });
         let de = m.pins.iter().position(|p| p.name == "DE").unwrap();
         for a in &mut m.arcs {
             if usize::from(a.to) == de {
@@ -1749,14 +1760,18 @@ fn the_builds_of_a_module_are_one_note() {
     assert_eq!(notes[0].severity(), Severity::Note);
     assert!(
         notes[0].message.contains("module top")
-            && notes[0].message.contains("enable on a pin 0, in the data 1")
-            && notes[0].message.contains("control on a pin 0, in the data 1"),
+            && notes[0]
+                .message
+                .contains("enable on a pin 0, in the data 1")
+            && notes[0]
+                .message
+                .contains("control on a pin 0, in the data 1"),
         "{}",
         notes[0].message
     );
     // A plain register has nothing to choose and no note.
     let (_, map) = check_dff(full(), PLAIN);
-    assert!(map.notes.is_empty());
+    assert_eq!(map.notes, []);
 }
 
 #[test]

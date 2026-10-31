@@ -51,6 +51,10 @@ pub struct ControlCounts {
 }
 
 /// What one usable flop of the library has, as the mapping reads it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per control a flop can have"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlopKind {
     /// An enable pin.
@@ -100,8 +104,11 @@ impl Carriers {
     /// A flop with synchronous controls of the kinds `reset` and `set` exists.
     fn sync(&self, (reset, set): (bool, bool)) -> bool {
         self.all
-            || self.flops.iter().any(|f| {
-                (f.sync_reset || f.sync_set) && (!reset || f.sync_reset) && (!set || f.sync_set)
+            || self.flops.iter().any(|f| match (reset, set) {
+                (true, true) => f.sync_reset && f.sync_set,
+                (true, false) => f.sync_reset,
+                (false, true) => f.sync_set,
+                (false, false) => f.sync_reset || f.sync_set,
             })
     }
 }
@@ -131,6 +138,10 @@ fn is_const(ir: &WordIr, v: ValueId) -> bool {
 }
 
 /// The step that `d` is for the register with output `q`, if any.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "select, true and false arm, data and register output"
+)]
 fn step(ir: &WordIr, d: ValueId, q: ValueId) -> Option<Step> {
     let op = ir.value_op(d);
     if ir.op_kind(op) != OpKind::Mux {
@@ -176,9 +187,7 @@ fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
         terms.push((args[2], true));
         at = 3;
     }
-    let mut reset = shape
-        .reset
-        .map(|kind| (args[at], true, args[at + 1], kind));
+    let mut reset = shape.reset.map(|kind| (args[at], true, args[at + 1], kind));
     // The asynchronous controls a flop needs for this register.
     let asynchronous = match reset {
         Some((_, _, v, ResetKind::Async)) => kinds(ir, v),
@@ -226,7 +235,13 @@ fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
 }
 
 /// A one-bit value that is `v` when `high` and `!v` otherwise.
-fn phase(ir: &mut WordIr, m: WModuleId, v: ValueId, high: bool, op: OpId) -> Result<ValueId, Diagnostic> {
+fn phase(
+    ir: &mut WordIr,
+    m: WModuleId,
+    v: ValueId,
+    high: bool,
+    op: OpId,
+) -> Result<ValueId, Diagnostic> {
     if high {
         return Ok(v);
     }

@@ -175,11 +175,14 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
     let _ = t.commit("map");
     verify(&db, &work, &seq);
     let notes = stats.notes.clone();
-    (db, sc_synth::Mapped {
+    (
+        db,
+        sc_synth::Mapped {
             stats,
             notes,
             builds: sc_synth::BuildCounts::default(),
-        })
+        },
+    )
 }
 
 /// The written netlist simulates like the Bit IR; so does the design read back from its

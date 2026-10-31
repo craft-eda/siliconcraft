@@ -42,7 +42,11 @@ fn table_at(t: &Table, value: impl Fn(TableVar) -> f64) -> f64 {
             .position(|w| x <= w[1])
             .unwrap_or(axis.len() - 2);
         let span = axis[i + 1] - axis[i];
-        let w = if span > 0.0 { (x - axis[i]) / span } else { 0.0 };
+        let w = if span > 0.0 {
+            (x - axis[i]) / span
+        } else {
+            0.0
+        };
         (i, i + 1, w)
     };
     let (r0, r1, w1) = seg(&t.index_1, value(v1));

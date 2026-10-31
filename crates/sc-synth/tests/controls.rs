@@ -7,7 +7,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
-    reason = "tests; c, e, q, x are the roles of the nets"
+    clippy::similar_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; c, e, q, x are the roles of the nets, and the counts are small"
 )]
 
 use std::sync::{Arc, OnceLock};
@@ -104,7 +106,10 @@ fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> Val
 }
 
 /// A register whose data `next(q)` may read its own output `q`.
-#[allow(clippy::too_many_arguments, reason = "one argument per part of a register")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per part of a register"
+)]
 fn fed_reg(
     ir: &mut WordIr,
     m: WModuleId,
@@ -184,7 +189,7 @@ fn take(ir: &WordIr) -> (WordIr, ControlCounts, Lowered) {
         .collect();
     assert!(errs.is_empty(), "{errs:#?}");
     let l = lower(&out, sky130(), match_lib(), &LowerOpts::default()).unwrap();
-    assert!(sc_bit::verify(&l.bit, &table).diags.is_empty());
+    assert_eq!(sc_bit::verify(&l.bit, &table).diags, []);
     let found = self_check(ir, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
     (out, counts, l)
@@ -352,8 +357,14 @@ fn a_reset_outside_the_holds_wins_over_the_enable() {
     assert!(kind == ResetKind::Sync && is_not(&out, sig, r) && val == five);
     assert_eq!((counts.resets, counts.resets_under_enable), (2, 0));
     // Bit 0 of the value is 0, bit 1 is 1: a reset and a set, on the reset signal.
-    assert_eq!(flop(&l, high, 0).sync_ctrl, Some((lit(&l, r), SetReset::Reset)));
-    assert_eq!(flop(&l, high, 1).sync_ctrl, Some((lit(&l, r), SetReset::Set)));
+    assert_eq!(
+        flop(&l, high, 0).sync_ctrl,
+        Some((lit(&l, r), SetReset::Reset))
+    );
+    assert_eq!(
+        flop(&l, high, 1).sync_ctrl,
+        Some((lit(&l, r), SetReset::Set))
+    );
     assert_eq!(flop(&l, high, 1).en, Some(lit(&l, e)));
 }
 
@@ -392,7 +403,10 @@ fn a_reset_inside_the_holds_acts_under_the_enable() {
     assert_eq!((s.d, s.en), (x, Some(e)));
     assert_eq!(s.reset, Some((ResetKind::SyncEn, r, zero)));
     let s = shape(&out, deeper);
-    assert_eq!((s.en, s.reset), (Some(e), Some((ResetKind::SyncEn, r, zero))));
+    assert_eq!(
+        (s.en, s.reset),
+        (Some(e), Some((ResetKind::SyncEn, r, zero)))
+    );
     assert_eq!(out.op_kind(out.value_op(s.d)), OpKind::Mux);
     let s = shape(&out, own);
     assert_eq!((s.d, s.en), (x, Some(e)));
@@ -452,7 +466,9 @@ fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
     let (c, x) = (input(&mut ir, m, "c", 1), input(&mut ir, m, "x", 1));
-    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| mux(ir, m, c, x, q));
+    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| {
+        mux(ir, m, c, x, q)
+    });
     output(&mut ir, m, "q", q);
     let (mut out, _) = take_controls(&ir, &Carriers::all()).unwrap();
     // The enable in the wrong phase: the register loads while c is 0.
@@ -472,9 +488,13 @@ fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
         .unwrap();
     let l = lower(&out, sky130(), match_lib(), &LowerOpts::default()).unwrap();
     let found = self_check(&ir, &l, 8, 7).unwrap();
-    assert!(!found.is_empty());
+    assert_ne!(found, []);
     assert_eq!(found[0].code().as_str(), "CHK0001");
-    assert!(found[0].message.contains("next state of q"), "{}", found[0].message);
+    assert!(
+        found[0].message.contains("next state of q"),
+        "{}",
+        found[0].message
+    );
 }
 
 /// `SplitMix64`.
@@ -546,7 +566,11 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
                     2 | 3 => (consts[1], d),
                     _ => (data[1], d),
                 };
-                d = if *flip { mux(ir, m, s, b, a) } else { mux(ir, m, s, a, b) };
+                d = if *flip {
+                    mux(ir, m, s, b, a)
+                } else {
+                    mux(ir, m, s, a, b)
+                };
             }
             d
         });
@@ -582,7 +606,9 @@ fn a_control_is_taken_only_where_a_flop_can_carry_it() {
         signal: a,
         value: zero,
     };
-    let held = fed_reg(&mut ir, m, "held", clk, 1, None, None, |ir, q| mux(ir, m, e, x, q));
+    let held = fed_reg(&mut ir, m, "held", clk, 1, None, None, |ir, q| {
+        mux(ir, m, e, x, q)
+    });
     let asy = fed_reg(&mut ir, m, "asy", clk, 1, None, Some(areset), |ir, q| {
         mux(ir, m, e, x, q)
     });

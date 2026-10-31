@@ -223,7 +223,14 @@ fn reg_checks() {
     // A reset under the enable needs the enable.
     let e = reg(&mut ir, clk, d, None, rs(ResetKind::SyncEn, rst, zero));
     assert_eq!(code(e), "WRD0122");
-    let r = reg(&mut ir, clk, d, Some(en), rs(ResetKind::SyncEn, rst, dyn_value)).unwrap();
+    let r = reg(
+        &mut ir,
+        clk,
+        d,
+        Some(en),
+        rs(ResetKind::SyncEn, rst, dyn_value),
+    )
+    .unwrap();
     assert_eq!(ir.op_attr(r)[0], 0b1011);
     assert_eq!(ir.op_args(r), [clk, d, en, rst, dyn_value]);
 }
@@ -281,7 +288,10 @@ fn set_reg_controls_keeps_the_op_and_checks_like_add_op() {
         }),
     );
     assert_eq!(code(e), "WRD0109");
-    assert_eq!(code(ir.set_reg_controls(ir.value_op(d), d, None, None)), "WRD0103");
+    assert_eq!(
+        code(ir.set_reg_controls(ir.value_op(d), d, None, None)),
+        "WRD0103"
+    );
     assert_eq!(ir.op_args(r), [clk, q, en, rst, zero]);
     assert_eq!(ir.op_attr(r)[0], 0b1011);
 }

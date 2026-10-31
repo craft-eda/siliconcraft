@@ -132,7 +132,11 @@ impl Cuts {
     /// consumer of a literal in the module, at least 1.
     #[must_use]
     pub fn fanout(&self, n: NodeId) -> u32 {
-        self.fanout.get(n.raw() as usize).copied().unwrap_or(1).max(1)
+        self.fanout
+            .get(n.raw() as usize)
+            .copied()
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// The nodes that have cuts, ascending.

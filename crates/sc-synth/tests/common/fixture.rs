@@ -125,7 +125,8 @@ pub fn libs_with_a_sync_reset_flop(en_first: bool) -> LibSet {
         if m.name != "sky130_fd_sc_hd__dfbbp_1" {
             continue;
         }
-        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let pin =
+            |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
         let (d, e, r) = (pin("D"), pin("RESET_B"), pin("SET_B"));
         let vars = vec![FnVar::Pin(d), FnVar::Pin(e), FnVar::Pin(r), FnVar::State(0)];
         let mut bits = 0u64;

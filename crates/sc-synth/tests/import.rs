@@ -1600,7 +1600,11 @@ fn a_flop_with_a_synchronous_reset_pin_reads_back_in_both_priorities() {
         let out = map_design(&ir, &lib, &set, &MapOpts::default(), &mut t)
             .unwrap_or_else(|d| panic!("{d:#?}"));
         let _ = t.commit("map");
-        assert_eq!(out.builds.sync_pin, 2, "en_first {en_first}: {:?}", out.builds);
+        assert_eq!(
+            out.builds.sync_pin, 2,
+            "en_first {en_first}: {:?}",
+            out.builds
+        );
         let snap = db.snapshot();
         check(&ir, &snap.design).unwrap_or_else(|d| panic!("en_first {en_first}: {d:#?}"));
         let d = &snap.design;

@@ -10,8 +10,8 @@ use sc_db::Column;
 
 use crate::bits::Bits;
 use crate::codes::{
-    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118, WRD0122,
-    WRD0119,
+    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
+    WRD0119, WRD0122,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
@@ -1146,9 +1146,7 @@ impl WordIr {
         reset: Option<crate::op::Reset>,
     ) -> Result<(), Diagnostic> {
         self.check_editable()?;
-        if op.raw() >= self.ops_alive.len()
-            || !self.is_alive(op)
-            || self.op_kind(op) != OpKind::Reg
+        if op.raw() >= self.ops_alive.len() || !self.is_alive(op) || self.op_kind(op) != OpKind::Reg
         {
             return Err(err(
                 WRD0103,
@@ -1164,7 +1162,10 @@ impl WordIr {
         if shape.results != [width] {
             return Err(err(
                 WRD0101,
-                format!("word.reg {op}: data has width {}, the register has width {width}", self.value_width(d)),
+                format!(
+                    "word.reg {op}: data has width {}, the register has width {width}",
+                    self.value_width(d)
+                ),
             ));
         }
         let Attr::Seq(flags, _) = shape.attr else {
@@ -1174,7 +1175,8 @@ impl WordIr {
         for a in &shape.args {
             self.args_value.push(a.raw());
         }
-        self.ops_args.set(op.raw(), [start, self.args_value.len() - start]);
+        self.ops_args
+            .set(op.raw(), [start, self.args_value.len() - start]);
         self.ops_attr.set(op.raw(), [flags, name]);
         Ok(())
     }
