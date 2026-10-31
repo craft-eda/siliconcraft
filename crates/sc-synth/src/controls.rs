@@ -13,6 +13,14 @@
 //!   inside them it acts only while the enable is 1 (`rst sync_en`), and no hold is taken
 //!   below it, because that hold would gate the reset too.
 //!
+//! A control is taken only where a usable flop of the library can carry it ([`Carriers`]): an
+//! enable when a flop has an enable pin and the asynchronous controls the register needs, a
+//! synchronous reset when a flop has a synchronous control of the kinds its value needs, or when
+//! the hold right below it is taken (the reset is then logic on the data of the flop, and the
+//! enable has a choice). A control that no flop can carry stays in the data, where the logic
+//! optimisation sees it; taken, it would come back as the same logic after the optimisation.
+//! [`Carriers::all`] takes every control, for tests of the rewrite.
+//!
 //! The peeling starts at the data of the register and stops at the first value that is none of
 //! these. A multiplexer whose arm is only part of the register (some bits of `q`) stays data.
 //! A register with an asynchronous reset takes holds but no synchronous reset (a register has
@@ -40,6 +48,73 @@ pub struct ControlCounts {
     pub resets_under_enable: u32,
     /// The bits of the registers that got an enable or a reset.
     pub bits: u64,
+}
+
+/// What one usable flop of the library has, as the mapping reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlopKind {
+    /// An enable pin.
+    pub enable: bool,
+    /// A synchronous reset pin.
+    pub sync_reset: bool,
+    /// A synchronous set pin.
+    pub sync_set: bool,
+    /// An asynchronous clear.
+    pub clear: bool,
+    /// An asynchronous preset.
+    pub preset: bool,
+}
+
+/// The controls the usable flops of a library can carry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carriers {
+    all: bool,
+    flops: Vec<FlopKind>,
+}
+
+impl Carriers {
+    /// Every control is taken, whatever the library.
+    #[must_use]
+    pub fn all() -> Carriers {
+        Carriers {
+            all: true,
+            flops: Vec::new(),
+        }
+    }
+
+    /// The controls that `flops` can carry.
+    #[must_use]
+    pub fn new(flops: Vec<FlopKind>) -> Carriers {
+        Carriers { all: false, flops }
+    }
+
+    /// A flop with an enable pin and the asynchronous controls `clear` and `preset` exists.
+    fn enable(&self, (clear, preset): (bool, bool)) -> bool {
+        self.all
+            || self
+                .flops
+                .iter()
+                .any(|f| f.enable && (!clear || f.clear) && (!preset || f.preset))
+    }
+
+    /// A flop with synchronous controls of the kinds `reset` and `set` exists.
+    fn sync(&self, (reset, set): (bool, bool)) -> bool {
+        self.all
+            || self.flops.iter().any(|f| {
+                (f.sync_reset || f.sync_set) && (!reset || f.sync_reset) && (!set || f.sync_set)
+            })
+    }
+}
+
+/// Whether the constant `v` has a 0 bit and a 1 bit.
+fn kinds(ir: &WordIr, v: ValueId) -> (bool, bool) {
+    let op = ir.value_op(v);
+    if ir.op_kind(op) != OpKind::Const {
+        return (true, true);
+    }
+    let b = ir.const_bits(op);
+    let w = ir.value_width(v);
+    ((0..w).any(|i| !b.bit(i)), (0..w).any(|i| b.bit(i)))
 }
 
 /// One step of the peeling.
@@ -91,7 +166,7 @@ struct Plan {
     taken_reset: bool,
 }
 
-fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
+fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
     let shape = ir.reg_shape(op)?;
     let args = ir.op_args(op);
     let q = ValueId::new(ir.op_results(op).start);
@@ -104,19 +179,31 @@ fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
     let mut reset = shape
         .reset
         .map(|kind| (args[at], true, args[at + 1], kind));
+    // The asynchronous controls a flop needs for this register.
+    let asynchronous = match reset {
+        Some((_, _, v, ResetKind::Async)) => kinds(ir, v),
+        _ => (false, false),
+    };
+    let hold_ok = carriers.enable(asynchronous);
     let mut d = args[1];
     let (mut holds, mut taken_reset) = (0, false);
     while let Some(s) = step(ir, d, q) {
         match s {
             // A hold below a reset under the enable would gate that reset too.
             Step::Hold(sel, take, x)
-                if !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) =>
+                if hold_ok && !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) =>
             {
                 terms.push((sel, take));
                 holds += 1;
                 d = x;
             }
-            Step::Reset(sel, active, c, x) if reset.is_none() => {
+            Step::Reset(sel, active, c, x)
+                if reset.is_none()
+                    && (carriers.sync(kinds(ir, c))
+                        || (terms.is_empty()
+                            && hold_ok
+                            && matches!(step(ir, x, q), Some(Step::Hold(..))))) =>
+            {
                 let kind = if terms.is_empty() {
                     ResetKind::Sync
                 } else {
@@ -156,12 +243,15 @@ fn phase(ir: &mut WordIr, m: WModuleId, v: ValueId, high: bool, op: OpId) -> Res
 }
 
 /// Makes the hold multiplexers and the synchronous reset branches of every register its
-/// controls, as the module documentation says. Returns the new Word IR and the counts.
+/// controls where `carriers` can carry them, as the module documentation says. Returns the new Word IR and the counts.
 ///
 /// # Errors
 /// A diagnostic of the Word IR builder, which would be a fault of this pass: an input that
 /// the verifier accepts gives none.
-pub fn take_controls(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnostic> {
+pub fn take_controls(
+    word: &WordIr,
+    carriers: &Carriers,
+) -> Result<(WordIr, ControlCounts), Diagnostic> {
     let mut ir = word.clone();
     let mut counts = ControlCounts::default();
     for m in word.modules() {
@@ -174,7 +264,9 @@ pub fn take_controls(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnosti
             .filter(|o| word.op_kind(*o) == OpKind::Reg)
             .collect();
         for op in regs {
-            let Some(p) = plan(&ir, op) else { continue };
+            let Some(p) = plan(&ir, op, carriers) else {
+                continue;
+            };
             let mut ens = Vec::with_capacity(p.terms.len());
             for (sel, take) in &p.terms {
                 ens.push(phase(&mut ir, m, *sel, *take, op)?);

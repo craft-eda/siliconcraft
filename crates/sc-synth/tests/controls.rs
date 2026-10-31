@@ -17,7 +17,10 @@ use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
-use sc_synth::{ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, lower, take_controls};
+use sc_synth::{
+    Carriers, ControlCounts, DontUse, FlopKind, LowerOpts, Lowered, MatchLib, carriers, lower,
+    take_controls,
+};
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr, verify,
 };
@@ -172,7 +175,7 @@ fn is_and(ir: &WordIr, v: ValueId, want: &[ValueId]) -> bool {
 /// the pass.
 fn take(ir: &WordIr) -> (WordIr, ControlCounts, Lowered) {
     let table = regions();
-    let (out, counts) = take_controls(ir).unwrap();
+    let (out, counts) = take_controls(ir, &Carriers::all()).unwrap();
     let report = verify(&out, &table, &VerifyOptions::structural(1000));
     let errs: Vec<_> = report
         .diags
@@ -451,7 +454,7 @@ fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
     let (c, x) = (input(&mut ir, m, "c", 1), input(&mut ir, m, "x", 1));
     let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| mux(ir, m, c, x, q));
     output(&mut ir, m, "q", q);
-    let (mut out, _) = take_controls(&ir).unwrap();
+    let (mut out, _) = take_controls(&ir, &Carriers::all()).unwrap();
     // The enable in the wrong phase: the register loads while c is 0.
     let op = out.value_op(q);
     let not = out
@@ -557,4 +560,81 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
     assert!(total.holds > 100, "{total:?}");
     assert!(total.resets > 20, "{total:?}");
     assert!(total.resets_under_enable > 20, "{total:?}");
+}
+
+#[test]
+fn a_control_is_taken_only_where_a_flop_can_carry_it() {
+    // sky130 has a flop with an enable pin and no asynchronous control, and no flop with an
+    // enable and an asynchronous reset or with a synchronous control.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (a, r, e, x) = (
+        input(&mut ir, m, "a", 1),
+        input(&mut ir, m, "r", 1),
+        input(&mut ir, m, "e", 1),
+        input(&mut ir, m, "x", 1),
+    );
+    let zero = konst(&mut ir, m, 1, 0);
+    let one = konst(&mut ir, m, 1, 1);
+    let areset = Reset {
+        kind: ResetKind::Async,
+        signal: a,
+        value: zero,
+    };
+    let held = fed_reg(&mut ir, m, "held", clk, 1, None, None, |ir, q| mux(ir, m, e, x, q));
+    let asy = fed_reg(&mut ir, m, "asy", clk, 1, None, Some(areset), |ir, q| {
+        mux(ir, m, e, x, q)
+    });
+    // The reset over a hold is taken, so the hold below it is reachable.
+    let over = fed_reg(&mut ir, m, "over", clk, 1, None, None, |ir, q| {
+        let hold = mux(ir, m, e, x, q);
+        mux(ir, m, r, zero, hold)
+    });
+    // A reset alone, and a reset under the enable, stay data; the hold above is taken.
+    let alone = fed_reg(&mut ir, m, "alone", clk, 1, None, None, |ir, _| {
+        mux(ir, m, r, zero, x)
+    });
+    let under = fed_reg(&mut ir, m, "under", clk, 1, None, None, |ir, q| {
+        let load = mux(ir, m, r, zero, x);
+        mux(ir, m, e, load, q)
+    });
+    let set = fed_reg(&mut ir, m, "set", clk, 1, None, None, |ir, _| {
+        mux(ir, m, r, one, x)
+    });
+    for (n, v) in [
+        ("held", held),
+        ("asy", asy),
+        ("over", over),
+        ("alone", alone),
+        ("under", under),
+        ("set", set),
+    ] {
+        output(&mut ir, m, n, v);
+    }
+    let sky = carriers(match_lib());
+    let (out, counts) = take_controls(&ir, &sky).unwrap();
+    assert_eq!(shape(&out, held).en, Some(e));
+    assert!(shape(&out, asy).en.is_none());
+    let s = shape(&out, over);
+    assert_eq!((s.d, s.en), (x, Some(e)));
+    assert_eq!(s.reset, Some((ResetKind::Sync, r, zero)));
+    let s = shape(&out, alone);
+    assert!(s.en.is_none() && s.reset.is_none());
+    let s = shape(&out, under);
+    assert_eq!(s.en, Some(e));
+    assert!(s.reset.is_none());
+    assert_eq!((counts.registers, counts.resets), (3, 1));
+    // A library with a flop that has a synchronous reset takes the resets too, and a set needs
+    // a flop with a set.
+    let with_reset = Carriers::new(vec![FlopKind {
+        enable: true,
+        sync_reset: true,
+        ..FlopKind::default()
+    }]);
+    let (out, _) = take_controls(&ir, &with_reset).unwrap();
+    assert_eq!(shape(&out, alone).reset, Some((ResetKind::Sync, r, zero)));
+    assert_eq!(shape(&out, under).reset, Some((ResetKind::SyncEn, r, zero)));
+    assert!(shape(&out, asy).en.is_none());
+    assert!(shape(&out, set).reset.is_none());
 }

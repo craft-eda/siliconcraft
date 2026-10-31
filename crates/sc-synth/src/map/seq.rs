@@ -415,6 +415,24 @@ pub(crate) fn gate_shape(c: &SeqCell) -> Option<GateShape> {
     })
 }
 
+/// The controls the usable flops of `lib` can carry, for `take_controls`.
+#[must_use]
+pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
+    crate::controls::Carriers::new(
+        lib.flops()
+            .iter()
+            .filter_map(flop_shape)
+            .map(|s| crate::controls::FlopKind {
+                enable: s.sync.en.is_some(),
+                sync_reset: s.sync.ctl.is_some_and(|c| c.kind == SetReset::Reset),
+                sync_set: s.sync.ctl.is_some_and(|c| c.kind == SetReset::Set),
+                clear: s.clear.is_some(),
+                preset: s.preset.is_some(),
+            })
+            .collect(),
+    )
+}
+
 // ---- the plan --------------------------------------------------------------------------------
 
 enum Plan {

@@ -14,7 +14,9 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check;
-use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower, take_controls};
+use sc_synth::{
+    DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, carriers, lower, take_controls,
+};
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -220,7 +222,7 @@ command = "synth.lower"
         };
         // The hold multiplexers and synchronous resets become register controls on a copy;
         // the self-check below compares the Bit IR with the Word IR before that step.
-        let (controlled, controls) = take_controls(word)?;
+        let (controlled, controls) = take_controls(word, &carriers(&lib))?;
         let lowered = match lower(&controlled, libs, &lib, &LowerOpts { datapath }) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
