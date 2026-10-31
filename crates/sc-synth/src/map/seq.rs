@@ -593,8 +593,9 @@ struct View {
     first: Option<Lit>,
 }
 
-/// The views of a register: its controls as they are, and, when its synchronous control is
-/// `x & en`, the control `x` under the enable.
+/// The views of a register: when its synchronous control is `x & en`, the control `x` under
+/// the enable first, then its controls as they are. Two views that give the same build tie,
+/// and the first one wins.
 fn views(ir: &BitIr, info: &SeqInfo) -> Vec<View> {
     let base = View {
         d: info.data,
@@ -603,7 +604,7 @@ fn views(ir: &BitIr, info: &SeqInfo) -> Vec<View> {
         en_first: false,
         first: info.sync_ctrl.map(|c| c.0),
     };
-    let mut out = vec![base];
+    let mut out = Vec::with_capacity(2);
     if let (Some(e), Some((s, kind))) = (info.en, info.sync_ctrl)
         && !s.is_compl()
         && ir.node_kind(s.node()) == NodeKind::And
@@ -624,6 +625,7 @@ fn views(ir: &BitIr, info: &SeqInfo) -> Vec<View> {
             });
         }
     }
+    out.push(base);
     out
 }
 
@@ -1189,10 +1191,8 @@ fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> 
     let by_area = pick(&|i| (priced[i].0, priced[i].1));
     let a = &builds[by_area];
     let bound = crit + sh.flops[a.shape].setup(sh.flops[a.shape].sync.d);
-    if priced[by_area].1 <= bound {
-        return (by_area, false);
-    }
-    // The fastest data path, and every build less than one level of logic slower than it.
+    // The fastest data path, and every build less than one level of logic slower than it. When
+    // the build of the smallest area is within the bound, every build within it is as fast.
     let unit = pricer.level_ps.max(1.0);
     let fastest = priced
         .iter()
@@ -1390,6 +1390,54 @@ mod tests {
         );
         // The sum does not wrap.
         assert!(reserve(u32::MAX, &plans, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn shared_logic_is_charged_once_over_its_registers() {
+        use std::sync::Arc;
+        let dir = sc_io::testdata::sky130_hd();
+        let file = |p: &std::path::Path| sc_libbuild::SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = sc_libbuild::LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let lib = sc_db::LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
+        };
+        let set = sc_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
+        let ml = MatchLib::new(&set, &crate::DontUse::none()).unwrap();
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let e = ir.add_input(m, "e", 0).unwrap();
+        let r = ir.add_input(m, "r", 0).unwrap();
+        let o = ir.and(m, e.not(), r.not(), None).unwrap().not();
+        ir.add_output(m, "o", 0, o).unwrap();
+        let cuts = enumerate_priced(&ir, m, 6, 8, &ml);
+        let mut pricer = Pricer {
+            lib: &ml,
+            cuts: &cuts,
+            matcher: CutMatcher::new(),
+            depth: depths(&ir, m, &cuts),
+            level_ps: 1.0,
+            uses: BTreeMap::new(),
+        };
+        let one = pricer.marginal(o, &[e, r]);
+        assert!(one > 0.0, "{one}");
+        pricer.uses.insert(o.node(), 32);
+        let shared = pricer.marginal(o, &[e, r]);
+        assert!((shared * 32.0 - one).abs() < 1e-9, "{one} {shared}");
     }
 
     fn table(vars: Vec<FnVar>, f: impl Fn(&dyn Fn(usize) -> bool) -> bool) -> Function {

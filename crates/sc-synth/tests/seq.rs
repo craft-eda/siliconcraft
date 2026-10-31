@@ -1758,3 +1758,25 @@ fn the_builds_of_a_module_are_one_note() {
     let (_, map) = check_dff(full(), PLAIN);
     assert!(map.notes.is_empty());
 }
+
+#[test]
+fn the_area_of_a_multiplexer_counts_its_phase() {
+    // Without `mux2_*` the only multiplexer cell has an inverted output, so the multiplexer in
+    // front of a plain flop costs that cell and an inverter, or three NAND2 (an inverter on the
+    // select is shared with the other phase). The flop with an enable pin at 11 um2 more than the
+    // plain flop costs less than either and more than the inverting cell alone.
+    let mid = edited(|m| {
+        if m.name.ends_with("edfxtp_1") {
+            m.area_um2 = Some(area_of("dfxtp_1") + 11.0);
+        }
+    });
+    let lib = mlib(&mid, &["*__mux2_*", "*__edfxbp*"]);
+    let (mux2i, nand2) = (area_of("mux2i_1"), area_of("nand2_1"));
+    assert!(mux2i < 11.0 && 3.0 * nand2 > 11.0, "{mux2i} {nand2}");
+    let en = Cfg {
+        en: Some(false),
+        ..PLAIN
+    };
+    let (f, map) = check_dff(&lib, en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
+}
