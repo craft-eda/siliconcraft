@@ -1219,3 +1219,55 @@ fn matches_all_at_five_and_six_inputs_is_right() {
         assert_eq!(keys.len(), n, "no repeated wiring");
     }
 }
+
+/// #659: a node of a low ID whose second fanin reads its first fanin (`n = x & !y`,
+/// `y = x & c`, `x` and `y` made after `n`, as the splices of the logic optimisation make
+/// them). The cover visits the nodes fanins first whatever the IDs; a node visited before its
+/// fanin found that fanin not implementable and the cover failed with `SYN0405`.
+#[test]
+fn a_fanin_that_reads_the_other_fanin_is_covered() {
+    for variant in 0..3 {
+        let (ir, m) = small(|ir, m, [a, b, c]| {
+            let n = ir.and(m, a, b, None).unwrap();
+            let x = ir.and(m, a, c, None).unwrap();
+            let y = ir.and(m, x, c, None).unwrap();
+            let (l0, l1) = match variant {
+                0 => (x, y.not()),
+                1 => (x.not(), y),
+                _ => (x, y),
+            };
+            // `set_fanin` keeps the fanins sorted: the second one first leaves the leaf `a` at
+            // index 0 for the next call, which replaces it.
+            ir.set_fanin(n.node(), 1, l1).unwrap();
+            ir.set_fanin(n.node(), 0, l0).unwrap();
+            vec![n]
+        });
+        // One cut of at most two leaves per node: `n` has only the cut of its fanins, `y` only
+        // the cut `{x, c}`.
+        let lib = sky_lib();
+        let cuts = enumerate_priced(&ir, m, 2, 1, lib);
+        let c = cover(&ir, m, &cuts, lib).unwrap_or_else(|d| panic!("variant {variant}: {d:#?}"));
+        assert!(equivalent(&ir, m, &c, sky130()), "variant {variant}");
+    }
+}
+
+#[test]
+fn two_input_andnot_and_xnor_are_covered_with_the_reference_dont_use() {
+    // #659: the `dont_use` of the reference flow keeps the lpflow and probe cells out.
+    let d = DontUse::new(&[
+        "sky130_fd_sc_hd__lpflow_*".to_owned(),
+        "sky130_fd_sc_hd__probe*".to_owned(),
+    ])
+    .unwrap();
+    let lib = MatchLib::new(sky130(), &d).unwrap();
+    let (ir, m) = small(|ir, m, [a, b, _]| {
+        let xnor = ir.xor(m, a, b.not(), None).unwrap();
+        vec![
+            ir.and(m, a, b.not(), None).unwrap(),
+            ir.and(m, a.not(), b, None).unwrap(),
+            xnor,
+        ]
+    });
+    let c = run(&ir, m, &lib);
+    assert!(equivalent(&ir, m, &c, sky130()));
+}

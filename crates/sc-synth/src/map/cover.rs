@@ -669,19 +669,26 @@ fn topological(ir: &BitIr, m: BModuleId, cuts: &Cuts) -> Vec<u32> {
         if !logic(root) || state[root.raw() as usize] != 0 {
             continue;
         }
-        let mut stack = vec![root];
+        // A node is marked when it is entered, not when it is pushed: a fanin that another
+        // fanin of the same node reads must come out first, so the fanins are taken one at a
+        // time (`next` is the fanin to look at) and a node is emitted after all of them.
+        let mut stack = vec![(root, 0usize)];
         state[root.raw() as usize] = 1;
-        while let Some(&n) = stack.last() {
-            let mut pending = false;
-            for f in ir.fanins(n) {
-                let c = f.node();
+        while let Some(&mut (n, ref mut next)) = stack.last_mut() {
+            let fanins = ir.fanins(n);
+            let mut entered = None;
+            while *next < fanins.len() {
+                let c = fanins[*next].node();
+                *next += 1;
                 if logic(c) && state[c.raw() as usize] == 0 {
-                    state[c.raw() as usize] = 1;
-                    stack.push(c);
-                    pending = true;
+                    entered = Some(c);
+                    break;
                 }
             }
-            if !pending {
+            if let Some(c) = entered {
+                state[c.raw() as usize] = 1;
+                stack.push((c, 0));
+            } else {
                 stack.pop();
                 state[n.raw() as usize] = 2;
                 order.push(n.raw());
