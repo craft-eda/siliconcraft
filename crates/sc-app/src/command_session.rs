@@ -565,6 +565,7 @@ fn execute(
                 Ok(CommandReport {
                     output: result.output.unwrap_or(serde_json::Value::Null),
                     diagnostics: result.diagnostics,
+                    metrics: result.metrics,
                 })
             }
             Err(InteractiveAdmissionError::Diagnostic(error)) => Err(*error),
@@ -588,6 +589,7 @@ fn execute(
             data: result.unwrap_or_else(|error| CommandReport {
                 output: serde_json::Value::Null,
                 diagnostics: vec![error],
+                metrics: Vec::new(),
             }),
         },
     }
@@ -793,7 +795,7 @@ mod layout_tests {
             &mut client,
             1,
             "hello",
-            serde_json::json!({"version":{"major":1,"minor":3}}),
+            serde_json::json!({"version":{"major":1,"minor":4}}),
         );
         assert!(receive(&mut client).get("result").is_some());
         let connected = budget.available_bytes();

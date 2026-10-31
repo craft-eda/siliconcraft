@@ -787,7 +787,7 @@ mod tests {
                 proxy.input.as_mut().unwrap(),
                 1,
                 "hello",
-                &json!({"version":{"major":1,"minor":3}}),
+                &json!({"version":{"major":1,"minor":4}}),
             );
             assert_eq!(receive(&mut proxy.output).request_id, 1);
             send(
@@ -897,7 +897,7 @@ mod tests {
                 &mut socket,
                 1,
                 "hello",
-                &json!({"version":{"major":1,"minor":3}}),
+                &json!({"version":{"major":1,"minor":4}}),
             );
             assert_eq!(receive(&mut socket).request_id, 1);
             send(&mut socket, 2, "acquire_latest", &json!({}));

@@ -348,9 +348,11 @@ impl ResponseDecoder {
                     .unwrap_or(&self.budget);
                 self.credit = Some(budget.reserve(allowance)?);
                 if raw {
-                    // RawValue skips report/schema nodes. Only field text is decoded:
-                    // <=2P parser scratch growth + P owned field + <=2P error formatting.
-                    // The fixed reserve covers response-vector and serde error bookkeeping.
+                    // RawValue skips output/schema nodes. Metric type errors are
+                    // fixed; unknown-field text uses Display, never Debug.
+                    // Metric parser growth overlaps <=3P before an error exists;
+                    // settled scratch <=2P plus error growth/boxing <=3P fits 5P.
+                    // The fixed reserve covers grammar and error/vector bookkeeping.
                     let scratch = if observation {
                         observation_scratch_bytes(header.payload_bytes)?
                     } else {
@@ -1191,7 +1193,7 @@ mod raw_owner_tests {
                 }),
             )
             .unwrap();
-        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":vec![true; 10_000],"diagnostics":[]}}}})).unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":vec![true; 10_000],"diagnostics":[],"metrics":[{"step":"s","seq":0,"iter":1,"name":"m","value":0.0}]}}}})).unwrap();
         let bytes = crate::frame::encode_frame(
             &Frame {
                 kind: FrameKind::Json,
@@ -1216,6 +1218,10 @@ mod raw_owner_tests {
         drop(reply);
         assert!(budget.used() > payload.len() as u64);
         assert!(held.raw_report().contains("true,true"));
+        assert_eq!(
+            held.raw_metrics(),
+            Some(r#"[{"step":"s","seq":0,"iter":1,"name":"m","value":0.0}]"#)
+        );
         drop(held);
         assert_eq!(budget.used(), 0);
         eprintln!(

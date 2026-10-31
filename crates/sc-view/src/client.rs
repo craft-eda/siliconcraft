@@ -1927,7 +1927,7 @@ mod tests {
             };
             let credit = client.budget.reserve(4096).unwrap();
             let reply = if index == 4 {
-                let bytes = serde_json::to_vec(&serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[]}}})).unwrap();
+                let bytes = serde_json::to_vec(&serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}})).unwrap();
                 let len = bytes.len();
                 ViewReply::Command(ReplyHandle::new(
                     crate::response::RawCommandResponse::from_frame(
@@ -3132,7 +3132,7 @@ mod worker_tests {
                 respond(
                     &mut peer,
                     command.0,
-                    &serde_json::json!({"key":b.key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[]}}}),
+                    &serde_json::json!({"key":b.key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
                 );
                 let ViewReply::Command(terminal) = completed(&mut client, command) else {
                     panic!("lost held engine terminal")
@@ -3410,7 +3410,7 @@ mod worker_tests {
         respond(
             &mut peer,
             command.0,
-            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[]}}}),
+            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
         );
         let terminal = loop {
             let mut terminal = None;
@@ -3520,7 +3520,7 @@ mod worker_tests {
         respond(
             &mut peer,
             command.0,
-            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[]}}}),
+            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}}),
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let terminal = loop {

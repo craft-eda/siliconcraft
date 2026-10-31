@@ -18,8 +18,9 @@ is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
 sample separately chooses the illustrative layout and reports. Connected
 inspection has actual geometry, properties, paged hierarchy, name search and
 bounded net endpoint inspection with logical connections.
-Timing, metrics and routed geometry remain unavailable in
-that mode. The connected Console runs discovered registry lines, help and commands.
+Timing and Metrics panels and routed geometry remain unavailable in
+that mode. The connected Console runs discovered registry lines, help and commands,
+including the final canonical metrics in its latest raw command report.
 The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
 
@@ -242,8 +243,12 @@ Protocol refusals remain Console results. Engine terminals retain operation and
 request identity through later display changes. They do not install geometry:
 pause and resume use the same status/acquire/stage/promote path as external work.
 The incumbent scrolling output and centered editor retain only the latest result.
-History, undo/redo, knob controls, full generated CLI examples, remote sessions,
-timing and metrics remain unavailable.
+Available terminal reports include the completed operation's canonical metric
+rows, including rejected outcomes. Their returned key describes actual Session
+authority, not a claim that every row measured accepted geometry. An unavailable
+report is explicit and distinct from an empty metrics array. Live metric
+observations, the connected Metrics panel, history, undo/redo, knob controls,
+full generated CLI examples, remote sessions and connected timing remain unavailable.
 
 ### Current activity and diagnostic receipts
 

@@ -27,4 +27,4 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 - Do not add a default in the CLI that the command does not publish. A value not given stays absent.
 - Assert exit codes as well as output.
 - `serve` and `rpc-proxy` are builtin process entry points. Publication and discovery stay in `sc-app`; wire relay and remote process transport stay in `sc-view`. Protocol bytes use stdout and registered diagnostics use stderr. Flow-only options are refused. `serve` joins and cleans up on SIGINT, SIGTERM or SIGHUP.
-- Local command services advertise application protocol 1.3 and admitted observations; fixed framing stays 1.0. Executable/client tests use matching builds and own their exact temporary service children. Observation traffic does not consume an inspection lease or replace a command terminal.
+- Local command services advertise application protocol 1.4, final command metrics and admitted observations; fixed framing stays 1.0. Executable/client tests use matching builds and own their exact temporary service children. Observation traffic does not consume an inspection lease or replace a command terminal.

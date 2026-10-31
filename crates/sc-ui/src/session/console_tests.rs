@@ -133,7 +133,7 @@ fn console_checkpoint_query_and_mutation_use_real_server() {
         assert_eq!(result.outcome, sc_view::response::CommandOutcome::Accepted);
         assert_eq!(
             result.raw_report(),
-            "{\"availability\":\"available\",\"data\":{\"output\":{\"epoch\":0,\"modules\":1,\"insts\":20,\"nets\":26,\"pins\":132},\"diagnostics\":[]}}"
+            "{\"availability\":\"available\",\"data\":{\"output\":{\"epoch\":0,\"modules\":1,\"insts\":20,\"nets\":26,\"pins\":132},\"diagnostics\":[],\"metrics\":[]}}"
         );
         run(&mut session, "place.global --init center");
         wait(&mut session, &workers, terminal);

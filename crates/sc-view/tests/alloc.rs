@@ -4,6 +4,56 @@ use sc_view::{error::ErrorKind, frame::FrameDecoder, limits::Limits, tile::decod
 #[global_allocator]
 static ALLOC: Counting = Counting::new();
 
+#[cfg(unix)]
+#[allow(clippy::unwrap_used, reason = "trusted allocation fixture setup")]
+fn measure_metric_refusal(
+    limits: &Limits,
+    request: &sc_view::request::Request,
+    metrics: &str,
+    label: &str,
+) {
+    use sc_view::{
+        RequestId,
+        client::ResponseDecoder,
+        frame::{Frame, FrameKind, encode_frame},
+    };
+    let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
+    assert!(payload.windows(2).any(|bytes| bytes == [0xc2, 0x85]));
+    assert!(!metrics.contains(r"\u0085"));
+    let payload_bytes = payload.len();
+    let wire = encode_frame(
+        &Frame {
+            kind: FrameKind::Json,
+            request_id: 2,
+            payload,
+        },
+        limits,
+    )
+    .unwrap();
+    let ((), measured) = sc_alloc_probe::measure_peak(|| {
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder.expect(RequestId(2), request).unwrap();
+        let Err(error) = decoder.feed(&wire) else {
+            panic!("{label}: accepted malformed metrics");
+        };
+        assert_eq!(error.kind, ErrorKind::InvalidParams);
+        assert_eq!(error.message, "invalid command metrics");
+        drop(error);
+        drop(decoder);
+    });
+    assert!(measured.valid, "{label}: {measured:?}");
+    assert_eq!(measured.live_bytes, 0, "{label}");
+    // Same existing payload/scratch bound, including decoder/error bookkeeping.
+    assert!(
+        measured.peak_bytes < payload_bytes * 6 + 4096,
+        "{label}: {measured:?}"
+    );
+    eprintln!(
+        "unicode metric {label} P={payload_bytes} peak={} live={}",
+        measured.peak_bytes, measured.live_bytes
+    );
+}
+
 // One test in this binary: allocation counters are global to the process.
 #[test]
 #[allow(
@@ -74,7 +124,7 @@ fn hostile_inputs_and_completed_batches_have_bounded_allocations() {
             epoch: 1,
             revision: 0,
         };
-        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"available","data":{"output":vec![true; 20_000],"diagnostics":[]}}}})).unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"available","data":{"output":vec![true; 20_000],"diagnostics":[],"metrics":[]}}}})).unwrap();
         let payload_bytes = payload.len();
         let wire = encode_frame(
             &Frame {
@@ -112,6 +162,149 @@ fn hostile_inputs_and_completed_batches_have_bounded_allocations() {
         eprintln!(
             "raw command array input={payload_bytes}, measured peak={}, final live={}",
             measured.peak_bytes, measured.live_bytes
+        );
+
+        for (label, metrics, valid) in [
+            (
+                "rows",
+                format!(
+                    "[{}]",
+                    std::iter::repeat_n(
+                        r#"{"step":"s","seq":0,"iter":7,"name":"m","value":0.0}"#,
+                        4096
+                    )
+                    .collect::<Vec<_>>()
+                    .join(",")
+                ),
+                true,
+            ),
+            (
+                "escaped",
+                format!(
+                    r#"[{{"step":"s","seq":0,"iter":null,"name":"{}","value":0.0}}]"#,
+                    r#"\u96ea\"\\\n"#.repeat(16_384)
+                ),
+                true,
+            ),
+            (
+                "unknown_field",
+                format!(r#"[{{"{}":0}}]"#, "x".repeat(262_144)),
+                false,
+            ),
+            (
+                "escaped_wrong_type",
+                format!(
+                    r#"[{{"step":"s","seq":"{}","iter":null,"name":"m","value":0.0}}]"#,
+                    r"\u96ea".repeat(16_384)
+                ),
+                false,
+            ),
+            (
+                "malformed",
+                format!(
+                    r#"[{{"step":"{}","seq":0,"iter":null,"name":"m","value":false}}]"#,
+                    r"\u96ea".repeat(16_384)
+                ),
+                false,
+            ),
+        ] {
+            let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
+            let payload_bytes = payload.len();
+            let wire = encode_frame(
+                &Frame {
+                    kind: FrameKind::Json,
+                    request_id: 2,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap();
+            let ((), measured) = sc_alloc_probe::measure_peak(|| {
+                let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+                decoder.expect(RequestId(2), &request).unwrap();
+                match decoder.feed(&wire) {
+                    Ok(responses) => {
+                        assert!(valid, "{label}");
+                        assert!(matches!(
+                            &responses[0].1,
+                            Ok(sc_view::client::ViewReply::Command(_))
+                        ));
+                        drop(responses);
+                    }
+                    Err(error) => {
+                        assert!(!valid, "{label}: {error:?}");
+                        assert_eq!(error.kind, ErrorKind::InvalidParams);
+                        assert_eq!(error.message, "invalid command metrics");
+                        drop(error);
+                    }
+                }
+                drop(decoder);
+            });
+            assert!(measured.valid, "{label}: {measured:?}");
+            assert_eq!(measured.live_bytes, 0, "{label}");
+            // Existing raw reservation: payload plus owner, and 5P+4096 scratch.
+            assert!(
+                measured.peak_bytes < payload_bytes * 6 + 4096,
+                "{label}: {measured:?}"
+            );
+            if label == "rows" {
+                assert!(
+                    measured.peak_bytes < payload_bytes + 16_384,
+                    "row tree: {measured:?}"
+                );
+            }
+            eprintln!("raw metrics {label} payload={payload_bytes} measured={measured:?}");
+        }
+
+        let mut sizes = std::collections::BTreeSet::new();
+        for bits in [10, 14, 18] {
+            for divisor in [2, 6] {
+                let boundary = (1_usize << bits) / divisor;
+                sizes.extend([boundary - 1, boundary, boundary + 1]);
+            }
+        }
+        for count in sizes {
+            let unicode = "\u{85}".repeat(count);
+            for prefix in [0, (1 << 15) + 1] {
+                let step = r"\u0061".repeat(prefix);
+                for copied in [false, true] {
+                    let bad = format!("\"{}{unicode}\"", if copied { r"\n" } else { "" });
+                    for field in ["seq", "iter", "value"] {
+                        let seq = if field == "seq" { bad.as_str() } else { "0" };
+                        let iter = if field == "iter" {
+                            bad.as_str()
+                        } else {
+                            "null"
+                        };
+                        let value = if field == "value" { bad.as_str() } else { "0" };
+                        let metrics = format!(
+                            r#"[{{"step":"{step}","seq":{seq},"iter":{iter},"name":"m","value":{value}}}]"#
+                        );
+                        let label = format!("{field} n={count} prefix={prefix} copied={copied}");
+                        measure_metric_refusal(&limits, &request, &metrics, &label);
+                    }
+                }
+                let metrics = format!(r#"[{{"step":"{step}","{unicode}":0}}]"#);
+                let label = format!("unknown-field n={count} prefix={prefix}");
+                measure_metric_refusal(&limits, &request, &metrics, &label);
+            }
+        }
+        let unicode = "\u{85}".repeat(131_073);
+        let step = r"\u0061".repeat((1 << 15) + 1);
+        measure_metric_refusal(
+            &limits,
+            &request,
+            &format!("\"{unicode}\""),
+            "array-string n=131073",
+        );
+        let metrics = format!(
+            r#"[{{"step":"{step}","seq":0,"iter":null,"name":"m","value":0}},"{unicode}"]"#
+        );
+        measure_metric_refusal(
+            &limits,
+            &request,
+            &metrics,
+            "row-string n=131073 prefix=32769",
         );
 
         let records=(1..=1024).map(|sequence| {

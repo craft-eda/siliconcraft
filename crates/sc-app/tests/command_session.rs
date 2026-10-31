@@ -118,6 +118,12 @@ impl Command<Ctx> for Held {
         }
         drop(state);
         ctx.env.job.check()?;
+        ctx.env.events.metric(None, "held.zero", -0.0);
+        for iter in 0..u32::try_from(params.bytes).unwrap() {
+            ctx.env
+                .events
+                .metric(Some(iter), "held.\"\\\n雪", f64::from(iter));
+        }
         let mut txn = ctx.db.begin();
         txn.add_module("command_module");
         let _ = txn.commit("held mutation");
@@ -159,6 +165,25 @@ fn reply(socket: &mut UnixStream, id: u64) -> Value {
     socket.read_exact(&mut bytes).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
+fn decoded_reply(
+    socket: &mut UnixStream,
+    decoder: &mut sc_view::client::ResponseDecoder,
+    id: u64,
+) -> sc_view::client::ViewReply {
+    let mut header = [0; HEADER_BYTES];
+    socket.read_exact(&mut header).unwrap();
+    let parsed = FrameHeader::decode(&header, &Limits::default()).unwrap();
+    assert_eq!(parsed.request_id, id);
+    assert_eq!(&header[4..8], &[1, 0, 0, 0]);
+    let mut wire = header.to_vec();
+    wire.resize(HEADER_BYTES + parsed.payload_bytes, 0);
+    socket.read_exact(&mut wire[HEADER_BYTES..]).unwrap();
+    let mut responses = decoder.feed(&wire).unwrap();
+    assert_eq!(responses.len(), 1);
+    let (request, response) = responses.pop().unwrap();
+    assert_eq!(request, sc_view::RequestId(id));
+    response.unwrap()
+}
 fn attach(run: &std::path::Path) -> (UnixStream, Value) {
     let mut socket = UnixStream::connect(run.join("session.sock")).unwrap();
     socket
@@ -168,7 +193,7 @@ fn attach(run: &std::path::Path) -> (UnixStream, Value) {
         &mut socket,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":3}}),
+        json!({"version":{"major":1,"minor":4}}),
     );
     let hello = reply(&mut socket, 1);
     assert_eq!(hello["result"]["status"]["readiness"], "ready");
@@ -350,6 +375,185 @@ fn actual_service_worker_pin_mismatch_warns_or_refuses_before_readiness() {
     }
 }
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one source-to-terminal witness covers read-only acceptance, recovery and source immutability"
+)]
+fn source_place_check_metrics_reach_raw_terminal_with_actual_authority() {
+    use sc_api::{
+        fact::{Fact, FactSet},
+        knob::Knobs,
+    };
+    use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+    use sc_view::{
+        client::{ResponseDecoder, ViewReply},
+        request::{CommandRequest, Hello, Request, Version},
+        response::{CommandOutcome, CommandRecovery, CommandReportAvailability},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let build = common::build();
+    let registry = Arc::new(sc_app::Registry::standard(&build).unwrap());
+    let mut ctx = Ctx::new(sc_db::Db::new());
+    for def in LibFitKnobs::defs()
+        .into_iter()
+        .chain(LibSyntheticKnobs::defs())
+    {
+        ctx.env.knobs.insert(def.name, def.default);
+    }
+    let source = sc_io::testdata::bookshelf_tiny();
+    let path = |extension: &str| source.join(format!("tiny.{extension}"));
+    registry
+        .command("io.read_bookshelf")
+        .unwrap()
+        .run_json(
+            &mut ctx,
+            json!({
+                "nodes":path("nodes"), "nets":path("nets"), "pl":path("pl"), "scl":path("scl"),
+                "wts":path("wts"), "sclib":directory.path().join("tiny.sclib")
+            }),
+        )
+        .unwrap();
+    let checkpoint = directory.path().join("input.sckpt");
+    sc_db::checkpoint::write(
+        &ctx.db,
+        sc_db::checkpoint::CheckpointHash::root(b"metrics"),
+        &sc_app::store::tool_version(&build, &sc_worker::Workers::default()),
+        FactSet::from_iter([Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]),
+        &checkpoint,
+    )
+    .unwrap();
+    let input = std::fs::read(&checkpoint).unwrap();
+    let run = directory.path().join("discovery");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (config, _) =
+        ServeConfig::resolve(sc_view::limits::LimitConfig::default(), Some(1), Some(1)).unwrap();
+    // No Work directory: this is the actual DesignReadOnly command path.
+    let (server, _) = serve_commands(
+        &checkpoint,
+        &run,
+        config,
+        registry,
+        common::opts(),
+        None,
+        Some(200),
+    )
+    .unwrap();
+    let mut socket = UnixStream::connect(run.join("session.sock")).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut decoder = ResponseDecoder::new(Limits::default()).unwrap();
+    decoder
+        .expect(
+            sc_view::RequestId(1),
+            &Request::Hello(Hello {
+                version: Version::CURRENT,
+            }),
+        )
+        .unwrap();
+    send(&mut socket, 1, "hello", json!({"version":Version::CURRENT}));
+    let ViewReply::Hello(hello) = decoded_reply(&mut socket, &mut decoder, 1) else {
+        panic!("expected hello")
+    };
+    let key = hello.status.key.unwrap();
+    drop(hello);
+    for (id, require, outcome, code, message) in [
+        (
+            2,
+            "report",
+            CommandOutcome::Accepted,
+            "PLC0107",
+            "placement not legal yet: orientation 1",
+        ),
+        (
+            3,
+            "legal",
+            CommandOutcome::Rejected,
+            "PLC0105",
+            "orientation: 1 found; first: a5 is FS, the row at y 2 is N",
+        ),
+    ] {
+        decoder
+            .expect(
+                sc_view::RequestId(id),
+                &Request::CommandRequest(CommandRequest {
+                    expected: key,
+                    registry_id: "place.check".into(),
+                    params: json!({"require":require}),
+                    knob_overrides: std::collections::BTreeMap::default(),
+                }),
+            )
+            .unwrap();
+        send(
+            &mut socket,
+            id,
+            "command_request",
+            json!({"expected":key,"registry_id":"place.check","params":{"require":require},"knob_overrides":{}}),
+        );
+        let ViewReply::Command(response) = decoded_reply(&mut socket, &mut decoder, id) else {
+            panic!("expected command")
+        };
+        assert_eq!(response.outcome, outcome);
+        assert_eq!(
+            response.recovery,
+            if require == "legal" {
+                CommandRecovery::Restored
+            } else {
+                CommandRecovery::NotNeeded
+            }
+        );
+        let expected_key = if require == "legal" {
+            sc_view::ViewKey {
+                epoch: key.epoch + 1,
+                ..key
+            }
+        } else {
+            key
+        };
+        assert_eq!(response.key, Some(expected_key));
+        assert_eq!(
+            response.readiness,
+            if require == "legal" {
+                sc_view::response::Readiness::RecoveryBaselinePending
+            } else {
+                sc_view::response::Readiness::Ready
+            }
+        );
+        let CommandReportAvailability::Available { data } = response.decode_report().unwrap()
+        else {
+            panic!("expected complete report")
+        };
+        // Source pin coordinates give per-net HPWL 10+4+4+4+6+10+4+11=53 DBU.
+        // tiny.scl has north rows; only a5 is FS. No other violations occur.
+        let step = format!("session_command.c{}", id - 1);
+        let expected = [
+            ("place.hpwl.dbu", 53.0), ("place.hpwl.um", 53.0),
+            ("place.violations.fixed_moved", 0.0), ("place.violations.outside_rows", 0.0),
+            ("place.violations.off_grid", 0.0), ("place.violations.overlap", 0.0),
+            ("place.violations.orientation", 1.0), ("place.violations.truncated", 0.0),
+        ].into_iter().enumerate().map(|(seq,(name,value))| json!({"step":step,"seq":seq,"iter":null,"name":name,"value":value})).collect::<Vec<_>>();
+        assert_eq!(
+            serde_json::to_value(&data.metrics).unwrap(),
+            json!(expected)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(response.raw_metrics().unwrap()).unwrap(),
+            json!(expected)
+        );
+        assert_eq!(data.diagnostics[0].code().as_str(), code);
+        assert_eq!(data.diagnostics[0].message, message);
+        if require == "report" {
+            assert_eq!(data.output["hpwl_dbu"], 53.0);
+        } else {
+            assert_eq!(data.output, Value::Null);
+        }
+    }
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), input);
+    drop(socket);
+    server.join().unwrap();
+}
+#[test]
 fn insufficient_fixed_receipt_refuses_service_startup() {
     let error = Fixture::try_new(Some(1)).err().unwrap();
     let sc_app::view::serving::ServeError::View(error) = error else {
@@ -414,6 +618,16 @@ fn held_command_is_busy_globally_and_queries_remain_independent() {
     assert_eq!(accepted["result"]["outcome"], "accepted", "{accepted}");
     assert_eq!(accepted["result"]["recovery"], "not_needed");
     assert_eq!(accepted["result"]["report"]["data"]["output"], "xxxx");
+    assert_eq!(
+        accepted["result"]["report"]["data"]["metrics"],
+        json!([
+            {"step":"session_command.c1","seq":0,"iter":null,"name":"held.zero","value":0.0},
+            {"step":"session_command.c1","seq":1,"iter":0,"name":"held.\"\\\n雪","value":0.0},
+            {"step":"session_command.c1","seq":2,"iter":1,"name":"held.\"\\\n雪","value":1.0},
+            {"step":"session_command.c1","seq":3,"iter":2,"name":"held.\"\\\n雪","value":2.0},
+            {"step":"session_command.c1","seq":4,"iter":3,"name":"held.\"\\\n雪","value":3.0}
+        ])
+    );
     assert_eq!(fixture.gate.state.lock().unwrap().2, 1);
     drop(first);
     drop(second);
@@ -529,6 +743,57 @@ fn accepted_oversized_report_keeps_truthful_prepaid_receipt() {
     fixture.server.join().unwrap();
 }
 #[test]
+fn oversized_final_metrics_preserve_accepted_or_recovered_authority() {
+    for reject in [false, true] {
+        let fixture = Fixture::new(Some(2048));
+        let (mut socket, key) = attach(&fixture.run());
+        fixture.gate.release();
+        send(
+            &mut socket,
+            2,
+            "command_request",
+            json!({"expected":key,"registry_id":"c.held","params":{"reject":reject,"bytes":128},"knob_overrides":{}}),
+        );
+        let terminal = reply(&mut socket, 2)["result"].clone();
+        assert_eq!(
+            terminal["outcome"],
+            if reject { "rejected" } else { "accepted" }
+        );
+        assert_eq!(
+            terminal["recovery"],
+            if reject { "restored" } else { "not_needed" }
+        );
+        assert_eq!(
+            terminal["readiness"],
+            if reject {
+                "recovery_baseline_pending"
+            } else {
+                "ready"
+            }
+        );
+        // Output alone is only 130 encoded bytes. The 129 real metric rows
+        // overflow the unchanged 2048-byte admitted terminal backing.
+        assert_eq!(
+            terminal["report"],
+            json!({"availability":"unavailable","reason":"resource_exhausted"})
+        );
+        send(&mut socket, 3, "session_status", json!({}));
+        let status = reply(&mut socket, 3)["result"].clone();
+        assert_eq!(terminal["key"], status["key"]);
+        assert_eq!(terminal["readiness"], status["readiness"]);
+        assert_eq!(
+            fixture
+                .directory
+                .path()
+                .join("work/checkpoints/session_command.c1.sckpt")
+                .is_file(),
+            !reject
+        );
+        drop(socket);
+        fixture.server.join().unwrap();
+    }
+}
+#[test]
 fn cancel_command_requests_engine_recovery_and_disconnect_keeps_real_status() {
     for disconnect in [false, true] {
         let fixture = Fixture::new(None);
@@ -555,6 +820,7 @@ fn cancel_command_requests_engine_recovery_and_disconnect_keeps_real_status() {
             let terminal = reply(&mut socket, 2);
             assert_eq!(terminal["result"]["outcome"], "rejected", "{terminal}");
             assert_eq!(terminal["result"]["recovery"], "restored");
+            assert_eq!(terminal["result"]["report"]["data"]["metrics"], json!([]));
             assert_eq!(
                 terminal["result"]["report"]["data"]["diagnostics"][0]["code"],
                 "KRN0003"
@@ -643,6 +909,7 @@ fn registered_diagnostics_and_registry_schemas_are_complete() {
             .contains("reject")
     );
     assert_eq!(fixture.gate.state.lock().unwrap().2, 0);
+    assert_eq!(rejected["result"]["report"]["data"]["metrics"], json!([]));
     send(
         &mut socket,
         5,

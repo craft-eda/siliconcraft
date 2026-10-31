@@ -143,6 +143,7 @@ pub struct CancelCommandResponse {
 pub struct CommandReport {
     pub output: serde_json::Value,
     pub diagnostics: Vec<sc_api::diag::Diagnostic>,
+    pub metrics: Vec<sc_api::event::Metric>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "availability", rename_all = "snake_case", deny_unknown_fields)]
@@ -358,6 +359,8 @@ pub struct RawCommandResponse {
     pub publication: PublicationStatus,
     bytes: Vec<u8>,
     report: std::ops::Range<usize>,
+    // Empty only for an unavailable report; an encoded array is never empty.
+    metrics: std::ops::Range<usize>,
 }
 impl RawCommandResponse {
     /// The complete tagged report, with no hidden materialized output tree.
@@ -365,7 +368,14 @@ impl RawCommandResponse {
     pub fn raw_report(&self) -> &str {
         std::str::from_utf8(&self.bytes[self.report.clone()]).unwrap_or("")
     }
-    /// Materializes complete diagnostics and output in caller-owned allocations.
+    /// Validated metric array borrowed from the retained frame. `None` means
+    /// unavailable; `Some("[]")` is a complete result with no metrics.
+    #[must_use]
+    pub fn raw_metrics(&self) -> Option<&str> {
+        (!self.metrics.is_empty())
+            .then(|| std::str::from_utf8(&self.bytes[self.metrics.clone()]).unwrap_or(""))
+    }
+    /// Materializes complete diagnostics, output and metrics in caller-owned allocations.
     /// # Errors
     /// Returns an error when the report does not match its typed schema.
     pub fn decode_report(&self) -> Result<CommandReportAvailability, serde_json::Error> {
@@ -427,7 +437,7 @@ impl RawCommandResponse {
         }
         let report = serde_json::from_str::<Report<'_>>(envelope.report.get())
             .map_err(|_| crate::invalid("invalid command report envelope"))?;
-        match (report.availability, report.data, report.reason) {
+        let metrics = match (report.availability, report.data, report.reason) {
             (AvailabilityTag::Available, Some(data), None) => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -436,6 +446,8 @@ impl RawCommandResponse {
                     output: &'a serde_json::value::RawValue,
                     #[serde(borrow)]
                     diagnostics: &'a serde_json::value::RawValue,
+                    #[serde(borrow)]
+                    metrics: &'a serde_json::value::RawValue,
                 }
                 let data: Data<'_> = serde_json::from_str(data.get())
                     .map_err(|_| crate::invalid("invalid command report fields"))?;
@@ -443,14 +455,18 @@ impl RawCommandResponse {
                 if !data.diagnostics.get().starts_with('[') {
                     return Err(crate::invalid("command diagnostics must be an array"));
                 }
+                validate_metrics(data.metrics.get())
+                    .map_err(|_| crate::invalid("invalid command metrics"))?;
+                let start = data.metrics.get().as_ptr() as usize - bytes.as_ptr() as usize;
+                start..start + data.metrics.get().len()
             }
-            (AvailabilityTag::Unavailable, None, Some(_)) => (),
+            (AvailabilityTag::Unavailable, None, Some(_)) => 0..0,
             _ => {
                 return Err(crate::invalid(
                     "inconsistent command report availability fields",
                 ));
             }
-        }
+        };
         let start = envelope.report.get().as_ptr() as usize - bytes.as_ptr() as usize;
         let end = start + envelope.report.get().len();
         Ok(Self {
@@ -461,8 +477,184 @@ impl RawCommandResponse {
             publication: envelope.publication,
             bytes,
             report: start..end,
+            metrics,
         })
     }
+}
+
+// Keep only one row's fixed witnesses. Escaped text uses serde_json's reusable
+// scratch, then is discarded. Neither rows nor decoded text enter the owner.
+#[cfg(unix)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one closed streaming schema shares fixed-error scalar, array and object visitors"
+)]
+fn validate_metrics(raw: &str) -> Result<(), serde_json::Error> {
+    // deserialize_any reaches our string visitor before serde can Debug-format
+    // a wrong-type string. All rejected JSON scalars use static messages.
+    macro_rules! reject_scalars {
+        ($message:literal; $($method:ident($ty:ty)),* $(,)?) => {
+            $(fn $method<E: serde::de::Error>(self, _: $ty) -> Result<Self::Value, E> {
+                Err(E::custom($message))
+            })*
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom($message))
+            }
+        };
+    }
+    struct Count(u32);
+    impl<'de> Deserialize<'de> for Count {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Count;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("metric unsigned integer")
+                }
+                fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Count, E> {
+                    u32::try_from(value)
+                        .map(Count)
+                        .map_err(|_| E::custom("metric unsigned integer required"))
+                }
+                fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Count, E> {
+                    u32::try_from(value)
+                        .map(Count)
+                        .map_err(|_| E::custom("metric unsigned integer required"))
+                }
+                reject_scalars!("metric unsigned integer required"; visit_str(&str), visit_bool(bool), visit_f64(f64));
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Count, A::Error> {
+                    Err(serde::de::Error::custom("metric unsigned integer required"))
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Count, A::Error> {
+                    Err(serde::de::Error::custom("metric unsigned integer required"))
+                }
+            }
+            d.deserialize_any(Visitor)
+        }
+    }
+    struct Number(f64);
+    impl<'de> Deserialize<'de> for Number {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Number;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("metric number")
+                }
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "matches Metric f64 deserialization"
+                )]
+                fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Number, E> {
+                    Ok(Number(value as f64))
+                }
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "matches Metric f64 deserialization"
+                )]
+                fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Number, E> {
+                    Ok(Number(value as f64))
+                }
+                fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Number, E> {
+                    Ok(Number(value))
+                }
+                reject_scalars!("metric number required"; visit_str(&str), visit_bool(bool));
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Number, A::Error> {
+                    Err(serde::de::Error::custom("metric number required"))
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Number, A::Error> {
+                    Err(serde::de::Error::custom("metric number required"))
+                }
+            }
+            d.deserialize_any(Visitor)
+        }
+    }
+    struct Text;
+    impl<'de> Deserialize<'de> for Text {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl serde::de::Visitor<'_> for Visitor {
+                type Value = Text;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("metric text")
+                }
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Text, E> {
+                    Ok(Text)
+                }
+            }
+            d.deserialize_str(Visitor)
+        }
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RowFields {
+        step: Text,
+        seq: Count,
+        #[serde(deserialize_with = "required_iteration")]
+        iter: Option<Count>,
+        name: Text,
+        value: Number,
+    }
+    fn required_iteration<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Count>, D::Error> {
+        Option::<Count>::deserialize(d)
+    }
+    struct Row(RowFields);
+    impl<'de> Deserialize<'de> for Row {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Row;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("metric object")
+                }
+                reject_scalars!("metric object required"; visit_str(&str), visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64));
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Row, A::Error> {
+                    Err(serde::de::Error::custom("metric object required"))
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Row, A::Error> {
+                    RowFields::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                        .map(Row)
+                }
+            }
+            d.deserialize_any(Visitor)
+        }
+    }
+    struct Rows;
+    impl<'de> Deserialize<'de> for Rows {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Rows;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("metric array")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut a: A,
+                ) -> Result<Rows, A::Error> {
+                    while let Some(Row(row)) = a.next_element::<Row>()? {
+                        if !row.value.0.is_finite()
+                            || (row.value.0 == 0.0 && row.value.0.is_sign_negative())
+                        {
+                            return Err(serde::de::Error::custom(
+                                "metric value must be finite and normalized",
+                            ));
+                        }
+                        let _ = (row.step, row.seq.0, row.iter.map(|n| n.0), row.name);
+                    }
+                    Ok(Rows)
+                }
+                reject_scalars!("metric array required"; visit_str(&str), visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64));
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Rows, A::Error> {
+                    Err(serde::de::Error::custom("metric array required"))
+                }
+            }
+            d.deserialize_any(Visitor)
+        }
+    }
+    serde_json::from_str::<Rows>(raw).map(|_| ())
 }
 
 #[cfg(unix)]
@@ -549,6 +741,154 @@ impl RawRegistryDescription {
 #[cfg(all(test, unix))]
 mod command_raw_tests {
     use super::*;
+    fn assert_fixed_unicode_type_error(position: &str, expected: &str) {
+        let text = "\u{85}".repeat(1024);
+        let raw = match position {
+            "array" => format!("\"{text}\""),
+            "row" => format!("[\"{text}\"]"),
+            "seq" => format!(r#"[{{"step":"s","seq":"{text}","iter":null,"name":"m","value":0}}]"#),
+            "iter" => format!(r#"[{{"step":"s","seq":0,"iter":"{text}","name":"m","value":0}}]"#),
+            "value" => {
+                format!(r#"[{{"step":"s","seq":0,"iter":null,"name":"m","value":"{text}"}}]"#)
+            }
+            _ => panic!("unknown fixture position"),
+        };
+        assert!(raw.as_bytes().windows(2).any(|bytes| bytes == [0xc2, 0x85]));
+        assert!(!raw.contains(r"\u0085"));
+        let error = match validate_metrics(&raw) {
+            Err(error) => error.to_string(),
+            Ok(()) => panic!("{position}: accepted a wrong-type string"),
+        };
+        // Never dump the hostile text in the failure log.
+        assert!(
+            error.len() < 128,
+            "{position}: error text grew to {} bytes",
+            error.len()
+        );
+        assert!(error.starts_with(expected), "{position}: wrong fixed error");
+    }
+    #[test]
+    fn metric_seq_unicode_type_error_is_fixed() {
+        assert_fixed_unicode_type_error("seq", "metric unsigned integer required");
+    }
+    #[test]
+    fn metric_iter_unicode_type_error_is_fixed() {
+        assert_fixed_unicode_type_error("iter", "metric unsigned integer required");
+    }
+    #[test]
+    fn metric_value_unicode_type_error_is_fixed() {
+        assert_fixed_unicode_type_error("value", "metric number required");
+    }
+    #[test]
+    fn metric_array_unicode_type_error_is_fixed() {
+        assert_fixed_unicode_type_error("array", "metric array required");
+    }
+    #[test]
+    fn metric_row_unicode_type_error_is_fixed() {
+        assert_fixed_unicode_type_error("row", "metric object required");
+    }
+    #[test]
+    fn metric_numeric_boundaries_keep_unsigned_and_finite_semantics() {
+        assert!(
+            validate_metrics(
+                r#"[{"step":"s","seq":4294967295,"iter":4294967295,"name":"m","value":-12.5}]"#
+            )
+            .is_ok()
+        );
+        for (seq, iter, value) in [
+            ("1.0", "null", "0"),
+            ("-0", "null", "0"),
+            ("0", "4294967296", "0"),
+            ("0", "-1", "0"),
+            ("0", "1.0", "0"),
+            ("0", "null", "-0.0"),
+        ] {
+            let raw =
+                format!(r#"[{{"step":"s","seq":{seq},"iter":{iter},"name":"m","value":{value}}}]"#);
+            assert!(validate_metrics(&raw).is_err(), "numeric boundary accepted");
+        }
+        assert!(
+            validate_metrics(r#"[["s",0,null,"m",0]]"#).is_err(),
+            "metric rows require objects"
+        );
+    }
+    #[test]
+    fn raw_metrics_borrows_exact_array_and_distinguishes_empty_from_unavailable() {
+        eprintln!(
+            "command report={}, response={}, raw={}, charged raw owner={}",
+            std::mem::size_of::<CommandReport>(),
+            std::mem::size_of::<CommandResponse>(),
+            std::mem::size_of::<RawCommandResponse>(),
+            crate::cache::encoded_owner_bytes::<RawCommandResponse>()
+        );
+        let metrics = r#"[ {"step":"s.\u03b1","seq":0,"iter":7,"name":"quote\"\\\n雪","value":0.0}, {"step":"s","seq":1,"iter":null,"name":"fraction","value":1.0000000000000002} ]"#;
+        let data = format!(r#"{{"output":null,"diagnostics":[],"metrics":{metrics}}}"#);
+        let raw = raw_data(&data).unwrap();
+        assert_eq!(raw.raw_metrics(), Some(metrics));
+        assert!(raw.raw_metrics().unwrap().as_ptr() >= raw.bytes.as_ptr());
+        let CommandReportAvailability::Available { data } = raw.decode_report().unwrap() else {
+            panic!("missing report")
+        };
+        assert_eq!(data.metrics[0].step, "s.α");
+        assert_eq!(data.metrics[0].name, "quote\"\\\n雪");
+        assert_eq!(data.metrics[0].iter, Some(7));
+        assert_eq!(data.metrics[1].seq, 1);
+        // Verify canonical float text without a lossy numeric round trip.
+        assert!(raw.raw_metrics().unwrap().contains("1.0000000000000002"));
+        assert_eq!(
+            raw_data(r#"{"output":null,"diagnostics":[],"metrics":[]}"#)
+                .unwrap()
+                .raw_metrics(),
+            Some("[]")
+        );
+        let bytes = br#"{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"unavailable","reason":"resource_exhausted"}}"#.to_vec();
+        let len = bytes.len();
+        assert_eq!(
+            RawCommandResponse::from_frame(bytes, 0..len, None)
+                .unwrap()
+                .raw_metrics(),
+            None
+        );
+    }
+    fn raw_data(data: &str) -> Result<RawCommandResponse, crate::error::ViewError> {
+        let bytes = format!(r#"{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{data}}}}}"#).into_bytes();
+        let len = bytes.len();
+        RawCommandResponse::from_frame(bytes, 0..len, None)
+    }
+    #[test]
+    fn metrics_are_required_and_strictly_validated_without_materialization() {
+        let error = raw_data(r#"{"output":null,"diagnostics":[]}"#).unwrap_err();
+        assert_eq!(error.kind, crate::error::ErrorKind::InvalidParams);
+        assert_eq!(error.message, "invalid command report fields");
+        for row in [
+            "null",
+            "true",
+            "{}",
+            r#"{"step":"s","seq":0,"name":"n","value":0}"#,
+            r#"{"step":"s","seq":0,"iter":null,"name":"n","value":0,"extra":1}"#,
+            r#"{"step":"s","seq":0,"seq":0,"iter":null,"name":"n","value":0}"#,
+            r#"{"step":0,"seq":0,"iter":null,"name":"n","value":0}"#,
+            r#"{"step":"s","seq":-1,"iter":null,"name":"n","value":0}"#,
+            r#"{"step":"s","seq":4294967296,"iter":null,"name":"n","value":0}"#,
+            r#"{"step":"s","seq":0,"iter":false,"name":"n","value":0}"#,
+            r#"{"step":"s","seq":0,"iter":null,"name":[],"value":0}"#,
+            r#"{"step":"s","seq":0,"iter":null,"name":"n","value":null}"#,
+            r#"{"step":"s","seq":0,"iter":null,"name":"n","value":1e999}"#,
+            r#"{"step":"s","seq":0,"iter":null,"name":"n","value":-0.0}"#,
+        ] {
+            let data = format!(r#"{{"output":null,"diagnostics":[],"metrics":[{row}]}}"#);
+            let error = raw_data(&data).unwrap_err();
+            assert_eq!(error.kind, crate::error::ErrorKind::InvalidParams, "{row}");
+            assert_eq!(error.message, "invalid command metrics", "{row}");
+        }
+        for metrics in ["null", "{}", "true", "0", r#""[]""#] {
+            let data = format!(r#"{{"output":null,"diagnostics":[],"metrics":{metrics}}}"#);
+            assert_eq!(
+                raw_data(&data).unwrap_err().message,
+                "invalid command metrics"
+            );
+        }
+    }
     #[test]
     fn complete_report_stays_raw_and_typed_decode_preserves_diagnostic_fields() {
         let session = SessionId([7; 16]);
@@ -577,6 +917,7 @@ mod command_raw_tests {
                 data: CommandReport {
                     output: serde_json::json!([vec![true; 10_000], vec![false; 10_000]]),
                     diagnostics: vec![diagnostic.clone()],
+                    metrics: Vec::new(),
                 },
             },
         };
