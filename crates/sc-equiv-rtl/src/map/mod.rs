@@ -43,5 +43,37 @@ pub fn map(
     cells: Option<&CellLib>,
     rules: &Rules,
 ) -> Result<Model, Vec<Diagnostic>> {
-    hier::map_design(ast, top, cells, *rules)
+    map_with(ast, top, cells, rules, &MapOptions::default())
+}
+
+/// Limits of the mapping that the caller sets. The equivalence crates cannot read the knobs of
+/// the application, so the caller passes the value it wants here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MapOptions {
+    /// The most loop iterations one procedural block unrolls, the iterations of nested loops
+    /// included; one more is `EQV0127`. Default [`proc_loop::UNROLL_CAP`].
+    pub unroll_cap: u32,
+}
+
+impl Default for MapOptions {
+    fn default() -> MapOptions {
+        MapOptions {
+            unroll_cap: proc_loop::UNROLL_CAP,
+        }
+    }
+}
+
+/// As [`map`], with the limits `opts`.
+///
+/// # Errors
+///
+/// As [`map`], and `EQV0127` for a block that unrolls more than `opts.unroll_cap` iterations.
+pub fn map_with(
+    ast: &Ast,
+    top: &str,
+    cells: Option<&CellLib>,
+    rules: &Rules,
+    opts: &MapOptions,
+) -> Result<Model, Vec<Diagnostic>> {
+    hier::map_design(ast, top, cells, *rules, *opts)
 }

@@ -60,7 +60,7 @@ use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145, EQV0146,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
-use crate::map::{cells, iface, init, proc_comb, proc_ff, subprog, tristate};
+use crate::map::{MapOptions, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -698,7 +698,7 @@ fn declare_scope<'a>(
                     path.pop();
                 }
             }
-            "Parameter" | "TypeAlias" | "Genvar" => {}
+            "Parameter" | "TypeAlias" | "Genvar" | "Iterator" => {}
             "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
                 iface::map_member(bm, m)?;
             }
@@ -844,7 +844,9 @@ fn declare_signal(
     if let Some(Value::Node(init_id)) = m.get("initializer") {
         if net {
             bm.raw.push((Raw::NetInit(id, *init_id), String::new()));
-        } else {
+        } else if !matches!(m.get("lifetime"), Some(Value::Str(l)) if l == "Automatic") {
+            // An automatic variable is initialised each time its block runs, which is an
+            // assignment of the statements (the loop rules map a `for` variable that way).
             bm.raw.push((Raw::VarInit(id), String::new()));
         }
     }
@@ -1088,9 +1090,11 @@ fn map_body(
     me: usize,
     cells: Option<&CellLib>,
     rules: Rules,
+    opts: MapOptions,
 ) -> R<()> {
     let ast = bm.ctx.ast;
     bm.ctx.rules = rules;
+    bm.ctx.unroll_cap = opts.unroll_cap;
     for p in &infos[me].ports {
         if p.dir == Dir::In && infos[me].defined_in[infos[me].by_plain[&p.plain]] {
             bm.ctx.mark_defined(p.sig);
@@ -1217,7 +1221,13 @@ fn map_body(
 }
 
 /// The map of [`crate::map::map`].
-pub(crate) fn map_design(ast: &Ast, top: &str, cells: Option<&CellLib>, rules: Rules) -> R<Model> {
+pub(crate) fn map_design(
+    ast: &Ast,
+    top: &str,
+    cells: Option<&CellLib>,
+    rules: Rules,
+    opts: MapOptions,
+) -> R<Model> {
     let mut top_body = None;
     for id in ast.root_members() {
         let n = ast.node(id).map_err(one)?;
@@ -1260,7 +1270,7 @@ pub(crate) fn map_design(ast: &Ast, top: &str, cells: Option<&CellLib>, rules: R
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
-        map_body(&mut bm, &mut d.infos, i, cells, rules)?;
+        map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         let mut module = bm.ctx.module;
         module.ports = d.infos[i]
             .ports

@@ -101,11 +101,11 @@ const COVER_BUDGET: usize = 1 << 16;
 /// The widest selector the cubes of a constant range of `case inside` are built for.
 const MAX_RANGE_WIDTH: u32 = 120;
 
-fn one(d: Diagnostic) -> Vec<Diagnostic> {
+pub(super) fn one(d: Diagnostic) -> Vec<Diagnostic> {
     vec![d]
 }
 
-fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
+pub(super) fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0101,
         format!(
@@ -115,7 +115,7 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
     ))
 }
 
-fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
+pub(super) fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0104,
         format!(
@@ -125,20 +125,20 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
     ))
 }
 
-fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
+pub(super) fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0139,
         format!("node `{}::{}`: {why}", n.context, n.kind),
     ))
 }
 
-fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
+pub(super) fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
     ast.child(n, key)
         .map_err(one)?
         .ok_or_else(|| malformed(n, key))
 }
 
-fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
+pub(super) fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
     match n.get(key) {
         Some(Value::Str(s)) => Ok(s),
         _ => Err(malformed(n, key)),
@@ -235,6 +235,10 @@ pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lo
         early: Vec::new(),
         depth: 0,
         four: BTreeMap::new(),
+        jump: None,
+        iters: 0,
+        loop_frames: None,
+        known_depth: BTreeMap::new(),
     };
     for s in stmts {
         l.stmt(s)?;
@@ -327,7 +331,7 @@ fn as_u32(x: usize) -> u32 {
     u32::try_from(x).unwrap_or(u32::MAX)
 }
 
-fn all_set(m: &[bool]) -> bool {
+pub(super) fn all_set(m: &[bool]) -> bool {
     m.iter().all(|b| *b)
 }
 
@@ -380,17 +384,34 @@ impl Check {
 
 type Branch = BTreeMap<NodeId, SymState>;
 
-struct Lower<'c, 'a> {
-    ctx: &'c mut ExprCtx<'a>,
-    mode: Assign,
+/// A `break` or `continue` that has run and not yet been taken by its loop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Jump {
+    Break,
+    Continue,
+}
+
+pub(super) struct Lower<'c, 'a> {
+    pub(super) ctx: &'c mut ExprCtx<'a>,
+    pub(super) mode: Assign,
     /// The variables written so far on the current path.
-    env: BTreeMap<NodeId, SymState>,
+    pub(super) env: BTreeMap<NodeId, SymState>,
     /// One log for each open branch: the state a variable had before the branch changed it.
-    frames: Vec<BTreeMap<NodeId, Option<SymState>>>,
+    pub(super) frames: Vec<BTreeMap<NodeId, Option<SymState>>>,
     /// Reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all).
-    early: Vec<(NodeId, u32, u32)>,
+    pub(super) early: Vec<(NodeId, u32, u32)>,
     depth: u32,
     four: BTreeMap<NodeId, bool>,
+    /// The jump that is running up to its loop; the statement lists stop while it is set.
+    pub(super) jump: Option<Jump>,
+    /// The loop iterations unrolled so far (see [`crate::map::proc_loop`]).
+    pub(super) iters: u32,
+    /// The number of open branches when the innermost loop started: a jump deeper than that is
+    /// under a condition that is not a constant.
+    pub(super) loop_frames: Option<usize>,
+    /// For each variable of `ctx.consts`, the number of open branches when it became known: a
+    /// write deeper than that makes it unknown.
+    pub(super) known_depth: BTreeMap<NodeId, usize>,
 }
 
 /// A case label: its signal and the wildcard mask (empty: none), and for a constant its bits.
@@ -431,7 +452,7 @@ impl Lower<'_, '_> {
 
     // ---- statements ----
 
-    fn stmt(&mut self, n: &Node) -> R<()> {
+    pub(super) fn stmt(&mut self, n: &Node) -> R<()> {
         if self.depth >= MAX_STMT_DEPTH {
             return Err(one(Diagnostic::new(
                 EQV0152,
@@ -467,11 +488,23 @@ impl Lower<'_, '_> {
                 let Some(Value::List(items)) = n.get("list") else {
                     return Err(malformed(n, "list"));
                 };
+                let mut nodes = Vec::with_capacity(items.len());
                 for it in items {
                     let Value::Node(id) = it else {
                         return Err(malformed(n, "list"));
                     };
-                    self.stmt(ast.node(*id).map_err(one)?)?;
+                    nodes.push(ast.node(*id).map_err(one)?);
+                }
+                for (k, node) in nodes.iter().enumerate() {
+                    if self.jump.is_some() {
+                        break;
+                    }
+                    if node.kind == "VariableDeclaration"
+                        && self.loop_var_init(node, &nodes[k + 1..])?
+                    {
+                        continue;
+                    }
+                    self.stmt(node)?;
                 }
                 Ok(())
             }
@@ -484,18 +517,13 @@ impl Lower<'_, '_> {
                     None => Ok(()),
                 }
             }
-            "ExpressionStatement" => {
-                let e = child(ast, n, "expr")?;
-                if e.kind != "Assignment" {
-                    return Err(unsupported(
-                        e,
-                        "an expression statement that is not an assignment",
-                    ));
-                }
-                self.assign(e)
-            }
+            "ExpressionStatement" => self.expr_stmt(child(ast, n, "expr")?),
             "Conditional" => self.conditional(n),
             "Case" => self.case(n),
+            "ForLoop" | "WhileLoop" | "DoWhileLoop" | "RepeatLoop" | "ForeachLoop" => {
+                self.loop_stmt(n)
+            }
+            "Break" | "Continue" => self.jump_stmt(n),
             _ => Err(unsupported(n, "a statement the mapping does not read")),
         }
     }
@@ -506,7 +534,7 @@ impl Lower<'_, '_> {
     /// bound to its current value while `e` is mapped; the bits of such a variable that no path
     /// has assigned read the signal of the variable (another driver owns them, or the read is
     /// early and is reported when the block ends).
-    fn read(&mut self, e: &Node) -> R<SigId> {
+    pub(super) fn read(&mut self, e: &Node) -> R<SigId> {
         if self.mode == Assign::NonBlocking {
             return map_expr(self.ctx, e);
         }
@@ -516,7 +544,7 @@ impl Lower<'_, '_> {
         r
     }
 
-    fn unbind(&mut self, saved: Vec<(NodeId, SigId)>) {
+    pub(super) fn unbind(&mut self, saved: Vec<(NodeId, SigId)>) {
         for (sym, orig) in saved {
             self.ctx.symbols.insert(sym, orig);
         }
@@ -524,7 +552,7 @@ impl Lower<'_, '_> {
 
     /// Binds the variables the expressions `roots` read to their current values (see
     /// [`Lower::read`]) and records the early reads. Returns what [`Lower::unbind`] restores.
-    fn bind(&mut self, roots: &[&Node]) -> R<Vec<(NodeId, SigId)>> {
+    pub(super) fn bind(&mut self, roots: &[&Node]) -> R<Vec<(NodeId, SigId)>> {
         let mut reads = Vec::new();
         for r in roots {
             self.scan_reads(r, &mut reads);
@@ -579,7 +607,7 @@ impl Lower<'_, '_> {
     }
 
     /// The variables an expression reads, each with the bits `[lo, lo + w)` (`w` is 0 for all).
-    fn scan_reads(&mut self, root: &Node, out: &mut Vec<(NodeId, u32, u32)>) {
+    pub(super) fn scan_reads(&mut self, root: &Node, out: &mut Vec<(NodeId, u32, u32)>) {
         let ast = self.ctx.ast;
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
@@ -625,7 +653,7 @@ impl Lower<'_, '_> {
 
     // ---- building signals ----
 
-    fn slice(&mut self, s: SigId, lo: u32, width: u32) -> R<SigId> {
+    pub(super) fn slice(&mut self, s: SigId, lo: u32, width: u32) -> R<SigId> {
         if lo == 0 && self.ctx.width(s) == width {
             return Ok(s);
         }
@@ -720,7 +748,7 @@ impl Lower<'_, '_> {
         })
     }
 
-    fn base_state(&mut self, sym: NodeId) -> R<SymState> {
+    pub(super) fn base_state(&mut self, sym: NodeId) -> R<SymState> {
         match self.env.get(&sym) {
             Some(s) => Ok(s.clone()),
             None => self.fresh(sym),
@@ -735,9 +763,12 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn put(&mut self, sym: NodeId, st: SymState) {
+    pub(super) fn put(&mut self, sym: NodeId, st: SymState) {
         self.log(sym);
         self.env.insert(sym, st);
+        if self.ctx.consts.contains_key(&sym) {
+            self.refresh_known(sym);
+        }
     }
 
     fn pop_frame(&mut self) -> Branch {
@@ -755,7 +786,7 @@ impl Lower<'_, '_> {
     }
 
     /// Lowers `stmt` as a branch: what it changes, and the state before it restored.
-    fn branch(&mut self, stmt: Option<&Node>) -> R<Branch> {
+    pub(super) fn branch(&mut self, stmt: Option<&Node>) -> R<Branch> {
         self.frames.push(BTreeMap::new());
         let r = match stmt {
             Some(s) => self.stmt(s),
@@ -768,7 +799,20 @@ impl Lower<'_, '_> {
 
     // ---- assignments ----
 
-    fn assign(&mut self, a: &Node) -> R<()> {
+    /// The expression of an expression statement or the step of a `for`: an assignment, or an
+    /// increment or decrement as the assignment it stands for (11.4.2, p. 275).
+    pub(super) fn expr_stmt(&mut self, e: &Node) -> R<()> {
+        match e.kind.as_str() {
+            "Assignment" => self.assign(e),
+            "UnaryOp" if crate::map::proc_loop::is_incdec(e) => self.incdec(e),
+            _ => Err(unsupported(
+                e,
+                "an expression statement that is not an assignment, an increment or a decrement",
+            )),
+        }
+    }
+
+    pub(super) fn assign(&mut self, a: &Node) -> R<()> {
         let ast = self.ctx.ast;
         let nonblocking = matches!(a.get("isNonBlocking"), Some(Value::Bool(true)));
         if nonblocking != (self.mode == Assign::NonBlocking) {
@@ -804,6 +848,11 @@ impl Lower<'_, '_> {
         } else {
             self.read(right)?
         };
+        self.store(a, target, value)
+    }
+
+    /// Writes `value` to `target`, the lvalue of the assignment (or increment) `a`.
+    pub(super) fn store(&mut self, a: &Node, target: Target, value: SigId) -> R<()> {
         match target {
             Target::Static(parts) => {
                 let total: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
@@ -841,7 +890,7 @@ impl Lower<'_, '_> {
     }
 
     /// Sets the bits `[lo, lo + width(piece))` of `sym` to `piece`.
-    fn write_bits(&mut self, sym: NodeId, lo: u32, piece: SigId) -> R<()> {
+    pub(super) fn write_bits(&mut self, sym: NodeId, lo: u32, piece: SigId) -> R<()> {
         let mut st = self.base_state(sym)?;
         let pw = self.ctx.width(piece);
         st.cur = self.splice(st.cur, lo, piece)?;
@@ -1561,7 +1610,7 @@ impl Lower<'_, '_> {
 }
 
 /// The index and bound expressions of an lvalue, outermost select first.
-fn index_nodes<'a>(ast: &'a Ast, left: &'a Node) -> Vec<&'a Node> {
+pub(super) fn index_nodes<'a>(ast: &'a Ast, left: &'a Node) -> Vec<&'a Node> {
     let mut out = Vec::new();
     let mut stack = vec![left];
     while let Some(n) = stack.pop() {

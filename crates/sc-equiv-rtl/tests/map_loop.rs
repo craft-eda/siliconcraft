@@ -1,0 +1,292 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The mapping of loops on the recorded worker output (`tests/ast/loop_*.json`, written by
+//! `cargo xtask equiv record` from `tests/rtl/loop_*.sv`).
+//! The harness maps the design, blasts the top module with the four-state rules and evaluates
+//! it on inputs given as strings of `0`, `1` and `x` (most significant bit first).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding, XLit};
+use sc_equiv_model::ir::{Dir, Model, Module};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::verify::verify;
+use sc_equiv_rtl::codes::{EQV0123, EQV0127};
+use sc_equiv_rtl::json::read;
+use sc_equiv_rtl::map::{MapOptions, map_with as map_opts};
+
+fn bytes(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+fn map_with(name: &str, rules: &Rules) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, rules)
+}
+
+fn ok(name: &str) -> Model {
+    let m = map_with(name, &Rules::exact()).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    m
+}
+
+fn err(name: &str) -> Vec<Diagnostic> {
+    map_with(name, &Rules::exact()).expect_err(name)
+}
+
+fn top(m: &Model) -> &Module {
+    &m.modules[m.top.index()]
+}
+
+/// Evaluates every output of the top module on the inputs (a missing input is all 0).
+fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let module = top(m);
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    let mut values: Vec<bool> = Vec::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let name = p.name.pieces[0].prefix.clone();
+        let text = ins.iter().find(|(n, _)| *n == name).map_or(
+            "0".repeat(module.sigs[p.sig.index()].width as usize),
+            |(_, t)| (*t).to_owned(),
+        );
+        let bits: Vec<char> = text.chars().rev().collect();
+        assert_eq!(
+            bits.len(),
+            module.sigs[p.sig.index()].width as usize,
+            "{name}"
+        );
+        let mut xl = Vec::new();
+        for (i, c) in bits.iter().enumerate() {
+            let v = aig.input(format!("{name}[{i}].v"));
+            let x = aig.input(format!("{name}[{i}].x"));
+            values.push(*c == '1');
+            values.push(*c == 'x');
+            xl.push(XLit { v, x });
+        }
+        inputs.insert(p.sig, xl);
+    }
+    let b = blast::comb(
+        module,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .unwrap_or_else(|r| panic!("blast: {r:?}"));
+    let outs: Vec<(String, Vec<XLit>)> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.pieces[0].prefix.clone(), b.sigs[&p.sig].clone()))
+        .collect();
+    let g = aig.finish().unwrap();
+    let trace = Trace {
+        init: vec![],
+        steps: vec![values],
+    };
+    let e = eval(&g, &trace);
+    outs.into_iter()
+        .map(|(n, bits)| {
+            let s: String = bits
+                .iter()
+                .rev()
+                .map(|l| {
+                    if e.value(0, l.x) {
+                        'x'
+                    } else if e.value(0, l.v) {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            (n, s)
+        })
+        .collect()
+}
+
+fn out(m: &Model, ins: &[(&str, &str)], name: &str) -> String {
+    run(m, ins)
+        .remove(name)
+        .unwrap_or_else(|| panic!("no output {name}"))
+}
+
+fn err_with(name: &str, cap: u32) -> Vec<Diagnostic> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    map_opts(
+        &ast,
+        name,
+        None,
+        &Rules::exact(),
+        &MapOptions { unroll_cap: cap },
+    )
+    .expect_err(name)
+}
+
+fn bin(v: u32, w: usize) -> String {
+    (0..w)
+        .rev()
+        .map(|b| if v >> b & 1 == 1 { '1' } else { '0' })
+        .collect()
+}
+
+#[test]
+fn loop_unrolled() {
+    let m = ok("loop_unrolled");
+    for a in [0u32, 0x5a, 0xff, 0x13] {
+        let ins = [("a", bin(a, 8))];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        // y[i] = a[i] ^ a[i+4] for i < 4; the upper bits stay 0.
+        assert_eq!(out(&m, &ins, "y"), bin((a ^ (a >> 4)) & 0xf, 8), "y {a:x}");
+        // while (j < 3): z[j] = a[j].
+        assert_eq!(out(&m, &ins, "z"), bin(a & 7, 8), "z {a:x}");
+        // repeat (2): r = r + 1.
+        assert_eq!(out(&m, &ins, "r"), bin((a + 2) & 0xff, 8), "r {a:x}");
+    }
+}
+
+#[test]
+fn loop_selects_are_static() {
+    // The index of an unrolled loop is a constant: no dynamic slice is built.
+    use sc_equiv_model::ir::Op;
+    let m = ok("loop_unrolled");
+    assert!(
+        !top(&m)
+            .nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::DynSlice { .. })),
+        "dynamic slice in an unrolled loop"
+    );
+}
+
+#[test]
+fn nested_loop_unrolled() {
+    let m = ok("loop_nested");
+    let a = bin(0b1000_0100_0010_0001, 16);
+    assert_eq!(out(&m, &[("a", &a)], "y"), "1111");
+    let a = bin(0b0111_1011_1101_1110, 16);
+    assert_eq!(out(&m, &[("a", &a)], "y"), "0000");
+}
+
+#[test]
+fn packed_foreach_unrolled() {
+    let m = ok("loop_foreach");
+    // m runs 7 down to 0; m == 6 is skipped; the loop stops at m == 3: only bits 7 and 5, 4
+    // are written before the break.
+    assert_eq!(out(&m, &[("a", "11111111")], "v"), "10110000");
+}
+
+#[test]
+fn break_with_constant_control() {
+    let m = ok("loop_foreach");
+    assert_eq!(out(&m, &[("a", "11111111")], "w"), "00011111");
+}
+
+#[test]
+fn do_while_unrolled() {
+    // The body runs once although the condition is false at once.
+    let m = ok("loop_dowhile");
+    assert_eq!(out(&m, &[("a", "0100")], "w"), "0101");
+}
+
+#[test]
+fn non_constant_bound_is_eqv0123() {
+    let d = err("loop_nonconst");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+    assert!(d[0].message.contains("condition of the loop"), "{d:?}");
+}
+
+#[test]
+fn break_under_non_constant_condition_is_eqv0123() {
+    let d = err("loop_dyn_break");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+    assert!(d[0].message.contains("break"), "{d:?}");
+}
+
+#[test]
+fn unroll_cap_is_eqv0127() {
+    let d = err_with("loop_cap", 5);
+    assert_eq!(d[0].code(), EQV0127, "{d:?}");
+    assert!(d[0].message.contains("cap of 5"), "{d:?}");
+    // At the cap exactly the loop is mapped.
+    let (ast, _) = read(&bytes("loop_cap")).unwrap();
+    map_opts(
+        &ast,
+        "loop_cap",
+        None,
+        &Rules::exact(),
+        &MapOptions { unroll_cap: 10 },
+    )
+    .unwrap();
+}
+
+#[test]
+fn endless_loop_hits_the_default_cap() {
+    let d = err("loop_endless");
+    assert_eq!(d[0].code(), EQV0127, "{d:?}");
+    assert!(d[0].message.contains("65536"), "{d:?}");
+}
+
+#[test]
+fn increment_is_assignment() {
+    let m = ok("loop_incr");
+    assert_eq!(out(&m, &[("a", "0011")], "p"), "0101");
+    assert_eq!(out(&m, &[("a", "1111")], "p"), "0001");
+    assert_eq!(out(&m, &[("a", "0000")], "q"), "1111");
+    assert_eq!(out(&m, &[("a", "0100")], "q"), "0011");
+}
+
+#[test]
+fn off_by_one_bound_differs() {
+    let m = ok("loop_off_by_one");
+    let ins = [("a", "00001111")];
+    assert_eq!(out(&m, &ins, "full"), "00001111");
+    assert_eq!(out(&m, &ins, "less"), "00000111");
+}
+
+#[test]
+fn supported_rows_are_listed_once() {
+    let names: Vec<_> = sc_equiv_rtl::map::proc_loop::SUPPORTED
+        .iter()
+        .map(|c| c.name)
+        .collect();
+    for k in [
+        "ForLoop",
+        "WhileLoop",
+        "DoWhileLoop",
+        "RepeatLoop",
+        "ForeachLoop",
+        "Break",
+        "Continue",
+        "Postincrement",
+    ] {
+        assert!(names.contains(&k), "{k}");
+    }
+}
+
+#[test]
+fn write_under_dynamic_condition_makes_the_loop_variable_unknown() {
+    let d = err("loop_dyn_write");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+}
+
+#[test]
+fn branch_write_does_not_leak_a_stale_value_into_the_other_branch() {
+    let m = ok("loop_branch");
+    assert_eq!(out(&m, &[("c", "0"), ("a", "0001")], "y"), "0011");
+    // c = 1: j becomes 3 in the first iteration and the else arm never runs.
+    assert_eq!(out(&m, &[("c", "1"), ("a", "0001")], "y"), "0000");
+}

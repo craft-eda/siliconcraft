@@ -11,8 +11,13 @@
 //! and is limited to [`MAX_DECIMAL_WIDTH`] bits. No allocation follows a printed size before it
 //! has been checked against [`MAX_WIDTH`] and the width of the type.
 
+use std::collections::{BTreeSet, HashMap};
+
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::ir::{Bit4, Bits4};
+use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding};
+use sc_equiv_model::ir::{Bit4, Bits4, Module, Node as ModelNode, Op, Sig, SigId};
+use sc_equiv_model::rules::Rules;
 
 use crate::codes::EQV0107;
 
@@ -274,6 +279,127 @@ pub fn truth(bits: &Bits4) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// The most nodes the cone of a signal may have for [`fold`] to follow it.
+pub const FOLD_BUDGET: usize = 1 << 14;
+
+/// The value of the signal `s` of `module` if it is a constant: the nodes below it are
+/// constants and operators, and the cone has no more than [`FOLD_BUDGET`] nodes. The cone is
+/// copied into a module of its own and bit-blasted with the rules the checker uses, then
+/// evaluated, so the value is the one the model defines for the operators and no second copy of
+/// their meaning exists. `producer[sig]` is the index of the node that drives `sig` in
+/// `module.nodes` (`u32::MAX` for none).
+///
+/// `None` when a leaf is not a constant (a signal with no node, or an op that makes a z, an
+/// undriven net or a free value), when the cone is over budget, or when the blaster refuses it.
+///
+/// Cost: `O(cone)` to copy and `O(AIG size of the cone)` to blast and evaluate; a multiplier
+/// or divider of `w` bits costs `O(w^2)` AIG nodes.
+#[must_use]
+pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Option<Bits4> {
+    let node_of = |sig: SigId| -> Option<usize> {
+        match producer.get(sig.index()) {
+            Some(&p) if p != u32::MAX => Some(p as usize),
+            _ => None,
+        }
+    };
+    let mut cone: BTreeSet<usize> = BTreeSet::new();
+    let mut stack = vec![s];
+    while let Some(sig) = stack.pop() {
+        let i = node_of(sig)?;
+        if !cone.insert(i) {
+            continue;
+        }
+        if cone.len() > FOLD_BUDGET {
+            return None;
+        }
+        let n = module.nodes.get(i)?;
+        if matches!(
+            n.op,
+            Op::Tristate { .. } | Op::Resolve | Op::Undriven | Op::Free
+        ) {
+            return None;
+        }
+        stack.extend(n.args.iter().copied());
+    }
+    // The cone in node order: an operand is always driven by an earlier node.
+    let mut remap: HashMap<SigId, SigId> = HashMap::new();
+    let mut sigs: Vec<Sig> = Vec::new();
+    let id =
+        |sig: SigId, remap: &mut HashMap<SigId, SigId>, sigs: &mut Vec<Sig>| -> Option<SigId> {
+            if let Some(r) = remap.get(&sig) {
+                return Some(*r);
+            }
+            let width = module.sigs.get(sig.index())?.width;
+            let new = SigId(u32::try_from(sigs.len()).ok()?);
+            sigs.push(Sig { width, name: None });
+            remap.insert(sig, new);
+            Some(new)
+        };
+    let mut nodes: Vec<ModelNode> = Vec::with_capacity(cone.len());
+    for &i in &cone {
+        let n = &module.nodes[i];
+        let args = n
+            .args
+            .iter()
+            .map(|a| id(*a, &mut remap, &mut sigs))
+            .collect::<Option<Vec<_>>>()?;
+        let out = id(n.out, &mut remap, &mut sigs)?;
+        nodes.push(ModelNode {
+            op: n.op.clone(),
+            args,
+            out,
+        });
+    }
+    let target = *remap.get(&s)?;
+    let small = Module {
+        name: String::new(),
+        ports: Vec::new(),
+        sigs,
+        nodes,
+        regs: Vec::new(),
+        latches: Vec::new(),
+        clock_gates: Vec::new(),
+        insts: Vec::new(),
+    };
+    let mut aig = AigBuilder::new();
+    let blasted = blast::comb(
+        &small,
+        Encoding::Dual,
+        rules,
+        &mut aig,
+        &std::collections::BTreeMap::new(),
+        false,
+    )
+    .ok()?;
+    let lits = blasted.sigs.get(&target)?;
+    // Keep the literals alive as outputs so that `finish` keeps the cone.
+    for (k, l) in lits.iter().enumerate() {
+        aig.output(format!("v{k}"), l.v);
+        aig.output(format!("x{k}"), l.x);
+    }
+    let g = aig.finish().ok()?;
+    let e = eval(
+        &g,
+        &Trace {
+            init: Vec::new(),
+            steps: vec![Vec::new()],
+        },
+    );
+    let bits = lits
+        .iter()
+        .map(|l| {
+            if e.value(0, l.x) {
+                Bit4::X
+            } else if e.value(0, l.v) {
+                Bit4::One
+            } else {
+                Bit4::Zero
+            }
+        })
+        .collect();
+    Some(Bits4::new(bits))
 }
 
 /// The value of two-valued `bits` as a signed or unsigned integer, `None` if a bit is x or z or

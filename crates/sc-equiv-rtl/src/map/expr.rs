@@ -265,6 +265,18 @@ pub struct ExprCtx<'a> {
     pub lvalue_ref: Option<SigId>,
     /// The rule set of the mapping: the seeded faults of the mapping rules read it.
     pub rules: Rules,
+    /// The variables whose value is a known constant at this point of a block, by the node of
+    /// the variable: the control variables of the loops being unrolled
+    /// ([`crate::map::proc_loop`]). A read of such a variable is its value, so an index or a
+    /// bound that depends on it is a constant. The loop lowering keeps it equal to the current
+    /// value of the variable.
+    pub consts: BTreeMap<NodeId, Bits4>,
+    /// The most loop iterations one procedural block unrolls (see
+    /// [`crate::map::MapOptions::unroll_cap`]).
+    pub unroll_cap: u32,
+    /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
+    /// (`u32::MAX`: none), for [`ExprCtx::fold`].
+    producer: Vec<u32>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -273,7 +285,8 @@ impl<'a> ExprCtx<'a> {
     /// [`ExprCtx::mark_defined`]; the result of a node is defined only if its operands are.
     #[must_use]
     pub fn new(ast: &'a Ast, module: Module) -> ExprCtx<'a> {
-        let defined = vec![false; module.sigs.len()];
+        let module_sigs = module.sigs.len();
+        let defined = vec![false; module_sigs];
         ExprCtx {
             ast,
             module,
@@ -284,6 +297,9 @@ impl<'a> ExprCtx<'a> {
             empty: None,
             lvalue_ref: None,
             rules: Rules::exact(),
+            consts: BTreeMap::new(),
+            unroll_cap: crate::map::proc_loop::UNROLL_CAP,
+            producer: vec![u32::MAX; module_sigs],
         }
     }
 
@@ -324,6 +340,7 @@ impl<'a> ExprCtx<'a> {
         );
         self.module.sigs.push(Sig { width, name: None });
         self.defined.push(false);
+        self.producer.push(u32::MAX);
         Ok(id)
     }
 
@@ -344,6 +361,9 @@ impl<'a> ExprCtx<'a> {
         };
         let defined = !creates_x && args.iter().all(|a| self.is_defined(*a));
         self.set_defined(out, defined);
+        if let Some(slot) = self.producer.get_mut(out.index()) {
+            *slot = u32::try_from(self.module.nodes.len()).unwrap_or(u32::MAX);
+        }
         self.module.nodes.push(ModelNode {
             op,
             args: args.to_vec(),
@@ -574,7 +594,66 @@ impl<'a> ExprCtx<'a> {
         {
             return Ok(Some(b));
         }
+        // An expression of known variables and constants only (the control variables of an
+        // unrolled loop): map it and fold the cone.
+        if !self.consts.is_empty() && self.reads_only_knowns(n) {
+            let s = map_expr(self, n)?;
+            return Ok(self.fold(s));
+        }
         Ok(None)
+    }
+
+    /// The value of the signal `s` if it is a constant (see [`crate::map::constant::fold`]).
+    #[must_use]
+    pub fn fold(&self, s: SigId) -> Option<Bits4> {
+        crate::map::constant::fold(&self.module, &self.producer, &self.rules, s)
+    }
+
+    /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and every
+    /// name in it is such a variable or a parameter, and it has no call: its value is then a
+    /// constant. Cost `O(size of n)`.
+    fn reads_only_knowns(&self, n: &Node) -> bool {
+        let ast = self.ast;
+        let mut known = false;
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            match x.kind.as_str() {
+                "NamedValue" => {
+                    let Some(Value::Link(l)) = x.get("symbol") else {
+                        return false;
+                    };
+                    let Ok(id) = ast.target(l) else {
+                        return false;
+                    };
+                    if self.consts.contains_key(&id) {
+                        known = true;
+                    } else if !ast.node(id).is_ok_and(|s| s.kind == "Parameter") {
+                        return false;
+                    }
+                    continue;
+                }
+                "HierarchicalValue" | "Call" | "Assignment" => return false,
+                _ => {}
+            }
+            let mut values: Vec<&Value> = x
+                .fields
+                .iter()
+                .filter(|(k, _)| k != "type")
+                .map(|(_, v)| v)
+                .collect();
+            while let Some(v) = values.pop() {
+                match v {
+                    Value::Node(id) => match ast.node(*id) {
+                        Ok(c) => stack.push(c),
+                        Err(_) => return false,
+                    },
+                    Value::List(items) => values.extend(items.iter()),
+                    Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                    _ => {}
+                }
+            }
+        }
+        known
     }
 
     /// A constant index or bound, as an integer.
@@ -595,6 +674,9 @@ impl<'a> ExprCtx<'a> {
             return Err(malformed(n, "symbol"));
         };
         let id = ast.target(l).map_err(one)?;
+        if let Some(b) = self.consts.get(&id) {
+            return Ok(Named::Const(b.clone()));
+        }
         if let Some(&s) = self.symbols.get(&id) {
             return Ok(Named::Sig(s));
         }
@@ -1835,13 +1917,19 @@ impl ExprCtx<'_> {
         match e.kind.as_str() {
             "NamedValue" | "HierarchicalValue" => {
                 let _ = self.type_of(e)?;
-                let Named::Sig(s) = self.named(e)? else {
-                    return Err(unsupported(e, "a constant as an lvalue"));
-                };
                 let Some(Value::Link(l)) = e.get("symbol") else {
                     return Err(malformed(e, "symbol"));
                 };
                 let symbol = ast.target(l).map_err(one)?;
+                // The signal of the variable, also while the loop rules know its value.
+                let s = if let Some(s) = self.symbols.get(&symbol) {
+                    *s
+                } else {
+                    let Named::Sig(s) = self.named(e)? else {
+                        return Err(unsupported(e, "a constant as an lvalue"));
+                    };
+                    s
+                };
                 Ok(vec![LvPart {
                     symbol,
                     lo: 0,

@@ -873,9 +873,8 @@ fn supported_rows_are_in_the_inventory() {
             c.name
         );
     }
-    // Power and the increment operators stay refused.
+    // Power stays refused (the increment operators are statements of the loop rules).
     assert!(sc_equiv_rtl::check("BinaryOperator", "Power").is_err());
-    assert!(sc_equiv_rtl::check("UnaryOperator", "Preincrement").is_err());
     let _ = (Bits4::new(vec![]), EQV0107);
 }
 
