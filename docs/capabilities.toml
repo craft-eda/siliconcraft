@@ -1378,11 +1378,12 @@ issues = [65]
 
 [[capability]]
 area = "GUI and visualisation"
-name = "Terminal dashboard and interactive shell"
+name = "Terminal UI: run reporting, interactive session and watch"
 need = "Text-mode monitoring"
 reference = "none"
-status = "planned"
-issues = [106, 107, 181]
+status = "done"
+issues = []
+note = "sc-cli `tui/`, `watch/`, `view.rs`, `plain.rs`; sc-app `sink/live.rs`, `trace.rs`; sc-api `live.rs`"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"

@@ -1,0 +1,90 @@
+---
+title: Terminal UI
+description: Run reporting on three channels, and the terminal view of a run for sc run, sc <command> and sc watch.
+---
+
+## Decision
+
+A run reports on three channels. The person at the terminal reads the screen; scripts and CI read the files of the run directory and the exit code, never the terminal text.
+
+| Channel | Carries | Deterministic | Persisted |
+| --- | --- | --- | --- |
+| Record | step begin and end, coded diagnostics, metrics | yes | `events.jsonl`, `metrics.parquet`, SARIF on request |
+| Live | steps, phases, optional phases, named progress units, a copy of each recorded metric | no | `<run>/live.jsonl`, in no hash and no comparison |
+| Trace | `tracing` events and spans of steps and phases | no | `<run>/trace.log` with `--trace FILTER` or `SC_LOG`; Tracy with the `tracy` feature |
+
+- **Record.** Passes record counters and per-iteration values as metrics. A command lists the metrics its result line shows as its summary (`with_summary`). Metrics reach the sinks at the end of the step, sorted, so the files are the same for any thread count.
+- **Live.** A command lists its phases (`with_phases`), its optional phases (`with_optional_phases`, shown only once opened) and the unit of the work of each phase (`modules`, `nets`, ...). The `Live` handle of a step (`sc-api/src/live.rs`) opens a `PhaseGuard`, sends progress thinned in time, and forwards each recorded metric at once. The handle returns nothing a pass can read, and phases open and close at serial points only, so a pass cannot depend on whether anyone listens. Without a listener a call is a branch. `Session::with_live` sends step begin, phases and metric copies to a `LiveListener` (`FanOut` for several); diagnostics and step ends come only from the record. The writer of `live.jsonl` (`sc-app/src/sink/live.rs`) coalesces `work` lines to 10 per second per step and flushes at a step end and every 100 ms.
+- **Trace.** `--trace FILTER` or `SC_LOG`, in `EnvFilter` syntax (`synth.logic_opt=debug`). `--trace` wins over `SC_LOG`. A bad filter is `APP0415` and is checked before the run directory is claimed; a second text layer is `APP0416`. Trace lines have no codes and no stability promise. `Ctrl-T` shows the newest 200 lines in a pane of the interactive view.
+
+Entry points:
+
+| Command | Terminal | Does |
+| --- | --- | --- |
+| `sc run` | required | interactive session on a new run directory |
+| `sc run FLOW` | optional | runs the flow and exits with its status; plain lines without a terminal |
+| `sc run -i FLOW` | required | runs the flow, then stays at the prompt with its steps in the session |
+| `sc <command> ...` | optional | a run of one step |
+| `sc watch RUN` | required | the same view of a run directory, live or finished, with no input |
+
+A missing terminal where one is required is `APP0405` (`APP0418` if the terminal fails the scroll region probe). A flow file with no step is `APP0419`. Every mode writes a run directory: `--run-dir DIR`, else the next number under `./.sc/runs/` (`001`, `002`, ..., claimed with `create_dir`). A run that fails its check before the claim leaves no folder. The entry point `run` writes no default run directory and starts no interactive command by itself; `main_with` passes the real terminal state, so tests do not depend on the terminal or the working directory.
+
+One view model feeds every screen:
+
+```mermaid
+flowchart TD
+  sess["Session thread: record and live events"] --> ch["Bounded channel"]
+  files["events.jsonl and live.jsonl"] --> tail["watch: tail.rs, bounded reads"]
+  ch --> view["view.rs: View, capped lists and counters"]
+  tail --> view
+  view --> plain["plain.rs: lines without a terminal"]
+  view --> draw["tui/draw.rs: live area, status, history"]
+  keys["Input thread: keys, paste"] --> loop["tui/app.rs: UI loop"]
+  loop --> draw
+```
+
+- **Threads.** The main thread is the UI loop: it waits on one channel for a key, a session message or the next frame deadline, feeds the `View` and draws. The session runs on one scoped thread and builds its sinks there; it sends the record and the live events over a bounded channel, so a session that sends faster than the screen draws waits, and gets lines and cancel requests back. An input thread polls crossterm every 50 ms and stops on a flag. A line typed while a step runs is queued and the hint row says so.
+- **Clock and thread rule.** The ban on `Instant::now`, `SystemTime::now` and `std::thread` exists so that wall-clock time and scheduling never reach a result. The UI is not a result, so the allow is local and carries that reason: in `crates/sc-cli/src/tui/` (`app.rs`, `frame.rs`, `guard.rs`, `probe.rs`) and in the monotonic clock of `LiveWriter::create_now`. The engine and the passes keep the ban and use `sc_kernel` for parallel work.
+- **View model.** `view.rs` knows no terminal code. It builds the live area (the running step with its phase tree, pending phases from the command meta, the bar of the innermost phase, the newest metric values, the last eight rows of a loop), the status line (step k of n, elapsed time, latest values, warning and error counts) and the finished rows. Diagnostics come from the record only, so each prints once. Every list and text is capped and the cuts are counted.
+- **Inline viewport.** The pinned area (live area, composer, hint row, status line) always ends on the bottom row of the terminal. Finished rows (header, result lines `✓ name  time  summary`, diagnostics with code, message and a source snippet from `snippet.rs`, typed lines) are written above it into the real scrollback with a scroll region (`insert_history.rs`). A taller live area grows upward and the composer keeps its row; a resize moves the area by the rows the terminal moved the cursor. Control characters in history text are dropped, so a diagnostic or a file cannot steer the terminal. When a step ends, its live area collapses into the result line.
+- **Composer and footer.** A tinted box blended from the terminal background, a dim `›`, a placeholder when empty, growth with `Shift-Enter`, a completion popup, up and down markers on overflow, history with `Up`, `Down` and `Ctrl-R`, and paste inserted without submitting (capped). The hint row shows what the session does on the left and counts or values on the right; the right side drops first on a narrow screen. `Esc` or `Ctrl-C` cancels the running step (`CancelHandle`); `Ctrl-D` on an empty line quits.
+- **Help.** `help`, `help <topic>`, `commands` and `knobs` are wrapped at words at the width of the terminal at the time they run. In the drawn session titles are bold, names cyan and descriptions dim (`sgr.rs` turns the engine's escapes into styles); plain output has none.
+- **Plain mode.** Without a terminal, or with `--color never`, `plain.rs` prints the same history strings the UI styles, in the same order, with no live area, no box and no escape codes. Plain output of the same run is the same text twice.
+- **Reduced motion.** `SC_REDUCED_MOTION=1` replaces the shimmer and the blinking dot by a static dot. Redraws run at most 60 per second while something animates and once a second otherwise (`FrameClock`, requests coalesce to the earliest deadline).
+- **Guard, signals, panics.** `tui/guard.rs` restores the terminal on SIGTERM and SIGHUP (exit 128 plus the signal) and on a panic of the loop (exit 101, reset bytes first, then the message), with no join, so a step that never checks its job cannot hold the process. The first `Esc`, `Ctrl-C` or SIGINT asks the step to cancel (`KRN0003` if it checks its job); a second one exits 130. A panic in a command is caught by the session (`KRN0004`) and leaves the terminal alone; a panic of the session thread outside a command is `APP0421` and the run exits 101.
+- **`sc watch`.** Follows `events.jsonl` and `live.jsonl` of a run directory, read-only, with bounded reads (1 MiB per line, 4 MiB per file per poll, a replaced or shortened file read again, a FIFO refused). A missing or damaged `live.jsonl` takes the live area away and nothing else; times come from `live.jsonl`, so a record without it shows no elapsed time. If the scroll region probe fails, it prints the history read so far as plain lines.
+- **Interactive session.** A typed line is a step `sN` of the run's flow, run alone on the checkpoint of the last step that ran, so it is in `events.jsonl` and `sc watch` shows it. The built-ins (`help`, `commands`, `knobs`, `set`, `unset`, `log`, `undo`, `redo`, `save`, `explain`, `quit`), the line grammar, completion, `undo` and `save` are in `tui/` (`lex.rs`, `line.rs`, `complete.rs`, `catalog.rs`, `engine.rs`), which know nothing about the terminal. `save FILE` writes the steps that are not undone with absolute paths, so the file replays to the same step hashes; the options of the whole run are refused on a line (`APP0406`).
+- **Features.** The cargo feature `tui` (default) holds `src/tui/` and `src/watch/`. Without it `sc run FLOW` prints plain lines, a flow is required, and `sc watch` does not exist; `cargo xtask ci` also builds and tests `sc-cli` without default features.
+
+## Crates
+
+Studied 2026-10-30 on crates.io and in OpenAI Codex `codex-rs/tui`. `cargo deny check` passes.
+
+| Crate | Version | Licence | Use |
+| --- | --- | --- | --- |
+| `ratatui` | 0.30.2 | MIT | widgets, layout, `TestBackend` for snapshots; `default-features = false` |
+| `crossterm` | 0.29.0 | MIT | terminal and key input, through the ratatui feature |
+| `ratatui-textarea` | 0.9.3 | MIT | the text editing of the composer |
+
+- `tui-textarea` 0.7.0 is unmaintained (ratatui 0.29); `ratatui-textarea` is in the ratatui organisation. `reedline` was not taken: it owns the prompt region and cannot draw a live area above it. `notify` was not taken: a poll of two files is simpler and works on network file systems.
+- ratatui's `Viewport::Inline` with `insert_before` does not keep a pinned bottom area under real scrollback, so the terminal code is adapted from Codex: `terminal.rs` (from ratatui's `Terminal` through Codex `custom_terminal.rs`), `insert_history.rs`, `shimmer.rs`, `frame.rs` (from `frame_requester.rs` and `frame_rate_limiter.rs`, without tokio). The Zellij, hyperlink, Windows and alternate-screen paths are left out. The popup and the hint row are our own, modelled on Codex.
+- Licence: the adapted files keep the Apache-2.0 header of OpenAI and a "Modified for SiliconCraft." line. `THIRD-PARTY-NOTICES` carries the Codex NOTICE and the ratatui MIT credit. The terminal code follows ratatui internals and is pinned with ratatui.
+
+## Evidence
+
+- Channels (`sc-api` `live.rs`, `sc-app` `tests/live.rs`, `sink/live.rs`, `trace.rs`): `none_handle_does_nothing`, `unlistened_handle_sends_nothing_and_nests`, `phase_guards_nest_and_end_on_drop`, `metric_is_sent_live_and_still_recorded`, `progress_is_sent_in_the_unit_of_the_phase_and_thinned`, `progress_goes_live_in_its_unit_and_never_reaches_the_record`, `work_samples_are_coalesced`, `lines_wait_in_the_buffer_until_a_step_end_or_100_ms`, `a_trace_filter_wins_over_sc_log`, `bad_trace_filter_is_app0415`, `trace_log_gets_debug_lines_of_the_filtered_target`.
+- Byte identity of the record: `record_is_byte_identical_with_a_listener` (`tests/live.rs`) and `record_is_byte_identical_with_the_ui_sink` (`tui/app.rs`): `events.jsonl` and `metrics.parquet` equal those of a plain run.
+- View and plain mode: the tests of `view.rs` (`step_collapses_into_result_line_on_end`, `phase_tree_lists_pending_phases_from_meta`, `thousands_of_diagnostics_are_capped_but_counted`, `late_live_events_do_not_restart_an_ended_step`) and `plain.rs` (`result_line_has_summary_and_no_time`, `diagnostics_follow_the_result_with_snippets`), and in `tests/cli.rs` `flow_without_terminal_prints_plain_lines`, `stdout_to_file_has_no_escape_codes`, `plain_output_is_the_same_twice`.
+- Layout (a terminal emulator in `tui/test_screen.rs`): `the_input_stays_on_the_same_screen_row`, `history_goes_above_the_viewport`, `viewport_grows_and_shrinks_without_losing_history`, `resize_redraws_the_viewport`, `control_characters_in_history_do_not_reach_the_terminal`, the snapshots of `tui/draw.rs` and `tui/composer.rs`, `tiny_terminal_does_not_panic`, `reduced_motion_draws_a_static_dot`, `help_pages_have_escapes_only_when_styled`.
+- Loop, threads and signals: `queued_line_runs_after_the_step`, `live_events_wait_while_the_loop_lags`, `a_flood_of_metrics_goes_through_the_bounded_channel`, `cancel_of_a_step_that_never_checks_keeps_the_ui_alive`, `a_second_cancel_while_cancelling_exits_130`, `sigint_cancels_and_a_second_exits_130`, `sigterm_restores_and_exits_143`, `panic_in_the_ui_restores_and_exits_in_bounded_time`, `a_panic_in_a_command_leaves_the_terminal_and_the_session_alone`, `a_panic_of_the_session_is_printed_and_fails_the_run`, `a_panic_on_another_thread_touches_no_terminal` (child processes where a process must end).
+- Watch: `watch_shows_live_phases_from_live_jsonl`, `missing_or_truncated_live_jsonl_shows_the_record`, `a_record_without_live_lines_has_no_elapsed_time`, and the tail tests `one_poll_reads_a_bounded_amount`, `fifo_is_refused_without_blocking`, `following_leaves_the_directory_untouched`.
+- Session: `lines_run_as_steps_and_print_the_output`, `undo_redo_use_run_directory_checkpoints`, `save_replays_to_the_same_step_hashes`, `typed_lines_append_to_one_record`.
+- Entry points (`tests/cli.rs`): `run_without_flow_and_terminal_is_app0405`, `watch_without_terminal_is_app0405`, `a_flow_without_steps_is_app0419`, `run_flow_writes_the_run_directory` (`.sc/runs/001`, then `002`), `trace_needs_a_run_dir_and_a_good_filter`, `flow_run_and_shell_subcommands_are_gone`.
+- Mutation checks: dropping the live copy of a recorded metric fails `metric_is_sent_live_and_still_recorded`; dropping the collapse on step end fails `step_collapses_into_result_line_on_end`; dropping the queue fails `queued_line_runs_after_the_step`; ignoring `live.jsonl` fails `watch_shows_live_phases_from_live_jsonl`.
+
+## Revisit when
+
+- The terminal's own scrollback stops being enough: an in-app scrolling view with a fixed composer.
+- Scroll regions fail in a terminal or multiplexer we need: another way to write history, or plain mode by default there.
+- A live-attach protocol exists: `sc watch` and the session could take live events from a running process instead of files.
+- The GUI needs the view model: it reads `view.rs` and does not embed the terminal code.

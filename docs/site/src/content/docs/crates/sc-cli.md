@@ -28,4 +28,4 @@ It holds no engine or command logic. A command is added to the registry in [sc-a
 
 Run `sc watch <dir>` in a second terminal on the run directory of a running or finished run. It follows `events.jsonl` and `live.jsonl` and draws the same view as `sc run`. It only reads the run directory, so it cannot slow the run.
 
-Design pages: [interactive shell](/design/tools-and-ui/interactive-shell/), [terminal dashboard](/design/tools-and-ui/terminal-dashboard/), [flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/) and [run directory and resume](/design/tools-and-ui/run-directory-and-resume/). To try it, see [Getting started](/guide/getting-started/).
+Design pages: [terminal UI](/design/tools-and-ui/terminal-ui/), [flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/) and [run directory and resume](/design/tools-and-ui/run-directory-and-resume/). To try it, see [Getting started](/guide/getting-started/).

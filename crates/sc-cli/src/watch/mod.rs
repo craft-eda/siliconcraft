@@ -6,7 +6,7 @@
 //! is written into the run directory, so the engine never waits for it. `events.jsonl` is
 //! the record and is complete without `live.jsonl`; a missing or damaged live file only
 //! takes the live area and the step times away. Design page:
-//! `design/tools-and-ui/terminal-dashboard.mdx`.
+//! `design/tools-and-ui/terminal-ui.mdx`.
 
 mod tail;
 
