@@ -318,6 +318,15 @@ fn cover_target_excludes_step0() {
     // is x and the cover bad is 0, in step 1 it is 1.
     let got = bads_at(&m.cover, &[&[], &[], &[]]);
     assert_eq!(got, vec![vec![false, false], vec![true, true], vec![true, true]]);
+    // A combinational output is defined in step 0 too, and the target still excludes step 0.
+    let mut b = B::new("top");
+    let _c = b.input("clk", 1);
+    let a = b.input("a", 1);
+    b.output("y", a);
+    let comb = model(vec![b.0]);
+    let mc = mk(&comb, &comb, &spec(clk(), &[]));
+    let got = bads_at(&mc.cover, &[&[], &[], &[]]);
+    assert_eq!(got, vec![vec![false], vec![true], vec![true]]);
 }
 
 #[test]
@@ -418,7 +427,9 @@ fn same_inputs_same_bytes() {
 
 #[test]
 fn name_table_has_declared_bit_names() {
-    let m = mk(&reg_top(false, true), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+    let mut imp_model = reg_top(false, true);
+    imp_model.modules[0].regs[0].name = RegName::parse("r[1:0]").unwrap();
+    let m = mk(&reg_top(false, true), &imp_model, &spec(clk(), &[("rst", Level::High)]));
     let got: Vec<(usize, Side, String)> = m
         .names
         .iter()
@@ -429,7 +440,7 @@ fn name_table_has_declared_bit_names() {
     let gold: Vec<&str> = got.iter().filter(|g| g.1 == Side::Gold).map(|g| g.2.as_str()).collect();
     let imp: Vec<&str> = got.iter().filter(|g| g.1 == Side::Impl).map(|g| g.2.as_str()).collect();
     assert_eq!(gold, vec!["q[0]", "q[1]"]);
-    assert_eq!(imp, vec!["q[0]", "q[1]"]);
+    assert_eq!(imp, vec!["r[0]", "r[1]"]);
     for (l, side, name) in &got {
         let latch = &m.model.latches()[*l];
         assert!(latch.name.ends_with(']'), "{} {side:?} {name}", latch.name);
