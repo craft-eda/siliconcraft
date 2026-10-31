@@ -20,6 +20,8 @@ path = "src/main.rs"
 default = ["tui"]
 # Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
 tracy = ["sc-app/tracy"]
+# Tracy memory profile of every allocation. Costly: use it with a viewer attached.
+tracy-alloc = ["tracy"]
 # The terminal UI (`src/tui/`): `sc watch` and the interactive and drawn `sc run`, on ratatui
 # and crossterm. Without it `sc run FLOW` prints plain lines.
 tui = [

@@ -86,12 +86,12 @@ fn build(
         _ => None,
     };
     #[cfg(feature = "tracy")]
-    let tracy_layer = profile.then(tracing_tracy::TracyLayer::default);
+    let tracy_layer = profile.then(tracy::layers);
     #[cfg(not(feature = "tracy"))]
     let _ = profile;
     let registry = tracing_subscriber::registry().with(fmt).with(second);
     #[cfg(feature = "tracy")]
-    let registry = registry.with(tracy_layer);
+    let registry = registry.with(tracy_layer.map(|(zones, rest)| zones.and_then(rest)));
     Ok(registry)
 }
 
@@ -304,5 +304,200 @@ mod tests {
     fn init_tracy_installs() {
         init_tracy();
         init_tracy();
+    }
+}
+
+/// The Tracy side: dynamic zone names for steps and phases, zone text for the other fields,
+/// the memory profile and a plot of the resident set. Nothing here is built without the
+/// `tracy` feature, and nothing here reads or changes a result.
+#[cfg(feature = "tracy")]
+pub mod tracy {
+    use std::cell::RefCell;
+
+    use tracing::span::Attributes;
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::filter::filter_fn;
+    use tracing_subscriber::layer::Context;
+    use tracing_subscriber::registry::LookupSpan;
+    use tracing_tracy::client::{Client, PlotConfiguration, PlotFormat, PlotName, Span};
+
+    /// The global allocator of the memory profile (`sc-cli` feature `tracy-alloc`): the system allocator with a Tracy memory
+    /// profile and no call stack (a call stack on every allocation is costly).
+    pub type ProfiledSystem = tracing_tracy::client::ProfiledAllocator<std::alloc::System>;
+
+    /// The profiled allocator for `#[global_allocator]`.
+    #[must_use]
+    pub const fn profiled_system() -> ProfiledSystem {
+        ProfiledSystem::new(std::alloc::System, 0)
+    }
+
+    /// The Tracy config: the fields of a span go into the zone text, not into the zone name.
+    #[derive(Default)]
+    struct Fields(tracing_subscriber::fmt::format::DefaultFields);
+
+    impl tracing_tracy::Config for Fields {
+        type Formatter = tracing_subscriber::fmt::format::DefaultFields;
+        fn formatter(&self) -> &Self::Formatter {
+            &self.0
+        }
+        fn format_fields_in_zone_name(&self) -> bool {
+            false
+        }
+    }
+
+    /// Spans that [`Zones`] names itself.
+    fn is_named(name: &str) -> bool {
+        name == "step" || name == "phase"
+    }
+
+    /// The label of a step or phase zone, kept on its span.
+    struct Label {
+        text: String,
+        is_step: bool,
+    }
+
+    /// The zone label: the step path, or `<step> \u{203a} <phase>` for a phase inside a step.
+    fn label(step: Option<&str>, own: &str) -> String {
+        match step {
+            Some(step) => format!("{step} \u{203a} {own}"),
+            None => own.to_owned(),
+        }
+    }
+
+    /// Reads the one string field (`path` of a step, `name` of a phase).
+    struct Pick(String);
+
+    impl tracing::field::Visit for Pick {
+        fn record_str(&mut self, _: &tracing::field::Field, value: &str) {
+            value.clone_into(&mut self.0);
+        }
+        fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if self.0.is_empty() {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    thread_local! {
+        /// The open step and phase zones of this thread.
+        static OPEN: RefCell<Vec<(u64, Option<Span>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Opens a Tracy zone named by the step path (`map`) or by `<step> › <phase>` for every
+    /// step and phase span, and plots the resident set at each boundary.
+    struct Zones {
+        rss: PlotName,
+    }
+
+    impl Zones {
+        fn plot(&self) {
+            if !Client::is_connected() {
+                return;
+            }
+            if let (Some(c), Some(kb)) = (Client::running(), resident_kib()) {
+                #[allow(clippy::cast_precision_loss)]
+                c.plot(self.rss, kb as f64 * 1024.0);
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Zones {
+        fn on_new_span(&self, attrs: &Attributes<'_>, id: &tracing::span::Id, ctx: Context<'_, S>) {
+            let name = attrs.metadata().name();
+            if !is_named(name) {
+                return;
+            }
+            let Some(span) = ctx.span(id) else { return };
+            let mut pick = Pick(String::new());
+            attrs.record(&mut pick);
+            let is_step = name == "step";
+            let step = if is_step {
+                None
+            } else {
+                span.scope().skip(1).find_map(|s| {
+                    s.extensions()
+                        .get::<Label>()
+                        .filter(|l| l.is_step)
+                        .map(|l| l.text.clone())
+                })
+            };
+            let text = label(step.as_deref(), &pick.0);
+            span.extensions_mut().insert(Label { text, is_step });
+        }
+
+        fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+            let Some(span) = ctx.span(id) else { return };
+            let ext = span.extensions();
+            let Some(label) = ext.get::<Label>() else {
+                return;
+            };
+            let zone = Client::running().map(|client| {
+                let meta = span.metadata();
+                client.span_alloc(
+                    Some(&label.text),
+                    "",
+                    meta.file().unwrap_or("<not available>"),
+                    meta.line().unwrap_or(0),
+                    0,
+                )
+            });
+            OPEN.with(|o| o.borrow_mut().push((id.into_u64(), zone)));
+            self.plot();
+        }
+
+        fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+            let Some(span) = ctx.span(id) else { return };
+            if span.extensions().get::<Label>().is_none() {
+                return;
+            }
+            // Pop only the zone of this span; a span that never pushed leaves the stack alone.
+            let zone = OPEN.with(|o| {
+                let mut o = o.borrow_mut();
+                if o.last().is_some_and(|(top, _)| *top == id.into_u64()) {
+                    o.pop()
+                } else {
+                    None
+                }
+            });
+            drop(zone);
+            self.plot();
+        }
+    }
+
+    /// The resident set of this process in KiB (`VmRSS` of `/proc/self/status`).
+    fn resident_kib() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    /// The two Tracy layers: the step and phase zones, and the generic span layer without
+    /// them. Starts the client and configures the plot.
+    pub(super) fn layers<S>() -> (impl Layer<S>, impl Layer<S>)
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        let generic = tracing_tracy::TracyLayer::new(Fields::default())
+            .with_filter(filter_fn(|m| !is_named(m.name())));
+        let rss = PlotName::new_leak("resident set".to_owned());
+        if let Some(c) = Client::running() {
+            c.plot_config(rss, PlotConfiguration::default().format(PlotFormat::Memory));
+        }
+        (Zones { rss }, generic)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::label;
+
+        #[test]
+        fn zone_labels() {
+            assert_eq!(label(None, "map"), "map");
+            assert_eq!(label(Some("map"), "cover"), "map \u{203a} cover");
+        }
     }
 }

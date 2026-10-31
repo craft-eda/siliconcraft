@@ -173,7 +173,7 @@ pub fn logic_opt_with(
     }
     let top = tracing::info_span!(
         "logic_opt",
-        jobs = tracing::field::Empty,
+        job_count = tracing::field::Empty,
         and_before = tracing::field::Empty,
         and_after = tracing::field::Empty,
     );
@@ -187,10 +187,10 @@ pub fn logic_opt_with(
             }
         }
     }
-    top.record("jobs", list.len());
+    top.record("job_count", list.len());
     let shared: &BitIr = ir;
     let results = {
-        let _s = tracing::info_span!("run_jobs", jobs = list.len()).entered();
+        let _s = tracing::info_span!("run_jobs", job_count = list.len()).entered();
         let parent = tracing::Span::current();
         let total = n64(list.len());
         let chunk = (list.len() / 100).max(32);
@@ -208,7 +208,7 @@ pub fn logic_opt_with(
         results
     };
     let mut report = OptReport::default();
-    let splice_span = tracing::info_span!("splice_all", jobs = list.len()).entered();
+    let splice_span = tracing::info_span!("splice_all", job_count = list.len()).entered();
     let mut work = shared.clone();
     // The budget is charged here, in job order, and not in the parallel jobs: the job that
     // runs out of budget is then the same at any thread count.

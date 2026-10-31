@@ -505,7 +505,7 @@ pub fn check_comb(
     // Sweep the second circuit in topological order against the classes.
     let sweep_span = tracing::info_span!(
         "check_sweep",
-        nodes = tb.len(),
+        sweep_nodes = tb.len(),
         sat_calls = tracing::field::Empty
     )
     .entered();
