@@ -175,6 +175,7 @@ pub fn check(root: &Path) -> Result<()> {
     let mut violations = violations(&table, &meta);
     violations.extend(isolated_violations(&table, &meta));
     violations.extend(external_violations(&table, &meta));
+    violations.extend(library_names(&meta));
     violations.extend(scan_packages(root, &table, &meta));
     for v in &violations {
         eprintln!("layering: {v}");
@@ -488,6 +489,33 @@ fn external_violations(table: &Table, meta: &Metadata) -> Vec<String> {
     out
 }
 
+/// The library target of every workspace member is named after its package (`-` as `_`): the
+/// scans know a crate by that name.
+fn library_names(meta: &Metadata) -> Vec<String> {
+    let mut out = Vec::new();
+    for pkg in meta
+        .packages
+        .iter()
+        .filter(|p| meta.workspace_members.contains(&p.id))
+    {
+        for t in &pkg.targets {
+            let library = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"]
+                .iter()
+                .any(|k| t.kind.iter().any(|x| x == k));
+            if library && t.name != pkg.name.replace('-', "_") {
+                out.push(format!(
+                    "{}: the library target is named {}, not {}; the scans know a crate by the \
+                     name of its package",
+                    pkg.name,
+                    t.name,
+                    pkg.name.replace('-', "_")
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Lexically removes `.` and `..` from a path.
 fn normalised(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -573,8 +601,18 @@ fn scan_packages(root: &Path, table: &Table, meta: &Metadata) -> Vec<String> {
             let shown = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
             let scope = scan::Scope::new(iso, &pkg.name, &idents).in_dir(dir, &shown);
             out.extend(scan::scan_dir(&scope, dir, &shown));
+            for t in &pkg.targets {
+                out.extend(scan::scan_target(
+                    &scope,
+                    dir,
+                    &shown,
+                    Path::new(&t.src_path),
+                ));
+            }
         }
     }
+    let mut seen = BTreeSet::new();
+    out.retain(|m| seen.insert(m.clone()));
     out
 }
 
@@ -2116,7 +2154,6 @@ mod tests {
             "#[cfg_attr(a, cfg_attr(b, path = \"../../x.rs\"))] mod x;",
             "#[cfg_attr(a, derive(Debug), path = \"../../x.rs\")] mod x;",
             "#[cfg_attr(a, path = \"ok.rs\", path = \"../../x.rs\")] mod x;",
-            "mod m { #[path = \"../../../x.rs\"] mod x; }",
         ] {
             let v = scan("sc-equiv-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
@@ -2242,6 +2279,10 @@ mod tests {
     }
 
     fn files_scan(dir: &Path) -> Vec<String> {
+        files_scan_with(dir, |_| {})
+    }
+
+    fn files_scan_with(dir: &Path, tweak: impl FnOnce(&mut Metadata)) -> Vec<String> {
         let t = real();
         let mut meta = files_world(dir);
         // The names of the real table, so that the crates are known.
@@ -2267,6 +2308,7 @@ mod tests {
                 std::fs::create_dir_all(parent).expect("mkdir");
             }
         }
+        tweak(&mut meta);
         scan_packages(dir, &t, &meta)
     }
 
@@ -2284,7 +2326,7 @@ mod tests {
         write(d, "weird/folder/gen/deep/x.rs", "use sc_synth::W;\n");
         // A folder that only looks like a group crate is no group package.
         write(d, "crates/sc-equiv-fake/src/lib.rs", "use sc_synth::X;\n");
-        // `target` is skipped directly under the crate directory only.
+        // A `target` directly under the crate directory is a finding and is not read.
         write(
             d,
             "weird/folder/target/debug/build/x.rs",
@@ -2307,13 +2349,16 @@ mod tests {
                 "weird/folder/gen/deep/x.rs",
                 "weird/folder/src/lib.rs",
                 "weird/folder/src/target/x.rs",
+                "weird/folder/target",
                 "weird/folder/tests/t.rs",
             ],
             "{v:?}"
         );
         assert!(
-            v.iter()
-                .all(|m| m.contains("`sc_synth` is not a crate that sc-equiv-model may use")),
+            v.iter().all(
+                |m| m.contains("`sc_synth` is not a crate that sc-equiv-model may use")
+                    || m.contains("a directory named `target` in a group crate")
+            ),
             "{v:?}"
         );
     }
@@ -2379,7 +2424,7 @@ mod tests {
     #[test]
     fn syntax_that_syn_keeps_as_raw_tokens_is_read() {
         // `use {::a::b}` and a `safe fn` in an `unsafe extern` block are `Verbatim` in syn.
-        // One text for each of the seven kinds of node that syn keeps raw.
+        // Eight texts for the seven kinds of node that syn keeps raw (an item twice).
         let mut missed = Vec::new();
         for text in [
             "use {::sc_word::eval::X};",
@@ -2427,12 +2472,12 @@ mod tests {
     }
 
     #[test]
-    fn include_and_path_in_a_macro_body_need_a_literal_inside_the_crate() {
+    fn include_and_path_in_a_macro_call_need_a_literal_inside_the_crate() {
         for text in [
-            "macro_rules! m { ($p:expr) => { include!($p) } }",
-            "macro_rules! m { ($p:expr) => { include_str!(concat!($p, \"x\")) } }",
-            "macro_rules! m { ($p:expr) => { #[path = $p] mod x; } }",
-            "macro_rules! m { () => { #[path = concat!(\"a\", \"b\")] mod x; } }",
+            "foo!(include!(concat!(\"a\", \"b\")));",
+            "foo!(#[path = PATH] mod x;);",
+            "foo!(#[path = concat!(\"a\", \"b\")] mod x;);",
+            "foo!(path = PATH);",
         ] {
             let v = scan("sc-equiv-model", "src/a.rs", text);
             assert!(!v.is_empty(), "{text}");
@@ -2442,23 +2487,155 @@ mod tests {
             );
         }
         for text in [
-            "macro_rules! m { () => { include!(\"../../x.rs\") } }",
+            "foo!(include!(\"../../x.rs\"));",
             "foo!(#[path = \"../../x.rs\"] mod x;);",
             "foo!(#![path = \"/abs/x.rs\"]);",
+            "foo!(path = \"../../x.rs\");",
         ] {
             let v = scan("sc-equiv-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
         }
         for text in [
-            "macro_rules! m { () => { include!(\"gen.rs\") } }",
-            "macro_rules! m { () => { #[path = \"sub/x.rs\"] mod x; } }",
+            "foo!(include!(\"gen.rs\"));",
+            "foo!(#[path = \"sub/x.rs\"] mod x;);",
             "#[derive(Debug)] struct path;",
         ] {
             assert_eq!(
                 scan("sc-equiv-model", "src/a.rs", text),
                 Vec::<String>::new(),
                 "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn include_and_path_in_a_macro_rules_body_or_an_inline_module_are_hits() {
+        for text in [
+            "macro_rules! m { () => { include!(\"gen.rs\") } }",
+            "macro_rules! m { () => { include_str!(\"gen.txt\") } }",
+            "macro_rules! m { ($p:expr) => { include!($p) } }",
+            "macro_rules! m { () => { #[path = \"sub/x.rs\"] mod x; } }",
+            "macro_rules! m { () => { path = \"sub/x.rs\" } }",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert!(!v.is_empty(), "{text}");
+            assert!(
+                v.iter().all(|m| m.contains("inside a `macro_rules!` body")),
+                "{text}: {v:?}"
+            );
+        }
+        for text in [
+            "mod m { #[path = \"x.rs\"] mod x; }",
+            "mod m { mod n { #[cfg_attr(unix, path = \"x.rs\")] mod x; } }",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert_eq!(v.len(), 1, "{text}: {v:?}");
+            assert!(v[0].contains("inside an inline module"), "{text}: {v:?}");
+        }
+        // Outside the module again, and a module in its own file, the path is read as before.
+        assert_eq!(
+            scan(
+                "sc-equiv-model",
+                "src/a.rs",
+                "mod m { fn f() {} } #[path = \"sub/x.rs\"] mod x; mod y;"
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn raw_identifiers_do_not_hide_include_and_path() {
+        for text in [
+            "r#include!(\"../../x.rs\");",
+            "std::r#include_str!(\"../../x\");",
+            "#[r#path = \"../../x.rs\"] mod x;",
+            "#[cfg_attr(unix, r#path = \"../../x.rs\")] mod x;",
+            "#[r#cfg_attr(unix, path = \"../../x.rs\")] mod x;",
+            "foo!(r#include!(\"../../x.rs\"));",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert_eq!(v.len(), 1, "{text}: {v:?}");
+            assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn a_metavariable_in_a_use_item_or_an_attribute_is_a_hit() {
+        for (text, want) in [
+            (
+                "macro_rules! m { ($p:path) => { use $p; } }",
+                "in a `use` or `extern crate`",
+            ),
+            (
+                "macro_rules! m { ($i:ident) => { use a::{$i}; } }",
+                "in a `use` or `extern crate`",
+            ),
+            (
+                "macro_rules! m { ($i:ident) => { extern crate $i; } }",
+                "in a `use` or `extern crate`",
+            ),
+            (
+                "macro_rules! m { ($i:ident) => { pub use $crate::x::$i; } }",
+                "in a `use` or `extern crate`",
+            ),
+            (
+                "macro_rules! m { ($i:ident) => { $crate::$i::f() } }",
+                "next to `::`",
+            ),
+            (
+                "macro_rules! m { ($a:meta) => { #[$a] fn f() {} } }",
+                "in an attribute",
+            ),
+            (
+                "macro_rules! m { ($k:ident, $v:expr) => { #[$k = $v] fn f() {} } }",
+                "in an attribute",
+            ),
+            (
+                "macro_rules! m { ($m:meta) => {} }",
+                "`:meta` macro fragment",
+            ),
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert!(v.iter().any(|m| m.contains(want)), "{text}: {v:?}");
+        }
+        for text in [
+            "macro_rules! m { () => { use $crate::x::y; } }",
+            "macro_rules! m { ($e:expr) => { #[test] fn f() { let _ = $e; } } }",
+            "macro_rules! m { ($e:expr) => { use a::b; let _ = $e; } }",
+        ] {
+            assert_eq!(
+                scan("sc-equiv-model", "src/a.rs", text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pub_use_of_an_outside_crate_in_a_macro_body_is_a_hit() {
+        for text in [
+            "macro_rules! m { () => { pub use sc_word::OpId; } }",
+            "foo!(pub use sc_word::{OpId, OpKind};);",
+            "foo!(pub(in ::elsewhere) use sc_word::OpId;);",
+        ] {
+            let v = scan("sc-equiv-word", "src/a.rs", text);
+            assert!(
+                v.iter()
+                    .any(|m| m.contains("is re-exported out of sc-equiv-word")),
+                "{text}: {v:?}"
+            );
+        }
+        for text in [
+            "macro_rules! m { () => { use sc_word::OpId; } }",
+            "foo!(pub(crate) use sc_word::OpId;);",
+            "foo!(pub use sc_equiv_model::Model;);",
+            "foo!(pub struct S; use sc_word::OpId;);",
+        ] {
+            let v = scan("sc-equiv-word", "src/a.rs", text);
+            assert!(
+                v.iter().all(|m| !m.contains("is re-exported")),
+                "{text}: {v:?}"
             );
         }
     }
@@ -2480,7 +2657,7 @@ mod tests {
         }
         for text in [
             "macro_rules! m { ($e:expr) => { $e + 1 } }",
-            "macro_rules! m { ($t:ty, $i:ident) => { $crate::$i::<$t>() } }",
+            "macro_rules! m { ($t:ty) => { $crate::f::<$t>() } }",
             "macro_rules! m { ($($x:expr),*) => { f($($x),*) } }",
         ] {
             assert_eq!(
@@ -2553,6 +2730,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_source_of_a_cargo_target_is_scanned_like_a_pulled_in_file() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let d = dir.path();
+        write(d, "weird/folder/src/lib.rs", "// fine\n");
+        // Not a `.rs` file and not under a folder the walk reads as source.
+        write(d, "weird/folder/entry.txt", "use sc_synth::X;\n");
+        let src = d.join("weird/folder/entry.txt").display().to_string();
+        let v = files_scan_with(d, |meta| {
+            meta.packages[0].targets.push(Target {
+                name: "sc_equiv_model".to_owned(),
+                kind: vec!["lib".to_owned()],
+                src_path: src,
+            });
+        });
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].starts_with("weird/folder/entry.txt:1:")
+                && v[0].contains("`sc_synth` is not a crate"),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_library_named_unlike_its_package_is_refused_on_any_member() {
+        let pkg = |name: &str, lib: &str| Package {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            targets: vec![target(lib, "lib", "/w/x/src/lib.rs")],
+            ..Package::default()
+        };
+        let meta = Metadata {
+            packages: vec![pkg("sc-synth", "sc_synth"), pkg("sc-timing", "other_name")],
+            workspace_members: vec!["sc-synth".to_owned(), "sc-timing".to_owned()],
+        };
+        let v = library_names(&meta);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].starts_with("sc-timing: the library target is named other_name"),
+            "{v:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_directory_that_cannot_be_read_is_a_finding() {
@@ -2567,7 +2787,8 @@ mod tests {
         let v = files_scan(d);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         if readable {
-            return; // running as a user that ignores permissions
+            eprintln!("skipped: this user reads a directory without permission (root)");
+            return;
         }
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(

@@ -301,6 +301,12 @@ mod tests {
         assert_eq!(root[13].as_str(), "BIT0214");
         assert_eq!(root[16].as_str(), "BIT0305");
         assert_eq!(module[2].as_str(), "BIT0301");
+        for (c, want) in module
+            .iter()
+            .zip(["BIT0201", "BIT0214", "BIT0301", "BIT0304", "BIT0305"])
+        {
+            assert_eq!(c.as_str(), want);
+        }
     }
 
     #[test]

@@ -64,6 +64,22 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// What the token walk knows about where it is.
+#[derive(Clone, Copy, Default)]
+struct Ctx {
+    /// Inside the brackets of an attribute.
+    attr: bool,
+    /// Inside a `use` or `extern crate` item (up to its `;`).
+    use_item: bool,
+    /// That item is `pub` (or `pub(in ..)`).
+    pub_use: bool,
+}
+
+/// Whether the path is the single identifier `name`, also written `r#name`.
+fn is_name(p: &syn::Path, name: &str) -> bool {
+    p.leading_colon.is_none() && p.segments.len() == 1 && norm(&p.segments[0].ident) == name
+}
+
 const INCLUDES: [&str; 3] = ["include", "include_str", "include_bytes"];
 
 /// One path found in a file: its segments (the first names a crate), and whether it ends in a
@@ -80,6 +96,10 @@ struct Finder<'a> {
     rel: &'a Path,
     shown: &'a str,
     out: Vec<String>,
+    /// Inline modules entered (`mod m { .. }`): a `#[path]` there resolves from another base.
+    inline_mods: usize,
+    /// Inside a `macro_rules!` body: an include or `#[path]` there resolves from the call site.
+    in_rules: bool,
 }
 
 fn line(span: Span) -> usize {
@@ -296,6 +316,13 @@ impl Finder<'_> {
     /// The argument of `include!`, `include_str!` or `include_bytes!` (the tokens inside the
     /// delimiters).
     fn include_call(&mut self, at: usize, name: &str, input: ParseStream) {
+        if self.in_rules {
+            self.push(
+                at,
+                &format!("`{name}!` inside a `macro_rules!` body resolves from the call site, so its path cannot be checked"),
+            );
+            return;
+        }
         let fork = input.fork();
         match fork.parse::<LitStr>() {
             Ok(lit) if fork.is_empty() => {
@@ -310,6 +337,13 @@ impl Finder<'_> {
 
     fn path_attribute(&mut self, nv: &MetaNameValue) {
         let at = line(nv.path.segments[0].ident.span());
+        if self.inline_mods > 0 {
+            self.push(
+                at,
+                "`#[path]` inside an inline module resolves from another base than the file, so it cannot be checked",
+            );
+            return;
+        }
         match &nv.value {
             Expr::Lit(ExprLit {
                 lit: Lit::Str(lit), ..
@@ -349,10 +383,17 @@ impl Finder<'_> {
             }
             Visibility::Inherited => false,
         };
+        if outside {
+            self.reexport_outside(at, first);
+        }
+    }
+
+    /// The re-export itself: `first` names a workspace crate outside the group.
+    fn reexport_outside(&mut self, at: usize, first: &str) {
         let Some(krate) = self.scope.idents.get(first) else {
             return;
         };
-        if outside && !self.scope.iso.in_group(krate) {
+        if !self.scope.iso.in_group(krate) {
             self.push(
                 at,
                 &format!(
@@ -385,7 +426,7 @@ impl Finder<'_> {
             Meta::Path(p) => self.visit_path(p),
             Meta::NameValue(nv) => {
                 self.visit_path(&nv.path);
-                if nv.path.is_ident("path") {
+                if is_name(&nv.path, "path") {
                     self.path_attribute(nv);
                 }
                 self.visit_expr(&nv.value);
@@ -393,7 +434,7 @@ impl Finder<'_> {
             Meta::List(list) => {
                 self.visit_path(&list.path);
                 self.tokens(list.tokens.clone());
-                if list.path.is_ident("cfg_attr") {
+                if is_name(&list.path, "cfg_attr") {
                     self.cfg_attr(list);
                 }
             }
@@ -408,22 +449,39 @@ impl Finder<'_> {
     /// macro that is not called, a `path` attribute likewise, and a macro metavariable next to
     /// `::` (a path put together from pieces).
     fn tokens(&mut self, stream: TokenStream) {
-        let _ = (|input: ParseStream| self.walk(input, false)).parse2(stream);
+        let _ = (|input: ParseStream| self.walk(input, Ctx::default())).parse2(stream);
     }
 
-    fn walk(&mut self, input: &ParseBuffer, in_attr: bool) -> syn::Result<()> {
+    fn walk(&mut self, input: &ParseBuffer, mut cx: Ctx) -> syn::Result<()> {
         let mut after_colons = false;
         let mut attr_next = false;
-        // A path that starts with `$crate` stays in the crate whatever follows.
-        let mut rooted = false;
+        // A path that starts with `$crate` stays in the crate: 1 after `$crate`, 2 after `::`
+        // that follows, 3 after the identifier that follows that. A metavariable breaks it.
+        let mut root: u8 = 0;
+        let mut after_pub = false;
+        let mut after_extern = false;
         let mut include: Option<(usize, String)> = None;
         while !input.is_empty() {
             let was_colons = std::mem::take(&mut after_colons);
             let was_attr = std::mem::take(&mut attr_next);
-            let was_rooted = std::mem::take(&mut rooted);
+            let was_root = std::mem::take(&mut root);
+            let was_pub = std::mem::take(&mut after_pub);
+            let was_extern = std::mem::take(&mut after_extern);
             let pending = include.take();
             let cur = input.cursor();
-            if self.descend(input, in_attr || was_attr, pending.as_ref())? {
+            let inner = Ctx {
+                attr: cx.attr || was_attr,
+                ..cx
+            };
+            let restricted = was_pub
+                && cur
+                    .group(Delimiter::Parenthesis)
+                    .and_then(|(c, _, _)| c.ident())
+                    .is_some_and(|(i, _)| {
+                        matches!(i.to_string().as_str(), "crate" | "self" | "super")
+                    });
+            if self.descend(input, inner, pending.as_ref())? {
+                after_pub = was_pub && !restricted;
                 continue;
             }
             if let Some((p, rest)) = cur.punct() {
@@ -434,21 +492,30 @@ impl Finder<'_> {
                         if !skip(input) || !skip(input) {
                             break;
                         }
-                        rooted = was_rooted;
-                        after_colons = !was_rooted;
+                        if matches!(was_root, 1 | 3) {
+                            root = 2;
+                        } else {
+                            after_colons = true;
+                        }
                         continue;
                     }
                     '$' if rest.ident().is_some_and(|(id, _)| id == "crate") => {
                         if !skip(input) || !skip(input) {
                             break;
                         }
-                        rooted = true;
+                        root = 1;
                         continue;
                     }
-                    '$' if was_rooted => rooted = true,
-                    '$' => self.metavariable(line(p.span()), rest, was_colons),
+                    '$' => self.metavariable(line(p.span()), rest, was_colons, inner),
                     '#' => attr_next = true,
                     '!' => attr_next = was_attr,
+                    ';' => {
+                        cx = Ctx {
+                            use_item: false,
+                            pub_use: false,
+                            ..cx
+                        }
+                    }
                     _ => {}
                 }
                 if !skip(input) {
@@ -466,6 +533,9 @@ impl Finder<'_> {
                         let mut leaves = Vec::new();
                         flatten(&tree, at, &mut Vec::new(), &mut leaves);
                         for l in leaves {
+                            if cx.use_item && cx.pub_use {
+                                self.reexport_outside(l.line, &l.segs[0]);
+                            }
                             self.leaf(l.line, &l.segs, l.glob);
                         }
                         continue;
@@ -484,8 +554,7 @@ impl Finder<'_> {
                         at,
                         &format!("`{name}` is named without a call, so the file it pulls in cannot be checked"),
                     );
-                } else if in_attr
-                    && name == "path"
+                } else if name == "path"
                     && rest
                         .punct()
                         .is_some_and(|(q, _)| q.as_char() == '=' && q.spacing() == Spacing::Alone)
@@ -497,7 +566,14 @@ impl Finder<'_> {
                     match fork.parse::<LitStr>() {
                         Ok(lit) => {
                             input.advance_to(&fork);
-                            self.pull(at, "#[path]", &lit.value(), true);
+                            if self.in_rules {
+                                self.push(
+                                    at,
+                                    "`#[path]` inside a `macro_rules!` body resolves from the call site, so its path cannot be checked",
+                                );
+                            } else {
+                                self.pull(at, "#[path]", &lit.value(), true);
+                            }
                         }
                         Err(_) => self.push(
                             at,
@@ -505,9 +581,25 @@ impl Finder<'_> {
                         ),
                     }
                     continue;
+                } else if name == "use" {
+                    cx = Ctx {
+                        use_item: true,
+                        pub_use: was_pub,
+                        ..cx
+                    };
+                } else if name == "pub" {
+                    after_pub = true;
+                } else if name == "extern" {
+                    after_extern = true;
+                } else if name == "crate" && was_extern {
+                    cx = Ctx {
+                        use_item: true,
+                        pub_use: false,
+                        ..cx
+                    };
                 }
+                root = if was_root == 2 { 3 } else { 0 };
             }
-            rooted = was_rooted && cur.ident().is_some();
             if !skip(input) {
                 break;
             }
@@ -519,7 +611,7 @@ impl Finder<'_> {
     fn descend(
         &mut self,
         input: &ParseBuffer,
-        in_attr: bool,
+        cx: Ctx,
         include: Option<&(usize, String)>,
     ) -> syn::Result<bool> {
         let cur = input.cursor();
@@ -530,8 +622,7 @@ impl Finder<'_> {
                 if let Some((at, name)) = include {
                     self.include_call(*at, name, &content);
                 }
-                let attr = in_attr;
-                self.walk(&content, attr)?;
+                self.walk(&content, cx)?;
                 return Ok(true);
             }};
         }
@@ -547,10 +638,33 @@ impl Finder<'_> {
         Ok(false)
     }
 
-    /// `$name` or `$( .. )` followed by `::`, or after `::`: a path assembled from pieces.
-    /// `$crate` is the crate itself.
-    fn metavariable(&mut self, at: usize, rest: syn::buffer::Cursor, after_colons: bool) {
+    /// A macro metavariable (`$name` or `$( .. )`, not `$crate`). It is a hit next to `::`
+    /// (a path put together from pieces), in a `use` or `extern crate` item, in an attribute
+    /// (`#[$a]`, `#[$k = $v]`), and as a `:meta` fragment.
+    fn metavariable(&mut self, at: usize, rest: syn::buffer::Cursor, after_colons: bool, cx: Ctx) {
+        if cx.attr {
+            self.push(
+                at,
+                "a macro metavariable in an attribute can put a `path` or `cfg_attr` together, which the scan cannot read",
+            );
+        }
+        if cx.use_item {
+            self.push(
+                at,
+                "a macro metavariable in a `use` or `extern crate` item puts a path together from pieces the scan cannot read",
+            );
+        }
         let next = if let Some((_, after)) = rest.ident() {
+            if after.punct().is_some_and(|(c, r)| {
+                c.as_char() == ':'
+                    && c.spacing() == Spacing::Alone
+                    && r.ident().is_some_and(|(f, _)| f == "meta")
+            }) {
+                self.push(
+                    at,
+                    "a `:meta` macro fragment can put an attribute together, which the scan cannot read",
+                );
+            }
             after
         } else if let Some((_, _, after)) = rest.group(Delimiter::Parenthesis) {
             after
@@ -616,7 +730,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         self.visit_path(&m.path);
         if let Some(last) = m.path.segments.last() {
-            let name = last.ident.to_string();
+            let name = norm(&last.ident);
             if INCLUDES.contains(&name.as_str()) {
                 let at = line(last.ident.span());
                 let tokens = m.tokens.clone();
@@ -629,7 +743,22 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 .parse2(tokens);
             }
         }
+        let rules = m
+            .path
+            .segments
+            .last()
+            .is_some_and(|l| norm(&l.ident) == "macro_rules");
+        let before = self.in_rules;
+        self.in_rules = before || rules;
         self.tokens(m.tokens.clone());
+        self.in_rules = before;
+    }
+
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        let inline = i.content.is_some();
+        self.inline_mods += usize::from(inline);
+        syn::visit::visit_item_mod(self, i);
+        self.inline_mods -= usize::from(inline);
     }
 
     fn visit_item(&mut self, i: &'ast syn::Item) {
@@ -703,6 +832,8 @@ pub(super) fn scan_rust(scope: &Scope<'_>, rel: &Path, shown: &str, text: &str) 
         rel,
         shown,
         out: Vec::new(),
+        inline_mods: 0,
+        in_rules: false,
     };
     finder.visit_file(&file);
     let mut out = finder.out;
@@ -711,8 +842,8 @@ pub(super) fn scan_rust(scope: &Scope<'_>, rel: &Path, shown: &str, text: &str) 
     out
 }
 
-/// Every Rust file under `dir`, sorted. `target` is skipped directly under the directory of the
-/// crate (`top`) only. A symbolic link anywhere and an entry or a directory that cannot be read
+/// Every Rust file under `dir`, sorted. A `target` directory directly under the directory of the
+/// crate (`top`) is a message. A symbolic link anywhere and an entry or a directory that cannot be read
 /// are messages: the scan does not follow or skip them silently.
 fn rust_files(
     dir: &Path,
@@ -748,12 +879,42 @@ fn rust_files(
                 "{shown}: is a symbolic link, which the scan does not follow"
             ));
         } else if meta.is_dir() {
-            if !(top && name == "target") {
+            if top && name == "target" {
+                out.push(format!(
+                    "{shown}: a directory named `target` in a group crate is not scanned; \
+                     remove it or rename it"
+                ));
+            } else {
                 rust_files(&p, &shown, false, files, out);
             }
         } else if p.extension().is_some_and(|x| x == "rs") {
             files.push(p);
         }
+    }
+}
+
+/// The messages for the source file of a cargo target (`src_path`), read like a file that the
+/// crate pulls in: whatever its extension and wherever the folder walk did not look. A path
+/// outside the directory is another message and is not read.
+pub(super) fn scan_target(
+    scope: &Scope<'_>,
+    dir: &Path,
+    shown_dir: &str,
+    src: &Path,
+) -> Vec<String> {
+    let (Ok(real), Ok(root)) = (src.canonicalize(), dir.canonicalize()) else {
+        return vec![format!(
+            "{shown_dir}: the target source {} cannot be read",
+            src.display()
+        )];
+    };
+    let Ok(inner) = real.strip_prefix(&root) else {
+        return Vec::new();
+    };
+    let shown = format!("{shown_dir}/{}", inner.display());
+    match std::fs::read_to_string(&real) {
+        Ok(text) => scan_rust(scope, inner, &shown, &text),
+        Err(e) => vec![format!("{shown}: cannot be read: {e}")],
     }
 }
 
