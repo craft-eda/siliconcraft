@@ -1,14 +1,17 @@
 # sc-ui
 
-Layer 6 native workstation shell, local checkpoint sessions, bounded net inspection and explicit sample panels.
+Layer 6 native workstation shell, local checkpoint and persistent live sessions, bounded net inspection and explicit sample panels.
 
 - Empty startup, explicit samples and local checkpoint inspection have separate content paths.
 - The session worker owns server processes, private temporary run directories, readiness, bounded stderr and reaping. Never perform that work or join a worker during the active UI event loop. An outer lifetime guard drains all owned server and proxy workers after the loop returns, including error and unwind paths.
 - Use the reviewed sc-view client and sc-render scene; no checkpoint parser or database queries belong here.
 - A full ObjectRef drives connected selection. Accept replies by connection/display identity and current viewport, page or selection request. Names never reconstruct identity.
 - Retain one coherent scene while opening or staging another. Failed opens and disconnects never substitute sample data.
+- Live opens require an explicit new persistent Work directory. Only the service claims it; the GUI never removes it. Resolve one policy for child and client, selecting two leases only when live lease_per_client is omitted.
+- Poll one fixed SessionStatus at the negotiated cadence. Stage one exact candidate through the reviewed client and promote die, scene and inspection identity together. Pause retains displayed renewal; scoped expiry disables inspection while status transport remains usable.
+- Owner shutdown sends SIGTERM once, drains bounded nonblocking stderr through service completion, reaps, then finishes the proxy. There is no normal-close kill timeout.
 - Coordinates are source DBU. Fit design uses a full-domain Die query; fit selected uses same-key SelectionObject geometry, never clipped tile bounds.
-- Local inspection has no timing, metrics, routed geometry or command execution. Samples are explicit and labelled.
+- Local inspection has no timing, metrics, routed geometry or GUI command submission. Accepted external commands can update live geometry. Samples are explicit and labelled.
 - Shared docking, themes and native menu integration belong to sc-craft-adapter.
 - Geometry and viewport transforms belong to sc-render.
 - Retain one charged net page. Net overlays borrow it; endpoint selection releases it and keeps only the selected endpoint's source geometry.

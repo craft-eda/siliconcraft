@@ -82,6 +82,17 @@ enum Command {
         /// Verify the source checkpoint and capture its real clock-net inspection.
         #[arg(long, requires = "checkpoint")]
         verify_net: bool,
+        /// Open a persistent local live session using an explicit fresh Work directory.
+        #[arg(long, requires_all = ["checkpoint", "command_run"], conflicts_with_all = ["verify_local", "verify_net", "expectations", "verify_existing"])]
+        live: bool,
+        #[arg(long, requires = "live")]
+        command_run: Option<PathBuf>,
+        /// Verify actual accepted commands, paused observations and promoted source geometry.
+        #[arg(long, requires = "live")]
+        verify_live: bool,
+        /// Capture a truthful intermediate state in the maintained live acceptance.
+        #[arg(long,requires="verify_live",value_parser=["ready","paused","unavailable","failed","open"],default_value="ready")]
+        live_state: String,
         /// Match independently derived checkpoint expectations before native capture.
         #[arg(long,requires="checkpoint",conflicts_with_all=["verify_local","verify_net","verify_existing"])]
         expectations: Option<PathBuf>,
@@ -207,6 +218,10 @@ fn main() -> Result<()> {
             sc,
             verify_local,
             verify_net,
+            live,
+            command_run,
+            verify_live,
+            live_state,
             expectations,
             empty,
             verify_existing,
@@ -233,6 +248,7 @@ fn main() -> Result<()> {
             let checkpoint = review_path(checkpoint.as_deref(), "Checkpoint")?;
             let sc = review_path(sc.as_deref(), "Executable")?;
             let expectations = review_path(expectations.as_deref(), "Source expectations")?;
+            let command_run_arg = review_path(command_run.as_deref(), "Work directory")?;
             cmd::run(
                 "cargo",
                 &[
@@ -261,8 +277,21 @@ fn main() -> Result<()> {
                     },
                     if empty { "empty" } else { "" },
                     expectations.unwrap_or(""),
+                    if live { "live" } else { "" },
+                    command_run_arg.unwrap_or(""),
+                    if verify_live { "verify-live" } else { "" },
+                    &live_state,
                 ],
-            )
+            )?;
+            if verify_live {
+                view::verify_live_capture(
+                    std::path::Path::new(output),
+                    command_run
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("Missing Work directory"))?,
+                )?;
+            }
+            Ok(())
         }
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
@@ -335,6 +364,20 @@ mod tests {
             .is_ok()
         );
         assert!(parse(&["--verify-local"]).is_err());
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "x",
+                "--live",
+                "--command-run",
+                "new work",
+                "--verify-live"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["--checkpoint", "x", "--live"]).is_err());
+        assert!(parse(&["--checkpoint", "x", "--command-run", "work"]).is_err());
+        assert!(parse(&["--verify-live"]).is_err());
         assert!(parse(&["--checkpoint", "x", "--verify-net"]).is_ok());
         assert!(parse(&["--verify-net"]).is_err());
         assert!(parse(&["--checkpoint", "x", "--empty"]).is_err());

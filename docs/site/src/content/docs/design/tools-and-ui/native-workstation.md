@@ -1,6 +1,6 @@
 ---
 title: Native workstation
-description: Local checkpoint inspection, explicit samples and native visual review.
+description: Local checkpoint and persistent live inspection, explicit samples and native visual review.
 ---
 
 ## Decision
@@ -12,13 +12,13 @@ flyouts and native floating windows for every arrangement. There is no separate
 default dock renderer. The toolbar supports column switching, floating and
 redocking. A tool hint strip sits above the status bar.
 
-`sc-ui` owns local checkpoint sessions, selection and UI preferences. `sc-render`
+`sc-ui` owns local checkpoint and persistent live sessions, selection and UI preferences. `sc-render`
 owns world-to-screen transforms, drawing, layer visibility and picking. Startup
 is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
 sample separately chooses the illustrative layout and reports. Connected
 inspection has actual geometry, properties, paged hierarchy, name search and
 bounded net endpoint inspection with logical connections.
-Timing, metrics, routed geometry and command execution remain unavailable in
+Timing, metrics, routed geometry and GUI command submission remain unavailable in
 that mode. The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
 
@@ -60,8 +60,12 @@ checks process exit while draining diagnostics. These are reported local owner
 policy values. A discovery file starts the reviewed client's owner-checked
 proxy handshake; its presence alone never makes a scene ready. Client calls,
 UI polling and drop do not read files, wait for processes or join workers.
-Closing, replacing or disconnecting a session signals background termination,
-reaping and temporary-directory cleanup. Existing standard process/atomic/channel
+Closing, replacing or disconnecting a session signals background graceful shutdown,
+reaping and temporary-directory cleanup. The owner sends SIGTERM once to its actual
+unreaped service child, drains nonblocking stderr beyond the retained 65536 bytes,
+waits for the accepted or recovered writer boundary and reaps. Normal close has no
+kill timeout. Failure to signal or reap reports an uncertain outcome before abnormal
+forced termination. Existing standard process/atomic/channel
 types, rustix nonblocking descriptors and the repository's tempfile dependency
 meet this boundary without another process framework [@rustix-115]. Reconsider
 the owner policy if measured checkpoint load times need another explicit limit.
@@ -74,8 +78,8 @@ guard signals every registered owner, releases its bookkeeping lock, then joins
 the workers. Closing admission and taking registered workers share the same lock
 as pre-spawn registration. A tracker cloned beyond the event loop refuses new
 sessions before starting a worker, including while the drain is waiting.
-Each server owner drains its client proxy on the owner worker before
-reaping the server and removing its directory. Finished owners are discarded
+Each server owner reaps its service, finishes its client proxy and removes only
+its owned temporary discovery and limits directory. Finished owners are discarded
 during registration, so repeated opens do not retain completed ownership records.
 Worker panics and reaping failures are reported on stderr without replacing the
 original event-loop error or panic.
@@ -108,8 +112,53 @@ One desired viewport replaces superseded pending requests. Complete correlated
 tiles are validated by the client and renderer before promotion; scene data
 is retained through charged handles. A failed open keeps the displayed scene.
 Disconnect or lease expiry keeps explicitly stale geometry with inspection
-actions disabled. The fixed lease renews through sc-view; there is no live-view
-handoff or remote GUI target.
+actions disabled. The displayed lease renews through sc-view. There is no remote GUI target.
+
+### Persistent local live view
+
+`sc-ui --checkpoint PATH --live --command-run WORK` opens an explicit persistent
+live service. The existing opener supplies the same Live session and required
+Work directory fields. Read-only stays the default. The service alone claims a
+new WORK; accepted work remains after normal close and failed startup. Path, claim,
+limit-file and process work stays on the owner thread. Startup paths remain literal
+OS strings and preserve the inherited working directory.
+
+`LocalOpenOptions` carries mode, paths and optional `LimitConfig`. Live bootstrap
+fills only an omitted `lease_per_client` with 2. Explicit 1 and global limits stay
+unchanged. Policy resolves once; an all-explicit limits JSON file, bounded by the
+service's 65536-byte limits-file policy, passes the same limits to child and client
+before negotiated minima. Default read-only argv stays unchanged. Hello and status
+must match the requested mode. WORK is explicit local configuration in status details.
+
+Continuous update defaults on. One fixed SessionStatus snapshot polls at negotiated
+`refresh_ms`, default 200 ms, including while paused or expired. Only the full
+canonical current key authorizes acquisition. Observed and displayed keys stay
+separate; publication readiness alone cannot promote geometry. Cadence ticks coalesce
+changes into one acquisition and one candidate. Policy 1, global, publication and
+byte refusals preserve valid old inspection; retries wait until another tick.
+
+A candidate owns full-domain Die-only bounds or explicit absence and one complete
+visible LOD 3 scene through credited reply handles. Full token, request, viewport
+and observed-key checks precede promotion. Token, die, scene and proof swap in one
+poll before painting. Selection, hierarchy, properties, net page, endpoint, cursors
+and fit targets clear together; fresh browsing uses the new key. Pause retires a
+candidate while keeping status and displayed renewal. Scoped expiry retains stale
+pixels, clears inspection and suspends refresh until explicit resume; healthy
+session transport remains usable.
+
+The maintained real-source test uses the 20-instance checkpoint with policy 2,
+explicit 1 and global capacity 2. It checks paused geometry/properties, actual
+geometry-changing placement, refusal without inspection loss, stale references,
+explicit reacquisition, source bytes, retained WORK and removed discovery directories.
+Native review drives `db.stats`, explicit `init="center"` and `init="current"`
+placement, and an SDC mutation through a background second client. It compares all
+20 promoted instance bounds and selected properties with independently loaded
+accepted checkpoints. One center placement moves `b0` from `[460,0,1840,2720]`
+to `[1143,0,2523,2720]`. Keys, request IDs, policy, geometry, source SHA-256 and
+graceful exit 143 accompany captures. These local checks do not establish a command
+console, notification stream or full workspace qualification. The current host
+clamps a requested 1512 by 982 point window to 1440 by 794 points; exact requested-size
+visual qualification is absent.
 
 Canvas, hierarchy and search share complete ObjectRef selection. Properties
 display returned name, master, location, orientation and status fields. Paged

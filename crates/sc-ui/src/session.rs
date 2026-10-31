@@ -104,6 +104,9 @@ mod tests {
         assert!(command.get_current_dir().is_none());
     }
 }
+mod live;
+#[cfg(test)]
+mod live_tests;
 pub(crate) mod managed;
 #[cfg(test)]
 mod net_ownership_tests;
@@ -125,6 +128,64 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+/// Explicit ownership mode for a local service.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalMode {
+    #[default]
+    CheckpointReadOnly,
+    Live {
+        command_run: PathBuf,
+    },
+}
+/// Literal paths and caller-selected policy for a local open.
+#[derive(Clone, Debug)]
+pub struct LocalOpenOptions {
+    pub checkpoint: PathBuf,
+    pub executable: Option<PathBuf>,
+    pub mode: LocalMode,
+    pub limits: LimitConfig,
+}
+/// Fixed completion facts recorded only after the service has been reaped.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct LocalExit {
+    pub code: Option<i32>,
+    pub success: bool,
+    pub graceful_requested: bool,
+    pub retained_stderr_bytes: usize,
+}
+pub type LocalExitObserver = std::sync::Arc<std::sync::Mutex<Option<LocalExit>>>;
+impl LocalOpenOptions {
+    #[must_use]
+    pub fn checkpoint(checkpoint: PathBuf, executable: Option<PathBuf>) -> Self {
+        Self {
+            checkpoint,
+            executable,
+            mode: LocalMode::CheckpointReadOnly,
+            limits: LimitConfig::default(),
+        }
+    }
+    fn resolve(&self) -> Result<sc_view::limits::ResolvedLimits, String> {
+        if self.checkpoint.as_os_str().is_empty() {
+            return Err("Checkpoint path is required".into());
+        }
+        let mut config = self.limits.clone();
+        if let LocalMode::Live { command_run } = &self.mode {
+            if command_run.as_os_str().is_empty() {
+                return Err("Live session requires a Work directory".into());
+            }
+            config.lease_per_client.get_or_insert(2);
+        }
+        let policy = config.resolve().map_err(|e| e.to_string())?;
+        if std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(policy.limits.refresh_ms))
+            .is_none()
+        {
+            return Err("refresh_ms exceeds the local clock range".into());
+        }
+        Ok(policy)
+    }
+}
 
 #[derive(Default)]
 struct LatestRequest(Option<RequestId>);
@@ -148,6 +209,26 @@ fn serve_command(executable: &Path, checkpoint: &Path, run: &Path) -> Command {
         .arg(run)
         .arg("--")
         .arg(checkpoint);
+    command
+}
+fn configured_serve_command(
+    executable: &Path,
+    options: &LocalOpenOptions,
+    run: &Path,
+    limits_file: Option<&Path>,
+) -> Command {
+    if limits_file.is_none() && options.mode == LocalMode::CheckpointReadOnly {
+        return serve_command(executable, &options.checkpoint, run);
+    }
+    let mut command = Command::new(executable);
+    command.arg("serve").arg("--run").arg(run);
+    if let Some(file) = limits_file {
+        command.arg("--limits").arg(file);
+    }
+    if let LocalMode::Live { command_run } = &options.mode {
+        command.arg("--live").arg("--command-run").arg(command_run);
+    }
+    command.arg("--").arg(&options.checkpoint);
     command
 }
 pub fn rect(bounds: [i32; 4]) -> Rect {
@@ -464,6 +545,9 @@ pub struct Session {
     wanted: Option<CoreRect>,
     requested: Option<CoreRect>,
     proof: Option<(RequestId, ViewReply)>,
+    mode: LocalMode,
+    live: live::Refresh,
+    target: Option<sc_view::client::LocalTarget>,
     pub checkpoint: PathBuf,
     pub scene: Option<Scene>,
     pub die: Option<Rect>,
@@ -495,6 +579,16 @@ impl Session {
     pub fn shutdown_observer(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
         self.managed.finished.clone()
     }
+    /// Completion evidence for maintained review; read only after the outer loop drains.
+    #[must_use]
+    pub fn local_exit_observer(&self) -> LocalExitObserver {
+        self.managed.exit.clone()
+    }
+    /// Exact displayed view and complete scene request for maintained review.
+    #[must_use]
+    pub fn review_view(&self) -> Option<(DisplayRequest, RequestId)> {
+        Some((self.display?, self.proof.as_ref()?.0))
+    }
     /// Schedule a local checkpoint open without waiting for process or filesystem work.
     /// # Errors
     /// Reports invalid policy limits or failure to start the owner thread.
@@ -506,10 +600,22 @@ impl Session {
         executable: Option<PathBuf>,
         workers: Option<&crate::SessionWorkers>,
     ) -> Result<Self, String> {
-        let policy = LimitConfig::default()
-            .resolve()
-            .map_err(|e| e.to_string())?;
-        let start = || Managed::start(checkpoint.clone(), executable, policy.limits.clone());
+        Self::open_configured(
+            LocalOpenOptions::checkpoint(checkpoint, executable),
+            workers,
+        )
+    }
+    /// Open with explicit local mode and policy. Filesystem work stays on the owner.
+    /// # Errors
+    /// Reports invalid options, inconsistent policy or closed worker admission.
+    pub fn open_configured(
+        options: LocalOpenOptions,
+        workers: Option<&crate::SessionWorkers>,
+    ) -> Result<Self, String> {
+        let policy = options.resolve()?;
+        let mode = options.mode.clone();
+        let checkpoint = options.checkpoint.clone();
+        let start = || Managed::configured(options, policy.limits.clone());
         let managed = if let Some(workers) = workers {
             workers.start(start)?
         } else {
@@ -518,7 +624,7 @@ impl Session {
         Ok(Self {
             managed,
             client: None,
-            limits: policy.limits,
+            limits: policy.limits.clone(),
             lease: None,
             display: None,
             acquiring: None,
@@ -528,6 +634,9 @@ impl Session {
             wanted: None,
             requested: None,
             proof: None,
+            mode: mode.clone(),
+            live: live::Refresh::new(std::time::Instant::now()),
+            target: None,
             checkpoint,
             scene: None,
             die: None,
@@ -539,14 +648,14 @@ impl Session {
             canvas: None,
             canvas_layer: None,
             pointer: None,
-            status: "Connecting to local checkpoint…".into(),
-            diagnostics: policy.startup_note.into_iter().chain(Some("Local owner policy: startup_timeout_ms=15000, poll_ms=10, diagnostic_bytes=65536.".into())).collect(),
+            status: "Connecting to local session…".into(),
+            diagnostics: policy.startup_note.into_iter().chain(Some(format!("Local mode: {mode:?}; lease_per_client={}. Local owner policy: startup_timeout_ms=15000, poll_ms=10, diagnostic_bytes=65536.",policy.limits.lease_per_client))).collect(),
             disconnected: false,
         })
     }
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.scene.is_some() && !self.disconnected
+        self.scene.is_some() && self.inspection_available()
     }
     /// Retain the last coherent view while stopping unavailable local inspection actions.
     pub fn disconnect(&mut self) {
@@ -555,7 +664,10 @@ impl Session {
     pub fn poll(&mut self) {
         while let Some(event) = self.managed.poll() {
             match event {
-                ManagedEvent::Started(client) => self.client = Some(*client),
+                ManagedEvent::Started(client, target) => {
+                    self.client = Some(*client);
+                    self.target = Some(target);
+                }
                 ManagedEvent::Failed(error) => self.fail(error),
             }
         }
@@ -567,12 +679,15 @@ impl Session {
                     request,
                     reply: Err(error),
                 } => {
+                    if self.handle_refresh_error(request, &error) {
+                        continue;
+                    }
                     if matches!(
                         error.kind,
                         sc_view::error::ErrorKind::LeaseExpired
                             | sc_view::error::ErrorKind::StaleView
                     ) {
-                        self.fail(error.to_string());
+                        self.expire_display(error.to_string());
                     } else if self.inspection.property_request == Some(request)
                         || self.inspection.rows_request == Some(request)
                         || self.inspection.net_request == Some(request)
@@ -598,16 +713,19 @@ impl Session {
             }
         }
         if !self.disconnected
-            && let (Some(client), Some(display), Some((id, reply))) =
-                (&self.client, &self.display, &self.proof)
-            && !client.accept(display, *id, reply)
+            && !self.live.expired
+            && let (Some(client), Some(display)) = (&self.client, &self.display)
+            && !client.view_is_valid(display)
         {
-            self.fail(
-                "Checkpoint lease expired; reopen the checkpoint to inspect it again.".into(),
+            self.expire_display(
+                "Displayed lease expired; resume to reacquire accepted data.".into(),
             );
         }
         if !self.disconnected {
-            self.drive();
+            self.drive_refresh(std::time::Instant::now());
+            if self.inspection_available() || !self.is_live() && self.display.is_none() {
+                self.drive();
+            }
         }
     }
     fn fail(&mut self, message: String) {
@@ -616,7 +734,9 @@ impl Session {
         } else {
             format!("Cannot open checkpoint: {message}")
         };
-        self.diagnostics.push(message);
+        if self.diagnostics.last() != Some(&message) {
+            self.diagnostics.push(message);
+        }
         self.disconnected = true;
         self.client = None;
         self.managed.stop();
@@ -626,12 +746,17 @@ impl Session {
             if let Err(error) = self.limits.negotiate(&hello.limits) {
                 self.fail(error.to_string());
             }
+            self.observe(hello.status);
+            return;
+        }
+        if self.apply_refresh(id, &reply) {
             return;
         }
         if let ViewReply::Lease(lease) = &reply {
             if self.acquiring != Some(id) {
                 return;
             }
+            self.acquiring = None;
             if let Some(client) = self.client.as_mut() {
                 self.display = Some(client.begin_view((**lease).clone()));
                 self.lease = Some((**lease).clone());
@@ -656,6 +781,9 @@ impl Session {
         match reply {
             ViewReply::Tile(tile) if self.bounds_request == Some(id) => {
                 self.apply_bounds(&tile);
+                if let Some(client) = self.client.as_mut() {
+                    client.release_completed(id);
+                }
             }
             ViewReply::Tile(tile) => {
                 self.promote_tile(id, display.key, tile);
@@ -750,6 +878,9 @@ impl Session {
     }
     fn drive(&mut self) {
         if self.lease.is_none() {
+            if self.is_live() {
+                return;
+            }
             if self.acquiring.is_none()
                 && let Some(client) = self.client.as_mut()
                 && let Ok(id) = client.submit(&Request::AcquireLatest(AcquireLatest {}))
@@ -847,6 +978,15 @@ impl Session {
             {
                 None
             }
+            Err(error)
+                if matches!(
+                    error.kind,
+                    sc_view::error::ErrorKind::LeaseExpired | sc_view::error::ErrorKind::StaleView
+                ) =>
+            {
+                self.expire_display(error.to_string());
+                None
+            }
             Err(error) => {
                 self.fail(error.to_string());
                 None
@@ -859,6 +999,7 @@ impl Session {
             return;
         }
         self.wanted = Some(bounds);
+        self.invalidate_candidate_viewport();
         if let Some(id) = self.tile_request.0.take() {
             self.requested = None;
             if let Some(client) = self.client.as_mut() {
@@ -867,7 +1008,7 @@ impl Session {
         }
     }
     pub fn select(&mut self, objects: Vec<ObjectRef>) {
-        if self.disconnected {
+        if !self.inspection_available() {
             return;
         }
         let Some(display) = &self.display else { return };
@@ -884,6 +1025,9 @@ impl Session {
         self.inspection.select(display.key, objects);
     }
     pub fn browse(&mut self, browse: Browse) {
+        if !self.inspection_available() {
+            return;
+        }
         if let Some(id) = self.inspection.rows_request
             && let Some(client) = self.client.as_mut()
         {

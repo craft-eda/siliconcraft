@@ -2,7 +2,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup = sc_ui::Startup::parse(std::env::args_os().skip(1))?;
     if startup.help {
         println!(
-            "SiliconCraft native workstation\nUsage: sc-ui [--checkpoint PATH] [--sc PATH]\nOpen a local checkpoint with the matching companion sc executable."
+            "SiliconCraft native workstation\nUsage: sc-ui [--checkpoint PATH] [--sc PATH] [--live --command-run WORK]\nLive mode requires a checkpoint and a new persistent Work directory. Accepted work remains after closing."
         );
         return Ok(());
     }

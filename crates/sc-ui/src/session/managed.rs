@@ -1,12 +1,11 @@
 //! The server owner performs every process, directory and diagnostic read on its worker.
-use super::serve_command;
+use super::{LocalExit, LocalExitObserver, LocalMode, LocalOpenOptions, configured_serve_command};
 use sc_view::{
     client::{Client, LocalTarget},
     limits::Limits,
 };
 use std::{
     io::{ErrorKind, Read},
-    path::PathBuf,
     process::{Child, Stdio},
     sync::{
         Arc,
@@ -16,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub enum ManagedEvent {
-    Started(Box<Client>),
+    Started(Box<Client>, LocalTarget),
     Failed(String),
 }
 pub struct Managed {
@@ -24,22 +23,34 @@ pub struct Managed {
     pub(crate) worker: Option<std::thread::JoinHandle<()>>,
     events: Receiver<ManagedEvent>,
     pub finished: Arc<AtomicBool>,
+    pub exit: LocalExitObserver,
 }
 impl Managed {
+    #[cfg(test)]
     pub fn start(
-        checkpoint: PathBuf,
-        executable: Option<PathBuf>,
+        checkpoint: std::path::PathBuf,
+        executable: Option<std::path::PathBuf>,
         limits: Limits,
     ) -> Result<Self, String> {
+        Self::configured(LocalOpenOptions::checkpoint(checkpoint, executable), limits)
+    }
+    pub fn configured(options: LocalOpenOptions, limits: Limits) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
+        let exit = LocalExitObserver::default();
+        let worker_exit = exit.clone();
         let (tx, events) = mpsc::sync_channel(2);
         let worker = std::thread::Builder::new()
             .name("checkpoint-owner".into())
             .spawn(move || {
-                let result = run(&checkpoint, executable, &limits, &worker_stop, &tx);
+                let result = run(&options, &limits, &worker_stop, &tx);
+                if let Ok(exit) = &result {
+                    *worker_exit
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*exit);
+                }
                 worker_finished.store(true, Ordering::Release);
                 if let Err(error) = result {
                     let _ = tx.try_send(ManagedEvent::Failed(error));
@@ -50,6 +61,7 @@ impl Managed {
             stop,
             events,
             finished,
+            exit,
             worker: Some(worker),
         })
     }
@@ -65,12 +77,69 @@ impl Drop for Managed {
         self.stop();
     }
 }
-struct Process(Child);
+struct Process(Child, bool);
+impl Process {
+    fn nonblocking_stderr(&self) -> Result<(), String> {
+        if let Some(stderr) = &self.0.stderr {
+            let flags = rustix::fs::fcntl_getfl(stderr).map_err(|e| e.to_string())?;
+            rustix::fs::fcntl_setfl(stderr, flags | rustix::fs::OFlags::NONBLOCK)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn drain(&mut self, output: &mut Vec<u8>) -> Result<(), String> {
+        let Some(stderr) = &mut self.0.stderr else {
+            return Ok(());
+        };
+        let mut bytes = [0_u8; 4096];
+        for _ in 0..16 {
+            match stderr.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let remaining = 65536_usize.saturating_sub(output.len());
+                    output.extend_from_slice(&bytes[..count.min(remaining)]);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("Cannot read server diagnostics: {e}")),
+            }
+        }
+        Ok(())
+    }
+    fn finish(&mut self, output: &mut Vec<u8>) -> Result<std::process::ExitStatus, String> {
+        if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
+            self.drain(output)?;
+            return Ok(status);
+        }
+        self.nonblocking_stderr()?;
+        if !self.1 {
+            self.1 = true;
+            rustix::process::kill_process(
+                rustix::process::Pid::from_child(&self.0),
+                rustix::process::Signal::TERM,
+            )
+            .map_err(|e| format!("Cannot request graceful local shutdown: {e}"))?;
+        }
+        loop {
+            self.drain(output)?;
+            if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
+                self.drain(output)?;
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        if let Err(error) = self.0.wait() {
-            eprintln!("Cannot reap checkpoint server: {error}");
+        if let Err(error) = self.finish(&mut Vec::new()) {
+            eprintln!(
+                "Uncertain local shutdown: {error}; abnormal forced termination cannot establish command outcome."
+            );
+            let _ = self.0.kill();
+            if let Err(error) = self.0.wait() {
+                eprintln!("Cannot reap local server: {error}");
+            }
         }
     }
 }
@@ -85,13 +154,14 @@ impl Drop for Proxy {
     }
 }
 fn run(
-    checkpoint: &std::path::Path,
-    executable: Option<PathBuf>,
+    options: &LocalOpenOptions,
     limits: &Limits,
     stop: &AtomicBool,
     tx: &SyncSender<ManagedEvent>,
-) -> Result<(), String> {
-    let executable = executable
+) -> Result<LocalExit, String> {
+    let executable = options
+        .executable
+        .clone()
         .map_or_else(
             || std::env::current_exe().map(|p| p.with_file_name("sc")),
             Ok,
@@ -107,71 +177,67 @@ fn run(
         .prefix("scu-")
         .tempdir_in("/tmp")
         .map_err(|e| e.to_string())?;
+    let limits_file = (options.mode != LocalMode::CheckpointReadOnly
+        || options.limits != sc_view::limits::LimitConfig::default())
+    .then(|| directory.path().join("limits.json"));
+    if let Some(path) = &limits_file {
+        let encoded = serde_json::to_vec(limits).map_err(|e| e.to_string())?;
+        if encoded.len() > 65536 {
+            return Err("Resolved local limits exceed 65536 bytes".into());
+        }
+        std::fs::write(path, encoded).map_err(|e| format!("Cannot write local limits: {e}"))?;
+    }
+    // Declared before the service so error and unwind reap the service first.
+    let mut proxy = Proxy(None);
     let mut process = Process(
-        serve_command(&executable, checkpoint, directory.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Cannot launch {}: {e}", executable.display()))?,
+        configured_serve_command(
+            &executable,
+            options,
+            directory.path(),
+            limits_file.as_deref(),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Cannot launch {}: {e}", executable.display()))?,
+        false,
     );
-    let mut stderr = process
-        .0
-        .stderr
-        .take()
-        .ok_or("Missing server diagnostics pipe")?;
-    let flags = rustix::fs::fcntl_getfl(&stderr).map_err(|e| e.to_string())?;
-    rustix::fs::fcntl_setfl(&stderr, flags | rustix::fs::OFlags::NONBLOCK)
-        .map_err(|e| e.to_string())?;
+    process.nonblocking_stderr()?;
     let started = Instant::now();
     let mut output = Vec::new();
     let mut connected = false;
-    // Declared after the server so unwind drains the proxy before the server.
-    let mut proxy = Proxy(None);
     loop {
-        let mut bytes = [0_u8; 4096];
-        for _ in 0..16 {
-            match stderr.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(count) => {
-                    let remaining = 65536_usize.saturating_sub(output.len());
-                    output.extend_from_slice(&bytes[..count.min(remaining)]);
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(format!("Cannot read server diagnostics: {e}")),
-            }
-        }
+        process.drain(&mut output)?;
         if let Some(status) = process.0.try_wait().map_err(|e| e.to_string())? {
-            // One last bounded drain after exit retains final registered diagnostic text.
-            for _ in 0..16 {
-                match stderr.read(&mut bytes) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        let remaining = 65536_usize.saturating_sub(output.len());
-                        output.extend_from_slice(&bytes[..count.min(remaining)]);
-                    }
-                }
-            }
+            process.drain(&mut output)?;
             return Err(format!(
                 "Local server exited ({status}).\n{}",
                 String::from_utf8_lossy(&output)
             ));
         }
         if stop.load(Ordering::Acquire) {
-            return Ok(());
+            let status = process.finish(&mut output)?;
+            eprintln!(
+                "Local server graceful completion ({status}).\n{}",
+                String::from_utf8_lossy(&output)
+            );
+            return Ok(LocalExit {
+                code: status.code(),
+                success: status.success(),
+                graceful_requested: process.1,
+                retained_stderr_bytes: output.len(),
+            });
         }
         if !connected && directory.path().join("session.json").is_file() {
-            let mut client = Client::connect_local(
-                LocalTarget {
-                    executable: executable.clone(),
-                    run: directory.path().to_owned(),
-                },
-                limits.clone(),
-            )
-            .map_err(|e| e.to_string())?;
+            let target = LocalTarget {
+                executable: executable.clone(),
+                run: directory.path().to_owned(),
+            };
+            let mut client =
+                Client::connect_local(target.clone(), limits.clone()).map_err(|e| e.to_string())?;
             proxy.0 = client.take_shutdown();
-            tx.try_send(ManagedEvent::Started(Box::new(client)))
+            tx.try_send(ManagedEvent::Started(Box::new(client), target))
                 .map_err(|_| "Checkpoint owner was closed".to_string())?;
             connected = true;
         }
@@ -189,6 +255,40 @@ fn run(
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+    use std::path::PathBuf;
+    #[test]
+    fn owner_drop_drains_full_stderr_and_waits_for_graceful_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("terminal");
+        let ready = root.path().join("ready");
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap 'i=0; while [ \"$i\" -lt 2000 ]; do printf \"draining terminal diagnostics 012345678901234567890123456789012345678901234567890123456789\\n\" >&2; i=$((i+1)); done; printf accepted > \"$1\"; exit 143' TERM; printf ready > \"$2\"; while :; do printf 'diagnostic saturation bytes 012345678901234567890123456789012345678901234567890123456789\\n' >&2; done", "fixture"])
+            .arg(&marker).arg(&ready).stderr(Stdio::piped()).spawn().unwrap();
+        let mut process = Process(child, false);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready.is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "child never installed graceful handler"
+            );
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let mut retained = Vec::new();
+        let status = process.finish(&mut retained).unwrap();
+        assert_eq!(status.code(), Some(143));
+        assert_eq!(
+            retained.len(),
+            65536,
+            "diagnostic retention was not capped while draining beyond the cap"
+        );
+        drop(process);
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap_or_default(),
+            "accepted",
+            "normal owner close skipped the accepted terminal boundary"
+        );
+    }
     fn process_owner(root: &std::path::Path) -> (Managed, u32, PathBuf) {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -204,6 +304,7 @@ mod tests {
                     .arg("60")
                     .spawn()
                     .unwrap(),
+                false,
             );
             started_tx
                 .send((process.0.id(), directory.path().to_owned()))
@@ -223,6 +324,7 @@ mod tests {
                 worker: Some(worker),
                 events,
                 finished,
+                exit: LocalExitObserver::default(),
             },
             pid,
             directory,
@@ -344,6 +446,7 @@ mod tests {
                     stop: stop.clone(),
                     events,
                     finished: Arc::new(AtomicBool::new(false)),
+                    exit: LocalExitObserver::default(),
                     worker: Some(worker),
                 };
                 let owner = workers.start(|| Ok(owner)).unwrap();
@@ -372,6 +475,7 @@ mod tests {
                     .arg("60")
                     .spawn()
                     .unwrap(),
+                false,
             );
             while !worker_stop.load(Ordering::Acquire) {
                 std::thread::yield_now();
@@ -392,6 +496,7 @@ mod tests {
                     stop,
                     events,
                     finished,
+                    exit: LocalExitObserver::default(),
                     worker: Some(worker),
                 };
                 let owner = workers.start(|| Ok(owner)).unwrap();
@@ -448,6 +553,7 @@ mod tests {
                     .arg("60")
                     .spawn()
                     .unwrap(),
+                false,
             );
             started_tx.send(()).unwrap();
             while !worker_stop.load(Ordering::Acquire) {
@@ -463,6 +569,7 @@ mod tests {
             stop,
             events,
             finished: Arc::new(AtomicBool::new(false)),
+            exit: LocalExitObserver::default(),
             worker: None,
         };
         let before = Instant::now();

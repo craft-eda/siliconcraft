@@ -180,6 +180,8 @@ pub struct Workstation {
     workers: crate::SessionWorkers,
     executable: Option<std::path::PathBuf>,
     open_path: String,
+    open_live: bool,
+    open_work: String,
     open_dialog: bool,
     open_error: Option<String>,
 }
@@ -219,7 +221,11 @@ impl Workstation {
         app.workers = workers;
         app.executable = startup.executable;
         if let Some(path) = startup.checkpoint {
-            app.open_checkpoint(path);
+            let mut options = crate::LocalOpenOptions::checkpoint(path, app.executable.clone());
+            if let Some(command_run) = startup.command_run {
+                options.mode = crate::LocalMode::Live { command_run };
+            }
+            app.open_local(options);
         }
         app
     }
@@ -231,9 +237,16 @@ impl Workstation {
     }
     /// Open another checkpoint while retaining the last coherent scene until promotion.
     pub fn open_checkpoint(&mut self, path: std::path::PathBuf) {
+        self.open_local(crate::LocalOpenOptions::checkpoint(
+            path,
+            self.executable.clone(),
+        ));
+    }
+    /// Retain the displayed session until a configured replacement is complete and valid.
+    pub fn open_local(&mut self, options: crate::LocalOpenOptions) {
         self.open_error = None;
         self.opening = None;
-        match crate::session::Session::open_tracked(path, self.executable.clone(), &self.workers) {
+        match crate::session::Session::open_configured(options, Some(&self.workers)) {
             Ok(session) => self.opening = Some(session),
             Err(error) => self.open_error = Some(error),
         }
@@ -246,10 +259,23 @@ impl Workstation {
         executable: Option<std::path::PathBuf>,
         workers: crate::SessionWorkers,
     ) -> Self {
+        Self::new_configured_for_review(
+            cc,
+            crate::LocalOpenOptions::checkpoint(checkpoint, executable),
+            workers,
+        )
+    }
+    /// Fresh configured local review without saved preferences.
+    #[must_use]
+    pub fn new_configured_for_review(
+        cc: &eframe::CreationContext<'_>,
+        options: crate::LocalOpenOptions,
+        workers: crate::SessionWorkers,
+    ) -> Self {
         let mut app = Self::initialize(cc, None);
         app.workers = workers;
-        app.executable = executable;
-        app.open_checkpoint(checkpoint);
+        app.executable.clone_from(&options.executable);
+        app.open_local(options);
         app
     }
     /// Inspect the actual connected session for maintained native acceptance.
@@ -265,6 +291,13 @@ impl Workstation {
     #[must_use]
     pub fn new_empty_for_review(cc: &eframe::CreationContext<'_>) -> Self {
         Self::initialize(cc, None)
+    }
+    /// Show the actual opener with required live fields for maintained native review.
+    pub fn review_open_dialog(&mut self, checkpoint: String, work: String) {
+        self.open_path = checkpoint;
+        self.open_work = work;
+        self.open_live = true;
+        self.open_dialog = true;
     }
     fn poll_local(&mut self) {
         if let Some(local) = &mut self.local {
@@ -318,6 +351,8 @@ impl Workstation {
             workers: crate::SessionWorkers::default(),
             executable: None,
             open_path: String::new(),
+            open_live: false,
+            open_work: String::new(),
             open_dialog: false,
             open_error: None,
         };
@@ -427,13 +462,27 @@ impl eframe::App for Workstation {
             egui::Window::new("Open checkpoint").collapsible(false).resizable(true).default_width(550.0).open(&mut open).show(&ctx,|ui| {
                 ui.label("Checkpoint path");
                 let response = ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.open_path).hint_text("/path/to/design.sckpt"));
+                let mut enter = response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
+                ui.checkbox(&mut self.open_live, "Live session");
+                if self.open_live {
+                    ui.label("Work directory");
+                    let response = ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.open_work).hint_text("/path/to/new-work-directory"));
+                    enter |= response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
+                    ui.weak("Choose a new directory. Accepted work remains here after closing.");
+                    if self.open_work.is_empty() { ui.label("A Work directory is required for a live session."); }
+                }
                 ui.weak("Uses the companion sc executable. Library paths resolve from the application's launch directory.");
-                if (ui.button("Open").clicked() || response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter))) && !self.open_path.is_empty() {chosen=Some(std::path::PathBuf::from(&self.open_path));}
+                let valid = !self.open_path.is_empty() && (!self.open_live || !self.open_work.is_empty());
+                if (ui.add_enabled(valid,egui::Button::new("Open")).clicked() || enter) && valid {
+                    let mut options = crate::LocalOpenOptions::checkpoint(self.open_path.clone().into(), self.executable.clone());
+                    if self.open_live { options.mode = crate::LocalMode::Live { command_run: self.open_work.clone().into() }; }
+                    chosen=Some(options);
+                }
             });
             self.open_dialog = open;
-            if let Some(path) = chosen {
+            if let Some(options) = chosen {
                 self.open_dialog = false;
-                self.open_checkpoint(path);
+                self.open_local(options);
             }
         }
         let mut actions = Vec::new();
@@ -570,8 +619,41 @@ impl eframe::App for Workstation {
                     } else if let Some(error) = &self.open_error {
                         ui.add(egui::Label::new("Open failed · see Diagnostics").truncate())
                             .on_hover_text(error);
-                    } else if let Some(local) = &self.local {
-                        ui.weak(&local.status);
+                    } else if let Some(local) = &mut self.local {
+                        if local.is_live() {
+                            let mut continuous = local.continuous_update();
+                            if ui.checkbox(&mut continuous, "Continuous update").changed() {
+                                local.set_continuous_update(continuous);
+                            }
+                        }
+                        let width = (ui.available_width() - 180.0).max(80.0);
+                        ui.add_sized(
+                            [width, 18.0],
+                            egui::Label::new(&local.status)
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label(&local.status);
+                            ui.label(if local.is_live() {
+                                "Mode: live session"
+                            } else {
+                                "Mode: checkpoint (read-only)"
+                            });
+                            if let crate::LocalMode::Live { command_run } = local.local_mode() {
+                                ui.label("Work directory (local configuration)");
+                                ui.add(
+                                    egui::Label::new(command_run.to_string_lossy())
+                                        .selectable(true)
+                                        .wrap(),
+                                );
+                            }
+                            ui.label(format!(
+                                "Selected lease_per_client={}; refresh_ms={}",
+                                local.local_limits().lease_per_client,
+                                local.local_limits().refresh_ms
+                            ));
+                        });
                         ui.label(format!("{} selected", local.inspection.selected.len()));
                     } else if self.model.sample {
                         ui.weak("Sample fixture");

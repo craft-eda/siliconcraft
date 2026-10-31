@@ -477,7 +477,7 @@ fn query(client: &mut Client, display: &DisplayRequest, request: &Request) -> Re
         &display.key,
         &reply.key().context("query omitted view key")?,
     )?;
-    let mut stale = display.clone();
+    let mut stale = *display;
     stale.key.session.0[0] ^= 1;
     if client.accept(&stale, id, &reply) {
         bail!("real client accepted stale session identity");
@@ -840,6 +840,60 @@ fn native_expectations(observed: &Value) -> Value {
     json!({"schema":1,"checkpoint":observed["checkpoint"]["path"],"sha256":observed["checkpoint"]["sha256"],"source_hash":observed["checkpoint"]["source_hash"],"top":observed["checkpoint"]["top"],"die":observed["checkpoint"]["die"],"selected":selected,"net":net})
 }
 
+/// Compare the captured live scene with the accepted checkpoint through the app registry.
+pub fn verify_live_capture(capture: &Path, work: &Path) -> Result<()> {
+    verify_live_capture_at(capture, work, &capture.with_extension("independent.json"))
+}
+fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> Result<()> {
+    let metadata: Value = serde_json::from_slice(&std::fs::read(capture.with_extension("json"))?)?;
+    let source = &metadata["source"];
+    let properties: PropertyPage = serde_json::from_value(source["accepted_properties"].clone())?;
+    let completion: Value =
+        serde_json::from_slice(&std::fs::read(capture.with_extension("completion.json"))?)?;
+    let terminals = completion["terminals"]
+        .as_array()
+        .context("live completion omitted accepted commands")?;
+    let state = source["state"].as_str().unwrap_or("ready");
+    let sequence = if state == "paused" {
+        terminals
+            .iter()
+            .position(|terminal| terminal["command"] == "place.global")
+            .context("paused capture has no accepted placement")?
+            + 1
+    } else {
+        terminals.len()
+    };
+    let path = if state == "unavailable" {
+        PathBuf::from(
+            source["source_checkpoint"]
+                .as_str()
+                .context("refused update omitted original checkpoint")?,
+        )
+    } else {
+        let step = StepPath::parse(&format!("session_command.c{sequence}")).map_err(diagnostic)?;
+        sc_app::store::resolve_step(work, &step).map_err(diagnostic)?
+    };
+    let (db, details) = load(&path)?;
+    let snapshot = db.snapshot();
+    let (expected, bounds) = expected_instance(&snapshot.design, properties.object.raw)?;
+    same("native.live.properties", &expected, &properties)?;
+    let captured = source["accepted_geometry"]
+        .as_array()
+        .context("capture omitted accepted geometry")?;
+    same("native.live.instance_count", &20, &captured.len())?;
+    for record in captured {
+        let object: ObjectId = serde_json::from_value(record["object"].clone())?;
+        let (_, want) = expected_instance(&snapshot.design, object.raw)?;
+        same("native.live.bounds", &json!(want), &record["bounds"])?;
+    }
+    let evidence = json!({"checkpoint":details,"command_sequence":sequence,"state":state,"object":properties.object,"properties":expected,"bounds":bounds,"instances_verified":captured.len()});
+    std::fs::write(evidence_path, serde_json::to_vec_pretty(&evidence)?)?;
+    println!(
+        "Native live capture independently matches 20 accepted source instances and exact selected properties."
+    );
+    Ok(())
+}
+
 #[derive(clap::Args)]
 pub struct Options {
     /// A pinned design to generate; needs the reference synthesis environment.
@@ -1053,6 +1107,42 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires SC_UI_REPLAY_CAPTURE, SC_UI_REPLAY_SEQUENCE, SC_UI_REPLAY_STATE and fresh SC_UI_REPLAY_OUTPUT"]
+    fn native_live_retained_capture_replays_exact_step_resolution() {
+        let capture =
+            PathBuf::from(std::env::var_os("SC_UI_REPLAY_CAPTURE").expect("retained capture path"));
+        let output = PathBuf::from(
+            std::env::var_os("SC_UI_REPLAY_OUTPUT").expect("fresh replay evidence path"),
+        );
+        let sequence: u64 = std::env::var("SC_UI_REPLAY_SEQUENCE")
+            .expect("expected command sequence")
+            .parse()
+            .unwrap();
+        let state = std::env::var("SC_UI_REPLAY_STATE").expect("expected displayed state");
+        assert!(!output.exists(), "replay must preserve existing evidence");
+        let metadata: Value =
+            serde_json::from_slice(&std::fs::read(capture.with_extension("json")).unwrap())
+                .unwrap();
+        let work = PathBuf::from(
+            metadata["source"]["work"]
+                .as_str()
+                .expect("actual retained Work directory"),
+        );
+        verify_live_capture_at(&capture, &work, &output).unwrap();
+        let evidence: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(evidence["command_sequence"], json!(sequence));
+        assert_eq!(evidence["state"], json!(state));
+        assert_eq!(
+            evidence["checkpoint"]["path"],
+            json!(work.join(format!("checkpoints/session_command.c{sequence}.sckpt")))
+        );
+        assert_eq!(evidence["instances_verified"], 20);
+        assert_eq!(
+            evidence["properties"],
+            metadata["source"]["accepted_properties"]
+        );
+    }
     use sc_core::geom::{Orient, Point};
     use sc_db::{
         Db, MasterRef, PlaceStatus,

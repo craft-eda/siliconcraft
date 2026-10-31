@@ -105,7 +105,7 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
             egui::Color32::LIGHT_GRAY,
         );
     }
-    if !session.disconnected {
+    if session.inspection_available() {
         if let Some(objects) = response.picked_many {
             session.select(objects);
         } else if response.picked.is_some() || response.clear_selection {
@@ -196,13 +196,16 @@ fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
     );
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!session.disconnected, egui::Button::new("Search"))
+            .add_enabled(session.inspection_available(), egui::Button::new("Search"))
             .clicked()
         {
             browse = Some(Browse::Search(session.inspection.filter.clone()));
         }
         if ui
-            .add_enabled(!session.disconnected, egui::Button::new("Top hierarchy"))
+            .add_enabled(
+                session.inspection_available(),
+                egui::Button::new("Top hierarchy"),
+            )
             .clicked()
         {
             browse = Some(Browse::Hierarchy(None));
@@ -219,7 +222,7 @@ fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
                         object: row.object,
                     };
                     let response = ui.add_enabled(
-                        !session.disconnected,
+                        session.inspection_available(),
                         egui::Button::selectable(
                             session.inspection.selected.contains(&reference),
                             egui::RichText::new(&row.name).monospace(),
@@ -238,7 +241,10 @@ fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
                         row.object.kind,
                         sc_view::ObjectKind::Module | sc_view::ObjectKind::Instance
                     ) && ui
-                        .add_enabled(!session.disconnected, egui::Button::new("Children").small())
+                        .add_enabled(
+                            session.inspection_available(),
+                            egui::Button::new("Children").small(),
+                        )
                         .clicked()
                     {
                         browse = Some(Browse::Hierarchy(Some(row.object)));
@@ -256,7 +262,10 @@ fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
             }
             if page.next.is_some()
                 && ui
-                    .add_enabled(!session.disconnected, egui::Button::new("Next page"))
+                    .add_enabled(
+                        session.inspection_available(),
+                        egui::Button::new("Next page"),
+                    )
                     .clicked()
             {
                 next.clone_from(&page.next);
@@ -332,7 +341,10 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
             }
             if page.next.is_some()
                 && ui
-                    .add_enabled(!session.disconnected, egui::Button::new("Next properties"))
+                    .add_enabled(
+                        session.inspection_available(),
+                        egui::Button::new("Next properties"),
+                    )
                     .clicked()
             {
                 next.clone_from(&page.next);
@@ -352,7 +364,7 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
         ui.separator();
         if ui
             .add_enabled(
-                session.inspection.full_bounds.is_some() && !session.disconnected,
+                session.inspection.full_bounds.is_some() && session.inspection_available(),
                 egui::Button::new("Fit selected"),
             )
             .clicked()
@@ -436,7 +448,7 @@ fn net_properties(ui: &mut egui::Ui, session: &mut Session) {
             );
             if ui
                 .add_enabled(
-                    !session.disconnected,
+                    session.inspection_available(),
                     egui::Button::selectable(
                         session.inspection.selected.contains(&reference),
                         name,
@@ -451,7 +463,10 @@ fn net_properties(ui: &mut egui::Ui, session: &mut Session) {
         }
         if page.next.is_some()
             && ui
-                .add_enabled(!session.disconnected, egui::Button::new("Next net page"))
+                .add_enabled(
+                    session.inspection_available(),
+                    egui::Button::new("Next net page"),
+                )
                 .clicked()
         {
             next = true;

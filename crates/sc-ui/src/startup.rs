@@ -2,6 +2,47 @@
 mod tests {
     use super::*;
     #[test]
+    fn live_startup_requires_explicit_checkpoint_and_persistent_work() {
+        assert!(
+            Startup::parse([
+                "--checkpoint",
+                "--source a';$().sckpt",
+                "--live",
+                "--command-run",
+                "--work a';$()"
+            ])
+            .is_ok()
+        );
+        assert_eq!(
+            Startup::parse(["--checkpoint", "x", "--live"]).unwrap_err(),
+            "--live requires --command-run WORK"
+        );
+        assert_eq!(
+            Startup::parse(["--command-run", "work"]).unwrap_err(),
+            "--command-run requires --live"
+        );
+        assert_eq!(
+            Startup::parse(["--live", "--command-run", "work"]).unwrap_err(),
+            "--live requires --checkpoint PATH"
+        );
+        assert_eq!(
+            Startup::parse([
+                "--checkpoint",
+                "x",
+                "--live",
+                "--live",
+                "--command-run",
+                "work"
+            ])
+            .unwrap_err(),
+            "--live was supplied twice"
+        );
+        assert_eq!(
+            Startup::parse(["--command-run", ""]).unwrap_err(),
+            "--command-run requires a path"
+        );
+    }
+    #[test]
     fn path_arguments_are_literal_and_missing_values_are_actionable() {
         let options =
             Startup::parse(["--checkpoint", "--a b';$().sckpt", "--sc", "/a b/sc"]).unwrap();
@@ -24,6 +65,8 @@ use std::{ffi::OsString, path::PathBuf};
 pub struct Startup {
     pub checkpoint: Option<PathBuf>,
     pub executable: Option<PathBuf>,
+    pub live: bool,
+    pub command_run: Option<PathBuf>,
     pub help: bool,
 }
 impl Startup {
@@ -38,6 +81,14 @@ impl Startup {
                 &mut result.checkpoint
             } else if arg == "--sc" {
                 &mut result.executable
+            } else if arg == "--command-run" {
+                &mut result.command_run
+            } else if arg == "--live" {
+                if result.live {
+                    return Err("--live was supplied twice".into());
+                }
+                result.live = true;
+                continue;
             } else if arg == "--help" || arg == "-h" {
                 result.help = true;
                 continue;
@@ -55,6 +106,15 @@ impl Startup {
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| format!("{} requires a path", arg.to_string_lossy()))?;
             *field = Some(path.into());
+        }
+        if result.live && result.command_run.is_none() {
+            return Err("--live requires --command-run WORK".into());
+        }
+        if result.command_run.is_some() && !result.live {
+            return Err("--command-run requires --live".into());
+        }
+        if result.live && result.checkpoint.is_none() {
+            return Err("--live requires --checkpoint PATH".into());
         }
         Ok(result)
     }

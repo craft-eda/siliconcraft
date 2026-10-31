@@ -1330,7 +1330,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "Native Craft workstation opens local checkpoints with managed serving, actual layout, DBU properties, paged hierarchy, search and bounded net endpoints with logical connections and scoped selection; empty startup and explicit sample reports; connected timing, metrics and routed geometry unavailable"
+note = "Native Craft workstation opens local checkpoints and explicit persistent live sessions with managed serving, status-polled canonical handover, pause, actual layout, DBU properties, paged hierarchy, search and bounded net endpoints with logical connections and scoped selection; empty startup and explicit sample reports; GUI command submission, connected timing, metrics and routed geometry unavailable"
 
 [[capability]]
 area = "GUI and visualisation"
@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay, exact undo evidence and recovery baselines; local same-user JSON 1.2 serving executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports, registry discovery and command cancellation; configured-N server leases and two scoped client records support acquire-before-release transport with exact renewal/release ownership; geometry and command families remain independent; whole-command undo/redo, live GUI swaps and bounded positive timing remain unavailable"
+note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay, exact undo evidence and recovery baselines; local same-user JSON 1.2 serving executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports, registry discovery and command cancellation; configured-N server leases and two scoped client records support acquire-before-release transport and coherent native live swaps with exact renewal/release ownership; geometry and command families remain independent; whole-command undo/redo and bounded positive timing remain unavailable"
 
 [[capability]]
 area = "GUI and visualisation"

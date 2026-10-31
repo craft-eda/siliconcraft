@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[path = "review/live.rs"]
+mod live;
 #[path = "review/pixels.rs"]
 mod pixels;
 #[path = "review/probe.rs"]
@@ -85,15 +87,18 @@ impl Input {
 }
 
 type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
+type ServiceCompletion = Arc<Mutex<Option<sc_ui::LocalExitObserver>>>;
 enum CaptureProbe {
     Maintained(probe::LocalProbe),
     Source(source::SourceProbe),
+    Live(Box<live::LiveProbe>),
 }
 impl CaptureProbe {
     fn poll(&mut self, app: &mut sc_ui::Workstation) -> Result<Option<serde_json::Value>, String> {
         match self {
             Self::Maintained(probe) => probe.poll(app),
             Self::Source(probe) => probe.poll(app),
+            Self::Live(probe) => probe.poll(app),
         }
     }
 }
@@ -115,6 +120,7 @@ struct Review {
     ready_frames: usize,
     outline_check: Option<pixels::OutlineCheck>,
     capture_metadata: Option<serde_json::Value>,
+    service_completion: ServiceCompletion,
 }
 
 fn save(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
@@ -261,17 +267,22 @@ impl eframe::App for Review {
         if ready {
             self.ready_frames += 1;
         }
-        if self.ready_frames >= 20
+        if self.ready_frames >= if self.inputs.is_empty() { 20 } else { 60 }
             && self.started.elapsed() >= Duration::from_millis(1500)
             && self.capture.is_none()
         {
             if let Some(local) = self.app.local_for_review() {
+                if let Ok(mut observer) = self.service_completion.lock() {
+                    *observer = Some(local.local_exit_observer());
+                }
                 if self.probe.is_some() {
                     self.outline_check =
                         pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok();
                 }
                 source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
                 source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());
+                source["displayed"]["status"] = serde_json::json!(local.status);
+                source["displayed"]["scope"] = serde_json::json!(local.review_view().map(|(view,request)|serde_json::json!({"connection":view.connection,"lease":view.lease,"generation":view.generation,"key":view.key,"scene_request":request})));
                 source["displayed"]["logical_connections_visible"] = serde_json::json!(
                     local
                         .visibility
@@ -397,6 +408,25 @@ fn review_settings(path: Option<&String>) -> Result<Option<String>, Box<dyn std:
     };
     Ok(saved)
 }
+fn checkpoint_digest(path: &std::path::Path) -> Result<String, std::io::Error> {
+    use sha2::{Digest as _, Sha256};
+    use std::{fmt::Write as _, io::Read as _};
+    let mut input = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut bytes = [0; 8192];
+    loop {
+        let count = input.read(&mut bytes)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&bytes[..count]);
+    }
+    let mut output = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(output, "{byte:02x}").map_err(std::io::Error::other)?;
+    }
+    Ok(output)
+}
 
 #[expect(
     clippy::disallowed_methods,
@@ -420,7 +450,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if !(4..=13).contains(&args.len()) {
+    if !(4..=17).contains(&args.len()) {
         return Err("Expected OUTPUT.png WIDTH HEIGHT PANEL [INPUT_JSON] [BRIGHTNESS] [SYSTEM_THEME] [SETTINGS_JSON_PATH] (use cargo xtask ui-review)".into());
     }
     let path = PathBuf::from(&args[0]);
@@ -481,6 +511,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let verify_net = args.get(10).is_some_and(|s| s == "net");
     let verify = verify_net || args.get(10).is_some_and(|s| s == "verify");
     let empty = args.get(11).is_some_and(|s| s == "empty");
+    let is_live = args.get(13).is_some_and(|s| s == "live");
+    let work = args.get(14).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let verify_live = args.get(15).is_some_and(|s| s == "verify-live");
+    let live_state = args.get(16).cloned().unwrap_or_else(|| "ready".into());
+    if !["ready", "paused", "unavailable", "failed", "open"].contains(&live_state.as_str()) {
+        return Err("Unknown live review state".into());
+    }
+    if (verify_live || work.is_some() || is_live)
+        && (work.is_none() || checkpoint.is_none() || !is_live)
+    {
+        return Err("Live review requires explicit checkpoint and new Work directory".into());
+    }
+    let completion: live::Completion = Arc::new(Mutex::new(None));
+    let source_hash = checkpoint.as_deref().map(checkpoint_digest).transpose()?;
+    let source_path = checkpoint.clone();
+    let completion_probe = completion.clone();
+    let completion_path = path.with_extension("completion.json");
+    let service_completion: ServiceCompletion = Arc::new(Mutex::new(None));
+    let service_completion_probe = service_completion.clone();
     let source_probe = if let Some(path) = args.get(12).filter(|path| !path.is_empty()) {
         if verify {
             return Err("Source expectations conflict with maintained source verification".into());
@@ -512,9 +561,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // No saved settings are read or written by the capture wrapper.
                 Ok(Box::new(Review {
                     app: if let Some(checkpoint) = checkpoint {
-                        sc_ui::Workstation::new_local_for_review(
-                            cc, checkpoint, executable, workers,
-                        )
+                        let mut options =
+                            sc_ui::LocalOpenOptions::checkpoint(checkpoint, executable);
+                        if let Some(command_run) = work {
+                            options.mode = sc_ui::LocalMode::Live { command_run };
+                        }
+                        if live_state == "unavailable" {
+                            options.limits.lease_per_client = Some(1);
+                        }
+                        sc_ui::Workstation::new_configured_for_review(cc, options, workers)
                     } else if empty {
                         sc_ui::Workstation::new_empty_for_review(cc)
                     } else if let Some(saved) = saved.as_deref() {
@@ -532,17 +587,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture: None,
                     outcome,
                     local,
-                    probe: source_probe.or_else(|| {
-                        verify.then(|| CaptureProbe::Maintained(probe::LocalProbe::new(verify_net)))
-                    }),
+                    probe: if verify_live {
+                        Some(CaptureProbe::Live(Box::new(live::LiveProbe::new(
+                            completion_probe,
+                            live_state,
+                        ))))
+                    } else {
+                        source_probe.or_else(|| {
+                            verify.then(|| {
+                                CaptureProbe::Maintained(probe::LocalProbe::new(verify_net))
+                            })
+                        })
+                    },
                     input_frame: 0,
                     ready_frames: 0,
                     outline_check: None,
                     capture_metadata: None,
+                    service_completion: service_completion_probe,
                 }))
             }),
         )
     })?;
+    if local {
+        let mut evidence =
+            if let Some(worker) = completion.lock().map_err(|e| e.to_string())?.take() {
+                worker.join().map_err(|_| "Live driver panicked")??
+            } else {
+                serde_json::json!({"mode":"checkpoint_read_only"})
+            };
+        let exit = service_completion
+            .lock()
+            .map_err(|e| e.to_string())?
+            .take()
+            .and_then(|observer| observer.lock().ok().and_then(|exit| *exit));
+        evidence["service_exit"] = serde_json::json!(exit);
+        if let Some(path) = source_path {
+            let after = checkpoint_digest(&path)?;
+            if source_hash.as_ref() != Some(&after) {
+                return Err("Live review changed source checkpoint bytes".into());
+            }
+            evidence["source"] =
+                serde_json::json!({"path":path,"sha256_before":source_hash,"sha256_after":after});
+        }
+        serde_json::to_writer_pretty(File::create(completion_path)?, &evidence)?;
+    }
     let result = result
         .lock()
         .map_err(|_| "Screenshot completion lock poisoned")?
