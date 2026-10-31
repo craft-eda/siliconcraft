@@ -23,7 +23,7 @@ use sc_core::id::LibCellId;
 use sc_db::library::{FnVar, Function, GateEdge, Master, SpecialRole};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0408};
+use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use sc_synth::{
     DFF_NODES, DontUse, GATE_NODES, LowerOpts, MatchLib, SeqBinding, SeqMap, cover_demands,
     enumerate_priced, lower, map_seq,
@@ -1755,7 +1755,7 @@ fn the_builds_of_a_module_are_one_note() {
         ..PLAIN
     };
     let (_, map) = check_dff(full(), en);
-    let notes: Vec<_> = map.notes.iter().filter(|n| *n.code() == SYN0408).collect();
+    let notes: Vec<_> = map.notes.iter().filter(|n| *n.code() == SYN0409).collect();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].severity(), Severity::Note);
     assert!(
