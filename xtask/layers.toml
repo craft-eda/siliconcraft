@@ -61,7 +61,7 @@
 "sc-equiv-rtl" = ["sc-equiv-model"]
 "sc-equiv-word" = ["sc-equiv-model"]
 "sc-equiv-model" = ["sc-equiv-aig"]
-"sc-equiv-search" = ["sc-equiv-aig"]
+"sc-equiv-search" = ["sc-equiv-aig", "sc-sat", "sc-check"]
 
 # The equivalence checker owns the meaning of its verdict and shares only plumbing. Default
 # deny: a crate whose name matches `match` may use only what its own list names, and a crate

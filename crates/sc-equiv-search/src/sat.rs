@@ -12,7 +12,7 @@
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit as AigLit};
 use sc_sat::Lit;
-pub use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
+pub(crate) use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
 
 /// The Tseitin encoding of an [`Aig`] over several frames, built on demand, together with the
 /// solver it adds the clauses to.
