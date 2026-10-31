@@ -206,7 +206,19 @@ Undecided outputs of the read-back checks, on the five PULP variants that stoppe
 | `ita.default`, map | `ita_controller` | 15 | more than 1000000 | 264 candidate pairs open after the sweep |
 | `pulp_c910.default`, map | `ct_ifu_lbuf` | at least 1 | more than 1000000 | 40 candidate pairs open |
 
-The first three need a little more than the budget, and escalation alone decides them. `ita_controller` and `ct_ifu_lbuf` do not yield to effort: rounds up to 64000 conflicts a call decided none of the 15 outputs of `ita_controller` and spent most of the CPU limit. Their candidate pairs stay open because the first circuit holds equal nodes that the sweep never merges: in `ita_controller`, of 785 pairs refuted against their representative, 483 were proved equal to a later member of the class, and of the open pairs 204 had no other member, single gates whose fanins were merged with another node of the same function than the one their partner reads. With the first circuit reduced and local matching, the sweep of `ita_controller` leaves no pair open (40268 nodes merged with 4211 SAT calls instead of 24859) and the sweep of `ct_ifu_lbuf` none (53891 merged, 3669 calls instead of 50022).
+The first three need a little more than the budget, and escalation alone decides them. `ita_controller` and `ct_ifu_lbuf` do not yield to effort: rounds up to 64000 conflicts a call decided none of the 15 outputs of `ita_controller`. Their candidate pairs stay open because the first circuit holds equal nodes that the sweep never merged: of 785 pairs of `ita_controller` refuted against their representative, 483 were proved equal to a later member of the class, and the open pairs were single gates whose fanins were merged with another node of the same function than the one their partner reads. With the reduction of the first circuit, the member search and local matching, the sweep of `ita_controller` leaves no pair open (38278 nodes merged) and so does the sweep of `ct_ifu_lbuf` (3669 SAT calls instead of 50022).
+
+`cargo xtask bench corpus synth --variant <id>`, `--cpu-limit 1800`, CPU s of the steps (host load average 40 to 200, so the times are within about 30 %); before is the check with 1000 conflicts a call only:
+
+| Variant | Before: result | Before: `map`, `check` CPU s | After: result | After: `map`, `check` CPU s | After: total CPU s |
+| --- | --- | ---: | --- | ---: | ---: |
+| `ibex.full` | `SYN0531` in `check` | 224, 120 | netlist | 338, 327 | 785 |
+| `cvfpu.full` | `SYN0529` in `map` | 579, - | netlist | 498, 118 | 869 |
+| `nvdla.top` | `SYN0529` in `map` | 671, - | CPU limit in `check` | 990, 374 | 1801 |
+| `ita.default` | `SYN0529` in `map` (`ita_controller`) | 189, - | CPU limit in `map` (`ita_dotp` undecided) | 1175, - | 1801 |
+| `pulp_c910.default` | `SYN0529` in `map` (`ct_ifu_lbuf`) | 830, - | CPU limit in `map` | 1132, - | 1801 |
+
+`ibex.full` and `cvfpu.full` now give netlists. `nvdla.top` passes `map` and stops at the CPU limit in `check`. `ita_controller` and `ct_ifu_lbuf` are decided, but `ita.default` then meets `ita_dotp`, a dot product whose sweep leaves hard pairs at every budget (`oup_o[21]` to `oup_o[25]` stay undecided after 2.5 million conflicts of the reduction, 2.5 million of the sweep and 4.2 million of the outputs), and `pulp_c910.default` reaches the CPU limit in `map`. The netlists of `ibex-small` and `cdc-fifo-gray` (`bench synth-area`) are byte-identical to those of the check before.
 
 No maintained crate does simulation and SAT sweeping over a graph with complemented edges and registers, cells and instances as cut points. An AND is encoded as 3 clauses and an XOR as 4, and the sweep follows SAT sweeping [@kuehlmann02] and the simulation classes of functionally reduced graphs [@mishchenko05], so `sc-check` is built on `sc-sat` directly.
 
@@ -234,3 +246,4 @@ rIC3 1.5.2 limits that the command handles:
 - a design needs memories or other cells that `read_liberty` or the AIGER path do not support;
 - a design needs the x rule for inputs, or a reset sequence of several cycles;
 - the self-check of a job is slow because the cones of single queries are large (each restart loads them again): then restricting the decisions to the cone of the query [@mishchenko06c, section 3.3] or windowing is the next step.
+- a read-back check leaves pairs open at every budget (`ita_dotp`) or its reduction and second check push a variant past its CPU limit: then matching each mapped cell to the root of its cut, which the cover knows, before the sweep is the next step.
