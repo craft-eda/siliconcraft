@@ -6,6 +6,7 @@
 //! - `cert-real` runs the tests of the certificate check that need the real pinned tools
 //!   (certifaiger, `CaDiCaL`, lrat-trim). They are `#[ignore]`d in `cargo xtask ci`, which has no
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
+//!
 //! - `witness-fixtures` rewrites the model and witness files of
 //!   `crates/sc-equiv-search/tests/fixtures/cert/` from the code that writes them. The pinned
 //!   certifaiger must then be run on them by hand (`nix develop .#ref`).
