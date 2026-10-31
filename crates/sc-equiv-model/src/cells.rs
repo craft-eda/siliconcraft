@@ -1,5 +1,302 @@
-//! Library cell models.
+//! Library cell models: the pin directions and the clock gates of a Liberty library.
+//!
+//! The checker does not model what a library cell computes. It needs two things from the
+//! library: the direction of each pin (so a gold instance of a cell that no module defines
+//! binds its pins the way the cell has them) and which cells are integrated clock gates (so a
+//! gate clocks its registers like a [`crate::ir::ClockGate`] node and the registers behind it
+//! are compared).
+//!
+//! A cell is a clock gate when it has the cell attribute `clock_gating_integrated_cell` with a
+//! latch based, rising edge style (`latch_posedge` or `latch_posedge_precontrol`, each with an
+//! optional `_obs` suffix) \[@liberty-rm, p. 103\]. Its pins are marked by `clock_gate_clock_pin`
+//! \[@liberty-rm, p. 234\], `clock_gate_enable_pin`, `clock_gate_test_pin` and
+//! `clock_gate_out_pin` \[@liberty-rm, p. 235\]. The gated clock is `clk & latch(en | te)`, the
+//! form of [`crate::ir::ClockGate`]; a cell without a test pin has `te` = 0. Any other style
+//! (no latch, falling edge, `postcontrol`, whose test enable bypasses the latch) is not this
+//! form and the cell stays a plain cell: a clock that comes out of it is refused by the clock
+//! trace.
+//!
+//! Cost: [`from_liberty`] reads every pin of every cell once, `O(pins)`; a lookup is
+//! `O(log cells)`.
 
-/// The cell library data of a run. Filled by the library cell task.
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_io::liberty::{Cell, Library, Pin};
+
+use crate::codes::EQV0334;
+use crate::ir::{Conn, Dir, SigId};
+
+/// The pins of an integrated clock gate cell, by the text of their names.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GatePins {
+    /// The clock input (`clock_gate_clock_pin`).
+    pub clock: String,
+    /// The enable input (`clock_gate_enable_pin`).
+    pub enable: String,
+    /// The test enable input (`clock_gate_test_pin`), if the cell has one.
+    pub test: Option<String>,
+    /// The gated clock output (`clock_gate_out_pin`).
+    pub out: String,
+}
+
+/// A library cell: its pins with their directions and, for an integrated clock gate, the pins
+/// of the gate.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CellInfo {
+    /// The cell name.
+    pub name: String,
+    /// The pins with their directions, in file order. A bus is listed under the name of the
+    /// bus. A pin whose direction is neither `input` nor `output` (`inout`, `internal`) is not
+    /// listed: the model has no such direction.
+    pub pins: Vec<(String, Dir)>,
+    /// The pins of the gate when the cell is an integrated clock gate of the rising edge latch
+    /// form.
+    pub clock_gate: Option<GatePins>,
+}
+
+/// The cell library data of a run: the cells of a Liberty library by name.
 #[derive(Debug, Default, Clone)]
-pub struct CellLib {}
+pub struct CellLib {
+    cells: Vec<CellInfo>,
+    index: BTreeMap<String, usize>,
+}
+
+impl CellLib {
+    /// A library of the given cells (for a caller that has the cells from another source than
+    /// a Liberty file). When a name repeats, the first cell counts.
+    #[must_use]
+    pub fn from_cells(cells: Vec<CellInfo>) -> CellLib {
+        let mut index = BTreeMap::new();
+        for (i, c) in cells.iter().enumerate() {
+            index.entry(c.name.clone()).or_insert(i);
+        }
+        CellLib { cells, index }
+    }
+
+    /// The cell named `name`, if the library has it. When a library holds one name twice, the
+    /// first cell counts.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&CellInfo> {
+        self.index.get(name).map(|i| &self.cells[*i])
+    }
+
+    /// The cells, in file order.
+    #[must_use]
+    pub fn cells(&self) -> &[CellInfo] {
+        &self.cells
+    }
+
+    /// Whether the library has no cell (the state of a run without a Liberty input).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// Splits the connections of an instance of the clock gate cell `cell` into the gate and
+    /// the rest. `conns` are the pins that the instance binds. The gate holds the signals of
+    /// the clock, enable, test enable (`None` when the cell has no test pin) and gated clock
+    /// pins; `rest` holds every other connection, which stays a connection of the cell
+    /// instance (the enable and the test enable among them, so the miter compares them). The
+    /// clock and the gated clock are not kept: the gate node carries them.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as text, when `cell` is not a clock gate of this library or the instance
+    /// does not bind the clock, enable or gated clock pin of the gate with the direction of
+    /// the library. A test pin that the instance does not bind counts as `None`.
+    pub fn split_gate(&self, cell: &str, conns: &[Conn]) -> Result<GateSplit, String> {
+        let Some(info) = self.get(cell) else {
+            return Err(format!("the library has no cell `{cell}`"));
+        };
+        let Some(g) = &info.clock_gate else {
+            return Err(format!("the cell `{cell}` is not an integrated clock gate"));
+        };
+        let find = |pin: &str, dir: Dir| {
+            conns
+                .iter()
+                .find(|c| c.port == pin && c.dir == dir)
+                .map(|c| c.sig)
+        };
+        let need = |what: &str, pin: &str, dir: Dir| {
+            find(pin, dir).ok_or_else(|| {
+                format!("the clock gate `{cell}` does not bind its {what} pin `{pin}` as an {dir}")
+            })
+        };
+        let clk = need("clock", &g.clock, Dir::In)?;
+        let en = need("enable", &g.enable, Dir::In)?;
+        let gclk = need("gated clock", &g.out, Dir::Out)?;
+        let te = g.test.as_deref().and_then(|t| find(t, Dir::In));
+        let gone = [(g.clock.as_str(), Dir::In), (g.out.as_str(), Dir::Out)];
+        let rest = conns
+            .iter()
+            .filter(|c| !gone.iter().any(|(p, d)| *p == c.port && *d == c.dir))
+            .cloned()
+            .collect();
+        Ok(GateSplit {
+            clk,
+            en,
+            te,
+            gclk,
+            rest,
+        })
+    }
+}
+
+/// An instance of a clock gate cell, taken apart by [`CellLib::split_gate`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GateSplit {
+    /// The signal on the clock pin.
+    pub clk: SigId,
+    /// The signal on the enable pin.
+    pub en: SigId,
+    /// The signal on the test enable pin; `None` when the cell has no test pin or the instance
+    /// leaves it unbound, which is a test enable of 0.
+    pub te: Option<SigId>,
+    /// The signal that the gated clock pin drives.
+    pub gclk: SigId,
+    /// The other connections, which stay on the cell instance.
+    pub rest: Vec<Conn>,
+}
+
+impl std::fmt::Display for Dir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Dir::In => "input",
+            Dir::Out => "output",
+        })
+    }
+}
+
+/// The cells of `lib`: pin directions and clock gates.
+///
+/// # Errors
+///
+/// `EQV0334` for each cell that has `clock_gating_integrated_cell` in a supported style but
+/// does not mark exactly one clock pin, one enable pin and one gated clock pin with the right
+/// direction, or marks more than one test pin.
+pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
+    let mut out = CellLib::default();
+    let mut errs = Vec::new();
+    for cell in &lib.cells {
+        let pins = pins_of(cell);
+        let clock_gate = match gate_style(cell) {
+            Some(()) => match gate_pins(cell, &pins) {
+                Ok(g) => Some(g),
+                Err(why) => {
+                    errs.push(Diagnostic::new(
+                        EQV0334,
+                        format!("the clock gate cell `{}` {why}", cell.name),
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        if !out.index.contains_key(&cell.name) {
+            out.index.insert(cell.name.clone(), out.cells.len());
+        }
+        out.cells.push(CellInfo {
+            name: cell.name.clone(),
+            pins: pins.iter().map(|p| (p.name.clone(), p.dir)).collect(),
+            clock_gate,
+        });
+    }
+    if errs.is_empty() { Ok(out) } else { Err(errs) }
+}
+
+/// A pin with its direction and the gate attributes of its group.
+struct PinRow<'a> {
+    name: String,
+    dir: Dir,
+    src: &'a Pin,
+}
+
+fn dir_of(text: Option<&str>) -> Option<Dir> {
+    match text.map(str::trim) {
+        Some("input") => Some(Dir::In),
+        Some("output") => Some(Dir::Out),
+        _ => None,
+    }
+}
+
+/// The pins of the cell with an input or output direction: the `pin` groups, then each bus
+/// under the name of the bus. A bus takes the direction of its own attribute, else of its first
+/// member pin that has one.
+fn pins_of(cell: &Cell) -> Vec<PinRow<'_>> {
+    let mut v: Vec<PinRow<'_>> = cell
+        .pins
+        .iter()
+        .filter_map(|p| {
+            dir_of(p.direction.as_deref()).map(|dir| PinRow {
+                name: p.name.clone(),
+                dir,
+                src: p,
+            })
+        })
+        .collect();
+    for b in &cell.buses {
+        let dir = dir_of(b.attrs.direction.as_deref())
+            .or_else(|| b.pins.iter().find_map(|p| dir_of(p.direction.as_deref())));
+        if let Some(dir) = dir {
+            v.push(PinRow {
+                name: b.attrs.name.clone(),
+                dir,
+                src: &b.attrs,
+            });
+        }
+    }
+    v
+}
+
+/// Whether the cell is a clock gate of the form of [`crate::ir::ClockGate`].
+fn gate_style(cell: &Cell) -> Option<()> {
+    let style = cell.clock_gating_integrated_cell.as_ref()?;
+    let s = style.value.trim();
+    let s = s.strip_suffix("_obs").unwrap_or(s);
+    matches!(s, "latch_posedge" | "latch_posedge_precontrol").then_some(())
+}
+
+fn gate_pins(_cell: &Cell, pins: &[PinRow<'_>]) -> Result<GatePins, String> {
+    let marked = |f: fn(&Pin) -> Option<bool>, dir: Dir| -> Vec<&PinRow<'_>> {
+        pins.iter()
+            .filter(|p| f(p.src) == Some(true) && p.dir == dir)
+            .collect()
+    };
+    let one = |what: &str, attr: &str, v: Vec<&PinRow<'_>>| -> Result<String, String> {
+        match v.as_slice() {
+            [p] => Ok(p.name.clone()),
+            [] => Err(format!(
+                "has no {what} pin marked `{attr}` with that direction"
+            )),
+            _ => Err(format!("marks several {what} pins with `{attr}`")),
+        }
+    };
+    let clock = one(
+        "clock input",
+        "clock_gate_clock_pin",
+        marked(|p| p.clock_gate_clock_pin, Dir::In),
+    )?;
+    let enable = one(
+        "enable input",
+        "clock_gate_enable_pin",
+        marked(|p| p.clock_gate_enable_pin, Dir::In),
+    )?;
+    let out = one(
+        "gated clock output",
+        "clock_gate_out_pin",
+        marked(|p| p.clock_gate_out_pin, Dir::Out),
+    )?;
+    let tests = marked(|p| p.clock_gate_test_pin, Dir::In);
+    let test = match tests.as_slice() {
+        [] => None,
+        [p] => Some(p.name.clone()),
+        _ => return Err("marks several test enable pins with `clock_gate_test_pin`".to_owned()),
+    };
+    Ok(GatePins {
+        clock,
+        enable,
+        test,
+        out,
+    })
+}

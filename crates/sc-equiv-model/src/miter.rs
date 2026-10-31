@@ -54,6 +54,7 @@ use crate::blast::logic::G;
 use crate::blast::{Encoding, XLit};
 use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
+    EQV0335,
 };
 use crate::ir::{Dir, Level, Model, Port};
 use crate::rules::Rules;
@@ -320,6 +321,17 @@ fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnost
             continue;
         }
         match im.get(&(key.clone(), port.clone(), *dir)) {
+            None if im.contains_key(&(key.clone(), port.clone(), flip(*dir))) => {
+                diags.push(Diagnostic::new(
+                    EQV0335,
+                    format!(
+                        "the pin `{port}` of the cell instance `{}` is an {dir} in gold \
+                         and an {} in impl",
+                        gd.inst,
+                        flip(*dir)
+                    ),
+                ));
+            }
             None => diags.push(Diagnostic::new(
                 EQV0323,
                 format!(
@@ -339,7 +351,11 @@ fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnost
         }
     }
     for ((key, port, dir), id) in &im {
-        if gi.contains_key(key.as_slice()) && !gm.contains_key(&(key.clone(), port.clone(), *dir)) {
+        let other = gm.contains_key(&(key.clone(), port.clone(), flip(*dir)));
+        if gi.contains_key(key.as_slice())
+            && !gm.contains_key(&(key.clone(), port.clone(), *dir))
+            && !other
+        {
             diags.push(Diagnostic::new(
                 EQV0323,
                 format!(
@@ -348,6 +364,13 @@ fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnost
                 ),
             ));
         }
+    }
+}
+
+fn flip(d: Dir) -> Dir {
+    match d {
+        Dir::In => Dir::Out,
+        Dir::Out => Dir::In,
     }
 }
 

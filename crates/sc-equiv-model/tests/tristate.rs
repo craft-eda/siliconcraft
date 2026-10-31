@@ -561,3 +561,79 @@ fn x_enable_driver_resolves_to_x_11_4_11_then_6_6_1() {
     let off = run(&m, &[("e0", 0)], y).unwrap();
     assert!(off[0].x && off[0].unknown_drive && off[0].driven == Some(false));
 }
+
+/// A top with the cell `PAD` (instance `u`) whose input `a` reads `d` (gold) or the driver
+/// `tristate(e, d)` (impl, `driver`), through a concatenation when `concat` is set.
+fn pad_top(driver: bool, concat: bool) -> Model {
+    let mut b = B::new("top");
+    let e = b.input("e", 1);
+    let d = b.input("d", 1);
+    let mut a = if driver {
+        b.node(Op::Tristate { en: e, d }, &[], 1)
+    } else {
+        d
+    };
+    if concat {
+        let c = b.node(Op::Concat, &[d, a], 2);
+        a = b.node(Op::Slice { lo: 0, width: 1 }, &[c], 1);
+    }
+    let o = b.sig(1);
+    b.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("PAD")),
+        conns: vec![
+            Conn {
+                port: "a".into(),
+                dir: Dir::In,
+                sig: a,
+            },
+            Conn {
+                port: "y".into(),
+                dir: Dir::Out,
+                sig: o,
+            },
+        ],
+    });
+    b.output("o", o);
+    model(vec![b.0])
+}
+
+#[test]
+fn impl_tristate_into_a_cell_input_reads_free_when_off() {
+    for concat in [false, true] {
+        let gold = pad_top(false, concat);
+        let imp = pad_top(true, concat);
+        let m = build(&gold, &imp, &none(), &Rules::exact())
+            .unwrap_or_else(|d| panic!("concat={concat}: {d:?}"));
+        let pad = "inst:u.a".to_owned();
+        // On: the pad reads d, the bad stays quiet for both values of d.
+        assert!(!fired(&m.model, &[("e", true), ("d", true)]).contains(&pad));
+        assert!(!fired(&m.model, &[("e", true)]).contains(&pad));
+        // Off: the pad reads a free value, which differs from d for some choice of it. With
+        // the free input at 0 and d = 1 the bad fires; with the free input at 1 and d = 0 too.
+        assert!(fired(&m.model, &[("d", true)]).contains(&pad));
+        let free = m
+            .model
+            .inputs()
+            .map(|(n, _)| n.to_owned())
+            .find(|n| n.starts_with("free"))
+            .unwrap();
+        assert!(fired(&m.model, &[(free.as_str(), true)]).contains(&pad));
+        // The free value is not shared with gold: a miter of gold with itself has none.
+        let same = build(&gold, &gold, &none(), &Rules::exact()).unwrap();
+        assert!(same.model.inputs().all(|(n, _)| !n.starts_with("free")));
+    }
+}
+
+#[test]
+fn gold_tristate_into_a_cell_input_stays_eqv0311() {
+    let gold = pad_top(true, false);
+    let imp = pad_top(false, false);
+    let err = build(&gold, &imp, &none(), &Rules::exact()).unwrap_err();
+    assert!(
+        err.iter().any(|d| d.code().as_str() == "EQV0311"
+            && d.message.starts_with("gold:")
+            && d.message.contains("input `a` may be z")),
+        "{err:?}"
+    );
+}

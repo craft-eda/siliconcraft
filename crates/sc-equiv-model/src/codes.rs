@@ -91,6 +91,10 @@ pub const EQV0332: Code = Code::error("EQV0332");
 
 /// A three-state driver is on a net that also has a plain driver.
 pub const EQV0333: Code = Code::error("EQV0333");
+/// A clock gate cell whose Liberty lacks the clock, enable or out pin attribute.
+pub const EQV0334: Code = Code::error("EQV0334");
+/// The pin directions of a cell differ between gold and impl.
+pub const EQV0335: Code = Code::error("EQV0335");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -417,5 +421,27 @@ pub const CODES: &[CodeInfo] = &[
                       not decide which tool resolves it. The message names the module, the \
                       resolution node and the operand. Give every driver of the net a \
                       three-state enable. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0334,
+        summary: "clock gate cell without its clock, enable or out pin",
+        explanation: "A cell of the Liberty library has `clock_gating_integrated_cell` in a \
+                      style the checker models (`latch_posedge` or `latch_posedge_precontrol`, \
+                      with an optional `_obs` suffix), but it does not mark exactly one input \
+                      with `clock_gate_clock_pin`, one input with `clock_gate_enable_pin` and \
+                      one output with `clock_gate_out_pin`, or it marks several inputs with \
+                      `clock_gate_test_pin`. The gated clock cannot be built from the cell. \
+                      The message names the cell and the pin attribute. Fix the library. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0335,
+        summary: "cell pin directions differ between gold and impl",
+        explanation: "Two paired instances of one library cell have a pin of the same name \
+                      that is an input on one side and an output on the other. Gold takes the \
+                      directions from the Liberty library and impl from the library module of \
+                      the Word IR text, so one of them describes another cell. The message \
+                      names the instance and the pin. Make both sides use the same library. \
+                      Severity: error.",
     },
 ];

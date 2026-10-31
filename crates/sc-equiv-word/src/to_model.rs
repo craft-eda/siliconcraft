@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_equiv_model::cells::CellLib;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
     Model, Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
@@ -18,7 +19,7 @@ use sc_equiv_model::verify::verify;
 use sc_word::codes::{WRD0103, WRD0114, WRD0121};
 use sc_word::{OpId, OpKind, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{EQV0212, EQV0213, EQV0215, EQV0216};
+use crate::codes::{EQV0212, EQV0213, EQV0214, EQV0215, EQV0216};
 use crate::cycles;
 
 /// A model that the verifier of the model has accepted, with the notes of the mapping.
@@ -66,12 +67,31 @@ struct Mapped {
 /// page, `WRD0121` for a register name that does not name the bits of its op, `WRD0114` for
 /// a recursive hierarchy, and every error of the verifier of the model.
 pub fn to_model(ir: &WordIr, top: &str) -> Result<Verified, Vec<Diagnostic>> {
-    let Mapped { model, notes } = map_ir(ir, top)?;
+    to_model_with(ir, top, &CellLib::default())
+}
+
+/// As [`to_model`], with the cells of a Liberty library. An instance of a library module whose
+/// cell is an integrated clock gate of `lib` becomes a model clock gate (`clk & latch(en | te)`,
+/// `te` = 0 for a cell without a test pin); its other pins, the enable and the test enable
+/// among them, stay on a cell instance of the same name, so the miter pairs it by name and
+/// compares them. Every other library instance is a cell as in [`to_model`]; the pin directions
+/// come from the ports of the library module in the text.
+///
+/// Cost: one lookup in `lib` per instance of a library module, `O(log cells)`, and a copy of
+/// the connections of a gate.
+///
+/// # Errors
+///
+/// As [`to_model`], and `EQV0214` for an instance of a clock gate cell whose library module
+/// does not have the clock, enable and gated clock ports of the gate with the directions of the
+/// library.
+pub fn to_model_with(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Verified, Vec<Diagnostic>> {
+    let Mapped { model, notes } = map_ir(ir, top, lib)?;
     verify(&model)?;
     Ok(Verified { model, notes })
 }
 
-fn map_ir(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
+fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnostic>> {
     let Some(top_id) = ir
         .modules()
         .into_iter()
@@ -106,7 +126,7 @@ fn map_ir(ir: &WordIr, top: &str) -> Result<Mapped, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut cells = BTreeMap::new();
     for m in &reach {
-        match map_module(ir, *m, &ids, &mut cells) {
+        match map_module(ir, *m, &ids, &mut cells, lib) {
             Ok((module, mut n)) => {
                 modules.push(module);
                 notes.append(&mut n);
@@ -295,6 +315,8 @@ struct Cx<'a> {
     insts: Vec<Inst>,
     /// The cell of each library module met so far, shared by all instances of all modules.
     cells: &'a mut BTreeMap<WModuleId, CellTarget>,
+    /// The Liberty cells: which library modules are clock gates.
+    lib: &'a CellLib,
 }
 
 impl Cx<'_> {
@@ -592,8 +614,39 @@ impl Cx<'_> {
                 });
             }
         }
+        let name = str_of(ir, attr[1]).to_owned();
+        if ir.is_library(callee)
+            && self
+                .lib
+                .get(ir.module_name(callee))
+                .is_some_and(|c| c.clock_gate.is_some())
+        {
+            match self.lib.split_gate(ir.module_name(callee), &conns) {
+                Ok(g) => {
+                    let te = g.te.unwrap_or_else(|| {
+                        self.tmp(Op::Const(Bits4::new(vec![Bit4::Zero])), Vec::new(), 1)
+                    });
+                    self.clock_gates.push(ClockGate {
+                        clk: g.clk,
+                        en: g.en,
+                        te,
+                        gclk: g.gclk,
+                    });
+                    self.insts.push(Inst {
+                        name,
+                        target,
+                        conns: g.rest,
+                    });
+                }
+                Err(why) => self.errs.push(Diagnostic::new(
+                    EQV0214,
+                    format!("instance `{name}` in module {:?}: {why}", self.mname),
+                )),
+            }
+            return;
+        }
         self.insts.push(Inst {
-            name: str_of(ir, attr[1]).to_owned(),
+            name,
             target,
             conns,
         });
@@ -734,6 +787,7 @@ fn map_module(
     m: WModuleId,
     ids: &BTreeMap<WModuleId, ModuleId>,
     cells: &mut BTreeMap<WModuleId, CellTarget>,
+    lib: &CellLib,
 ) -> Result<(Module, Vec<Diagnostic>), Vec<Diagnostic>> {
     let mut cx = Cx {
         ir,
@@ -750,6 +804,7 @@ fn map_module(
         clock_gates: Vec::new(),
         insts: Vec::new(),
         cells,
+        lib,
     };
     let ops = ir.ops_of(m);
     for op in &ops {
@@ -822,7 +877,7 @@ mod tests {
     #[test]
     fn the_mapping_accepts_a_page_legal_design_before_the_verifier_of_the_model() {
         let ir = word_cycle_without_bit_cycle();
-        let mapped = map_ir(&ir, "top").unwrap_or_else(|d| panic!("{d:#?}"));
+        let mapped = map_ir(&ir, "top", &CellLib::default()).unwrap_or_else(|d| panic!("{d:#?}"));
         assert_eq!(mapped.model.modules.len(), 2);
         // `to_model` hands the model out only when the verifier of the model accepts it, and
         // otherwise returns its diagnostics.

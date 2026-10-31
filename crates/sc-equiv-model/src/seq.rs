@@ -75,7 +75,7 @@ use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
 use crate::clock_gate::{self, Gates, NetSrc};
 use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322};
 use crate::ir::{
-    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, ModuleId, Node, Op, SelectForm, SigId,
+    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
 use crate::rules::Rules;
 use crate::verify::verify;
@@ -664,7 +664,11 @@ fn refusal_diag(r: &Refusal) -> Diagnostic {
 ///
 /// At most `MAX_Z_DIAGS` items are reported, the first ones in the order of the design; the last
 /// message gives the number of items that were left out.
-fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic> {
+fn z_on_inputs(
+    flat: &Flat,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    pads: &BTreeMap<SigId, Vec<XLit>>,
+) -> Vec<Diagnostic> {
     let fm = &flat.module;
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut more = 0usize;
@@ -708,6 +712,9 @@ fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic
         report(sig_z(l.d), "data may be z", &|| flat.latch_label(i));
     }
     for (path, inst, port, sig) in &flat.cell_in {
+        if pads.contains_key(sig) {
+            continue;
+        }
         let who = || format!("{}{inst}", flat.paths[*path as usize]);
         report(sig_z(*sig), &format!("input `{port}` may be z"), &who);
     }
@@ -715,6 +722,94 @@ fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic
         last.message = format!("{}; and {more} more", last.message);
     }
     out
+}
+
+/// The bits that the cell inputs of the impl side read when a three-state net drives them: per
+/// bit that can be z, `driven ? d : free` with a fresh free value, the reading of the format
+/// page (`e ? d : free`). Only a net whose z comes from three-state drivers through copies
+/// (concatenation, replication, slice, extension) and `Op::Resolve` counts; a z that passes any
+/// other op keeps its refusal. The impl is two-valued, so the free value stands for whatever
+/// the pad sees while nothing drives it, and the miter compares the pad against gold for every
+/// such value.
+///
+/// Cost: one pass over the nodes to find the definitions, then a walk over the copy chain of
+/// each such input (recursion depth is the length of a chain of copies), one AIG input and one
+/// mux per z bit.
+fn pad_inputs(
+    flat: &Flat,
+    values: &BTreeMap<SigId, Vec<XLit>>,
+    drives: &BTreeMap<SigId, Vec<XLit>>,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    aig: &mut AigBuilder,
+) -> BTreeMap<SigId, Vec<XLit>> {
+    let mut pads = BTreeMap::new();
+    let mut def: Option<HashMap<SigId, usize>> = None;
+    let mut ok: HashMap<SigId, bool> = HashMap::new();
+    for (_, _, _, sig) in &flat.cell_in {
+        let (Some(z), Some(dr), Some(v)) = (zmap.get(sig), drives.get(sig), values.get(sig)) else {
+            continue;
+        };
+        if pads.contains_key(sig) || !z.iter().any(|b| *b) {
+            continue;
+        }
+        let def = def.get_or_insert_with(|| {
+            flat.module
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.out, i))
+                .collect()
+        });
+        if !driver_chain(&flat.module, def, zmap, *sig, &mut ok) {
+            continue;
+        }
+        let mut g = G::new(aig);
+        let bits = v
+            .iter()
+            .enumerate()
+            .map(|(j, b)| {
+                if z.get(j).copied().unwrap_or(false) && j < dr.len() {
+                    let free = g.free();
+                    XLit {
+                        v: g.mux(dr[j].v, b.v, free),
+                        x: Lit::FALSE,
+                    }
+                } else {
+                    *b
+                }
+            })
+            .collect();
+        pads.insert(*sig, bits);
+    }
+    pads
+}
+
+/// Whether every z bit of `sig` comes from a three-state driver through copies and resolution.
+fn driver_chain(
+    m: &Module,
+    def: &HashMap<SigId, usize>,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    sig: SigId,
+    memo: &mut HashMap<SigId, bool>,
+) -> bool {
+    if zmap.get(&sig).is_none_or(|z| !z.iter().any(|b| *b)) {
+        return true;
+    }
+    if let Some(r) = memo.get(&sig) {
+        return *r;
+    }
+    let r = match def.get(&sig).map(|i| &m.nodes[*i]) {
+        Some(n) => match &n.op {
+            Op::Tristate { .. } | Op::Resolve => true,
+            Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => {
+                n.args.iter().all(|a| driver_chain(m, def, zmap, *a, memo))
+            }
+            _ => false,
+        },
+        None => false,
+    };
+    memo.insert(sig, r);
+    r
 }
 
 /// The most items that `z_on_inputs` reports.
@@ -1214,6 +1309,9 @@ fn encode(
         }
     }
     let drives: BTreeMap<SigId, Vec<XLit>>;
+    // Impl only: a library cell input (a pad) that a three-state net drives reads the value
+    // `driven ? d : free`, see `pad_inputs`.
+    let mut pads: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
     let live: Vec<usize> = (0..fm.nodes.len())
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
@@ -1243,7 +1341,10 @@ fn encode(
             })?;
         values = b.sigs;
         drives = b.drives;
-        let bad = z_on_inputs(flat, &zmap);
+        if enc == Encoding::Two && !m.has_z_constant_source() {
+            pads = pad_inputs(flat, &values, &drives, &zmap, aig);
+        }
+        let bad = z_on_inputs(flat, &zmap, &pads);
         if !bad.is_empty() {
             return Err(bad);
         }
@@ -1358,7 +1459,7 @@ fn encode(
     for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
         for (path, inst_name, port, sig) in list {
             let inst = format!("{}{inst_name}", flat.paths[*path as usize]);
-            let Some(bits) = values.get(sig).cloned() else {
+            let Some(bits) = pads.get(sig).or_else(|| values.get(sig)).cloned() else {
                 return Err(one(Diagnostic::new(
                     EQV0320,
                     format!("the pin `{port}` of the cell instance `{inst}` has no value"),

@@ -13,7 +13,7 @@ Layer 3, in the isolated group of the equivalence crates. It uses `sc-equiv-mode
 - Only the modules that the top reaches are mapped. A library module becomes a cell instance, `InstTarget::Cell`. A latch becomes a model latch with a high enable.
 - The source scan lets the crate name only the listed paths of `sc-word` (the text reader, the IR data types and the codes), each directly after `sc_word::`; any other mention of the name, in code, a macro or an attribute, and a dependency that renames the crate, fail the scan. The text reader is called with a sink for the `dp_region` lines that keeps no database (`text::parse_with` and `text::Detached`), so the crate opens no database or transaction; no crate of the group may name `sc_db` at all.
 - An op that does not have the shape the verifier of the Word IR guarantees (operand count, register flags, predicate) is `EQV0216`.
-- The codes use EQV 0200 to EQV 0299: `EQV0212`, `EQV0213`, `EQV0215` and `EQV0216`.
+- The codes use EQV 0200 to EQV 0299: `EQV0212`, `EQV0213`, `EQV0214`, `EQV0215` and `EQV0216`. `to_model_with` takes the Liberty cells (`CellLib`) and maps an instance of a clock gate cell to a model clock gate.
 
 It depends on `sc-equiv-model`, `sc-word` and `sc-api`.
 

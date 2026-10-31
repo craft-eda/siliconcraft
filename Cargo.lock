@@ -3900,6 +3900,7 @@ dependencies = [
  "sc-api",
  "sc-equiv-aig",
  "sc-equiv-model",
+ "sc-io",
 ]
 
 [[package]]

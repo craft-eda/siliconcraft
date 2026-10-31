@@ -6,6 +6,8 @@ use sc_api::diag::{Code, CodeInfo};
 pub const EQV0212: Code = Code::error("EQV0212");
 /// The name of a register is not in the name grammar.
 pub const EQV0213: Code = Code::note("EQV0213");
+/// A library module that Liberty names as a clock gate does not have the pins of the gate.
+pub const EQV0214: Code = Code::error("EQV0214");
 /// The reset value of an asynchronous reset is not a constant.
 pub const EQV0215: Code = Code::error("EQV0215");
 /// An op of the Word IR does not have the shape its verifier guarantees.
@@ -28,6 +30,17 @@ pub const CODES: &[CodeInfo] = &[
                       name is not used to pair registers of the two sides. The message names \
                       the module, the name and the place where it stops parsing. \
                       Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0214,
+        summary: "library clock gate without the pins of the gate",
+        explanation: "A library module of the Word IR has the name of a clock gate cell of the \
+                      Liberty library, but its ports do not hold the clock and enable inputs \
+                      and the gated clock output that the library marks, with those \
+                      directions, so the instance cannot become a clock gate. The message \
+                      names the cell and the missing pin. Make the library module list the \
+                      pins of the cell, or use the library that the module was made from. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0215,
