@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn pin_categories_named_controls_toggle_independently() {
+    let mut session = crate::session::test_support::connected_session();
+    let ctx = egui::Context::default();
+    let frame = |session: &mut Session, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| layers(ui, session),
+        )
+    };
+    let output = frame(&mut session, vec![]);
+    let positions: Vec<_> = ["Port pins", "Cell pins"]
+        .into_iter()
+        .map(|label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(egui::pos2(15.0, text.pos.y + text.galley.size().y / 2.0))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing control {label}"))
+        })
+        .collect();
+    output.drop_without_applying_deltas();
+    for (position, expected) in positions.into_iter().zip([(false, true), (false, false)]) {
+        for pressed in [true, false] {
+            frame(
+                &mut session,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(
+            (session.visibility.port_pins, session.visibility.cell_pins),
+            expected
+        );
+        assert!(session.visibility.show(LayerKind::Pins));
+    }
+}
+
+#[test]
 fn console_panel_initializing_finishing_and_unavailable_are_explicit() {
     fn labels(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {

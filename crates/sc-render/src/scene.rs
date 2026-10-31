@@ -2,7 +2,7 @@
 use crate::Rect;
 use kurbo::{Line, ParamCurveNearest, Point};
 use sc_view::{
-    ObjectRef, ViewKey,
+    ObjectId, ObjectKind, ObjectRef, ViewKey,
     cache::ReplyHandle,
     client::TileReply,
     request::LayerKind,
@@ -23,15 +23,21 @@ pub(crate) const LAYERS: [LayerKind; 9] = [
     LayerKind::Density,
 ];
 
-/// Visibility follows real protocol layers, independent of sample object classes.
+/// Protocol layer visibility with independent exact-source pin categories.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SceneVisibility {
     visible: [bool; 9],
+    /// Physical I/O pin geometry (`ObjectKind::IoPin`), under the Pins master.
+    pub port_pins: bool,
+    /// Cell pin geometry (`ObjectKind::Pin`), under the Pins master.
+    pub cell_pins: bool,
 }
 impl Default for SceneVisibility {
     fn default() -> Self {
         Self {
             visible: [true, true, true, true, true, true, false, true, false],
+            port_pins: true,
+            cell_pins: true,
         }
     }
 }
@@ -42,6 +48,16 @@ impl SceneVisibility {
     }
     pub fn set(&mut self, layer: LayerKind, visible: bool) {
         self.visible[layer.tag() as usize - 1] = visible;
+    }
+    pub(crate) fn show_source(&self, layer: LayerKind, source: Option<ObjectId>) -> bool {
+        self.show(layer)
+            && (layer != LayerKind::Pins
+                || match source.map(|object| object.kind) {
+                    Some(ObjectKind::IoPin) => self.port_pins,
+                    Some(ObjectKind::Pin) => self.cell_pins,
+                    // Aggregates and other accepted kinds have no known pin category.
+                    _ => self.port_pins || self.cell_pins,
+                })
     }
 }
 
@@ -202,7 +218,9 @@ impl Scene {
         }
         self.paint_records().rev().find_map(|record| {
             let object = record.object?;
-            if !visible.show(record.layer) || matches!(record.value, RecordValue::Density(_)) {
+            if !visible.show_source(record.layer, record.object)
+                || matches!(record.value, RecordValue::Density(_))
+            {
                 return None;
             }
             let contains = if matches!(record.value, RecordValue::LogicalSegment) {
@@ -238,7 +256,9 @@ impl Scene {
         self.paint_records()
             .filter_map(|record| {
                 let object = record.object?;
-                if !visible.show(record.layer) || matches!(record.value, RecordValue::Density(_)) {
+                if !visible.show_source(record.layer, record.object)
+                    || matches!(record.value, RecordValue::Density(_))
+                {
                     return None;
                 }
                 let intersects = if matches!(record.value, RecordValue::LogicalSegment) {

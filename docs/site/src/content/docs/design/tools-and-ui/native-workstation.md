@@ -349,8 +349,11 @@ Superseded page, selection and session replies cannot populate the current view.
 returned logical connection coordinates and endpoint shapes, using the existing
 f64 anchored transform, clip rectangle, palette and geometry predicates. It
 adds no database, geometry cache, index or dependency. Logical connections start
-hidden and have an explicit visibility control in Properties and Layers; Pins
-visibility also controls endpoint highlights. Hidden overlay geometry cannot be
+hidden and have an explicit visibility control in Properties and Layers. Port
+pins and Cell pins independently control endpoint highlights by the supplied
+geometry source (`IoPin` and `Pin` respectively), under the Pins master switch.
+Net endpoint highlights also require Logical connections; selected endpoint
+highlights do not. Hidden overlay geometry cannot be
 picked. Picking a net endpoint returns its full logical ObjectRef, including a
 port whose physical shape source is an I/O pin. Endpoint selection releases the
 net page and lines, retaining only the selected endpoint's actual geometry for
@@ -452,6 +455,19 @@ identity. Hidden layers cannot be picked. Logical connections and density start
 hidden; density has no supported visual encoding. Supplied placement rows and
 the other real layers start visible. The placement-row toggle removes rows from
 both painting and picking.
+The connected Layers panel exposes Port pins and Cell pins, both initially on.
+One record-aware predicate filters scene paint, selection outlines, point and
+marquee picking, and same-key inspection overlays. The Pins layer remains a
+master switch for API users and does not reset either category flag. Objectless
+Pins aggregates have no known category: they remain visible when either category
+is enabled and the master is on. Other accepted typed sources follow the same
+unclassified rule; they are never relabelled as pins. Overlay selection
+keeps its logical identity even when its physical source has another kind.
+Shared Pins unavailability is labelled as shared source information. These
+display controls filter the one returned tile; they do not request more records
+or recover pins omitted by its record limit. The truncation notice remains
+visible when the source reports it. A category-aware source query would require
+a separate bounded delivery design if omitted records need to be recovered.
 All shapes and selection outlines share the canvas clip rectangle.
 
 Real coordinates are exact source DBU, already projected to world orientation

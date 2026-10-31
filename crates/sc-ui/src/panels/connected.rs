@@ -121,17 +121,42 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
 fn layers(ui: &mut egui::Ui, session: &mut Session) {
     ui.label("Display");
     ui.weak("Source geometry · DBU");
+    super::layer(
+        ui,
+        &mut session.visibility.port_pins,
+        "Port pins",
+        egui::Color32::CYAN,
+        false,
+    );
+    super::layer(
+        ui,
+        &mut session.visibility.cell_pins,
+        "Cell pins",
+        egui::Color32::CYAN,
+        false,
+    );
+    if let Some(unavailable) = session.scene.as_ref().and_then(|s| {
+        s.metadata()
+            .data
+            .unavailable_layers
+            .iter()
+            .find(|u| u.layer == LayerKind::Pins)
+    }) {
+        ui.weak(format!(
+            "Pin geometry (shared source): {}{}",
+            unavailable.reason,
+            if unavailable.partial {
+                " · partial"
+            } else {
+                ""
+            }
+        ));
+    }
     for (layer, label, color, outline) in [
         (
             LayerKind::Instances,
             "Instances",
             egui::Color32::from_rgb(210, 140, 240),
-            false,
-        ),
-        (
-            LayerKind::Pins,
-            "Pins and I/O pins",
-            egui::Color32::CYAN,
             false,
         ),
         (LayerKind::Die, "Die boundary", egui::Color32::GRAY, true),

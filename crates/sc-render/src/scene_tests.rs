@@ -683,6 +683,278 @@ fn paint_fixture(scene: &Scene, scale: f64, visibility: &SceneVisibility) -> egu
     paint_fixture_with_context(&ctx, scene, scale, visibility)
 }
 
+#[test]
+fn pin_categories_filter_overlapping_raw_zero_picking_and_paint() {
+    let cell = ObjectId {
+        kind: ObjectKind::Pin,
+        raw: 0,
+    };
+    let port = ObjectId {
+        kind: ObjectKind::IoPin,
+        raw: 0,
+    };
+    let pins = [cell, port].map(|object| TileRecord {
+        layer: LayerKind::Pins,
+        object: Some(object),
+        coordinates: [0, 0, 40, 40],
+        value: RecordValue::Rectangle,
+    });
+    let scene = Scene::from_tile(key(), reply(tile(pins.to_vec()))).unwrap();
+    let area = Rect {
+        x: 1.0,
+        y: 1.0,
+        width: 20.0,
+        height: 20.0,
+    };
+    let mut visible = SceneVisibility::default();
+    for (ports, cells, expected) in [
+        (true, true, vec![cell, port]),
+        (false, true, vec![cell]),
+        (true, false, vec![port]),
+        (false, false, vec![]),
+    ] {
+        visible.port_pins = ports;
+        visible.cell_pins = cells;
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|object| ObjectRef { key: key(), object })
+            .collect();
+        assert_eq!(
+            scene.pick([10.0, 10.0], 0.0, &visible),
+            expected.last().copied()
+        );
+        assert_eq!(scene.pick_many(area, &visible), expected);
+        let output = paint_fixture(&scene, 1.0, &visible);
+        let fills = output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)
+            })
+            .count();
+        assert_eq!(fills, expected.len());
+        output.drop_without_applying_deltas();
+    }
+    visible.port_pins = true;
+    visible.cell_pins = true;
+    visible.set(LayerKind::Pins, false);
+    assert_eq!(scene.pick([10.0, 10.0], 0.0, &visible), None);
+    assert_eq!(scene.pick_many(area, &visible), []);
+    visible.set(LayerKind::Pins, true);
+    assert_eq!(
+        scene.pick([10.0, 10.0], 0.0, &visible),
+        Some(ObjectRef {
+            key: key(),
+            object: port
+        })
+    );
+}
+
+#[test]
+fn objectless_pin_aggregate_remains_unclassified() {
+    let aggregate = TileRecord {
+        layer: LayerKind::Pins,
+        object: None,
+        coordinates: [0, 0, 40, 40],
+        value: RecordValue::Rectangle,
+    };
+    let scene = Scene::from_tile(key(), reply(tile(vec![aggregate]))).unwrap();
+    let mut visible = SceneVisibility::default();
+    for (ports, cells, master) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, true),
+        (true, true, false),
+    ] {
+        visible.port_pins = ports;
+        visible.cell_pins = cells;
+        visible.set(LayerKind::Pins, master);
+        let output = paint_fixture(&scene, 1.0, &visible);
+        let fills = output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)
+            })
+            .count();
+        assert_eq!(fills, usize::from(master && (ports || cells)));
+        assert_eq!(scene.pick([10.0, 10.0], 0.0, &visible), None);
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn pin_categories_accepted_other_kind_is_unclassified_without_relabelling() {
+    let source = ObjectId {
+        kind: ObjectKind::Port,
+        raw: 0,
+    };
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![TileRecord {
+            layer: LayerKind::Pins,
+            object: Some(source),
+            coordinates: [0, 0, 40, 40],
+            value: RecordValue::Rectangle,
+        }])),
+    )
+    .unwrap();
+    let mut visible = SceneVisibility::default();
+    for (ports, cells) in [(true, false), (false, true), (false, false)] {
+        visible.port_pins = ports;
+        visible.cell_pins = cells;
+        assert_eq!(
+            scene.pick([10.0, 10.0], 0.0, &visible),
+            (ports || cells).then_some(ObjectRef {
+                key: key(),
+                object: source
+            })
+        );
+        let output = paint_fixture(&scene, 1.0, &visible);
+        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)).count(), usize::from(ports || cells));
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn pin_categories_hide_scene_and_same_key_overlay_selection_outlines() {
+    use sc_view::response::{EndpointGeometry, JoinedNet, NetEndpoint, NetPage};
+    let id = |kind| ObjectId { kind, raw: 0 };
+    let cell = id(ObjectKind::Pin);
+    let port = id(ObjectKind::Port);
+    let io = id(ObjectKind::IoPin);
+    let net = id(ObjectKind::Net);
+    let geometry = |source, bounds| EndpointGeometry::Available {
+        source,
+        bounds,
+        anchor: [0, 0],
+    };
+    let cell_geometry = geometry(cell, [0, 0, 40, 40]);
+    let port_geometry = geometry(io, [60, 0, 100, 40]);
+    let page = NetPage {
+        net,
+        joined: JoinedNet::Available { net },
+        total_endpoints: 2,
+        omitted_endpoints: 0,
+        unavailable_geometry: 0,
+        omitted_connections: 0,
+        connections: vec![],
+        endpoints: [(cell, cell_geometry), (port, port_geometry)]
+            .into_iter()
+            .map(|(object, geometry)| NetEndpoint {
+                object,
+                owner: object,
+                name: "pin".into(),
+                bit: None,
+                net,
+                geometry,
+            })
+            .collect(),
+    };
+    let source = [(cell, [0, 0, 40, 40]), (io, [60, 0, 100, 40])]
+        .into_iter()
+        .map(|(object, coordinates)| TileRecord {
+            layer: LayerKind::Pins,
+            object: Some(object),
+            coordinates,
+            value: RecordValue::Rectangle,
+        })
+        .collect();
+    let scene = Scene::from_tile(key(), reply(tile(source))).unwrap();
+    let empty = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let selected: Vec<_> = [cell, io, port, net]
+        .map(|object| ObjectRef { key: key(), object })
+        .into();
+    for (ports, cells, master) in [
+        (true, true, true),
+        (false, true, true),
+        (true, false, true),
+        (false, false, true),
+        (true, true, false),
+    ] {
+        let mut visible = SceneVisibility::default();
+        visible.port_pins = ports;
+        visible.cell_pins = cells;
+        visible.set(LayerKind::Pins, master);
+        visible.set(LayerKind::LogicalConnections, true);
+        for (overlay, supplied, count) in [
+            (None, &scene, usize::from(ports) + usize::from(cells)),
+            (
+                Some(crate::InspectionOverlay::Net {
+                    key: key(),
+                    page: &page,
+                }),
+                &empty,
+                usize::from(ports) + usize::from(cells),
+            ),
+            (
+                Some(crate::InspectionOverlay::Endpoint {
+                    object: ObjectRef {
+                        key: key(),
+                        object: port,
+                    },
+                    geometry: port_geometry,
+                }),
+                &empty,
+                usize::from(ports),
+            ),
+        ] {
+            let (outlines, painted) = pin_painted_rects(supplied, &selected, &visible, overlay);
+            let expected = if master { count } else { 0 };
+            assert_eq!(
+                outlines.len(),
+                expected,
+                "selected: {ports}/{cells}/{master}"
+            );
+            assert_eq!(painted.len(), expected, "painted: {ports}/{cells}/{master}");
+            if expected == 1 && !ports {
+                assert!(
+                    outlines[0].center().x < 70.0,
+                    "only the cell outline remains"
+                );
+            }
+        }
+    }
+}
+
+fn pin_painted_rects(
+    scene: &Scene,
+    selected: &[ObjectRef],
+    visible: &SceneVisibility,
+    overlay: Option<crate::InspectionOverlay<'_>>,
+) -> (Vec<egui::Rect>, Vec<egui::Rect>) {
+    let ctx = egui::Context::default();
+    let mut viewport = Viewport::physical();
+    viewport.pan(egui::vec2(20.0, 180.0));
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        crate::draw_scene_with_overlay(
+            ui,
+            scene,
+            &mut viewport,
+            selected,
+            visible,
+            crate::CanvasTool::Select,
+            overlay,
+        );
+    });
+    let mut outlines = vec![];
+    let mut painted = vec![];
+    for shape in &output.shapes {
+        if let egui::Shape::Rect(rect) = &shape.shape {
+            if rect.stroke.color == crate::canvas::SELECTED {
+                outlines.push(rect.rect);
+            }
+            if rect.fill == crate::canvas::MACRO || rect.stroke.color == crate::canvas::MACRO {
+                painted.push(rect.rect);
+            }
+        }
+    }
+    output.drop_without_applying_deltas();
+    (outlines, painted)
+}
+
 fn paint_fixture_with_context(
     ctx: &egui::Context,
     scene: &Scene,

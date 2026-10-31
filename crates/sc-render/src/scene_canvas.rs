@@ -145,9 +145,9 @@ fn paint_overlay(
     selected: &[ObjectRef],
     visibility: &SceneVisibility,
 ) {
-    for record in overlay
+    for (record, _) in overlay
         .records()
-        .filter(|record| overlay.visible(record.layer, visibility))
+        .filter(|(record, source)| overlay.visible(record, *source, visibility))
     {
         if record.value == RecordValue::LogicalSegment {
             let [x0, y0, x1, y1] = record.coordinates.map(f64::from);
@@ -217,7 +217,7 @@ fn paint_scene(
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
     for record in scene
         .paint_records()
-        .filter(|record| visibility.show(record.layer))
+        .filter(|record| visibility.show_source(record.layer, record.object))
     {
         let color = layer_color(record.layer);
         let rect = screen_rect(viewport, record_bounds(record));
@@ -256,7 +256,7 @@ fn paint_scene(
     }
     for record in scene
         .paint_records()
-        .filter(|record| visibility.show(record.layer))
+        .filter(|record| visibility.show_source(record.layer, record.object))
     {
         let Some(object) = record.object else {
             continue;

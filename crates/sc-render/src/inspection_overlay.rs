@@ -4,7 +4,7 @@ use crate::{
     scene::{record_bounds, segment_distance, segment_intersects},
 };
 use sc_view::{
-    ObjectRef, ViewKey,
+    ObjectId, ObjectRef, ViewKey,
     request::LayerKind,
     response::{EndpointGeometry, NetPage},
     tile::{RecordValue, TileRecord},
@@ -39,8 +39,8 @@ impl InspectionOverlay<'_> {
         if !point.iter().all(|n| n.is_finite()) || !tolerance.is_finite() || tolerance < 0.0 {
             return None;
         }
-        self.records().rev().find_map(|record| {
-            if !self.visible(record.layer, visible) {
+        self.records().rev().find_map(|(record, source)| {
+            if !self.visible(&record, source, visible) {
                 return None;
             }
             let hit = if record.value == RecordValue::LogicalSegment {
@@ -73,8 +73,8 @@ impl InspectionOverlay<'_> {
         }
         let mut seen = std::collections::BTreeSet::new();
         self.records()
-            .filter_map(|record| {
-                if !self.visible(record.layer, visible) {
+            .filter_map(|(record, source)| {
+                if !self.visible(&record, source, visible) {
                     return None;
                 }
                 let hit = if record.value == RecordValue::LogicalSegment {
@@ -90,12 +90,20 @@ impl InspectionOverlay<'_> {
             })
             .collect()
     }
-    pub(crate) fn visible(&self, layer: LayerKind, visible: &SceneVisibility) -> bool {
-        visible.show(layer)
+    pub(crate) fn visible(
+        &self,
+        record: &TileRecord,
+        source: Option<ObjectId>,
+        visible: &SceneVisibility,
+    ) -> bool {
+        visible.show_source(record.layer, source)
             && (matches!(self, Self::Endpoint { .. })
                 || visible.show(LayerKind::LogicalConnections))
     }
-    pub(crate) fn records(&self) -> impl DoubleEndedIterator<Item = TileRecord> + '_ {
+    // Keep selectable logical identity separate from the physical geometry source.
+    pub(crate) fn records(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (TileRecord, Option<ObjectId>)> + '_ {
         let (connections, endpoints, endpoint) = match self {
             Self::Net { page, .. } => {
                 (page.connections.as_slice(), page.endpoints.as_slice(), None)
@@ -106,14 +114,19 @@ impl InspectionOverlay<'_> {
         };
         connections
             .iter()
-            .map(|connection| TileRecord {
-                layer: LayerKind::LogicalConnections,
-                object: match self {
-                    Self::Net { page, .. } => Some(page.net),
-                    Self::Endpoint { .. } => None,
-                },
-                coordinates: connection.coordinates,
-                value: RecordValue::LogicalSegment,
+            .map(|connection| {
+                (
+                    TileRecord {
+                        layer: LayerKind::LogicalConnections,
+                        object: match self {
+                            Self::Net { page, .. } => Some(page.net),
+                            Self::Endpoint { .. } => None,
+                        },
+                        coordinates: connection.coordinates,
+                        value: RecordValue::LogicalSegment,
+                    },
+                    None,
+                )
             })
             .chain(
                 endpoints
@@ -121,15 +134,18 @@ impl InspectionOverlay<'_> {
                     .map(|endpoint| (endpoint.object, endpoint.geometry))
                     .chain(endpoint)
                     .filter_map(|(object, geometry)| {
-                        let EndpointGeometry::Available { bounds, .. } = geometry else {
+                        let EndpointGeometry::Available { source, bounds, .. } = geometry else {
                             return None;
                         };
-                        Some(TileRecord {
-                            layer: LayerKind::Pins,
-                            object: Some(object),
-                            coordinates: bounds,
-                            value: RecordValue::Rectangle,
-                        })
+                        Some((
+                            TileRecord {
+                                layer: LayerKind::Pins,
+                                object: Some(object),
+                                coordinates: bounds,
+                                value: RecordValue::Rectangle,
+                            },
+                            Some(source),
+                        ))
                     }),
             )
     }
@@ -145,8 +161,7 @@ mod tests {
     fn object(kind: ObjectKind, raw: u32) -> ObjectId {
         ObjectId { kind, raw }
     }
-    #[test]
-    fn real_endpoint_and_logical_segment_pick_full_identity_only_when_visible() {
+    fn pin_page() -> (ViewKey, NetPage) {
         let key = ViewKey {
             session: SessionId([7; 16]),
             design: 1,
@@ -196,6 +211,13 @@ mod tests {
                 coordinates: [100, 200, 500, 200],
             }],
         };
+        (key, page)
+    }
+    #[test]
+    fn real_endpoint_and_logical_segment_pick_full_identity_only_when_visible() {
+        let (key, page) = pin_page();
+        let pin = page.endpoints[0].object;
+        let net = page.net;
         let overlay = InspectionOverlay::Net { key, page: &page };
         let mut visible = SceneVisibility::default();
         visible.set(LayerKind::LogicalConnections, true);
@@ -207,6 +229,47 @@ mod tests {
             overlay.pick([300.0, 200.0], 1.0, &visible),
             Some(ObjectRef { key, object: net })
         );
+        visible.port_pins = false;
+        assert_eq!(overlay.pick([510.0, 220.0], 0.0, &visible), None);
+        assert_eq!(
+            overlay.pick([110.0, 220.0], 0.0, &visible),
+            Some(ObjectRef { key, object: pin })
+        );
+        visible.port_pins = true;
+        visible.cell_pins = false;
+        assert_eq!(overlay.pick([110.0, 220.0], 0.0, &visible), None);
+        assert_eq!(
+            overlay.pick([510.0, 220.0], 0.0, &visible),
+            Some(ObjectRef {
+                key,
+                object: object(ObjectKind::Port, 1)
+            })
+        );
+        assert_eq!(
+            overlay.pick([300.0, 200.0], 1.0, &visible),
+            Some(ObjectRef { key, object: net })
+        );
+        visible.port_pins = false;
+        assert_eq!(overlay.pick([110.0, 220.0], 0.0, &visible), None);
+        assert_eq!(overlay.pick([510.0, 220.0], 0.0, &visible), None);
+        assert_eq!(
+            overlay.pick([300.0, 200.0], 1.0, &visible),
+            Some(ObjectRef { key, object: net })
+        );
+        assert_eq!(
+            overlay.pick_many(
+                Rect {
+                    x: 90.0,
+                    y: 190.0,
+                    width: 500.0,
+                    height: 100.0
+                },
+                &visible
+            ),
+            vec![ObjectRef { key, object: net }]
+        );
+        visible.port_pins = true;
+        visible.cell_pins = true;
         assert_eq!(
             overlay.pick_many(
                 Rect {
@@ -233,5 +296,61 @@ mod tests {
             ),
             [] as [ObjectRef; 0]
         );
+    }
+
+    #[test]
+    fn pin_categories_endpoint_filter_uses_geometry_source_and_keeps_selection_identity() {
+        let key = ViewKey {
+            session: SessionId([8; 16]),
+            design: 1,
+            generation: 2,
+            epoch: 3,
+            revision: 4,
+        };
+        let selected = ObjectRef {
+            key,
+            object: object(ObjectKind::Port, 0),
+        };
+        let mut visible = SceneVisibility::default();
+        // A Port identity alone never supplies a pin category. The exact source does.
+        for kind in [ObjectKind::IoPin, ObjectKind::Pin, ObjectKind::Port] {
+            let overlay = InspectionOverlay::Endpoint {
+                object: selected,
+                geometry: EndpointGeometry::Available {
+                    source: object(kind, 0),
+                    bounds: [0, 0, 40, 40],
+                    anchor: [0, 0],
+                },
+            };
+            for (ports, cells) in [(true, true), (false, true), (true, false), (false, false)] {
+                visible.port_pins = ports;
+                visible.cell_pins = cells;
+                let shown = match kind {
+                    ObjectKind::IoPin => ports,
+                    ObjectKind::Pin => cells,
+                    _ => ports || cells,
+                };
+                assert_eq!(
+                    overlay.pick([10.0, 10.0], 0.0, &visible),
+                    shown.then_some(selected),
+                    "{kind:?}: {ports}/{cells}"
+                );
+                assert_eq!(
+                    overlay.pick_many(
+                        Rect {
+                            x: 1.0,
+                            y: 1.0,
+                            width: 20.0,
+                            height: 20.0
+                        },
+                        &visible
+                    ),
+                    if shown { vec![selected] } else { vec![] }
+                );
+            }
+            visible.set(LayerKind::Pins, false);
+            assert_eq!(overlay.pick([10.0, 10.0], 0.0, &visible), None);
+            visible.set(LayerKind::Pins, true);
+        }
     }
 }
