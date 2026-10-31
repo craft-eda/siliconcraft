@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay, exact undo evidence and recovery baselines; local same-user JSON 1.2 serving executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports, registry discovery and command cancellation; leased geometry, properties, hierarchy, search and net inspection remain independent; whole-command undo/redo, live GUI swaps and bounded positive timing remain unavailable"
+note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay, exact undo evidence and recovery baselines; local same-user JSON 1.2 serving executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports, registry discovery and command cancellation; configured-N server leases and two scoped client records support acquire-before-release transport with exact renewal/release ownership; geometry and command families remain independent; whole-command undo/redo, live GUI swaps and bounded positive timing remain unavailable"
 
 [[capability]]
 area = "GUI and visualisation"

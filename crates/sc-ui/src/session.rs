@@ -351,6 +351,8 @@ pub(crate) mod test_support {
             idle_ms: 60000,
         });
         session.display = Some(DisplayRequest {
+            connection: 1,
+            lease: sc_view::LeaseId(1),
             generation: 1,
             key: key(),
         });

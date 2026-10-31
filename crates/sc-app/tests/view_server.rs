@@ -321,6 +321,65 @@ fn readonly_stream_queries_real_values_and_checks_connection_owned_exact_lease()
     server.join().unwrap();
 }
 #[test]
+fn configured_connection_keeps_other_same_key_lease_after_targeted_release() {
+    let (server, _catalog, _publisher) = setup(Limits {
+        lease_per_client: 3,
+        ..Limits::default()
+    });
+    let mut stream = connect(&server);
+    hello(&mut stream);
+    let mut leases = Vec::new();
+    for id in 2..=4 {
+        send(&mut stream, id, "acquire_latest", &json!({}));
+        let response = reply(&mut stream, id);
+        assert!(response["error"].is_null(), "{response}");
+        leases.push(response["result"].clone());
+    }
+    assert_eq!(leases[0]["key"], leases[1]["key"]);
+    assert_ne!(leases[0]["lease"], leases[1]["lease"]);
+    send(&mut stream, 5, "acquire_latest", &json!({}));
+    error(
+        &reply(&mut stream, 5),
+        "resource_exhausted",
+        -32004,
+        "lease limit",
+    );
+    for (id, method) in [(6, "renew_lease"), (7, "release_lease")] {
+        send(
+            &mut stream,
+            id,
+            method,
+            &json!({"lease":leases[0]["lease"],"key":leases[0]["key"]}),
+        );
+        assert!(reply(&mut stream, id)["error"].is_null());
+    }
+    send(
+        &mut stream,
+        8,
+        "release_lease",
+        &json!({"lease":leases[0]["lease"],"key":leases[0]["key"]}),
+    );
+    error(&reply(&mut stream, 8), "lease_expired", -32003, "lease");
+    for (id, lease) in (9..).zip(&leases[1..]) {
+        send(
+            &mut stream,
+            id,
+            "properties_query",
+            &json!({"lease":lease["lease"],"key":lease["key"],"object":{"kind":"instance","raw":0},"limit":8,"cursor":null}),
+        );
+        let response = reply(&mut stream, id);
+        assert_eq!(response["result"]["key"], lease["key"], "{response}");
+        assert_eq!(
+            response["result"]["data"]["properties"][0],
+            json!({"property":"name","value":"u0"})
+        );
+    }
+    send(&mut stream, 11, "acquire_latest", &json!({}));
+    assert!(reply(&mut stream, 11)["error"].is_null());
+    drop(stream);
+    server.join().unwrap();
+}
+#[test]
 fn readonly_stream_connection_admission_and_shutdown_are_bounded() {
     let limits = Limits {
         connections: 1,

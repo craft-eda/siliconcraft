@@ -130,6 +130,77 @@ fn limits_and_release_are_enforced() {
 }
 
 #[test]
+fn configured_client_counts_preserve_exact_same_key_owners() {
+    for count in [2, 3] {
+        let limits = Limits {
+            lease_per_client: count,
+            lease_global: count + 1,
+            ..Limits::default()
+        };
+        let clock = Arc::new(FakeClock::default());
+        let (catalog, mut publisher) = ViewCatalog::new(
+            &limits,
+            ViewConfig {
+                handoff_slots: 2,
+                anchors: 4,
+                poll_interval: Duration::from_millis(1),
+            },
+            clock.clone(),
+        )
+        .unwrap();
+        let mut db = Db::new();
+        db.configure_view_accounting(100_000);
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([1; 16]), 1, PublicationKind::InputReset),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let leases: Vec<_> = (0..count)
+            .map(|_| catalog.acquire_latest(ClientId(1)).unwrap())
+            .collect();
+        assert_ne!(leases[0].id, leases[1].id);
+        assert_eq!(leases[0].key, leases[1].key);
+        let error = catalog.acquire_latest(ClientId(1)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "lease limit reached");
+        let foreign = catalog.acquire_latest(ClientId(2)).unwrap();
+        assert_eq!(
+            catalog.acquire_latest(ClientId(3)).unwrap_err().message,
+            "lease limit reached"
+        );
+        clock.0.store(20_000, Ordering::SeqCst);
+        catalog.renew(leases[1].id).unwrap();
+        catalog.release(leases[0].id).unwrap();
+        assert_eq!(
+            catalog.release(leases[0].id).unwrap_err().message,
+            "lease expired"
+        );
+        assert_eq!(
+            catalog.get(leases[1].id, leases[1].key).unwrap().key(),
+            leases[1].key
+        );
+        clock.0.store(60_000, Ordering::SeqCst);
+        assert_eq!(
+            catalog.get(foreign.id, foreign.key).unwrap_err().kind,
+            ErrorKind::LeaseExpired
+        );
+        assert_eq!(
+            catalog.get(leases[1].id, leases[1].key).unwrap().key(),
+            leases[1].key
+        );
+        catalog.disconnect(ClientId(1));
+        assert_eq!(
+            catalog
+                .get(leases[1].id, leases[1].key)
+                .unwrap_err()
+                .message,
+            "lease expired"
+        );
+        assert!(catalog.acquire_latest(ClientId(1)).is_ok());
+    }
+}
+
+#[test]
 fn unknown_accounting_refuses_and_resync_restores_latest() {
     let (mut db, _, catalog, mut publisher) = setup();
     let session = SessionId([1; 16]);

@@ -199,9 +199,16 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         checkpoint(&source, &directory.path().join("source.sclib"), false);
         let original = std::fs::read(&source).unwrap();
         let command_run = directory.path().join("work a';$()");
+        let limits = Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        };
+        let limits_file = directory.path().join("limits a';$().json");
+        std::fs::write(&limits_file, serde_json::to_vec(&limits).unwrap()).unwrap();
         let executable = Path::new(env!("CARGO_BIN_EXE_sc"));
         let mut command = Command::new(executable);
         command.arg("serve").arg("--run").arg(&discovery);
+        command.arg("--limits").arg(&limits_file);
         if live {
             command.arg("--live").arg("--command-run").arg(&command_run);
         }
@@ -228,7 +235,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
                 executable: executable.into(),
                 run: discovery.clone(),
             },
-            Limits::default(),
+            limits,
         )
         .unwrap();
         let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
@@ -237,6 +244,21 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         assert_eq!(hello.version.minor, 2);
         assert_eq!(hello.status.readiness, sc_view::response::Readiness::Ready);
         let initial = hello.status.key.unwrap();
+        assert_eq!(hello.limits.lease_per_client, 2);
+        let display = if live {
+            let id = client
+                .submit(&Request::AcquireLatest(AcquireLatest {}))
+                .unwrap();
+            let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
+                panic!("missing initial live lease")
+            };
+            let lease = (*lease).clone();
+            let display = client.begin_view(lease.clone());
+            assert!(client.view_is_valid(&display));
+            Some((lease, display))
+        } else {
+            None
+        };
         let query = |expected, registry_id: &str, params| {
             Request::CommandRequest(sc_view::request::CommandRequest {
                 expected,
@@ -316,6 +338,66 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             );
             let current = result.key.unwrap();
             assert_ne!(current, initial);
+            let (old_lease, old_display) = display.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let replacement = loop {
+                let id = client
+                    .submit(&Request::AcquireLatest(AcquireLatest {}))
+                    .unwrap();
+                let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
+                    panic!("missing candidate lease")
+                };
+                let lease = (*lease).clone();
+                if lease.key == current {
+                    break lease;
+                }
+                let id = client
+                    .submit(&Request::ReleaseLease(sc_view::request::ReleaseLease {
+                        lease: lease.lease,
+                        key: lease.key,
+                    }))
+                    .unwrap();
+                assert!(matches!(wait(&mut client, id).unwrap(), ViewReply::Unit(_)));
+                assert!(
+                    Instant::now() < deadline,
+                    "accepted publication did not become acquirable"
+                );
+            };
+            let candidate = client.stage_view(replacement.clone()).unwrap();
+            assert!(client.view_is_valid(&old_display));
+            let tile_request = |lease: &sc_view::response::Lease| {
+                Request::TileQuery(TileQuery {
+                    lease: lease.lease,
+                    key: lease.key,
+                    rect: Rect::new(Point { x: -500, y: -500 }, Point { x: 1000, y: 1000 }),
+                    lod: 2,
+                    layers: vec![LayerKind::Die, LayerKind::Instances],
+                    max_records: 8,
+                })
+            };
+            let old_id = client.submit(&tile_request(&old_lease)).unwrap();
+            let old_reply = wait(&mut client, old_id).unwrap();
+            assert!(client.accept(&old_display, old_id, &old_reply));
+            let id = client
+                .submit_view(&candidate, &tile_request(&replacement))
+                .unwrap();
+            let candidate_reply = wait(&mut client, id).unwrap();
+            assert!(client.accept(&candidate, id, &candidate_reply));
+            for (reply, key) in [(&old_reply, initial), (&candidate_reply, current)] {
+                let ViewReply::Tile(tile) = reply else {
+                    panic!("missing real handover tile")
+                };
+                assert_eq!(tile.metadata.key, key);
+                assert_eq!(tile.records[0].coordinates, [-100, -200, 700, 900]);
+                assert_eq!(tile.records[1].coordinates, [13, 29, 23, 34]);
+            }
+            client.promote_view(&candidate).unwrap();
+            assert!(!client.view_is_valid(&old_display));
+            assert!(client.view_is_valid(&candidate));
+            assert!(!client.accept(&candidate, old_id, &old_reply));
+            let id = client.submit(&tile_request(&replacement)).unwrap();
+            let reply = wait(&mut client, id).unwrap();
+            assert!(client.accept(&candidate, id, &reply));
             let id = client
                 .submit(&query(current, "db.stats", serde_json::json!({})))
                 .unwrap();

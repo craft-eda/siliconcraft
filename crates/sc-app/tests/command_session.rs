@@ -194,6 +194,13 @@ impl Fixture {
         json_bytes: Option<u64>,
         extra_schema_bytes: usize,
     ) -> Result<Self, sc_app::view::serving::ServeError> {
+        Self::try_policy(json_bytes, extra_schema_bytes, 1)
+    }
+    fn try_policy(
+        json_bytes: Option<u64>,
+        extra_schema_bytes: usize,
+        lease_per_client: u64,
+    ) -> Result<Self, sc_app::view::serving::ServeError> {
         let directory = tempfile::Builder::new()
             .prefix("scc-")
             .tempdir_in("/tmp")
@@ -203,8 +210,23 @@ impl Fixture {
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let checkpoint = directory.path().join("input.sckpt");
         let build: BuildId = common::build();
+        let mut db = sc_db::Db::new();
+        if lease_per_client == 2 {
+            let mut tx = db.begin();
+            let top = tx.add_module("transport_top");
+            let unit = tx.add_module("transport_unit");
+            tx.add_inst("transport_instance", top, sc_db::MasterRef::Module(unit))
+                .unwrap();
+            tx.set_top(Some(top)).unwrap();
+            tx.set_die(Some(sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 10, y: 20 },
+                sc_core::geom::Point { x: 70, y: 90 },
+            )))
+            .unwrap();
+            let _ = tx.commit("transport fixture");
+        }
         sc_db::checkpoint::write(
-            &sc_db::Db::new(),
+            &db,
             sc_db::checkpoint::CheckpointHash::root(b"command"),
             &sc_app::store::tool_version(&build, &sc_worker::Workers::default()),
             sc_api::fact::FactSet::new(),
@@ -223,6 +245,7 @@ impl Fixture {
         let (config, _) = ServeConfig::resolve(
             sc_view::limits::LimitConfig {
                 json_bytes,
+                lease_per_client: Some(lease_per_client),
                 ..Default::default()
             },
             Some(1),
@@ -394,6 +417,86 @@ fn held_command_is_busy_globally_and_queries_remain_independent() {
     assert_eq!(fixture.gate.state.lock().unwrap().2, 1);
     drop(first);
     drop(second);
+    fixture.server.join().unwrap();
+}
+#[test]
+fn two_owned_socket_leases_keep_real_geometry_and_held_command_delivery_independent() {
+    let fixture = Fixture::try_policy(None, 0, 2).unwrap();
+    let (mut socket, key) = attach(&fixture.run());
+    let mut leases = Vec::new();
+    for id in [2, 3] {
+        send(&mut socket, id, "acquire_latest", json!({}));
+        let response = reply(&mut socket, id);
+        assert!(response["error"].is_null(), "{response}");
+        assert_eq!(response["result"]["key"], key);
+        leases.push(response["result"].clone());
+    }
+    assert_ne!(leases[0]["lease"], leases[1]["lease"]);
+    send(
+        &mut socket,
+        4,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.held","params":{"reject":false,"bytes":4},"knob_overrides":{}}),
+    );
+    fixture.gate.entered();
+    send(
+        &mut socket,
+        5,
+        "tile_query",
+        json!({"lease":leases[0]["lease"],"key":key,"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"layers":["die"],"max_records":8}),
+    );
+    let metadata = reply(&mut socket, 5);
+    assert_eq!(metadata["result"]["key"], key);
+    let mut header = [0; HEADER_BYTES];
+    socket.read_exact(&mut header).unwrap();
+    let header = FrameHeader::decode(&header, &Limits::default()).unwrap();
+    assert_eq!(header.kind, FrameKind::Tile);
+    assert_eq!(header.request_id, 5);
+    let mut bytes = vec![0; header.payload_bytes];
+    socket.read_exact(&mut bytes).unwrap();
+    let tile = sc_view::tile::decode_tile(&bytes, &Limits::default()).unwrap();
+    assert_eq!(serde_json::to_value(tile.key).unwrap(), key);
+    assert_eq!(tile.records[0].coordinates, [10, 20, 70, 90]);
+    send(
+        &mut socket,
+        6,
+        "release_lease",
+        json!({"lease":leases[0]["lease"],"key":key}),
+    );
+    assert!(reply(&mut socket, 6)["error"].is_null());
+    send(
+        &mut socket,
+        7,
+        "properties_query",
+        json!({"lease":leases[1]["lease"],"key":key,"object":{"kind":"instance","raw":0},"limit":8,"cursor":null}),
+    );
+    let properties = reply(&mut socket, 7);
+    assert_eq!(properties["result"]["key"], key);
+    assert_eq!(
+        properties["result"]["data"]["properties"][0],
+        json!({"property":"name","value":"transport_instance"})
+    );
+    send(&mut socket, 8, "session_status", json!({}));
+    assert_eq!(reply(&mut socket, 8)["result"]["activity"], "busy");
+    send(
+        &mut socket,
+        9,
+        "registry_describe",
+        json!({"session":key["session"],"registry_id":"c.held"}),
+    );
+    assert_eq!(reply(&mut socket, 9)["result"]["registry_id"], "c.held");
+    fixture.gate.release();
+    let terminal = reply(&mut socket, 4);
+    assert_eq!(terminal["result"]["outcome"], "accepted");
+    assert_eq!(terminal["result"]["report"]["data"]["output"], "xxxx");
+    send(
+        &mut socket,
+        10,
+        "renew_lease",
+        json!({"lease":leases[1]["lease"],"key":key}),
+    );
+    assert!(reply(&mut socket, 10)["error"].is_null());
+    drop(socket);
     fixture.server.join().unwrap();
 }
 #[test]

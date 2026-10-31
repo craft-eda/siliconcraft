@@ -586,6 +586,10 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 title = "The Rust standard library: RawVec implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs"
 
+[rust-atomic-ordering]
+title = "Ordering in std::sync::atomic"
+url = "https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html"
+
 [rust-std-hashbrown]
 title = "The Rust standard library: dependency configuration"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/Cargo.toml"

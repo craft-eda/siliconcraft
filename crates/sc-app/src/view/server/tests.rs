@@ -83,7 +83,7 @@ fn client(s: &Shared, id: u64) -> (Arc<Client>, UnixStream) {
                 input: Input::new(),
                 hello: true,
                 last_id: 0,
-                lease: Some(lease),
+                leases: vec![lease],
                 active: Vec::with_capacity(
                     usize::try_from(s.limits.requests_per_client).unwrap()
                         + s.config.cancel_requests,
@@ -129,7 +129,7 @@ fn dispatch_json(
     .unwrap();
 }
 fn search(s: &Shared, client: &Arc<Client>, id: u64, text: &str, queue: &mut VecDeque<Task>) {
-    let lease = lock(&client.state).lease.unwrap();
+    let lease = lock(&client.state).leases[0];
     dispatch_json(
         s,
         client,
@@ -152,6 +152,85 @@ fn assert_error(value: &Value, kind: &str, message: &str) {
             .unwrap()
             .contains(message),
         "{value}"
+    );
+}
+#[test]
+fn configured_index_is_prepaid_for_all_connections_before_startup() {
+    let config = super::super::ViewConfig {
+        handoff_slots: 2,
+        anchors: 4,
+        poll_interval: Duration::from_millis(1),
+    };
+    let limits = Limits {
+        string_bytes: 16,
+        ..Limits::default()
+    };
+    let (catalog, _publisher) = ViewCatalog::new(
+        &limits,
+        config,
+        Arc::new(super::super::SystemClock::default()),
+    )
+    .unwrap();
+    let catalog = Arc::new(catalog);
+    let fixed = usize::try_from(limits.view_bytes).unwrap() - catalog.budget().available_bytes();
+    let before = catalog.budget().available_bytes();
+    let server = ReadOnlyServer::new(
+        catalog.clone(),
+        SessionId([1; 16]),
+        limits.clone(),
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        },
+    )
+    .unwrap();
+    let one_slot_server = before - catalog.budget().available_bytes();
+    server.join().unwrap();
+    drop(server);
+    let limits = Limits {
+        lease_per_client: 3,
+        view_bytes: u64::try_from(fixed + one_slot_server).unwrap(),
+        ..limits
+    };
+    let (catalog, _publisher) = ViewCatalog::new(
+        &limits,
+        config,
+        Arc::new(super::super::SystemClock::default()),
+    )
+    .unwrap();
+    let before = catalog.budget().available_bytes();
+    let catalog = Arc::new(catalog);
+    let result = ReadOnlyServer::new(
+        catalog.clone(),
+        SessionId([1; 16]),
+        limits.clone(),
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        },
+    );
+    let error = match result {
+        Err(error) => error,
+        Ok(server) => {
+            server.join().unwrap();
+            panic!("unfunded configured index started server")
+        }
+    };
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "view byte budget exhausted");
+    assert_eq!(catalog.budget().available_bytes(), before);
+    eprintln!(
+        "server requested layouts: lease={} connection={} client={} index_N3={} aggregate_N3={}",
+        std::mem::size_of::<Lease>(),
+        std::mem::size_of::<Connection>(),
+        std::mem::size_of::<Client>(),
+        sc_db::accounting::fresh_vec_layout::<Lease>(3)
+            .unwrap()
+            .size(),
+        sc_db::accounting::fresh_vec_layout::<Lease>(3)
+            .unwrap()
+            .size()
+            * usize::try_from(limits.connections).unwrap()
     );
 }
 #[test]
@@ -404,7 +483,7 @@ fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress
 #[test]
 fn fragmented_stream_header_and_payload_complete_one_real_query_and_eof_is_isolated() {
     let mut f = fixture(Limits::default(), 1);
-    let lease = lock(&f.client.state).lease.unwrap();
+    let lease = lock(&f.client.state).leases[0];
     let payload = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":"1","method":"search_query","params":{"lease":lease.id,"key":lease.key,"text":"n0","limit":1,"cursor":null}})).unwrap();
     let header = FrameHeader {
         kind: FrameKind::Json,
@@ -635,7 +714,7 @@ fn stream_reply(stream: &mut UnixStream) -> io::Result<Value> {
     serde_json::from_slice(&payload).map_err(io::Error::other)
 }
 fn stream_query(f: &mut Fixture, id: u64) {
-    let lease = lock(&f.client.state).lease.unwrap();
+    let lease = lock(&f.client.state).leases[0];
     stream_send(
         &mut f.peer,
         id,

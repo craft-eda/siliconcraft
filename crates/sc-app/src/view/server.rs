@@ -122,7 +122,7 @@ struct Connection {
     input: Input,
     hello: bool,
     last_id: u64,
-    lease: Option<Lease>,
+    leases: Vec<Lease>,
     active: Vec<Active>,
     output: VecDeque<Output>,
     output_bytes: usize,
@@ -236,16 +236,19 @@ impl ReadOnlyServer {
                 "server budget or lease policy does not match catalog",
             ));
         }
-        if limits.lease_per_client != 1
-            || config.poll_interval.is_zero()
+        if config.poll_interval.is_zero()
             || config.poll_interval > Duration::from_millis(limits.query_soft_deadline_ms)
         {
             return Err(error(
                 ErrorKind::InvalidParams,
-                "server requires one lease per client and a positive poll interval no longer than the query deadline",
+                "server requires a positive poll interval no longer than the query deadline",
             ));
         }
         let connections = capacity(limits.connections)?;
+        let lease_capacity = capacity(limits.lease_per_client)?;
+        let lease_bytes = sc_db::accounting::fresh_vec_layout::<Lease>(lease_capacity)
+            .map_err(|_| exhausted("connection lease index layout unavailable"))?
+            .size();
         let queue_capacity = capacity(limits.query_queue)?;
         let workers = capacity(limits.query_workers)?;
         let count = workers
@@ -253,6 +256,7 @@ impl ReadOnlyServer {
             .ok_or_else(|| exhausted("server thread count overflow"))?;
         let fixed = connections
             .checked_mul(std::mem::size_of::<Arc<Client>>())
+            .and_then(|n| n.checked_add(lease_bytes.checked_mul(connections)?))
             .and_then(|n| n.checked_add(queue_capacity.checked_mul(std::mem::size_of::<Task>())?))
             .and_then(|n| n.checked_add(count.checked_mul(std::mem::size_of::<JoinHandle<()>>())?))
             .and_then(|n| {
@@ -359,6 +363,14 @@ impl ReadOnlyServer {
             .set_nonblocking(true)
             .map_err(|_| error(ErrorKind::Unavailable, "cannot configure local stream"))?;
         let active = vector(slots)?;
+        // All connection index backing is prepaid by Shared's aggregate startup credit.
+        let lease_capacity = capacity(s.limits.lease_per_client)?;
+        let leases = vector(lease_capacity)?;
+        if leases.capacity() != lease_capacity {
+            return Err(exhausted(
+                "connection lease capacity differs from admitted layout",
+            ));
+        }
         let mut output = VecDeque::new();
         output
             .try_reserve_exact(output_slots)
@@ -372,7 +384,7 @@ impl ReadOnlyServer {
                 input: Input::new(),
                 hello: false,
                 last_id: 0,
-                lease: None,
+                leases,
                 active,
                 output,
                 output_bytes: 0,
@@ -414,8 +426,9 @@ impl Drop for ReadOnlyServer {
 }
 fn owned(c: &Connection, lease: LeaseId, key: ViewKey) -> Result<(), ViewError> {
     let current = c
-        .lease
-        .filter(|current| current.id == lease)
+        .leases
+        .iter()
+        .find(|current| current.id == lease)
         .ok_or_else(|| error(ErrorKind::LeaseExpired, "connection lease expired"))?;
     if current.key != key {
         return Err(error(
@@ -436,7 +449,7 @@ fn disconnect(s: &Shared, client: &Client, c: &mut Connection) {
     }
     c.output.clear();
     c.output_bytes = 0;
-    c.lease = None;
+    c.leases.clear();
     c.input = Input::new();
     let _ = c.socket.shutdown(Shutdown::Both);
     s.catalog.disconnect(client.id);
@@ -696,6 +709,11 @@ fn params<T: serde::de::DeserializeOwned + sc_view::Validate>(
     )
 }
 fn accepted_lease(s: &Shared, client: &Client, c: &mut Connection) -> Result<Lease, ViewError> {
+    c.leases
+        .retain(|lease| s.catalog.get(lease.id, lease.key).is_ok());
+    if c.leases.len() as u64 >= s.limits.lease_per_client {
+        return Err(exhausted("lease limit reached"));
+    }
     let lease = s.catalog.acquire_latest(client.id)?;
     if lease.key.session != s.session {
         s.catalog.release(lease.id)?;
@@ -704,7 +722,7 @@ fn accepted_lease(s: &Shared, client: &Client, c: &mut Connection) -> Result<Lea
             "catalog session does not match server session",
         ));
     }
-    c.lease = Some(lease);
+    c.leases.push(lease);
     Ok(lease)
 }
 fn readonly_status(session: SessionId, key: Option<ViewKey>) -> response::SessionStatus {
@@ -847,7 +865,7 @@ fn dispatch(
                     match accepted_lease(s, client, c) {
                         Ok(lease) => {
                             s.catalog.release(lease.id)?;
-                            c.lease = None;
+                            c.leases.retain(|held| held.id != lease.id);
                             Some(lease.key)
                         }
                         Err(e) if e.kind == ErrorKind::Unavailable => None,
@@ -876,7 +894,7 @@ fn dispatch(
             "acquire_latest" => {
                 let _: request::AcquireLatest = params(request, s)?;
                 let lease = accepted_lease(s, client, c)?;
-                result(
+                if let Err(error) = result(
                     s,
                     c,
                     id,
@@ -885,7 +903,12 @@ fn dispatch(
                         key: lease.key,
                         idle_ms: s.limits.lease_idle_ms,
                     },
-                )?;
+                ) {
+                    // A lease whose response cannot be published is never disclosed.
+                    let _ = s.catalog.release(lease.id);
+                    c.leases.retain(|held| held.id != lease.id);
+                    return Err(error);
+                }
             }
             "renew_lease" => {
                 let q: request::RenewLease = params(request, s)?;
@@ -899,7 +922,7 @@ fn dispatch(
                 owned(c, q.lease, q.key)?;
                 s.catalog.get(q.lease, q.key)?;
                 s.catalog.release(q.lease)?;
-                c.lease = None;
+                c.leases.retain(|held| held.id != q.lease);
                 result(s, c, id, &())?;
             }
             "cancel_query" => {

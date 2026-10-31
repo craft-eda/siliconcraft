@@ -20,6 +20,8 @@ use crate::{
 pub use decode::{DecodedResponse, ResponseDecoder};
 /// An asynchronous failure retains its exact typed fields and byte credit.
 pub type ClientError = ReplyHandle<ViewError>;
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Deref,
@@ -29,7 +31,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// Complete correlated metadata and geometry. No partial tile escapes the decoder.
@@ -83,7 +85,7 @@ impl ViewReply {
             | Self::CommandCancelled(_) => None,
         }
     }
-    fn stamp(&self) -> Stamp {
+    pub(crate) fn stamp(&self) -> Stamp {
         match self {
             Self::Hello(v) => v.stamp(),
             Self::Lease(v) => v.stamp(),
@@ -107,8 +109,10 @@ pub struct LocalTarget {
     pub executable: PathBuf,
     pub run: PathBuf,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayRequest {
+    pub connection: u64,
+    pub lease: crate::LeaseId,
     pub generation: u64,
     pub key: ViewKey,
 }
@@ -122,18 +126,111 @@ pub enum ClientEvent {
 }
 #[derive(Clone, Copy)]
 enum RequestScope {
-    Display,
+    Display(DisplayRequest),
+    Lease(LeaseIdentity),
+    Acquire(u64),
     Session,
     Engine,
 }
-impl RequestScope {
-    fn of(request: &Request) -> Self {
-        if matches!(request, Request::CommandRequest(_)) {
-            Self::Engine
-        } else if decode::request_key(request).is_some() {
-            Self::Display
-        } else {
-            Self::Session
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LeaseIdentity {
+    acquisition: u64,
+    lease: crate::LeaseId,
+    key: ViewKey,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeaseRole {
+    Acquiring,
+    Held,
+    Displayed,
+    Candidate,
+    Retiring,
+}
+struct LeaseRecord {
+    acquisition: u64,
+    lease: Option<Lease>,
+    role: LeaseRole,
+    valid: bool,
+    deadline: Instant,
+    next_renew: Instant,
+    next_release: Instant,
+    release_pending: bool,
+    renewal_pending: bool,
+    acquisition_cancelled: Arc<AtomicBool>,
+}
+struct CallerLease {
+    acquisition: u64,
+    lease: Option<Lease>,
+    view: Option<DisplayRequest>,
+    role: LeaseRole,
+}
+#[derive(Default)]
+struct LeaseSignal {
+    incarnation: AtomicU64,
+    deadline: AtomicU64,
+    expired: AtomicU64,
+    retire: AtomicU64,
+}
+impl LeaseSignal {
+    fn usable(&self, acquisition: u64, elapsed: u128) -> bool {
+        // The worker publishes a fresh incarnation only after its deadline. It
+        // clears the incarnation before reuse. IDs never repeat, so checking
+        // both sides of the atomic snapshot rejects replacement. A stale renewal
+        // deadline is conservative. Expiry is permanent for that incarnation.
+        self.incarnation.load(Ordering::Acquire) == acquisition
+            && self.expired.load(Ordering::Acquire) != acquisition
+            && elapsed < u128::from(self.deadline.load(Ordering::Acquire))
+            && self.incarnation.load(Ordering::Acquire) == acquisition
+    }
+    fn publish(&self, record: &LeaseRecord, origin: Instant) {
+        if record.lease.is_none() {
+            return;
+        }
+        self.deadline.store(
+            u64::try_from(
+                record
+                    .deadline
+                    .saturating_duration_since(origin)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX),
+            Ordering::Release,
+        );
+        if !record.valid {
+            self.expired.store(record.acquisition, Ordering::Release);
+        }
+        self.incarnation
+            .store(record.acquisition, Ordering::Release);
+    }
+}
+impl LeaseRecord {
+    fn identity(&self) -> Option<LeaseIdentity> {
+        self.lease.as_ref().map(|lease| LeaseIdentity {
+            acquisition: self.acquisition,
+            lease: lease.lease,
+            key: lease.key,
+        })
+    }
+}
+#[derive(Default)]
+struct LeaseLedger {
+    records: [Option<LeaseRecord>; 2],
+}
+impl LeaseLedger {
+    fn target_mut(&mut self, target: LeaseIdentity) -> Option<&mut LeaseRecord> {
+        self.records
+            .iter_mut()
+            .flatten()
+            .find(|record| record.identity() == Some(target))
+    }
+    fn remove(&mut self, target: LeaseIdentity) {
+        for slot in &mut self.records {
+            if slot
+                .as_ref()
+                .is_some_and(|record| record.identity() == Some(target))
+            {
+                *slot = None;
+            }
         }
     }
 }
@@ -152,6 +249,8 @@ pub(super) struct Command {
     stamp: Stamp,
     cancelled: Arc<AtomicBool>,
     credit: crate::cache::Credit,
+    scope: RequestScope,
+    started: Instant,
 }
 pub(super) struct Queue {
     next: u64,
@@ -161,10 +260,10 @@ pub(super) struct Shared {
     stop: AtomicBool,
     queue: Mutex<Queue>,
     started: Instant,
-    renewed_lease: AtomicU64,
-    renewed_until: AtomicU64,
-    expired_lease: AtomicU64,
-    renewal_active: AtomicBool,
+    leases: Mutex<LeaseLedger>,
+    signals: [LeaseSignal; 2],
+    internal_ordinary: AtomicU64,
+    live_renewal: AtomicU64,
     terminal: Arc<crate::cache::Credit>,
     _bookkeeping: Option<crate::cache::Credit>,
 }
@@ -180,7 +279,8 @@ pub struct Client {
     cache: ReplyCache,
     connection: u64,
     generation: u64,
-    display: Option<(Lease, Instant)>,
+    display: Option<DisplayRequest>,
+    lease_records: [Option<CallerLease>; 2],
     ready: bool,
     closed: bool,
 }
@@ -225,12 +325,7 @@ impl Client {
         let capacity = usize::try_from(limits.requests_per_client)
             .map_err(|_| crate::invalid("requests_per_client exceeds platform capacity"))?;
         let budget = Budget::new(limits.cache_bytes);
-        let bookkeeping = limits
-            .requests_per_client
-            .checked_add(1)
-            .and_then(|n| n.checked_mul(limits.string_bytes.checked_mul(4)?.checked_add(4096)?))
-            .and_then(|n| n.checked_add(4096))
-            .ok_or_else(|| crate::invalid("client bookkeeping allowance overflow"))?;
+        let bookkeeping = bookkeeping_bytes(&limits)?;
         let bookkeeping = budget.reserve(bookkeeping)?;
         let terminal =
             Arc::new(budget.reserve(limits.string_bytes.saturating_mul(4).saturating_add(8192))?);
@@ -242,10 +337,10 @@ impl Client {
                 commands: VecDeque::new(),
             }),
             started: Instant::now(),
-            renewed_lease: AtomicU64::new(0),
-            renewed_until: AtomicU64::new(0),
-            expired_lease: AtomicU64::new(0),
-            renewal_active: AtomicBool::new(false),
+            leases: Mutex::new(LeaseLedger::default()),
+            signals: std::array::from_fn(|_| LeaseSignal::default()),
+            internal_ordinary: AtomicU64::new(0),
+            live_renewal: AtomicU64::new(0),
             terminal,
             _bookkeeping: Some(bookkeeping),
         });
@@ -282,6 +377,7 @@ impl Client {
             connection,
             generation: 0,
             display: None,
+            lease_records: [None, None],
             ready: false,
             closed: false,
         })
@@ -301,9 +397,18 @@ impl Client {
         self.submit_class(request, true)
     }
     fn submit_class(&mut self, request: &Request, prefetch: bool) -> Result<RequestId, ViewError> {
-        if self.display.is_some() && !self.lease_valid() {
-            self.cache.clear();
-        }
+        self.submit_scoped(self.display, request, prefetch)
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one bounded admission transaction publishes prepaid wire and exact scope together"
+    )]
+    fn submit_scoped(
+        &mut self,
+        view: Option<DisplayRequest>,
+        request: &Request,
+        prefetch: bool,
+    ) -> Result<RequestId, ViewError> {
         if self.closed || !self.ready {
             return Err(ViewError::new(
                 ErrorKind::Unavailable,
@@ -315,10 +420,46 @@ impl Client {
         }
         let bytes = request_bytes(request, self.limits.json_bytes.saturating_sub(96))?;
         request.validate(&self.limits)?;
+        let query_view = if !matches!(request, Request::RenewLease(_) | Request::ReleaseLease(_))
+            && let Some(key) = decode::request_key(request)
+        {
+            let view = view.ok_or_else(|| {
+                ViewError::new(ErrorKind::LeaseExpired, "no displayed lease").with_key(key)
+            })?;
+            if self
+                .lease_records
+                .iter()
+                .flatten()
+                .all(|record| record.view != Some(view))
+                || view.connection != self.connection
+            {
+                return Err(ViewError::new(
+                    ErrorKind::StaleView,
+                    "view token is not owned by client",
+                )
+                .with_key(key));
+            }
+            if !self.view_is_valid(&view) {
+                return Err(
+                    ViewError::new(ErrorKind::LeaseExpired, "displayed lease expired")
+                        .with_key(key),
+                );
+            }
+            if key != view.key || request_lease(request).is_some_and(|lease| lease != view.lease) {
+                return Err(ViewError::new(
+                    ErrorKind::StaleView,
+                    "request does not match displayed lease",
+                )
+                .with_key(key));
+            }
+            Some(view)
+        } else {
+            None
+        };
         let tile = matches!(request, Request::TileQuery(_));
-        if (self.pending.len() as u64).saturating_add(u64::from(
-            self.shared.renewal_active.load(Ordering::Acquire),
-        )) >= self.limits.requests_per_client
+        if (self.pending.len() as u64)
+            .saturating_add(self.shared.internal_ordinary.load(Ordering::Acquire))
+            >= self.limits.requests_per_client
             || (tile
                 && self.pending.values().filter(|p| p.tile).count() as u64
                     >= self.limits.tile_requests)
@@ -331,26 +472,6 @@ impl Client {
                 "client in-flight request limit reached",
             ));
         }
-        if let Some(key) = decode::request_key(request) {
-            let Some((lease, _)) = &self.display else {
-                return Err(
-                    ViewError::new(ErrorKind::LeaseExpired, "no displayed lease").with_key(key),
-                );
-            };
-            if !self.lease_valid() {
-                return Err(
-                    ViewError::new(ErrorKind::LeaseExpired, "displayed lease expired")
-                        .with_key(key),
-                );
-            }
-            if key != lease.key {
-                return Err(ViewError::new(
-                    ErrorKind::StaleView,
-                    "request does not match displayed lease",
-                )
-                .with_key(key));
-            }
-        }
         let credit = self.reserve_request(bytes, request)?;
         let mut queue = self
             .shared
@@ -358,9 +479,9 @@ impl Client {
             .try_lock()
             .map_err(|_| ViewError::new(ErrorKind::Busy, "client command admission is busy"))?;
         if queue.commands.len() as u64 >= self.limits.requests_per_client
-            || (self.pending.len() as u64).saturating_add(u64::from(
-                self.shared.renewal_active.load(Ordering::Acquire),
-            )) >= self.limits.requests_per_client
+            || (self.pending.len() as u64)
+                .saturating_add(self.shared.internal_ordinary.load(Ordering::Acquire))
+                >= self.limits.requests_per_client
         {
             return Err(ViewError::new(
                 ErrorKind::ResourceExhausted,
@@ -369,12 +490,145 @@ impl Client {
         }
         let id = RequestId(queue.next);
         let wire = worker::encode_request(id, request, &self.limits)?;
-        queue.next = queue
+        let next = queue
             .next
             .checked_add(1)
             .ok_or_else(|| ViewError::new(ErrorKind::ResourceExhausted, "request IDs exhausted"))?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let release = matches!(request, Request::ReleaseLease(_));
+        let at = Instant::now();
+        let scope =
+            if matches!(request, Request::AcquireLatest(_)) {
+                let mut leases = self.shared.leases.try_lock().map_err(|_| {
+                    ViewError::new(ErrorKind::Busy, "client lease admission is busy")
+                })?;
+                if leases
+                    .records
+                    .iter()
+                    .flatten()
+                    .any(|record| record.role == LeaseRole::Acquiring)
+                {
+                    return Err(ViewError::new(
+                        ErrorKind::Busy,
+                        "view acquisition is already pending",
+                    ));
+                }
+                if leases.records.iter().flatten().count() as u64
+                    >= self.limits.lease_per_client.min(2)
+                {
+                    return Err(ViewError::new(
+                        ErrorKind::ResourceExhausted,
+                        "client lease limit reached",
+                    ));
+                }
+                let index = leases
+                    .records
+                    .iter()
+                    .position(Option::is_none)
+                    .ok_or_else(|| {
+                        ViewError::new(ErrorKind::ResourceExhausted, "client lease limit reached")
+                    })?;
+                leases.records[index] = Some(LeaseRecord {
+                    acquisition: id.0,
+                    lease: None,
+                    role: LeaseRole::Acquiring,
+                    valid: false,
+                    deadline: at,
+                    next_renew: at,
+                    next_release: at,
+                    release_pending: false,
+                    renewal_pending: false,
+                    acquisition_cancelled: cancelled.clone(),
+                });
+                self.lease_records[index] = Some(CallerLease {
+                    acquisition: id.0,
+                    lease: None,
+                    view: None,
+                    role: LeaseRole::Acquiring,
+                });
+                RequestScope::Acquire(id.0)
+            } else if let Request::RenewLease(q) = request {
+                let mut leases = self.shared.leases.try_lock().map_err(|_| {
+                    ViewError::new(ErrorKind::Busy, "client lease admission is busy")
+                })?;
+                let record = leases
+                    .records
+                    .iter_mut()
+                    .flatten()
+                    .find(|record| {
+                        record
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| lease.lease == q.lease && lease.key == q.key)
+                    })
+                    .ok_or_else(|| {
+                        ViewError::new(ErrorKind::LeaseExpired, "lease is not owned by client")
+                            .with_key(q.key)
+                    })?;
+                if !record.valid || at >= record.deadline {
+                    return Err(
+                        ViewError::new(ErrorKind::LeaseExpired, "lease expired").with_key(q.key)
+                    );
+                }
+                if record.renewal_pending {
+                    return Err(ViewError::new(
+                        ErrorKind::Busy,
+                        "lease renewal is already pending",
+                    ));
+                }
+                if self.shared.live_renewal.load(Ordering::Acquire) != 0 {
+                    return Err(ViewError::new(
+                        ErrorKind::Busy,
+                        "a lease renewal is already pending",
+                    ));
+                }
+                record.renewal_pending = true;
+                self.shared
+                    .live_renewal
+                    .store(record.acquisition, Ordering::Release);
+                RequestScope::Lease(
+                    record
+                        .identity()
+                        .ok_or_else(|| crate::invalid("missing lease identity"))?,
+                )
+            } else if let Request::ReleaseLease(q) = request {
+                let mut leases = self.shared.leases.try_lock().map_err(|_| {
+                    ViewError::new(ErrorKind::Busy, "client lease admission is busy")
+                })?;
+                let record = leases
+                    .records
+                    .iter_mut()
+                    .flatten()
+                    .find(|record| {
+                        record
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| lease.lease == q.lease && lease.key == q.key)
+                    })
+                    .ok_or_else(|| {
+                        ViewError::new(ErrorKind::LeaseExpired, "lease is not owned by client")
+                            .with_key(q.key)
+                    })?;
+                if record.release_pending {
+                    return Err(ViewError::new(
+                        ErrorKind::Busy,
+                        "lease release is already pending",
+                    ));
+                }
+                record.release_pending = true;
+                RequestScope::Lease(
+                    record
+                        .identity()
+                        .ok_or_else(|| crate::invalid("missing lease identity"))?,
+                )
+            } else if let Some(view) = query_view {
+                RequestScope::Display(view)
+            } else if matches!(request, Request::CommandRequest(_)) {
+                RequestScope::Engine
+            } else {
+                RequestScope::Session
+            };
+        queue.next = next;
         let command = Command {
             id,
             expectation: decode::Expectation::from_request(request),
@@ -382,11 +636,16 @@ impl Client {
             response_budget: None,
             stamp: Stamp {
                 connection: self.connection,
-                generation: self.generation,
+                generation: match scope {
+                    RequestScope::Display(view) => view.generation,
+                    _ => 0,
+                },
                 request: id.0,
             },
             cancelled: cancelled.clone(),
             credit,
+            scope,
+            started: at,
         };
         queue.commands.push_back(command);
         self.pending.insert(
@@ -396,7 +655,7 @@ impl Client {
                 tile,
                 prefetch,
                 release,
-                scope: RequestScope::of(request),
+                scope,
             },
         );
         Ok(id)
@@ -431,56 +690,268 @@ impl Client {
         if let Some(p) = self.pending.get(&request) {
             p.cancelled.store(true, Ordering::Release);
         }
-        self.cache.clear();
+        self.cache.remove(request);
     }
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "preserve the frozen-reader API shared with owned staging"
+    )]
     pub fn begin_view(&mut self, lease: Lease) -> DisplayRequest {
-        if let Some(generation) = self.generation.checked_add(1) {
-            self.generation = generation;
-        } else {
+        let fallback = DisplayRequest {
+            connection: self.connection,
+            lease: lease.lease,
+            generation: 0,
+            key: lease.key,
+        };
+        let Some(generation) = self.generation.checked_add(1) else {
             self.closed = true;
             self.ready = false;
             self.shared.stop.store(true, Ordering::Release);
+            return fallback;
+        };
+        if self.closed
+            || !self.ready
+            || self
+                .lease_records
+                .iter()
+                .flatten()
+                .any(|record| record.role == LeaseRole::Candidate)
+        {
+            return fallback;
         }
+        let Some(index) = self.lease_records.iter().position(|record| {
+            record.as_ref().is_some_and(|record| {
+                record.lease.as_ref() == Some(&lease)
+                    && matches!(record.role, LeaseRole::Held | LeaseRole::Displayed)
+            })
+        }) else {
+            return fallback;
+        };
+        let view = DisplayRequest {
+            connection: self.connection,
+            lease: lease.lease,
+            generation,
+            key: lease.key,
+        };
+        let old = self.display;
+        for (slot, record) in self.lease_records.iter_mut().enumerate() {
+            if let Some(record) = record {
+                if slot == index {
+                    record.role = LeaseRole::Displayed;
+                    record.view = Some(view);
+                } else if old.is_some() && record.view == old {
+                    record.role = LeaseRole::Retiring;
+                    self.shared.signals[slot]
+                        .retire
+                        .store(record.acquisition, Ordering::Release);
+                }
+            }
+        }
+        self.generation = generation;
+        self.display = Some(view);
+        if let Some(old) = old {
+            self.invalidate_view(old);
+        }
+        view
+    }
+    /// Bind an acquired owned lease to a candidate without changing the display.
+    /// # Errors
+    /// Refuses stale ownership, expired leases, a second candidate or exhausted identities.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "staging consumes caller intent while validating the admitted owned receipt"
+    )]
+    pub fn stage_view(&mut self, lease: Lease) -> Result<DisplayRequest, ViewError> {
+        let generation = self.generation.checked_add(1).ok_or_else(|| {
+            ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "display generations exhausted",
+            )
+        })?;
+        if self.closed || !self.ready {
+            return Err(ViewError::new(
+                ErrorKind::Unavailable,
+                "local client handshake is not ready",
+            ));
+        }
+        if self
+            .lease_records
+            .iter()
+            .flatten()
+            .any(|record| record.role == LeaseRole::Candidate)
+        {
+            return Err(ViewError::new(
+                ErrorKind::Busy,
+                "a candidate view is already staged",
+            ));
+        }
+        let index = self
+            .lease_records
+            .iter()
+            .position(|record| {
+                record.as_ref().is_some_and(|record| {
+                    record.lease.as_ref() == Some(&lease) && record.role == LeaseRole::Held
+                })
+            })
+            .ok_or_else(|| {
+                ViewError::new(
+                    ErrorKind::StaleView,
+                    "lease is not an acquired unstaged client lease",
+                )
+                .with_key(lease.key)
+            })?;
+        let record = self.lease_records[index]
+            .as_mut()
+            .ok_or_else(|| crate::invalid("missing acquired lease record"))?;
+        if !self.shared.signals[index].usable(
+            record.acquisition,
+            self.shared.started.elapsed().as_millis(),
+        ) {
+            return Err(
+                ViewError::new(ErrorKind::LeaseExpired, "acquired lease expired")
+                    .with_key(lease.key),
+            );
+        }
+        let view = DisplayRequest {
+            connection: self.connection,
+            lease: lease.lease,
+            generation,
+            key: lease.key,
+        };
+        record.view = Some(view);
+        record.role = LeaseRole::Candidate;
+        self.generation = generation;
+        Ok(view)
+    }
+    /// Submit a view query or lease control under its exact live token.
+    /// # Errors
+    /// Refuses mismatched identities, expired scopes and ordinary admission exhaustion.
+    pub fn submit_view(
+        &mut self,
+        view: &DisplayRequest,
+        request: &Request,
+    ) -> Result<RequestId, ViewError> {
+        if !matches!(request, Request::RenewLease(_) | Request::ReleaseLease(_))
+            && decode::request_key(request).is_none()
+        {
+            return Err(crate::invalid("submit_view requires a view query"));
+        }
+        if !self.view_is_valid(view) {
+            return Err(
+                ViewError::new(ErrorKind::LeaseExpired, "view token is not valid")
+                    .with_key(view.key),
+            );
+        }
+        let control = match request {
+            Request::RenewLease(query) => Some((query.lease, query.key)),
+            Request::ReleaseLease(query) => Some((query.lease, query.key)),
+            _ => None,
+        };
+        if let Some((lease, key)) = control
+            && (lease != view.lease || key != view.key)
+        {
+            return Err(ViewError::new(
+                ErrorKind::StaleView,
+                "lease control does not match view token",
+            )
+            .with_key(key));
+        }
+        self.submit_scoped(Some(*view), request, false)
+    }
+    /// Promote a complete candidate and defer exact release of the previous display.
+    /// # Errors
+    /// Refuses an invalid candidate or a busy fixed-state ledger.
+    pub fn promote_view(&mut self, candidate: &DisplayRequest) -> Result<(), ViewError> {
+        self.change_candidate(candidate, true)
+    }
+    /// Invalidate only a candidate and defer its exact release.
+    /// # Errors
+    /// Refuses an unknown candidate or a busy fixed-state ledger.
+    pub fn abandon_view(&mut self, candidate: &DisplayRequest) -> Result<(), ViewError> {
+        self.change_candidate(candidate, false)
+    }
+    fn change_candidate(
+        &mut self,
+        candidate: &DisplayRequest,
+        promote: bool,
+    ) -> Result<(), ViewError> {
+        let index = self
+            .lease_records
+            .iter()
+            .position(|slot| {
+                slot.as_ref().is_some_and(|record| {
+                    record.view.as_ref() == Some(candidate)
+                        && record.role == LeaseRole::Candidate
+                        && candidate.connection == self.connection
+                })
+            })
+            .ok_or_else(|| {
+                ViewError::new(
+                    ErrorKind::StaleView,
+                    "candidate view is not owned by client",
+                )
+                .with_key(candidate.key)
+            })?;
+        if promote && !self.view_is_valid(candidate) {
+            return Err(
+                ViewError::new(ErrorKind::LeaseExpired, "candidate view expired")
+                    .with_key(candidate.key),
+            );
+        }
+        let invalidated = if promote {
+            self.display
+        } else {
+            Some(*candidate)
+        };
+        for (slot, record) in self.lease_records.iter_mut().enumerate() {
+            if let Some(record) = record {
+                if slot == index && promote {
+                    record.role = LeaseRole::Displayed;
+                } else if invalidated.is_some() && record.view == invalidated {
+                    record.role = LeaseRole::Retiring;
+                    self.shared.signals[slot]
+                        .retire
+                        .store(record.acquisition, Ordering::Release);
+                }
+            }
+        }
+        if let Some(view) = invalidated {
+            self.invalidate_view(view);
+        }
+        if promote {
+            self.display = Some(*candidate);
+        }
+        Ok(())
+    }
+    fn invalidate_view(&mut self, view: DisplayRequest) {
         for pending in self.pending.values() {
-            if matches!(pending.scope, RequestScope::Display) {
+            if matches!(pending.scope, RequestScope::Display(scope) if scope == view) {
                 pending.cancelled.store(true, Ordering::Release);
             }
         }
-        self.cache.clear();
-        let display = DisplayRequest {
-            generation: self.generation,
-            key: lease.key,
-        };
-        let base = if self.shared.renewed_lease.load(Ordering::Acquire) == lease.lease.0 {
-            self.shared.started.checked_add(Duration::from_millis(
-                self.shared.renewed_until.load(Ordering::Acquire),
-            ))
-        } else {
-            Instant::now().checked_add(Duration::from_millis(lease.idle_ms))
-        };
-        let deadline = base.unwrap_or_else(Instant::now);
-        self.display = Some((lease, deadline));
-        display
+        self.cache
+            .remove_generation(view.connection, view.generation);
     }
-    fn lease_valid(&self) -> bool {
-        self.display.as_ref().is_some_and(|(lease, deadline)| {
-            self.shared.expired_lease.load(Ordering::Acquire) != lease.lease.0
-                && (Instant::now() < *deadline
-                    || (self.shared.renewed_lease.load(Ordering::Acquire) == lease.lease.0
-                        && self.shared.started.elapsed().as_millis()
-                            < u128::from(self.shared.renewed_until.load(Ordering::Acquire))))
-        })
+    #[must_use]
+    pub fn view_is_valid(&self, view: &DisplayRequest) -> bool {
+        !self.closed
+            && view.connection == self.connection
+            && self.lease_records.iter().enumerate().any(|(slot, record)| {
+                record.as_ref().is_some_and(|record| {
+                    record.view.as_ref() == Some(view)
+                        && matches!(record.role, LeaseRole::Displayed | LeaseRole::Candidate)
+                        && self.shared.signals[slot].usable(
+                            record.acquisition,
+                            self.shared.started.elapsed().as_millis(),
+                        )
+                })
+            })
     }
     #[must_use]
     pub fn accept(&self, display: &DisplayRequest, request: RequestId, reply: &ViewReply) -> bool {
         let stamp = reply.stamp();
         !self.closed
-            && self.lease_valid()
-            && self
-                .display
-                .as_ref()
-                .is_some_and(|(lease, _)| lease.key == display.key)
-            && self.generation == display.generation
+            && self.view_is_valid(display)
             && stamp
                 == Stamp {
                     connection: self.connection,
@@ -494,9 +965,30 @@ impl Client {
                 .is_some_and(|p| p.cancelled.load(Ordering::Acquire))
     }
     /// Drains at most one bounded queue snapshot. No transport work occurs here.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one bounded event snapshot preserves acquisition, scope and terminal ownership together"
+    )]
     pub fn poll(&mut self) -> Vec<ClientEvent> {
-        if self.display.is_some() && !self.lease_valid() {
-            self.cache.clear();
+        let expired = self.lease_records.each_ref().map(|record| {
+            record
+                .as_ref()
+                .and_then(|record| record.view)
+                .filter(|view| !self.view_is_valid(view))
+        });
+        for view in expired.into_iter().flatten() {
+            self.invalidate_view(view);
+        }
+        for (slot, record) in self.lease_records.iter_mut().enumerate() {
+            if record.as_ref().is_some_and(|record| {
+                record.lease.is_some()
+                    && self.shared.signals[slot]
+                        .incarnation
+                        .load(Ordering::Acquire)
+                        != record.acquisition
+            }) {
+                *record = None;
+            }
         }
         let mut out = Vec::new();
         for _ in 0..self.limits.requests_per_client.saturating_add(1) {
@@ -507,15 +999,81 @@ impl Client {
             match &event {
                 ClientEvent::Response { request, reply } => {
                     let pending = self.pending.remove(request);
+                    if let Some(RequestScope::Acquire(acquisition)) =
+                        pending.as_ref().map(|pending| pending.scope)
+                    {
+                        for (slot, record) in self.lease_records.iter_mut().enumerate() {
+                            if record
+                                .as_ref()
+                                .is_some_and(|record| record.acquisition == acquisition)
+                            {
+                                if let Ok(ViewReply::Lease(lease)) = reply {
+                                    if let Some(record) = record {
+                                        record.lease = Some((**lease).clone());
+                                        let cancelled = pending.as_ref().is_some_and(|pending| {
+                                            pending.cancelled.load(Ordering::Acquire)
+                                        });
+                                        record.role = if cancelled {
+                                            LeaseRole::Retiring
+                                        } else {
+                                            LeaseRole::Held
+                                        };
+                                        if cancelled {
+                                            self.shared.signals[slot]
+                                                .retire
+                                                .store(acquisition, Ordering::Release);
+                                        }
+                                    }
+                                } else {
+                                    *record = None;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(RequestScope::Acquire(acquisition)) =
+                        pending.as_ref().map(|pending| pending.scope)
+                        && reply.is_err()
+                        && let Ok(mut ledger) = self.shared.leases.try_lock()
+                    {
+                        for slot in &mut ledger.records {
+                            if slot.as_ref().is_some_and(|record| {
+                                record.acquisition == acquisition
+                                    && record.role == LeaseRole::Acquiring
+                            }) {
+                                *slot = None;
+                            }
+                        }
+                    }
                     let cancelled = pending
                         .as_ref()
                         .is_some_and(|p| p.cancelled.load(Ordering::Acquire));
                     let command = pending
                         .as_ref()
                         .is_some_and(|p| matches!(p.scope, RequestScope::Engine));
-                    if pending.is_some_and(|p| p.release) && reply.is_ok() {
-                        self.display = None;
-                        self.cache.clear();
+                    if let Some(pending) = &pending
+                        && pending.release
+                        && (reply.is_ok()
+                            || reply
+                                .as_ref()
+                                .is_err_and(|error| error.kind == ErrorKind::LeaseExpired))
+                        && let RequestScope::Lease(target) = pending.scope
+                    {
+                        for slot in &mut self.lease_records {
+                            if slot
+                                .as_ref()
+                                .is_some_and(|record| record.acquisition == target.acquisition)
+                            {
+                                *slot = None;
+                            }
+                        }
+                        if let Some(view) = self
+                            .display
+                            .filter(|view| view.lease == target.lease && view.key == target.key)
+                        {
+                            self.invalidate_view(view);
+                            self.display = None;
+                        }
                     }
                     if cancelled && !command {
                         continue;
@@ -534,23 +1092,18 @@ impl Client {
                         self.ready = true;
                     }
                     if let Ok(value) = reply
-                        && value.key().is_some()
-                        && value.stamp().generation == self.generation
+                        && let Some(RequestScope::Display(view)) =
+                            pending.as_ref().map(|pending| pending.scope)
+                        && self.view_is_valid(&view)
                     {
                         self.cache.insert(*request, value.clone());
                     }
                     if let Err(error) = reply
-                        && matches!(error.kind, ErrorKind::LeaseExpired | ErrorKind::StaleView)
+                        && error.kind == ErrorKind::LeaseExpired
+                        && let Some(RequestScope::Display(view)) =
+                            pending.as_ref().map(|pending| pending.scope)
                     {
-                        self.cache.clear();
-                        if error.key.is_none()
-                            || self
-                                .display
-                                .as_ref()
-                                .is_some_and(|(lease, _)| Some(lease.key) == error.key)
-                        {
-                            self.display = None;
-                        }
+                        self.invalidate_view(view);
                     }
                 }
                 ClientEvent::Disconnected(_) => {
@@ -558,6 +1111,7 @@ impl Client {
                     self.ready = false;
                     self.cache.clear();
                     self.display = None;
+                    self.lease_records = [None, None];
                 }
             }
             out.push(event);
@@ -566,11 +1120,20 @@ impl Client {
     }
     #[must_use]
     pub fn cached(&self, request: RequestId) -> Option<ViewReply> {
-        if self.closed || !self.lease_valid() {
-            None
-        } else {
-            self.cache.get(request)
-        }
+        let reply = self.cache.get(request)?;
+        let stamp = reply.stamp();
+        let valid = !self.closed
+            && self
+                .lease_records
+                .iter()
+                .flatten()
+                .filter_map(|record| record.view)
+                .any(|view| {
+                    view.connection == stamp.connection
+                        && view.generation == stamp.generation
+                        && self.view_is_valid(&view)
+                });
+        valid.then_some(reply)
     }
     /// Release only this completed reply's cache ownership. Caller-held handles
     /// remain valid and charged; pending work and cancellation guards are unchanged.
@@ -608,6 +1171,110 @@ fn next_connection(counter: &AtomicU64) -> Result<u64, ViewError> {
                 "connection identities exhausted",
             )
         })
+}
+
+fn request_lease(request: &Request) -> Option<crate::LeaseId> {
+    match request {
+        Request::TileQuery(q) => Some(q.lease),
+        Request::PropertiesQuery(q) => Some(q.lease),
+        Request::HierarchyQuery(q) => Some(q.lease),
+        Request::SearchQuery(q) => Some(q.lease),
+        Request::NetQuery(q) => Some(q.lease),
+        Request::TimingQuery(q) => Some(q.lease),
+        Request::HistoryQuery(q) => Some(q.lease),
+        Request::RenewLease(q) => Some(q.lease),
+        Request::ReleaseLease(q) => Some(q.lease),
+        _ => None,
+    }
+}
+fn bookkeeping_bytes(limits: &Limits) -> Result<u64, ViewError> {
+    limits
+        .requests_per_client
+        .checked_add(1)
+        .and_then(|n| {
+            n.checked_mul(
+                limits
+                    .string_bytes
+                    .checked_mul(4)?
+                    .checked_add(4096)?
+                    .checked_add(
+                        u64::try_from(
+                            std::mem::size_of::<Command>()
+                                + std::mem::size_of::<Pending>()
+                                + worker::flight_bytes(),
+                        )
+                        .ok()?,
+                    )?,
+            )
+        })
+        .and_then(|n| n.checked_add(4096))
+        .and_then(|n| {
+            n.checked_add(
+                u64::try_from(
+                    std::mem::size_of::<Shared>()
+                        + std::mem::size_of::<Client>()
+                        + 4 * std::mem::size_of::<usize>(),
+                )
+                .ok()?,
+            )
+        })
+        .ok_or_else(|| crate::invalid("client bookkeeping allowance overflow"))
+}
+
+#[cfg(test)]
+fn fixture_record(lease: Lease) -> LeaseRecord {
+    let at = Instant::now();
+    LeaseRecord {
+        acquisition: lease.lease.0,
+        deadline: at + Duration::from_millis(lease.idle_ms),
+        next_renew: at + Duration::from_secs(20),
+        next_release: at,
+        lease: Some(lease),
+        role: LeaseRole::Held,
+        valid: true,
+        release_pending: false,
+        renewal_pending: false,
+        acquisition_cancelled: Arc::new(AtomicBool::new(false)),
+    }
+}
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test fixture owns both sides of a correlated acquired response"
+)]
+fn fixture_install(client: &mut Client, slot: usize, lease: Lease) {
+    let mut record = fixture_record(lease.clone());
+    record.acquisition = client.generation.saturating_add(100 + slot as u64);
+    client.shared.signals[slot]
+        .incarnation
+        .store(0, Ordering::Release);
+    client.shared.signals[slot].publish(&record, client.shared.started);
+    client.lease_records[slot] = Some(CallerLease {
+        acquisition: record.acquisition,
+        lease: Some(lease),
+        view: None,
+        role: LeaseRole::Held,
+    });
+    client.shared.leases.lock().unwrap().records[slot] = Some(record);
+}
+#[cfg(test)]
+fn fixture_deadline(client: &Client) -> Instant {
+    client
+        .shared
+        .leases
+        .lock()
+        .unwrap()
+        .records
+        .iter()
+        .flatten()
+        .find(|record| {
+            record
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.lease == crate::LeaseId(7))
+        })
+        .unwrap()
+        .deadline
 }
 
 fn request_bytes(request: &Request, max: u64) -> Result<u64, ViewError> {
@@ -675,11 +1342,11 @@ mod tests {
                 commands: VecDeque::new(),
             }),
             started: Instant::now(),
-            renewed_lease: AtomicU64::new(0),
-            renewed_until: AtomicU64::new(0),
-            expired_lease: AtomicU64::new(0),
+            leases: Mutex::new(LeaseLedger::default()),
+            signals: std::array::from_fn(|_| LeaseSignal::default()),
+            internal_ordinary: AtomicU64::new(0),
+            live_renewal: AtomicU64::new(0),
             _bookkeeping: None,
-            renewal_active: AtomicBool::new(false),
             terminal,
         });
         (
@@ -694,6 +1361,7 @@ mod tests {
                 connection: 88,
                 generation: 0,
                 display: None,
+                lease_records: [None, None],
                 ready: true,
                 closed: false,
             },
@@ -712,9 +1380,437 @@ mod tests {
             cursor: None,
         })
     }
+    fn begin(client: &mut Client, lease: Lease) -> DisplayRequest {
+        // The fixture models confirmed previous release followed by an acquired response.
+        fixture_install(client, 0, lease.clone());
+        client.begin_view(lease)
+    }
+    #[test]
+    fn acquisition_reserves_a_physical_record_even_when_cancelled() {
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        client.shared.leases.lock().unwrap().records = [None, None];
+        let acquire = Request::AcquireLatest(crate::request::AcquireLatest {});
+        let first = client.submit(&acquire).unwrap();
+        client.cancel(first);
+        let error = client.submit(&acquire).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Busy);
+        assert_eq!(error.message, "view acquisition is already pending");
+        assert_eq!(client.shared.queue.lock().unwrap().commands.len(), 1);
+    }
+    fn scoped_control_mismatch_is_pure(release: bool, wrong_key: bool) {
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        let displayed_lease = lease(key());
+        let displayed = begin(&mut client, displayed_lease.clone());
+        let candidate_lease = Lease {
+            lease: LeaseId(8),
+            ..displayed_lease.clone()
+        };
+        fixture_install(&mut client, 1, candidate_lease.clone());
+        let candidate = client.stage_view(candidate_lease.clone()).unwrap();
+        assert_eq!(displayed.key, candidate.key);
+        assert_ne!(displayed.lease, candidate.lease);
+        let (target, request_key) = if wrong_key {
+            (
+                candidate.lease,
+                ViewKey {
+                    epoch: key().epoch + 1,
+                    ..key()
+                },
+            )
+        } else {
+            (displayed.lease, displayed.key)
+        };
+        let request = if release {
+            Request::ReleaseLease(crate::request::ReleaseLease {
+                lease: target,
+                key: request_key,
+            })
+        } else {
+            Request::RenewLease(crate::request::RenewLease {
+                lease: target,
+                key: request_key,
+            })
+        };
+        let operation_state = |client: &Client| {
+            client
+                .shared
+                .leases
+                .lock()
+                .unwrap()
+                .records
+                .each_ref()
+                .map(|record| {
+                    record.as_ref().map(|record| {
+                        (
+                            record.identity(),
+                            record.deadline,
+                            record.next_renew,
+                            record.next_release,
+                            record.valid,
+                            record.renewal_pending,
+                            record.release_pending,
+                        )
+                    })
+                })
+        };
+        let before = operation_state(&client);
+        let bytes = client.retained_bytes();
+        let error = client.submit_view(&candidate, &request).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::StaleView);
+        assert_eq!(error.kind.code(), -32002);
+        assert_eq!(error.message, "lease control does not match view token");
+        assert_eq!(error.key, Some(request_key));
+        assert_eq!(operation_state(&client), before);
+        assert_eq!(client.retained_bytes(), bytes);
+        assert!(client.pending.is_empty());
+        let queue = client.shared.queue.lock().unwrap();
+        assert!(queue.commands.is_empty());
+        assert_eq!(queue.next, 2);
+        drop(queue);
+        assert_eq!(client.shared.live_renewal.load(Ordering::Acquire), 0);
+        assert_eq!(client.shared.internal_ordinary.load(Ordering::Acquire), 0);
+        assert_eq!(client.shared.signals[0].retire.load(Ordering::Acquire), 0);
+        assert_eq!(client.shared.signals[1].retire.load(Ordering::Acquire), 0);
+        assert_eq!(client.display, Some(displayed));
+        assert!(client.view_is_valid(&displayed));
+        assert!(client.view_is_valid(&candidate));
+    }
+    #[test]
+    fn scoped_control_renew_rejects_other_same_key_lease_before_admission() {
+        scoped_control_mismatch_is_pure(false, false);
+    }
+    #[test]
+    fn scoped_control_release_rejects_other_same_key_lease_before_admission() {
+        scoped_control_mismatch_is_pure(true, false);
+    }
+    #[test]
+    fn scoped_control_renew_rejects_wrong_key_before_admission() {
+        scoped_control_mismatch_is_pure(false, true);
+    }
+    #[test]
+    fn scoped_control_release_rejects_wrong_key_before_admission() {
+        scoped_control_mismatch_is_pure(true, true);
+    }
+    #[test]
+    fn matching_scoped_and_legacy_controls_keep_exact_owned_targeting() {
+        for release in [false, true] {
+            for scoped in [false, true] {
+                let (mut client, _) = fixture(Limits {
+                    lease_per_client: 2,
+                    ..Limits::default()
+                });
+                let displayed_lease = lease(key());
+                let displayed = begin(&mut client, displayed_lease.clone());
+                let candidate_lease = Lease {
+                    lease: LeaseId(8),
+                    ..displayed_lease
+                };
+                fixture_install(&mut client, 1, candidate_lease.clone());
+                let candidate = client.stage_view(candidate_lease).unwrap();
+                let target = if scoped {
+                    candidate.lease
+                } else {
+                    displayed.lease
+                };
+                let request = if release {
+                    Request::ReleaseLease(crate::request::ReleaseLease {
+                        lease: target,
+                        key: key(),
+                    })
+                } else {
+                    Request::RenewLease(crate::request::RenewLease {
+                        lease: target,
+                        key: key(),
+                    })
+                };
+                let id = if scoped {
+                    client.submit_view(&candidate, &request)
+                } else {
+                    client.submit(&request)
+                }
+                .unwrap();
+                assert!(
+                    matches!(client.pending[&id].scope, RequestScope::Lease(identity) if identity.lease == target && identity.key == key())
+                );
+                let queue = client.shared.queue.lock().unwrap();
+                assert_eq!(queue.commands.len(), 1);
+                let command = queue.commands.front().unwrap();
+                assert_eq!(command.id, id);
+                assert!(
+                    matches!(command.scope, RequestScope::Lease(identity) if identity.lease == target && identity.key == key())
+                );
+                let ledger = client.shared.leases.lock().unwrap();
+                for record in ledger.records.iter().flatten() {
+                    let targeted = record.lease.as_ref().unwrap().lease == target;
+                    assert_eq!(record.release_pending, targeted && release);
+                    assert_eq!(record.renewal_pending, targeted && !release);
+                }
+                assert!(client.view_is_valid(&displayed));
+                assert!(client.view_is_valid(&candidate));
+            }
+        }
+    }
+    #[test]
+    fn staging_keeps_display_and_other_acquired_owner_exact() {
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        let a_lease = lease(key());
+        let b_lease = Lease {
+            lease: LeaseId(8),
+            ..a_lease.clone()
+        };
+        fixture_install(&mut client, 0, a_lease.clone());
+        fixture_install(&mut client, 1, b_lease.clone());
+        let a = client.begin_view(a_lease);
+        assert!(client.view_is_valid(&a));
+        let b = client.stage_view(b_lease).unwrap();
+        assert!(client.view_is_valid(&a));
+        assert!(client.view_is_valid(&b));
+        let old = client.submit(&properties(key())).unwrap();
+        let mut query = properties(key());
+        let Request::PropertiesQuery(ref mut query_body) = query else {
+            unreachable!()
+        };
+        query_body.lease = b.lease;
+        assert_eq!(
+            client.submit(&query).unwrap_err().kind,
+            ErrorKind::StaleView
+        );
+        let candidate = client.submit_view(&b, &query).unwrap();
+        assert!(!client.pending[&old].cancelled.load(Ordering::Acquire));
+        assert!(!client.pending[&candidate].cancelled.load(Ordering::Acquire));
+        let wrong = DisplayRequest {
+            lease: LeaseId(99),
+            ..b
+        };
+        assert!(!client.view_is_valid(&wrong));
+        client.promote_view(&b).unwrap();
+        assert!(!client.view_is_valid(&a));
+        assert!(client.view_is_valid(&b));
+        assert_eq!(client.display, Some(b));
+        assert!(client.pending[&old].cancelled.load(Ordering::Acquire));
+        assert!(!client.pending[&candidate].cancelled.load(Ordering::Acquire));
+        let error = client
+            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "client lease limit reached");
+    }
+    #[test]
+    fn legacy_open_and_role_changes_do_not_wait_for_busy_worker_state() {
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        let a_lease = lease(key());
+        let b_lease = Lease {
+            lease: LeaseId(8),
+            ..a_lease.clone()
+        };
+        fixture_install(&mut client, 0, a_lease.clone());
+        fixture_install(&mut client, 1, b_lease.clone());
+        let shared = client.shared.clone();
+        let ledger = shared.leases.lock().unwrap();
+        let queue = shared.queue.lock().unwrap();
+        let start = Instant::now();
+        let a = client.begin_view(a_lease);
+        let b = client.stage_view(b_lease).unwrap();
+        client.abandon_view(&b).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(50));
+        assert!(client.view_is_valid(&a));
+        assert!(!client.view_is_valid(&b));
+        assert!(!shared.stop.load(Ordering::Acquire));
+        assert_eq!(
+            shared.signals[1].retire.load(Ordering::Acquire),
+            ledger.records[1].as_ref().unwrap().acquisition
+        );
+        assert_eq!(shared.signals[0].retire.load(Ordering::Acquire), 0);
+        assert!(queue.commands.is_empty());
+        drop(queue);
+        drop(ledger);
+    }
+    #[test]
+    fn legacy_rebegin_owned_lease_keeps_transport_and_admission_deadline() {
+        let (mut client, _) = fixture(Limits::default());
+        let lease = lease(key());
+        let a = begin(&mut client, lease.clone());
+        let deadline = fixture_deadline(&client);
+        let query = client.submit(&properties(key())).unwrap();
+        let command = client
+            .submit(&Request::CommandRequest(crate::request::CommandRequest {
+                expected: key(),
+                registry_id: "db.stats".into(),
+                params: serde_json::json!({}),
+                knob_overrides: BTreeMap::new(),
+            }))
+            .unwrap();
+        let again = client.begin_view(lease);
+        assert_ne!(again.generation, a.generation);
+        assert!(client.view_is_valid(&again));
+        assert_eq!(fixture_deadline(&client), deadline);
+        assert!(client.pending[&query].cancelled.load(Ordering::Acquire));
+        assert!(!client.pending[&command].cancelled.load(Ordering::Acquire));
+        assert!(!client.closed);
+        assert!(!client.shared.stop.load(Ordering::Acquire));
+    }
+    #[test]
+    fn confirmed_disposal_clears_only_the_obsolete_candidate_mirror() {
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        let first = lease(key());
+        let second = Lease {
+            lease: LeaseId(8),
+            ..first.clone()
+        };
+        fixture_install(&mut client, 0, first.clone());
+        fixture_install(&mut client, 1, second.clone());
+        let a = client.stage_view(first).unwrap();
+        client.shared.leases.lock().unwrap().records[0] = None;
+        client.shared.signals[0]
+            .incarnation
+            .store(0, Ordering::Release);
+        client.poll();
+        assert!(!client.view_is_valid(&a));
+        let b = client.stage_view(second).unwrap();
+        assert_eq!(b.lease, LeaseId(8));
+        assert!(client.view_is_valid(&b));
+    }
+    #[test]
+    fn reused_slot_rejects_old_incarnation_deadline_and_role_intent() {
+        let (mut client, _) = fixture(Limits::default());
+        let a = begin(&mut client, lease(key()));
+        let old = client.lease_records[0].as_ref().unwrap().acquisition;
+        let later = Lease {
+            lease: LeaseId(9),
+            ..lease(key())
+        };
+        fixture_install(&mut client, 0, later.clone());
+        let current = client.begin_view(later);
+        client.shared.signals[0]
+            .retire
+            .store(old, Ordering::Release);
+        assert_eq!(current.key, a.key);
+        assert_ne!(current.generation, a.generation);
+        assert_ne!(current.lease, a.lease);
+        assert!(!client.view_is_valid(&a));
+        assert!(client.view_is_valid(&current));
+        assert_ne!(
+            client.shared.signals[0].retire.load(Ordering::Acquire),
+            client.shared.leases.lock().unwrap().records[0]
+                .as_ref()
+                .unwrap()
+                .acquisition
+        );
+    }
+    #[test]
+    fn exact_lease_cannot_have_two_pending_renewals() {
+        let (mut client, _) = fixture(Limits::default());
+        begin(&mut client, lease(key()));
+        let renew = Request::RenewLease(crate::request::RenewLease {
+            lease: LeaseId(7),
+            key: key(),
+        });
+        client.submit(&renew).unwrap();
+        let error = client.submit(&renew).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Busy);
+        assert_eq!(error.message, "lease renewal is already pending");
+        assert_eq!(client.shared.queue.lock().unwrap().commands.len(), 1);
+    }
+    #[test]
+    fn lease_negotiation_never_raises_policy_or_adds_a_third_record() {
+        for (server, caller) in [(2, 1), (1, 2), (3, 3)] {
+            let mut limits = Limits {
+                lease_per_client: caller,
+                ..Limits::default()
+            };
+            limits
+                .negotiate(&Limits {
+                    lease_per_client: server,
+                    ..Limits::default()
+                })
+                .unwrap();
+            assert_eq!(limits.lease_per_client, caller.min(server));
+            let (mut client, _) = fixture(limits);
+            let a = lease(key());
+            fixture_install(&mut client, 0, a.clone());
+            if caller.min(server) > 1 {
+                fixture_install(
+                    &mut client,
+                    1,
+                    Lease {
+                        lease: LeaseId(8),
+                        ..a
+                    },
+                );
+            }
+            let error = client
+                .submit(&Request::AcquireLatest(AcquireLatest {}))
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+            assert_eq!(error.message, "client lease limit reached");
+            assert!(client.shared.queue.lock().unwrap().commands.is_empty());
+        }
+    }
+    #[test]
+    fn scoped_record_requested_layouts_are_fixed_and_admitted_before_connect() {
+        let mut limits = Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        };
+        limits.cache_bytes =
+            bookkeeping_bytes(&limits).unwrap() + limits.string_bytes * 4 + 8192 - 1;
+        let result = Client::connect_local(
+            LocalTarget {
+                executable: "/missing/sc".into(),
+                run: "/missing/run".into(),
+            },
+            limits,
+        );
+        let error = match result {
+            Err(error) => error,
+            Ok(client) => {
+                drop(client);
+                panic!("underfunded fixed storage reached worker startup")
+            }
+        };
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "client cache_bytes exhausted");
+        eprintln!(
+            "requested layouts: worker_record={} caller_mirror={} signal={} ledger={} shared={} client={} command={} pending={} flight={}",
+            std::mem::size_of::<LeaseRecord>(),
+            std::mem::size_of::<CallerLease>(),
+            std::mem::size_of::<LeaseSignal>(),
+            std::mem::size_of::<LeaseLedger>(),
+            std::mem::size_of::<Shared>(),
+            std::mem::size_of::<Client>(),
+            std::mem::size_of::<Command>(),
+            std::mem::size_of::<Pending>(),
+            worker::flight_bytes()
+        );
+    }
     #[test]
     fn descriptor_identity_is_admitted_alongside_wire_and_decoder_handoff() {
-        let (mut client, _) = fixture(Limits::default());
+        let (mut client, _) = fixture(Limits {
+            lease_per_client: 2,
+            ..Limits::default()
+        });
+        let displayed = begin(&mut client, lease(key()));
+        let candidate_lease = Lease {
+            lease: LeaseId(8),
+            ..lease(key())
+        };
+        fixture_install(&mut client, 1, candidate_lease.clone());
+        let candidate = client.stage_view(candidate_lease).unwrap();
         let request = Request::RegistryDescribe(crate::request::RegistryDescribe {
             session: key().session,
             registry_id: "io.write_def".into(),
@@ -722,6 +1818,10 @@ mod tests {
         let count = request_bytes(&request, client.limits.json_bytes).unwrap();
         let before = client.budget.used();
         let id = client.submit(&request).unwrap();
+        client.abandon_view(&candidate).unwrap();
+        assert!(client.view_is_valid(&displayed));
+        assert!(!client.view_is_valid(&candidate));
+        assert!(!client.pending[&id].cancelled.load(Ordering::Acquire));
         let queued = count * 8 + 2048 + "io.write_def".len() as u64;
         assert_eq!(client.budget.used(), before + queued);
         let command = client
@@ -784,12 +1884,22 @@ mod tests {
             .iter()
             .map(|request| client.submit(request).unwrap())
             .collect();
-        client.begin_view(lease(key()));
+        begin(&mut client, lease(key()));
         let query = client.submit(&properties(key())).unwrap();
-        client.begin_view(lease(ViewKey {
-            epoch: key().epoch + 1,
-            ..key()
-        }));
+        client.shared.leases.lock().unwrap().records = [
+            Some(fixture_record(lease(ViewKey {
+                epoch: key().epoch + 1,
+                ..key()
+            }))),
+            None,
+        ];
+        begin(
+            &mut client,
+            lease(ViewKey {
+                epoch: key().epoch + 1,
+                ..key()
+            }),
+        );
         assert!(client.pending[&query].cancelled.load(Ordering::Acquire));
         for id in &ids {
             assert!(!client.pending[id].cancelled.load(Ordering::Acquire));
@@ -854,14 +1964,16 @@ mod tests {
     #[test]
     fn delayed_a_b_a_never_revalidates_first_a() {
         let (mut client, _) = fixture(Limits::default());
-        let a = client.begin_view(lease(key()));
+        let a = begin(&mut client, lease(key()));
         let id = client.submit(&properties(key())).unwrap();
         let old = reply(&client, id);
         assert!(client.accept(&a, id, &old));
         let mut b = key();
         b.epoch += 1;
-        client.begin_view(lease(b));
-        let final_a = client.begin_view(lease(key()));
+        client.shared.leases.lock().unwrap().records = [Some(fixture_record(lease(b))), None];
+        begin(&mut client, lease(b));
+        fixture_install(&mut client, 0, lease(key()));
+        let final_a = begin(&mut client, lease(key()));
         assert_eq!(final_a.key, a.key);
         assert_ne!(final_a.generation, a.generation);
         assert!(!client.accept(&final_a, id, &old));
@@ -871,7 +1983,7 @@ mod tests {
     #[test]
     fn cancelled_queued_completion_is_suppressed_before_poll() {
         let (mut client, tx) = fixture(Limits::default());
-        let display = client.begin_view(lease(key()));
+        let display = begin(&mut client, lease(key()));
         let id = client.submit(&properties(key())).unwrap();
         let value = reply(&client, id);
         client.cancel(id);
@@ -886,12 +1998,12 @@ mod tests {
     #[test]
     fn reconnect_numeric_id_reuse_does_not_validate_old_connection() {
         let (mut first, _) = fixture(Limits::default());
-        let _ = first.begin_view(lease(key()));
+        let _ = begin(&mut first, lease(key()));
         let id = first.submit(&properties(key())).unwrap();
         let value = reply(&first, id);
         let (mut second, _) = fixture(Limits::default());
         second.connection += 1;
-        let display = second.begin_view(lease(key()));
+        let display = begin(&mut second, lease(key()));
         let reused = second.submit(&properties(key())).unwrap();
         assert_eq!(id, reused);
         assert!(!second.accept(&display, reused, &value));
@@ -899,12 +2011,17 @@ mod tests {
     #[test]
     fn expired_display_is_unavailable_and_never_rebound() {
         let (mut client, _) = fixture(Limits::default());
-        let display = client.begin_view(lease(key()));
+        let display = begin(&mut client, lease(key()));
         let id = client.submit(&properties(key())).unwrap();
         let value = reply(&client, id);
-        client.display.as_mut().unwrap().1 = Instant::now()
+        let deadline = Instant::now()
             .checked_sub(Duration::from_millis(1))
             .unwrap();
+        let mut ledger = client.shared.leases.lock().unwrap();
+        ledger.records[0].as_mut().unwrap().deadline = deadline;
+        client.shared.signals[0]
+            .publish(ledger.records[0].as_ref().unwrap(), client.shared.started);
+        drop(ledger);
         assert!(!client.accept(&display, id, &value));
         let error = client.submit(&properties(key())).unwrap_err();
         assert_eq!(error.kind, ErrorKind::LeaseExpired);
@@ -915,7 +2032,7 @@ mod tests {
     fn credit_follows_external_reply_after_cache_clear() {
         let (mut client, tx) = fixture(Limits::default());
         let baseline = client.retained_bytes();
-        client.begin_view(lease(key()));
+        begin(&mut client, lease(key()));
         let id = client.submit(&properties(key())).unwrap();
         client.shared.queue.lock().unwrap().commands.clear();
         let value = reply(&client, id);
@@ -938,7 +2055,7 @@ mod tests {
     #[test]
     fn completed_release_preserves_other_same_key_replies_external_credit_and_pending_guards() {
         let (mut client, tx) = fixture(Limits::default());
-        let display = client.begin_view(lease(key()));
+        let display = begin(&mut client, lease(key()));
         let baseline = client.retained_bytes();
         let first = client.submit(&properties(key())).unwrap();
         let second = client.submit(&properties(key())).unwrap();
@@ -1011,7 +2128,7 @@ mod tests {
     fn exhausted_display_generation_fails_closed() {
         let (mut client, _) = fixture(Limits::default());
         client.generation = u64::MAX;
-        let display = client.begin_view(lease(key()));
+        let display = begin(&mut client, lease(key()));
         let value = reply(&client, RequestId(2));
         assert!(!client.accept(&display, RequestId(2), &value));
         assert!(client.closed);
@@ -1041,7 +2158,7 @@ mod tests {
             ..Limits::default()
         };
         let (mut client, _) = fixture(limits);
-        client.begin_view(lease(key()));
+        begin(&mut client, lease(key()));
         let request = Request::TileQuery(TileQuery {
             lease: LeaseId(7),
             key: key(),
@@ -1068,7 +2185,7 @@ mod tests {
             cache_bytes: 64_000,
             ..Limits::default()
         });
-        client.begin_view(lease(key()));
+        begin(&mut client, lease(key()));
         let baseline = client.retained_bytes();
         let mut text =
             String::with_capacity(usize::try_from(client.limits.cache_bytes).unwrap() + 1);
@@ -1102,7 +2219,7 @@ mod tests {
             cache_bytes: 64_000,
             ..Limits::default()
         });
-        client.begin_view(lease(key()));
+        begin(&mut client, lease(key()));
         let mut map = serde_json::Map::with_capacity(100_000);
         let mut items = Vec::with_capacity(100_000);
         items.push(serde_json::Value::Bool(true));
@@ -1237,11 +2354,14 @@ mod tests {
     #[test]
     fn beginning_an_old_lease_does_not_restart_its_observed_expiry() {
         let (mut client, _) = fixture(Limits::default());
-        Arc::get_mut(&mut client.shared).unwrap().started = Instant::now()
-            .checked_sub(Duration::from_millis(100))
+        fixture_install(&mut client, 0, lease(key()));
+        let mut ledger = client.shared.leases.lock().unwrap();
+        ledger.records[0].as_mut().unwrap().deadline = Instant::now()
+            .checked_sub(Duration::from_millis(90))
             .unwrap();
-        client.shared.renewed_lease.store(7, Ordering::Release);
-        client.shared.renewed_until.store(10, Ordering::Release);
+        client.shared.signals[0]
+            .publish(ledger.records[0].as_ref().unwrap(), client.shared.started);
+        drop(ledger);
         let display = client.begin_view(lease(key()));
         let value = reply(&client, RequestId(2));
         assert!(!client.accept(&display, RequestId(2), &value));
@@ -1328,11 +2448,11 @@ mod worker_tests {
                 commands: VecDeque::new(),
             }),
             started: Instant::now(),
-            renewed_lease: AtomicU64::new(0),
-            renewed_until: AtomicU64::new(0),
-            expired_lease: AtomicU64::new(0),
+            leases: Mutex::new(LeaseLedger::default()),
+            signals: std::array::from_fn(|_| LeaseSignal::default()),
+            internal_ordinary: AtomicU64::new(0),
+            live_renewal: AtomicU64::new(0),
             _bookkeeping: None,
-            renewal_active: AtomicBool::new(false),
             terminal,
         });
         let ws = shared.clone();
@@ -1354,6 +2474,7 @@ mod worker_tests {
                 connection: 99,
                 generation: 0,
                 display: None,
+                lease_records: [None, None],
                 ready: false,
                 closed: false,
             },
@@ -1410,6 +2531,642 @@ mod worker_tests {
             std::thread::yield_now();
         }
     }
+    fn acquired(client: &mut Client, peer: &mut UnixStream, lease: Lease) -> Lease {
+        let id = submit_ready(client, &Request::AcquireLatest(AcquireLatest {}));
+        let (wire_id, request) = receive(peer);
+        assert_eq!(wire_id, id.0);
+        assert_eq!(request["method"], "acquire_latest");
+        respond(peer, id.0, &lease);
+        let ViewReply::Lease(reply) = completed(client, id) else {
+            panic!("missing acquired lease")
+        };
+        assert_eq!(*reply, lease);
+        lease
+    }
+    fn submit_ready(client: &mut Client, request: &Request) -> RequestId {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match client.submit(request) {
+                Ok(id) => return id,
+                Err(error) if error.kind == ErrorKind::Busy => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "fixed admission stayed busy: {error:?}"
+                    );
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("unexpected admission failure: {error:?}"),
+            }
+        }
+    }
+    fn properties_for(lease: &Lease) -> Request {
+        Request::PropertiesQuery(PropertiesQuery {
+            lease: lease.lease,
+            key: lease.key,
+            object: ObjectId {
+                kind: ObjectKind::Instance,
+                raw: 0,
+            },
+            limit: 8,
+            cursor: None,
+        })
+    }
+    fn respond_error(peer: &mut UnixStream, id: u64, error: &ViewError) {
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":id.to_string(),"error":{"code":error.kind.code(),"message":error.message,"data":error}})).unwrap();
+        peer.write_all(
+            &encode_frame(
+                &Frame {
+                    kind: FrameKind::Json,
+                    request_id: id,
+                    payload,
+                },
+                &Limits::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn transient_release_refusal_preserves_display_and_respects_retry_delay() {
+        let (mut client, mut peer, done) = start(Limits {
+            lease_per_client: 2,
+            refresh_ms: 1,
+            lease_idle_ms: 2000,
+            lease_renew_ms: 1000,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let a_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 2000,
+            },
+        );
+        let a = client.begin_view(a_lease.clone());
+        let b_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(8),
+                ..a_lease
+            },
+        );
+        let b = client.stage_view(b_lease).unwrap();
+        client.abandon_view(&b).unwrap();
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 8);
+        let mut error = ViewError::new(ErrorKind::Busy, "release temporarily busy").with_key(key());
+        error.retry = Some(crate::error::Retry {
+            retryable: true,
+            after_ms: Some(1000),
+        });
+        respond_error(&mut peer, release, &error);
+        peer.set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        let mut byte = [0];
+        assert!(
+            matches!(peer.read(&mut byte), Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            "release ignored its retry delay"
+        );
+        assert!(client.view_is_valid(&a));
+        assert!(!client.view_is_valid(&b));
+        client.shared.leases.lock().unwrap().records[1]
+            .as_mut()
+            .unwrap()
+            .next_release = Instant::now();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (retry, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 8);
+        assert_ne!(retry, release);
+        respond(&mut peer, retry, &());
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
+    #[test]
+    fn caller_renewal_timeout_delivers_terminal_and_refunds_ordinary_admission() {
+        let (mut client, mut peer, done) = start(Limits {
+            lease_per_client: 2,
+            requests_per_client: 2,
+            refresh_ms: 1,
+            query_soft_deadline_ms: 40,
+            lease_idle_ms: 2000,
+            lease_renew_ms: 1000,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 2000,
+            },
+        );
+        let view = client.begin_view(lease);
+        let renew = submit_ready(
+            &mut client,
+            &Request::RenewLease(crate::request::RenewLease {
+                lease: view.lease,
+                key: view.key,
+            }),
+        );
+        assert_eq!(receive(&mut peer).0, renew.0);
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 7);
+        assert!(!client.view_is_valid(&view));
+        assert!(client.pending.contains_key(&renew));
+        respond(&mut peer, renew.0, &());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            let mut found = None;
+            for event in client.poll() {
+                if let ClientEvent::Response { request, reply } = event {
+                    assert_eq!(request, renew);
+                    found = Some(reply.unwrap_err());
+                } else {
+                    panic!("lease timeout disconnected transport");
+                }
+            }
+            if let Some(error) = found {
+                break error;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "caller renewal lost its terminal response"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert_eq!(error.message, "local query deadline expired");
+        assert_eq!(error.key, Some(view.key));
+        assert!(!client.pending.contains_key(&renew));
+        respond(&mut peer, release, &());
+        let status = submit_ready(
+            &mut client,
+            &Request::SessionStatus(crate::request::SessionStatus {}),
+        );
+        assert_eq!(receive(&mut peer).0, status.0);
+        respond(
+            &mut peer,
+            status.0,
+            &crate::response::SessionStatus::query_only(key().session, Some(key())),
+        );
+        assert!(matches!(
+            completed(&mut client, status),
+            ViewReply::Status(_)
+        ));
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
+    #[test]
+    fn release_ack_retires_only_its_outstanding_renewal_before_slot_reuse() {
+        let (mut client, mut peer, done) = start(Limits {
+            lease_per_client: 2,
+            requests_per_client: 4,
+            refresh_ms: 1,
+            lease_idle_ms: 60000,
+            lease_renew_ms: 20000,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let a_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60000,
+            },
+        );
+        client.begin_view(a_lease.clone());
+        let b_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(8),
+                ..a_lease
+            },
+        );
+        let b = client.stage_view(b_lease).unwrap();
+        client.shared.leases.lock().unwrap().records[0]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
+        let (old_renew, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "renew_lease");
+        assert_eq!(wire["params"]["lease"], 7);
+        client.promote_view(&b).unwrap();
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 7);
+        client.shared.leases.lock().unwrap().records[1]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
+        respond(&mut peer, release, &());
+        let (renew, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "renew_lease");
+        assert_eq!(wire["params"]["lease"], 8);
+        let live_b = client.shared.live_renewal.load(Ordering::Acquire);
+        assert_eq!(
+            live_b,
+            client.lease_records[1].as_ref().unwrap().acquisition
+        );
+        assert_eq!(client.shared.internal_ordinary.load(Ordering::Acquire), 2);
+        respond(&mut peer, old_renew, &());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.shared.internal_ordinary.load(Ordering::Acquire) != 1 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(client.shared.live_renewal.load(Ordering::Acquire), live_b);
+        assert!(client.view_is_valid(&b));
+        respond(&mut peer, renew, &());
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
+    fn property_reply(peer: &mut UnixStream, id: RequestId, lease: &Lease, name: &str) {
+        respond(
+            peer,
+            id.0,
+            &serde_json::json!({"key":lease.key,"data":{"object":{"kind":"instance","raw":0},"properties":[{"property":"name","value":name}]},"truncated":false,"next":null}),
+        );
+    }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one socket lifecycle proves exact staged replies, delayed release admission and A-B-A provenance"
+    )]
+    fn two_socket_scopes_keep_exact_replies_until_targeted_release_ack() {
+        let (mut client, mut peer, done) = start(Limits {
+            lease_per_client: 2,
+            refresh_ms: 1,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let a_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60000,
+            },
+        );
+        let a = client.begin_view(a_lease.clone());
+        let a_query = client.submit(&properties_for(&a_lease)).unwrap();
+        assert_eq!(receive(&mut peer).0, a_query.0);
+        let b_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(8),
+                key: ViewKey {
+                    epoch: key().epoch + 1,
+                    ..key()
+                },
+                idle_ms: 60000,
+            },
+        );
+        let b = client.stage_view(b_lease.clone()).unwrap();
+        let b_query = client.submit_view(&b, &properties_for(&b_lease)).unwrap();
+        assert_eq!(receive(&mut peer).0, b_query.0);
+        property_reply(&mut peer, a_query, &a_lease, "old instance");
+        let old = completed(&mut client, a_query);
+        property_reply(&mut peer, b_query, &b_lease, "new instance");
+        let new = completed(&mut client, b_query);
+        assert!(client.accept(&a, a_query, &old));
+        assert!(client.accept(&b, b_query, &new));
+        let ViewReply::Properties(ref old_properties) = old else {
+            panic!("missing old properties")
+        };
+        assert_eq!(
+            old_properties.data.properties[0],
+            crate::response::Property::Name("old instance".into())
+        );
+        let status = client
+            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
+            .unwrap();
+        assert_eq!(receive(&mut peer).0, status.0);
+        client.promote_view(&b).unwrap();
+        assert_eq!(client.display, Some(b));
+        assert!(client.view_is_valid(&b));
+        assert!(!client.accept(&a, a_query, &old));
+        assert!(client.cached(a_query).is_none());
+        assert!(client.cached(b_query).is_some());
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 7);
+        let error = client
+            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "client lease limit reached");
+        assert!(client.shared.queue.lock().unwrap().commands.is_empty());
+        let before = client.retained_bytes();
+        client.release_completed(a_query);
+        assert_eq!(client.retained_bytes(), before);
+        respond(
+            &mut peer,
+            status.0,
+            &crate::response::SessionStatus::query_only(key().session, Some(b.key)),
+        );
+        let ViewReply::Status(status) = completed(&mut client, status) else {
+            panic!("missing independent status")
+        };
+        assert_eq!(status.key, Some(b.key));
+        respond(&mut peer, release, &());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.shared.signals[0].incarnation.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let c_lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(9),
+                ..a_lease
+            },
+        );
+        let c = client.stage_view(c_lease).unwrap();
+        assert_eq!(c.key, a.key);
+        assert_ne!(c.generation, a.generation);
+        assert!(!client.accept(&c, a_query, &old));
+        assert!(client.view_is_valid(&b));
+        client.abandon_view(&c).unwrap();
+        assert!(client.view_is_valid(&b));
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 9);
+        respond(&mut peer, release, &());
+        let ViewReply::Properties(ref new_properties) = new else {
+            panic!("missing new properties")
+        };
+        assert_eq!(new_properties.key, b.key);
+        assert_eq!(
+            new_properties.data.properties[0],
+            crate::response::Property::Name("new instance".into())
+        );
+        drop(old);
+        drop(new);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one gated socket sequence reconciles retained renewal, reuse and ordinary capacity"
+    )]
+    fn retired_renewal_keeps_credit_and_allows_only_admitted_other_owner_work() {
+        for capacity in [1, 4] {
+            let (mut client, mut peer, done) = start(Limits {
+                lease_per_client: 2,
+                requests_per_client: capacity,
+                refresh_ms: 1,
+                query_soft_deadline_ms: 200,
+                lease_idle_ms: 2000,
+                lease_renew_ms: 1000,
+                ..Limits::default()
+            });
+            handshake(&mut client, &mut peer);
+            let a_lease = acquired(
+                &mut client,
+                &mut peer,
+                Lease {
+                    lease: LeaseId(7),
+                    key: key(),
+                    idle_ms: 2000,
+                },
+            );
+            let a = client.begin_view(a_lease.clone());
+            let b_lease = acquired(
+                &mut client,
+                &mut peer,
+                Lease {
+                    lease: LeaseId(8),
+                    key: ViewKey {
+                        epoch: key().epoch + 1,
+                        ..key()
+                    },
+                    idle_ms: 2000,
+                },
+            );
+            let b = client.stage_view(b_lease.clone()).unwrap();
+            let command = if capacity > 1 {
+                let id = client
+                    .submit(&Request::CommandRequest(crate::request::CommandRequest {
+                        expected: key(),
+                        registry_id: "db.stats".into(),
+                        params: serde_json::json!({}),
+                        knob_overrides: BTreeMap::new(),
+                    }))
+                    .unwrap();
+                assert_eq!(receive(&mut peer).0, id.0);
+                Some(id)
+            } else {
+                None
+            };
+            client.shared.leases.lock().unwrap().records[0]
+                .as_mut()
+                .unwrap()
+                .next_renew = Instant::now();
+            let (a_renew, wire) = receive(&mut peer);
+            assert_eq!(wire["method"], "renew_lease");
+            assert_eq!(wire["params"]["lease"], 7);
+            client.shared.leases.lock().unwrap().records[1]
+                .as_mut()
+                .unwrap()
+                .next_renew = Instant::now();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while client.shared.live_renewal.load(Ordering::Acquire)
+                == client.lease_records[0].as_ref().unwrap().acquisition
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(!client.view_is_valid(&a));
+            assert!(client.shared.internal_ordinary.load(Ordering::Acquire) >= 1);
+            assert!(
+                client.shared.leases.lock().unwrap().records[0]
+                    .as_ref()
+                    .unwrap()
+                    .renewal_pending
+            );
+            let retained = client.retained_bytes();
+            if capacity == 1 {
+                assert_eq!(client.shared.internal_ordinary.load(Ordering::Acquire), 1);
+                client.shared.leases.lock().unwrap().records[1]
+                    .as_mut()
+                    .unwrap()
+                    .deadline = Instant::now();
+                while client.view_is_valid(&b) {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                let error = client
+                    .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
+                    .unwrap_err();
+                assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+                assert_eq!(error.message, "client in-flight request limit reached");
+                assert!(!client.closed);
+                assert!(!client.shared.stop.load(Ordering::Acquire));
+                assert_eq!(client.retained_bytes(), retained);
+                respond(&mut peer, a_renew, &());
+                for lease in [7, 8] {
+                    let (release, wire) = receive(&mut peer);
+                    assert_eq!(wire["method"], "release_lease");
+                    assert_eq!(wire["params"]["lease"], lease);
+                    respond(&mut peer, release, &());
+                }
+                while client.shared.internal_ordinary.load(Ordering::Acquire) != 0 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                let status = client
+                    .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
+                    .unwrap();
+                assert_eq!(receive(&mut peer).0, status.0);
+                respond(
+                    &mut peer,
+                    status.0,
+                    &crate::response::SessionStatus::query_only(key().session, Some(b.key)),
+                );
+                let ViewReply::Status(status) = completed(&mut client, status) else {
+                    panic!("lost independent session transport")
+                };
+                assert_eq!(status.key, Some(b.key));
+            } else {
+                let (release_a, wire) = receive(&mut peer);
+                assert_eq!(wire["method"], "release_lease");
+                assert_eq!(wire["params"]["lease"], 7);
+                respond(&mut peer, release_a, &());
+                let (b_renew, wire) = receive(&mut peer);
+                assert_eq!(wire["method"], "renew_lease");
+                assert_eq!(wire["params"]["lease"], 8);
+                while client.shared.signals[0].incarnation.load(Ordering::Acquire) != 0 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert_eq!(client.shared.internal_ordinary.load(Ordering::Acquire), 2);
+                let live_b = client.shared.live_renewal.load(Ordering::Acquire);
+                assert_eq!(
+                    live_b,
+                    client.lease_records[1].as_ref().unwrap().acquisition
+                );
+                client.promote_view(&b).unwrap();
+                let c_lease = acquired(
+                    &mut client,
+                    &mut peer,
+                    Lease {
+                        lease: LeaseId(9),
+                        ..a_lease
+                    },
+                );
+                let c = client.stage_view(c_lease).unwrap();
+                let c_deadline = client.shared.leases.lock().unwrap().records[0]
+                    .as_ref()
+                    .unwrap()
+                    .deadline;
+                respond(&mut peer, a_renew, &());
+                while client.shared.internal_ordinary.load(Ordering::Acquire) != 1 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    client.shared.live_renewal.load(Ordering::Acquire),
+                    live_b,
+                    "old A terminal cleared B renewal scheduling"
+                );
+                assert_eq!(
+                    client.shared.leases.lock().unwrap().records[0]
+                        .as_ref()
+                        .unwrap()
+                        .deadline,
+                    c_deadline
+                );
+                assert!(client.view_is_valid(&c));
+                assert!(client.view_is_valid(&b));
+                assert!(!client.view_is_valid(&a));
+                let command = command.unwrap();
+                respond(
+                    &mut peer,
+                    command.0,
+                    &serde_json::json!({"key":b.key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[]}}}),
+                );
+                let ViewReply::Command(terminal) = completed(&mut client, command) else {
+                    panic!("lost held engine terminal")
+                };
+                assert_eq!(terminal.key, Some(b.key));
+                let crate::response::CommandReportAvailability::Available { data } =
+                    terminal.decode_report().unwrap()
+                else {
+                    panic!("missing admitted raw report")
+                };
+                assert_eq!(data.output["modules"], 17);
+                respond(&mut peer, b_renew, &());
+                client.abandon_view(&c).unwrap();
+                let (release, wire) = receive(&mut peer);
+                assert_eq!(wire["method"], "release_lease");
+                assert_eq!(wire["params"]["lease"], 9);
+                respond(&mut peer, release, &());
+            }
+            drop(client);
+            assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        }
+    }
+    #[test]
+    fn cancelled_completed_acquisition_retires_its_undisclosed_owner() {
+        let (mut client, mut peer, done) = start(Limits {
+            lease_per_client: 2,
+            refresh_ms: 1,
+            ..Limits::default()
+        });
+        handshake(&mut client, &mut peer);
+        let id = client
+            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .unwrap();
+        assert_eq!(receive(&mut peer).0, id.0);
+        respond(
+            &mut peer,
+            id.0,
+            &Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60000,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !client
+            .shared
+            .leases
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .flatten()
+            .any(|record| record.role == LeaseRole::Held)
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        client.cancel(id);
+        assert!(client.poll().is_empty());
+        let (release, wire) = receive(&mut peer);
+        assert_eq!(wire["method"], "release_lease");
+        assert_eq!(wire["params"]["lease"], 7);
+        assert_eq!(wire["params"]["key"], serde_json::to_value(key()).unwrap());
+        respond(&mut peer, release, &());
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -1425,11 +3182,16 @@ mod worker_tests {
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
-        let display = client.begin_view(Lease {
-            lease: LeaseId(1),
-            key: key(),
-            idle_ms: 60000,
-        });
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(1),
+                key: key(),
+                idle_ms: 60000,
+            },
+        );
+        let display = client.begin_view(lease);
         let baseline = client.retained_bytes();
         let net = ObjectId {
             kind: ObjectKind::Net,
@@ -1630,7 +3392,12 @@ mod worker_tests {
             matches!(done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "display lifetime ended the healthy transport"
         );
-        assert!(!client.lease_valid(), "display expiry must remain explicit");
+        assert!(
+            !client
+                .display
+                .is_some_and(|view| client.view_is_valid(&view)),
+            "display expiry must remain explicit"
+        );
         peer.set_nonblocking(true).unwrap();
         let mut byte = [0];
         assert_eq!(
@@ -1673,7 +3440,9 @@ mod worker_tests {
             crate::response::CommandRecovery::NotNeeded
         );
         assert!(
-            !client.lease_valid(),
+            !client
+                .display
+                .is_some_and(|view| client.view_is_valid(&view)),
             "late renewal revived the expired display"
         );
         let error = client
@@ -1701,10 +3470,10 @@ mod worker_tests {
         });
         handshake(&mut client, &mut peer);
         let first = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
             .unwrap();
         let second = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
             .unwrap();
         assert_eq!(receive(&mut peer).0, first.0);
         assert_eq!(receive(&mut peer).0, second.0);
@@ -1728,11 +3497,16 @@ mod worker_tests {
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
-        client.begin_view(Lease {
-            lease: LeaseId(1),
-            key: key(),
-            idle_ms: 60000,
-        });
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(1),
+                key: key(),
+                idle_ms: 60000,
+            },
+        );
+        client.begin_view(lease);
         let mut text = String::new();
         for _ in 0..4000 {
             text.push('x');
@@ -1745,10 +3519,12 @@ mod worker_tests {
             text,
         });
         let start = Instant::now();
+        let mut first = None;
         for _ in 0..8 {
-            client.submit(&query).unwrap();
+            let request = client.submit(&query).unwrap();
+            first.get_or_insert(request);
         }
-        client.cancel(RequestId(2));
+        client.cancel(first.unwrap());
         assert!(start.elapsed() < Duration::from_millis(50));
         let start = Instant::now();
         drop(client);
@@ -1794,17 +3570,14 @@ mod worker_tests {
         assert!(renew_id > id.0);
         assert_eq!(request["method"], "renew_lease");
         assert_eq!(request["params"]["lease"], 7);
+        let old = fixture_deadline(&client);
         respond(&mut peer, renew_id, &());
-        let old = client.shared.renewed_until.load(Ordering::Acquire);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while client.shared.renewed_until.load(Ordering::Acquire) <= old {
+        while fixture_deadline(&client) <= old {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        client.display.as_mut().unwrap().1 = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .unwrap();
-        assert!(client.lease_valid());
+        assert!(client.view_is_valid(client.display.as_ref().unwrap()));
         let request = Request::PropertiesQuery(PropertiesQuery {
             lease: LeaseId(7),
             key: key(),
@@ -1833,8 +3606,7 @@ mod worker_tests {
             .submit(&Request::AcquireLatest(AcquireLatest {}))
             .unwrap();
         assert_eq!(receive(&mut peer).0, id.0);
-        let request_observed_ms =
-            u64::try_from(client.shared.started.elapsed().as_millis()).unwrap();
+        let request_observed = Instant::now();
         std::thread::sleep(Duration::from_millis(60));
         respond(
             &mut peer,
@@ -1852,7 +3624,7 @@ mod worker_tests {
             std::thread::yield_now();
         }
         assert!(
-            client.shared.renewed_until.load(Ordering::Acquire) <= request_observed_ms + 100,
+            fixture_deadline(&client) <= request_observed + Duration::from_millis(100),
             "reply latency extended the server idle duration"
         );
         drop(client);
@@ -1975,7 +3747,7 @@ mod worker_tests {
             key: key(),
             idle_ms: 500,
         });
-        let old_until = client.shared.renewed_until.load(Ordering::Acquire);
+        let old_until = fixture_deadline(&client);
         for kind in [ErrorKind::Busy, ErrorKind::ResourceExhausted] {
             let (renew, request) = receive(&mut peer);
             assert_eq!(request["method"], "renew_lease");
@@ -2009,11 +3781,11 @@ mod worker_tests {
         assert_eq!(request["method"], "renew_lease");
         respond(&mut peer, renew, &());
         let deadline = Instant::now() + Duration::from_secs(2);
-        while client.shared.renewed_until.load(Ordering::Acquire) <= old_until {
+        while fixture_deadline(&client) <= old_until {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        assert!(client.lease_valid());
+        assert!(client.view_is_valid(client.display.as_ref().unwrap()));
         let errors = client.poll();
         let mut kinds = Vec::new();
         for event in errors {

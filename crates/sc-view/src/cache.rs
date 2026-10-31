@@ -163,6 +163,15 @@ impl ReplyCache {
     pub fn clear(&mut self) {
         self.entries = VecDeque::new();
     }
+    pub fn remove_generation(&mut self, connection: u64, generation: u64) {
+        self.entries.retain(|(_, reply)| {
+            let stamp = reply.stamp();
+            stamp.connection != connection || stamp.generation != generation
+        });
+        if self.entries.is_empty() {
+            self.entries = VecDeque::new();
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use super::{
-    ClientEvent, Command as ClientCommand, LocalTarget, Shared, ViewReply,
+    ClientEvent, Command as ClientCommand, LeaseIdentity, LeaseLedger, LeaseRecord, LeaseRole,
+    LocalTarget, RequestScope, Shared, ViewReply,
     decode::{Expectation, ResponseDecoder},
     terminal_error,
 };
@@ -9,8 +10,7 @@ use crate::{
     error::{ErrorKind, ViewError},
     frame::{Frame, FrameKind, encode_frame},
     limits::Limits,
-    request::{CancelQuery, Hello, RenewLease, Request, Version},
-    response::Lease,
+    request::{CancelQuery, Hello, ReleaseLease, RenewLease, Request, Version},
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -143,32 +143,196 @@ struct Flight {
     audience: Audience,
     control: bool,
     deadline_kind: DeadlineKind,
-    renew: Option<Lease>,
-    release: bool,
+    operation: LeaseOperation,
     key: Option<crate::ViewKey>,
+    scope: RequestScope,
+}
+enum LeaseOperation {
+    None,
+    Renew,
+    Release,
 }
 impl Flight {
     fn internal(&self) -> bool {
         matches!(self.audience, Audience::Worker)
     }
+    fn renewing(&self) -> bool {
+        matches!(self.operation, LeaseOperation::Renew)
+    }
+    fn releasing(&self) -> bool {
+        matches!(self.operation, LeaseOperation::Release)
+    }
 }
-fn expire_display(
-    lease: &mut Option<(Lease, Instant)>,
-    active: &mut BTreeMap<RequestId, Flight>,
-    shared: &Shared,
-) {
-    if let Some((expired, _)) = lease.take() {
-        shared
-            .expired_lease
-            .store(expired.lease.0, Ordering::Release);
-        for flight in active.values_mut() {
-            if matches!(flight.deadline_kind, DeadlineKind::Display) {
-                if flight.renew.is_some() {
-                    flight.deadline_kind = DeadlineKind::Retired;
-                    flight.cancel_sent = true;
-                } else {
-                    flight.cancelled.store(true, Ordering::Release);
-                }
+pub(super) const fn flight_bytes() -> usize {
+    std::mem::size_of::<Flight>()
+}
+fn next_lease_action(
+    ledger: &LeaseLedger,
+    live_renewal: bool,
+    at: Instant,
+) -> Option<(LeaseIdentity, bool)> {
+    let release = ledger
+        .records
+        .iter()
+        .flatten()
+        .find(|record| {
+            record.lease.is_some()
+                && (record.role == LeaseRole::Retiring || !record.valid)
+                && !record.release_pending
+                && at >= record.next_release
+        })
+        .and_then(LeaseRecord::identity)
+        .map(|target| (target, false));
+    release.or_else(|| {
+        if live_renewal {
+            return None;
+        }
+        ledger
+            .records
+            .iter()
+            .flatten()
+            .filter(|record| {
+                record.valid
+                    && !record.release_pending
+                    && !record.renewal_pending
+                    && at >= record.next_renew
+                    && at < record.deadline
+            })
+            .min_by_key(|record| record.deadline)
+            .and_then(LeaseRecord::identity)
+            .map(|target| (target, true))
+    })
+}
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "explicit-now fixed lease decision fixture"
+)]
+mod lease_decision_tests {
+    use super::*;
+    #[test]
+    fn expired_record_retires_new_correlation_without_refunding_ordinary_credit() {
+        let at = Instant::now();
+        let key = crate::ViewKey {
+            session: crate::SessionId([1; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 0,
+            revision: 0,
+        };
+        let mut record = super::super::fixture_record(crate::response::Lease {
+            lease: crate::LeaseId(7),
+            key,
+            idle_ms: 2000,
+        });
+        record.valid = false;
+        let target = record.identity().unwrap();
+        let budget = Budget::new(4096);
+        let mut active = BTreeMap::from([(
+            RequestId(9),
+            Flight {
+                cancelled: Arc::new(AtomicBool::new(false)),
+                cancel_sent: false,
+                deadline: at,
+                started: at,
+                credit: Arc::new(budget.reserve(256).unwrap()),
+                audience: Audience::Worker,
+                control: false,
+                deadline_kind: DeadlineKind::Display,
+                operation: LeaseOperation::Renew,
+                key: Some(key),
+                scope: RequestScope::Lease(target),
+            },
+        )]);
+        expire_record(&mut record, &mut active);
+        let retained = active.get(&RequestId(9)).unwrap();
+        assert!(matches!(retained.deadline_kind, DeadlineKind::Retired));
+        assert!(matches!(retained.scope, RequestScope::Lease(identity) if identity == target));
+        assert_eq!(retained.key, Some(key));
+        assert_eq!(budget.used(), 256);
+        active.clear();
+        assert_eq!(budget.used(), 0);
+    }
+    #[test]
+    fn earliest_deadline_and_stable_slot_order_respect_retained_renewals() {
+        let at = Instant::now();
+        let key = crate::ViewKey {
+            session: crate::SessionId([1; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 0,
+            revision: 0,
+        };
+        let mut a = super::super::fixture_record(crate::response::Lease {
+            lease: crate::LeaseId(7),
+            key,
+            idle_ms: 2000,
+        });
+        let mut b = super::super::fixture_record(crate::response::Lease {
+            lease: crate::LeaseId(8),
+            key,
+            idle_ms: 2000,
+        });
+        a.next_renew = at;
+        b.next_renew = at;
+        a.deadline = at + Duration::from_secs(2);
+        b.deadline = at + Duration::from_secs(1);
+        let mut ledger = LeaseLedger {
+            records: [Some(a), Some(b)],
+        };
+        assert_eq!(
+            next_lease_action(&ledger, false, at).unwrap().0.lease,
+            crate::LeaseId(8)
+        );
+        ledger.records[0].as_mut().unwrap().deadline = at + Duration::from_secs(1);
+        assert_eq!(
+            next_lease_action(&ledger, false, at).unwrap().0.lease,
+            crate::LeaseId(7)
+        );
+        assert!(next_lease_action(&ledger, true, at).is_none());
+        ledger.records[0].as_mut().unwrap().renewal_pending = true;
+        assert_eq!(
+            next_lease_action(&ledger, false, at).unwrap().0.lease,
+            crate::LeaseId(8)
+        );
+        ledger.records[0].as_mut().unwrap().renewal_pending = false;
+        ledger.records[0].as_mut().unwrap().role = LeaseRole::Retiring;
+        ledger.records[0].as_mut().unwrap().next_release = at + Duration::from_secs(1);
+        assert_eq!(
+            next_lease_action(&ledger, false, at).unwrap(),
+            (
+                ledger.records[0].as_ref().unwrap().identity().unwrap(),
+                true
+            )
+        );
+        assert_eq!(
+            next_lease_action(&ledger, false, at + Duration::from_secs(1)).unwrap(),
+            (
+                ledger.records[0].as_ref().unwrap().identity().unwrap(),
+                false
+            )
+        );
+    }
+}
+fn expire_record(record: &mut LeaseRecord, active: &mut BTreeMap<RequestId, Flight>) {
+    record.valid = false;
+    if let Some(target) = record.identity() {
+        retire_lease(target, active);
+    }
+}
+fn retire_lease(target: LeaseIdentity, active: &mut BTreeMap<RequestId, Flight>) {
+    for flight in active.values_mut() {
+        let matches = match flight.scope {
+            RequestScope::Display(view) => target.lease == view.lease && target.key == view.key,
+            RequestScope::Lease(scope) => target == scope,
+            _ => false,
+        };
+        if matches && !flight.releasing() {
+            if flight.renewing() {
+                flight.deadline_kind = DeadlineKind::Retired;
+                flight.cancel_sent = true;
+            } else {
+                flight.cancelled.store(true, Ordering::Release);
             }
         }
     }
@@ -272,29 +436,44 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
     enqueue(
         hello_command,
         false,
-        None,
+        false,
         &limits,
         &mut decoder,
         &mut active,
         &mut writes,
     )?;
     let mut ready = false;
-    let mut lease: Option<(Lease, Instant)> = None;
     let mut staged = VecDeque::<ClientEvent>::new();
     let mut bytes = [0; 8192];
     while !shared.stop.load(Ordering::Acquire) {
         let at = Instant::now();
-        let expired = lease.is_some()
-            && shared.started.elapsed().as_millis()
-                >= u128::from(shared.renewed_until.load(Ordering::Acquire));
-        let renewal_timeout = active.values().any(|flight| {
-            flight.internal()
-                && flight.renew.is_some()
-                && !matches!(flight.deadline_kind, DeadlineKind::Retired)
-                && at >= flight.deadline
-        });
-        if expired || renewal_timeout {
-            expire_display(&mut lease, &mut active, shared);
+        {
+            let mut ledger = shared
+                .leases
+                .lock()
+                .map_err(|_| unavailable("client lease state poisoned"))?;
+            for (slot, record) in ledger.records.iter_mut().enumerate() {
+                let Some(record) = record else {
+                    continue;
+                };
+                if shared.signals[slot].retire.load(Ordering::Acquire) == record.acquisition
+                    || (record.role == LeaseRole::Held
+                        && record.acquisition_cancelled.load(Ordering::Acquire))
+                {
+                    record.role = LeaseRole::Retiring;
+                }
+                let renewal_timeout = active.values().any(|flight| flight.renewing() && !matches!(flight.deadline_kind, DeadlineKind::Retired) && matches!(flight.scope, RequestScope::Lease(target) if Some(target) == record.identity()) && at >= flight.deadline);
+                if at >= record.deadline || renewal_timeout {
+                    expire_record(record, &mut active);
+                    let _ = shared.live_renewal.compare_exchange(
+                        record.acquisition,
+                        0,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                shared.signals[slot].publish(record, shared.started);
+            }
         }
         if !ready && active.values().any(|flight| at >= flight.deadline) {
             return Err(ViewError::new(
@@ -331,7 +510,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                 enqueue(
                     command,
                     false,
-                    None,
+                    false,
                     &limits,
                     &mut decoder,
                     &mut active,
@@ -345,28 +524,39 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                     .find(|(_, f)| {
                         !control_busy
                             && !f.control
+                            && !f.renewing()
+                            && !f.releasing()
+                            && !matches!(f.scope, RequestScope::Acquire(_))
                             && !f.cancel_sent
                             && (f.cancelled.load(Ordering::Acquire)
                                 || (f.deadline_kind.soft() && Instant::now() >= f.deadline))
                     })
                     .map(|(id, _)| *id);
-                let renewal = if cancel.is_none()
-                    && !shared.renewal_active.load(Ordering::Acquire)
+                let action = if cancel.is_none()
                     && (active.values().filter(|f| !f.control).count() as u64)
                         < limits.requests_per_client
                 {
-                    lease
-                        .as_ref()
-                        .filter(|(_, next)| Instant::now() >= *next)
-                        .map(|(lease, _)| lease.clone())
+                    let ledger = shared
+                        .leases
+                        .lock()
+                        .map_err(|_| unavailable("client lease state poisoned"))?;
+                    next_lease_action(
+                        &ledger,
+                        shared.live_renewal.load(Ordering::Acquire) != 0
+                            || active.values().any(|flight| {
+                                flight.renewing()
+                                    && !matches!(flight.deadline_kind, DeadlineKind::Retired)
+                            }),
+                        at,
+                    )
                 } else {
                     None
                 };
-                if (cancel.is_some() || renewal.is_some())
+                if (cancel.is_some() || action.is_some())
                     && let Ok(mut queue) = shared.queue.try_lock()
                     && queue.commands.is_empty()
                 {
-                    let funding = if renewal.is_some() {
+                    let funding = if action.is_some() {
                         budget.partition(control_bytes)
                     } else {
                         Ok(control_budget.clone())
@@ -382,15 +572,22 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                                 } else {
                                     Request::CancelQuery(CancelQuery { request: target })
                                 }
-                            } else if let Some(lease) = &renewal {
-                                Request::RenewLease(RenewLease {
-                                    lease: lease.lease,
-                                    key: lease.key,
-                                })
+                            } else if let Some((target, renewal)) = action {
+                                if renewal {
+                                    Request::RenewLease(RenewLease {
+                                        lease: target.lease,
+                                        key: target.key,
+                                    })
+                                } else {
+                                    Request::ReleaseLease(ReleaseLease {
+                                        lease: target.lease,
+                                        key: target.key,
+                                    })
+                                }
                             } else {
                                 return Err(unavailable("missing internal request"));
                             };
-                            let command =
+                            let mut command =
                                 internal_command(id, &request, connection, &limits, &funding)?;
                             queue.next = queue
                                 .next
@@ -401,13 +598,29 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                             {
                                 f.cancel_sent = true;
                             }
-                            if renewal.is_some() {
-                                shared.renewal_active.store(true, Ordering::Release);
+                            if let Some((target, renewal)) = action {
+                                command.scope = RequestScope::Lease(target);
+                                if let Some(record) = shared
+                                    .leases
+                                    .lock()
+                                    .map_err(|_| unavailable("client lease state poisoned"))?
+                                    .target_mut(target)
+                                {
+                                    if renewal {
+                                        record.renewal_pending = true;
+                                        shared
+                                            .live_renewal
+                                            .store(target.acquisition, Ordering::Release);
+                                    } else {
+                                        record.release_pending = true;
+                                    }
+                                }
+                                shared.internal_ordinary.fetch_add(1, Ordering::AcqRel);
                             }
                             enqueue(
                                 command,
                                 true,
-                                renewal,
+                                action.is_some_and(|(_, renewal)| renewal),
                                 &limits,
                                 &mut decoder,
                                 &mut active,
@@ -415,7 +628,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                             )?;
                         }
                         Err(error)
-                            if renewal.is_some() && error.kind == ErrorKind::ResourceExhausted => {}
+                            if action.is_some() && error.kind == ErrorKind::ResourceExhausted => {}
                         Err(error) => return Err(error),
                     }
                 }
@@ -483,10 +696,182 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                 }
                 Ok(n) => {
                     for (id, mut reply) in decoder.feed(&bytes[..n])? {
-                        let flight = active
+                        let mut flight = active
                             .remove(&id)
                             .ok_or_else(|| unavailable("completed request was not active"))?;
-                        if flight.deadline_kind.soft()
+                        let completed_at = Instant::now();
+                        {
+                            let mut ledger = shared
+                                .leases
+                                .lock()
+                                .map_err(|_| unavailable("client lease state poisoned"))?;
+                            if let RequestScope::Acquire(acquisition) = flight.scope {
+                                for slot in &mut ledger.records {
+                                    if slot
+                                        .as_ref()
+                                        .is_some_and(|record| record.acquisition == acquisition)
+                                    {
+                                        if let Ok(ViewReply::Lease(value)) = &reply {
+                                            let deadline = flight
+                                                .started
+                                                .checked_add(Duration::from_millis(value.idle_ms))
+                                                .ok_or_else(|| {
+                                                    unavailable("lease deadline overflow")
+                                                })?;
+                                            let valid = completed_at < deadline
+                                                && completed_at < flight.deadline
+                                                && !flight.cancelled.load(Ordering::Acquire);
+                                            *slot = Some(LeaseRecord {
+                                                acquisition,
+                                                lease: Some((**value).clone()),
+                                                role: if valid {
+                                                    LeaseRole::Held
+                                                } else {
+                                                    LeaseRole::Retiring
+                                                },
+                                                valid,
+                                                deadline,
+                                                next_renew: flight.started
+                                                    + Duration::from_millis(limits.lease_renew_ms),
+                                                next_release: completed_at,
+                                                release_pending: false,
+                                                renewal_pending: false,
+                                                acquisition_cancelled: flight.cancelled.clone(),
+                                            });
+                                        } else {
+                                            *slot = None;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let RequestScope::Lease(target) = flight.scope {
+                                if flight.renewing() && completed_at >= flight.deadline {
+                                    if let Some(record) = ledger.target_mut(target) {
+                                        expire_record(record, &mut active);
+                                    }
+                                    flight.deadline_kind = DeadlineKind::Retired;
+                                }
+                                if flight.renewing() {
+                                    let _ = shared.live_renewal.compare_exchange(
+                                        target.acquisition,
+                                        0,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    );
+                                }
+                                let remote_absent = reply
+                                    .as_ref()
+                                    .is_err_and(|error| error.kind == ErrorKind::LeaseExpired);
+                                if (flight.releasing() && reply.is_ok()) || remote_absent {
+                                    retire_lease(target, &mut active);
+                                    let _ = shared.live_renewal.compare_exchange(
+                                        target.acquisition,
+                                        0,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    );
+                                    ledger.remove(target);
+                                } else if let Some(record) = ledger.target_mut(target) {
+                                    if flight.renewing() {
+                                        record.renewal_pending = false;
+                                    }
+                                    if flight.renewing()
+                                        && !matches!(flight.deadline_kind, DeadlineKind::Retired)
+                                        && record.valid
+                                    {
+                                        match &reply {
+                                            Ok(ViewReply::Unit(_)) => {
+                                                if let Some(lease) = &record.lease {
+                                                    record.deadline = flight
+                                                        .started
+                                                        .checked_add(Duration::from_millis(
+                                                            lease.idle_ms,
+                                                        ))
+                                                        .ok_or_else(|| {
+                                                            unavailable("lease deadline overflow")
+                                                        })?;
+                                                    record.next_renew = flight.started
+                                                        + Duration::from_millis(
+                                                            limits.lease_renew_ms,
+                                                        );
+                                                }
+                                            }
+                                            Err(error)
+                                                if matches!(
+                                                    error.kind,
+                                                    ErrorKind::Busy | ErrorKind::ResourceExhausted
+                                                ) =>
+                                            {
+                                                let retry = error
+                                                    .retry
+                                                    .as_ref()
+                                                    .and_then(|retry| retry.after_ms)
+                                                    .unwrap_or(
+                                                        limits
+                                                            .refresh_ms
+                                                            .min(limits.lease_renew_ms),
+                                                    );
+                                                record.next_renew =
+                                                    completed_at + Duration::from_millis(retry);
+                                            }
+                                            Err(_) => record.valid = false,
+                                            _ => (),
+                                        }
+                                    }
+                                    if flight.releasing() {
+                                        record.release_pending = false;
+                                        let retry = reply
+                                            .as_ref()
+                                            .err()
+                                            .and_then(|error| error.retry.as_ref())
+                                            .and_then(|retry| retry.after_ms)
+                                            .unwrap_or(
+                                                limits.refresh_ms.min(limits.lease_renew_ms),
+                                            );
+                                        record.next_release =
+                                            completed_at + Duration::from_millis(retry);
+                                    }
+                                }
+                            }
+                            if reply
+                                .as_ref()
+                                .is_err_and(|error| error.kind == ErrorKind::LeaseExpired)
+                                && let RequestScope::Display(view) = flight.scope
+                                && let Some(target) = ledger
+                                    .records
+                                    .iter()
+                                    .flatten()
+                                    .find(|record| {
+                                        record.lease.as_ref().is_some_and(|lease| {
+                                            lease.lease == view.lease && lease.key == view.key
+                                        })
+                                    })
+                                    .and_then(LeaseRecord::identity)
+                            {
+                                retire_lease(target, &mut active);
+                                let _ = shared.live_renewal.compare_exchange(
+                                    target.acquisition,
+                                    0,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                );
+                                ledger.remove(target);
+                            }
+                            for (slot, record) in ledger.records.iter().enumerate() {
+                                if let Some(record) = record {
+                                    shared.signals[slot].publish(record, shared.started);
+                                } else {
+                                    shared.signals[slot].incarnation.store(0, Ordering::Release);
+                                }
+                            }
+                        }
+                        if flight.internal() && !flight.control && ready {
+                            shared.internal_ordinary.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        if (flight.deadline_kind.soft()
+                            || (matches!(flight.deadline_kind, DeadlineKind::Retired)
+                                && !flight.internal()))
                             && reply.is_ok()
                             && Instant::now() >= flight.deadline
                         {
@@ -511,78 +896,8 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                             limits.negotiate(&hello.limits)?;
                             ready = true;
                         }
-                        if let Ok(ViewReply::Lease(value)) = &reply {
-                            shared.expired_lease.store(0, Ordering::Release);
-                            shared.renewed_until.store(
-                                u64::try_from(
-                                    flight
-                                        .started
-                                        .saturating_duration_since(shared.started)
-                                        .as_millis(),
-                                )
-                                .unwrap_or(u64::MAX)
-                                .saturating_add(value.idle_ms),
-                                Ordering::Release,
-                            );
-                            shared.renewed_lease.store(value.lease.0, Ordering::Release);
-                            lease = Some((
-                                (**value).clone(),
-                                flight.started + Duration::from_millis(limits.lease_renew_ms),
-                            ));
-                        }
-                        if let Some(renewed) = flight.renew {
-                            shared.renewal_active.store(false, Ordering::Release);
-                            match &reply {
-                                _ if matches!(flight.deadline_kind, DeadlineKind::Retired) => (),
-                                Ok(ViewReply::Unit(_)) => {
-                                    shared.renewed_until.store(
-                                        u64::try_from(
-                                            flight
-                                                .started
-                                                .saturating_duration_since(shared.started)
-                                                .as_millis(),
-                                        )
-                                        .unwrap_or(u64::MAX)
-                                        .saturating_add(renewed.idle_ms),
-                                        Ordering::Release,
-                                    );
-                                    shared
-                                        .renewed_lease
-                                        .store(renewed.lease.0, Ordering::Release);
-                                    lease = Some((
-                                        renewed,
-                                        flight.started
-                                            + Duration::from_millis(limits.lease_renew_ms),
-                                    ));
-                                }
-                                Err(error)
-                                    if matches!(
-                                        error.kind,
-                                        ErrorKind::Busy | ErrorKind::ResourceExhausted
-                                    ) =>
-                                {
-                                    let retry =
-                                        error.retry.as_ref().and_then(|r| r.after_ms).unwrap_or(
-                                            limits.refresh_ms.min(limits.lease_renew_ms),
-                                        );
-                                    lease = Some((
-                                        renewed,
-                                        Instant::now() + Duration::from_millis(retry),
-                                    ));
-                                }
-                                Err(_) => {
-                                    shared.renewed_lease.store(0, Ordering::Release);
-                                    lease = None;
-                                }
-                                _ => (),
-                            }
-                        }
-                        if flight.release && reply.is_ok() {
-                            lease = None;
-                            shared.renewed_lease.store(0, Ordering::Release);
-                            shared.renewed_until.store(0, Ordering::Release);
-                        }
-                        if !matches!(flight.deadline_kind, DeadlineKind::Retired)
+                        if (!matches!(flight.deadline_kind, DeadlineKind::Retired)
+                            || !flight.internal())
                             && (matches!(flight.audience, Audience::Caller) || reply.is_err())
                         {
                             staged.push_back(ClientEvent::Response { request: id, reply });
@@ -603,7 +918,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
 fn enqueue(
     command: ClientCommand,
     internal: bool,
-    renew: Option<Lease>,
+    renew: bool,
     limits: &Limits,
     decoder: &mut ResponseDecoder,
     active: &mut BTreeMap<RequestId, Flight>,
@@ -613,6 +928,7 @@ fn enqueue(
     // Error paths destroy moved wire backing before its admission guard.
     let bytes = command.wire;
     let release = matches!(command.expectation, Expectation::ReleaseLease(_));
+    let renew = renew || matches!(command.expectation, Expectation::RenewLease(_));
     let control = matches!(
         command.expectation,
         Expectation::CancelQuery | Expectation::CancelCommand
@@ -620,10 +936,10 @@ fn enqueue(
     let engine_command = matches!(command.expectation, Expectation::CommandRequest(_));
     let deadline_kind = if engine_command {
         DeadlineKind::Engine
-    } else if command.expectation.key().is_some()
-        && !matches!(
-            command.expectation,
-            Expectation::Undo(_) | Expectation::Redo(_)
+    } else if !release
+        && matches!(
+            command.scope,
+            RequestScope::Display(_) | RequestScope::Lease(_)
         )
     {
         DeadlineKind::Display
@@ -637,7 +953,7 @@ fn enqueue(
         command.stamp,
         command.response_budget,
     )?;
-    let started = Instant::now();
+    let started = command.started;
     active.insert(
         command.id,
         Flight {
@@ -653,9 +969,15 @@ fn enqueue(
             },
             control,
             deadline_kind,
-            renew,
-            release,
+            operation: if renew {
+                LeaseOperation::Renew
+            } else if release {
+                LeaseOperation::Release
+            } else {
+                LeaseOperation::None
+            },
             key,
+            scope: command.scope,
         },
     );
     writes.push_back(Output {
@@ -686,6 +1008,8 @@ fn internal_command(
         },
         cancelled: Arc::new(AtomicBool::new(false)),
         credit,
+        scope: RequestScope::Session,
+        started: Instant::now(),
     })
 }
 pub(super) fn encode_request(

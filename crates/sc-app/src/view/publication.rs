@@ -161,6 +161,7 @@ struct Shared {
     fixed: usize,
     anchor_limit: usize,
     lease_limit: usize,
+    per_client: usize,
     idle: Duration,
     clock: Arc<dyn Clock>,
     closed: AtomicBool,
@@ -490,7 +491,7 @@ impl ViewCatalog {
     pub(super) fn matches_policy(&self, limits: &Limits) -> bool {
         usize::try_from(limits.view_bytes).ok() == Some(self.shared.budget)
             && usize::try_from(limits.lease_global).ok() == Some(self.shared.lease_limit)
-            && limits.lease_per_client == 1
+            && usize::try_from(limits.lease_per_client).ok() == Some(self.shared.per_client)
             && Duration::from_millis(limits.lease_idle_ms) == self.shared.idle
     }
     /// Returns the same byte budget used by publication.
@@ -550,11 +551,7 @@ impl ViewCatalog {
         metadata: Option<(FrozenMetadataPolicy, Option<FrozenTimingConfig>)>,
     ) -> Result<(Self, ViewPublisher), ViewError> {
         limits.validate_config()?;
-        if limits.lease_per_client != 1
-            || config.handoff_slots == 0
-            || config.anchors == 0
-            || config.poll_interval.is_zero()
-        {
+        if config.handoff_slots == 0 || config.anchors == 0 || config.poll_interval.is_zero() {
             return Err(error(
                 ErrorKind::InvalidParams,
                 "invalid publication capacities",
@@ -564,6 +561,12 @@ impl ViewCatalog {
             error(
                 ErrorKind::InvalidParams,
                 "lease_global exceeds platform capacity",
+            )
+        })?;
+        let per_client = usize::try_from(limits.lease_per_client).map_err(|_| {
+            error(
+                ErrorKind::InvalidParams,
+                "lease_per_client exceeds platform capacity",
             )
         })?;
         let budget = usize::try_from(limits.view_bytes).map_err(|_| {
@@ -706,6 +709,7 @@ impl ViewCatalog {
             fixed: bookkeeping,
             anchor_limit: config.anchors,
             lease_limit,
+            per_client,
             idle: Duration::from_millis(limits.lease_idle_ms),
             clock,
             closed: AtomicBool::new(false),
@@ -771,7 +775,9 @@ impl ViewCatalog {
         {
             return Err(error(ErrorKind::Unavailable, "latest view unavailable"));
         }
-        if state.leases.iter().any(|e| e.client == client) || state.leases.len() == s.lease_limit {
+        if state.leases.iter().filter(|e| e.client == client).count() >= s.per_client
+            || state.leases.len() == s.lease_limit
+        {
             return Err(error(ErrorKind::ResourceExhausted, "lease limit reached"));
         }
         let view = state
@@ -1415,6 +1421,7 @@ mod tests {
             fixed: 0,
             anchor_limit: 1,
             lease_limit: 1,
+            per_client: 1,
             idle: Duration::from_secs(60),
             clock: Arc::new(SystemClock::default()),
             closed: AtomicBool::new(false),
@@ -1427,6 +1434,12 @@ mod tests {
                 ))],
             }),
         });
+        eprintln!(
+            "catalog requested layouts: shared={} shared_arc={} entry={}",
+            std::mem::size_of::<Shared>(),
+            arc_layout::<Shared>().unwrap(),
+            std::mem::size_of::<Entry>()
+        );
         ALLOC.reset();
         initialize_synchronization(&shared);
         let initialized = ALLOC.total();
