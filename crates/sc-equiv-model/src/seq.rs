@@ -616,48 +616,62 @@ fn refusal_diag(r: &Refusal) -> Diagnostic {
 
 /// IEEE 1364.1-2002 5.5: a z may reach a three-state driver and nothing else, and the controls and
 /// the data of a register or a latch are logic. The z map is the one of the blaster: when the
-/// model has a z source, every input may be z. The asynchronous reset is a node (the merge of
-/// `lower_async`) and the blaster checks it.
+/// model has a z source, the top inputs and the outputs of library cells may be z. The
+/// asynchronous reset is a node (the merge of `lower_async`) and the blaster checks it. The
+/// constant reset values and the initial value are checked for a z bit directly.
+///
+/// At most `MAX_Z_DIAGS` items are reported, the first ones in the order of the design; the last
+/// message gives the number of items that were left out.
 fn z_on_inputs(flat: &Flat, zmap: &BTreeMap<SigId, Vec<bool>>) -> Vec<Diagnostic> {
     let fm = &flat.module;
-    let z_bit = |s: SigId| zmap.get(&s).and_then(|b| b.iter().position(|z| *z));
-    let mut out = Vec::new();
-    // The labels are built only for an item that has a z, and at most `MAX_Z_DIAGS` items are
-    // reported: a design with a pad on every register would otherwise print one line per bit
-    // of the design.
-    let mut check = |sig: SigId, what: &str, who: &dyn Fn() -> String| {
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let mut more = 0usize;
+    // The label is built only for an item that has a z.
+    let mut report = |bit: Option<usize>, what: &str, who: &dyn Fn() -> String| {
+        let Some(bit) = bit else { return };
         if out.len() >= MAX_Z_DIAGS {
+            more += 1;
             return;
         }
-        if let Some(bit) = z_bit(sig) {
-            out.push(Diagnostic::new(
-                EQV0311,
-                format!("{}: the {what} may be z at bit {bit}", who()),
-            ));
-        }
+        out.push(Diagnostic::new(
+            EQV0311,
+            format!("{}: the {what} at bit {bit}", who()),
+        ));
     };
+    let sig_z = |s: SigId| zmap.get(&s).and_then(|b| b.iter().position(|z| *z));
+    let const_z = |c: &Bits4| c.bits().iter().position(|b| *b == Bit4::Z);
     for (i, r) in fm.regs.iter().enumerate() {
         let who = || flat.reg_label(i);
-        check(r.d, "data", &who);
+        report(sig_z(r.d), "data may be z", &who);
         if let Some(e) = r.en {
-            check(e, "enable", &who);
+            report(sig_z(e), "enable may be z", &who);
         }
-        if let Some((s, _)) = &r.sync_rst {
-            check(*s, "synchronous reset", &who);
+        if let Some((s, v)) = &r.sync_rst {
+            report(sig_z(*s), "synchronous reset may be z", &who);
+            report(const_z(v), "synchronous reset value has a z", &who);
+        }
+        if let Some((_, _, v)) = &r.async_rst {
+            report(const_z(v), "asynchronous reset value has a z", &who);
+        }
+        if let Some(v) = &r.init {
+            report(const_z(v), "initial value has a z", &who);
         }
     }
     for (i, g) in fm.clock_gates.iter().enumerate() {
         let who = || flat.gate_label(i);
-        check(g.en, "enable", &who);
-        check(g.te, "test enable", &who);
+        report(sig_z(g.en), "enable may be z", &who);
+        report(sig_z(g.te), "test enable may be z", &who);
     }
     for (i, l) in fm.latches.iter().enumerate() {
-        check(l.d, "data", &|| flat.latch_label(i));
+        report(sig_z(l.d), "data may be z", &|| flat.latch_label(i));
+    }
+    if let Some(last) = out.last_mut().filter(|_| more > 0) {
+        last.message = format!("{}; and {more} more", last.message);
     }
     out
 }
 
-/// The most items that `z_on_inputs` reports; the first ones in the order of the design.
+/// The most items that `z_on_inputs` reports.
 const MAX_Z_DIAGS: usize = 16;
 
 /// The message of a refusal at a node of the flattened design, with the label of the node and not
@@ -670,7 +684,6 @@ fn refusal_text(flat: &Flat, node: usize, r: &Refusal) -> String {
         {
             format!("{label} may be z at bit {bit}")
         }
-        Refusal::Internal { .. } => format!("{label}: {r}"),
         _ => r.describe(&label),
     }
 }
@@ -831,10 +844,17 @@ fn reg_state(
 /// With [`ClockSpec::None`] the design is purely combinational. Otherwise every register
 /// becomes AIG latches (dual: a value latch and an x latch, the x latch starting at 1; two:
 /// free value latches), and the clock enables of recognised clock gates become enables of the
-/// registers they clock. The AIG inputs are the input ports of the top module except the clock,
-/// bit 0 first, in port order. The free values (a `Free` node, an x bit of a constant in the
-/// two-valued encoding, the output of a library cell) are inputs named `free<n>` that the
-/// blasters add after them. The clock port and the clock nets have no value.
+/// registers they clock.
+///
+/// The AIG inputs are created in this order: the input ports of the top module except the clock,
+/// in port order, bit 0 first, named `port` or `port[i]`; then the outputs of library cell
+/// instances in the order of the flattened design, named `<path><inst>.<port>` or
+/// `<path><inst>.<port>[i]` (`<path>` is the instance path with a `/` after each name); then the
+/// free values that the blasters add (a `Free` node, an x bit of a constant in the two-valued
+/// encoding), named `free<n>`. The clock port and the clock nets have no value.
+///
+/// A cell output is an unconstrained, defined value in each step in both encodings. It is not a
+/// port input: a miter must never share it between the gold and the implementation side.
 ///
 /// # Errors
 ///

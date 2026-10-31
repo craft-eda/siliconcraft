@@ -1698,3 +1698,110 @@ pub fn check_z_source_taints_inputs_and_cell_outputs_not_register_state(rules: &
     }
     Ok(())
 }
+
+/// A z in a constant reset value or in the initial value is a z that is loaded into the register:
+/// EQV0311 naming the value.
+pub fn check_z_in_reset_values_and_init(rules: &Rules) -> Res {
+    let design = |which: u8| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let zero = b.konst(Bits4::from_u64(1, 0));
+        let z = Bits4::repeat(Bit4::Z, 1);
+        let (r, q) = b.reg(clk, zero, 1);
+        match which {
+            0 => b.0.regs[r].sync_rst = Some((zero, z)),
+            1 => b.0.regs[r].async_rst = Some((zero, Level::High, z)),
+            _ => b.0.regs[r].init = Some(z),
+        }
+        b.output("q", q);
+        model(vec![b.0])
+    };
+    let cases = [
+        (
+            0,
+            "register 0 in the top module: the synchronous reset value has a z at bit 0",
+        ),
+        (
+            1,
+            "register 0 in the top module: the asynchronous reset value has a z at bit 0",
+        ),
+        (
+            2,
+            "register 0 in the top module: the initial value has a z at bit 0",
+        ),
+    ];
+    for (which, want) in cases {
+        let m = design(which);
+        let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+        let found = codes(one_clock(
+            &m,
+            &nets,
+            Encoding::Dual,
+            rules,
+            &mut AigBuilder::new(),
+        ));
+        has(&found, "EQV0311", want)?;
+    }
+    Ok(())
+}
+
+/// At most 16 items are reported; the last message counts the others.
+pub fn check_z_report_is_capped_with_a_count(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let z = b.konst(Bits4::repeat(Bit4::Z, 1));
+    for k in 0..20 {
+        let (_, q) = b.reg(clk, z, 1);
+        b.output(&format!("q{k}"), q);
+    }
+    let m = model(vec![b.0]);
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    if found.len() != 16 {
+        return Err(format!("{} diagnostics, want 16: {found:#?}", found.len()));
+    }
+    has(
+        &found,
+        "EQV0311",
+        "register 0 in the top module: the data may be z at bit 0",
+    )?;
+    let last = &found[15].1;
+    if !last.contains("register 15 in the top module") || !last.ends_with("; and 4 more") {
+        return Err(format!("last message: {last}"));
+    }
+    Ok(())
+}
+
+/// The blaster for three-state drivers is not written: a design with one is refused with the
+/// code of the encoder that gave up, not with a wrong verdict.
+pub fn check_tristate_is_refused_eqv0320(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let d = b.input("d", 1);
+    let y = b.sig(1);
+    b.0.nodes.push(Node {
+        op: Op::Tristate { en, d },
+        args: vec![],
+        out: y,
+    });
+    let (_, q) = b.reg(clk, d, 1);
+    b.output("y", y);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
+    let found = codes(one_clock(
+        &m,
+        &nets,
+        Encoding::Dual,
+        rules,
+        &mut AigBuilder::new(),
+    ));
+    has(&found, "EQV0320", "the tristate blaster does not handle")
+}

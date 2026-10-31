@@ -61,6 +61,9 @@ rule_tests! {
     z_on_gate_test_enable => check_z_on_gate_test_enable,
     z_on_latch_data => check_z_on_latch_data,
     z_source_taints_inputs_and_cell_outputs_not_register_state => check_z_source_taints_inputs_and_cell_outputs_not_register_state,
+    z_in_reset_values_and_init => check_z_in_reset_values_and_init,
+    z_report_is_capped_with_a_count => check_z_report_is_capped_with_a_count,
+    tristate_is_refused_eqv0320 => check_tristate_is_refused_eqv0320,
     gate_rule_matches_latch_form_exhaustively => check_gate_rule_matches_latch_form_exhaustively,
 }
 
