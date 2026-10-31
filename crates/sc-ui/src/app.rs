@@ -21,6 +21,52 @@ const HOME_BUTTON: IconButtonGeometry = IconButtonGeometry {
     well_size: egui::vec2(20.0, 20.0),
     corner_radius: 5,
 };
+
+#[derive(Default)]
+struct TitlebarIcon {
+    texture: std::sync::OnceLock<Result<egui::TextureHandle, String>>,
+}
+
+impl TitlebarIcon {
+    fn paint(&self, ui: &mut egui::Ui, diagnostics: &mut Vec<String>) -> egui::Rect {
+        self.paint_bytes(ui, diagnostics, sc_craft_adapter::brand::TITLEBAR_ICON_PNG)
+    }
+
+    fn paint_bytes(
+        &self,
+        ui: &mut egui::Ui,
+        diagnostics: &mut Vec<String>,
+        bytes: &[u8],
+    ) -> egui::Rect {
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+        let texture = self
+            .texture
+            .get_or_init(|| match eframe::icon_data::from_png_bytes(bytes) {
+                Ok(icon) => Ok(ui.ctx().load_texture(
+                    "siliconcraft-titlebar",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )),
+                Err(error) => {
+                    let message = format!("Title-bar icon could not be loaded: {error}");
+                    diagnostics.push(message.clone());
+                    Err(message)
+                }
+            });
+        if let Ok(texture) = texture {
+            ui.painter().image(
+                texture.id(),
+                mark,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        mark
+    }
+}
 /// The three direct canvas gestures exposed by the source-style tool rail.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Tool {
@@ -200,6 +246,7 @@ pub struct Workstation {
     dock_view: DockView,
     open_flyout: Option<Panel>,
     titlebar_movable: Option<bool>,
+    titlebar_icon: TitlebarIcon,
     toolbar: toolbar::State,
     local: Option<crate::session::Session>,
     opening: Option<crate::session::Session>,
@@ -374,6 +421,7 @@ impl Workstation {
             dock_view: DockView::default(),
             open_flyout: None,
             titlebar_movable: None,
+            titlebar_icon: TitlebarIcon::default(),
             toolbar: toolbar::State::default(),
             local: None,
             opening: None,
@@ -555,9 +603,7 @@ impl eframe::App for Workstation {
             .show(ui, |ui| {
                 window::empty_area(ui);
                 ui.horizontal_centered(|ui| {
-                    let (mark, _) =
-                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                    icons::paint(ui, "frame", mark, tokens.accent);
+                    self.titlebar_icon.paint(ui, &mut self.diagnostics);
                     ui.add_space(6.0);
                     if icon_button(ui, "house", "Open sample", false, &tokens, HOME_BUTTON)
                         .clicked()
@@ -890,6 +936,110 @@ mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers};
     use sc_craft_adapter::docking::Panel;
+
+    #[test]
+    fn titlebar_icon_paints_original_png_and_reuses_texture() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let icon = TitlebarIcon::default();
+        let mut diagnostics = Vec::new();
+        let expected = eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../assets/app-icon/siliconcraft-256.png"
+        ))
+        .unwrap();
+        let expected_image = egui::ColorImage::from_rgba_unmultiplied([256, 256], &expected.rgba);
+        let mut previous_texture = None;
+        for frame in 0..3 {
+            let mut mark = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                mark = icon.paint(ui, &mut diagnostics);
+            });
+            assert_eq!(mark.size(), egui::vec2(18.0, 18.0));
+            let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+            let mesh = meshes
+                .iter()
+                .find_map(|primitive| match &primitive.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) if mesh.calc_bounds() == mark => Some(mesh),
+                    _ => None,
+                })
+                .expect("title-bar image mesh in the allocated mark rectangle");
+            assert!(
+                mesh.vertices
+                    .iter()
+                    .all(|vertex| vertex.color == egui::Color32::WHITE),
+                "title-bar artwork must retain its original colors without tint"
+            );
+            if frame == 0 {
+                let deltas = output
+                    .textures_delta
+                    .set
+                    .get(&mesh.texture_id)
+                    .expect("uploaded title-bar texture");
+                assert_eq!(deltas.len(), 1);
+                let delta = &deltas[0];
+                assert_eq!(
+                    delta.image.size(),
+                    [256, 256],
+                    "full square artwork, without Dock margins"
+                );
+                let egui::ImageData::Color(image) = &delta.image;
+                assert_eq!(
+                    image.as_ref(),
+                    &expected_image,
+                    "uploaded pixels must match supplied PNG"
+                );
+            } else {
+                assert_eq!(
+                    Some(mesh.texture_id),
+                    previous_texture,
+                    "reuse cached texture handle"
+                );
+                assert!(
+                    !output
+                        .textures_delta
+                        .set
+                        .iter()
+                        .any(|(id, _)| *id == mesh.texture_id),
+                    "do not decode/upload the artwork on later frames"
+                );
+            }
+            previous_texture = Some(mesh.texture_id);
+            output.textures_delta.clear();
+        }
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn titlebar_icon_caches_failure_and_reports_it_once() {
+        let ctx = egui::Context::default();
+        let icon = TitlebarIcon::default();
+        let mut diagnostics = Vec::new();
+        for bytes in [
+            b"invalid PNG".as_slice(),
+            sc_craft_adapter::brand::TITLEBAR_ICON_PNG,
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(
+                    icon.paint_bytes(ui, &mut diagnostics, bytes).size(),
+                    egui::vec2(18.0, 18.0)
+                );
+            });
+            output.textures_delta.clear();
+            assert!(
+                ctx.tessellate(output.shapes, output.pixels_per_point)
+                    .is_empty(),
+                "a failed icon must not paint a substitute glyph or retry later bytes"
+            );
+        }
+        let expected_error = eframe::icon_data::from_png_bytes(b"invalid PNG").unwrap_err();
+        assert_eq!(
+            diagnostics,
+            [format!(
+                "Title-bar icon could not be loaded: {expected_error}"
+            )]
+        );
+        assert!(icon.texture.get().unwrap().is_err());
+    }
 
     #[test]
     fn native_viewport_uses_supplied_app_icon() {
