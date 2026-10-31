@@ -514,6 +514,117 @@ fn replace_uses_handles_both_operands_of_a_row() {
     assert_eq!(ir.fanins(y.node()), [nn, nn.not()]);
 }
 
+/// Every row of the gates and the port drivers, to compare two edit orders.
+fn dump(ir: &BitIr) -> Vec<(bool, [Lit; 2], u32)> {
+    (0..ir.node_count())
+        .map(|i| {
+            let n = NodeId::new(i);
+            let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
+            (
+                ir.is_alive(n),
+                if gate { ir.fanins(n) } else { [Lit::FALSE; 2] },
+                0,
+            )
+        })
+        .chain((0..ir.ports.driver.len()).map(|p| (true, [Lit::FALSE; 2], *ir.ports.driver.get(p))))
+        .collect()
+}
+
+/// Gates `g1..g3` that other gates, an output and each other read, and replacements for them.
+fn many_base() -> (BitIr, BModuleId, [Lit; 3], [Lit; 3]) {
+    let (mut ir, m, [a, b, c]) = base();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.xor(m, b, c, None).unwrap();
+    let g3 = ir.and(m, g1, g2.not(), None).unwrap();
+    let n1 = ir.and(m, c, d, None).unwrap();
+    let n2 = ir.and(m, a, d.not(), None).unwrap();
+    let n3 = ir.and(m, n1, n2, None).unwrap();
+    let u = ir.and(m, g1.not(), g3, None).unwrap();
+    let _ = ir.xor(m, g2, g3, None).unwrap();
+    ir.add_output(m, "o1", 0, u).unwrap();
+    ir.add_output(m, "o2", 0, g3.not()).unwrap();
+    ir.add_output(m, "o3", 0, g2).unwrap();
+    (ir, m, [g1, g2, g3], [n1.not(), n2, n3])
+}
+
+#[test]
+fn replace_uses_many_equals_the_sequence() {
+    let (ir, _, olds, news) = many_base();
+    let pairs: Vec<(Lit, Lit)> = olds.iter().copied().zip(news.iter().copied()).collect();
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &(o, n) in &pairs {
+        want += seq.replace_uses(o, n).unwrap();
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(&pairs).unwrap(), want);
+    assert!(want >= 8);
+    assert_eq!(dump(&many), dump(&seq));
+    // A pair that maps a literal to itself changes nothing.
+    let mut same = ir.clone();
+    assert_eq!(same.replace_uses_many(&[(olds[0], olds[0])]).unwrap(), 0);
+    assert_eq!(dump(&same), dump(&ir));
+}
+
+#[test]
+fn replace_uses_many_refuses_what_it_cannot_do_in_one_pass() {
+    let (mut ir, _, olds, news) = many_base();
+    let before = dump(&ir);
+    // A replacement that is another pair's old node would chain.
+    let e = ir
+        .replace_uses_many(&[(olds[0], olds[1]), (olds[1], news[0])])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    // The same old node twice.
+    let e = ir
+        .replace_uses_many(&[(olds[0], news[0]), (olds[0].not(), news[1])])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    // The same node with another polarity, and the constant.
+    let e = ir
+        .replace_uses_many(&[(olds[0], olds[0].not())])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    let e = ir.replace_uses_many(&[(Lit::FALSE, news[0])]).unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    assert_eq!(dump(&ir), before, "an error edits nothing");
+}
+
+#[test]
+fn kill_unused_gates_equals_the_sequence() {
+    let (mut ir, m, [a, b, c]) = base();
+    // A chain nobody reads, a gate that an output reads and a gate that only a dead gate read.
+    let y1 = ir.and(m, a, b, None).unwrap();
+    let y2 = ir.and(m, y1, c, None).unwrap();
+    let y3 = ir.xor(m, y2, y1, None).unwrap();
+    let keep = ir.and(m, b, c, None).unwrap();
+    let under = ir.and(m, keep, a, None).unwrap();
+    let held = ir.and(m, y1, keep, None).unwrap();
+    ir.add_output(m, "o", 0, held).unwrap();
+    // Children before users, the order of a cone; `under` is read by nothing.
+    let list: Vec<NodeId> = [keep, y1, y2, y3, under, held]
+        .iter()
+        .map(|l| l.node())
+        .collect();
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &n in list.iter().rev() {
+        match seq.kill_node(n) {
+            Ok(()) => want += 1,
+            Err(d) => assert_eq!(code(&d), "BIT0001"),
+        }
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.kill_unused_gates(&list).unwrap(), want);
+    // `y3`, `y2` and `under` go; `y1`, `keep` and `held` stay because `held` is read.
+    assert_eq!(want, 3);
+    assert_eq!(dump(&many), dump(&seq));
+    // A dead node in the list is an error as in `kill_node`.
+    let e = many.kill_unused_gates(&[y3.node()]).unwrap_err();
+    assert_eq!(code(&e), "DB0001");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

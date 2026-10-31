@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 
 use super::convert::Export;
-use crate::codes::{BIT0001, BIT0401, BIT0406};
+use crate::codes::{BIT0401, BIT0406};
 use crate::cut::is_cut_point;
 use crate::ids::{BModuleId, NodeId};
 use crate::ir::BitIr;
@@ -217,15 +217,7 @@ fn cone(ir: &BitIr, m: BModuleId, roots: &[Lit], stop: &[Lit]) -> Vec<NodeId> {
 /// Kills `nodes`, users first, skipping each that something still reads. Returns the number
 /// killed.
 fn kill_unused(ir: &mut BitIr, nodes: &[NodeId]) -> Result<u32, Diagnostic> {
-    let mut killed = 0;
-    for &n in nodes.iter().rev() {
-        match ir.kill_node(n) {
-            Ok(()) => killed += 1,
-            Err(d) if d.code() == BIT0001 => {}
-            Err(d) => return Err(d),
-        }
-    }
-    Ok(killed)
+    ir.kill_unused_gates(nodes)
 }
 
 /// The IR literal of the AIG literal `x`.
@@ -330,13 +322,14 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
         }
     }
     let mut stats = SpliceStats::default();
-    for (&old, &new) in job.outputs.iter().zip(&ag.outputs) {
-        let new = lit_at(&lit_of, new);
-        if new == old {
-            continue;
-        }
-        stats.redirected += ir.replace_uses(old, new)?;
-    }
+    let pairs: Vec<(Lit, Lit)> = job
+        .outputs
+        .iter()
+        .zip(&ag.outputs)
+        .map(|(&old, &new)| (old, lit_at(&lit_of, new)))
+        .filter(|(old, new)| old != new)
+        .collect();
+    stats.redirected += ir.replace_uses_many(&pairs)?;
     stats.removed = kill_unused(ir, &old_cone)?;
     let dropped = kill_unused(ir, &fresh)?;
     stats.added = n32(fresh.len()) - dropped;

@@ -1544,6 +1544,126 @@ impl BitIr {
         Ok(count)
     }
 
+    /// [`BitIr::replace_uses`] for several pairs in one pass over the slots, with the same
+    /// result as the calls in order. The pairs must be independent: no old node twice and no
+    /// new node that is an old node of a pair (the calls would chain). Pairs with
+    /// `new == old` are skipped. Nothing changes on an error.
+    ///
+    /// # Errors
+    /// As `replace_uses` for each pair, and `BIT0101` for a pair that is not independent.
+    pub fn replace_uses_many(&mut self, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
+        let mut map: std::collections::HashMap<u32, (Lit, Lit, Option<Owner>)> =
+            std::collections::HashMap::with_capacity(pairs.len());
+        for &(old, new) in pairs {
+            self.check_node(old.node())?;
+            let o = old.node().raw();
+            if o == 0 {
+                return Err(bit0101("the constant cannot be replaced".to_owned()));
+            }
+            self.check_lit(BModuleId::new(*self.nodes.module.get(o)), new)?;
+            if new.node() == old.node() {
+                if new == old {
+                    continue;
+                }
+                return Err(bit0101(format!(
+                    "{} cannot be replaced by itself with another polarity",
+                    old.node()
+                )));
+            }
+            let own = self.owner_of(new.node().raw());
+            if map.insert(o, (old, new, own)).is_some() {
+                return Err(bit0101(format!("{} is replaced twice", old.node())));
+            }
+        }
+        if let Some((_, new, _)) = map.values().find(|v| map.contains_key(&v.1.node().raw())) {
+            return Err(bit0101(format!(
+                "{} is replaced and also a replacement",
+                new.node()
+            )));
+        }
+        let hits: Vec<(Slot, u32)> = self
+            .slots()
+            .filter_map(|s| {
+                let u = self.read(s);
+                if u == NONE {
+                    return None;
+                }
+                let &(old, new, own) = map.get(&(u >> 1))?;
+                if own.is_some_and(|w| self.owns(w, s)) {
+                    return None;
+                }
+                Some((s, new.raw() ^ ((u ^ old.raw()) & 1)))
+            })
+            .collect();
+        let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        let mut rows = Vec::new();
+        for (s, v) in hits {
+            self.write_raw(s, v);
+            if let Slot::Fanin(i, _) = s {
+                rows.push(i);
+            }
+        }
+        for i in rows {
+            self.sort_fanin(i);
+        }
+        Ok(count)
+    }
+
+    /// Kills the `and` and `xor` nodes of `nodes`, users first (the list is walked from the
+    /// end), skipping each that a live row still reads. Same result as [`BitIr::kill_node`] on
+    /// each node in that order with `BIT0001` ignored, but in one pass over the slots.
+    /// Returns the number killed.
+    ///
+    /// # Errors
+    /// `DB0002`, `BIT0003` and `DB0001` as `kill_node`, and `BIT0101` for a node that is not
+    /// an `and` or `xor`.
+    pub(crate) fn kill_unused_gates(&mut self, nodes: &[NodeId]) -> Result<u32, Diagnostic> {
+        let mut uses: std::collections::HashMap<u32, u32> =
+            nodes.iter().map(|n| (n.raw(), 0)).collect();
+        for s in self.slots() {
+            let u = self.read(s);
+            if u == NONE {
+                continue;
+            }
+            if let Some(c) = uses.get_mut(&(u >> 1))
+                && !matches!(s, Slot::Fanin(i, _) if i == u >> 1)
+            {
+                *c += 1;
+            }
+        }
+        let mut killed = 0;
+        for &n in nodes.iter().rev() {
+            if n.raw() >= self.nodes.alive.len() {
+                return Err(Diagnostic::new(DB0002, format!("{n} is out of range")));
+            }
+            if n.raw() == 0 {
+                return Err(Diagnostic::new(
+                    BIT0003,
+                    "node 0 is the constant and cannot be removed",
+                ));
+            }
+            self.check_node(n)?;
+            if !matches!(self.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                return Err(bit0101(format!("{n} is not an and or xor node")));
+            }
+            if uses.get(&n.raw()).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            let fanins = *self.nodes.fanin.get(n.raw());
+            self.nodes.alive.set(n.raw(), false);
+            killed += 1;
+            for f in fanins {
+                if f != NONE
+                    && f >> 1 != n.raw()
+                    && let Some(c) = uses.get_mut(&(f >> 1))
+                {
+                    *c = c.saturating_sub(1);
+                }
+            }
+        }
+        Ok(killed)
+    }
+
     /// Resolves placeholders in one pass over all slots. Each pair is a placeholder and the
     /// literal that takes its place: the placeholder is an `and` node of two constant 1
     /// literals (made by `and(TRUE, TRUE)`), every use of it, complemented or not, becomes a

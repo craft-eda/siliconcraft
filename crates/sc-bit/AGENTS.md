@@ -12,7 +12,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-aiger`, `sc-db` and `sc-irtext`, i
 ## Invariants
 
 - The IR is strictly 2-state. A node count at or above `MAX_NODES` is `BIT0002`, and the loader rejects it too.
-- Fanins of AND and XOR nodes stay sorted. `set_fanin`, `replace_uses` and `resolve_placeholders` keep that.
+- Fanins of AND and XOR nodes stay sorted. `set_fanin`, `replace_uses`, `replace_uses_many` and `resolve_placeholders` keep that.
 - A region tag changes only through `clear_dp_region` and `merge_dp_region`. `retag` counts and changes dead rows too.
 - The AIGER reader (`sc-aiger`) allocates by input size, never by header counts. `tests/alloc.rs` asserts this with `sc-alloc-probe`.
 - Verifier diagnostics are sorted by code, then by kind of object.
