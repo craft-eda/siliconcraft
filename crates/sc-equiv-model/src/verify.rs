@@ -19,7 +19,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     EQV0301, EQV0302, EQV0303, EQV0304, EQV0305, EQV0306, EQV0307, EQV0308, EQV0309, EQV0310,
-    EQV0312, EQV0321,
+    EQV0312, EQV0321, EQV0332,
 };
 use crate::ir::{
     Bit4, Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
@@ -452,6 +452,26 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
         Op::Free => {}
     }
     out
+}
+
+/// Two instances of a module, of modules or of library cells, must not share a name: the
+/// miter pairs cell instances by name and the flattened paths are built from the names.
+fn check_inst_names(module: &Module, diags: &mut Vec<Diagnostic>) {
+    let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+    for (k, inst) in module.insts.iter().enumerate() {
+        if let Some(&j) = first.get(inst.name.as_str()) {
+            diags.push(diag(
+                EQV0332,
+                module,
+                format!(
+                    "instance {k} repeats the name `{}` of instance {j}",
+                    inst.name
+                ),
+            ));
+        } else {
+            first.insert(inst.name.as_str(), k);
+        }
+    }
 }
 
 fn check_ports(module: &Module, diags: &mut Vec<Diagnostic>) {
@@ -2173,6 +2193,7 @@ pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, W
     }
     for (mi, module) in m.modules.iter().enumerate() {
         check_ports(module, &mut diags);
+        check_inst_names(module, &mut diags);
         check_widths(m, module, &mut diags);
         check_drivers(module, &mut diags);
         check_loops(

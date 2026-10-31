@@ -86,6 +86,9 @@ pub const EQV0330: Code = Code::error("EQV0330");
 /// A reset is named twice.
 pub const EQV0331: Code = Code::error("EQV0331");
 
+/// Two instances of a module share a name.
+pub const EQV0332: Code = Code::error("EQV0332");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -386,5 +389,15 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The same port is named twice in the resets of the run, possibly with \
                       two active levels, so its forced level would be ambiguous. The \
                       message names the port. Name each reset port once. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0332,
+        summary: "two instances of a module share a name",
+        explanation: "Two instances of one module, of modules or of library cells, have the \
+                      same instance name. The flattened paths and the pairing of library \
+                      cell instances in the miter are built from instance names, so a name \
+                      must name one instance. The message names the module, the name and \
+                      both instance positions. Fix the mapping that built the model. \
+                      Severity: error.",
     },
 ];

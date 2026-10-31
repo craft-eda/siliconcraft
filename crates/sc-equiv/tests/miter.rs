@@ -12,8 +12,7 @@ use std::time::Duration;
 use sc_equiv::aig::{Aig, eval};
 use sc_equiv::model::ir::{
     Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
-    ModuleId, Node, Op, Port, Reg,
-    RegName, Sig, SigId,
+    ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
 };
 use sc_equiv::model::miter::{MiterSpec, build};
 use sc_equiv::model::rules::Rules;
@@ -139,7 +138,10 @@ fn find_trace(aig: &Aig) -> Option<usize> {
             BmcResult::Trace(tr) => {
                 tr.check_shape(aig).unwrap();
                 let ev = eval(aig, &tr);
-                assert!(ev.bad_at(t, tr.steps.len() - 1), "the trace reaches bad {t}");
+                assert!(
+                    ev.bad_at(t, tr.steps.len() - 1),
+                    "the trace reaches bad {t}"
+                );
                 return Some(t);
             }
             BmcResult::NoneUpTo(d) => assert_eq!(d, DEPTH),
@@ -204,9 +206,19 @@ fn async_made_sync_is_different() {
     let bad = find_trace(&m).expect("the sides differ in step 0");
     assert!(bad < 2);
     // Controls: the same reset style on both sides is equivalent.
-    let same = miter(&reg_top(true), &reg_top(true), clk(), &[("rst", Level::High)]);
+    let same = miter(
+        &reg_top(true),
+        &reg_top(true),
+        clk(),
+        &[("rst", Level::High)],
+    );
     assert_eq!(find_trace(&same), None);
-    let same = miter(&reg_top(false), &reg_top(false), clk(), &[("rst", Level::High)]);
+    let same = miter(
+        &reg_top(false),
+        &reg_top(false),
+        clk(),
+        &[("rst", Level::High)],
+    );
     assert_eq!(find_trace(&same), None);
 }
 
@@ -290,4 +302,57 @@ fn gold_x_cell_input_is_vacuous_in_the_cover() {
     // The cell input bits are x in gold in every step.
     assert_eq!(results[2].1, BmcResult::NoneUpTo(DEPTH));
     assert_eq!(results[3].1, BmcResult::NoneUpTo(DEPTH));
+}
+
+/// A clocked top: a cell `u0` (BUF) whose input reads `0`, or, when `reg_in`, a register that
+/// starts at 1 and loads 0; the cell output feeds the output `y`.
+fn first_step_top(reg_in: bool) -> Model {
+    let mut b = B::new();
+    let c = b.input("clk", 1);
+    let zero = b.konst(Bits4::from_u64(1, 0));
+    let fed = if reg_in {
+        let (r, q) = b.reg(c, zero, 1);
+        b.0.regs[r].init = Some(Bits4::from_u64(1, 1));
+        b.0.regs[r].name = RegName(vec![]);
+        q
+    } else {
+        zero
+    };
+    let z = b.sig(1);
+    b.0.insts.push(Inst {
+        name: "u0".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns: vec![
+            Conn {
+                port: "I".to_owned(),
+                dir: Dir::In,
+                sig: fed,
+            },
+            Conn {
+                port: "Z".to_owned(),
+                dir: Dir::Out,
+                sig: z,
+            },
+        ],
+    });
+    b.output("y", z);
+    b.model()
+}
+
+#[test]
+fn cell_input_bad_has_no_step0_excuse() {
+    // The cell input differs in step 0 only: gold reads 0, impl reads the initial 1 of its
+    // register and 0 afterwards. The reset excuse `first` is for the cover only, so the bad
+    // fires in step 0 and the shortest trace has one step.
+    let m = miter(&first_step_top(false), &first_step_top(true), clk(), &[]);
+    assert_eq!(m.bads().len(), 2);
+    match bmc(&m, 1, DEPTH, &budget()) {
+        BmcResult::Trace(t) => {
+            assert_eq!(t.steps.len(), 1);
+            assert!(eval(&m, &t).bad_at(1, 0));
+        }
+        other => panic!("expected a trace in step 0, got {other:?}"),
+    }
+    // The output bit never differs: the cell output is shared.
+    assert_eq!(bmc(&m, 0, DEPTH, &budget()), BmcResult::NoneUpTo(DEPTH));
 }

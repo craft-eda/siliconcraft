@@ -20,11 +20,13 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::aig::Node as ANode;
 use sc_equiv_model::aig::{Aig, Form, Init, Lit, Side, Trace, eval, write};
 use sc_equiv_model::ir::{
-    Bit4, Bits4, CellTarget, Conn, Dir, Edge, Inst, InstTarget, Level, Model, Op, RegName, SigId,
+    Bit4, Bits4, CellTarget, Conn, Dir, Edge, Inst, InstTarget, Level, Model, ModuleId, Op,
+    RegName, SigId,
 };
 use sc_equiv_model::miter::{Miter, MiterSpec, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
+use sc_equiv_model::verify::verify;
 
 fn clk() -> ClockSpec {
     ClockSpec::One {
@@ -134,13 +136,28 @@ fn one_bad_per_output_bit() {
         b.output("r", r);
         model(vec![b.0])
     };
-    let m = mk(&mk_side(Op::And), &mk_side(Op::And), &spec(ClockSpec::None, &[]));
-    let refs: Vec<_> = m.outputs.iter().map(|o| (o.port.as_str(), o.bit.as_str())).collect();
-    assert_eq!(refs, vec![("y", "y[0]"), ("y", "y[1]"), ("y", "y[2]"), ("r", "r")]);
+    let m = mk(
+        &mk_side(Op::And),
+        &mk_side(Op::And),
+        &spec(ClockSpec::None, &[]),
+    );
+    let refs: Vec<_> = m
+        .outputs
+        .iter()
+        .map(|o| (o.port.as_str(), o.bit.as_str()))
+        .collect();
+    assert_eq!(
+        refs,
+        vec![("y", "y[0]"), ("y", "y[1]"), ("y", "y[2]"), ("r", "r")]
+    );
     assert_eq!(bad_names(&m.model), vec!["y[0]", "y[1]", "y[2]", "r"]);
     assert_eq!(bad_names(&m.cover), vec!["y[0]", "y[1]", "y[2]", "r"]);
     // Only the bad of bit 1 fires when only the sides disagree there.
-    let m2 = mk(&mk_side(Op::And), &mk_side(Op::Or), &spec(ClockSpec::None, &[]));
+    let m2 = mk(
+        &mk_side(Op::And),
+        &mk_side(Op::Or),
+        &spec(ClockSpec::None, &[]),
+    );
     // a = 010, b = 000: and = 000, or = 010: bit 1 of y differs, and r differs.
     let got = bads_at(&m2.model, &[&[("a[1]", true)]]);
     assert_eq!(got, vec![vec![false, true, false, true]]);
@@ -148,7 +165,11 @@ fn one_bad_per_output_bit() {
 
 #[test]
 fn no_constraint_in_any_file() {
-    let m = mk(&reg_top(true, false), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+    let m = mk(
+        &reg_top(true, false),
+        &reg_top(false, true),
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     for aig in [&m.model, &m.cover] {
         let mut text = Vec::new();
         write(aig, &mut text, Form::Ascii).unwrap();
@@ -176,14 +197,20 @@ fn ports_pair_by_name_and_bit_position() {
     let names: Vec<&str> = m.model.inputs().map(|(n, _)| n).collect();
     assert_eq!(
         names,
-        vec!["a[0]", "a[1]", "a[2]", "a[3]", "b[0]", "b[1]", "b[2]", "b[3]"]
+        vec![
+            "a[0]", "a[1]", "a[2]", "a[3]", "b[0]", "b[1]", "b[2]", "b[3]"
+        ]
     );
     // a = 0001, b = 0001: both sides give 0001, no bad fires.
     let got = bads_at(&m.model, &[&[("a[0]", true), ("b[0]", true)]]);
     assert_eq!(got, vec![vec![false; 4]]);
     // a = 0010, b = 0010 against impl or: bit 1 is 1 on both, bit 0 equal: still no bad; but
     // with a = 0010, b = 0000 the sides differ at bit 1 only, and the bad of bit 1 fires.
-    let mo = mk(&g, &and_top(4, "y[3:0]", Op::Or), &spec(ClockSpec::None, &[]));
+    let mo = mk(
+        &g,
+        &and_top(4, "y[3:0]", Op::Or),
+        &spec(ClockSpec::None, &[]),
+    );
     let got = bads_at(&mo.model, &[&[("a[1]", true)]]);
     assert_eq!(got, vec![vec![false, true, false, false]]);
 }
@@ -202,10 +229,22 @@ fn port_in_one_side_only_is_eqv0323() {
     let d = refused(build(&g, &i, &spec(ClockSpec::None, &[]), &Rules::exact()));
     let codes: Vec<&str> = d.iter().map(|x| x.0.as_str()).collect();
     assert_eq!(codes, vec!["EQV0323", "EQV0323"]);
-    assert!(d.iter().any(|x| x.1.contains("input port `extra` is in impl only")), "{d:?}");
-    assert!(d.iter().any(|x| x.1.contains("output port `z` is in impl only")), "{d:?}");
+    assert!(
+        d.iter()
+            .any(|x| x.1.contains("input port `extra` is in impl only")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter()
+            .any(|x| x.1.contains("output port `z` is in impl only")),
+        "{d:?}"
+    );
     let d = refused(build(&i, &g, &spec(ClockSpec::None, &[]), &Rules::exact()));
-    assert!(d.iter().any(|x| x.1.contains("input port `extra` is in gold only")), "{d:?}");
+    assert!(
+        d.iter()
+            .any(|x| x.1.contains("input port `extra` is in gold only")),
+        "{d:?}"
+    );
 }
 
 #[test]
@@ -218,8 +257,15 @@ fn port_width_mismatch_is_refused() {
     ));
     let codes: Vec<&str> = d.iter().map(|x| x.0.as_str()).collect();
     assert_eq!(codes, vec!["EQV0324", "EQV0324", "EQV0324"]);
-    assert!(d[0].1.contains("`a` has 4 bits in gold and 3 in impl"), "{d:?}");
-    assert!(d[2].1.contains("output port `y` has 4 bits in gold and 3 in impl"), "{d:?}");
+    assert!(
+        d[0].1.contains("`a` has 4 bits in gold and 3 in impl"),
+        "{d:?}"
+    );
+    assert!(
+        d[2].1
+            .contains("output port `y` has 4 bits in gold and 3 in impl"),
+        "{d:?}"
+    );
 }
 
 #[test]
@@ -235,17 +281,36 @@ fn clock_port_missing_is_eqv0319() {
 #[test]
 fn reset_port_not_found_is_eqv0326() {
     let g = reg_top(false, true);
-    let d = refused(build(&g, &g, &spec(clk(), &[("nope", Level::High)]), &Rules::exact()));
+    let d = refused(build(
+        &g,
+        &g,
+        &spec(clk(), &[("nope", Level::High)]),
+        &Rules::exact(),
+    ));
     assert_eq!(d.len(), 2);
     assert!(d.iter().all(|x| x.0 == "EQV0326"));
-    assert!(d[0].1.contains("top module of gold has no input port `nope`"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("top module of gold has no input port `nope`"),
+        "{d:?}"
+    );
     // A reset with clock none, a reset that is the clock, and a wide reset.
     let c = and_top(2, "y", Op::And);
-    let d = refused(build(&c, &c, &spec(ClockSpec::None, &[("a", Level::High)]), &Rules::exact()));
+    let d = refused(build(
+        &c,
+        &c,
+        &spec(ClockSpec::None, &[("a", Level::High)]),
+        &Rules::exact(),
+    ));
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].0, "EQV0329");
     assert!(d[0].1.contains("clock is `none`"), "{d:?}");
-    let d = refused(build(&g, &g, &spec(clk(), &[("clk", Level::High)]), &Rules::exact()));
+    let d = refused(build(
+        &g,
+        &g,
+        &spec(clk(), &[("clk", Level::High)]),
+        &Rules::exact(),
+    ));
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].0, "EQV0330");
     assert!(d[0].1.contains("is the clock port"), "{d:?}");
@@ -254,9 +319,18 @@ fn reset_port_not_found_is_eqv0326() {
     let r = b.input("rst", 2);
     b.output("y", r);
     let w = model(vec![b.0]);
-    let d = refused(build(&w, &w, &spec(clk(), &[("rst", Level::High)]), &Rules::exact()));
+    let d = refused(build(
+        &w,
+        &w,
+        &spec(clk(), &[("rst", Level::High)]),
+        &Rules::exact(),
+    ));
     assert_eq!(d[0].0, "EQV0326");
-    assert!(d[0].1.contains("has 2 bits in gold, but a reset is one bit"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("has 2 bits in gold, but a reset is one bit"),
+        "{d:?}"
+    );
 }
 
 #[test]
@@ -272,17 +346,33 @@ fn reset_named_twice_is_eqv0331() {
 #[test]
 fn reset_active_in_step0_only() {
     // Sides: gold has a synchronous reset, impl too; the reset input is forced high in step 0.
-    let m = mk(&reg_top(false, true), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+    let m = mk(
+        &reg_top(false, true),
+        &reg_top(false, true),
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     let first = m.first.unwrap();
     // `first` is a latch that starts at 1 and has next state 0.
-    let l = m.model.latches().iter().find(|l| l.var == first.var()).unwrap();
-    assert_eq!((l.init, l.next, l.name.as_str()), (Init::One, Lit::FALSE, "first"));
+    let l = m
+        .model
+        .latches()
+        .iter()
+        .find(|l| l.var == first.var())
+        .unwrap();
+    assert_eq!(
+        (l.init, l.next, l.name.as_str()),
+        (Init::One, Lit::FALSE, "first")
+    );
     // Find the gates the reset input feeds: with the raw input at 0 the forced value is 1 in
     // step 0 and 0 in step 1; with the raw input at 1 it is 1 in both. Check through the
     // register: a sync reset loads 01 at step 1 only if the forced reset was 1 in step 0.
     // Gold and impl are the same here, so no bad fires; use impl without a reset instead.
     let none = reg_top(false, false);
-    let m2 = mk(&reg_top(false, true), &none, &spec(clk(), &[("rst", Level::High)]));
+    let m2 = mk(
+        &reg_top(false, true),
+        &none,
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     // d = 0 always, rst raw = 0. Gold: q is x in step 0, 01 in step 1 (loaded by the forced
     // reset of step 0), 00 in step 2. Impl: q is a free initial value (0 here), then 00.
     // The q[0] bad (gold defined, differs) fires in step 1 only.
@@ -318,18 +408,28 @@ fn reset_active_in_step0_only() {
     let m3 = mk(&gm, &im, &spec(clk(), &[("rst_n", Level::Low)]));
     // rst_n raw = 1 (inactive): step 0 forces it to 0, so gold loads 01 at step 1; later steps
     // have rst_n = 1 and no reset.
-    let got = bads_at(&m3.model, &[&[("rst_n", true)], &[("rst_n", true)], &[("rst_n", true)]]);
+    let got = bads_at(
+        &m3.model,
+        &[&[("rst_n", true)], &[("rst_n", true)], &[("rst_n", true)]],
+    );
     let q0: Vec<bool> = got.iter().map(|s| s[0]).collect();
     assert_eq!(q0, vec![false, true, false]);
 }
 
 #[test]
 fn cover_target_excludes_step0() {
-    let m = mk(&reg_top(false, true), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+    let m = mk(
+        &reg_top(false, true),
+        &reg_top(false, true),
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     // Gold output bits are defined from step 1 (after the forced reset); in step 0 the register
     // is x and the cover bad is 0, in step 1 it is 1.
     let got = bads_at(&m.cover, &[&[], &[], &[]]);
-    assert_eq!(got, vec![vec![false, false], vec![true, true], vec![true, true]]);
+    assert_eq!(
+        got,
+        vec![vec![false, false], vec![true, true], vec![true, true]]
+    );
     // A combinational output is defined in step 0 too, and the target still excludes step 0.
     let mut b = B::new("top");
     let _c = b.input("clk", 1);
@@ -394,12 +494,26 @@ fn cell_model_of(
 fn unpaired_instance_is_eqv0325() {
     let with = cell_model("u0", |_, a| a, true);
     let without = cell_model("u0", |_, a| a, false);
-    let d = refused(build(&with, &without, &spec(ClockSpec::None, &[]), &Rules::exact()));
+    let d = refused(build(
+        &with,
+        &without,
+        &spec(ClockSpec::None, &[]),
+        &Rules::exact(),
+    ));
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].0, "EQV0325");
-    assert!(d[0].1.contains("cell instance `u0` is in gold, impl has no instance"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("cell instance `u0` is in gold, impl has no instance"),
+        "{d:?}"
+    );
     let other = cell_model("u1", |_, a| a, true);
-    let d = refused(build(&with, &other, &spec(ClockSpec::None, &[]), &Rules::exact()));
+    let d = refused(build(
+        &with,
+        &other,
+        &spec(ClockSpec::None, &[]),
+        &Rules::exact(),
+    ));
     assert_eq!(d.len(), 2);
     assert!(d.iter().all(|x| x.0 == "EQV0325"));
 }
@@ -435,7 +549,11 @@ fn cell_outputs_are_shared_and_inputs_are_bads() {
 #[test]
 fn same_inputs_same_bytes() {
     let build_bytes = || {
-        let m = mk(&reg_top(true, false), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+        let m = mk(
+            &reg_top(true, false),
+            &reg_top(false, true),
+            &spec(clk(), &[("rst", Level::High)]),
+        );
         let mut out = Vec::new();
         for aig in [&m.model, &m.cover] {
             write(aig, &mut out, Form::Ascii).unwrap();
@@ -452,7 +570,11 @@ fn same_inputs_same_bytes() {
 fn name_table_has_declared_bit_names() {
     let mut imp_model = reg_top(false, true);
     imp_model.modules[0].regs[0].name = RegName::parse("r[1:0]").unwrap();
-    let m = mk(&reg_top(false, true), &imp_model, &spec(clk(), &[("rst", Level::High)]));
+    let m = mk(
+        &reg_top(false, true),
+        &imp_model,
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     let got: Vec<(usize, Side, String)> = m
         .names
         .iter()
@@ -460,8 +582,16 @@ fn name_table_has_declared_bit_names() {
         .collect();
     // Latch 0 is `first`; the register q[1:0] of gold has a value and an x latch per bit and
     // impl a value latch per bit. Only value latches are named, bit 0 first.
-    let gold: Vec<&str> = got.iter().filter(|g| g.1 == Side::Gold).map(|g| g.2.as_str()).collect();
-    let imp: Vec<&str> = got.iter().filter(|g| g.1 == Side::Impl).map(|g| g.2.as_str()).collect();
+    let gold: Vec<&str> = got
+        .iter()
+        .filter(|g| g.1 == Side::Gold)
+        .map(|g| g.2.as_str())
+        .collect();
+    let imp: Vec<&str> = got
+        .iter()
+        .filter(|g| g.1 == Side::Impl)
+        .map(|g| g.2.as_str())
+        .collect();
     assert_eq!(gold, vec!["q[0]", "q[1]"]);
     assert_eq!(imp, vec!["r[0]", "r[1]"]);
     for (l, side, name) in &got {
@@ -474,7 +604,11 @@ fn name_table_has_declared_bit_names() {
 
 #[test]
 fn rail_map_covers_every_gold_value_literal() {
-    let m = mk(&reg_top(true, false), &reg_top(false, true), &spec(clk(), &[("rst", Level::High)]));
+    let m = mk(
+        &reg_top(true, false),
+        &reg_top(false, true),
+        &spec(clk(), &[("rst", Level::High)]),
+    );
     // The x latch of a bit is created right after its value latch. Every named gold value latch
     // maps to its x latch, in either polarity; no impl latch is a key.
     let mut gold = 0;
@@ -512,7 +646,11 @@ fn rail_map_has_the_x_of_every_x_signal_bit() {
     // y = q | a: its x rail is x(q) & !a, which is not a latch; the map holds it.
     let ands = m.model.ands().count();
     assert!(ands > 0);
-    assert!(m.rails.len() >= 2, "the register bit and the or node: {}", m.rails.len());
+    assert!(
+        m.rails.len() >= 2,
+        "the register bit and the or node: {}",
+        m.rails.len()
+    );
     let bad_x = m
         .rails
         .iter()
@@ -528,12 +666,21 @@ fn clock_none_ports_are_not_special() {
     b.output("y", c);
     let g = model(vec![b.0]);
     let m = mk(&g, &g, &spec(ClockSpec::None, &[]));
-    assert_eq!(m.model.inputs().map(|(n, _)| n).collect::<Vec<_>>(), vec!["clk"]);
+    assert_eq!(
+        m.model.inputs().map(|(n, _)| n).collect::<Vec<_>>(),
+        vec!["clk"]
+    );
 }
 
 /// A top with one cell instance: each input pin reads a constant of its width (or x), each
 /// output pin drives an output port `o<k>`.
-fn cell_top(inst: &str, cell: &str, ins: &[(&str, u32)], outs: &[(&str, u32)], x_in: bool) -> Model {
+fn cell_top(
+    inst: &str,
+    cell: &str,
+    ins: &[(&str, u32)],
+    outs: &[(&str, u32)],
+    x_in: bool,
+) -> Model {
     let mut b = B::new("top");
     b.input("a", 1);
     let mut conns = Vec::new();
@@ -578,7 +725,11 @@ fn paired_instances_of_different_cells_are_eqv0327() {
     let d = refused(build(&g, &i, &nospec(), &Rules::exact()));
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].0, "EQV0327");
-    assert!(d[0].1.contains("`u0` is a `BUF` in gold and a `INV` in impl"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("`u0` is a `BUF` in gold and a `INV` in impl"),
+        "{d:?}"
+    );
     // The same cell passes.
     mk(&g, &g, &nospec());
 }
@@ -590,10 +741,18 @@ fn cell_pin_on_one_side_only_is_eqv0323() {
     let d = refused(build(&g, &i, &nospec(), &Rules::exact()));
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].0, "EQV0323");
-    assert!(d[0].1.contains("pin `E` of the cell instance `u0` is in impl only"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("pin `E` of the cell instance `u0` is in impl only"),
+        "{d:?}"
+    );
     let d = refused(build(&i, &g, &nospec(), &Rules::exact()));
     assert_eq!(d.len(), 1, "{d:?}");
-    assert!(d[0].1.contains("pin `E` of the cell instance `u0` is in gold only"), "{d:?}");
+    assert!(
+        d[0].1
+            .contains("pin `E` of the cell instance `u0` is in gold only"),
+        "{d:?}"
+    );
 }
 
 #[test]
@@ -604,7 +763,8 @@ fn cell_pin_width_differs_is_eqv0324() {
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].0, "EQV0324");
     assert!(
-        d[0].1.contains("pin `I` of the cell instance `u0` has 2 bits in gold and 3 in impl"),
+        d[0].1
+            .contains("pin `I` of the cell instance `u0` has 2 bits in gold and 3 in impl"),
         "{d:?}"
     );
 }
@@ -616,7 +776,8 @@ fn cell_pin_bound_twice_is_eqv0328() {
     let d = refused(build(&g, &ok, &nospec(), &Rules::exact()));
     assert!(
         d.iter().any(|x| x.0 == "EQV0328"
-            && x.1.contains("gold: the pin `I` of the cell instance `u0` is bound twice")),
+            && x.1
+                .contains("gold: the pin `I` of the cell instance `u0` is bound twice")),
         "{d:?}"
     );
 }
@@ -685,4 +846,130 @@ fn cell_input_gold_x_is_excused_in_the_bad_but_not_the_cover() {
     // The bad is excused (gold is x there); the cover target is 0 (gold is not defined).
     assert_eq!(bads_at(&m.model, &[&[]]), vec![vec![false, false]]);
     assert_eq!(bads_at(&m.cover, &[&[]]), vec![vec![true, false]]);
+}
+
+/// A top with two cell instances under one name: `first` has the pins `I` and `Z`, `second` the
+/// pins `J` and `Y`.
+fn twin_cells(first: &str, second: &str) -> Model {
+    let mut b = B::new("top");
+    let mut conns = |i: &str, o: &str| {
+        let ci = b.konst(Bits4::from_u64(1, 0));
+        let co = b.sig(1);
+        vec![
+            Conn {
+                port: i.to_owned(),
+                dir: Dir::In,
+                sig: ci,
+            },
+            Conn {
+                port: o.to_owned(),
+                dir: Dir::Out,
+                sig: co,
+            },
+        ]
+    };
+    let (c1, c2) = (conns("I", "Z"), conns("J", "Y"));
+    for (cell, conns) in [(first, c1), (second, c2)] {
+        b.0.insts.push(Inst {
+            name: "u0".to_owned(),
+            target: InstTarget::Cell(CellTarget::new(cell)),
+            conns,
+        });
+    }
+    model(vec![b.0])
+}
+
+#[test]
+fn two_instances_with_one_name_are_eqv0332() {
+    // Disjoint pins, so the pin sets could be merged into one instance by name: refused by the
+    // verifier, on either side.
+    let gold = twin_cells("BUF", "INV");
+    let imp = twin_cells("BUF", "BUF");
+    let d = refused(build(&gold, &imp, &nospec(), &Rules::exact()));
+    let codes: Vec<(&str, bool)> = d
+        .iter()
+        .map(|x| {
+            (
+                x.0.as_str(),
+                x.1.contains("repeats the name `u0` of instance 0"),
+            )
+        })
+        .collect();
+    assert_eq!(codes, vec![("EQV0332", true), ("EQV0332", true)], "{d:?}");
+    assert!(d[0].1.starts_with("gold: "), "{d:?}");
+    assert!(d[1].1.starts_with("impl: "), "{d:?}");
+    // Two instances of modules under one name are refused as well.
+    let sub = B::new("sub").0;
+    let mut top = B::new("top").0;
+    for _ in 0..2 {
+        top.insts.push(Inst {
+            name: "m".to_owned(),
+            target: InstTarget::Module(ModuleId(1)),
+            conns: vec![],
+        });
+    }
+    let e = verify(&Model {
+        modules: vec![top, sub],
+        top: ModuleId(0),
+    })
+    .unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "EQV0332");
+    assert!(
+        e[0].message
+            .contains("module `top`: instance 1 repeats the name `m`"),
+        "{}",
+        e[0].message
+    );
+}
+
+#[test]
+fn a_path_and_a_name_with_a_slash_are_two_instances() {
+    // Gold: cell `b` inside the module instance `a`. Impl: a top cell named `a/b`. The rendered
+    // names agree, the structured paths do not.
+    let cell = |b: &mut B| {
+        let ci = b.konst(Bits4::from_u64(1, 0));
+        let co = b.sig(1);
+        vec![
+            Conn {
+                port: "I".to_owned(),
+                dir: Dir::In,
+                sig: ci,
+            },
+            Conn {
+                port: "Z".to_owned(),
+                dir: Dir::Out,
+                sig: co,
+            },
+        ]
+    };
+    let mut sub = B::new("sub");
+    let conns = cell(&mut sub);
+    sub.0.insts.push(Inst {
+        name: "b".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns,
+    });
+    let mut gold = B::new("top");
+    gold.0.insts.push(Inst {
+        name: "a".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![],
+    });
+    let gold = model(vec![gold.0, sub.0]);
+    let mut imp = B::new("top");
+    let conns = cell(&mut imp);
+    imp.0.insts.push(Inst {
+        name: "a/b".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns,
+    });
+    let imp = model(vec![imp.0]);
+    let d = refused(build(&gold, &imp, &nospec(), &Rules::exact()));
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert!(d.iter().all(|x| x.0 == "EQV0325"), "{d:?}");
+    assert!(d[0].1.contains("`a/b` is in gold"), "{d:?}");
+    assert!(d[1].1.contains("`a/b` is in impl"), "{d:?}");
+    // The same structure on both sides pairs.
+    mk(&gold, &gold, &nospec());
 }

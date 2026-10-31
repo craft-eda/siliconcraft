@@ -233,41 +233,60 @@ fn pair_ports(
 struct PinData {
     width: u32,
     cell: Arc<str>,
+    ordinal: u32,
+    /// The instance for messages.
+    inst: String,
 }
 
-type PinKey = (String, String, Dir);
+/// An instance as a sequence of names, the pin and the direction.
+type PinKey = (Vec<String>, String, Dir);
 
-/// The pins of one side by (instance, pin, direction). A pin that is bound twice under one
-/// instance name is `EQV0328`.
+/// The pins of one side by (instance, pin, direction). The instance is the structured key of the
+/// flattened path, so a `/` inside a name cannot make two instances one. A key that is met a
+/// second time is `EQV0328`: either one pin bound twice in one instance, or two instances (two
+/// ordinals) under one key.
 fn pin_map(
     side: &str,
     pins: Vec<CellPinInfo>,
     diags: &mut Vec<Diagnostic>,
 ) -> BTreeMap<PinKey, PinData> {
-    let mut m = BTreeMap::new();
+    let mut m: BTreeMap<PinKey, PinData> = BTreeMap::new();
     for p in pins {
-        let key = (p.inst.clone(), p.port.clone(), p.dir);
-        let data = PinData {
-            width: p.width,
-            cell: p.cell,
-        };
-        if m.insert(key, data).is_some() {
+        let key = (p.key.clone(), p.port.clone(), p.dir);
+        if let Some(old) = m.get(&key) {
+            let why = if old.ordinal == p.ordinal {
+                "is bound twice in the instance"
+            } else {
+                "is bound by two instances with one name"
+            };
             diags.push(Diagnostic::new(
                 EQV0328,
                 format!(
-                    "{side}: the pin `{}` of the cell instance `{}` is bound twice under one \
-                     instance name, so the instance cannot be paired by name",
+                    "{side}: the pin `{}` of the cell instance `{}` {why}, so the instance \
+                     cannot be paired by name",
                     p.port, p.inst
                 ),
             ));
+            continue;
         }
+        m.insert(
+            key,
+            PinData {
+                width: p.width,
+                cell: p.cell,
+                ordinal: p.ordinal,
+                inst: p.inst,
+            },
+        );
     }
     m
 }
 
-/// The cell of each instance name of one side.
-fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&str, &Arc<str>> {
-    m.iter().map(|(k, d)| (k.0.as_str(), &d.cell)).collect()
+/// The cell and the name for messages of each instance of one side, by structured key.
+fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&[String], (&Arc<str>, &str)> {
+    m.iter()
+        .map(|(k, d)| (k.0.as_slice(), (&d.cell, d.inst.as_str())))
+        .collect()
 }
 
 /// Pairs the library cell instances by name: both sides must have the instance, with the same
@@ -275,51 +294,58 @@ fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&str, &Arc<str>> {
 fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnostic>) {
     let (gm, im) = (pin_map("gold", g, diags), pin_map("impl", i, diags));
     let (gi, ii) = (instances(&gm), instances(&im));
-    for (n, gc) in &gi {
-        match ii.get(n) {
+    for (k, (gc, n)) in &gi {
+        match ii.get(k) {
             None => diags.push(Diagnostic::new(
                 EQV0325,
                 format!("the cell instance `{n}` is in gold, impl has no instance of that name"),
             )),
-            Some(ic) if ic != gc => diags.push(Diagnostic::new(
+            Some((ic, _)) if ic != gc => diags.push(Diagnostic::new(
                 EQV0327,
                 format!("the cell instance `{n}` is a `{gc}` in gold and a `{ic}` in impl"),
             )),
             Some(_) => {}
         }
     }
-    for n in ii.keys().filter(|n| !gi.contains_key(*n)) {
-        diags.push(Diagnostic::new(
-            EQV0325,
-            format!("the cell instance `{n}` is in impl, gold has no instance of that name"),
-        ));
+    for (k, (_, n)) in &ii {
+        if !gi.contains_key(k) {
+            diags.push(Diagnostic::new(
+                EQV0325,
+                format!("the cell instance `{n}` is in impl, gold has no instance of that name"),
+            ));
+        }
     }
-    for ((inst, port, dir), gd) in &gm {
-        if !ii.contains_key(inst.as_str()) {
+    for ((key, port, dir), gd) in &gm {
+        if !ii.contains_key(key.as_slice()) {
             continue;
         }
-        match im.get(&(inst.clone(), port.clone(), *dir)) {
+        match im.get(&(key.clone(), port.clone(), *dir)) {
             None => diags.push(Diagnostic::new(
                 EQV0323,
-                format!("the pin `{port}` of the cell instance `{inst}` is in gold only"),
+                format!(
+                    "the pin `{port}` of the cell instance `{}` is in gold only",
+                    gd.inst
+                ),
             )),
             Some(id) if id.width != gd.width => diags.push(Diagnostic::new(
                 EQV0324,
                 format!(
-                    "the pin `{port}` of the cell instance `{inst}` has {} bits in gold \
+                    "the pin `{port}` of the cell instance `{}` has {} bits in gold \
                      and {} in impl",
-                    gd.width, id.width
+                    gd.inst, gd.width, id.width
                 ),
             )),
             Some(_) => {}
         }
     }
-    for (inst, port, dir) in im.keys() {
-        if gi.contains_key(inst.as_str()) && !gm.contains_key(&(inst.clone(), port.clone(), *dir))
-        {
+    for ((key, port, dir), id) in &im {
+        if gi.contains_key(key.as_slice()) && !gm.contains_key(&(key.clone(), port.clone(), *dir)) {
             diags.push(Diagnostic::new(
                 EQV0323,
-                format!("the pin `{port}` of the cell instance `{inst}` is in impl only"),
+                format!(
+                    "the pin `{port}` of the cell instance `{}` is in impl only",
+                    id.inst
+                ),
             ));
         }
     }
@@ -431,7 +457,12 @@ pub fn build(
     let mut cells = Vec::new();
     pair_cells(gn.cell_pins(), inn.cell_pins(), &mut cells);
     let mut resets = Vec::new();
-    check_resets(spec, [("gold", &ins[0]), ("impl", &ins[1])], clock, &mut resets);
+    check_resets(
+        spec,
+        [("gold", &ins[0]), ("impl", &ins[1])],
+        clock,
+        &mut resets,
+    );
     let mut diags = diags_cap(ports, "ports");
     diags.extend(diags_cap(cells, "cell pins"));
     diags.extend(diags_cap(resets, "resets"));
@@ -488,7 +519,9 @@ pub fn build(
             let (gp, ip) = (&gtop.ports[gi], &itop.ports[ii]);
             let name = gp.name.to_string();
             let (Some(gb), Some(ib)) = (ge.sigs.get(&gp.sig), ie.sigs.get(&ip.sig)) else {
-                return Err(internal_msg(format!("the output port `{name}` has no value")));
+                return Err(internal_msg(format!(
+                    "the output port `{name}` has no value"
+                )));
             };
             if gb.len() != ib.len() {
                 return Err(internal_msg(format!(
@@ -581,14 +614,14 @@ fn cell_input_props(
     first: Option<Lit>,
     props: &mut Props,
 ) -> Result<(), Vec<Diagnostic>> {
-    let theirs: BTreeMap<(&str, &str), &CellPin> = imp
+    let theirs: BTreeMap<(&[String], &str), &CellPin> = imp
         .iter()
         .filter(|p| p.dir == Dir::In)
-        .map(|p| ((p.inst.as_str(), p.port.as_str()), p))
+        .map(|p| ((p.key.as_slice(), p.port.as_str()), p))
         .collect();
     let mut used = 0usize;
     for p in gold.iter().filter(|p| p.dir == Dir::In) {
-        let Some(q) = theirs.get(&(p.inst.as_str(), p.port.as_str())) else {
+        let Some(q) = theirs.get(&(p.key.as_slice(), p.port.as_str())) else {
             return Err(internal_msg(format!(
                 "the cell input `{}.{}` of gold has no partner in impl after pairing",
                 p.inst, p.port
@@ -619,7 +652,6 @@ fn cell_input_props(
     }
     Ok(())
 }
-
 
 /// The x literal of every non-constant gold value literal that can be x. When two bits share a
 /// value literal with different x literals the entry is the or of both: a lemma guarded by it
@@ -665,6 +697,7 @@ mod tests {
     fn pin(inst: &str, port: &str, dir: Dir, bits: Vec<XLit>) -> CellPin {
         CellPin {
             inst: inst.to_owned(),
+            key: vec![inst.to_owned()],
             port: port.to_owned(),
             dir,
             bits,
@@ -681,7 +714,9 @@ mod tests {
 
     fn lits(n: usize) -> Vec<XLit> {
         let mut b = AigBuilder::new();
-        (0..n).map(|i| XLit::defined(b.input(format!("i{i}")))).collect()
+        (0..n)
+            .map(|i| XLit::defined(b.input(format!("i{i}"))))
+            .collect()
     }
 
     #[test]
@@ -693,15 +728,65 @@ mod tests {
         // partner are internal errors, never a dropped property.
         let d = run(&[two()], &[]).unwrap_err();
         assert_eq!(d[0].code().as_str(), "EQV0320");
-        assert!(d[0].message.contains("no partner in impl"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("no partner in impl"),
+            "{}",
+            d[0].message
+        );
         let d = run(&[two()], &[pin("u0", "I", Dir::In, lits(1))]).unwrap_err();
         assert_eq!(d[0].code().as_str(), "EQV0320");
-        assert!(d[0].message.contains("2 bits in gold and 1 in impl"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("2 bits in gold and 1 in impl"),
+            "{}",
+            d[0].message
+        );
         let d = run(&[two()], &[two(), pin("u0", "E", Dir::In, lits(1))]).unwrap_err();
         assert_eq!(d[0].code().as_str(), "EQV0320");
-        assert!(d[0].message.contains("2 cell input pins"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("2 cell input pins"),
+            "{}",
+            d[0].message
+        );
         // Output pins are not compared.
-        assert_eq!(run(&[two()], &[two(), pin("u0", "Z", Dir::Out, lits(1))]).unwrap(), 2);
+        assert_eq!(
+            run(&[two()], &[two(), pin("u0", "Z", Dir::Out, lits(1))]).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn one_key_under_two_ordinals_is_eqv0328() {
+        let info = |ordinal: u32, port: &str| CellPinInfo {
+            inst: "u0".to_owned(),
+            key: vec!["u0".to_owned()],
+            ordinal,
+            port: port.to_owned(),
+            dir: Dir::In,
+            width: 1,
+            cell: Arc::from("BUF"),
+        };
+        let mut d = Vec::new();
+        // Two instances under one key, a pin bound twice in one instance, and a fine pin.
+        let m = pin_map(
+            "gold",
+            vec![info(0, "I"), info(1, "I"), info(1, "J"), info(1, "J")],
+            &mut d,
+        );
+        assert_eq!(m.len(), 2);
+        let texts: Vec<(&str, bool, bool)> = d
+            .iter()
+            .map(|x| {
+                (
+                    x.code().as_str(),
+                    x.message.contains("bound by two instances with one name"),
+                    x.message.contains("bound twice in the instance"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![("EQV0328", true, false), ("EQV0328", false, true)]
+        );
     }
 
     #[test]
@@ -712,7 +797,11 @@ mod tests {
         s.bind_top("a[0]", 0, Lit::TRUE).unwrap();
         let d = s.bind_top("a", 0, Lit::FALSE).unwrap_err();
         assert_eq!(d[0].code().as_str(), "EQV0320");
-        assert!(d[0].message.contains("`a` bit 0 is bound twice"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("`a` bit 0 is bound twice"),
+            "{}",
+            d[0].message
+        );
     }
 
     #[test]
@@ -740,7 +829,11 @@ mod tests {
                 init: vec![],
                 steps: vec![vec![false, pv, qv]],
             };
-            assert_eq!(sc_equiv_aig::eval(&aig, &t).bad_at(0, 0), pv || qv, "{pv} {qv}");
+            assert_eq!(
+                sc_equiv_aig::eval(&aig, &t).bad_at(0, 0),
+                pv || qv,
+                "{pv} {qv}"
+            );
         }
     }
 }

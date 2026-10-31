@@ -123,6 +123,15 @@ pub(crate) struct Flat {
     pub outputs: Vec<(String, SigId)>,
     /// The instance paths, each ending in `/`; the top module is the empty path.
     pub paths: Vec<String>,
+    /// The instance names along each path, parallel to `paths`; the structured form of the
+    /// path, which a `/` inside an escaped name cannot confuse.
+    pub path_names: Vec<Vec<String>>,
+    /// The number of library cell instances; the ordinal of the next one.
+    pub cell_count: u32,
+    /// The ordinal of the instance of each entry of `cell_in`.
+    pub cell_in_ord: Vec<u32>,
+    /// The ordinal of the instance of each entry of `cell_out`.
+    pub cell_out_ord: Vec<u32>,
     pub node_org: Vec<Origin>,
     /// What each node stands for.
     pub node_kind: Vec<NodeKind>,
@@ -143,6 +152,14 @@ pub(crate) struct Flat {
 }
 
 impl Flat {
+    /// The instance names along path `path`, then `inst`: the structured name of a cell
+    /// instance.
+    pub(crate) fn inst_key(&self, path: u32, inst: &str) -> Vec<String> {
+        let mut k = self.path_names[path as usize].clone();
+        k.push(inst.to_owned());
+        k
+    }
+
     /// `the top module` or `instance <path>`.
     pub(crate) fn place(&self, o: Origin) -> String {
         let p = &self.paths[o.path as usize];
@@ -292,6 +309,9 @@ impl Flattener<'_> {
                     let cbase = self.alloc(*c);
                     let cpath = u32::try_from(self.flat.paths.len()).unwrap_or(u32::MAX);
                     self.flat.paths.push(format!("{prefix}{}/", inst.name));
+                    let mut names = self.flat.path_names[path as usize].clone();
+                    names.push(inst.name.clone());
+                    self.flat.path_names.push(names);
                     self.expand(*c, cbase, cpath)?;
                     for conn in &inst.conns {
                         let Some(ps) = self.port_sig(*c, &conn.port) else {
@@ -310,9 +330,12 @@ impl Flattener<'_> {
                     }
                 }
                 InstTarget::Cell(kind) => {
+                    let ordinal = self.flat.cell_count;
+                    self.flat.cell_count += 1;
                     for conn in &inst.conns {
                         match conn.dir {
                             Dir::Out => {
+                                self.flat.cell_out_ord.push(ordinal);
                                 self.flat.cell_out_kind.push(kind.name.clone());
                                 self.flat.cell_out.push((
                                     path,
@@ -322,6 +345,7 @@ impl Flattener<'_> {
                                 ));
                             }
                             Dir::In => {
+                                self.flat.cell_in_ord.push(ordinal);
                                 self.flat.cell_in_kind.push(kind.name.clone());
                                 self.flat.cell_in.push((
                                     path,
@@ -392,6 +416,10 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             inputs: Vec::new(),
             outputs: Vec::new(),
             paths: vec![String::new()],
+            path_names: vec![Vec::new()],
+            cell_count: 0,
+            cell_in_ord: Vec::new(),
+            cell_out_ord: Vec::new(),
             node_org: Vec::new(),
             node_kind: Vec::new(),
             reg_org: Vec::new(),
@@ -917,7 +945,7 @@ pub fn one_clock_shared(
 #[derive(Clone, Default, Debug)]
 pub struct Shared {
     top: BTreeMap<(String, u32), Lit>,
-    cells: BTreeMap<(String, String, u32), Lit>,
+    cells: BTreeMap<(Vec<String>, String, u32), Lit>,
 }
 
 impl Shared {
@@ -962,6 +990,8 @@ pub fn bit_name(base: &str, width: u32, i: u32) -> String {
 pub struct CellPin {
     /// The instance: its path with a `/` after each name, then the instance name.
     pub inst: String,
+    /// The instance as a sequence of names, see [`CellPinInfo::key`].
+    pub key: Vec<String>,
     /// The pin, by the text of its name.
     pub port: String,
     /// The direction of the pin on the cell.
@@ -999,8 +1029,13 @@ pub struct Encoded {
 /// One pin of a library cell instance of the flattened design, before encoding.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CellPinInfo {
-    /// The instance: its path with a `/` after each name, then the instance name.
+    /// The instance for messages: its path with a `/` after each name, then the instance name.
     pub inst: String,
+    /// The instance as a sequence of names (the names of the instances along the path, then the
+    /// instance name): the key of the pairing, which no character of a name can confuse.
+    pub key: Vec<String>,
+    /// The ordinal of the instance in the flattened design.
+    pub ordinal: u32,
     /// The pin, by the text of its name.
     pub port: String,
     /// The direction of the pin on the cell.
@@ -1017,22 +1052,27 @@ impl ClockNets {
     #[must_use]
     pub fn cell_pins(&self) -> Vec<CellPinInfo> {
         let f = &self.flat;
-        let one = |c: &(u32, String, String, SigId), kind: &Arc<str>, d: Dir| CellPinInfo {
-            inst: format!("{}{}", f.paths[c.0 as usize], c.1),
-            port: c.2.clone(),
-            dir: d,
-            width: f.width(c.3),
-            cell: kind.clone(),
-        };
+        let one =
+            |c: &(u32, String, String, SigId), kind: &Arc<str>, ord: u32, d: Dir| CellPinInfo {
+                inst: format!("{}{}", f.paths[c.0 as usize], c.1),
+                key: f.inst_key(c.0, &c.1),
+                ordinal: ord,
+                port: c.2.clone(),
+                dir: d,
+                width: f.width(c.3),
+                cell: kind.clone(),
+            };
         f.cell_in
             .iter()
             .zip(&f.cell_in_kind)
-            .map(|(c, k)| one(c, k, Dir::In))
+            .zip(&f.cell_in_ord)
+            .map(|((c, k), o)| one(c, k, *o, Dir::In))
             .chain(
                 f.cell_out
                     .iter()
                     .zip(&f.cell_out_kind)
-                    .map(|(c, k)| one(c, k, Dir::Out)),
+                    .zip(&f.cell_out_ord)
+                    .map(|((c, k), o)| one(c, k, *o, Dir::Out)),
             )
             .collect()
     }
@@ -1060,13 +1100,13 @@ fn take_top(
 fn take_cell(
     shared: &mut Option<&mut Shared>,
     aig: &mut AigBuilder,
-    key: (&str, &str, u32),
+    key: (Vec<String>, &str, u32),
     name: String,
 ) -> Lit {
     let Some(sh) = shared else {
         return aig.input(name);
     };
-    let key = (key.0.to_owned(), key.1.to_owned(), key.2);
+    let key = (key.0, key.1.to_owned(), key.2);
     if let Some(l) = sh.cells.get(&key) {
         return *l;
     }
@@ -1121,7 +1161,8 @@ fn encode(
             .map(|i| {
                 let full = format!("{}{inst}", flat.paths[*path as usize]);
                 let n = bit_name(&format!("{full}.{port}"), w, i);
-                XLit::defined(take_cell(&mut shared, aig, (&full, port, i), n))
+                let key = (flat.inst_key(*path, inst), port.as_str(), i);
+                XLit::defined(take_cell(&mut shared, aig, key, n))
             })
             .collect();
         values.insert(*sig, bits);
@@ -1296,8 +1337,8 @@ fn encode(
     }
     let mut cells = Vec::new();
     for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
-        for (path, inst, port, sig) in list {
-            let inst = format!("{}{inst}", flat.paths[*path as usize]);
+        for (path, inst_name, port, sig) in list {
+            let inst = format!("{}{inst_name}", flat.paths[*path as usize]);
             let Some(bits) = values.get(sig).cloned() else {
                 return Err(one(Diagnostic::new(
                     EQV0320,
@@ -1305,6 +1346,7 @@ fn encode(
                 )));
             };
             cells.push(CellPin {
+                key: flat.inst_key(*path, inst_name),
                 inst,
                 port: port.clone(),
                 dir,
