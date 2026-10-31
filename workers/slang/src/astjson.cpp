@@ -1,7 +1,9 @@
 #include "astjson.h"
 
 #include <algorithm>
+#include <deque>
 #include <iostream>
+#include <span>
 #include <streambuf>
 #include <string>
 #include <string_view>
@@ -10,6 +12,12 @@
 #include <vector>
 
 #include "slang/ast/ASTSerializer.h"
+#include "slang/ast/ASTVisitor.h"
+#include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/symbols/AttributeSymbol.h"
+#include "slang/ast/symbols/BlockSymbols.h"
+#include "slang/ast/types/AllTypes.h"
+#include "slang/ast/types/Type.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
 #include "slang/diagnostics/Diagnostics.h"
@@ -212,6 +220,290 @@ private:
     std::unordered_map<std::string, size_t> ids_;
 };
 
+// The name of the marker attribute that carries the kind of a conversion through the serializer.
+constexpr const char* kConversionMarker = "sc.conversionKind";
+
+// The member that stands for the kind of a conversion in the first pass: `"conversionKind": ` and
+// a slot of 17 characters (the width of `"StreamingConcat"`) and a comma. The slot holds the number
+// of the conversion (twelve digits in quotes, then spaces); the second pass writes the kind over
+// it, left aligned, padded with spaces (white space before a comma is JSON).
+constexpr size_t kSlotWidth = 17;
+constexpr std::string_view kSlotKey = "\"conversionKind\": ";
+
+// Puts a marker attribute on every conversion expression of the design: slang's serializer does
+// not write `ConversionExpression::conversionKind`, and writes the attributes of an expression.
+// ConvBuf reads the marker in the second pass. The walk changes what slang has computed (it asks
+// for values that the serializer asks for later, and an expression that has a value writes it),
+// so the first pass, whose text is the output, runs before it. The attributes live in `store`,
+// which must outlive the serialization. An attribute the design has on the expression stays.
+class ConversionMarker
+    : public slang::ast::ASTVisitor<ConversionMarker, slang::ast::VisitFlags::AllGood |
+                                                          slang::ast::VisitFlags::Bad> {
+public:
+    ConversionMarker(slang::ast::Compilation& compilation,
+                     std::deque<std::vector<const slang::ast::AttributeSymbol*>>& store)
+        : compilation_(compilation), store_(store) {}
+
+    size_t marked() const { return seen_.size(); }
+
+    void handle(const slang::ast::ConversionExpression& expr) {
+        if (seen_.insert(&expr).second) {
+            std::vector<const slang::ast::AttributeSymbol*> all;
+            for (auto* a : compilation_.getAttributes(expr)) all.push_back(a);
+            // The attribute keeps a pointer to its value, so both live in this object.
+            auto& value = values_.emplace_back(std::string(toString(expr.conversionKind)));
+            auto& marker = symbols_.emplace_back(kConversionMarker,
+                                                 slang::SourceLocation::NoLocation, value);
+            all.push_back(&marker);
+            store_.push_back(std::move(all));
+            compilation_.setAttributes(expr, std::span<const slang::ast::AttributeSymbol* const>(
+                                                 store_.back()));
+        }
+        visitDefault(expr);
+    }
+
+    // Every other symbol: descend. Needed: with only the overloads below, the walk reaches no
+    // conversion (measured; the cause was not traced).
+    template<typename T>
+        requires std::is_base_of_v<slang::ast::Symbol, T>
+    void handle(const T& symbol) {
+        visitDefault(symbol);
+        if constexpr (std::is_base_of_v<slang::ast::ValueSymbol, T>) visitType(symbol.getType());
+    }
+
+    // The scope of a struct or union type holds its fields, whose initial values the serializer
+    // writes with the type; the visitor does not enter a type.
+    void visitType(const slang::ast::Type& type) {
+        const slang::ast::Type& canonical = type.getCanonicalType();
+        if (!types_.insert(&canonical).second) return;
+        switch (canonical.kind) {
+        case slang::ast::SymbolKind::PackedStructType:
+        case slang::ast::SymbolKind::UnpackedStructType:
+        case slang::ast::SymbolKind::PackedUnionType:
+        case slang::ast::SymbolKind::UnpackedUnionType:
+            canonical.visit(*this);
+            break;
+        default:
+            if (auto* element = canonical.getArrayElementType()) visitType(*element);
+        }
+    }
+
+    // The values of an enum are visible as members of the scope of the enum (a transparent
+    // member), and the serializer writes them with the enum; the visitor stops at the wrapper.
+    void handle(const slang::ast::TransparentMemberSymbol& member) {
+        if (auto* value = member.wrapped.as_if<slang::ast::EnumValueSymbol>())
+            if (seen_.insert(value).second)
+                if (auto* init = value->getInitializer()) init->visit(*this);
+    }
+
+    // The condition and the case items of a generate block are members that the visitor does
+    // not follow either.
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visitDefault(block);
+        if (auto* cond = block.getConditionExpression()) cond->visit(*this);
+        for (auto* expr : block.caseItemExpressions)
+            if (expr) expr->visit(*this);
+    }
+
+    // The expressions of a generate loop are members that the visitor does not follow.
+    void handle(const slang::ast::GenerateBlockArraySymbol& array) {
+        visitDefault(array);
+        for (auto* expr : {array.initialExpression, array.stopExpression, array.iterExpression})
+            if (expr) expr->visit(*this);
+    }
+
+private:
+    slang::ast::Compilation& compilation_;
+    std::deque<std::vector<const slang::ast::AttributeSymbol*>>& store_;
+    std::deque<slang::ConstantValue> values_;
+    std::deque<slang::ast::AttributeSymbol> symbols_;
+    std::unordered_set<const void*> seen_;
+    std::unordered_set<const void*> types_;
+};
+
+// A stream buffer on the raw text of the serializer (before AddrBuf: it still holds the object
+// addresses) that adds what the serializer leaves out, line by line (the text is pretty printed:
+// one member or bracket to a line, two spaces a level):
+//
+// - `isSigned` on every integral type node that has none: predefined integer types (`int` and
+//   `int unsigned` print alike), packed arrays, packed structs and unions, enums and type
+//   aliases. A scalar type has it. The value is `Type::isSigned` of the object at `addr`.
+// - `conversionKind` on every conversion expression. In the first pass (`collect` false) a
+//   placeholder line follows the `kind` of the conversion (see kSlotKey); in the second pass
+//   (`collect` true) the output is thrown away and the buffer collects, for each conversion in
+//   the order of the text, the kind from the marker attribute of ConversionMarker.
+//
+// `lines()` has the source line of the start of each conversion, `kinds()` the kinds found.
+class ConvBuf : public std::streambuf {
+public:
+    ConvBuf(std::ostream& sink, bool collect) : sink_(sink), collect_(collect) {}
+
+    void finish() {
+        if (!line_.empty()) lineDone();
+        line_.clear();
+    }
+    const std::vector<std::string>& lines() const { return lines_; }
+    const std::vector<std::string>& kinds() const { return kinds_; }
+
+protected:
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        for (std::streamsize i = 0; i < n; i++) put(s[i]);
+        return n;
+    }
+    int_type overflow(int_type c) override {
+        if (!traits_type::eq_int_type(c, traits_type::eof())) put(traits_type::to_char_type(c));
+        return traits_type::not_eof(c);
+    }
+
+private:
+    void put(char c) {
+        if (c != '\n') {
+            line_ += c;
+            return;
+        }
+        lineDone();
+        line_.clear();
+    }
+
+    void emit(const std::string& line) {
+        sink_.write(line.data(), static_cast<std::streamsize>(line.size()));
+        sink_.put('\n');
+    }
+
+    static bool startsWith(std::string_view s, std::string_view p) {
+        return s.substr(0, p.size()) == p;
+    }
+
+    static std::string_view withoutComma(std::string_view s) {
+        if (!s.empty() && s.back() == ',') s.remove_suffix(1);
+        return s;
+    }
+
+    static bool signedKind(std::string_view kind) {
+        return kind == "PredefinedIntegerType" || kind == "PackedArrayType" ||
+               kind == "PackedStructType" || kind == "PackedUnionType" || kind == "EnumType" ||
+               kind == "TypeAlias";
+    }
+
+    // The kind of the object whose members stand at this indentation.
+    std::string_view kindAt(size_t indent) const {
+        return indent < objectKinds_.size() ? std::string_view(objectKinds_[indent])
+                                            : std::string_view();
+    }
+
+    void lineDone() {
+        size_t indent = line_.find_first_not_of(' ');
+        if (indent == std::string::npos) {
+            emit(line_);
+            return;
+        }
+        std::string_view body = std::string_view(line_).substr(indent);
+        if (inAttrs_) {
+            attrs_.push_back(line_);
+            if (indent == attrIndent_ && body.front() == ']') attributesDone();
+            return;
+        }
+        constexpr std::string_view kindKey = "\"kind\": \"";
+        constexpr std::string_view startKey = "\"source_line_start\": ";
+        if (startsWith(body, startKey)) startLine_ = std::string(withoutComma(body.substr(startKey.size())));
+        constexpr std::string_view fileKey = "\"source_file_start\": ";
+        if (startsWith(body, fileKey)) startFile_ = std::string(withoutComma(body.substr(fileKey.size())));
+        bool conversion = false;
+        if (startsWith(body, "\"name\": \"")) {
+            if (objectNames_.size() <= indent) objectNames_.resize(indent + 1);
+            objectNames_[indent] = std::string(withoutComma(body.substr(9)));
+        }
+        if (startsWith(body, kindKey)) {
+            auto value = withoutComma(body.substr(kindKey.size()));
+            value.remove_suffix(value.empty() ? 0 : 1); // the closing quote
+            if (objectKinds_.size() <= indent) objectKinds_.resize(indent + 1);
+            objectKinds_[indent] = std::string(value);
+            if (value == "Conversion") {
+                conversion = true;
+                std::string where;
+                for (size_t up = 2; up <= 8 && up <= indent; up += 2)
+                    where += " < " + std::string(kindAt(indent - up)) + " " +
+                             (indent - up < objectNames_.size() ? objectNames_[indent - up] : "");
+                lines_.push_back(startFile_ + ":" + startLine_ + where);
+                kinds_.emplace_back();
+            }
+        } else if (collect_ && body == "\"attributes\": [" && kindAt(indent) == "Conversion") {
+            inAttrs_ = true;
+            attrIndent_ = indent;
+            attrs_.assign(1, line_);
+            return;
+        } else if (startsWith(body, "\"addr\": ") && signedKind(kindAt(indent))) {
+            auto raw = withoutComma(body.substr(8));
+            uintptr_t address = 0;
+            for (char c : raw) address = address * 10 + static_cast<uintptr_t>(c - '0');
+            auto* symbol = reinterpret_cast<const slang::ast::Symbol*>(address);
+            if (symbol->isType() && symbol->as<slang::ast::Type>().isIntegral()) {
+                bool more = body.back() == ',';
+                std::string pad(indent, ' ');
+                emit(pad + "\"addr\": " + std::string(raw) + ",");
+                emit(pad + "\"isSigned\": " +
+                     (symbol->as<slang::ast::Type>().isSigned() ? "true" : "false") +
+                     (more ? "," : ""));
+                return;
+            }
+        }
+        emit(line_);
+        if (conversion && !collect_) {
+            std::string number = std::to_string(lines_.size() - 1);
+            number.insert(0, 12 - std::min<size_t>(12, number.size()), '0');
+            emit(std::string(indent, ' ') + std::string(kSlotKey) + "\"" + number + "\"" +
+                 std::string(kSlotWidth - 14, ' ') + ",");
+        }
+    }
+
+    // `attrs_` holds the whole array: the line that opens it to the line that closes it. The
+    // kind of the conversion is the value of the marker element.
+    void attributesDone() {
+        inAttrs_ = false;
+        size_t el = attrIndent_ + 2;
+        const std::string name = std::string("\"name\": \"") + kConversionMarker + "\"";
+        bool inElement = false, isMarker = false;
+        std::string value;
+        for (size_t i = 1; i + 1 < attrs_.size(); i++) {
+            const std::string& l = attrs_[i];
+            size_t ind = l.find_first_not_of(' ');
+            std::string_view b = std::string_view(l).substr(ind);
+            if (ind == el && b.front() == '{') {
+                inElement = true;
+                isMarker = false;
+                value.clear();
+            }
+            if (!inElement) continue;
+            if (ind == el + 2 && startsWith(b, name)) isMarker = true;
+            if (ind == el + 2 && startsWith(b, "\"value\": ")) value = std::string(withoutComma(b.substr(9)));
+            if (ind == el && b.front() == '}') {
+                inElement = false;
+                if (isMarker && !kinds_.empty()) {
+                    // The value is a string constant, which slang prints with its own quotes:
+                    // `"\"Explicit\""`.
+                    if (value.size() > 6 && startsWith(value, "\"\\\"") &&
+                        value.compare(value.size() - 3, 3, "\\\"\"") == 0)
+                        kinds_.back() = value.substr(3, value.size() - 6);
+                }
+            }
+        }
+        attrs_.clear();
+    }
+
+    std::ostream& sink_;
+    bool collect_;
+    std::string line_;
+    std::vector<std::string> objectKinds_;
+    std::vector<std::string> objectNames_;
+    bool inAttrs_ = false;
+    size_t attrIndent_ = 0;
+    std::vector<std::string> attrs_;
+    std::string startLine_;
+    std::string startFile_;
+    std::vector<std::string> lines_;
+    std::vector<std::string> kinds_;
+};
+
 // A stream buffer that shortens the pretty printed text of the serializer (after the renumbering
 // of AddrBuf, so it sees the numbers) without changing what it says:
 //
@@ -230,7 +522,12 @@ private:
 // never holds a raw line break; a line that ends in `{` opens an object.
 class SlimBuf : public std::streambuf {
 public:
-    explicit SlimBuf(std::ostream& sink) : sink_(sink) {}
+    // `base` is the position of `sink` where this buffer starts to write.
+    SlimBuf(std::ostream& sink, int64_t base) : sink_(sink), pos_(base) {}
+
+    // The position in `sink` of the slot of each conversion (kSlotKey), -1 for a conversion
+    // that was cut out with a type written before.
+    const std::vector<int64_t>& slots() const { return slots_; }
 
     // Flushes a last line that has no line break.
     void finish() {
@@ -276,8 +573,16 @@ private:
     void emit(const std::string& line) {
         size_t from = line.find_first_not_of(' ');
         if (from == std::string::npos) from = line.size();
-        sink_.write(line.data() + from, static_cast<std::streamsize>(line.size() - from));
+        std::string_view text = std::string_view(line).substr(from);
+        if (startsWith(text, kSlotKey) && text.size() == kSlotKey.size() + kSlotWidth + 1) {
+            size_t index = 0;
+            for (char c : text.substr(kSlotKey.size() + 1, 12)) index = index * 10 + static_cast<size_t>(c - '0');
+            if (slots_.size() <= index) slots_.resize(index + 1, -1);
+            slots_[index] = pos_ + static_cast<int64_t>(kSlotKey.size());
+        }
+        sink_.write(text.data(), static_cast<std::streamsize>(text.size()));
         sink_.put('\n');
+        pos_ += static_cast<int64_t>(text.size()) + 1;
     }
 
     static bool startsWith(std::string_view s, std::string_view p) {
@@ -396,6 +701,8 @@ private:
     }
 
     std::ostream& sink_;
+    int64_t pos_;
+    std::vector<int64_t> slots_;
     std::string line_;
     Mode mode_ = Mode::Pass;
     size_t indent_ = 0;
@@ -404,6 +711,13 @@ private:
     std::vector<std::string> head_;
     std::string startFile_;
     std::unordered_set<std::string> written_;
+};
+
+// A stream buffer that discards what is written to it.
+class NullBuf : public std::streambuf {
+protected:
+    std::streamsize xsputn(const char*, std::streamsize n) override { return n; }
+    int_type overflow(int_type c) override { return traits_type::not_eof(c); }
 };
 
 // The body of `printASTJson` of the slang driver (`tools/driver/slang_main.cpp`) for an empty
@@ -440,7 +754,7 @@ void serializeTo(slang::ast::Compilation& compilation,
 
 } // namespace
 
-bool writeAstJson(slang::ast::Compilation& compilation, std::ostream& out) {
+bool writeAstJson(slang::ast::Compilation& compilation, std::ostream& out, std::string& problem) {
     // The driver reports the diagnostics, and so elaborates every scope, before it serializes.
     compilation.getAllDiagnostics();
 
@@ -455,13 +769,89 @@ bool writeAstJson(slang::ast::Compilation& compilation, std::ostream& out) {
                          return a->location.offset() < b->location.offset();
                      });
 
-    SlimBuf slim(out);
-    std::ostream slimmed(&slim);
-    AddrBuf renumber(slimmed);
-    std::ostream numbered(&renumber);
-    serializeTo(compilation, definitions, numbered);
-    slim.finish();
-    return !renumber.nested();
+    // First pass: the text of the output. serializer -> ConvBuf (adds members, sees the
+    // addresses) -> AddrBuf (renumbers) -> SlimBuf (writes a type once) -> out. The kind of a
+    // conversion is a slot that the second pass fills.
+    out.flush();
+    const int64_t base = static_cast<int64_t>(out.tellp());
+    if (base < 0) {
+        problem = "the output cannot be positioned";
+        return false;
+    }
+    std::vector<std::string> conversionLines;
+    std::vector<int64_t> slots;
+    bool nested = false;
+    {
+        SlimBuf slim(out, base);
+        std::ostream slimmed(&slim);
+        AddrBuf renumber(slimmed);
+        std::ostream numbered(&renumber);
+        ConvBuf add(numbered, false);
+        std::ostream added(&add);
+        serializeTo(compilation, definitions, added);
+        add.finish();
+        slim.finish();
+        nested = renumber.nested();
+        conversionLines = add.lines();
+        slots = slim.slots();
+    }
+    if (nested) {
+        problem = "a type name with parameters holds an object address that is not renumbered";
+        return false;
+    }
+
+    // Second pass: every conversion gets a marker attribute that holds its kind, and the design
+    // is serialized again into nothing, only to read the kinds in the order of the text. This
+    // pass changes what slang has computed (see ConversionMarker), so it comes after the first.
+    std::deque<std::vector<const slang::ast::AttributeSymbol*>> markers;
+    ConversionMarker marker(compilation, markers);
+    compilation.getRoot().visit(marker);
+    for (auto* def : definitions) def->visit(marker);
+    NullBuf nothing;
+    std::ostream discard(&nothing);
+    ConvBuf collect(discard, true);
+    {
+        std::ostream collected(&collect);
+        serializeTo(compilation, definitions, collected);
+    }
+    collect.finish();
+    if (collect.lines() != conversionLines) {
+        problem = "the second pass over the design found other conversions than the first (" +
+                  std::to_string(collect.lines().size()) + " and " +
+                  std::to_string(conversionLines.size()) + ")";
+        return false;
+    }
+    std::string missing;
+    for (size_t i = 0; i < collect.kinds().size(); i++)
+        if (collect.kinds()[i].empty()) missing += (missing.empty() ? "" : ", ") + conversionLines[i];
+    if (!missing.empty()) {
+        problem = "conversion expressions were serialized without their conversion kind (" +
+                  std::to_string(marker.marked()) + " marked, " +
+                  std::to_string(conversionLines.size()) + " serialized; at source lines " + missing + ")";
+        return false;
+    }
+
+    // The kinds go over the slots.
+    out.flush();
+    const auto end = out.tellp();
+    slots.resize(conversionLines.size(), -1);
+    for (size_t i = 0; i < slots.size(); i++) {
+        if (slots[i] < 0) continue;
+        std::string slot = "\"" + collect.kinds()[i] + "\"";
+        if (slot.size() > kSlotWidth) {
+            problem = "a conversion kind is longer than its slot";
+            return false;
+        }
+        slot.resize(kSlotWidth, ' ');
+        out.seekp(slots[i]);
+        out.write(slot.data(), static_cast<std::streamsize>(slot.size()));
+    }
+    out.seekp(end);
+    if (!out) {
+        problem = "the conversion kinds cannot be written into the output";
+        return false;
+    }
+    return true;
 }
 
 size_t reportAstErrors(slang::ast::Compilation& compilation, slang::SourceManager& sm,

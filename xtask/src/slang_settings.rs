@@ -632,7 +632,7 @@ mod tests {
         assert_ne!(late, main);
         assert!(ast_json_isolated(&cpp, &h, &late, &nix).is_err());
         let emits = main.replace(
-            "if (!sc::writeAstJson(compilation, outFile)) {",
+            "if (!sc::writeAstJson(compilation, outFile, astProblem)) {",
             "std::string json = sc::emitExchange(compilation, sm, parsed.files, SC_WORKER_VERSION, 0, false, extra, suppressed);\n        if (json.empty()) {",
         );
         assert_ne!(emits, main);

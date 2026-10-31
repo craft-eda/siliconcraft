@@ -107,6 +107,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 12,
+"isSigned": false,
 "elementType": {
 "name": "logic",
 "kind": "ScalarType",
@@ -146,6 +147,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 15,
+"isSigned": false,
 "elementType": {
 "name": "logic",
 "kind": "ScalarType",
@@ -266,6 +268,7 @@
 "source_column_start": 7,
 "source_column_end": 11,
 "kind": "Conversion",
+"conversionKind": "Propagated"     ,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
@@ -282,6 +285,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 21,
+"isSigned": false,
 "elementType": {
 "name": "bit",
 "kind": "ScalarType",
@@ -356,6 +360,7 @@
 "source_column_start": 7,
 "source_column_end": 11,
 "kind": "Conversion",
+"conversionKind": "Propagated"     ,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
@@ -649,6 +654,7 @@
 "source_column_start": 22,
 "source_column_end": 27,
 "kind": "Conversion",
+"conversionKind": "Implicit"       ,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
@@ -665,6 +671,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 24,
+"isSigned": false,
 "elementType": {
 "name": "bit",
 "kind": "ScalarType",

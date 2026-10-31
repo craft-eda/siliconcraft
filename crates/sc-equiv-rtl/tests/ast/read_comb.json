@@ -35,6 +35,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 6,
+"isSigned": false,
 "elementType": {
 "name": "logic",
 "kind": "ScalarType",
@@ -113,6 +114,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 13,
+"isSigned": false,
 "elementType": {
 "name": "logic",
 "kind": "ScalarType",
@@ -236,6 +238,7 @@
 "name": "",
 "kind": "PackedArrayType",
 "addr": 18,
+"isSigned": false,
 "elementType": {
 "name": "bit",
 "kind": "ScalarType",

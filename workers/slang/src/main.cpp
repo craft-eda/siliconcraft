@@ -521,9 +521,9 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
             std::cerr << "error: " << w.name << ": " << w.msg << "\n";
             errors++;
         }
-        if (!sc::writeAstJson(compilation, outFile)) {
-            std::cerr << "error: a type name with parameters holds an object address that is not "
-                         "renumbered\n";
+        std::string astProblem;
+        if (!sc::writeAstJson(compilation, outFile, astProblem)) {
+            std::cerr << "error: " << astProblem << "\n";
             errors++;
         }
         outFile.flush();

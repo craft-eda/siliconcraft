@@ -162,9 +162,12 @@ fn measure_one(input: &EquivInput) -> Result<Row> {
     let measured: Measured =
         serde_json::from_slice(&std::fs::read(dir.path().join("measured.json"))?)?;
     if measured.exit_code != Some(0) || measured.killed.is_some() {
+        let log = std::fs::read_to_string(dir.path().join("worker.log")).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(8).collect();
         bail!(
-            "{}: the worker did not finish well: {measured:?} (see worker.log)",
-            input.id
+            "{}: the worker did not finish well: {measured:?}; the end of worker.log: {}",
+            input.id,
+            tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
         );
     }
     let json_path = dir.path().join("ast.json");

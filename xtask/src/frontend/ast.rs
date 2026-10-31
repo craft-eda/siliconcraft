@@ -59,6 +59,38 @@ pub(super) fn shape(bytes: &[u8]) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The worker JSON without the two members that the worker adds to what the plain driver writes:
+/// `conversionKind` on a conversion, and `isSigned` on an integral type other than a scalar
+/// (the driver writes `isSigned` for a scalar type). The text has one member or bracket to a
+/// line; the owner of an `isSigned` is the node whose `kind` line came last. A removed last
+/// member takes the comma of the line before it.
+pub(crate) fn without_additions(json: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(json);
+    let mut out: Vec<&str> = Vec::new();
+    let mut kind = "";
+    for line in text.lines() {
+        let body = line.trim_start();
+        if let Some(k) = body.strip_prefix("\"kind\": \"") {
+            kind = k.trim_end_matches(',').trim_end_matches('"');
+        }
+        let drop = body.starts_with("\"conversionKind\": ")
+            || (body.starts_with("\"isSigned\": ") && kind != "ScalarType");
+        if drop {
+            if !body.ends_with(',')
+                && let Some(prev) = out.last_mut()
+                && let Some(p) = prev.strip_suffix(',')
+            {
+                *prev = p;
+            }
+            continue;
+        }
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s.into_bytes()
+}
+
 /// The members of the serializer that hold an address, as the worker reads them
 /// (`kLinkMembers` in `workers/slang/src/astjson.cpp`, where the list is derived from
 /// `ASTSerializer.cpp` of slang 12.1): the number `addr`, and the string `<address> <name>` of
@@ -701,7 +733,10 @@ pub(super) fn driver_control(worker: &Worker, cases: &[Case]) -> Result<(usize, 
         // texts are read by the reader of `sc-equiv-rtl`, which interns a node by its address,
         // and compared as canonical dumps (the same as `cargo xtask equiv control`).
         compared += 1;
-        match (record::dump(text.as_bytes()), record::dump(&ours.json)) {
+        match (
+            record::dump(text.as_bytes()),
+            record::dump(&without_additions(&ours.json)),
+        ) {
             (Ok(want), Ok(got)) => {
                 if let Some((line, d, w)) = record::first_difference_line(&want, &got) {
                     failures.push(format!(
@@ -734,6 +769,16 @@ mod tests {
     use super::*;
 
     const GOOD: &str = "{\n\"design\": {\n\"name\": \"$root\"\n},\n\"definitions\": [\n]\n}\n";
+
+    #[test]
+    fn without_additions_removes_exactly_the_two_members() {
+        let json = "{\n\"kind\": \"Conversion\",\n\"conversionKind\": \"Explicit\",\n\"operand\": 1\n}\n{\n\"kind\": \"PredefinedIntegerType\",\n\"addr\": 3,\n\"isSigned\": true\n}\n{\n\"kind\": \"ScalarType\",\n\"addr\": 4,\n\"isSigned\": false\n}\n{\n\"kind\": \"PackedArrayType\",\n\"addr\": 5,\n\"isSigned\": true,\n\"range\": \"[1:0]\"\n}\n";
+        let want = "{\n\"kind\": \"Conversion\",\n\"operand\": 1\n}\n{\n\"kind\": \"PredefinedIntegerType\",\n\"addr\": 3\n}\n{\n\"kind\": \"ScalarType\",\n\"addr\": 4,\n\"isSigned\": false\n}\n{\n\"kind\": \"PackedArrayType\",\n\"addr\": 5,\n\"range\": \"[1:0]\"\n}\n";
+        assert_eq!(
+            String::from_utf8(without_additions(json.as_bytes())).unwrap(),
+            want
+        );
+    }
 
     #[test]
     fn shape_accepts_the_envelope_of_slang() {

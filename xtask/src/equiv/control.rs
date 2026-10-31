@@ -14,7 +14,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::record::{RTL_DIR as EQUIV_RTL_DIR, dump, first_difference_line};
-use crate::frontend::ast::{controlled, driver_args, driver_path};
+use crate::frontend::ast::{controlled, driver_args, driver_path, without_additions};
 use crate::frontend::{Case, Worker, case_bundle, load_cases_in};
 
 /// The frontend cases, relative to the workspace root.
@@ -64,7 +64,7 @@ pub fn run(root: &Path, only: Option<&str>, keep: Option<&Path>) -> Result<()> {
             std::fs::write(dir.join(format!("{}.driver.json", case.name)), &theirs)?;
             std::fs::write(dir.join(format!("{}.worker.json", case.name)), &ours.json)?;
         }
-        let (theirs, ours) = match (dump(&theirs), dump(&ours.json)) {
+        let (theirs, ours) = match (dump(&theirs), dump(&without_additions(&ours.json))) {
             (Ok(t), Ok(o)) => (t, o),
             (t, o) => {
                 for (who, r) in [("driver", t), ("worker", o)] {
@@ -76,6 +76,10 @@ pub fn run(root: &Path, only: Option<&str>, keep: Option<&Path>) -> Result<()> {
             }
         };
         compared += 1;
+        if let Some(dir) = keep {
+            std::fs::write(dir.join(format!("{}.driver.dump", case.name)), &theirs)?;
+            std::fs::write(dir.join(format!("{}.worker.dump", case.name)), &ours)?;
+        }
         if let Some((line, d, w)) = first_difference_line(&theirs, &ours) {
             failures.push(format!(
                 "{}: the dumps differ at line {line}: driver `{d}`, worker `{w}`",

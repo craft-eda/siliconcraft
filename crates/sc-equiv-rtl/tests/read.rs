@@ -539,3 +539,61 @@ fn deep_lists_inside_a_node_are_eqv0106_and_the_rest_dumps_on_a_small_stack() {
     assert_eq!(copy, ast);
     drop(copy);
 }
+
+/// The `isSigned` of the nodes of a kind, in node order.
+fn signs(ast: &Ast, kind: &str) -> Vec<bool> {
+    ast.nodes()
+        .iter()
+        .filter(|n| n.kind == kind)
+        .filter_map(|n| match n.get("isSigned") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_sign_of_an_integral_type_is_written() {
+    let (a, _) = load("read_conv");
+    // `int` and `int unsigned` print alike in slang's own output; each node has its sign (two
+    // declarations of `int unsigned` are two nodes).
+    let mut ints = signs(&a, "PredefinedIntegerType");
+    ints.sort_unstable();
+    ints.dedup();
+    assert_eq!(ints, [false, true]);
+    // A packed struct is signed only if it says so (IEEE 1800-2023 7.2.1).
+    let mut structs = signs(&a, "PackedStructType");
+    structs.sort_unstable();
+    structs.dedup();
+    assert_eq!(structs, [false, true]);
+    // No integral type of these kinds is without the member.
+    for kind in ["PredefinedIntegerType", "PackedStructType"] {
+        let all = a.nodes().iter().filter(|n| n.kind == kind).count();
+        assert_eq!(signs(&a, kind).len(), all, "{kind}");
+    }
+}
+
+#[test]
+fn the_kind_of_a_conversion_is_written() {
+    let (a, _) = load("read_conv");
+    let kinds: Vec<&str> = a
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == "Conversion")
+        .map(|n| match n.get("conversionKind") {
+            Some(Value::Str(s)) => s.as_str(),
+            other => panic!("a conversion without its kind: {other:?}"),
+        })
+        .collect();
+    // The casts `8'(a)`, `s_t'(..)` and `u_t'(..)` are explicit, `e = c` is implicit.
+    assert_eq!(
+        kinds.iter().filter(|k| **k == "Explicit").count(),
+        3,
+        "{kinds:?}"
+    );
+    assert!(kinds.contains(&"Implicit"), "{kinds:?}");
+    assert!(kinds.iter().all(|k| matches!(
+        *k,
+        "Implicit" | "Propagated" | "StreamingConcat" | "Explicit" | "BitstreamCast"
+    )));
+}
