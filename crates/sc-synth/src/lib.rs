@@ -30,7 +30,7 @@ pub mod word;
 
 pub use check::{Checked, check_golden, check_golden_with};
 pub use codes::CODES;
-pub use controls::{Carriers, ControlCounts, FlopKind, take_controls};
+pub use controls::{Carriers, ControlCounts, FlopKind, TakeControls, take_controls};
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt, logic_opt_with,

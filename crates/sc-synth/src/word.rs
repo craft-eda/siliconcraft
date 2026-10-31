@@ -8,8 +8,11 @@
 //! What is compared, per module, with one pairing key per object:
 //!
 //! - the value driving each output, keyed by the output name;
-//! - each operand of each `reg`, `latch`, `clock_gate` and `inst`, keyed by the kind, the
-//!   position among ops of that kind in the module, and the operand index.
+//! - each operand of each `latch`, `clock_gate` and `inst`, keyed by the kind, its name (the
+//!   position among the instances for an `inst`), and the operand index;
+//! - each `reg` by what it does, not by its operands, so a pass may move logic between the data
+//!   and the controls of a register: its clock, its next state (`sc_word::reg_next`) and, for
+//!   an asynchronous reset, the reset signal and value, keyed by its name.
 //!
 //! The free values of a pattern are the inputs (keyed by name) and the results of those four
 //! kinds of op (keyed by kind, position and result index). They get the same bits on both
@@ -21,7 +24,8 @@ use sc_api::diag::Diagnostic;
 use sc_db::DpRegionTable;
 use sc_kernel::{Env, TaskKey};
 use sc_word::{
-    Bits, Evaluator, OpKind, StrId, Val, ValueId, VerifyOptions, WModuleId, WordIr, refines, verify,
+    Bits, Evaluator, OpId, OpKind, ResetKind, StrId, Val, ValueId, VerifyOptions, WModuleId,
+    WordIr, reg_next, refines, verify,
 };
 
 use crate::codes::{SYN0003, SYN0004};
@@ -98,6 +102,10 @@ enum Key {
     Result(&'static str, String, u32),
     Output(String),
     Operand(&'static str, String, u32),
+    /// A part of a register: its clock, its asynchronous reset signal or value.
+    RegPart(String, &'static str),
+    /// The next state of a register.
+    RegNext(String),
 }
 
 impl Key {
@@ -107,6 +115,8 @@ impl Key {
             Key::Result(k, o, i) => format!("result {i} of {k} {o:?}"),
             Key::Output(n) => format!("output {n}"),
             Key::Operand(k, o, i) => format!("operand {i} of {k} {o:?}"),
+            Key::RegPart(o, part) => format!("{part} of word.reg {o:?}"),
+            Key::RegNext(o) => format!("next state of word.reg {o:?}"),
         }
     }
 }
@@ -117,11 +127,14 @@ struct Side {
     free: BTreeMap<Key, (ValueId, u32)>,
     /// The compared values.
     cuts: BTreeMap<Key, ValueId>,
+    /// The registers whose next state is compared.
+    regs: BTreeMap<Key, OpId>,
 }
 
 fn side(ir: &WordIr, m: WModuleId) -> Side {
     let mut free = BTreeMap::new();
     let mut cuts = BTreeMap::new();
+    let mut regs = BTreeMap::new();
     let mut ordinal: BTreeMap<&'static str, u32> = BTreeMap::new();
     for op in ir.ops_of(m) {
         let kind = ir.op_kind(op);
@@ -152,14 +165,31 @@ fn side(ir: &WordIr, m: WModuleId) -> Side {
                     let v = ValueId::new(r);
                     free.insert(Key::Result(name, at.clone(), i), (v, ir.value_width(v)));
                 }
-                for (i, a) in (0u32..).zip(ir.op_args(op)) {
-                    cuts.insert(Key::Operand(name, at.clone(), i), a);
+                let args = ir.op_args(op);
+                match (k, ir.reg_shape(op)) {
+                    (OpKind::Reg, Some(shape)) => {
+                        cuts.insert(Key::RegPart(at.clone(), "clock"), args[0]);
+                        if shape.reset == Some(ResetKind::Async) {
+                            let i = 2 + usize::from(shape.enable);
+                            cuts.insert(Key::RegPart(at.clone(), "asynchronous reset"), args[i]);
+                            cuts.insert(
+                                Key::RegPart(at.clone(), "asynchronous reset value"),
+                                args[i + 1],
+                            );
+                        }
+                        regs.insert(Key::RegNext(at.clone()), op);
+                    }
+                    _ => {
+                        for (i, a) in (0u32..).zip(args) {
+                            cuts.insert(Key::Operand(name, at.clone(), i), a);
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
-    Side { free, cuts }
+    Side { free, cuts, regs }
 }
 
 /// The refinement check of the Word IR.
@@ -287,6 +317,14 @@ impl Refinement<WordSubject> for WordRefinement {
             if let Some(k) = sa.cuts.keys().find(|k| !sb.cuts.contains_key(*k)) {
                 return Err(unpaired(name, &format!("{} is new", k.describe())));
             }
+            for k in sb.regs.keys() {
+                if !sa.regs.contains_key(k) {
+                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
+                }
+            }
+            if let Some(k) = sa.regs.keys().find(|k| !sb.regs.contains_key(*k)) {
+                return Err(unpaired(name, &format!("{} is new", k.describe())));
+            }
             let eb = Evaluator::new(b, mb).map_err(|e| cannot_evaluate(name, "before", &e))?;
             let ea = Evaluator::new(a, *ma).map_err(|e| cannot_evaluate(name, "after", &e))?;
             let mut rng = env.rng(TaskKey(index));
@@ -333,6 +371,24 @@ impl Refinement<WordSubject> for WordRefinement {
                             pattern: p,
                             before: text(x),
                             after: text(y),
+                        });
+                    }
+                }
+                for (k, ob) in &sb.regs {
+                    if bad.contains(k) {
+                        continue;
+                    }
+                    let Some(oa) = sa.regs.get(k) else { continue };
+                    let x = reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+                    let y = reg_next(a, *oa, &ra).map_err(|e| cannot_evaluate(name, "after", &e))?;
+                    if !refines(&x, &y) {
+                        bad.insert(k);
+                        found.push(Mismatch {
+                            unit: name.to_owned(),
+                            what: k.describe(),
+                            pattern: p,
+                            before: text(&x),
+                            after: text(&y),
                         });
                     }
                 }

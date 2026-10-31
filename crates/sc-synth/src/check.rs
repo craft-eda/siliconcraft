@@ -74,7 +74,10 @@ pub fn check_golden_with(
     job: &Job,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Checked, Vec<Diagnostic>> {
-    let lowered = lower(golden, libs, lib, &LowerOpts { datapath })?;
+    let lowered = lower(golden, libs, lib, &LowerOpts {
+            datapath,
+            carriers: None,
+        })?;
     let c = compare_netlist(&lowered.bit, design, opts, job, Pass::Check, progress)?;
     Ok(Checked {
         modules: c.modules,

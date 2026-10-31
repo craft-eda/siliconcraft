@@ -1154,6 +1154,9 @@ pub fn map_seq_cuts(
         });
     }
     drop_losers(ir, &made, &map.bindings).map_err(|d| vec![d])?;
+    // The cuts again, without the readers that the builds that lost added: the cover counts
+    // the uses of a node in its area flow.
+    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
     if !map.builds.is_empty() {
         let c = map.builds;
         map.notes.push(Diagnostic::new(
@@ -1230,16 +1233,19 @@ fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> 
     let by_area = pick(&|i| (costs[i].0, costs[i].1));
     let a = &builds[by_area];
     let bound = crit + sh.flops[a.shape].setup(sh.flops[a.shape].sync.d);
-    // The fastest data path, and every build less than one level of logic slower than it. When
-    // the build of the smallest area is within the bound, every build within it is as fast.
+    // The fastest data path, and every build less than one level of logic slower than it. The
+    // build of the smallest area stays when it is one of them (so its own tie break stands).
     let unit = pricer.level_ps.max(1.0);
     let fastest = costs
         .iter()
         .map(|p| p.1.max(bound))
         .fold(f64::INFINITY, f64::min);
     let slow = |i: usize| f64::from(u8::from(costs[i].1.max(bound) >= fastest + unit));
+    if slow(by_area) == 0.0 {
+        return (by_area, false);
+    }
     let by_delay = pick(&|i| (slow(i), costs[i].0));
-    (by_delay, by_delay != by_area)
+    (by_delay, true)
 }
 
 /// The most nodes `map_seq` adds for one register over all its builds, before the builds that

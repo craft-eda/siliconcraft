@@ -3,7 +3,7 @@
 //! The frontend writes a held value as a multiplexer in front of the register and a
 //! synchronous reset as a branch to a constant: `q <= rst ? 0 : (en ? x : q)` is
 //! `reg(mux(rst, 0, mux(en, x, q)))`. [`take_controls`] makes these the controls of the
-//! register, so the Bit IR flop and the mapper see them:
+//! register, the enable and the synchronous reset of the Word IR register, whatever the library:
 //!
 //! - a hold `mux(s, x, q)` (or `mux(s, q, x)`), with `q` the output of the register itself, is
 //!   the enable `s` (or `!s`) and the data `x`; nested holds and an enable the register has
@@ -13,27 +13,29 @@
 //!   inside them it acts only while the enable is 1 (`rst sync_en`), and no hold is taken
 //!   below it, because that hold would gate the reset too.
 //!
-//! A control is taken only where a usable flop of the library can carry it ([`Carriers`]): an
-//! enable when a flop has an enable pin and the asynchronous controls the register needs, a
-//! synchronous reset when a flop has a synchronous control of the kinds its value needs, or when
-//! the hold right below it is taken (the reset is then logic on the data of the flop, and the
-//! enable has a choice). A control that no flop can carry stays in the data, where the logic
-//! optimisation sees it; taken, it would come back as the same logic after the optimisation.
-//! [`Carriers::all`] takes every control, for tests of the rewrite.
-//!
 //! The peeling starts at the data of the register and stops at the first value that is none of
 //! these. A multiplexer whose arm is only part of the register (some bits of `q`) stays data.
 //! A register with an asynchronous reset takes holds but no synchronous reset (a register has
-//! one reset). Each step is exact: the next state before and after is the same function.
+//! one reset). Each step is exact: the next state before and after is the same function. The
+//! multiplexers that nothing reads any more are removed.
 //!
-//! The pass returns a new Word IR and leaves its input alone. The ops it edits keep their ID
-//! and their result, the multiplexers it bypasses stay (nothing reads them any more), and the
-//! enables it builds are new `not` and `and` ops. So every value of the input is a value of
-//! the result, and the self-check of the lowering compares the Bit IR with the input of this
-//! pass, not with its result: a wrong rewrite cannot hide behind a lowering of itself.
+//! `synth.elaborate` runs the pass ([`TakeControls`]) through the runner right after the
+//! frontend, before it freezes the Word IR, so the saved Word IR, its frozen copy and the
+//! equivalence model carry the controls. The runner checks the result against the Word IR of
+//! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
+//!
+//! [`Carriers`] says which controls the usable flops of a library can carry; the lowering keeps
+//! those as controls of the Bit IR flop and puts the others back into the data, where the logic
+//! optimisation sees them.
+
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
+use sc_kernel::Env;
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
+
+use crate::runner::Pass;
+use crate::word::WordSubject;
 
 /// What [`take_controls`] did, counted in registers (Word IR ops) and bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,7 +79,7 @@ pub struct Carriers {
 }
 
 impl Carriers {
-    /// Every control is taken, whatever the library.
+    /// Every control can be carried, whatever the library.
     #[must_use]
     pub fn all() -> Carriers {
         Carriers {
@@ -93,7 +95,8 @@ impl Carriers {
     }
 
     /// A flop with an enable pin and the asynchronous controls `clear` and `preset` exists.
-    fn enable(&self, (clear, preset): (bool, bool)) -> bool {
+    #[must_use]
+    pub fn enable(&self, clear: bool, preset: bool) -> bool {
         self.all
             || self
                 .flops
@@ -101,27 +104,16 @@ impl Carriers {
                 .any(|f| f.enable && (!clear || f.clear) && (!preset || f.preset))
     }
 
-    /// A flop with synchronous controls of the kinds `reset` and `set` exists.
-    fn sync(&self, (reset, set): (bool, bool)) -> bool {
+    /// A flop with a synchronous reset (`set` false) or set (`set` true) exists. A register
+    /// whose reset value has both kinds of bits can use a flop of each kind, bit by bit.
+    #[must_use]
+    pub fn sync(&self, set: bool) -> bool {
         self.all
-            || self.flops.iter().any(|f| match (reset, set) {
-                (true, true) => f.sync_reset && f.sync_set,
-                (true, false) => f.sync_reset,
-                (false, true) => f.sync_set,
-                (false, false) => f.sync_reset || f.sync_set,
-            })
+            || self
+                .flops
+                .iter()
+                .any(|f| if set { f.sync_set } else { f.sync_reset })
     }
-}
-
-/// Whether the constant `v` has a 0 bit and a 1 bit.
-fn kinds(ir: &WordIr, v: ValueId) -> (bool, bool) {
-    let op = ir.value_op(v);
-    if ir.op_kind(op) != OpKind::Const {
-        return (true, true);
-    }
-    let b = ir.const_bits(op);
-    let w = ir.value_width(v);
-    ((0..w).any(|i| !b.bit(i)), (0..w).any(|i| b.bit(i)))
 }
 
 /// One step of the peeling.
@@ -175,9 +167,11 @@ struct Plan {
     reset: Option<(ValueId, bool, ValueId, ResetKind)>,
     holds: u32,
     taken_reset: bool,
+    /// The multiplexers the peeling went through.
+    bypassed: Vec<OpId>,
 }
 
-fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
+fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
     let shape = ir.reg_shape(op)?;
     let args = ir.op_args(op);
     let q = ValueId::new(ir.op_results(op).start);
@@ -188,31 +182,19 @@ fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
         at = 3;
     }
     let mut reset = shape.reset.map(|kind| (args[at], true, args[at + 1], kind));
-    // The asynchronous controls a flop needs for this register.
-    let asynchronous = match reset {
-        Some((_, _, v, ResetKind::Async)) => kinds(ir, v),
-        _ => (false, false),
-    };
-    let hold_ok = carriers.enable(asynchronous);
     let mut d = args[1];
     let (mut holds, mut taken_reset) = (0, false);
+    let mut bypassed = Vec::new();
     while let Some(s) = step(ir, d, q) {
+        let mux = ir.value_op(d);
         match s {
             // A hold below a reset under the enable would gate that reset too.
-            Step::Hold(sel, take, x)
-                if hold_ok && !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) =>
-            {
+            Step::Hold(sel, take, x) if !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) => {
                 terms.push((sel, take));
                 holds += 1;
                 d = x;
             }
-            Step::Reset(sel, active, c, x)
-                if reset.is_none()
-                    && (carriers.sync(kinds(ir, c))
-                        || (terms.is_empty()
-                            && hold_ok
-                            && matches!(step(ir, x, q), Some(Step::Hold(..))))) =>
-            {
+            Step::Reset(sel, active, c, x) if reset.is_none() => {
                 let kind = if terms.is_empty() {
                     ResetKind::Sync
                 } else {
@@ -224,6 +206,7 @@ fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
             }
             _ => break,
         }
+        bypassed.push(mux);
     }
     (holds > 0 || taken_reset).then_some(Plan {
         d,
@@ -231,6 +214,7 @@ fn plan(ir: &WordIr, op: OpId, carriers: &Carriers) -> Option<Plan> {
         reset,
         holds,
         taken_reset,
+        bypassed,
     })
 }
 
@@ -258,15 +242,13 @@ fn phase(
 }
 
 /// Makes the hold multiplexers and the synchronous reset branches of every register its
-/// controls where `carriers` can carry them, as the module documentation says. Returns the new Word IR and the counts.
+/// controls, as the module documentation says, and removes the multiplexers that nothing reads
+/// any more. Returns the new Word IR and the counts.
 ///
 /// # Errors
 /// A diagnostic of the Word IR builder, which would be a fault of this pass: an input that
 /// the verifier accepts gives none.
-pub fn take_controls(
-    word: &WordIr,
-    carriers: &Carriers,
-) -> Result<(WordIr, ControlCounts), Diagnostic> {
+pub fn take_controls(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnostic> {
     let mut ir = word.clone();
     let mut counts = ControlCounts::default();
     for m in word.modules() {
@@ -278,10 +260,12 @@ pub fn take_controls(
             .into_iter()
             .filter(|o| word.op_kind(*o) == OpKind::Reg)
             .collect();
+        let mut bypassed = Vec::new();
         for op in regs {
-            let Some(p) = plan(&ir, op, carriers) else {
+            let Some(p) = plan(&ir, op) else {
                 continue;
             };
+            bypassed.extend_from_slice(&p.bypassed);
             let mut ens = Vec::with_capacity(p.terms.len());
             for (sel, take) in &p.terms {
                 ens.push(phase(&mut ir, m, *sel, *take, op)?);
@@ -321,6 +305,50 @@ pub fn take_controls(
             counts.holds += p.holds;
             counts.bits += u64::from(ir.value_width(p.d));
         }
+        kill_unread(&mut ir, m, bypassed)?;
     }
     Ok((ir, counts))
+}
+
+/// Kills the ops of `cands` (of module `m`) that no live op outside the set reads.
+fn kill_unread(ir: &mut WordIr, m: WModuleId, cands: Vec<OpId>) -> Result<(), Diagnostic> {
+    let mut set: BTreeSet<OpId> = cands.into_iter().collect();
+    loop {
+        let mut read: BTreeSet<ValueId> = BTreeSet::new();
+        for op in ir.ops_of(m) {
+            if !set.contains(&op) {
+                read.extend(ir.op_args(op));
+            }
+        }
+        let before = set.len();
+        set.retain(|op| !ir.op_results(*op).any(|v| read.contains(&ValueId::new(v))));
+        if set.len() == before {
+            break;
+        }
+    }
+    let ops: Vec<OpId> = set.into_iter().collect();
+    if ops.is_empty() {
+        return Ok(());
+    }
+    ir.kill_ops(&ops)
+}
+
+/// [`take_controls`] as a pass of the runner. `counts` holds what the last run did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TakeControls {
+    /// What the last run did.
+    pub counts: ControlCounts,
+}
+
+impl Pass<WordSubject> for TakeControls {
+    fn name(&self) -> &'static str {
+        "take_controls"
+    }
+
+    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
+        let (ir, counts) = take_controls(&subject.ir)?;
+        subject.ir = ir;
+        self.counts = counts;
+        Ok(())
+    }
 }

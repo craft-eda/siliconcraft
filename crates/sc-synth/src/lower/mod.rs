@@ -52,6 +52,9 @@ pub(crate) type R<T> = Result<T, Diagnostic>;
 pub struct LowerOpts {
     /// The knobs `datapath.*`. They steer the lowering of arithmetic.
     pub datapath: DatapathKnobs,
+    /// The register controls that stay controls of the flops; `None` takes them from the usable
+    /// flops of the library (`map::seq::carriers`).
+    pub carriers: Option<crate::controls::Carriers>,
 }
 
 /// The Bit IR literals of each value of a Word IR.
@@ -132,6 +135,8 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) word: &'a WordIr,
     pub(crate) libs: &'a LibSet,
     pub(crate) lib: &'a MatchLib,
+    /// The controls that the usable flops of `lib` can carry.
+    pub(crate) carriers: crate::controls::Carriers,
     pub(crate) bit: BitIr,
     /// The live ops of each module, by module index, in ID order.
     pub(crate) ops_by_module: Vec<Vec<OpId>>,
@@ -160,9 +165,12 @@ pub fn lower(
     word: &WordIr,
     libs: &LibSet,
     lib: &MatchLib,
-    _opts: &LowerOpts,
+    opts: &LowerOpts,
 ) -> Result<Lowered, Vec<Diagnostic>> {
     let mut l = Lowerer::new(word, libs, lib);
+    if let Some(c) = &opts.carriers {
+        l.carriers = c.clone();
+    }
     for m in l.module_order() {
         l.lower_module(m);
     }
@@ -196,6 +204,7 @@ impl<'a> Lowerer<'a> {
             word,
             libs,
             lib,
+            carriers: crate::map::seq::carriers(lib),
             bit: BitIr::new(),
             ops_by_module,
             vals: vec![None; word.value_count() as usize],

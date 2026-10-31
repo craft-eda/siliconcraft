@@ -176,7 +176,7 @@ fn elaborate_contract() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
     assert_eq!(m.stability, Stability::Experimental);
-    assert_eq!(m.knobs, ["frontend", "worker", "word"]);
+    assert_eq!(m.knobs, ["frontend", "worker", "word", "synth"]);
     assert!(m.inputs.is_empty() && m.outputs.is_empty());
     let schema = reg.command("synth.elaborate").unwrap().params_schema();
     let names: Vec<&str> = schema["properties"]
@@ -587,10 +587,17 @@ fn elaborate_through_fake_worker() {
         std::fs::read_to_string(format!("{FRONTEND_TESTS}/word/ff_async_reset.word")).unwrap();
     assert_eq!(out["modules"], 1);
     assert_eq!(out["tops"], json!(["ff_async_reset"]));
-    assert_eq!(out["ops"], 13);
+    // The frontend golden with the register controls taken: the hold of `q` is its enable.
+    assert_eq!(out["ops"], 12);
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
-    assert_eq!(printed, golden);
+    let (front, _) =
+        sc_word::text::parse_with(&golden, "golden.word", &mut sc_word::text::Detached::default())
+            .unwrap();
+    let (taken, counts) = sc_synth::take_controls(&front).unwrap();
+    assert_eq!((counts.registers, counts.holds), (1, 1));
+    assert_eq!(printed, sc_word::print(&taken, &d));
+    assert!(printed.contains("en %2 rst async"), "{printed}");
     assert!(
         !printed.contains(dir.path().to_str().unwrap()),
         "an absolute path reached the Word IR"

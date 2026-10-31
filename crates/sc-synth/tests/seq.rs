@@ -1311,7 +1311,11 @@ fn wide_register() -> WordIr {
 #[test]
 fn enable_or_reset_is_built_once_per_register() {
     let lowered = |lib: &MatchLib| {
-        let l = lower(&wide_register(), sky130(), lib, &LowerOpts::default()).unwrap();
+        let opts = LowerOpts {
+            carriers: Some(sc_synth::Carriers::all()),
+            ..LowerOpts::default()
+        };
+        let l = lower(&wide_register(), sky130(), lib, &opts).unwrap();
         let m = l.bit.modules()[0];
         (l.bit, m)
     };
@@ -1516,18 +1520,46 @@ fn the_enable_or_is_charged_only_with_an_enable() {
 
 #[test]
 fn sky130_delay_estimate() {
+    // The numbers of the technology mapping page, from the Liberty data.
     let lib = full();
     let d = lib.delays();
-    println!("level {:.1} ps, mux {:.1} ps", d.level_ps, d.mux_ps);
-    for c in lib.flops() {
-        let m = sky130().master(c.cell);
-        let pins: Vec<String> = c
-            .setup_ps
+    assert!((d.level_ps - 121.2).abs() < 0.1, "{}", d.level_ps);
+    assert!((d.mux_ps - 411.6).abs() < 0.1, "{}", d.mux_ps);
+    let setup = |cell: &str, pin: &str| {
+        let c = lib
+            .flops()
             .iter()
-            .map(|(p, s)| format!("{}={s:.1}", m.pins[usize::from(*p)].name))
-            .collect();
-        println!("{} {:.2} {}", short(c.cell), c.area, pins.join(" "));
-    }
+            .find(|c| name_of(c.cell).ends_with(cell))
+            .unwrap();
+        let m = sky130().master(c.cell);
+        let p = m.pins.iter().position(|p| p.name == pin).unwrap();
+        c.setup(u16::try_from(p).unwrap())
+    };
+    assert!((setup("dfxtp_1", "D") - 115.3).abs() < 0.1);
+    assert!((setup("edfxtp_1", "D") - 251.4).abs() < 0.1);
+    assert!((setup("edfxtp_1", "DE") - 276.9).abs() < 0.1);
+    // A multiplexer is slower than a level, and the clock has no setup time.
+    assert!(d.mux_ps > d.level_ps);
+    assert_eq!(setup("dfxtp_1", "CLK"), 0.0);
+}
+
+#[test]
+fn equal_areas_keep_the_tie_break_of_the_area() {
+    // Two plain flops of equal area: the one with the shorter setup time wins on area (its
+    // delay breaks the tie), and the delay does not choose again.
+    let equal = edited(|m| {
+        if m.name.ends_with("dfxtp_2") || m.name.ends_with("dfxtp_4") {
+            m.area_um2 = Some(19.0);
+        }
+    });
+    let lib = mlib(&equal, &[]);
+    let en = Cfg {
+        en: Some(true),
+        ..PLAIN
+    };
+    let (f, map) = check_dff(&lib, en);
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_4");
+    assert_eq!(map.builds.by_delay, 0);
 }
 
 // ---- matching by function, the views and the choice by delay ---------------------------------

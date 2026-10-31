@@ -310,7 +310,9 @@ fn a_changed_register_input_breaks_refinement() {
         err.payload["what"]
             .as_str()
             .unwrap()
-            .contains("operand 1 of word.reg \"q[7:0]\"")
+            .contains("next state of word.reg \"q[7:0]\""),
+        "{}",
+        err.payload
     );
 }
 

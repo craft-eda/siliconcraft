@@ -1,8 +1,10 @@
 //! The register controls that `take_controls` finds in the data of a register.
 //!
-//! Each test builds a Word IR, takes the controls, reads the register shape of the result and
-//! lowers it. The lowering is then self-checked against the Word IR before the pass, as
-//! `synth.lower` does, so a rewrite that changes the next state of a register fails here.
+//! Each test builds a Word IR and takes the controls through the pass runner, as
+//! `synth.elaborate` does: the runner compares every register of the result by its next state
+//! with the Word IR before the pass, so a rewrite that changes the next state of a register fails
+//! here. The test then reads the register shapes of the result and lowers it, self-checked
+//! against the result as `synth.lower` does.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,10 +21,16 @@ use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
+use sc_kernel::Env;
 use sc_synth::{
-    Carriers, ControlCounts, DontUse, FlopKind, LowerOpts, Lowered, MatchLib, carriers, lower,
-    take_controls,
+    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, Pass, SynthKnobs, TakeControls,
+    WordRefinement, WordSubject, lower, run_pass, take_controls,
 };
+use sc_api::knob::Knobs as _;
+
+mod common;
+
+use common::fixture::libs_with_a_sync_reset_flop;
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr, verify,
 };
@@ -176,11 +184,32 @@ fn is_and(ir: &WordIr, v: ValueId, want: &[ValueId]) -> bool {
     ir.op_kind(op) == OpKind::And && ir.op_args(op) == want
 }
 
-/// Takes the controls, lowers the result and self-checks it against `ir`, the Word IR before
-/// the pass.
-fn take(ir: &WordIr) -> (WordIr, ControlCounts, Lowered) {
+fn env() -> Env {
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "controls".into();
+    env.seed = 1;
+    env
+}
+
+fn subject(ir: &WordIr) -> WordSubject {
+    WordSubject {
+        ir: ir.clone(),
+        regions: regions(),
+        onehot_conflicts: 1000,
+    }
+}
+
+/// Takes the controls through the runner, lowers the result with `lib` and self-checks the
+/// lowering.
+fn take_on(ir: &WordIr, lib: &MatchLib) -> (WordIr, ControlCounts, Lowered) {
+    let mut s = subject(ir);
+    let mut pass = TakeControls::default();
+    run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
+    let out = s.ir;
     let table = regions();
-    let (out, counts) = take_controls(ir, &Carriers::all()).unwrap();
     let report = verify(&out, &table, &VerifyOptions::structural(1000));
     let errs: Vec<_> = report
         .diags
@@ -188,11 +217,26 @@ fn take(ir: &WordIr) -> (WordIr, ControlCounts, Lowered) {
         .filter(|d| d.severity() == Severity::Error)
         .collect();
     assert!(errs.is_empty(), "{errs:#?}");
-    let l = lower(&out, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+    let l = lower(&out, sky130(), lib, &LowerOpts::default()).unwrap();
     assert_eq!(sc_bit::verify(&l.bit, &table).diags, []);
-    let found = self_check(ir, &l, 8, 7).unwrap();
+    let found = self_check(&out, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
-    (out, counts, l)
+    (out, pass.counts, l)
+}
+
+/// [`take_on`] with sky130, which has an enable flop and no synchronous reset flop.
+fn take(ir: &WordIr) -> (WordIr, ControlCounts, Lowered) {
+    take_on(ir, match_lib())
+}
+
+/// sky130 with `dfbbp_1` turned into a flop with an enable and a synchronous reset (no set).
+fn reset_lib() -> &'static MatchLib {
+    static M: OnceLock<MatchLib> = OnceLock::new();
+    static S: OnceLock<LibSet> = OnceLock::new();
+    M.get_or_init(|| {
+        let set = S.get_or_init(|| libs_with_a_sync_reset_flop(false));
+        MatchLib::new(set, &DontUse::none()).unwrap()
+    })
 }
 
 fn flop(l: &Lowered, q: ValueId, k: usize) -> SeqInfo {
@@ -227,6 +271,8 @@ fn a_hold_in_either_phase_is_the_enable() {
     let (out, counts, l) = take(&ir);
     let s = shape(&out, on);
     assert_eq!((s.d, s.en, s.reset.is_none()), (x, Some(c), true));
+    // The hold multiplexers that nothing reads any more are gone.
+    assert!(out.ops_of(m).iter().all(|o| out.op_kind(*o) != OpKind::Mux));
     let s = shape(&out, off);
     assert_eq!(s.d, x);
     assert!(is_not(&out, s.en.unwrap(), c));
@@ -348,7 +394,7 @@ fn a_reset_outside_the_holds_wins_over_the_enable() {
     });
     output(&mut ir, m, "high", high);
     output(&mut ir, m, "low", low);
-    let (out, counts, l) = take(&ir);
+    let (out, counts, l) = take_on(&ir, reset_lib());
     let s = shape(&out, high);
     assert_eq!((s.d, s.en), (x, Some(e)));
     assert_eq!(s.reset, Some((ResetKind::Sync, r, five)));
@@ -356,16 +402,16 @@ fn a_reset_outside_the_holds_wins_over_the_enable() {
     let (kind, sig, val) = s.reset.unwrap();
     assert!(kind == ResetKind::Sync && is_not(&out, sig, r) && val == five);
     assert_eq!((counts.resets, counts.resets_under_enable), (2, 0));
-    // Bit 0 of the value is 0, bit 1 is 1: a reset and a set, on the reset signal.
-    assert_eq!(
-        flop(&l, high, 0).sync_ctrl,
-        Some((lit(&l, r), SetReset::Reset))
-    );
-    assert_eq!(
-        flop(&l, high, 1).sync_ctrl,
-        Some((lit(&l, r), SetReset::Set))
-    );
-    assert_eq!(flop(&l, high, 1).en, Some(lit(&l, e)));
+    // Bit 0 of the value is 0: the reset flop carries it. Bit 1 is 1, and the library has no
+    // flop with a synchronous set: that bit goes into the data, and its reset opens the enable.
+    assert_eq!(flop(&l, high, 0).sync_ctrl, Some((lit(&l, r), SetReset::Reset)));
+    assert_eq!(flop(&l, high, 0).en, Some(lit(&l, e)));
+    let b1 = flop(&l, high, 1);
+    assert_eq!(b1.sync_ctrl, None);
+    let mut want = [lit(&l, e).not(), lit(&l, r).not()];
+    want.sort();
+    assert!(b1.en.unwrap().is_compl());
+    assert_eq!(fanins(&l.bit, b1.en.unwrap()), want);
 }
 
 #[test]
@@ -398,7 +444,7 @@ fn a_reset_inside_the_holds_acts_under_the_enable() {
     for (n, v) in [("under", under), ("deeper", deeper), ("own", own)] {
         output(&mut ir, m, n, v);
     }
-    let (out, counts, l) = take(&ir);
+    let (out, counts, l) = take_on(&ir, reset_lib());
     let s = shape(&out, under);
     assert_eq!((s.d, s.en), (x, Some(e)));
     assert_eq!(s.reset, Some((ResetKind::SyncEn, r, zero)));
@@ -460,41 +506,52 @@ fn an_asynchronous_register_takes_its_holds_but_no_second_reset() {
     assert_eq!(counts.registers, 1);
 }
 
+/// The pass with its enable in the wrong phase: it loads while the select is 0.
+struct Wrong;
+
+impl Pass<WordSubject> for Wrong {
+    fn name(&self) -> &'static str {
+        "wrong"
+    }
+
+    fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), sc_api::diag::Diagnostic> {
+        let (mut out, _) = take_controls(&s.ir)?;
+        let m = out.modules()[0];
+        let reg = out
+            .ops_of(m)
+            .into_iter()
+            .find(|o| out.op_kind(*o) == OpKind::Reg)
+            .unwrap();
+        let a = out.op_args(reg);
+        let not = out.add_op(
+            m,
+            OpSpec::Nary {
+                kind: OpKind::Not,
+                args: &[a[2]],
+            },
+            None,
+            None,
+        )?;
+        out.set_reg_controls(reg, a[1], Some(value(&out, not)), None)?;
+        s.ir = out;
+        Ok(())
+    }
+}
+
 #[test]
 fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
     let (c, x) = (input(&mut ir, m, "c", 1), input(&mut ir, m, "x", 1));
-    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| {
-        mux(ir, m, c, x, q)
-    });
+    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| mux(ir, m, c, x, q));
     output(&mut ir, m, "q", q);
-    let (mut out, _) = take_controls(&ir, &Carriers::all()).unwrap();
-    // The enable in the wrong phase: the register loads while c is 0.
-    let op = out.value_op(q);
-    let not = out
-        .add_op(
-            m,
-            OpSpec::Nary {
-                kind: OpKind::Not,
-                args: &[c],
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    out.set_reg_controls(op, x, Some(value(&out, not)), None)
-        .unwrap();
-    let l = lower(&out, sky130(), match_lib(), &LowerOpts::default()).unwrap();
-    let found = self_check(&ir, &l, 8, 7).unwrap();
-    assert_ne!(found, []);
-    assert_eq!(found[0].code().as_str(), "CHK0001");
-    assert!(
-        found[0].message.contains("next state of q"),
-        "{}",
-        found[0].message
-    );
+    let mut s = subject(&ir);
+    let e = run_pass(&mut env(), &mut Wrong, &mut s, &WordRefinement).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0002");
+    assert!(e.message.contains("next state of word.reg \"q\""), "{}", e.message);
+    // The runner leaves the subject as it was.
+    assert!(s.ir.content_eq(&ir));
 }
 
 /// `SplitMix64`.
@@ -587,9 +644,11 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
 }
 
 #[test]
-fn a_control_is_taken_only_where_a_flop_can_carry_it() {
-    // sky130 has a flop with an enable pin and no asynchronous control, and no flop with an
-    // enable and an asynchronous reset or with a synchronous control.
+fn a_control_stays_on_the_flop_only_where_a_flop_can_carry_it() {
+    // Every control is taken into the Word IR. sky130 has a flop with an enable pin and no
+    // asynchronous control, and no flop with an enable and an asynchronous reset or with a
+    // synchronous control: the lowering keeps what a flop can carry and puts the rest into the
+    // data, and the self-check of the lowering holds either way.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -638,29 +697,80 @@ fn a_control_is_taken_only_where_a_flop_can_carry_it() {
     ] {
         output(&mut ir, m, n, v);
     }
-    let sky = carriers(match_lib());
-    let (out, counts) = take_controls(&ir, &sky).unwrap();
-    assert_eq!(shape(&out, held).en, Some(e));
-    assert!(shape(&out, asy).en.is_none());
-    let s = shape(&out, over);
-    assert_eq!((s.d, s.en), (x, Some(e)));
-    assert_eq!(s.reset, Some((ResetKind::Sync, r, zero)));
-    let s = shape(&out, alone);
-    assert!(s.en.is_none() && s.reset.is_none());
-    let s = shape(&out, under);
-    assert_eq!(s.en, Some(e));
-    assert!(s.reset.is_none());
-    assert_eq!((counts.registers, counts.resets), (3, 1));
-    // A library with a flop that has a synchronous reset takes the resets too, and a set needs
-    // a flop with a set.
-    let with_reset = Carriers::new(vec![FlopKind {
-        enable: true,
-        sync_reset: true,
-        ..FlopKind::default()
-    }]);
-    let (out, _) = take_controls(&ir, &with_reset).unwrap();
-    assert_eq!(shape(&out, alone).reset, Some((ResetKind::Sync, r, zero)));
-    assert_eq!(shape(&out, under).reset, Some((ResetKind::SyncEn, r, zero)));
-    assert!(shape(&out, asy).en.is_none());
-    assert!(shape(&out, set).reset.is_none());
+    let (out, counts, l) = take(&ir);
+    assert_eq!((counts.registers, counts.resets, counts.resets_under_enable), (6, 3, 1));
+    assert_eq!(shape(&out, asy).en, Some(e));
+    assert_eq!(flop(&l, held, 0).en, Some(lit(&l, e)));
+    // The enable of the register with an asynchronous reset is a multiplexer in the data.
+    assert_eq!(flop(&l, asy, 0).en, None);
+    // A reset that wins over a kept enable opens it: `e | r`, and is logic on the data.
+    let f = flop(&l, over, 0);
+    assert_eq!(f.sync_ctrl, None);
+    let mut want = [lit(&l, e).not(), lit(&l, r).not()];
+    want.sort();
+    assert_eq!(fanins(&l.bit, f.en.unwrap()), want);
+    assert_eq!(flop(&l, alone, 0).sync_ctrl, None);
+    let f = flop(&l, under, 0);
+    assert_eq!((f.en, f.sync_ctrl), (Some(lit(&l, e)), None));
+    // A library with a synchronous reset flop carries the resets, and not the set.
+    let (_, _, l) = take_on(&ir, reset_lib());
+    assert_eq!(flop(&l, alone, 0).sync_ctrl, Some((lit(&l, r), SetReset::Reset)));
+    let (g, kind) = flop(&l, under, 0).sync_ctrl.unwrap();
+    assert_eq!(kind, SetReset::Reset);
+    let mut want = [lit(&l, r), lit(&l, e)];
+    want.sort();
+    assert_eq!(fanins(&l.bit, g), want);
+    assert_eq!(flop(&l, set, 0).sync_ctrl, None);
+    assert_eq!(flop(&l, asy, 0).en, None);
+}
+
+#[test]
+fn a_reset_under_the_enable_to_a_value_builds_no_and() {
+    // The reset value is not a constant, so the reset goes into the data under the enable and
+    // `r & e` is not built.
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i2\n  %2 = input \"e\" : i1\n  %3 = input \"r\" : i1\n  %4 = input \"v\" : i2\n  %5 = reg \"q[1:0]\" %0, %1 en %2 rst sync_en %3, %4 : i2\n  output \"q\" %5\n}\n";
+    let mut sink = sc_word::text::Detached::default();
+    let (ir, _) = sc_word::text::parse_with(text, "t.word", &mut sink)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(&ir, sky130(), reset_lib(), &LowerOpts::default()).unwrap();
+    assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
+    let m = l.bit.modules()[0];
+    let ins: Vec<Lit> = ["e", "r"]
+        .iter()
+        .map(|n| {
+            l.bit
+                .ports_of(m)
+                .into_iter()
+                .map(|p| l.bit.port_info(p))
+                .find(|i| l.bit.str(i.name) == *n)
+                .map(|i| Lit::from_raw(i.driver))
+                .unwrap()
+        })
+        .collect();
+    let mut want = [ins[0], ins[1]];
+    want.sort();
+    let ands = l
+        .bit
+        .nodes_of(m)
+        .into_iter()
+        .filter(|n| l.bit.node_kind(*n) == sc_bit::NodeKind::And)
+        .filter(|n| {
+            let mut f = l.bit.fanins(*n);
+            f.sort();
+            f == want
+        })
+        .count();
+    assert_eq!(ands, 0);
+    let q = flop_of(&l, m);
+    assert_eq!((q.en, q.sync_ctrl), (Some(ins[0]), None));
+}
+
+fn flop_of(l: &Lowered, m: sc_bit::BModuleId) -> SeqInfo {
+    let n = l
+        .bit
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| l.bit.seq_of(*n).is_some())
+        .unwrap();
+    l.bit.seq_info(l.bit.seq_of(n).unwrap())
 }

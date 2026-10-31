@@ -68,6 +68,15 @@ fn match_lib() -> &'static MatchLib {
 
 const DLCLKP: &str = "sky130_fd_sc_hd__dlclkp_1";
 
+/// Lowering options that keep every register control on the flop, whatever the library:
+/// these tests pin the lowering of the controls themselves.
+fn every_control() -> LowerOpts {
+    LowerOpts {
+        carriers: Some(sc_synth::Carriers::all()),
+        ..LowerOpts::default()
+    }
+}
+
 // ---- building Word IR -------------------------------------------------------------------------
 
 fn value(ir: &WordIr, op: OpId) -> ValueId {
@@ -155,7 +164,7 @@ fn lowered(ir: &WordIr) -> Lowered {
     let table = regions(4);
     let report = verify(ir, &table, &VerifyOptions::structural(1000));
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
-    let l = lower(ir, sky130(), match_lib(), &LowerOpts::default())
+    let l = lower(ir, sky130(), match_lib(), &every_control())
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let report = sc_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
@@ -165,7 +174,7 @@ fn lowered(ir: &WordIr) -> Lowered {
 }
 
 fn lower_err(ir: &WordIr) -> Vec<Diagnostic> {
-    lower(ir, sky130(), match_lib(), &LowerOpts::default()).unwrap_err()
+    lower(ir, sky130(), match_lib(), &every_control()).unwrap_err()
 }
 
 fn module(bit: &BitIr, name: &str) -> BModuleId {
@@ -1065,7 +1074,7 @@ fn no_usable_tristate_cell_is_syn0103() {
     let d = DontUse::new(&["*ebuf*".to_owned(), "*einv*".to_owned()]).unwrap();
     let lib = MatchLib::new(sky130(), &d).unwrap();
     assert!(lib.tristates().is_empty(), "{:?}", lib.tristates());
-    let e = lower(&ir, sky130(), &lib, &LowerOpts::default()).unwrap_err();
+    let e = lower(&ir, sky130(), &lib, &every_control()).unwrap_err();
     assert_eq!(codes(&e), ["SYN0103"]);
     assert!(
         e[0].message.contains("module top") && e[0].message.contains("\"y\""),
@@ -1298,7 +1307,7 @@ fn lower_is_deterministic() {
     let ir = design();
     let once = lowered(&ir);
     let run = |ir: &WordIr| {
-        let l = lower(ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+        let l = lower(ir, sky130(), match_lib(), &every_control()).unwrap();
         let found = self_check(ir, &l, 8, 7).unwrap();
         assert!(found.is_empty(), "{found:?}");
         l
