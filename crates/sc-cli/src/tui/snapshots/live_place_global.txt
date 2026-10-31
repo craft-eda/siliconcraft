@@ -1,0 +1,5 @@
+place.global  0:42
+  ✓ init  400 ms
+  • solve  41.6 s  █████████████░░░░░░░ 412 / 600  WNS −13.98 ns  TNS −2 104 ns  area 133 284 um²
+  · write
+

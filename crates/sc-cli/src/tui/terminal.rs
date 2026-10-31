@@ -67,6 +67,17 @@ pub struct Frame<'a> {
     cursor: Option<Position>,
 }
 
+impl<'a> Frame<'a> {
+    /// A frame over `buffer`, for the drawing tests.
+    pub(super) fn new(area: Rect, buffer: &'a mut Buffer) -> Self {
+        Self {
+            area,
+            buffer,
+            cursor: None,
+        }
+    }
+}
+
 impl Frame<'_> {
     /// The area of the viewport. Rendering must stay inside it.
     #[must_use]

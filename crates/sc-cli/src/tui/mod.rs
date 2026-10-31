@@ -6,14 +6,21 @@
 //! It reads the terminal-free model of [`crate::view`].
 
 mod composer;
+mod draw;
 mod footer;
+mod frame;
 mod insert_history;
 mod popup;
 mod probe;
+mod shimmer;
 mod terminal;
 #[cfg(test)]
 mod test_screen;
+mod trace_pane;
 
 pub use composer::{Candidate, Completer, Composer, ComposerAction};
+pub use draw::{Motion, draw_live, draw_status, history_lines, live_height};
+pub use frame::FrameClock;
 pub use probe::scroll_regions_work;
 pub use terminal::{Frame, InlineTerminal};
+pub use trace_pane::{TracePane, TraceSink};

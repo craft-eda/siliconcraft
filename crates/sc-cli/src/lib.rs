@@ -5,6 +5,7 @@
 //! all of them.
 
 pub mod args;
+pub mod plain;
 #[cfg(feature = "shell")]
 mod shell;
 #[cfg(feature = "tui")]
