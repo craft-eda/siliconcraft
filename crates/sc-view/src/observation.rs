@@ -266,6 +266,7 @@ fn validate_raw(
             .is_some_and(|s| s.len == 0 && !current.step_truncated)
         || current.attempt.is_some() != current.step.is_some()
         || (current.step_truncated && current.step.is_none())
+        || (current.step_truncated && current.step.is_some_and(|s| s.len != cap))
         || current
             .key
             .is_some_and(|k| k.session != expected.session || k.revision != 0)
@@ -479,6 +480,7 @@ fn validate_raw(
                             .zip(self.current_attempt)
                             .is_some_and(|(a, current)| a > current)
                         || (record.step.len == 0 && !record.step_truncated)
+                        || (record.step_truncated && record.step.len != self.cap)
                     {
                         return Err(serde::de::Error::custom("invalid observation identity"));
                     }

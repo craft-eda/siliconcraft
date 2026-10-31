@@ -63,6 +63,21 @@ fn rayon_runtime_tests(root: &std::path::Path) -> Result<()> {
     )
 }
 
+/// Check both locked graphs built by CI against the shared dependency policy.
+fn dependency_policy() -> Result<()> {
+    cmd::run("cargo", &["deny", "--locked", "check"])?;
+    cmd::run(
+        "cargo",
+        &[
+            "deny",
+            "--manifest-path",
+            "third-party/rayon-core/Cargo.toml",
+            "--locked",
+            "check",
+        ],
+    )
+}
+
 pub fn run() -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
@@ -159,7 +174,7 @@ pub fn run() -> Result<()> {
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
-    cmd::run("cargo", &["deny", "--locked", "check"])?;
+    dependency_policy()?;
     layers::check(&root)?;
     coverage::run()?;
     lints::check(&root)?;

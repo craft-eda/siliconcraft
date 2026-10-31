@@ -900,6 +900,97 @@ mod raw_owner_tests {
         }
     }
     #[test]
+    fn observation_truncated_current_label_requires_full_cap() {
+        let limits = Limits::default();
+        let request = crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        };
+        let mut page = observation_page();
+        page["current"]["step_truncated"] = serde_json::json!(true);
+        let bytes = serde_json::to_vec(&page).unwrap();
+        let len = bytes.len();
+        let failure =
+            crate::observation::RawObservationPage::from_frame(bytes, 0..len, request, &limits)
+                .expect_err("a short current label cannot witness truncation at the cap");
+        assert_eq!(failure.kind, ErrorKind::InvalidParams);
+        assert_eq!(failure.kind.code(), -32602);
+        assert_eq!(failure.message, "inconsistent observation page metadata");
+    }
+    #[test]
+    fn observation_truncated_record_label_requires_full_cap() {
+        let limits = Limits::default();
+        let request = crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        };
+        let mut page = observation_page();
+        page["records"][1]["step_truncated"] = serde_json::json!(true);
+        let bytes = serde_json::to_vec(&page).unwrap();
+        let len = bytes.len();
+        let failure =
+            crate::observation::RawObservationPage::from_frame(bytes, 0..len, request, &limits)
+                .expect_err("a short record label cannot witness truncation at the cap");
+        assert_eq!(failure.kind, ErrorKind::InvalidParams);
+        assert_eq!(failure.kind.code(), -32602);
+        assert_eq!(failure.message, "invalid observation records");
+    }
+    #[test]
+    fn observation_truncated_labels_at_tiny_caps_preserve_gaps() {
+        let request = crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        };
+        for (cap, label) in [(0, ""), (1, "d"), (2, "db")] {
+            let limits = Limits {
+                string_bytes: cap,
+                ..Limits::default()
+            };
+            // Zero is a raw-codec boundary only; negotiation requires positive limits.
+            if cap == 0 {
+                let failure = limits.validate_config().unwrap_err();
+                assert_eq!(failure.kind, ErrorKind::InvalidParams);
+                assert_eq!(failure.message, "string_bytes must be positive");
+            } else {
+                limits.validate_config().unwrap();
+            }
+            let mut page = observation_page();
+            page["current"]["step"] = serde_json::json!(label);
+            page["current"]["step_truncated"] = serde_json::json!(true);
+            page["records"][1]["step"] = serde_json::json!(label);
+            page["records"][1]["step_truncated"] = serde_json::json!(true);
+            page["records"][1]["body"] =
+                serde_json::json!({"kind":"progress", "done":3, "total":10});
+            let bytes = serde_json::to_vec(&page).unwrap();
+            let len = bytes.len();
+            let raw =
+                crate::observation::RawObservationPage::from_frame(bytes, 0..len, request, &limits)
+                    .unwrap();
+            let decoded = raw.decode().unwrap();
+            assert_eq!(decoded.current.step.as_deref(), Some(label));
+            assert!(decoded.current.step_truncated);
+            assert_eq!(decoded.records[1].step, label);
+            assert!(decoded.records[1].step_truncated);
+            for (index, sequence) in [(0, 1), (2, 3)] {
+                let gap = &decoded.records[index];
+                assert_eq!(gap.sequence, sequence);
+                assert_eq!(gap.attempt, None);
+                assert_eq!(gap.step, "");
+                assert!(!gap.step_truncated);
+                assert_eq!(
+                    gap.body,
+                    crate::observation::ObservationBody::Gap {
+                        first: sequence,
+                        last: sequence,
+                    }
+                );
+            }
+        }
+    }
+    #[test]
     fn observation_env_final_severity_matches_policy_transitions() {
         let limits = Limits::default();
         let request = crate::observation::ObservationsQuery {
