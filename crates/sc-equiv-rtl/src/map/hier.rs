@@ -685,7 +685,7 @@ fn declare_scope<'a>(
             "ProceduralBlock" => bm.raw.push((Raw::Proc(id), String::new())),
             "Subroutine" => bm.raw.push((Raw::Sub(id), String::new())),
             "GenerateBlockArray" => declare_array(d, bm, body_idx, m, path, depth, nest + 1)?,
-            "GenerateBlock" => {
+            "GenerateBlock" | "StatementBlock" => {
                 if matches!(m.get("isUninstantiated"), Some(Value::Bool(true))) {
                     continue;
                 }
@@ -1087,9 +1087,10 @@ fn map_body(
     infos: &mut [BodyInfo],
     me: usize,
     cells: Option<&CellLib>,
-    _rules: Rules,
+    rules: Rules,
 ) -> R<()> {
     let ast = bm.ctx.ast;
+    bm.ctx.rules = rules;
     for p in &infos[me].ports {
         if p.dir == Dir::In && infos[me].defined_in[infos[me].by_plain[&p.plain]] {
             bm.ctx.mark_defined(p.sig);
@@ -1104,7 +1105,11 @@ fn map_body(
                 let n = ast.node(id).map_err(one)?;
                 tristate::refuse_procedural_z(&mut bm.ctx, n)?;
                 match n.get("procedureKind") {
-                    Some(Value::Str(k)) if k == "AlwaysComb" || k == "AlwaysLatch" => {
+                    Some(Value::Str(k))
+                        if k == "AlwaysComb"
+                            || k == "AlwaysLatch"
+                            || proc_comb::is_star_block(ast, n) =>
+                    {
                         proc_comb::map_block(bm, n)?;
                     }
                     Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
@@ -1140,6 +1145,17 @@ fn map_body(
         for w in &it.writes {
             *writers.entry(*w).or_insert(0) += 1;
         }
+    }
+    // A symbol that only procedural blocks and the like drive is complete now: join it before
+    // the items that read it, so that its definedness is known to them.
+    let procedural_only: Vec<NodeId> = bm
+        .syms
+        .keys()
+        .copied()
+        .filter(|s| !writers.contains_key(s))
+        .collect();
+    for s in procedural_only {
+        bm.join(s)?;
     }
     let mut waiting = vec![0u32; items.len()];
     let mut dependents: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();

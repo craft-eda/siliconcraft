@@ -1,0 +1,414 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The mapping of combinational procedural blocks on the recorded worker output
+//! (`tests/ast/comb_*.json`, written by `cargo xtask equiv record` from `tests/rtl/comb_*.sv`).
+//! The harness maps the design, blasts the top module with the four-state rules and evaluates
+//! it on inputs given as strings of `0`, `1` and `x` (most significant bit first).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding, XLit};
+use sc_equiv_model::ir::{Dir, Model, Module};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::verify::verify;
+use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147};
+use sc_equiv_rtl::json::read;
+use sc_equiv_rtl::map::proc_comb::SUPPORTED;
+
+type J = serde_json::Value;
+
+/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
+fn augment(v: &mut J) {
+    match v {
+        J::Object(o) => {
+            match o.get("kind").and_then(J::as_str) {
+                Some("PredefinedIntegerType") => {
+                    let signed = o.get("name") != Some(&J::from("time"));
+                    o.insert("isSigned".into(), J::Bool(signed));
+                }
+                Some("PackedStructType" | "PackedUnionType") => {
+                    o.insert("isSigned".into(), J::Bool(false));
+                }
+                Some("Conversion") => {
+                    o.insert("conversionKind".into(), J::from("Propagated"));
+                }
+                _ => {}
+            }
+            o.values_mut().for_each(augment);
+        }
+        J::Array(a) => a.iter_mut().for_each(augment),
+        _ => {}
+    }
+}
+
+fn bytes(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    augment(&mut v);
+    serde_json::to_vec(&v).unwrap()
+}
+
+fn map_with(name: &str, rules: &Rules) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, rules)
+}
+
+fn ok(name: &str) -> Model {
+    let m = map_with(name, &Rules::exact()).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    m
+}
+
+fn err(name: &str) -> Vec<Diagnostic> {
+    map_with(name, &Rules::exact()).expect_err(name)
+}
+
+fn top(m: &Model) -> &Module {
+    &m.modules[m.top.index()]
+}
+
+/// Evaluates every output of the top module on the inputs (a missing input is all 0).
+fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let module = top(m);
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    let mut values: Vec<bool> = Vec::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let name = p.name.pieces[0].prefix.clone();
+        let text = ins.iter().find(|(n, _)| *n == name).map_or(
+            "0".repeat(module.sigs[p.sig.index()].width as usize),
+            |(_, t)| (*t).to_owned(),
+        );
+        let bits: Vec<char> = text.chars().rev().collect();
+        assert_eq!(
+            bits.len(),
+            module.sigs[p.sig.index()].width as usize,
+            "{name}"
+        );
+        let mut xl = Vec::new();
+        for (i, c) in bits.iter().enumerate() {
+            let v = aig.input(format!("{name}[{i}].v"));
+            let x = aig.input(format!("{name}[{i}].x"));
+            values.push(*c == '1');
+            values.push(*c == 'x');
+            xl.push(XLit { v, x });
+        }
+        inputs.insert(p.sig, xl);
+    }
+    let b = blast::comb(
+        module,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .unwrap_or_else(|r| panic!("blast: {r:?}"));
+    let outs: Vec<(String, Vec<XLit>)> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.pieces[0].prefix.clone(), b.sigs[&p.sig].clone()))
+        .collect();
+    let g = aig.finish().unwrap();
+    let trace = Trace {
+        init: vec![],
+        steps: vec![values],
+    };
+    let e = eval(&g, &trace);
+    outs.into_iter()
+        .map(|(n, bits)| {
+            let s: String = bits
+                .iter()
+                .rev()
+                .map(|l| {
+                    if e.value(0, l.x) {
+                        'x'
+                    } else if e.value(0, l.v) {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            (n, s)
+        })
+        .collect()
+}
+
+fn out(m: &Model, ins: &[(&str, &str)], name: &str) -> String {
+    run(m, ins)
+        .remove(name)
+        .unwrap_or_else(|| panic!("no output {name}"))
+}
+
+// ---- if, order, constants ----
+
+#[test]
+fn if_x_condition_merges_branches() {
+    let m = ok("comb_if");
+    assert_eq!(
+        out(&m, &[("c", "1"), ("a", "0101"), ("b", "0011")], "y"),
+        "0101"
+    );
+    assert_eq!(
+        out(&m, &[("c", "0"), ("a", "0101"), ("b", "0011")], "y"),
+        "0011"
+    );
+    // Table 11-20: equal bits stay, the others are x.
+    assert_eq!(
+        out(&m, &[("c", "x"), ("a", "0101"), ("b", "0011")], "y"),
+        "0xx1"
+    );
+}
+
+#[test]
+fn blocking_order() {
+    let m = ok("comb_if");
+    assert_eq!(out(&m, &[("a", "0011")], "o"), "0100");
+}
+
+#[test]
+fn constant_if_dead_branch_folds() {
+    // The dead branch reads `k`, the target: no loop (verify in `ok`), no latch.
+    let m = ok("comb_if");
+    assert_eq!(out(&m, &[("b", "0111")], "k"), "0111");
+}
+
+// ---- case ----
+
+const CASE_IN: [(&str, &str); 3] = [("a", "0001"), ("b", "0010"), ("d", "0011")];
+
+fn case_out(m: &Model, s: &str, name: &str) -> String {
+    let mut ins = CASE_IN.to_vec();
+    ins.push(("s", s));
+    out(m, &ins, name)
+}
+
+#[test]
+fn case_x_selector_merges_matching_items_12_5() {
+    let m = ok("comb_case");
+    assert_eq!(case_out(&m, "00", "yc"), "0001");
+    assert_eq!(case_out(&m, "01", "yc"), "0010");
+    assert_eq!(case_out(&m, "10", "yc"), "0011");
+    // x0 can be 00 (a) or 10 (default d).
+    assert_eq!(case_out(&m, "x0", "yc"), "00x1");
+    // xx can take every item and the default.
+    assert_eq!(case_out(&m, "xx", "yc"), "00xx");
+}
+
+#[test]
+fn casez_z_item_is_wildcard_12_5_1() {
+    let m = ok("comb_case");
+    assert_eq!(case_out(&m, "10", "yz"), "0001");
+    assert_eq!(case_out(&m, "11", "yz"), "0001");
+    assert_eq!(case_out(&m, "01", "yz"), "0010");
+    assert_eq!(case_out(&m, "00", "yz"), "0011");
+}
+
+#[test]
+fn casez_x_selector_bit_merges() {
+    let m = ok("comb_case");
+    // x1 is 01 (b) or 11 (a); the default cannot be taken.
+    assert_eq!(case_out(&m, "x1", "yz"), "00xx");
+    assert_eq!(case_out(&m, "1x", "yz"), "0001");
+}
+
+#[test]
+fn casex_x_item_is_wildcard_12_5_1() {
+    let m = ok("comb_case");
+    assert_eq!(case_out(&m, "01", "yx"), "0001");
+    assert_eq!(case_out(&m, "11", "yx"), "0001");
+    assert_eq!(case_out(&m, "00", "yx"), "0011");
+}
+
+#[test]
+fn case_inside_range() {
+    let m = ok("comb_case");
+    let at = |a: &str| out(&m, &[("a", a), ("b", "0010"), ("d", "0011")], "yi");
+    assert_eq!(at("0000"), "0000");
+    assert_eq!(at("0001"), "0010");
+    assert_eq!(at("0110"), "0010");
+    assert_eq!(at("0111"), "0000");
+    assert_eq!(at("1010"), "0011");
+    assert_eq!(at("1111"), "0011");
+    assert_eq!(at("1000"), "0000");
+}
+
+#[test]
+fn full_two_state_case_is_not_latch() {
+    let m = ok("comb_case");
+    assert_eq!(case_out(&m, "10", "ycov"), "0011");
+    assert_eq!(case_out(&m, "11", "ycov"), "0001");
+    // An x selector still merges the items it can take, never a default.
+    assert_eq!(case_out(&m, "x1", "ycov"), "00xx");
+}
+
+// ---- unique and priority ----
+
+const U_IN: [(&str, &str); 2] = [("a", "0001"), ("b", "0010")];
+
+fn u_out(m: &Model, extra: &[(&str, &str)], name: &str) -> String {
+    let mut ins = U_IN.to_vec();
+    ins.extend_from_slice(extra);
+    out(m, &ins, name)
+}
+
+#[test]
+fn unique_no_match_is_x_12_5_3() {
+    let m = ok("comb_unique");
+    assert_eq!(u_out(&m, &[("s", "00")], "yu"), "0001");
+    assert_eq!(u_out(&m, &[("s", "01")], "yu"), "0010");
+    assert_eq!(u_out(&m, &[("s", "10")], "yu"), "xxxx");
+}
+
+#[test]
+fn unique_two_matches_is_x_12_5_3() {
+    let m = ok("comb_unique");
+    // s = 01 matches `2'b0?` and `2'b?1`.
+    assert_eq!(u_out(&m, &[("s", "01")], "ym"), "xxxx");
+    assert_eq!(u_out(&m, &[("s", "00")], "ym"), "0001");
+    assert_eq!(u_out(&m, &[("s", "11")], "ym"), "0010");
+    assert_eq!(u_out(&m, &[("s", "10")], "ym"), "xxxx");
+    // The if form: both conditions true.
+    assert_eq!(u_out(&m, &[("c", "1"), ("e", "1")], "yi"), "xxxx");
+    assert_eq!(u_out(&m, &[("c", "1"), ("e", "0")], "yi"), "0001");
+    assert_eq!(u_out(&m, &[("c", "0"), ("e", "1")], "yi"), "0010");
+    assert_eq!(u_out(&m, &[("c", "0"), ("e", "0")], "yi"), "xxxx");
+}
+
+#[test]
+fn unique0_no_match_is_x() {
+    let m = ok("comb_unique");
+    assert_eq!(u_out(&m, &[("s", "11")], "yu0"), "xxxx");
+    assert_eq!(u_out(&m, &[("s", "01")], "yu0"), "0010");
+}
+
+#[test]
+fn priority_no_match_is_x_12_4_2() {
+    let m = ok("comb_unique");
+    assert_eq!(u_out(&m, &[("s", "11")], "yp"), "xxxx");
+    assert_eq!(u_out(&m, &[("s", "00")], "yp"), "0001");
+}
+
+#[test]
+fn unique_with_default_unchanged() {
+    let m = ok("comb_unique");
+    // Two items match at 00, the default exists: the first item wins.
+    assert_eq!(u_out(&m, &[("s", "00")], "yd"), "0001");
+    assert_eq!(u_out(&m, &[("s", "10")], "yd"), "0101");
+    assert_eq!(u_out(&m, &[("c", "1"), ("e", "1")], "yic"), "0001");
+    assert_eq!(u_out(&m, &[("c", "0"), ("e", "0")], "yic"), "0101");
+}
+
+/// The unique rule on the model of the given rules: `Err` with what differs.
+fn unique_check(rules: &Rules) -> Result<(), String> {
+    let m = map_with("comb_unique", rules).map_err(|d| format!("{d:?}"))?;
+    let got = u_out(&m, &[("s", "10")], "yu");
+    if got == "xxxx" {
+        Ok(())
+    } else {
+        Err(format!("a unique violation gives {got}, not xxxx"))
+    }
+}
+
+#[test]
+fn mutation_unique_violation_keeps_old_is_caught() {
+    use sc_equiv_model::rules::Mutation;
+    assert_eq!(unique_check(&Rules::exact()), Ok(()));
+    let e = unique_check(&Rules::mutated(Mutation::UniqueViolationKeepsOld)).unwrap_err();
+    assert!(e.contains("1001"), "{e}");
+}
+
+// ---- partial writes ----
+
+#[test]
+fn partial_assignment() {
+    let m = ok("comb_part");
+    assert_eq!(out(&m, &[("a", "0110"), ("c", "1")], "p"), "1001");
+    assert_eq!(out(&m, &[("a", "0101"), ("c", "0")], "p"), "0100");
+}
+
+#[test]
+fn write_x_index_merges_elements() {
+    let m = ok("comb_part");
+    assert_eq!(out(&m, &[("i", "10"), ("c", "1")], "v"), "0100");
+    // i = x1 can select element 1 or 3: old 0 and new 1 merge there only.
+    assert_eq!(out(&m, &[("i", "x1"), ("c", "1")], "v"), "x0x0");
+    // The same value written over the old: nothing to merge.
+    assert_eq!(out(&m, &[("i", "x1"), ("c", "0")], "v"), "0000");
+}
+
+#[test]
+fn write_out_of_range_does_nothing() {
+    let m = ok("comb_part");
+    assert_eq!(out(&m, &[("j", "010")], "w"), "0100");
+    assert_eq!(out(&m, &[("j", "101")], "w"), "0000");
+    assert_eq!(out(&m, &[("j", "111")], "w"), "0000");
+    // An indexed part select keeps the bits that are inside.
+    assert_eq!(out(&m, &[("j", "001")], "h"), "0110");
+    assert_eq!(out(&m, &[("j", "011")], "h"), "1000");
+    assert_eq!(out(&m, &[("j", "110")], "h"), "0000");
+}
+
+// ---- refusals ----
+
+#[test]
+fn missing_else_in_comb_is_eqv0122() {
+    let d = err("comb_latch");
+    assert_eq!(*d[0].code(), EQV0122);
+    assert!(d[0].message.contains("`y`"), "{}", d[0].message);
+}
+
+#[test]
+fn read_before_assign_is_eqv0147() {
+    let d = err("comb_early");
+    assert_eq!(*d[0].code(), EQV0147);
+    assert!(d[0].message.contains("`z`"), "{}", d[0].message);
+}
+
+#[test]
+fn star_block_and_compound_assignment() {
+    let m = ok("comb_star");
+    assert_eq!(out(&m, &[("a", "0011"), ("b", "0100")], "y"), "0111");
+    assert_eq!(out(&m, &[("a", "0011"), ("b", "0100")], "z"), "0011");
+}
+
+// ---- definedness ----
+
+#[test]
+fn assigned_variable_is_defined_only_if_every_path_is() {
+    // The two-state conversion of `t` needs a defined `t`.
+    ok("comb_def_ok");
+    let d = err("comb_def_x");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn always_latch_is_refused() {
+    let d = err("comb_latch_block");
+    assert_eq!(*d[0].code(), EQV0101);
+}
+
+#[test]
+fn supported_rows_name_the_statements() {
+    for k in [
+        "Conditional",
+        "Case",
+        "Block",
+        "List",
+        "ExpressionStatement",
+    ] {
+        assert!(SUPPORTED.iter().any(|c| c.name == k), "{k}");
+    }
+}

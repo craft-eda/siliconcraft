@@ -11,9 +11,16 @@ workspace = true
 [features]
 # `fuzz_one` and fakes for the fuzz crate and other tests.
 testing = []
+# Seeded faults of the mapping rules, used only by the mutation control tests.
+mutation-controls = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-equiv-model = { path = "../sc-equiv-model" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["unbounded_depth"] }
+
+[dev-dependencies]
+# Turns on the mutation controls for the tests of this crate (a dev-dependency edge).
+sc-equiv-rtl = { path = ".", features = ["mutation-controls"] }
+sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }

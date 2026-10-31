@@ -112,15 +112,15 @@ fn structural_kinds_are_supported_and_the_rest_is_noted() {
     let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
     let block = text
         .iter()
-        .find(|m| m.contains("`SymbolKind::ProceduralBlock`"))
-        .expect("ProceduralBlock is noted");
+        .find(|m| m.contains("`TimingControlKind::SignalEvent`"))
+        .expect("SignalEvent is noted");
     assert!(block.contains("read 2 times"), "{block}");
-    assert!(block.contains("read_seq.sv:10:3"), "{block}");
+    assert!(block.contains("read_seq.sv:17:15"), "{block}");
     assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
     assert!(
         ast.nodes()
             .iter()
-            .any(|n| n.kind == "ProceduralBlock" && n.refused)
+            .any(|n| n.kind == "SignalEvent" && n.refused)
     );
     assert!(
         ast.nodes()
@@ -494,23 +494,18 @@ fn only_the_target_accessor_follows_a_link_and_it_can_fail() {
 #[test]
 fn a_refused_child_under_a_supported_parent_refuses() {
     let (ast, _) = load("read_seq");
-    let top = &ast.top_instances()[0];
-    let body = top.body.expect("body");
-    let Some(Value::List(members)) = body.get("members") else {
-        panic!("members")
-    };
-    let port = members
+    // The timing control of a clocked block is refused; its parent statement is supported.
+    let port = ast
+        .nodes()
         .iter()
-        .find_map(|m| match m {
-            Value::Node(id) if ast.inspect(*id).kind == "ProceduralBlock" => Some(id),
-            _ => None,
-        })
-        .expect("a procedural block");
-    // The body is supported; its procedural block is refused.
+        .position(|n| n.kind == "EventList")
+        .map(|i| sc_equiv_rtl::ast::NodeId(u32::try_from(i).unwrap()))
+        .expect("an event list");
+    let port = &port;
     let e = ast.node(*port).unwrap_err();
     assert_eq!(e.code(), &EQV0101);
     assert!(
-        e.message.contains("SymbolKind::ProceduralBlock"),
+        e.message.contains("TimingControlKind::EventList"),
         "{}",
         e.message
     );

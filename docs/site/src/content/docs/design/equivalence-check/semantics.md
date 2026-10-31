@@ -37,7 +37,7 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 | Bit and part select | A constant select keeps the bits. An x index, and every bit outside the value, read x. | 11.5.1 [@ieee1800-2023, p. 295] |
 | `if` | An x condition merges the two branches like `?:`. | Checker rule; simulation is 12.4 [@ieee1800-2023, p. 315] |
 | `case`, `casez`, `casex`, `case inside` | One n-way select. With a defined selector and labels the first matching item wins. An x bit of the selector, or of a label bit no wildcard covers, is an unknown 0 or 1. The result merges the items that some value of the unknown bits takes, and the default only if some value matches no label. An item hidden by an earlier label that surely matches is never taken. | Label wildcards: 1364.1 clause 5.5 [@ieee1364-1-2002, p. 13]. Simulation: 12.5 [@ieee1800-2023, p. 320], 12.5.1 (p. 322), 12.5.4 for `case inside` (p. 324) |
-| `unique`, `priority` | The same merge as the plain form. | Checker rule; 12.4.2 and 12.5.3 [@ieee1800-2023, pp. 317, 323] |
+| `unique`, `unique0`, `priority` | With a `default` or `else` the same merge as the plain form. Without one the construct is a full case: when no item matches, or (`unique` only) when two items match, every variable it assigns is x on the assigned bits (0 for a two-state variable). This deviates from 12.4.2 and 12.5.3, which report the violation and let the simulation go on. | Checker rule; 12.4.2 and 12.5.3 [@ieee1800-2023, pp. 317, 323] |
 
 A select with wildcard labels decides labels that cannot overlap without enumeration. A group of labels that may overlap enumerates the possibly-x selector bits it tests, at most 12; a larger group is refused with `EQV0313`.
 
@@ -94,4 +94,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |
-| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level, not run by the model checks |
+| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level: `mutation_unique_violation_keeps_old_is_caught` in `sc-equiv-rtl` |

@@ -42,6 +42,7 @@ use sc_equiv_model::ir::{
     Base, Bit4, Bits4, DeclName, Module, NamePiece, Node as ModelNode, Op, RegName, SelectForm,
     Selector, Sig, SigId,
 };
+use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
@@ -59,6 +60,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("ExpressionKind", "unary operators, 11.4"; "UnaryOp");
     Supported("ExpressionKind", "binary operators, 11.4"; "BinaryOp");
     Supported("ExpressionKind", "conditional operator, 11.4.11; a known constant condition maps one arm"; "ConditionalOp");
+    Supported("ExpressionKind", "the current value of the target in a compound assignment, 11.4.1"; "LValueReference");
     Supported("ExpressionKind", "concatenation, 11.4.12; a zero replication is an empty operand"; "Concatenation");
     Supported("ExpressionKind", "replication, 11.4.12.1"; "Replication");
     Supported("ExpressionKind", "bit select and packed element select, 11.5.1"; "ElementSelect");
@@ -258,6 +260,11 @@ pub struct ExprCtx<'a> {
     depth: u32,
     /// The value an `EmptyArgument` stands for: the port value in an output connection.
     pub empty: Option<SigId>,
+    /// The value a `LValueReference` stands for: the current value of the target of a compound
+    /// assignment (`a += b`, IEEE 1800-2023 11.4.1).
+    pub lvalue_ref: Option<SigId>,
+    /// The rule set of the mapping: the seeded faults of the mapping rules read it.
+    pub rules: Rules,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -275,6 +282,8 @@ impl<'a> ExprCtx<'a> {
             defined,
             depth: 0,
             empty: None,
+            lvalue_ref: None,
+            rules: Rules::exact(),
         }
     }
 
@@ -539,7 +548,11 @@ impl<'a> ExprCtx<'a> {
 
     /// The value of the node if it is a constant that slang wrote: a `constant` member, the
     /// `value` of a literal, or the value of a parameter. `None` for any other node.
-    pub(crate) fn const_of(&mut self, n: &Node) -> R<Option<Bits4>> {
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::type_of`] and `EQV0107` for a constant that is not in the printed form.
+    pub fn const_of(&mut self, n: &Node) -> R<Option<Bits4>> {
         let text = match (n.get("constant"), n.get("value")) {
             (Some(Value::Const(t)), _) => Some(t),
             (_, Some(Value::Const(t)))
@@ -717,6 +730,13 @@ fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             ctx.expect_width(e, s, ty.width, "the port value")
         }
         "Streaming" => stream::map_stream(ctx, e),
+        "LValueReference" => {
+            let ty = ctx.type_of(e)?;
+            let s = ctx.lvalue_ref.ok_or_else(|| {
+                unsupported(e, "an lvalue reference outside a compound assignment")
+            })?;
+            ctx.expect_width(e, s, ty.width, "the target value")
+        }
         _ => Err(unsupported(
             e,
             "an expression kind the mapping does not read",
@@ -1680,6 +1700,120 @@ impl ExprCtx<'_> {
         }
     }
 
+    /// The lvalue `e` when it is an element or an indexed part of a vector chosen by an index
+    /// that is not a constant: every placement the index can select, each with the 1-bit
+    /// condition `index == value`. `None` if the index is a constant or `e` is another form.
+    ///
+    /// The condition is an `==` of the four-state index, so an index with an x bit has an x
+    /// condition for every placement it can select (IEEE 1800-2023 11.4.5). A
+    /// placement is listed for each index value whose window overlaps the vector; a partly
+    /// outside window keeps its inside bits (11.5.1). Cost: one constant, one `==` and one
+    /// placement for each index value, `O(vector bits)` nodes of `index width` bits.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` for a base that is not one static vector (a nested dynamic select), a part
+    /// width that is not a positive constant, or an unpacked array.
+    pub fn dynamic_lvalue(&mut self, e: &Node) -> R<Option<DynLv>> {
+        let ast = self.ast;
+        let kind = match e.kind.as_str() {
+            "ElementSelect" => None,
+            "RangeSelect" => {
+                let k = text(e, "selectionKind")?;
+                if k == "Simple" {
+                    return Ok(None);
+                }
+                Some(k == "IndexedUp")
+            }
+            _ => return Ok(None),
+        };
+        let value = child(ast, e, "value")?;
+        let (selector, count_node) = match kind {
+            None => (child(ast, e, "selector")?, None),
+            Some(_) => (child(ast, e, "left")?, Some(child(ast, e, "right")?)),
+        };
+        if self.const_of(selector)?.is_some() {
+            return Ok(None);
+        }
+        let vt = self.type_of(value)?;
+        let base = self.lvalue_single(value)?;
+        let dim = vt.dim;
+        let elem = i128::from(dim.elem);
+        let n_elems = (i128::from(dim.left) - i128::from(dim.right)).abs() + 1;
+        let count: i128 = match count_node {
+            None => 1,
+            Some(c) => {
+                let c = self
+                    .const_index(c, "the width of an assigned part")?
+                    .filter(|c| *c >= 1)
+                    .ok_or_else(|| unsupported(e, "a width that is not positive"))?;
+                i128::from(c)
+            }
+        };
+        let index = map_expr(self, selector)?;
+        let ity = self.type_of(selector)?;
+        let ascending = !dim.descending();
+        let right = i128::from(dim.right);
+        // The first element position of the window of the index value `d` (in elements from
+        // the lowest bit): an element select starts at its own position.
+        let first_of = |d: i128| -> i128 {
+            match kind {
+                None => dim.position(d),
+                Some(up) => {
+                    let c = match (ascending, up) {
+                        (false, true) => -right,
+                        (false, false) => -right - count + 1,
+                        (true, true) => right - count + 1,
+                        (true, false) => right,
+                    };
+                    if ascending { c - d } else { c + d }
+                }
+            }
+        };
+        // The index values whose window overlaps [0, n_elems), as a range of d.
+        #[allow(clippy::single_match_else, reason = "two forms of one select")]
+        let (d_lo, d_hi) = match kind {
+            None => (
+                i128::from(dim.left.min(dim.right)),
+                i128::from(dim.left.max(dim.right)),
+            ),
+            Some(_) => {
+                let a = first_of(0);
+                // first = a -/+ d: solve first in (-count, n_elems) for d.
+                let step = if ascending { -1 } else { 1 };
+                let d1 = (-count + 1 - a) * step;
+                let d2 = (n_elems - 1 - a) * step;
+                (d1.min(d2), d1.max(d2))
+            }
+        };
+        let mut placements = Vec::new();
+        let mut d = d_lo;
+        while d <= d_hi {
+            let first = first_of(d);
+            let (lo, hi) = (first.max(0), (first + count).min(n_elems));
+            if lo < hi
+                && let Some(bits) = index_const(d, ity.width, ity.signed)
+            {
+                let k = self.constant(bits)?;
+                let cond = self.emit(Op::Eq, &[index, k], 1)?;
+                let to_u32 = |x: i128| u32::try_from(x).map_err(|_| too_big("a select"));
+                placements.push(DynPlacement {
+                    cond,
+                    dest: base.lo + to_u32(lo * elem)?,
+                    src: to_u32((lo - first) * elem)?,
+                    width: to_u32((hi - lo) * elem)?,
+                });
+            }
+            d += 1;
+        }
+        let width = u32::try_from(count * elem).map_err(|_| too_big("a part select"))?;
+        Ok(Some(DynLv {
+            symbol: base.symbol,
+            width,
+            placements,
+        }))
+    }
+
     #[allow(clippy::too_many_lines, reason = "one case for each lvalue form")]
     fn lvalue_dispatch(&mut self, e: &Node) -> R<Vec<LvPart>> {
         let ast = self.ast;
@@ -1828,4 +1962,52 @@ pub struct LvPart {
     pub lo: u32,
     /// The number of bits written.
     pub width: u32,
+}
+
+/// One way a run-time index can place a write: when `cond` is true, the bits
+/// `[src, src + width)` of the value go to the bits `[dest, dest + width)` of the symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynPlacement {
+    /// The 1-bit condition `index == value`; x when the index may be this value.
+    pub cond: SigId,
+    /// The lowest bit written in the symbol.
+    pub dest: u32,
+    /// The lowest bit of the value that is written there.
+    pub src: u32,
+    /// The number of bits.
+    pub width: u32,
+}
+
+/// An lvalue that a run-time index places: the symbol, the width of the value assigned, and every
+/// placement the index can select. An index value outside every placement writes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynLv {
+    /// The node of the variable.
+    pub symbol: NodeId,
+    /// The number of bits of the value assigned.
+    pub width: u32,
+    /// The placements, in order of the index value.
+    pub placements: Vec<DynPlacement>,
+}
+
+/// The constant of `width` bits for the index value `d`, if the index type can hold it.
+fn index_const(d: i128, width: u32, signed: bool) -> Option<Bits4> {
+    let fits = if signed {
+        width >= 127 || (-(1i128 << (width - 1))..(1i128 << (width - 1))).contains(&d)
+    } else {
+        d >= 0 && (width >= 127 || d < (1i128 << width))
+    };
+    fits.then(|| {
+        Bits4::new(
+            (0..width)
+                .map(|i| {
+                    if d >> i.min(127) & 1 == 1 {
+                        Bit4::One
+                    } else {
+                        Bit4::Zero
+                    }
+                })
+                .collect(),
+        )
+    })
 }

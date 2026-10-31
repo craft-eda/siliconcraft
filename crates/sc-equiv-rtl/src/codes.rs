@@ -92,6 +92,8 @@ pub const EQV0144: Code = Code::error("EQV0144");
 pub const EQV0145: Code = Code::error("EQV0145");
 /// Hierarchy or generate nesting too deep.
 pub const EQV0146: Code = Code::error("EQV0146");
+/// A combinational block reads a variable bit before it assigns it.
+pub const EQV0147: Code = Code::error("EQV0147");
 /// An instance of a library cell connects a pin that the library does not list.
 pub const EQV0148: Code = Code::error("EQV0148");
 /// An instance of a library clock gate does not bind its clock, enable or gated clock pin.
@@ -484,6 +486,15 @@ pub const CODES: &[CodeInfo] = &[
                       modules, or generate blocks nest deeper than 256 levels inside one \
                       body. The mapping follows both on the stack of the thread. Flatten \
                       the generate constructs or the hierarchy. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0147,
+        summary: "a bit is read before the block assigns it",
+        explanation: "A combinational block reads a bit of a variable at a point where no \
+                      path of the block has assigned the bit yet, and the block assigns the \
+                      bit later. The value read is the variable's value from the previous \
+                      evaluation, so the block holds state or loops. Assign the bit before \
+                      it is read, or read it from another variable. Severity: error.",
     },
     CodeInfo {
         code: EQV0148,

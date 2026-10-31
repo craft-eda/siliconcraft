@@ -236,10 +236,8 @@ fn udp_is_eqv0101() {
 }
 
 #[test]
-fn procedural_block_is_eqv0101_until_mapped() {
-    let d = err("hier_proc");
-    assert_eq!(*d[0].code(), EQV0101);
-    assert!(d[0].message.contains("ProceduralBlock"), "{}", d[0].message);
+fn combinational_block_is_mapped() {
+    ok("hier_proc");
 }
 
 #[test]

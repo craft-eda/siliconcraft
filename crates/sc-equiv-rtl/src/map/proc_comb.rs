@@ -1,21 +1,1558 @@
-//! Combinational procedural blocks.
+//! Combinational procedural blocks: `always_comb` and `always @*`, and the statement lowering
+//! that the clocked, latch and loop rules reuse ([`lower_stmts`], [`lvalue`]).
+//!
+//! The rules follow IEEE 1800-2023 \[@ieee1800-2023\]:
+//!
+//! - Blocking assignments run in program order (9.2.2.2, 10.4.1): a read sees the value the
+//!   variable has at that point of the block. The lowering keeps the current value of every
+//!   variable the block writes ([`SymState`]) and binds it as the signal of the variable while it
+//!   maps an expression.
+//! - A partial write (a bit or part select, a member of a packed struct) replaces those bits of
+//!   the current value (11.5.1). A write whose index is not a constant places the value at every
+//!   position the index can select: the element at position `k` becomes `index == k ? value :
+//!   old`. An index with an x bit has an x condition for every position it can select, so the old
+//!   and the new value merge there (Table 11-20); an index outside the vector selects nothing and
+//!   writes nothing.
+//! - `if` is a `Mux{form: If}`; a condition wider than one bit is true if any bit is 1 (12.4).
+//!   An x condition merges both branches (the merge rule of the model).
+//! - `case`, `casez`, `casex` and `case inside` are one `Op::Select` per assigned variable (12.5,
+//!   12.5.1, 1364.1-2002 B.8 and B.9): the first item whose label matches wins; an x selector bit
+//!   merges every item it can match and the default. `casez` takes a z bit of a constant label as
+//!   a wildcard, `casex` and `inside` an x or z bit; the wildcards are constant per-label masks
+//!   and the selector side is never a wildcard. A constant range of `inside` is the cubes that
+//!   cover it (at most `2 * width`).
+//! - `unique`, `unique0` and `priority` without `default` or `else` make the construct a full
+//!   case: when no item matches, or (for `unique`) when two items match, every variable the
+//!   construct assigns is x on the assigned bits. This is a named deviation from 12.4.2 and
+//!   12.5.3, which report a violation and let the simulation go on (see the semantics page). A
+//!   two-state variable gets 0 instead, because a two-state value never carries a gold x. With a
+//!   `default` or `else` the keyword changes nothing.
+//! - A `case` without `default` whose constant items cover every two-state value of the selector
+//!   is a full case: it infers no latch. The cover is decided by splitting the selector bits
+//!   with a budget of 65536 steps; past it the case counts as not covered.
+//! - A constant `if` condition folds before the branches are lowered, so a dead branch is never
+//!   read and cannot make a loop or a latch.
+//! - A bit that is written on some path of a combinational block and assigned on every path
+//!   infers no latch; the others are `EQV0122`. A bit read before the block has assigned it, and
+//!   assigned later, makes its value depend on its own previous value: `EQV0147`.
+//! - Definedness (see `ExprCtx::mark_defined`): a bit of a variable is defined only if every
+//!   path assigns a defined value and every selector on the way is defined. The lowering keeps a
+//!   mask for it and marks the signal of the variable only when the mask is full.
+//!
+//! Costs, for a block of `n` statements writing variables of `w` bits: a statement costs its
+//! expressions; a write costs `O(w)` (one concatenation); each `if` or `case` costs, for each
+//! variable one of its branches changes, `O(w + labels)` (the masks are vectors of `w` bits);
+//! the branches are rolled back from a log of the variables they changed, so an `if` costs
+//! nothing for the variables it leaves alone. A write through an index costs one `==` and one
+//! mux per position, `O(vector bits)`, and the overlapping positions of an indexed part select
+//! rebuild the vector once each: `O(positions * w)`. The overlap test of the constant items of a
+//! `unique case` hashes the plain labels and compares each wildcard label with the earlier ones:
+//! `O(items log items + wildcard items * items)`. The recursion depth is the nesting of the
+//! statements, at most 256 levels (`EQV0125` beyond).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
+use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
+use sc_equiv_model::rules::Rules;
 
-use crate::ast::Node;
+use crate::ast::{Ast, Node, NodeId, Value};
+use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0125, EQV0139, EQV0147};
+use crate::map::constant::truth;
+use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
 use crate::map::hier::{BodyMap, not_mapped};
+use crate::map::stream;
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
-/// Filled by the mapping task.
-pub const SUPPORTED: &[Construct] = &[];
+pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    Supported("SymbolKind", "a procedural block: always_comb and always @* are mapped here"; "ProceduralBlock");
+    Supported("SymbolKind", "the scope of a block of a procedural block: its variables are signals of the body"; "StatementBlock");
+    Supported("StatementKind", "no statement"; "Empty");
+    Supported("StatementKind", "a list of statements"; "List");
+    Supported("StatementKind", "a sequential begin-end block"; "Block");
+    Supported("StatementKind", "an assignment, blocking in a combinational block"; "ExpressionStatement");
+    Supported("StatementKind", "a declaration inside a block; the variable is a signal of the body"; "VariableDeclaration");
+    Supported("StatementKind", "if, else if, else, with unique, unique0 and priority, 12.4"; "Conditional");
+    Supported("StatementKind", "case, casez, casex and case inside, 12.5"; "Case");
+    Supported("StatementKind", "the implicit event control of an always block, `@*`, 9.4.2.2"; "Timed");
+    Supported("TimingControlKind", "`@*`: the block is combinational"; "ImplicitEvent");
+    Supported("StatementBlockKind", "a sequential block"; "Sequential");
+    Supported("CaseStatementCondition", "case: x and z in a constant label are not wildcards"; "Normal");
+    Supported("CaseStatementCondition", "casex: x and z in a constant label are wildcards"; "WildcardXOrZ");
+    Supported("CaseStatementCondition", "casez: z in a constant label is a wildcard"; "WildcardJustZ");
+    Supported("CaseStatementCondition", "case inside: x and z in a constant item are wildcards, ranges are cubes"; "Inside");
+    Supported("UniquePriorityCheck", "no keyword"; "None");
+    Supported("UniquePriorityCheck", "unique: no match or two matches give x without default"; "Unique");
+    Supported("UniquePriorityCheck", "unique0: no match gives x without default"; "Unique0");
+    Supported("UniquePriorityCheck", "priority: no match gives x without default"; "Priority");
+    Supported("ExpressionKind", "a range of a case inside item with constant bounds"; "ValueRange");
+    Supported("ValueRangeKind", "[low:high]"; "Simple");
+};
 
-/// Maps a combinational `always_comb` or `always_latch` block into `bm`. Not written yet: always
-/// `EQV0101`.
+type R<T> = Result<T, Vec<Diagnostic>>;
+
+/// The deepest nesting of statements the lowering follows.
+pub const MAX_STMT_DEPTH: u32 = 256;
+
+/// The steps the cover test of a `case` without `default` takes before it gives up.
+const COVER_BUDGET: usize = 1 << 16;
+
+/// The widest selector the cubes of a constant range of `case inside` are built for.
+const MAX_RANGE_WIDTH: u32 = 120;
+
+fn one(d: Diagnostic) -> Vec<Diagnostic> {
+    vec![d]
+}
+
+fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0101,
+        format!(
+            "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
+            n.context, n.kind
+        ),
+    ))
+}
+
+fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0104,
+        format!(
+            "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
+            n.context, n.kind
+        ),
+    ))
+}
+
+fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0139,
+        format!("node `{}::{}`: {why}", n.context, n.kind),
+    ))
+}
+
+fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
+    ast.child(n, key)
+        .map_err(one)?
+        .ok_or_else(|| malformed(n, key))
+}
+
+fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
+    match n.get(key) {
+        Some(Value::Str(s)) => Ok(s),
+        _ => Err(malformed(n, key)),
+    }
+}
+
+// ---- the public surface -------------------------------------------------------------------
+
+/// Which assignment operator a lowering accepts, and so when a read sees a new value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assign {
+    /// Blocking assignments (`=`): a later read in the block sees the new value (10.4.1).
+    Blocking,
+    /// Nonblocking assignments (`<=`): every read sees the value before the block (10.4.2).
+    NonBlocking,
+}
+
+/// What an assignment writes.
+#[derive(Clone, Debug)]
+pub enum Target {
+    /// Constant parts of variables, most significant first.
+    Static(Vec<LvPart>),
+    /// An element or indexed part chosen by a run-time index.
+    Dynamic(DynLv),
+}
+
+/// The target of the lvalue `e`: constant parts, an element or indexed part with a run-time
+/// index, or (through [`stream::stream_target`]) a streaming concatenation.
 ///
 /// # Errors
 ///
-/// `EQV0101`, until the procedural rules exist.
-pub fn map_block(_bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnostic>> {
-    Err(not_mapped(block, "a combinational procedural block"))
+/// `EQV0101` for any other form, `EQV0113` for a name outside the body.
+pub fn lvalue(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Target> {
+    if e.kind == "Streaming" {
+        return stream::stream_target(ctx, e);
+    }
+    if let Some(d) = ctx.dynamic_lvalue(e)? {
+        return Ok(Target::Dynamic(d));
+    }
+    Ok(Target::Static(ctx.lvalue_parts(e)?))
+}
+
+/// The state of one variable after some statements: its current value, and for each bit
+/// whether a path writes it, every path assigns it, and the assigned value is provably defined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymState {
+    /// The current value, as wide as the variable. Bits no path has assigned are x.
+    pub cur: SigId,
+    /// Bits some path writes.
+    pub written: Vec<bool>,
+    /// Bits every path assigns.
+    pub assigned: Vec<bool>,
+    /// Bits every path assigns with a value that is provably free of x.
+    pub def: Vec<bool>,
+}
+
+impl SymState {
+    /// The first bit that is written on some path and assigned on none or not on all: the bit
+    /// of an inferred latch.
+    #[must_use]
+    pub fn first_latch_bit(&self) -> Option<usize> {
+        (0..self.written.len()).find(|b| self.written[*b] && !self.assigned[*b])
+    }
+}
+
+/// The result of lowering statements: the final state of every variable they write, by the
+/// node of the variable.
+#[derive(Clone, Debug, Default)]
+pub struct Lowered {
+    /// The states.
+    pub syms: BTreeMap<NodeId, SymState>,
+}
+
+/// Lowers the statements `stmts` in order: blocking (`mode` [`Assign::Blocking`]) or nonblocking
+/// assignments, `if`, `case` and blocks, with the rules of the module documentation. The result
+/// is the state of each variable written; the caller drives the written bits and decides what a
+/// bit written on some paths only means (a latch for a combinational block).
+///
+/// The reads of an expression see the current value of a variable for blocking assignments, and
+/// the value of the symbol (`ctx.symbols`) for nonblocking ones. `ctx.symbols` is as it was on
+/// entry when the call returns.
+///
+/// # Errors
+///
+/// `EQV0101` for a statement or an lvalue the rules do not read, `EQV0147` for a read before
+/// the assignment, `EQV0125` for statements nested deeper than 256 levels, and the errors of
+/// the expression rules.
+pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lowered> {
+    let mut l = Lower {
+        ctx,
+        mode,
+        env: BTreeMap::new(),
+        frames: Vec::new(),
+        early: Vec::new(),
+        depth: 0,
+        four: BTreeMap::new(),
+    };
+    for s in stmts {
+        l.stmt(s)?;
+    }
+    l.finish()
+}
+
+/// Whether the `always` block `block` is combinational by its event control: `@*`.
+#[must_use]
+pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
+    matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "Always")
+        && matches!(ast.child(block, "body"), Ok(Some(b)) if b.kind == "Timed"
+            && matches!(ast.child(b, "timing"), Ok(Some(t)) if t.kind == "ImplicitEvent"))
+}
+
+/// Maps an `always_comb` block, or an `always @*` block, into `bm`: every bit the block writes
+/// is driven by the value the block leaves in it.
+///
+/// # Errors
+///
+/// `EQV0122` for a bit that some path leaves unassigned (an inferred latch), `EQV0112` for a bit
+/// with another driver, and the errors of [`lower_stmts`]. An `always_latch` block is `EQV0101`.
+pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
+    let ast = bm.ctx.ast;
+    if matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "AlwaysLatch") {
+        return Err(not_mapped(block, "an always_latch block"));
+    }
+    let mut body = child(ast, block, "body")?;
+    if body.kind == "Timed" {
+        if !is_star_block(ast, block) {
+            return Err(unsupported(body, "an event control other than `@*`"));
+        }
+        body = child(ast, body, "stmt")?;
+    }
+    let lowered = lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)?;
+    for (sym, st) in &lowered.syms {
+        if let Some(bit) = st.first_latch_bit() {
+            let name = ast.node(*sym).map_err(one)?.name.clone();
+            return Err(one(Diagnostic::new(
+                EQV0122,
+                format!(
+                    "the combinational block assigns bit {bit} of `{name}` on some paths only, \
+                     which infers a latch"
+                ),
+            )));
+        }
+    }
+    for (sym, st) in &lowered.syms {
+        for (lo, len) in runs(&st.written) {
+            let width = len;
+            let full = u32::try_from(st.written.len()).unwrap_or(u32::MAX);
+            let piece = if lo == 0 && width == full {
+                st.cur
+            } else {
+                bm.ctx.emit(Op::Slice { lo, width }, &[st.cur], width)?
+            };
+            let (a, b) = (lo as usize, (lo + len) as usize);
+            if st.def[a..b].iter().all(|d| *d) {
+                bm.ctx.mark_defined(piece);
+            }
+            bm.drive(*sym, lo, width, piece)?;
+        }
+    }
+    Ok(())
+}
+
+// ---- masks --------------------------------------------------------------------------------
+
+/// The runs of true bits of `mask` as `(lowest bit, length)`.
+fn runs(mask: &[bool]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, b) in mask.iter().enumerate() {
+        match (b, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                out.push((as_u32(s), as_u32(i - s)));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push((as_u32(s), as_u32(mask.len() - s)));
+    }
+    out
+}
+
+fn as_u32(x: usize) -> u32 {
+    u32::try_from(x).unwrap_or(u32::MAX)
+}
+
+fn all_set(m: &[bool]) -> bool {
+    m.iter().all(|b| *b)
+}
+
+fn zip_with(a: &[bool], b: &[bool], f: impl Fn(bool, bool) -> bool) -> Vec<bool> {
+    a.iter().zip(b).map(|(x, y)| f(*x, *y)).collect()
+}
+
+// ---- seeded fault -------------------------------------------------------------------------
+
+#[cfg(feature = "mutation-controls")]
+fn violation_keeps_old(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::UniqueViolationKeepsOld)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn violation_keeps_old(_rules: Rules) -> bool {
+    false
+}
+
+// ---- the lowering -------------------------------------------------------------------------
+
+/// What a `case` or `if` keyword asks of a construct without `default` or `else`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Check {
+    None,
+    Unique,
+    Unique0,
+    Priority,
+}
+
+impl Check {
+    fn of(n: &Node) -> R<Check> {
+        match text(n, "check")? {
+            "None" => Ok(Check::None),
+            "Unique" => Ok(Check::Unique),
+            "Unique0" => Ok(Check::Unique0),
+            "Priority" => Ok(Check::Priority),
+            _ => Err(malformed(n, "check")),
+        }
+    }
+
+    fn form(self, plain: SelectForm) -> SelectForm {
+        match self {
+            Check::None => plain,
+            Check::Unique | Check::Unique0 => SelectForm::Unique,
+            Check::Priority => SelectForm::Priority,
+        }
+    }
+}
+
+type Branch = BTreeMap<NodeId, SymState>;
+
+struct Lower<'c, 'a> {
+    ctx: &'c mut ExprCtx<'a>,
+    mode: Assign,
+    /// The variables written so far on the current path.
+    env: BTreeMap<NodeId, SymState>,
+    /// One log for each open branch: the state a variable had before the branch changed it.
+    frames: Vec<BTreeMap<NodeId, Option<SymState>>>,
+    /// Reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all).
+    early: Vec<(NodeId, u32, u32)>,
+    depth: u32,
+    four: BTreeMap<NodeId, bool>,
+}
+
+/// A case label: its signal and the wildcard mask (empty: none), and for a constant its bits.
+struct Label {
+    sig: SigId,
+    wild: Vec<bool>,
+    konst: Option<Vec<Bit4>>,
+}
+
+impl Lower<'_, '_> {
+    fn finish(self) -> R<Lowered> {
+        let ast = self.ctx.ast;
+        for (sym, lo, w) in &self.early {
+            let Some(st) = self.env.get(sym) else {
+                continue;
+            };
+            let total = st.written.len();
+            let (a, b) = if *w == 0 {
+                (0, total)
+            } else {
+                (*lo as usize, (*lo + *w) as usize)
+            };
+            if let Some(bit) = (a..b.min(total)).find(|i| st.written[*i]) {
+                let name = ast.node(*sym).map_err(one)?.name.clone();
+                return Err(one(Diagnostic::new(
+                    EQV0147,
+                    format!(
+                        "the block reads bit {bit} of `{name}` before it assigns it, so the value \
+                         depends on the variable's previous value"
+                    ),
+                )));
+            }
+        }
+        Ok(Lowered { syms: self.env })
+    }
+
+    // ---- statements ----
+
+    fn stmt(&mut self, n: &Node) -> R<()> {
+        if self.depth >= MAX_STMT_DEPTH {
+            return Err(one(Diagnostic::new(
+                EQV0125,
+                "the statements nest too deeply for the mapping",
+            )));
+        }
+        self.depth += 1;
+        let r = self.stmt_inner(n);
+        self.depth -= 1;
+        r
+    }
+
+    fn stmt_inner(&mut self, n: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        match n.kind.as_str() {
+            "Empty" | "VariableDeclaration" => Ok(()),
+            "List" => {
+                let Some(Value::List(items)) = n.get("list") else {
+                    return Err(malformed(n, "list"));
+                };
+                for it in items {
+                    let Value::Node(id) = it else {
+                        return Err(malformed(n, "list"));
+                    };
+                    self.stmt(ast.node(*id).map_err(one)?)?;
+                }
+                Ok(())
+            }
+            "Block" => {
+                if text(n, "blockKind")? != "Sequential" {
+                    return Err(unsupported(n, "a block that is not sequential"));
+                }
+                match ast.child(n, "body").map_err(one)? {
+                    Some(b) => self.stmt(b),
+                    None => Ok(()),
+                }
+            }
+            "ExpressionStatement" => {
+                let e = child(ast, n, "expr")?;
+                if e.kind != "Assignment" {
+                    return Err(unsupported(
+                        e,
+                        "an expression statement that is not an assignment",
+                    ));
+                }
+                self.assign(e)
+            }
+            "Conditional" => self.conditional(n),
+            "Case" => self.case(n),
+            _ => Err(unsupported(n, "a statement the mapping does not read")),
+        }
+    }
+
+    // ---- reads ----
+
+    /// Maps the expression `e`. For blocking assignments each variable the block has written is
+    /// bound to its current value while `e` is mapped; the bits of such a variable that no path
+    /// has assigned read the signal of the variable (another driver owns them, or the read is
+    /// early and is reported when the block ends).
+    fn read(&mut self, e: &Node) -> R<SigId> {
+        if self.mode == Assign::NonBlocking {
+            return map_expr(self.ctx, e);
+        }
+        let mut reads = Vec::new();
+        self.scan_reads(e, &mut reads);
+        // The bits to read from the signal of the variable, for each variable in the env.
+        let mut need: BTreeMap<NodeId, Vec<bool>> = BTreeMap::new();
+        for (sym, lo, w) in &reads {
+            let Some(st) = self.env.get(sym) else {
+                self.early.push((*sym, *lo, *w));
+                continue;
+            };
+            let total = st.assigned.len();
+            let (a, b) = if *w == 0 {
+                (0, total)
+            } else {
+                ((*lo as usize).min(total), ((*lo + *w) as usize).min(total))
+            };
+            for i in a..b {
+                if !st.assigned[i] {
+                    need.entry(*sym).or_insert_with(|| vec![false; total])[i] = true;
+                }
+            }
+            if a < b && (a..b).any(|i| !st.assigned[i]) {
+                self.early.push((*sym, *lo, *w));
+            }
+        }
+        let syms: BTreeSet<NodeId> = reads
+            .iter()
+            .map(|(s, _, _)| *s)
+            .filter(|s| self.env.contains_key(s))
+            .collect();
+        let mut saved = Vec::new();
+        for sym in syms {
+            let Some(orig) = self.ctx.symbols.get(&sym).copied() else {
+                continue;
+            };
+            let cur = self.env[&sym].cur;
+            let view = match need.get(&sym) {
+                Some(m) => self.mix(cur, orig, m)?,
+                None => cur,
+            };
+            self.ctx.symbols.insert(sym, view);
+            saved.push((sym, orig));
+        }
+        let r = map_expr(self.ctx, e);
+        for (sym, orig) in saved {
+            self.ctx.symbols.insert(sym, orig);
+        }
+        r
+    }
+
+    /// The variables an expression reads, each with the bits `[lo, lo + w)` (`w` is 0 for all).
+    fn scan_reads(&mut self, root: &Node, out: &mut Vec<(NodeId, u32, u32)>) {
+        let ast = self.ctx.ast;
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            match n.kind.as_str() {
+                "NamedValue" | "HierarchicalValue" => {
+                    if let Some(Value::Link(l)) = n.get("symbol")
+                        && let Ok(t) = ast.target(l)
+                    {
+                        out.push((t, 0, 0));
+                    }
+                    continue;
+                }
+                "ElementSelect" | "RangeSelect" | "MemberAccess" => {
+                    if let Ok(parts) = self.ctx.lvalue_parts(n)
+                        && let [p] = parts.as_slice()
+                    {
+                        out.push((p.symbol, p.lo, p.width));
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            let mut values: Vec<&Value> = n
+                .fields
+                .iter()
+                .filter(|(k, _)| k != "type")
+                .map(|(_, v)| v)
+                .collect();
+            while let Some(v) = values.pop() {
+                match v {
+                    Value::Node(id) => {
+                        if let Ok(c) = ast.node(*id) {
+                            stack.push(c);
+                        }
+                    }
+                    Value::List(items) => values.extend(items.iter()),
+                    Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ---- building signals ----
+
+    fn slice(&mut self, s: SigId, lo: u32, width: u32) -> R<SigId> {
+        if lo == 0 && self.ctx.width(s) == width {
+            return Ok(s);
+        }
+        self.ctx.emit(Op::Slice { lo, width }, &[s], width)
+    }
+
+    fn concat(&mut self, parts_msb_first: &[SigId]) -> R<SigId> {
+        if let [one_part] = parts_msb_first {
+            return Ok(*one_part);
+        }
+        let width = parts_msb_first.iter().map(|p| self.ctx.width(*p)).sum();
+        self.ctx.emit(Op::Concat, parts_msb_first, width)
+    }
+
+    /// `cur` with the bits `[lo, lo + width(piece))` replaced by `piece`.
+    fn splice(&mut self, cur: SigId, lo: u32, piece: SigId) -> R<SigId> {
+        let (w, pw) = (self.ctx.width(cur), self.ctx.width(piece));
+        if pw == w {
+            return Ok(piece);
+        }
+        let mut parts = Vec::new();
+        if lo + pw < w {
+            parts.push(self.slice(cur, lo + pw, w - lo - pw)?);
+        }
+        parts.push(piece);
+        if lo > 0 {
+            parts.push(self.slice(cur, 0, lo)?);
+        }
+        self.concat(&parts)
+    }
+
+    /// The bits of `b` where `take_b` is set and of `a` elsewhere.
+    fn mix(&mut self, a: SigId, b: SigId, take_b: &[bool]) -> R<SigId> {
+        let total = as_u32(take_b.len());
+        let mut parts = Vec::new();
+        let mut pos = total;
+        let mut set_runs = runs(take_b);
+        set_runs.reverse();
+        for (lo, len) in set_runs {
+            let end = lo + len;
+            if end < pos {
+                parts.push(self.slice(a, end, pos - end)?);
+            }
+            parts.push(self.slice(b, lo, len)?);
+            pos = lo;
+        }
+        if pos > 0 {
+            parts.push(self.slice(a, 0, pos)?);
+        }
+        self.concat(&parts)
+    }
+
+    fn four_state(&mut self, sym: NodeId) -> R<bool> {
+        if let Some(f) = self.four.get(&sym) {
+            return Ok(*f);
+        }
+        let node = self.ctx.ast.node(sym).map_err(one)?;
+        let f = self.ctx.type_of(node)?.four_state;
+        self.four.insert(sym, f);
+        Ok(f)
+    }
+
+    /// A constant of `width` bits: x for a four-state variable, 0 for a two-state one.
+    fn fill(&mut self, sym: NodeId, width: u32) -> R<SigId> {
+        let bit = if self.four_state(sym)? {
+            Bit4::X
+        } else {
+            Bit4::Zero
+        };
+        self.ctx.constant(Bits4::repeat(bit, width))
+    }
+
+    // ---- states ----
+
+    /// The state of `sym` before anything is assigned: nothing written.
+    fn fresh(&mut self, sym: NodeId) -> R<SymState> {
+        let Some(&orig) = self.ctx.symbols.get(&sym) else {
+            let node = self.ctx.ast.node(sym).map_err(one)?;
+            return Err(unsupported(
+                node,
+                &format!("the variable `{}` has no signal in this body", node.name),
+            ));
+        };
+        let w = self.ctx.width(orig);
+        let cur = self.fill(sym, w)?;
+        let n = w as usize;
+        Ok(SymState {
+            cur,
+            written: vec![false; n],
+            assigned: vec![false; n],
+            def: vec![false; n],
+        })
+    }
+
+    fn base_state(&mut self, sym: NodeId) -> R<SymState> {
+        match self.env.get(&sym) {
+            Some(s) => Ok(s.clone()),
+            None => self.fresh(sym),
+        }
+    }
+
+    /// Logs the state `sym` has now in the open branch, once.
+    fn log(&mut self, sym: NodeId) {
+        let now = self.env.get(&sym).cloned();
+        if let Some(f) = self.frames.last_mut() {
+            f.entry(sym).or_insert(now);
+        }
+    }
+
+    fn put(&mut self, sym: NodeId, st: SymState) {
+        self.log(sym);
+        self.env.insert(sym, st);
+    }
+
+    fn pop_frame(&mut self) -> Branch {
+        let frame = self.frames.pop().unwrap_or_default();
+        let mut branch = Branch::new();
+        for (sym, saved) in frame {
+            if let Some(st) = self.env.remove(&sym) {
+                branch.insert(sym, st);
+            }
+            if let Some(old) = saved {
+                self.env.insert(sym, old);
+            }
+        }
+        branch
+    }
+
+    /// Lowers `stmt` as a branch: what it changes, and the state before it restored.
+    fn branch(&mut self, stmt: Option<&Node>) -> R<Branch> {
+        self.frames.push(BTreeMap::new());
+        let r = match stmt {
+            Some(s) => self.stmt(s),
+            None => Ok(()),
+        };
+        let b = self.pop_frame();
+        r?;
+        Ok(b)
+    }
+
+    // ---- assignments ----
+
+    fn assign(&mut self, a: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        let nonblocking = matches!(a.get("isNonBlocking"), Some(Value::Bool(true)));
+        if nonblocking != (self.mode == Assign::NonBlocking) {
+            return Err(unsupported(
+                a,
+                if nonblocking {
+                    "a nonblocking assignment in a block of blocking assignments"
+                } else {
+                    "a blocking assignment in a block of nonblocking assignments"
+                },
+            ));
+        }
+        let left = child(ast, a, "left")?;
+        let right = child(ast, a, "right")?;
+        let target = lvalue(self.ctx, left)?;
+        let value = if a.get("op").is_some() {
+            // `a op= b` is `a = a op b` (11.4.1); the right side holds the reference.
+            let cur = self.read(left)?;
+            let saved = self.ctx.lvalue_ref.replace(cur);
+            let r = self.read(right);
+            self.ctx.lvalue_ref = saved;
+            r?
+        } else {
+            self.read(right)?
+        };
+        match target {
+            Target::Static(parts) => {
+                let total: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
+                if u64::from(self.ctx.width(value)) != total {
+                    return Err(invariant(
+                        a,
+                        &format!(
+                            "the value has {} bits, the assigned lvalue has {total}",
+                            self.ctx.width(value)
+                        ),
+                    ));
+                }
+                let mut hi = as_u32(usize::try_from(total).unwrap_or(usize::MAX));
+                for p in &parts {
+                    hi -= p.width;
+                    let piece = self.slice(value, hi, p.width)?;
+                    self.write_bits(p.symbol, p.lo, piece)?;
+                }
+                Ok(())
+            }
+            Target::Dynamic(d) => {
+                if self.ctx.width(value) != d.width {
+                    return Err(invariant(
+                        a,
+                        &format!(
+                            "the value has {} bits, the assigned part has {}",
+                            self.ctx.width(value),
+                            d.width
+                        ),
+                    ));
+                }
+                self.write_dynamic(&d, value)
+            }
+        }
+    }
+
+    /// Sets the bits `[lo, lo + width(piece))` of `sym` to `piece`.
+    fn write_bits(&mut self, sym: NodeId, lo: u32, piece: SigId) -> R<()> {
+        let mut st = self.base_state(sym)?;
+        let pw = self.ctx.width(piece);
+        st.cur = self.splice(st.cur, lo, piece)?;
+        let defined = self.ctx.is_defined(piece);
+        for b in lo as usize..(lo + pw) as usize {
+            st.written[b] = true;
+            st.assigned[b] = true;
+            st.def[b] = defined;
+        }
+        if all_set(&st.def) {
+            self.ctx.mark_defined(st.cur);
+        }
+        self.put(sym, st);
+        Ok(())
+    }
+
+    /// A write through an index (see the module documentation). It assigns no bit for sure: an
+    /// index outside the vector writes nothing.
+    fn write_dynamic(&mut self, d: &DynLv, value: SigId) -> R<()> {
+        if d.placements.is_empty() {
+            return Ok(());
+        }
+        let mut st = self.base_state(d.symbol)?;
+        let mut order: Vec<usize> = (0..d.placements.len()).collect();
+        order.sort_by_key(|i| d.placements[*i].dest);
+        let disjoint = order.windows(2).all(|w| {
+            let (a, b) = (&d.placements[w[0]], &d.placements[w[1]]);
+            a.dest + a.width <= b.dest
+        });
+        let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
+        let value_defined = self.ctx.is_defined(value);
+        let total = as_u32(st.written.len());
+        let mut cur = st.cur;
+        if disjoint {
+            let mut parts = Vec::new();
+            let mut pos = total;
+            for &i in order.iter().rev() {
+                let p = d.placements[i];
+                let end = p.dest + p.width;
+                if end < pos {
+                    parts.push(self.slice(cur, end, pos - end)?);
+                }
+                let old = self.slice(st.cur, p.dest, p.width)?;
+                let new = self.slice(value, p.src, p.width)?;
+                parts.push(self.ctx.emit(
+                    Op::Mux {
+                        form: SelectForm::If,
+                    },
+                    &[p.cond, new, old],
+                    p.width,
+                )?);
+                pos = p.dest;
+            }
+            if pos > 0 {
+                parts.push(self.slice(cur, 0, pos)?);
+            }
+            cur = self.concat(&parts)?;
+        } else {
+            for p in &d.placements {
+                let old = self.slice(cur, p.dest, p.width)?;
+                let new = self.slice(value, p.src, p.width)?;
+                let m = self.ctx.emit(
+                    Op::Mux {
+                        form: SelectForm::If,
+                    },
+                    &[p.cond, new, old],
+                    p.width,
+                )?;
+                cur = self.splice(cur, p.dest, m)?;
+            }
+        }
+        st.cur = cur;
+        for p in &d.placements {
+            for b in p.dest as usize..(p.dest + p.width) as usize {
+                st.written[b] = true;
+                st.def[b] = st.def[b] && conds_defined && value_defined;
+            }
+        }
+        if all_set(&st.def) {
+            self.ctx.mark_defined(st.cur);
+        }
+        self.put(d.symbol, st);
+        Ok(())
+    }
+
+    // ---- merging ----
+
+    /// The state `base` with the bits `written_any` replaced by x (0 for a two-state variable):
+    /// the value of a variable when a `unique` or `priority` construct without `default` or
+    /// `else` is violated.
+    fn violation(&mut self, sym: NodeId, base: &SymState, written_any: &[bool]) -> R<SymState> {
+        if violation_keeps_old(self.ctx.rules) {
+            return Ok(base.clone());
+        }
+        let w = as_u32(written_any.len());
+        let fill = self.fill(sym, w)?;
+        let mut st = base.clone();
+        st.cur = self.mix(base.cur, fill, written_any)?;
+        let two_state = !self.four_state(sym)?;
+        for (b, w) in written_any.iter().enumerate() {
+            if *w {
+                st.written[b] = true;
+                st.assigned[b] = true;
+                st.def[b] = two_state;
+            }
+        }
+        if all_set(&st.def) {
+            self.ctx.mark_defined(st.cur);
+        }
+        Ok(st)
+    }
+
+    /// The state when no branch is taken: the state before for a plain construct, else the
+    /// violation.
+    fn fallthrough(
+        &mut self,
+        sym: NodeId,
+        check: Check,
+        base: &SymState,
+        written_any: &[bool],
+    ) -> R<SymState> {
+        if check == Check::None {
+            Ok(base.clone())
+        } else {
+            self.violation(sym, base, written_any)
+        }
+    }
+
+    /// Joins `a` (taken when `sel` is true) and `b` as a `Mux`.
+    fn mux_state(
+        &mut self,
+        form: SelectForm,
+        sel: SigId,
+        a: &SymState,
+        b: &SymState,
+    ) -> R<SymState> {
+        let w = self.ctx.width(a.cur);
+        let sel_defined = self.ctx.is_defined(sel);
+        let cur = if a.cur == b.cur {
+            a.cur
+        } else {
+            self.ctx.emit(Op::Mux { form }, &[sel, a.cur, b.cur], w)?
+        };
+        let same = a.cur == b.cur;
+        let def = zip_with(&a.def, &b.def, |x, y| x && y && (sel_defined || same));
+        let st = SymState {
+            cur,
+            written: zip_with(&a.written, &b.written, |x, y| x || y),
+            assigned: zip_with(&a.assigned, &b.assigned, |x, y| x && y),
+            def,
+        };
+        if all_set(&st.def) {
+            self.ctx.mark_defined(st.cur);
+        }
+        Ok(st)
+    }
+
+    // ---- if ----
+
+    fn conditional(&mut self, n: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        let check = Check::of(n)?;
+        // The chain: `if`, `else if` ..., and the final `else` if there is one.
+        let mut arms: Vec<(&Node, &Node)> = Vec::new();
+        let mut tail: Option<&Node> = None;
+        let mut cur = n;
+        loop {
+            let cond = condition(ast, cur)?;
+            arms.push((cond, child(ast, cur, "ifTrue")?));
+            match ast.child(cur, "ifFalse").map_err(one)? {
+                Some(f) if f.kind == "Conditional" && Check::of(f)? == Check::None => cur = f,
+                Some(f) => {
+                    tail = Some(f);
+                    break;
+                }
+                None => break,
+            }
+        }
+        // Fold the constant conditions: a false arm is dropped; a true arm ends the chain.
+        let mut live: Vec<(SigId, &Node)> = Vec::new();
+        for (cond, body) in arms {
+            if let Some(bits) = self.ctx.const_of(cond)? {
+                match truth(&bits) {
+                    Some(true) => {
+                        tail = Some(body);
+                        break;
+                    }
+                    Some(false) => continue,
+                    None => {}
+                }
+            }
+            let c = self.read(cond)?;
+            let sel = if self.ctx.width(c) > 1 {
+                self.ctx.emit(Op::RedOr, &[c], 1)?
+            } else {
+                c
+            };
+            live.push((sel, body));
+        }
+        if live.is_empty() {
+            return match tail {
+                Some(t) => self.stmt(t),
+                None => Ok(()),
+            };
+        }
+        let mut branches = Vec::new();
+        for (_, body) in &live {
+            branches.push(self.branch(Some(body))?);
+        }
+        let tail_branch = match tail {
+            Some(t) => Some(self.branch(Some(t))?),
+            None => None,
+        };
+        let form = check.form(SelectForm::If);
+        let syms: BTreeSet<NodeId> = branches
+            .iter()
+            .chain(tail_branch.iter())
+            .flat_map(|b| b.keys().copied())
+            .collect();
+        // Several conditions true is a violation of `unique` (without `else`).
+        let multi = if check == Check::Unique && tail_branch.is_none() && live.len() > 1 {
+            let conds: Vec<SigId> = live.iter().map(|(s, _)| *s).collect();
+            Some(self.more_than_one(&conds)?)
+        } else {
+            None
+        };
+        for sym in syms {
+            let base = self.base_state(sym)?;
+            let width = base.written.len();
+            let mut written_any = vec![false; width];
+            for b in &branches {
+                if let Some(s) = b.get(&sym) {
+                    written_any = zip_with(&written_any, &s.written, |x, y| x || y);
+                }
+            }
+            let mut acc = match &tail_branch {
+                Some(t) => t.get(&sym).cloned().unwrap_or_else(|| base.clone()),
+                None => self.fallthrough(sym, check, &base, &written_any)?,
+            };
+            for (k, (sel, _)) in live.iter().enumerate().rev() {
+                let s = branches[k]
+                    .get(&sym)
+                    .cloned()
+                    .unwrap_or_else(|| base.clone());
+                acc = self.mux_state(form, *sel, &s, &acc)?;
+            }
+            if let Some(m) = multi {
+                let v = self.violation(sym, &base, &written_any)?;
+                acc = self.mux_state(SelectForm::Unique, m, &v, &acc)?;
+            }
+            self.put(sym, acc);
+        }
+        Ok(())
+    }
+
+    /// A 1-bit signal that is true when two or more of the 1-bit signals `sels` are true.
+    fn more_than_one(&mut self, conds: &[SigId]) -> R<SigId> {
+        // later[k]: some signal after k is true.
+        let mut later: Option<SigId> = None;
+        let mut out: Option<SigId> = None;
+        for s in conds.iter().rev() {
+            if let Some(l) = later {
+                let both = self.ctx.emit(Op::And, &[*s, l], 1)?;
+                out = Some(match out {
+                    Some(o) => self.ctx.emit(Op::Or, &[o, both], 1)?,
+                    None => both,
+                });
+                later = Some(self.ctx.emit(Op::Or, &[*s, l], 1)?);
+            } else {
+                later = Some(*s);
+            }
+        }
+        out.ok_or_else(|| {
+            one(Diagnostic::new(
+                EQV0139,
+                "a violation test over fewer than two conditions",
+            ))
+        })
+    }
+
+    // ---- case ----
+
+    #[allow(clippy::too_many_lines, reason = "one pass: labels, branches, join")]
+    fn case(&mut self, n: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        let check = Check::of(n)?;
+        let kind = text(n, "condition")?.to_owned();
+        if !matches!(
+            kind.as_str(),
+            "Normal" | "WildcardXOrZ" | "WildcardJustZ" | "Inside"
+        ) {
+            return Err(malformed(n, "condition"));
+        }
+        let selector = child(ast, n, "expr")?;
+        let sel = self.read(selector)?;
+        let sel_w = self.ctx.width(sel);
+        let Some(Value::List(items)) = n.get("items") else {
+            return Err(malformed(n, "items"));
+        };
+        // Labels, and the body of each item.
+        let mut labels: Vec<(Label, usize)> = Vec::new();
+        let mut bodies: Vec<&Node> = Vec::new();
+        for it in items {
+            let Value::Obj(fields) = it else {
+                return Err(malformed(n, "items"));
+            };
+            let field = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| v);
+            let Some(Value::List(exprs)) = field("expressions") else {
+                return Err(malformed(n, "items"));
+            };
+            let Some(Value::Node(stmt)) = field("stmt") else {
+                return Err(malformed(n, "items"));
+            };
+            let idx = bodies.len();
+            bodies.push(ast.node(*stmt).map_err(one)?);
+            for e in exprs {
+                let Value::Node(id) = e else {
+                    return Err(malformed(n, "items"));
+                };
+                let ex = ast.node(*id).map_err(one)?;
+                for l in self.labels(ex, &kind, sel_w)? {
+                    labels.push((l, idx));
+                }
+            }
+        }
+        let default_stmt = ast.child(n, "defaultCase").map_err(one)?;
+        // Cover and overlap need every label to be a constant.
+        let all_const = labels.iter().all(|(l, _)| l.konst.is_some());
+        let full = default_stmt.is_none() && all_const && Self::covers(&labels, sel_w);
+        let mut branches = Vec::new();
+        for b in &bodies {
+            branches.push(self.branch(Some(b))?);
+        }
+        let default_branch = match default_stmt {
+            Some(d) => Some(self.branch(Some(d))?),
+            None => None,
+        };
+        let form = check.form(SelectForm::Case);
+        let syms: BTreeSet<NodeId> = branches
+            .iter()
+            .chain(default_branch.iter())
+            .flat_map(|b| b.keys().copied())
+            .collect();
+        let no_default_check = default_stmt.is_none() && check != Check::None && !full;
+        // `unique`, no `default`: two matching items violate the construct.
+        let multi_static = if check == Check::Unique && default_stmt.is_none() && all_const {
+            overlaps(&labels, sel_w as usize)
+        } else {
+            Vec::new()
+        };
+        let multi_dynamic = if check == Check::Unique && default_stmt.is_none() && !all_const {
+            Some(self.multi_match(sel, &labels, bodies.len())?)
+        } else {
+            None
+        };
+        let _ = no_default_check;
+        for sym in syms {
+            let base = self.base_state(sym)?;
+            let width = base.written.len();
+            let mut written_any = vec![false; width];
+            for b in branches.iter().chain(default_branch.iter()) {
+                if let Some(s) = b.get(&sym) {
+                    written_any = zip_with(&written_any, &s.written, |x, y| x || y);
+                }
+            }
+            let item_states: Vec<SymState> = branches
+                .iter()
+                .map(|b| b.get(&sym).cloned().unwrap_or_else(|| base.clone()))
+                .collect();
+            // The default operand, and the state that joins the masks.
+            let (default_state, count_default) = match &default_branch {
+                Some(d) => (d.get(&sym).cloned().unwrap_or_else(|| base.clone()), true),
+                None if full => (
+                    item_states.last().cloned().unwrap_or_else(|| base.clone()),
+                    false,
+                ),
+                None => (self.fallthrough(sym, check, &base, &written_any)?, true),
+            };
+            let viol = if multi_static.is_empty() && multi_dynamic.is_none() {
+                None
+            } else {
+                Some(self.violation(sym, &base, &written_any)?)
+            };
+            let mut st = self.select_state(
+                form,
+                sel,
+                &labels,
+                &item_states,
+                &default_state,
+                count_default,
+                &multi_static,
+                viol.as_ref(),
+            )?;
+            if let (Some(m), Some(v)) = (multi_dynamic, viol.as_ref()) {
+                st = self.mux_state(SelectForm::Unique, m, v, &st)?;
+            }
+            self.put(sym, st);
+        }
+        Ok(())
+    }
+
+    /// The labels of one item expression.
+    fn labels(&mut self, ex: &Node, kind: &str, sel_w: u32) -> R<Vec<Label>> {
+        if ex.kind == "ValueRange" {
+            return self.range_labels(ex, sel_w);
+        }
+        let konst = self.ctx.const_of(ex)?;
+        let mut label = match konst {
+            Some(bits) => {
+                let mut v: Vec<Bit4> = bits.bits().to_vec();
+                let wild: Vec<bool> = v
+                    .iter()
+                    .map(|b| match kind {
+                        "WildcardJustZ" => *b == Bit4::Z,
+                        "WildcardXOrZ" | "Inside" => matches!(b, Bit4::X | Bit4::Z),
+                        _ => false,
+                    })
+                    .collect();
+                for (b, w) in v.iter_mut().zip(&wild) {
+                    if *w {
+                        *b = Bit4::Zero;
+                    }
+                }
+                let wild = if wild.iter().any(|w| *w) {
+                    wild
+                } else {
+                    Vec::new()
+                };
+                let sig = self.ctx.constant(Bits4::new(v.clone()))?;
+                Label {
+                    sig,
+                    wild,
+                    konst: Some(v),
+                }
+            }
+            None => Label {
+                sig: self.read(ex)?,
+                wild: Vec::new(),
+                konst: None,
+            },
+        };
+        if self.ctx.width(label.sig) != sel_w {
+            return Err(invariant(
+                ex,
+                &format!(
+                    "the item has {} bits, the selector {sel_w}",
+                    self.ctx.width(label.sig)
+                ),
+            ));
+        }
+        if label.wild.is_empty() {
+            label.wild = Vec::new();
+        }
+        Ok(vec![label])
+    }
+
+    /// The cubes of a constant range `[low:high]` of `case inside`.
+    fn range_labels(&mut self, ex: &Node, sel_w: u32) -> R<Vec<Label>> {
+        let ast = self.ctx.ast;
+        if text(ex, "rangeKind")? != "Simple" {
+            return Err(unsupported(ex, "a range with a tolerance"));
+        }
+        if sel_w > MAX_RANGE_WIDTH {
+            return Err(unsupported(
+                ex,
+                "a range over a selector of more than 120 bits",
+            ));
+        }
+        let bound = |me: &mut Self, key: &str| -> R<u128> {
+            let b = child(ast, ex, key)?;
+            let Some(bits) = me.ctx.const_of(b)? else {
+                return Err(unsupported(
+                    ex,
+                    "a range with a bound that is not a constant",
+                ));
+            };
+            let mut v = 0u128;
+            for (i, bit) in bits.bits().iter().enumerate() {
+                match bit {
+                    Bit4::One => v |= 1u128 << i,
+                    Bit4::Zero => {}
+                    _ => return Err(unsupported(ex, "a range with an x or z bound")),
+                }
+            }
+            if me.ctx.type_of(b)?.signed && bits.bits().last() == Some(&Bit4::One) {
+                return Err(unsupported(ex, "a range with a negative bound"));
+            }
+            Ok(v)
+        };
+        let (mut lo, hi) = (bound(self, "left")?, bound(self, "right")?);
+        let mut out = Vec::new();
+        while lo <= hi {
+            // The largest aligned block that starts at lo and ends by hi.
+            let mut k = 0u32;
+            while k < sel_w && lo.trailing_zeros() > k && lo + (1u128 << (k + 1)) - 1 <= hi {
+                k += 1;
+            }
+            let wild: Vec<bool> = (0..sel_w).map(|i| i < k).collect();
+            let bits: Vec<Bit4> = (0..sel_w)
+                .map(|i| {
+                    if i >= k && lo >> i & 1 == 1 {
+                        Bit4::One
+                    } else {
+                        Bit4::Zero
+                    }
+                })
+                .collect();
+            let sig = self.ctx.constant(Bits4::new(bits.clone()))?;
+            out.push(Label {
+                sig,
+                wild: if k > 0 { wild } else { Vec::new() },
+                konst: Some(bits),
+            });
+            lo += 1u128 << k;
+        }
+        Ok(out)
+    }
+
+    /// Whether the constant labels cover every value of the selector.
+    fn covers(labels: &[(Label, usize)], width: u32) -> bool {
+        let cubes: Vec<(Vec<bool>, Vec<bool>)> = labels
+            .iter()
+            .filter_map(|(l, _)| {
+                let k = l.konst.as_ref()?;
+                let wild: Vec<bool> = (0..k.len())
+                    .map(|i| l.wild.get(i).copied().unwrap_or(false))
+                    .collect();
+                // A bit that is x or z and no wildcard matches nothing definite.
+                if k.iter()
+                    .zip(&wild)
+                    .any(|(b, w)| !*w && matches!(b, Bit4::X | Bit4::Z))
+                {
+                    return None;
+                }
+                Some((k.iter().map(|b| *b == Bit4::One).collect(), wild))
+            })
+            .collect();
+        let width = width as usize;
+        let mut budget = COVER_BUDGET;
+        let mut stack = vec![((0..cubes.len()).collect::<Vec<usize>>(), 0usize)];
+        while let Some((idx, bit)) = stack.pop() {
+            if budget == 0 || idx.is_empty() {
+                return false;
+            }
+            budget -= 1;
+            let Some(b) = (bit..width).find(|b| idx.iter().any(|&i| !cubes[i].1[*b])) else {
+                continue;
+            };
+            for v in [false, true] {
+                let sub: Vec<usize> = idx
+                    .iter()
+                    .copied()
+                    .filter(|&i| cubes[i].1[b] || cubes[i].0[b] == v)
+                    .collect();
+                stack.push((sub, b + 1));
+            }
+        }
+        true
+    }
+
+    /// A 1-bit signal that is true when two or more items match the selector: for labels that
+    /// are not all constants, from the `==` of each label (the match is x when the selector or
+    /// a label has an x bit).
+    fn multi_match(&mut self, sel: SigId, labels: &[(Label, usize)], items: usize) -> R<SigId> {
+        let mut m: Vec<Option<SigId>> = vec![None; items];
+        for (l, item) in labels {
+            let eq = match &l.konst {
+                Some(k) if !l.wild.is_empty() => self.ctx.emit(
+                    Op::WildEq {
+                        pattern: Bits4::new(
+                            k.iter()
+                                .zip(&l.wild)
+                                .map(|(b, w)| if *w { Bit4::X } else { *b })
+                                .collect(),
+                        ),
+                    },
+                    &[sel],
+                    1,
+                )?,
+                _ => self.ctx.emit(Op::Eq, &[sel, l.sig], 1)?,
+            };
+            m[*item] = Some(match m[*item] {
+                Some(o) => self.ctx.emit(Op::Or, &[o, eq], 1)?,
+                None => eq,
+            });
+        }
+        let present: Vec<SigId> = m.into_iter().flatten().collect();
+        self.more_than_one(&present)
+    }
+
+    /// The joined state of one variable over the items of a case.
+    #[allow(clippy::too_many_arguments, reason = "the pieces of one join")]
+    fn select_state(
+        &mut self,
+        form: SelectForm,
+        sel: SigId,
+        labels: &[(Label, usize)],
+        items: &[SymState],
+        default: &SymState,
+        count_default: bool,
+        overlaps: &[(Vec<Bit4>, Vec<bool>)],
+        viol: Option<&SymState>,
+    ) -> R<SymState> {
+        let w = self.ctx.width(default.cur);
+        let sel_w = self.ctx.width(sel) as usize;
+        let mut args = vec![sel];
+        let mut wild: Vec<Vec<bool>> = Vec::new();
+        let mut any_wild = false;
+        let mut labels_defined = true;
+        // The overlap cubes first: where two items match, the value is the violation.
+        if let Some(v) = viol {
+            for (bits, mask) in overlaps {
+                let label = self.ctx.constant(Bits4::new(bits.clone()))?;
+                args.push(label);
+                args.push(v.cur);
+                any_wild |= mask.iter().any(|b| *b);
+                wild.push(mask.clone());
+            }
+        }
+        for (l, item) in labels {
+            args.push(l.sig);
+            args.push(items[*item].cur);
+            labels_defined &= self.ctx.is_defined(l.sig);
+            any_wild |= !l.wild.is_empty();
+            wild.push(if l.wild.is_empty() {
+                vec![false; sel_w]
+            } else {
+                l.wild.clone()
+            });
+        }
+        if wild.is_empty() {
+            // No label at all: the default is the only value.
+            return Ok(default.clone());
+        }
+        args.push(default.cur);
+        let cur = self.ctx.emit(
+            Op::Select {
+                form,
+                wild: if any_wild { wild } else { Vec::new() },
+            },
+            &args,
+            w,
+        )?;
+        let sel_defined = self.ctx.is_defined(sel) && labels_defined;
+        let mut states: Vec<&SymState> = items.iter().collect();
+        if count_default {
+            states.push(default);
+        }
+        if let Some(v) = viol
+            && !overlaps.is_empty()
+        {
+            states.push(v);
+        }
+        let n = default.written.len();
+        let mut written = vec![false; n];
+        let mut assigned = vec![true; n];
+        let mut def = vec![sel_defined; n];
+        for s in &states {
+            written = zip_with(&written, &s.written, |x, y| x || y);
+            assigned = zip_with(&assigned, &s.assigned, |x, y| x && y);
+            def = zip_with(&def, &s.def, |x, y| x && y);
+        }
+        if !count_default {
+            for (w, d) in written.iter_mut().zip(&default.written) {
+                *w |= *d;
+            }
+        }
+        let st = SymState {
+            cur,
+            written,
+            assigned,
+            def,
+        };
+        if all_set(&st.def) {
+            self.ctx.mark_defined(st.cur);
+        }
+        Ok(st)
+    }
+}
+
+/// The `if` condition of a conditional statement: one expression, no pattern, no `&&&`.
+fn condition<'a>(ast: &'a Ast, n: &Node) -> R<&'a Node> {
+    match n.get("conditions") {
+        Some(Value::List(items)) if items.len() == 1 => match items.first() {
+            Some(Value::Obj(members)) => {
+                if members.iter().any(|(k, _)| k == "pattern") {
+                    return Err(unsupported(n, "a condition with a pattern"));
+                }
+                match members.iter().find(|(k, _)| k == "expr") {
+                    Some((_, Value::Node(id))) => ast.node(*id).map_err(one),
+                    _ => Err(malformed(n, "conditions")),
+                }
+            }
+            _ => Err(malformed(n, "conditions")),
+        },
+        Some(Value::List(_)) => Err(unsupported(n, "a condition with `&&&`")),
+        _ => Err(malformed(n, "conditions")),
+    }
+}
+
+/// The cubes (bits and wildcard mask) where the constant labels of two different items both
+/// match. A plain label is looked up in a hash; a wildcard label is compared with the earlier
+/// labels.
+fn overlaps(labels: &[(Label, usize)], width: usize) -> Vec<(Vec<Bit4>, Vec<bool>)> {
+    let mut plain: HashMap<Vec<Bit4>, usize> = HashMap::new();
+    let mut plain_order: Vec<(&[Bit4], usize)> = Vec::new();
+    let mut wild: Vec<(&[Bit4], &[bool], usize)> = Vec::new();
+    let mut seen: BTreeSet<(Vec<Bit4>, Vec<bool>)> = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut add = |bits: Vec<Bit4>, mask: Vec<bool>, out: &mut Vec<(Vec<Bit4>, Vec<bool>)>| {
+        if seen.insert((bits.clone(), mask.clone())) {
+            out.push((bits, mask));
+        }
+    };
+    let matches_cube =
+        |v: &[Bit4], bits: &[Bit4], mask: &[bool]| (0..width).all(|i| mask[i] || v[i] == bits[i]);
+    for (l, item) in labels {
+        let Some(k) = &l.konst else { continue };
+        if l.wild.is_empty() {
+            if plain.get(k).is_some_and(|i| i != item)
+                || wild
+                    .iter()
+                    .any(|(b, m, i)| i != item && matches_cube(k, b, m))
+            {
+                add(k.clone(), vec![false; width], &mut out);
+            }
+            plain.entry(k.clone()).or_insert(*item);
+            plain_order.push((k, *item));
+        } else {
+            for (v, i) in &plain_order {
+                if i != item && matches_cube(v, k, &l.wild) {
+                    add(v.to_vec(), vec![false; width], &mut out);
+                }
+            }
+            for (b, m, i) in &wild {
+                if i == item {
+                    continue;
+                }
+                let both = (0..width).all(|j| m[j] || l.wild[j] || b[j] == k[j]);
+                if both {
+                    let mask: Vec<bool> = (0..width).map(|j| m[j] && l.wild[j]).collect();
+                    let bits: Vec<Bit4> = (0..width)
+                        .map(|j| {
+                            if mask[j] {
+                                Bit4::Zero
+                            } else if m[j] {
+                                k[j]
+                            } else {
+                                b[j]
+                            }
+                        })
+                        .collect();
+                    add(bits, mask, &mut out);
+                }
+            }
+            wild.push((k, &l.wild, *item));
+        }
+    }
+    out
 }
