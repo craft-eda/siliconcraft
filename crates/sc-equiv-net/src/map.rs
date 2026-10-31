@@ -25,10 +25,15 @@
 //! - Instances of netlist modules are `InstTarget::Module`, bound by port name (or by position
 //!   when the instance connects by position); an unconnected input is an undriven net, an
 //!   unconnected output a signal that nothing reads.
-//! - Instances of library cells are `InstTarget::Cell` with the pin directions of the
-//!   Liberty library. An integrated clock gate cell becomes a `ClockGate` and a cell
-//!   instance of the other pins ([`CellLib::split_gate`]). Pins the netlist leaves
-//!   unconnected are not bound.
+//! - An instance of a library cell with a function is an instance of the functional module of
+//!   the cell (`sc_equiv_model::cells::functional_module`), built once for each distinct
+//!   cell and appended to the model after the netlist modules; a pin the netlist leaves open
+//!   reads an undriven net or drives a signal that nothing reads. A cell that cannot be built
+//!   (`EQV0336` to `EQV0338`) stops the run, reported once for the cell. A cell without a
+//!   function is an `InstTarget::Cell` black box with the pin directions of the Liberty
+//!   library; pins the netlist leaves unconnected are not bound. An integrated clock gate
+//!   cell becomes a `ClockGate` and a cell instance of the other pins
+//!   ([`CellLib::split_gate`]).
 //!
 //! # Cost
 //!
@@ -66,9 +71,10 @@ const MAX_ERRS: usize = 200;
 
 /// Maps the module `top` of `nl` and the modules it instantiates onto the equivalence model.
 ///
-/// `cells` gives the pins and clock gates of the library cells. The cells are black boxes
-/// without dependency data here, so a ring through a flip-flop is refused as a loop; use
-/// [`map_netlist_with`] with the [`CellDeps`] of the library to read registered outputs.
+/// `cells` gives the pins, clock gates and functions of the library cells. A cell without a
+/// function is a black box without dependency data here, so a ring through it is refused as a
+/// loop; use [`map_netlist_with`] with the [`CellDeps`] of the library to read the registered
+/// outputs of black boxes.
 /// `rules` is the rule set the model is checked under (the mapping itself applies none).
 ///
 /// The model is returned only after the verifier of the model has accepted it.
@@ -303,18 +309,6 @@ struct Cache<'a> {
     errs: Vec<Diagnostic>,
 }
 
-/// The place where a functional module of a library cell is made.
-///
-/// Hook for the Liberty functions (`sc_equiv_model::cells::functional_module`): when that
-/// function exists, call it here and return its result. `Ok(None)` keeps the cell a black box.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the signature of the function that replaces it"
-)]
-fn functional_module(_lib: &CellLib, _cell: &str) -> Result<Option<Module>, Vec<Diagnostic>> {
-    Ok(None)
-}
-
 impl<'a> Cache<'a> {
     fn cell(&mut self, w: &World<'_, 'a>, master: &'a str) -> Option<Rc<CellEntry<'a>>> {
         if let Some(e) = self.cells.get(master) {
@@ -333,7 +327,7 @@ impl<'a> Cache<'a> {
         let target = if gate {
             plain()
         } else {
-            match functional_module(w.cells, master) {
+            match sc_equiv_model::cells::functional_module(w.cells, master) {
                 Ok(Some(m)) => {
                     let id = ModuleId(
                         w.first_extra + u32::try_from(self.extra.len()).unwrap_or(u32::MAX),
@@ -1180,6 +1174,27 @@ impl<'a> Cx<'_, 'a, '_> {
                 Err(why) => self.err(EQV0412, format!("{what}: {why}")),
             }
             return;
+        }
+        if matches!(entry.target, InstTarget::Module(_))
+            && let Some(info) = w.cells.get(master)
+        {
+            // A functional module has all its ports bound (the verifier requires it): a pin
+            // the netlist leaves open reads an undriven net or drives a signal nothing reads.
+            // File order of the pins, so the model does not depend on hash order.
+            for (pin, dir) in &info.pins {
+                if seen.contains(pin.as_str()) {
+                    continue;
+                }
+                let sig = match dir {
+                    Dir::In => self.undriven(1),
+                    Dir::Out => self.new_sig(1, None),
+                };
+                conns.push(Conn {
+                    port: pin.clone(),
+                    dir: *dir,
+                    sig,
+                });
+            }
         }
         self.insts.push(Inst {
             name,

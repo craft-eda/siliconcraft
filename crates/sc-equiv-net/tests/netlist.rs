@@ -152,16 +152,29 @@ endmodule
 #[test]
 fn cells_flop_and_clock_gate_are_mapped() {
     let m = map(CELLS, "top").unwrap();
-    assert_eq!(m.modules.len(), 1);
+    // The top and one functional module for each distinct cell with a function (inv_1,
+    // nand2_1, dfrtp_1); the clock gate cell has none.
+    assert_eq!(m.modules.len(), 4);
+    let names: Vec<&str> = m.modules.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names[1..].iter().copied().collect::<HashSet<_>>(),
+        HashSet::from([
+            "sky130_fd_sc_hd__inv_1",
+            "sky130_fd_sc_hd__nand2_1",
+            "sky130_fd_sc_hd__dfrtp_1"
+        ])
+    );
     let t = &m.modules[0];
     // Five plain instances and the cell instance that a gate keeps (its enable pin).
     assert_eq!(t.insts.len(), 6);
     assert_eq!(t.clock_gates.len(), 1);
     let by_name: HashMap<&str, _> = t.insts.iter().map(|i| (i.name.as_str(), i)).collect();
-    let InstTarget::Cell(c) = &by_name["u_ff"].target else {
-        panic!("a flop is a cell")
+    let InstTarget::Module(id) = by_name["u_ff"].target else {
+        panic!("a flop with a function is a module instance")
     };
-    assert_eq!(&*c.name, "sky130_fd_sc_hd__dfrtp_1");
+    let ff = &m.modules[id.index()];
+    assert_eq!(ff.name, "sky130_fd_sc_hd__dfrtp_1");
+    assert_eq!(ff.regs.len(), 1);
     let dirs: HashMap<&str, Dir> = by_name["u_ff"]
         .conns
         .iter()
@@ -170,12 +183,12 @@ fn cells_flop_and_clock_gate_are_mapped() {
     assert_eq!(dirs["Q"], Dir::Out);
     assert_eq!(dirs["D"], Dir::In);
     assert_eq!(dirs["CLK"], Dir::In);
-    // The gate cell instance keeps GATE only; the clock and the gated clock are in the node.
+    // The gate cell has no function: a black box that keeps GATE only; the clock and the
+    // gated clock are in the node.
     let icg = &by_name["u_icg"];
+    assert!(matches!(icg.target, InstTarget::Cell(_)));
     assert_eq!(icg.conns.len(), 1);
     assert_eq!(icg.conns[0].port, "GATE");
-    // A register output lists no input dependency.
-    assert_eq!(c.deps.as_ref().unwrap()["Q"], Vec::<String>::new());
     // Ports in header order with scalar names.
     let names: Vec<String> = t.ports.iter().map(|p| p.name.to_string()).collect();
     assert_eq!(names, ["clk", "rst_n", "en", "a", "b", "y", "q", "gclk"]);
@@ -186,6 +199,54 @@ fn cells_flop_and_clock_gate_are_mapped() {
         te.op,
         Op::Const(sc_equiv_model::ir::Bits4::new(vec![Bit4::Zero]))
     );
+}
+
+/// The mapped netlist computes what its cells compute: `y = !(!a & b)` is `a | !b`.
+#[test]
+fn a_netlist_of_cells_evaluates_as_the_cells_compute() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let src = "module t (a, b, y, z); input a, b; output y, z;
+        wire n1;
+        sky130_fd_sc_hd__inv_1 u_inv (.A(a), .Y(n1));
+        sky130_fd_sc_hd__nand2_1 u_nand (.A(n1), .B(b), .Y(y));
+        sky130_fd_sc_hd__inv_1 u_z (.A(b), .Y(z)); endmodule";
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    let port = |n: &str| {
+        let p = m.modules[0]
+            .ports
+            .iter()
+            .find(|p| p.name.to_string() == n)
+            .unwrap();
+        blasted.sigs[&p.sig][0]
+    };
+    let steps: Vec<Vec<bool>> = (0..4u32)
+        .map(|i| vec![i & 1 == 1, i >> 1 & 1 == 1])
+        .collect();
+    let ev = eval(
+        &aig,
+        &Trace {
+            init: aig.latches().iter().map(|_| false).collect(),
+            steps: steps.clone(),
+        },
+    );
+    for (t, st) in steps.iter().enumerate() {
+        let (a, bb) = (st[0], st[1]);
+        assert_eq!(ev.value(t, port("y").v), a || !bb, "y at {st:?}");
+        assert_eq!(ev.value(t, port("z").v), !bb, "z at {st:?}");
+    }
 }
 
 #[test]
@@ -213,16 +274,37 @@ fn a_clock_gate_with_a_test_enable_binds_it_to_te() {
 }
 
 #[test]
-fn a_ring_through_a_flop_needs_the_cell_dependencies() {
-    // Without the tables every output reads every input, so q -> u_fb -> u_d -> u_ff.D -> q is
-    // a loop. With them the register output reads nothing.
+fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
+    // The flop is a register in its functional module: q -> u_fb -> u_d -> u_ff.D -> q is no
+    // loop, with or without dependency tables.
     let l = lib();
-    let r = map_netlist(&parse(CELLS), "top", &l.cells, &Rules::exact());
-    assert!(codes(r).contains(&"EQV0303".to_owned()));
+    map_netlist(&parse(CELLS), "top", &l.cells, &Rules::exact()).unwrap();
+    // Two inverters in a ring are a combinational loop.
+    let src = "module t (y); output y; wire a;
+        sky130_fd_sc_hd__inv_1 u1 (.A(y), .Y(a));
+        sky130_fd_sc_hd__inv_1 u2 (.A(a), .Y(y)); endmodule";
+    assert!(codes(map(src, "t")).contains(&"EQV0303".to_owned()));
 }
 
 #[test]
-fn unconnected_cell_pins_are_not_bound() {
+fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
+    // A flop with both clear and preset (EQV0338) and a latch (EQV0337), each used twice.
+    let src = "module t (clk, d, r, s, q1, q2, q3, q4); input clk, d, r, s; output q1, q2, q3, q4;
+        sky130_fd_sc_hd__dfbbp_1 u1 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q1));
+        sky130_fd_sc_hd__dfbbp_1 u2 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q2));
+        sky130_fd_sc_hd__dlxtp_1 u3 (.GATE(clk), .D(d), .Q(q3));
+        sky130_fd_sc_hd__dlxtp_1 u4 (.GATE(clk), .D(d), .Q(q4)); endmodule";
+    let d = map(src, "t").unwrap_err();
+    let got: Vec<(&str, bool)> = d
+        .iter()
+        .map(|d| (d.code().as_str(), d.message.contains("dfbbp_1")))
+        .collect();
+    assert_eq!(got, [("EQV0338", true), ("EQV0337", false)], "{d:?}");
+}
+
+#[test]
+fn unconnected_cell_pins_are_bound_to_undriven_nets_or_unread_signals() {
+    // A cell with a function is a module, which has every port bound.
     let src = "module t (a, y); input a; output y;
         sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y)); endmodule";
     let m = map(src, "t").unwrap();
@@ -230,7 +312,23 @@ fn unconnected_cell_pins_are_not_bound() {
     let src = "module t (a, y); input a; output y;
         sky130_fd_sc_hd__nand2_1 u (.A(a), .B(), .Y(y)); endmodule";
     let m = map(src, "t").unwrap();
-    assert_eq!(m.modules[0].insts[0].conns.len(), 2);
+    let mut pins: Vec<&str> = m.modules[0].insts[0]
+        .conns
+        .iter()
+        .map(|c| c.port.as_str())
+        .collect();
+    pins.sort_unstable();
+    assert_eq!(pins, ["A", "B", "Y"]);
+    // Unused outputs are bound too.
+    let src = "module t (a, y); input a; output y;
+        sky130_fd_sc_hd__fa_1 u (.A(a), .B(a), .CIN(a), .SUM(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    assert_eq!(m.modules[0].insts[0].conns.len(), 5);
+    // A cell without a function stays a black box and binds only what the netlist connects.
+    let src = "module t (a); input a;
+        sky130_fd_sc_hd__diode_2 u (.DIODE(a)); endmodule";
+    let m = map(src, "t").unwrap();
+    assert!(matches!(m.modules[0].insts[0].target, InstTarget::Cell(_)));
 }
 
 // ---- bit rules ----
@@ -632,9 +730,39 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
             }
         }
     }
-    assert_eq!(model.modules.len(), reach.len());
-    let (mut cells, mut ff, mut cg, mut subs) = (0, 0, 0, 0);
-    for mm in &model.modules {
+    // The netlist modules come first; behind them one functional module for each distinct
+    // library cell that has a function.
+    let nmods = reach.len();
+    let extra: Vec<&str> = model.modules[nmods..]
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(
+        model.modules[..nmods]
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<HashSet<_>>(),
+        reach
+    );
+    assert!(
+        extra
+            .iter()
+            .all(|n| !by_name.contains_key(n) && l.cells.get(n).is_some()),
+        "{extra:?}"
+    );
+    assert_eq!(extra.len(), extra.iter().collect::<HashSet<_>>().len());
+    // A cell instance is a black box or an instance of a functional module.
+    let cell_name = |t: &InstTarget| -> Option<String> {
+        match t {
+            InstTarget::Cell(c) => Some(c.name.to_string()),
+            InstTarget::Module(id) if id.index() >= nmods => {
+                Some(model.modules[id.index()].name.clone())
+            }
+            InstTarget::Module(_) => None,
+        }
+    };
+    let (mut cells, mut ff, mut cg, mut subs, mut boxes) = (0, 0, 0, 0, 0);
+    for mm in &model.modules[..nmods] {
         let vm = by_name[mm.name.as_str()];
         let want_cells = vm
             .insts
@@ -655,27 +783,47 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         let got_cells = mm
             .insts
             .iter()
-            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+            .filter(|i| cell_name(&i.target).is_some())
             .count();
         let got_ff = mm
             .insts
             .iter()
-            .filter(|i| matches!(&i.target, InstTarget::Cell(c) if flops.contains(&*c.name)))
+            .filter(|i| cell_name(&i.target).is_some_and(|n| flops.contains(n.as_str())))
             .count();
         let got_subs = mm
             .insts
             .iter()
-            .filter(|i| matches!(i.target, InstTarget::Module(_)))
+            .filter(|i| matches!(i.target, InstTarget::Module(id) if id.index() < nmods))
             .count();
         assert_eq!(got_cells, want_cells, "cells of {}", mm.name);
         assert_eq!(got_ff, want_ff, "flops of {}", mm.name);
         assert_eq!(mm.clock_gates.len(), want_cg, "clock gates of {}", mm.name);
         assert_eq!(got_subs, want_subs, "module instances of {}", mm.name);
+        // Every flop is a functional module with a register.
+        for i in &mm.insts {
+            if let InstTarget::Module(id) = i.target
+                && id.index() >= nmods
+                && flops.contains(model.modules[id.index()].name.as_str())
+            {
+                assert_eq!(model.modules[id.index()].regs.len(), 1);
+            }
+        }
+        boxes += mm
+            .insts
+            .iter()
+            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+            .count();
         cells += got_cells;
         ff += got_ff;
         cg += mm.clock_gates.len();
         subs += got_subs;
     }
+    // The only black boxes are the cell instances that the clock gates keep.
+    assert_eq!(boxes, cg, "black boxes other than clock gate cells");
+    eprintln!(
+        "{} functional cell modules, none refused, {boxes} black boxes",
+        extra.len()
+    );
     // The totals of the design below the top, every instance counted (a module instantiated N
     // times counts N times: the semantics of `synth_area::design_totals`). Once from the
     // parse model and the Liberty cells, once from the mapped model; the two must agree on
@@ -700,24 +848,26 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         parse_rows.insert((*n).to_owned(), (cells, own(&flops), own(&gates), kids));
     }
     let mut model_rows: HashMap<String, Row> = HashMap::new();
-    for mm in &model.modules {
+    for mm in &model.modules[..nmods] {
         let kids: Vec<String> = mm
             .insts
             .iter()
             .filter_map(|i| match i.target {
-                InstTarget::Module(id) => Some(model.modules[id.index()].name.clone()),
-                InstTarget::Cell(_) => None,
+                InstTarget::Module(id) if id.index() < nmods => {
+                    Some(model.modules[id.index()].name.clone())
+                }
+                _ => None,
             })
             .collect();
         let cells = mm
             .insts
             .iter()
-            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+            .filter(|i| cell_name(&i.target).is_some())
             .count() as u64;
         let f = mm
             .insts
             .iter()
-            .filter(|i| matches!(&i.target, InstTarget::Cell(c) if flops.contains(&*c.name)))
+            .filter(|i| cell_name(&i.target).is_some_and(|n| flops.contains(n.as_str())))
             .count() as u64;
         model_rows.insert(
             mm.name.clone(),
