@@ -539,7 +539,7 @@ impl<'a> ExprCtx<'a> {
 
     /// The value of the node if it is a constant that slang wrote: a `constant` member, the
     /// `value` of a literal, or the value of a parameter. `None` for any other node.
-    fn const_of(&mut self, n: &Node) -> R<Option<Bits4>> {
+    pub(crate) fn const_of(&mut self, n: &Node) -> R<Option<Bits4>> {
         let text = match (n.get("constant"), n.get("value")) {
             (Some(Value::Const(t)), _) => Some(t),
             (_, Some(Value::Const(t)))
@@ -637,7 +637,7 @@ fn parse_range(s: &str) -> Option<(i64, i64)> {
 }
 
 /// The children of a list member.
-fn list_of<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<Vec<&'a Node>> {
+pub(crate) fn list_of<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<Vec<&'a Node>> {
     let Some(Value::List(items)) = n.get(key) else {
         return Err(malformed(n, key));
     };
@@ -650,7 +650,7 @@ fn list_of<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<Vec<&'a Node>> {
         .collect()
 }
 
-fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
+pub(crate) fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
     ast.child(n, key)
         .map_err(one)?
         .ok_or_else(|| malformed(n, key))
@@ -894,25 +894,30 @@ fn equivalence(ctx: &mut ExprCtx<'_>, e: &Node, l: SigId, r: SigId, ty: TypeInfo
     ctx.expect_width(e, out, ty.width, "the result")
 }
 
-fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
-    let ast = ctx.ast;
-    let ty = ctx.type_of(e)?;
-    let cond = match e.get("conditions") {
+/// The condition of a `?:` node: the only condition, without a pattern or `&&&`.
+pub(crate) fn condition_of<'a>(ast: &'a Ast, e: &Node) -> R<&'a Node> {
+    match e.get("conditions") {
         Some(Value::List(items)) if items.len() == 1 => match items.first() {
             Some(Value::Obj(members)) => {
                 if members.iter().any(|(k, _)| k == "pattern") {
                     return Err(unsupported(e, "a condition with a pattern"));
                 }
                 match members.iter().find(|(k, _)| k == "expr") {
-                    Some((_, Value::Node(id))) => ast.node(*id).map_err(one)?,
-                    _ => return Err(malformed(e, "conditions")),
+                    Some((_, Value::Node(id))) => ast.node(*id).map_err(one),
+                    _ => Err(malformed(e, "conditions")),
                 }
             }
-            _ => return Err(malformed(e, "conditions")),
+            _ => Err(malformed(e, "conditions")),
         },
-        Some(Value::List(_)) => return Err(unsupported(e, "a condition with `&&&`")),
-        _ => return Err(malformed(e, "conditions")),
-    };
+        Some(Value::List(_)) => Err(unsupported(e, "a condition with `&&&`")),
+        _ => Err(malformed(e, "conditions")),
+    }
+}
+
+fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ast = ctx.ast;
+    let ty = ctx.type_of(e)?;
+    let cond = condition_of(ast, e)?;
     let (left, right) = (child(ast, e, "left")?, child(ast, e, "right")?);
     // A known constant condition keeps the live arm only (11.4.11, p. 285).
     if let Some(bits) = ctx.const_of(cond)? {

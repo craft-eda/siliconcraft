@@ -376,8 +376,12 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0134,
         summary: "three-state form outside the mapped forms",
         explanation: "The design drives a net with z in a form that the mapping does not \
-                      read as a three-state driver. Use a conditional assignment of z or \
-                      a bufif style driver. Severity: error.",
+                      read as a three-state driver: a net type other than wire and tri \
+                      (tri0, tri1, triand, trior, trireg, wand, wor), a drive or charge \
+                      strength, a z that passes a conversion that changes the width, or \
+                      a conditional that merges a concatenation of drivers with another \
+                      value. Use a conditional assignment of z on a wire or tri net. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0135,

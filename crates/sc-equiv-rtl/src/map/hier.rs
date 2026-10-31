@@ -232,6 +232,9 @@ struct Sym {
     sig: SigId,
     width: u32,
     pieces: BTreeMap<u32, Piece>,
+    /// Pieces of a net that three-state drivers may share: they may overlap each other and the
+    /// plain pieces, and the overlapping bits are resolved (6.6.1).
+    multi: Vec<(u32, Piece)>,
     joined: bool,
 }
 
@@ -302,6 +305,21 @@ impl<'a> BodyMap<'a> {
     /// `EQV0112` if a bit already has a driver, or the symbol is an input port; `EQV0139` if the
     /// piece does not fit the symbol; `EQV0143` if the symbol is not one of this body or is joined.
     pub fn drive(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
+        self.drive_piece(symbol, lo, width, sig, false)
+    }
+
+    /// As [`BodyMap::drive`], for a value with a three-state driver in it (`tri`). On a net such a
+    /// piece may overlap other pieces; the overlapping bits are resolved when the symbol is
+    /// joined. On a variable it is an ordinary piece.
+    ///
+    /// # Errors
+    ///
+    /// As [`BodyMap::drive`].
+    pub fn drive_tri(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
+        self.drive_piece(symbol, lo, width, sig, true)
+    }
+
+    fn drive_piece(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId, tri: bool) -> R<()> {
         let defined = self.ctx.is_defined(sig);
         let module = self.ctx.module.name.clone();
         let Some(sym) = self.syms.get_mut(&symbol) else {
@@ -324,6 +342,17 @@ impl<'a> BodyMap<'a> {
                     sym.name, sym.width
                 ),
             )));
+        }
+        if tri && sym.net && !sym.input {
+            sym.multi.push((
+                lo,
+                Piece {
+                    width,
+                    sig,
+                    defined,
+                },
+            ));
+            return Ok(());
         }
         // The bits of the new piece that an existing piece already drives (all of them for an
         // input port, which drives the whole symbol).
@@ -365,7 +394,7 @@ impl<'a> BodyMap<'a> {
     }
 
     /// Drives the symbols of `parts` (most significant first) from the value `s`.
-    fn drive_parts(&mut self, s: SigId, parts: &[LvPart], at_node: &Node) -> R<()> {
+    fn drive_parts(&mut self, s: SigId, parts: &[LvPart], at_node: &Node, tri: bool) -> R<()> {
         let total: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
         if u64::from(self.ctx.width(s)) != total {
             return Err(invariant(
@@ -391,7 +420,7 @@ impl<'a> BodyMap<'a> {
                     p.width,
                 )?
             };
-            self.drive(p.symbol, p.lo, p.width, sig)?;
+            self.drive_piece(p.symbol, p.lo, p.width, sig, tri)?;
         }
         Ok(())
     }
@@ -434,21 +463,9 @@ impl<'a> BodyMap<'a> {
         }
         sym.joined = true;
         let (sig, width, net, four) = (sym.sig, sym.width, sym.net, sym.four_state);
-        let pieces: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
-        let mut parts = Vec::new();
-        let mut defined = true;
-        let mut pos = 0u32;
-        for (lo, p) in pieces {
-            if lo > pos {
-                defined &= self.gap(&mut parts, net, four, lo - pos)?;
-            }
-            parts.push(p.sig);
-            defined &= p.defined;
-            pos = lo + p.width;
-        }
-        if pos < width {
-            defined &= self.gap(&mut parts, net, four, width - pos)?;
-        }
+        let mut all: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
+        all.extend(std::mem::take(&mut sym.multi));
+        let (mut parts, defined) = self.segments(&mut all, width, net, four)?;
         parts.reverse();
         self.ctx.module.nodes.push(ModelNode {
             op: Op::Concat,
@@ -459,6 +476,71 @@ impl<'a> BodyMap<'a> {
             self.ctx.mark_defined(sig);
         }
         Ok(())
+    }
+
+    /// The parts of a symbol, least significant first, and whether all are defined. The pieces
+    /// may overlap only where a three-state driver is involved; the bits with several drivers
+    /// are joined by `Op::Resolve` (6.6.1, Table 6-2), a bit with none is a gap. Cost:
+    /// `O(pieces log pieces)` plus the sum over the segments of their drivers.
+    fn segments(
+        &mut self,
+        all: &mut [(u32, Piece)],
+        width: u32,
+        net: bool,
+        four: bool,
+    ) -> R<(Vec<SigId>, bool)> {
+        all.sort_by_key(|(lo, _)| *lo);
+        let mut bounds: BTreeSet<u32> = BTreeSet::from([0, width]);
+        for (lo, p) in all.iter() {
+            bounds.insert(*lo);
+            bounds.insert(lo + p.width);
+        }
+        let bounds: Vec<u32> = bounds.into_iter().collect();
+        let (mut parts, mut defined) = (Vec::new(), true);
+        let (mut ahead, mut active) = (0usize, Vec::<usize>::new());
+        for w in bounds.windows(2) {
+            let (s, e) = (w[0], w[1]);
+            while ahead < all.len() && all[ahead].0 <= s {
+                active.push(ahead);
+                ahead += 1;
+            }
+            active.retain(|k| all[*k].0 + all[*k].1.width > s);
+            let seg = e - s;
+            let mut ops = Vec::with_capacity(active.len());
+            for k in &active {
+                let (lo, p) = all[*k];
+                ops.push(if lo == s && p.width == seg {
+                    p.sig
+                } else {
+                    self.ctx.emit(
+                        Op::Slice {
+                            lo: s - lo,
+                            width: seg,
+                        },
+                        &[p.sig],
+                        seg,
+                    )?
+                });
+            }
+            match ops.as_slice() {
+                [] => defined &= self.gap(&mut parts, net, four, seg)?,
+                [only] => {
+                    parts.push(*only);
+                    defined &= all[active[0]].1.defined;
+                }
+                _ => {
+                    let out = self.ctx.new_sig(seg)?;
+                    self.ctx.module.nodes.push(ModelNode {
+                        op: Op::Resolve,
+                        args: ops,
+                        out,
+                    });
+                    parts.push(out);
+                    defined = false;
+                }
+            }
+        }
+        Ok((parts, defined))
     }
 }
 
@@ -591,6 +673,7 @@ fn declare_scope<'a>(
                 if a.kind != "Assignment" {
                     return Err(unsupported(a, "a continuous assignment of another form"));
                 }
+                tristate::refuse_strength(m)?;
                 bm.raw.push((Raw::Assign(*aid), String::new()));
             }
             "Instance" => {
@@ -723,10 +806,15 @@ fn declare_signal(
         let Some(nt) = ast.child(m, "netType").map_err(one)? else {
             return Err(malformed(m, "netType"));
         };
-        if nt.name != "wire" {
+        tristate::refuse_net_type(m, &nt.name)?;
+        tristate::refuse_strength(m)?;
+        if nt.name != "wire" && nt.name != "tri" {
             return Err(unsupported(
                 m,
-                &format!("a net of type `{}`; only `wire` is mapped", nt.name),
+                &format!(
+                    "a net of type `{}`; only `wire` and `tri` are mapped",
+                    nt.name
+                ),
             ));
         }
     }
@@ -750,6 +838,7 @@ fn declare_signal(
             sig,
             width,
             pieces: BTreeMap::new(),
+            multi: Vec::new(),
             joined: false,
         },
     );
@@ -921,8 +1010,8 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
     match &item.work {
         Work::Assign { rhs, lhs } => {
             let rhs_node = ast.node(*rhs).map_err(one)?;
-            let s = map_expr(&mut bm.ctx, rhs_node)?;
-            bm.drive_parts(s, lhs, rhs_node)
+            let (s, tri) = tristate::map_value(&mut bm.ctx, rhs_node)?;
+            bm.drive_parts(s, lhs, rhs_node, tri)
         }
         Work::Inst {
             node,
@@ -938,7 +1027,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                 let sig = match c {
                     ConnWork::In(Some(e)) => {
                         let en = ast.node(*e).map_err(one)?;
-                        let s = map_expr(&mut bm.ctx, en)?;
+                        let (s, _) = tristate::map_value(&mut bm.ctx, en)?;
                         if bm.ctx.width(s) != port.width {
                             return Err(invariant(
                                 en,
@@ -969,7 +1058,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                             bm.ctx.empty = Some(s);
                             let v = map_expr(&mut bm.ctx, right);
                             bm.ctx.empty = None;
-                            bm.drive_parts(v?, parts, a)?;
+                            bm.drive_parts(v?, parts, a, false)?;
                         }
                         s
                     }
@@ -993,6 +1082,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
 }
 
 /// Maps the items of one body in the order of their dependencies and joins the symbols.
+#[allow(clippy::too_many_lines, reason = "one pass over the items of a body")]
 fn map_body(
     bm: &mut BodyMap<'_>,
     infos: &mut [BodyInfo],
@@ -1013,6 +1103,7 @@ fn map_body(
         match r.0 {
             Raw::Proc(id) => {
                 let n = ast.node(id).map_err(one)?;
+                tristate::refuse_procedural_z(&mut bm.ctx, n)?;
                 match n.get("procedureKind") {
                     Some(Value::Str(k)) if k == "AlwaysComb" || k == "AlwaysLatch" => {
                         proc_comb::map_block(bm, n)?;
@@ -1026,7 +1117,11 @@ fn map_body(
                     _ => return Err(malformed(n, "procedureKind")),
                 }
             }
-            Raw::Sub(id) => subprog::map_subroutine(bm, ast.node(id).map_err(one)?)?,
+            Raw::Sub(id) => {
+                let n = ast.node(id).map_err(one)?;
+                tristate::refuse_procedural_z(&mut bm.ctx, n)?;
+                subprog::map_subroutine(bm, n)?;
+            }
             Raw::Cell(id) => {
                 cells::map_cell_inst(bm, ast.node(id).map_err(one)?, &r.1, cells)?;
             }
@@ -1204,6 +1299,7 @@ mod tests {
                 sig,
                 width: 2,
                 pieces: BTreeMap::new(),
+                multi: Vec::new(),
                 joined: false,
             },
         );
