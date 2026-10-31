@@ -9,7 +9,7 @@ The verdict of the equivalence check is a statement about one reading of SystemV
 
 - A run-time value is 0, 1 or x on two rails: a value rail and an x rail per bit. There is no z rail.
 - x on the right side of an assignment is a don't care [@ieee1364-1-2002, p. 13]. An unknown bit of a condition or selector is treated as a 0 or a 1 that the design does not fix; this is the rule of the checker, not text of either standard.
-- A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. A three-state driver itself is refused today with `EQV0320`, so the check does not yet accept a design that has one. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
+- A z may only come from a three-state driver. A z that reaches any other logic is refused with `EQV0311`. A three-state driver itself is refused with `EQV0320`. This includes the data and every control of a register, the data of a latch, the enables of a clock gate, a constant reset value and an initial value.
 - `===` and `!==` are `==` and `!=`, because a run-time value is never a real x.
 - A wildcard is a constant per-label mask: the labels of `casez`, `casex` and `case inside`, and the constant right operand of `==?` and `!=?`. 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in the case items of `casex` and `casez` [@ieee1364-1-2002, p. 13]; the constant pattern of `==?` is the checker's rule. A constant x or z in a label bit that no wildcard covers is refused with `EQV0311`. An x bit of the selector is never a wildcard.
 
@@ -59,8 +59,8 @@ The model has one clock and one edge, or none. One step is one cycle.
 | Construct | IEEE 1800 simulation | The model | Reason |
 |---|---|---|---|
 | `if` on an x condition | Takes the else branch (12.4). | Merges both branches. | Hardware has no x: the condition is a 0 or a 1 that the design does not fix, so the result must hold for both. The simulation rule is a pessimism about the unknown that synthesis does not share. |
-| `case` and `casez` on an x selector bit | The x bit is matched as a value (`===`): it matches only a label bit that is x, so with 0 and 1 labels no item matches and the default is taken (12.5, p. 320). | Merges the items some value of the bit can take. | The same reading as `if`; the default is merged only when some value matches no label. |
-| `case inside` on an x selector bit | The inside operator gives x for the item, which is no match (12.5.4, p. 324). | Merges the items some value of the bit can take. | The same reading as `if`. |
+| `case` and `casez` on an x selector bit | The x bit is matched as a value (`===`): it matches only a label bit that is x, so with 0 and 1 labels no item matches and the default is taken (12.5, p. 321). | Merges the items some value of the bit can take. | The same reading as `if`; the default is merged only when some value matches no label. |
+| `case inside` on an x selector bit | The inside operator gives x for the item, which is no match unless a wildcard of the label covers the bit (12.5.4, p. 324). | Merges the items some value of the bit can take. | The same reading as `if`. |
 | `casex` on an x or z selector bit, `casez` on a z selector bit | The bit is a don't care and matches every item (12.5.1, p. 322). | An x bit of the selector is an unknown value that merges the items it can take; a z bit is refused with `EQV0311`. | The synthesised select tests the label masks only; a wildcard in the selector is a source of simulation and synthesis mismatch (1364.1 annex B.8 and B.9 [@ieee1364-1-2002, p. 98]). |
 | `casez` and `casex` wildcards in a label | A z (`casez`) or x and z (`casex`) in a label is a wildcard (12.5.1, p. 322). | The same, as a constant per-label mask. | 1364.1 clause 5.5 allows x only in the case items of `casex`, and z or `?` in those of `casex` and `casez`. |
 | x or z in a label bit of a plain `case` | Matches by case equality. | Refused with `EQV0311`. | A synthesis tool cannot realise a match against x or z. |
@@ -84,6 +84,7 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `CondOnXTakesFalse` | `?:` on x takes the false value. | `check_cond_x_condition_merges_arms` |
 | `CaseOnXDefaultAlwaysReachable` | The default is merged even when the labels cover every value. | `check_select_default_reachable_only_if_uncovered` |
 | `AndIgnoresDefinite0` | `0 & x` gives x. | `check_and` |
+| `ReconvergentXCancels` | `r ^ r` of an x signal gives 0. | `check_reconvergent_x_stays_x` |
 | `ArithXOnlyLowBits` | An x operand gives x in the low bits only. | `check_add_any_x_all_x_11_4_3` |
 | `RelationalEqualIsX` | An ordering of equal operands gives x. | `check_relational_unsigned_11_4_4` |
 | `ShiftXAmountIsZero` | An x shift amount shifts by 0. | `check_shift_x_amount` |

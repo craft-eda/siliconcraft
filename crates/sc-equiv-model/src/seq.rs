@@ -13,8 +13,9 @@
 //! process):
 //!
 //! 1. the asynchronous reset, active in this step: `q` is the reset value at once and the
-//!    stored value is the reset value; an x on the reset merges the reset value with the held
-//!    or next value (a bit is defined only where both agree);
+//!    stored value is the reset value; an x on the reset merges the reset value with the next
+//!    value, the value after data, enable, synchronous reset and gate (a bit is defined only
+//!    where both agree); the visible output is a conditional on the reset;
 //! 2. the clock enable of a recognised clock gate: without an edge the register holds;
 //! 3. the synchronous reset, which takes effect at the next step whether or not `en` is
 //!    active;

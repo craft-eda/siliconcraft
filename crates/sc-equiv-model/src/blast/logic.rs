@@ -180,6 +180,7 @@ enum Hook {
     CaseOnX,
     DefaultAlwaysReachable,
     AndIgnoresDefinite0,
+    ReconvergentXCancels,
     ShiftXAmount,
     DynSliceXIndex,
 }
@@ -194,6 +195,7 @@ fn mutated(rules: Rules, hook: Hook) -> bool {
             Hook::CaseOnX => Mutation::CaseOnXNoMatch,
             Hook::DefaultAlwaysReachable => Mutation::CaseOnXDefaultAlwaysReachable,
             Hook::AndIgnoresDefinite0 => Mutation::AndIgnoresDefinite0,
+            Hook::ReconvergentXCancels => Mutation::ReconvergentXCancels,
             Hook::ShiftXAmount => Mutation::ShiftXAmountIsZero,
             Hook::DynSliceXIndex => Mutation::DynSliceXIndexIsZero,
         })
@@ -412,6 +414,10 @@ fn bitwise(g: &mut G<'_>, op: &Op, a: XLit, b: XLit, rules: Rules) -> XLit {
                 x: g.and(any_x, !definite1),
             }
         }
+        Op::Xor if mutated(rules, Hook::ReconvergentXCancels) && a.v == b.v && a.x == b.x => XLit {
+            v: Lit::FALSE,
+            x: Lit::FALSE,
+        },
         Op::Xor => XLit {
             v: g.xor(a.v, b.v),
             x: g.or(a.x, b.x),

@@ -365,6 +365,22 @@ pub fn check_async_reset_x_merges(rules: &Rules) -> Res {
     )
 }
 
+/// 11.4.8 Table 11-13: x is not tracked as a variable. `r ^ r` of a register that has not
+/// been reset is x in step 0 (x ^ x is x), not 0.
+pub fn check_reconvergent_x_stays_x(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let d = b.input("d", 1);
+    let (_, r) = b.reg(clk, d, 1);
+    let q = b.node(Op::Xor, &[r, r], 1);
+    b.output("q", q);
+    let m = model(vec![b.0]);
+    let steps = [vec![false], vec![false]];
+    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
+    // Step 0: r is x, so r ^ r is x. Step 1: r = d = 0, so r ^ r is 0.
+    expect_bits("gold", &got, 0, &[vec![None], word(1, 0)])
+}
+
 /// 9.4.2 and 6.8: a variable that nothing has written is x until the first event. Gold starts
 /// x; a register with a synchronous reset only is not reset at the start either.
 pub fn check_unreset_gold_starts_x(rules: &Rules) -> Res {

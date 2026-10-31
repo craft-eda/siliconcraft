@@ -166,9 +166,17 @@ mod tests {
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect();
+        // The nextest step of the whole workspace: `"nextest", "run", "--workspace"` in a row.
+        let words: Vec<&str> = live
+            .iter()
+            .map(|l| l.trim().trim_end_matches(','))
+            .filter(|l| l.starts_with('"') && l.ends_with('"'))
+            .collect();
         assert!(
-            live.iter().any(|l| l.trim() == "\"--workspace\","),
-            "the workspace test step must stay"
+            words
+                .windows(3)
+                .any(|w| w == ["\"nextest\"", "\"run\"", "\"--workspace\""]),
+            "the workspace nextest step must stay"
         );
         let manifest = include_str!("../../crates/sc-equiv-model/Cargo.toml");
         let dev = manifest

@@ -21,6 +21,9 @@ pub enum Mutation {
     CaseOnXDefaultAlwaysReachable,
     /// A bitwise and ignores a definite 0 operand: `0 & x` gives x.
     AndIgnoresDefinite0,
+    /// A bitwise exclusive or of an x signal with itself gives 0 instead of x: the x is
+    /// treated as one variable that cancels on reconvergence.
+    ReconvergentXCancels,
     /// A `unique` violation keeps the old value instead of merging.
     UniqueViolationKeepsOld,
     /// An arithmetic operator with an x operand gives x only in the low bits.

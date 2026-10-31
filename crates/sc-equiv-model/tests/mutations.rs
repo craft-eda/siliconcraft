@@ -170,6 +170,10 @@ fn all_checks() -> Vec<Check> {
             seq::check_async_reset_x_merges,
         ),
         (
+            "seq::check_reconvergent_x_stays_x",
+            seq::check_reconvergent_x_stays_x,
+        ),
+        (
             "seq::check_unreset_gold_starts_x",
             seq::check_unreset_gold_starts_x,
         ),
@@ -395,6 +399,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::CondOnXTakesFalse
         | Mutation::CaseOnXDefaultAlwaysReachable
         | Mutation::AndIgnoresDefinite0
+        | Mutation::ReconvergentXCancels
         | Mutation::ArithXOnlyLowBits
         | Mutation::RelationalEqualIsX
         | Mutation::ShiftXAmountIsZero
@@ -428,6 +433,10 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
         "logic::check_select_default_reachable_only_if_uncovered",
     ),
     (Mutation::AndIgnoresDefinite0, "logic::check_and"),
+    (
+        Mutation::ReconvergentXCancels,
+        "seq::check_reconvergent_x_stays_x",
+    ),
     (
         Mutation::ArithXOnlyLowBits,
         "arith::check_add_any_x_all_x_11_4_3",
@@ -509,6 +518,7 @@ model_mutation_tests! {
     model_mutation_cond_on_x_takes_false_is_caught => Mutation::CondOnXTakesFalse,
     model_mutation_case_on_x_default_always_reachable_is_caught => Mutation::CaseOnXDefaultAlwaysReachable,
     model_mutation_and_ignores_definite0_is_caught => Mutation::AndIgnoresDefinite0,
+    model_mutation_reconvergent_x_cancels_is_caught => Mutation::ReconvergentXCancels,
     model_mutation_arith_x_only_low_bits_is_caught => Mutation::ArithXOnlyLowBits,
     model_mutation_relational_equal_is_x_is_caught => Mutation::RelationalEqualIsX,
     model_mutation_shift_x_amount_is_zero_is_caught => Mutation::ShiftXAmountIsZero,
@@ -577,7 +587,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 15, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 16, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

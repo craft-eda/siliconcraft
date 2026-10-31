@@ -24,6 +24,7 @@ rule_tests! {
     sync_reset_acts_next_step => seq::check_sync_reset_acts_next_step,
     async_reset_x_merges_reset_and_held => seq::check_async_reset_x_merges,
     unreset_gold_starts_x => seq::check_unreset_gold_starts_x,
+    reconvergent_x_stays_x_11_4_8 => seq::check_reconvergent_x_stays_x,
     unreset_impl_is_free => seq::check_unreset_impl_is_free,
     reg_init_sets_initial_value_dual_and_two => seq::check_reg_init_sets_initial_value,
     enable_holds => seq::check_enable_holds,
@@ -121,6 +122,15 @@ mod mutation {
         fails(
             Mutation::CondOnXTakesFalse,
             seq::check_async_reset_x_merges,
+            "the clause gives",
+        );
+    }
+
+    #[test]
+    fn reconvergent_x_cancels_is_caught() {
+        fails(
+            Mutation::ReconvergentXCancels,
+            seq::check_reconvergent_x_stays_x,
             "the clause gives",
         );
     }
