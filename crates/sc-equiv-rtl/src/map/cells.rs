@@ -12,7 +12,7 @@
 //!   is connected reads its expression, each output pin that is connected is driven by a fresh
 //!   signal (the pieces of the lvalue are driven from slices of it). A pin that the instance
 //!   leaves open is not a connection of the model instance. A pin the library does not list is
-//!   `EQV0147`. Positional connections and parameter overrides are `EQV0101`.
+//!   `EQV0148`. Positional connections and parameter overrides are `EQV0101`.
 //! - An integrated clock gate of the library (`clock_gating_integrated_cell`) is split by
 //!   [`CellLib::split_gate`], the function the Word IR side calls too: the clock, enable, test
 //!   enable and gated clock pins become a [`ClockGate`] (a missing test pin is the constant 0)
@@ -28,7 +28,7 @@ use sc_equiv_model::cells::CellLib;
 use sc_equiv_model::ir::{Bit4, Bits4, CellTarget, ClockGate, Conn, Dir, Inst, InstTarget, Op};
 
 use crate::ast::{Node, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0147, EQV0148};
+use crate::codes::{EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0148, EQV0149, EQV0150};
 use crate::map::expr::{LvPart, map_expr};
 use crate::map::hier::BodyMap;
 
@@ -69,7 +69,7 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
 ///
 /// # Errors
 ///
-/// `EQV0115` without a library, `EQV0116` for a module the library does not hold, `EQV0147` for
+/// `EQV0115` without a library, `EQV0116` for a module the library does not hold, `EQV0148` for
 /// a pin the library does not list, `EQV0101` for a positional connection or a parameter
 /// override, and the errors of the connected expressions.
 #[allow(
@@ -121,6 +121,7 @@ pub fn map_cell_inst(
         Some(_) => return Err(malformed(inst, "ports")),
     };
     let mut conns: Vec<Conn> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for p in port_list {
         let Value::Obj(fields) = p else {
             return Err(malformed(inst, "ports"));
@@ -135,9 +136,15 @@ pub fn map_cell_inst(
                 ));
             }
         };
+        if !seen.insert(pin) {
+            return Err(one(Diagnostic::new(
+                EQV0150,
+                format!("instance `{name}` of `{def}` connects the pin `{pin}` more than once"),
+            )));
+        }
         let Some((_, dir)) = info.pins.iter().find(|(n, _)| n == pin) else {
             return Err(one(Diagnostic::new(
-                EQV0147,
+                EQV0148,
                 format!(
                     "instance `{name}` of `{def}` connects the pin `{pin}`, which the Liberty \
                      library does not list as an input or output of the cell"
@@ -189,7 +196,7 @@ pub fn map_cell_inst(
         }
         let g = lib.split_gate(def, &conns).map_err(|why| {
             one(Diagnostic::new(
-                EQV0148,
+                EQV0149,
                 format!("instance `{name}` of `{def}`: {why}"),
             ))
         })?;

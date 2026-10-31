@@ -93,9 +93,11 @@ pub const EQV0145: Code = Code::error("EQV0145");
 /// Hierarchy or generate nesting too deep.
 pub const EQV0146: Code = Code::error("EQV0146");
 /// An instance of a library cell connects a pin that the library does not list.
-pub const EQV0147: Code = Code::error("EQV0147");
-/// An instance of a library clock gate does not bind its clock, enable or gated clock pin.
 pub const EQV0148: Code = Code::error("EQV0148");
+/// An instance of a library clock gate does not bind its clock, enable or gated clock pin.
+pub const EQV0149: Code = Code::error("EQV0149");
+/// An instance of a library cell connects one pin more than once.
+pub const EQV0150: Code = Code::error("EQV0150");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -480,7 +482,7 @@ pub const CODES: &[CodeInfo] = &[
                       the generate constructs or the hierarchy. Severity: error.",
     },
     CodeInfo {
-        code: EQV0147,
+        code: EQV0148,
         summary: "library cell instance connects a pin the library does not list",
         explanation: "The golden design connects a pin by name on an instance of a \
                       library cell, and the Liberty library does not list that pin for \
@@ -490,11 +492,19 @@ pub const CODES: &[CodeInfo] = &[
                       pin name or use the library the design was built for. Severity: error.",
     },
     CodeInfo {
-        code: EQV0148,
+        code: EQV0149,
         summary: "library clock gate instance without its clock, enable or gated clock pin",
         explanation: "The golden design instantiates an integrated clock gate cell of the \
                       Liberty library but does not connect its clock pin, its enable pin \
                       or its gated clock pin, so the check cannot build the clock gate. \
                       Connect the three pins. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0150,
+        summary: "library cell instance connects a pin more than once",
+        explanation: "The golden design connects the same pin by name twice on one \
+                      instance of a library cell. A port may be connected once (IEEE \
+                      1800-2023 23.3.2.2), and the check would have to drop one of the \
+                      connections. Remove the repeated connection. Severity: error.",
     },
 ];

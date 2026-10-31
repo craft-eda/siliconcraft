@@ -15,7 +15,7 @@ use sc_equiv_model::cells::{CellInfo, CellLib, GatePins};
 use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Op};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0115, EQV0116, EQV0147, EQV0148};
+use sc_equiv_rtl::codes::{EQV0115, EQV0116, EQV0148, EQV0149, EQV0150};
 use sc_equiv_rtl::json::read;
 
 type J = serde_json::Value;
@@ -163,7 +163,7 @@ fn pin_the_library_lacks_is_eqv0147() {
         clock_gate: None,
     }]);
     let d = only(map("cells_inv", Some(&l)).unwrap_err());
-    assert_eq!(*d.code(), EQV0147);
+    assert_eq!(*d.code(), EQV0148);
     assert!(d.message.contains("`Y`"), "{}", d.message);
 }
 
@@ -175,6 +175,17 @@ fn gate_without_enable_connection_is_eqv0148() {
     g.enable = "OTHER".to_owned();
     cells[0].pins.push(pin("OTHER", Dir::In));
     let d = only(map("cells_gate", Some(&CellLib::from_cells(cells))).unwrap_err());
-    assert_eq!(*d.code(), EQV0148);
+    assert_eq!(*d.code(), EQV0149);
     assert!(d.message.contains("`OTHER`"), "{}", d.message);
+}
+
+#[test]
+fn pin_connected_twice_is_eqv0149() {
+    for case in ["cells_dup", "cells_gate_dup"] {
+        let d = only(map(case, Some(&lib())).unwrap_err());
+        assert_eq!(*d.code(), EQV0150, "{case}");
+        let pin = if case == "cells_dup" { "`A`" } else { "`CLK`" };
+        assert!(d.message.contains(pin), "{}", d.message);
+        assert!(d.message.contains("more than once"), "{}", d.message);
+    }
 }

@@ -1669,7 +1669,9 @@ mod tests {
                     .into_iter()
                     .filter(|s| s.contains("is not a crate that"))
                     .collect();
-                let listed = iso.allow[&krate].iter().any(|a| a == name);
+                // A dev-allow crate is nameable by every crate of the group.
+                let listed = iso.allow[&krate].iter().any(|a| a == name)
+                    || iso.dev_allow.iter().any(|a| a == name);
                 assert_eq!(v.is_empty(), listed, "{krate} naming {name}: {v:?}");
             }
         }
