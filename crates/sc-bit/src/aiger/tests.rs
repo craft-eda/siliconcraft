@@ -1117,3 +1117,105 @@ fn deep_and_chain_converts_without_stack_overflow() {
     assert_eq!(notes.len(), 1);
     assert_eq!(ir.nodes_of(m).len(), n as usize + 1);
 }
+
+/// An AIG with the given inputs (variables 1..), ANDs and outputs.
+fn aig_of(n_in: u32, ands: &[(u32, u32)], outputs: &[u32]) -> Aig {
+    Aig {
+        max_var: n_in + u32::try_from(ands.len()).unwrap(),
+        inputs: (1..=n_in).map(|v| 2 * v).collect(),
+        ands: ands
+            .iter()
+            .enumerate()
+            .map(|(k, &(rhs0, rhs1))| AigAnd {
+                lhs: 2 * (n_in + 1 + u32::try_from(k).unwrap()),
+                rhs0,
+                rhs1,
+            })
+            .collect(),
+        outputs: outputs.to_vec(),
+        ..Aig::default()
+    }
+}
+
+/// The operand of `y` that is an XOR.
+fn xor_below(f: &JobFixture, y: Lit) -> Lit {
+    *f.ir
+        .fanins(y.node())
+        .iter()
+        .find(|l| f.ir.node_kind(l.node()) == NodeKind::Xor)
+        .unwrap()
+}
+
+#[test]
+fn splice_takes_an_output_listed_twice_as_the_calls_in_order_do() {
+    let mut f = job_fixture();
+    let y = f.outs[0];
+    let job = JobSpec {
+        module: f.m,
+        region: None,
+        inputs: f.ins.to_vec(),
+        outputs: vec![y, y.not()],
+    };
+    // Variable 5 is a & b; the outputs are it and its complement.
+    let aig = aig_of(4, &[(2, 4)], &[10, 11]);
+    let stats = splice_job(&mut f.ir, &job, &aig).unwrap();
+    assert_eq!(stats.redirected, 3, "z, the cell pin and the port of y");
+    assert!(!f.ir.is_alive(y.node()));
+    let r = verify(&f.ir, &DpRegionTable::default());
+    assert!(r.is_ok(), "{:?}", r.diags);
+}
+
+#[test]
+fn splice_takes_a_replacement_that_is_another_output_as_the_calls_in_order_do() {
+    let mut f = job_fixture();
+    let (y, z) = (f.outs[0], f.outs[1]);
+    let x = xor_below(&f, y);
+    // `x` is an input and an output of the job: y becomes the input x, then x becomes a & b.
+    let job = JobSpec {
+        module: f.m,
+        region: None,
+        inputs: vec![x, f.ins[0], f.ins[1]],
+        outputs: vec![y, x],
+    };
+    let aig = aig_of(3, &[(4, 6)], &[2, 8]);
+    splice_job(&mut f.ir, &job, &aig).unwrap();
+    assert!(!f.ir.is_alive(y.node()));
+    // z read y; it now reads the new node that took the place of x, and not x or y.
+    let reads: Vec<NodeId> = f.ir.fanins(z.node()).iter().map(|l| l.node()).collect();
+    assert!(
+        !reads.contains(&x.node()) && !reads.contains(&y.node()),
+        "{reads:?}"
+    );
+    let r = verify(&f.ir, &DpRegionTable::default());
+    assert!(r.is_ok(), "{:?}", r.diags);
+}
+
+#[test]
+fn a_refused_redirect_removes_the_new_nodes() {
+    let mut f = job_fixture();
+    let (y, z) = (f.outs[0], f.outs[1]);
+    // `y` is an input and an output. Its output comes back complemented, which cannot be
+    // redirected, after the new node for `z` was built.
+    let job = JobSpec {
+        module: f.m,
+        region: None,
+        inputs: vec![y, f.ins[3]],
+        outputs: vec![y, z],
+    };
+    let aig = aig_of(2, &[(2, 4)], &[3, 6]);
+    let before = f.ir.clone();
+    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
+    assert_eq!(diag.code().as_str(), "BIT0101");
+    assert!(f.ir.node_count() > before.node_count(), "a node was built");
+    for n in 0..f.ir.node_count() {
+        let id = NodeId::new(n);
+        if n < before.node_count() {
+            assert_eq!(f.ir.is_alive(id), before.is_alive(id), "{id}");
+            if matches!(f.ir.node_kind(id), NodeKind::And | NodeKind::Xor) {
+                assert_eq!(f.ir.fanins(id), before.fanins(id), "{id}");
+            }
+        } else {
+            assert!(!f.ir.is_alive(id), "new node {id} is removed");
+        }
+    }
+}

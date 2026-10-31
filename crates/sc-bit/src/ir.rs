@@ -1552,8 +1552,7 @@ impl BitIr {
     /// # Errors
     /// As `replace_uses` for each pair, and `BIT0101` for a pair that is not independent.
     pub fn replace_uses_many(&mut self, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
-        let mut map: std::collections::HashMap<u32, (Lit, Lit, Option<Owner>)> =
-            std::collections::HashMap::with_capacity(pairs.len());
+        let mut map: BTreeMap<u32, (Lit, Lit, Option<Owner>)> = BTreeMap::new();
         for &(old, new) in pairs {
             self.check_node(old.node())?;
             let o = old.node().raw();

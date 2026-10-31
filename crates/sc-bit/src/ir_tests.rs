@@ -1020,3 +1020,126 @@ fn resolve_placeholders_refuses_what_is_not_a_placeholder() {
     let [x, y] = ir.fanins(n.node());
     assert!([x, y].contains(&b.not()) && [x, y].contains(&a));
 }
+
+/// Every slot that holds a literal of the register, instance and tri-state rows, to compare two
+/// edit orders next to `dump`.
+fn pins(ir: &BitIr) -> Vec<u32> {
+    let mut v = Vec::new();
+    for s in 0..ir.seqs.node.len() {
+        v.extend(ir.seqs.ctrl.get(s));
+        v.push(*ir.seqs.data.get(s));
+        v.push(*ir.seqs.async_.get(s));
+        v.push(*ir.seqs.sync.get(s));
+    }
+    for i in 0..ir.insts.pin_lit.len() {
+        v.push(*ir.insts.pin_lit.get(i));
+    }
+    for t in 0..ir.tris.en.len() {
+        v.push(*ir.tris.en.get(t));
+        v.push(*ir.tris.data.get(t));
+    }
+    v
+}
+
+fn same_as_sequence(ir: &BitIr, pairs: &[(Lit, Lit)]) -> u32 {
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &(o, n) in pairs {
+        want += seq.replace_uses(o, n).unwrap();
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(pairs).unwrap(), want);
+    assert_eq!(dump(&many), dump(&seq));
+    assert_eq!(pins(&many), pins(&seq));
+    assert_ne!(pins(&many), pins(ir), "the pins changed");
+    want
+}
+
+#[test]
+fn replace_uses_many_leaves_the_row_that_defines_the_new_node_alone() {
+    let (mut ir, m, [a, b, c]) = base();
+    let old = ir.and(m, a, b, None).unwrap();
+    // `new` reads `old`: its own operand is not a use to replace, or it would read itself.
+    let new = ir.and(m, old, c, None).unwrap();
+    let other = ir.and(m, old.not(), c, None).unwrap();
+    ir.add_output(m, "o", 0, other).unwrap();
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(&[(old, new)]).unwrap(), 1);
+    assert!(many.fanins(new.node()).contains(&old));
+    assert!(many.fanins(other.node()).contains(&new.not()));
+    let mut seq = ir.clone();
+    assert_eq!(seq.replace_uses(old, new).unwrap(), 1);
+    assert_eq!(dump(&many), dump(&seq));
+}
+
+#[test]
+fn replace_uses_many_leaves_the_control_of_the_register_that_defines_the_new_node() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let old = ir.and(m, d, en, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: Some(old),
+        async_ctrl: Some((old.not(), SetReset::Set)),
+        sync_ctrl: Some((old, SetReset::Reset)),
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    // A second register reads `old` too, and `q` replaces it.
+    let spec2 = DffSpec {
+        clk,
+        d: old,
+        en: None,
+        async_ctrl: Some((old, SetReset::Reset)),
+        sync_ctrl: None,
+    };
+    ir.dff(m, spec2, "s", None).unwrap();
+    let mut many = ir.clone();
+    let mut seq = ir.clone();
+    let n = many.replace_uses_many(&[(old, q)]).unwrap();
+    assert_eq!(n, seq.replace_uses(old, q).unwrap());
+    assert_eq!(n, 2, "only the second register changes (d and async)");
+    assert_eq!(pins(&many), pins(&seq));
+    assert_eq!(dump(&many), dump(&seq));
+    // The first register still reads `old` in all three controls.
+    assert_eq!(many.seqs.ctrl.get(0)[1], old.raw());
+    assert_eq!(*many.seqs.async_.get(0), old.not().raw());
+    assert_eq!(*many.seqs.sync.get(0), old.raw());
+}
+
+#[test]
+fn replace_uses_many_reaches_register_controls_instance_pins_and_port_drivers() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let sub = ir.add_module("sub");
+    let x = ir.add_input(sub, "x", 0).unwrap();
+    ir.add_output(sub, "o", 0, x.not()).unwrap();
+    let g1 = ir.and(m, d, en, None).unwrap();
+    let g2 = ir.xor(m, d, en, None).unwrap();
+    let n1 = ir.and(m, clk, d, None).unwrap();
+    let n2 = ir.and(m, clk, en, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: g1,
+        en: Some(g2),
+        async_ctrl: Some((g1.not(), SetReset::Set)),
+        sync_ctrl: Some((g2, SetReset::Reset)),
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    let (_, outs) = ir.inst(m, sub, "u", &[g1]).unwrap();
+    ir.add_output(m, "p", 0, g2.not()).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "i", 0, outs[0]).unwrap();
+    let n = same_as_sequence(&ir, &[(g1, n1), (g2, n2.not())]);
+    assert_eq!(n, 6, "d, async, instance pin; en, sync, port driver");
+}
+
+#[test]
+fn replace_uses_many_reaches_tri_state_pins() {
+    let (mut ir, m, [a, b, c]) = base();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.xor(m, b, c, None).unwrap();
+    let n1 = ir.and(m, a, c, None).unwrap();
+    let n2 = ir.and(m, b, c, None).unwrap();
+    ir.add_tri_output(m, "pad", 0, g1, g2.not(), lc(5)).unwrap();
+    let n = same_as_sequence(&ir, &[(g1, n1.not()), (g2, n2)]);
+    assert_eq!(n, 2, "the enable and the data");
+}

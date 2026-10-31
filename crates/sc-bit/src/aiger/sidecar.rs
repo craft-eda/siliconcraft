@@ -226,12 +226,30 @@ fn lit_at(lit_of: &[Lit], x: u32) -> Lit {
     if x & 1 == 1 { l.not() } else { l }
 }
 
+/// Redirects the uses of each `(old, new)` pair. An output listed twice (`x` and `!x`) or a
+/// replacement that is the node of another output chains, which only the calls in order give,
+/// so those take the calls; independent pairs take one pass.
+fn redirect(ir: &mut BitIr, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
+    let mut olds = std::collections::HashSet::new();
+    let independent = pairs.iter().all(|(old, _)| olds.insert(old.node()))
+        && pairs.iter().all(|(_, new)| !olds.contains(&new.node()));
+    if independent {
+        ir.replace_uses_many(pairs)
+    } else {
+        pairs.iter().try_fold(0u32, |n, &(old, new)| {
+            ir.replace_uses(old, new).map(|k| n + k)
+        })
+    }
+}
+
 /// Replaces the logic of a job by an AIG of the same shape.
 ///
 /// The AIG's inputs stand for the job's input literals and its outputs for the job's output
 /// literals, by position. The AND gates become `and` nodes of the job's module with the
-/// job's region tag. Every use of an output literal is redirected with
-/// [`BitIr::replace_uses`]. An output literal that is a cut point (an input, the output of a
+/// job's region tag. Every use of an output literal is redirected, as by [`BitIr::replace_uses`]
+/// in output order (in one pass, [`BitIr::replace_uses_many`], when no output node is listed
+/// twice and no replacement is another output's node). A refused redirect removes the new nodes
+/// again. An output literal that is a cut point (an input, the output of a
 /// sequential element, cell or instance, or the constant) must come back as the same
 /// literal, and then nothing is redirected, so a sequential element, cell, instance or
 /// tri-state node is never changed. Then the old logic that
@@ -329,7 +347,15 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
         .map(|(&old, &new)| (old, lit_at(&lit_of, new)))
         .filter(|(old, new)| old != new)
         .collect();
-    stats.redirected += ir.replace_uses_many(&pairs)?;
+    let redirected = redirect(ir, &pairs);
+    match redirected {
+        Ok(n) => stats.redirected += n,
+        Err(diag) => {
+            // The new nodes are unread now; removing them leaves the module as it was.
+            kill_unused(ir, &fresh)?;
+            return Err(diag);
+        }
+    }
     stats.removed = kill_unused(ir, &old_cone)?;
     let dropped = kill_unused(ir, &fresh)?;
     stats.added = n32(fresh.len()) - dropped;
