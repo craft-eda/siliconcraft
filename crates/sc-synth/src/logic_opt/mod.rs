@@ -169,7 +169,6 @@ pub fn logic_opt(
                 list.push((job_name(ir, &spec), spec));
             }
         }
-        tracing::Span::current().record("jobs", list.len());
     }
     top.record("jobs", list.len());
     let shared: &BitIr = ir;
@@ -315,9 +314,15 @@ fn run_job(
             ));
         }
     };
-    let after_ands = census(&answer).ands;
-    worker_span.record("and_after", after_ands);
-    job_span.record("and_after", after_ands);
+    // Counted only for a subscriber; `price` counts the answer again for the report.
+    let after_ands = if worker_span.is_disabled() {
+        0
+    } else {
+        let n = census(&answer).ands;
+        worker_span.record("and_after", n);
+        job_span.record("and_after", n);
+        n
+    };
     let seed = Rng::new(opts.seed, "synth.logic_opt", TaskKey(n64(index))).next_u64();
     let compared = {
         let _s = tracing::info_span!("self_check", ands = after_ands).entered();

@@ -895,6 +895,17 @@ impl tracing::field::Visit for Fields {
 }
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
+    fn on_record(
+        &self,
+        _: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut f = Fields(String::new());
+        values.record(&mut f);
+        self.0.lock().unwrap().push(("record".to_owned(), f.0));
+    }
+
     fn on_new_span(
         &self,
         attrs: &tracing::span::Attributes<'_>,
@@ -941,6 +952,13 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
         assert_eq!(count(per_job), jobs, "span {per_job}");
     }
     assert_eq!(count("splice"), want.count(JobStatus::Accepted));
+    let recorded = |field: &str| {
+        seen.iter()
+            .filter(|(s, f)| s == "record" && f.contains(&format!("{field}=")))
+            .count()
+    };
+    assert_eq!(recorded("and_after"), 2 * jobs + 1, "worker, job and top");
+    assert_eq!(recorded("sat_calls"), jobs, "one sweep per job");
     let worker = seen.iter().find(|(s, _)| s == "worker").unwrap();
     assert!(worker.1.contains("and_before="), "{}", worker.1);
 }
