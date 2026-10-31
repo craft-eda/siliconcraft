@@ -21,7 +21,10 @@ use sc_equiv_model::ir::{
 };
 use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
-use sc_equiv_rtl::codes::{EQV0101, EQV0107, EQV0111, EQV0114, EQV0117};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
+    EQV0139,
+};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
 
@@ -31,7 +34,6 @@ struct Harness {
     ctx_module: Module,
     inputs: Vec<(String, SigId)>,
     results: Vec<(String, Mapped)>,
-    notes: Vec<Diagnostic>,
 }
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -48,8 +50,115 @@ fn link_target(ast: &Ast, v: &Value) -> NodeId {
     }
 }
 
+/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
+#[derive(Clone, Default)]
+struct Aug {
+    /// `isSigned` on predefined integer types (signed, `time` unsigned) and packed aggregates.
+    signs: bool,
+    /// `conversionKind` on every conversion: propagated if it has the range of its operand.
+    kinds: bool,
+    /// Ports whose predefined type is unsigned (`int unsigned u`).
+    unsigned_ports: Vec<&'static str>,
+    /// Packed structs are signed.
+    signed_structs: bool,
+}
+
+impl Aug {
+    fn full() -> Aug {
+        Aug {
+            signs: true,
+            kinds: true,
+            unsigned_ports: vec!["u"],
+            signed_structs: true,
+        }
+    }
+}
+
+type J = serde_json::Value;
+
+fn range_of(o: &serde_json::Map<String, J>) -> Vec<J> {
+    [
+        "source_file_start",
+        "source_line_start",
+        "source_line_end",
+        "source_column_start",
+        "source_column_end",
+    ]
+    .iter()
+    .map(|k| o.get(*k).cloned().unwrap_or(J::Null))
+    .collect()
+}
+
+fn unsigned_addrs(v: &J, ports: &[&str], out: &mut Vec<u64>) {
+    match v {
+        J::Object(o) => {
+            if o.get("kind") == Some(&J::from("Port"))
+                && ports.iter().any(|p| o.get("name") == Some(&J::from(*p)))
+                && let Some(a) = o
+                    .get("type")
+                    .and_then(|t| t.get("addr"))
+                    .and_then(J::as_u64)
+            {
+                out.push(a);
+            }
+            o.values().for_each(|x| unsigned_addrs(x, ports, out));
+        }
+        J::Array(a) => a.iter().for_each(|x| unsigned_addrs(x, ports, out)),
+        _ => {}
+    }
+}
+
+fn augment_walk(v: &mut J, aug: &Aug, unsigned: &[u64]) {
+    match v {
+        J::Object(o) => {
+            match o.get("kind").and_then(J::as_str) {
+                Some("PredefinedIntegerType") if aug.signs => {
+                    let addr = o.get("addr").and_then(J::as_u64).unwrap_or(0);
+                    let signed =
+                        o.get("name") != Some(&J::from("time")) && !unsigned.contains(&addr);
+                    o.insert("isSigned".into(), J::Bool(signed));
+                }
+                Some("PackedStructType") if aug.signs => {
+                    o.insert("isSigned".into(), J::Bool(aug.signed_structs));
+                }
+                Some("PackedUnionType") if aug.signs => {
+                    o.insert("isSigned".into(), J::Bool(false));
+                }
+                Some("Conversion") if aug.kinds => {
+                    let same = o
+                        .get("operand")
+                        .and_then(J::as_object)
+                        .is_some_and(|op| range_of(op) == range_of(o));
+                    let kind = if same { "Propagated" } else { "Explicit" };
+                    o.insert("conversionKind".into(), J::from(kind));
+                }
+                _ => {}
+            }
+            o.values_mut().for_each(|x| augment_walk(x, aug, unsigned));
+        }
+        J::Array(a) => a.iter_mut().for_each(|x| augment_walk(x, aug, unsigned)),
+        _ => {}
+    }
+}
+
+fn augmented(name: &str, aug: &Aug) -> Vec<u8> {
+    let mut v: J = serde_json::from_slice(&fixture(name)).unwrap();
+    let mut unsigned = Vec::new();
+    unsigned_addrs(&v, &aug.unsigned_ports, &mut unsigned);
+    augment_walk(&mut v, aug, &unsigned);
+    serde_json::to_vec(&v).unwrap()
+}
+
 fn run(name: &str) -> Harness {
-    let (ast, _) = read(&fixture(name)).unwrap();
+    run_with(name, &Aug::full())
+}
+
+fn run_with(name: &str, aug: &Aug) -> Harness {
+    run_bytes(name, &augmented(name, aug))
+}
+
+fn run_bytes(name: &str, bytes: &[u8]) -> Harness {
+    let (ast, _) = read(bytes).unwrap();
     let body = ast.top_instances()[0].body.unwrap();
     let members: Vec<NodeId> = match body.get("members") {
         Some(Value::List(items)) => items
@@ -88,7 +197,21 @@ fn run(name: &str) -> Harness {
             });
             ctx.symbols
                 .insert(link_target(&ast, n.get("internalSymbol").unwrap()), sig);
+            // An input of the top module is never x.
+            ctx.mark_defined(sig);
             inputs.push((n.name.clone(), sig));
+        }
+    }
+    // A variable or net that is not a port: the signal exists before its driver is mapped
+    // (a forward reference) and nothing proves it defined.
+    for id in &members {
+        let n = ast.inspect(*id);
+        if matches!(n.kind.as_str(), "Variable" | "Net")
+            && !ctx.symbols.contains_key(id)
+            && let Ok(ty) = ctx.type_of(n)
+        {
+            let sig = ctx.new_sig(ty.width).unwrap();
+            ctx.symbols.insert(*id, sig);
         }
     }
     let mut results = Vec::new();
@@ -111,12 +234,10 @@ fn run(name: &str) -> Harness {
         let r = ast.child(assign, "right").unwrap().unwrap();
         results.push((lhs, map_expr(&mut ctx, r)));
     }
-    let notes = ctx.take_notes();
     Harness {
         ctx_module: ctx.module.clone(),
         inputs,
         results,
-        notes,
     }
 }
 
@@ -177,6 +298,15 @@ impl Harness {
             .iter()
             .find(|n| n.out == s)
             .unwrap_or_else(|| panic!("input {s:?} has no value in the test"));
+        if let Op::Mux { .. } = n.op {
+            // Only the selected arm is evaluated: the other may read outside a value.
+            let r = match self.value(n.args[0], v) {
+                Some(sel) => self.value(n.args[if sel != 0 { 1 } else { 2 }], v),
+                None => None,
+            };
+            v.insert(s, r);
+            return r;
+        }
         let a: Vec<Option<u128>> = n.args.iter().map(|x| self.value(*x, v)).collect();
         let aw: Vec<u32> = n.args.iter().map(|x| self.width(*x)).collect();
         let r = eval_op(&n.op, &a, &aw, self.width(s));
@@ -738,17 +868,6 @@ fn queue_is_eqv0111() {
 }
 
 #[test]
-fn predefined_integer_sign_is_a_note() {
-    let h = run("expr_misc");
-    assert!(
-        h.notes.iter().any(|d| *d.code() == EQV0117),
-        "{:?}",
-        h.notes
-    );
-    assert_eq!(h.notes.iter().filter(|d| *d.code() == EQV0117).count(), 1);
-}
-
-#[test]
 fn stream_and_array_stubs_are_eqv0101() {
     let (ast, _) = read(&fixture("expr_misc")).unwrap();
     let module = Module {
@@ -795,4 +914,167 @@ fn supported_rows_are_in_the_inventory() {
     assert!(sc_equiv_rtl::check("BinaryOperator", "Power").is_err());
     assert!(sc_equiv_rtl::check("UnaryOperator", "Preincrement").is_err());
     let _ = (Bits4::new(vec![]), EQV0107);
+}
+
+// ---- soundness rules ----
+
+#[test]
+fn missing_sign_members_are_eqv0117() {
+    let aug = Aug {
+        signs: false,
+        kinds: true,
+        ..Aug::default()
+    };
+    let h = run_with("expr_signed", &aug);
+    let d = h.err("o_uw");
+    assert!(is(d, &EQV0117), "{d:?}");
+    assert!(
+        d[0].message.contains("PredefinedIntegerType"),
+        "{}",
+        d[0].message
+    );
+    let d = h.err("o_sext");
+    assert!(is(d, &EQV0117), "{d:?}");
+    assert!(
+        d[0].message.contains("PackedStructType"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn int_unsigned_and_packed_signed_struct_are_read_from_the_members() {
+    let h = run("expr_signed");
+    expect(&h, "o_uw", &[("u", 0xffff_ffff)], 0x0000_0000_ffff_ffff);
+    expect(&h, "o_iw", &[("i", 0xffff_ffff)], u64::MAX.into());
+    // `u > i`: both operands unsigned, 4294967295 > 1.
+    expect(&h, "o_ucmp", &[("u", 0xffff_ffff), ("i", 1)], 1);
+    expect(&h, "o_scmp", &[("i", 0xffff_ffff)], 0);
+    expect(&h, "o_scmp", &[("i", 2)], 1);
+    expect(&h, "o_sext", &[("ss", 0x80)], 0xff80);
+    expect(&h, "o_sext", &[("ss", 0x7f)], 0x007f);
+}
+
+#[test]
+fn a_widening_sign_change_without_conversion_kind_is_eqv0118() {
+    let aug = Aug {
+        signs: true,
+        kinds: false,
+        ..Aug::default()
+    };
+    let h = run_with("expr_sign", &aug);
+    for out in ["o_mix", "o_cast"] {
+        assert!(is(h.err(out), &EQV0118), "{out}: {:?}", h.err(out));
+    }
+    // Same sign, or no widening: the kind is not needed.
+    h.sig("o_zext");
+    h.sig("o_sadd");
+    h.sig("o_ult");
+}
+
+#[test]
+fn a_wire_that_may_be_x_refuses_two_state_conversion_in_either_order() {
+    let h = run("expr_taint");
+    for out in ["y1", "y2"] {
+        let d = h.err(out);
+        assert!(is(d, &EQV0114), "{out}: {d:?}");
+    }
+}
+
+#[test]
+fn bit_count_of_a_value_that_may_be_x_is_eqv0120() {
+    let h = run("expr_taint");
+    assert!(is(h.err("c1"), &EQV0120));
+    expect(&h, "c2", &[("a", 0b0110_1000)], 3);
+}
+
+#[test]
+fn two_state_selects_read_zero_outside() {
+    let h = run("expr_taint");
+    let bv = 0b1010_0101u128;
+    for i in 0..16u128 {
+        expect(
+            &h,
+            "s_bit",
+            &[("bv", bv), ("i4", i)],
+            if i < 8 { bv >> i & 1 } else { 0 },
+        );
+    }
+    for i in 0..16u128 {
+        let want = if i < 8 { (bv >> i) & 0xf } else { 0 };
+        expect(&h, "s_part", &[("bv", bv), ("i4", i)], want);
+    }
+    // A negative offset reads the bits that lie inside: `bv[-2 +: 4]` is {bv[1:0], 2'b00}.
+    expect(&h, "s_neg", &[("bv", 0xff), ("ii", 0xffff_fffe)], 0b1100);
+    expect(&h, "s_neg", &[("bv", 0xff), ("ii", 0xffff_fffd)], 0b1000);
+    expect(&h, "s_neg", &[("bv", 0xff), ("ii", 0xffff_fffb)], 0);
+    expect(&h, "s_c", &[], 0);
+    expect(&h, "s_pc", &[("bv", 0xff)], 0b0011);
+    // The index of a two-state select must be provably defined.
+    assert!(is(h.err("s_xi"), &EQV0119), "{:?}", h.err("s_xi"));
+    // A four-state value still reads x outside.
+    assert_eq!(h.eval("l_bit", &[("lv", 0xff), ("i4", 9)]), None);
+    expect(&h, "l_bit", &[("lv", 0b100), ("i4", 2)], 1);
+}
+
+#[test]
+fn a_dynamic_offset_constant_that_does_not_fit_is_eqv0135() {
+    let h = run("expr_taint");
+    let d = h.err("h_bit");
+    assert!(is(d, &EQV0135), "{d:?}");
+    assert!(!is(d, &EQV0111));
+}
+
+fn assignment_of<'a>(v: &'a mut J, lhs: &str) -> Option<&'a mut J> {
+    match v {
+        J::Object(o) => {
+            if o.get("kind") == Some(&J::from("ContinuousAssign")) {
+                let a = o.get_mut("assignment")?;
+                let name = a["left"]["symbol"].as_str().unwrap_or("").to_owned();
+                return name.ends_with(&format!(" {lhs}")).then_some(a);
+            }
+            o.values_mut().find_map(|x| assignment_of(x, lhs))
+        }
+        J::Array(a) => a.iter_mut().find_map(|x| assignment_of(x, lhs)),
+        _ => None,
+    }
+}
+
+fn nested_not(levels: usize) -> Vec<u8> {
+    let mut v: J = serde_json::from_slice(&augmented("expr_ops", &Aug::full())).unwrap();
+    let a = assignment_of(&mut v, "o_not").unwrap();
+    let base = a["right"].clone();
+    let mut cur = base.clone();
+    for _ in 1..levels {
+        let mut next = base.clone();
+        next["operand"] = cur;
+        cur = next;
+    }
+    a["right"] = cur;
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[test]
+fn the_depth_cap_fits_the_default_test_stack_and_has_its_own_code() {
+    // A test thread has 2 MiB; the cap is met just below and above.
+    let h = run_bytes("expr_ops", &nested_not(510));
+    assert!(h.results.iter().any(|(n, r)| n == "o_not" && r.is_ok()));
+    let h = run_bytes("expr_ops", &nested_not(520));
+    let d = h.err("o_not");
+    assert!(is(d, &EQV0125), "{d:?}");
+    assert!(!is(d, &EQV0101));
+}
+
+#[test]
+fn a_broken_sizing_invariant_is_eqv0139() {
+    let mut v: J = serde_json::from_slice(&augmented("expr_ops", &Aug::full())).unwrap();
+    let a = assignment_of(&mut v, "o_add").unwrap();
+    let elem = a["right"]["type"]["elementType"].clone();
+    a["right"]["type"] = serde_json::json!({
+        "name": "", "kind": "PackedArrayType", "elementType": elem, "range": "[3:0]"
+    });
+    let h = run_bytes("expr_ops", &serde_json::to_vec(&v).unwrap());
+    let d = h.err("o_add");
+    assert!(is(d, &EQV0139), "{d:?}");
+    assert!(!is(d, &EQV0101));
 }

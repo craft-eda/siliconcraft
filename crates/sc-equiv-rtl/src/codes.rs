@@ -32,8 +32,14 @@ pub const EQV0114: Code = Code::error("EQV0114");
 pub const EQV0115: Code = Code::error("EQV0115");
 /// Unknown module that the Liberty input does not hold.
 pub const EQV0116: Code = Code::error("EQV0116");
-/// Predefined integer type read with its default sign.
-pub const EQV0117: Code = Code::note("EQV0117");
+/// The sign of a type is missing from the AST JSON.
+pub const EQV0117: Code = Code::error("EQV0117");
+/// Conversion kind missing from the AST JSON.
+pub const EQV0118: Code = Code::error("EQV0118");
+/// Select of a two-state value with an index that may be x.
+pub const EQV0119: Code = Code::error("EQV0119");
+/// Bit-count function of a value that may be x.
+pub const EQV0120: Code = Code::error("EQV0120");
 /// Event list not in a supported form.
 pub const EQV0121: Code = Code::error("EQV0121");
 /// Inferred latch.
@@ -42,6 +48,8 @@ pub const EQV0122: Code = Code::error("EQV0122");
 pub const EQV0123: Code = Code::error("EQV0123");
 /// Function or task with side effects.
 pub const EQV0124: Code = Code::error("EQV0124");
+/// Expression or type nests too deeply.
+pub const EQV0125: Code = Code::error("EQV0125");
 /// Reset branch with a partial or non-constant assignment.
 pub const EQV0126: Code = Code::error("EQV0126");
 /// Loop above the unroll cap.
@@ -60,12 +68,16 @@ pub const EQV0132: Code = Code::error("EQV0132");
 pub const EQV0133: Code = Code::error("EQV0133");
 /// Three-state form outside the mapped forms.
 pub const EQV0134: Code = Code::error("EQV0134");
+/// A size is above the caps of the mapping.
+pub const EQV0135: Code = Code::error("EQV0135");
 /// System task call ignored.
 pub const EQV0136: Code = Code::note("EQV0136");
 /// Static subroutine variable with an initialiser.
 pub const EQV0137: Code = Code::error("EQV0137");
 /// Procedural assignment of z to a variable.
 pub const EQV0138: Code = Code::error("EQV0138");
+/// Sizing invariant of slang violated.
+pub const EQV0139: Code = Code::error("EQV0139");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -209,14 +221,43 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0117,
-        summary: "predefined integer type read with its default sign",
-        explanation: "The slang AST JSON does not say whether a predefined integer type \
-                      (byte, shortint, int, longint, integer, time) was declared with \
-                      `signed` or `unsigned`. The mapping reads the default of IEEE \
-                      1800-2023 6.11.3 (p. 110): signed, except time. A signal declared \
-                      `int unsigned` is therefore read as signed until the serializer \
-                      writes the sign. The note names the first position. Severity: \
-                      note.",
+        summary: "sign of a type missing from the AST JSON",
+        explanation: "The slang AST JSON has a predefined integer type (byte, shortint, \
+                      int, longint, integer, time), a packed struct or a packed union \
+                      without the member `isSigned`, so the mapping cannot tell a signed \
+                      type from an unsigned one. It refuses the type instead of using a \
+                      default sign. The serializer of the pinned worker writes the \
+                      member; run the check with that worker. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0118,
+        summary: "conversion kind missing from the AST JSON",
+        explanation: "A conversion of the slang AST JSON widens a value and its operand \
+                      and target differ in sign, but the node has no member \
+                      `conversionKind`. The extension is by the sign of the target for a \
+                      propagated conversion and by the sign of the operand for an \
+                      implicit conversion or a cast (IEEE 1800-2023 11.8.2 and 11.8.3, \
+                      p. 303), so the mapping cannot choose. Run the check with the \
+                      pinned worker, which writes the member. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0119,
+        summary: "select of a two-state value with an index that may be x",
+        explanation: "A bit or part of a two-state value is selected with an index that \
+                      the mapping cannot show to be free of x. IEEE 1800-2023 11.5.1 (p. \
+                      295) gives 0 for a two-state value when the index is out of range \
+                      or x, and the model has no operator that turns an x into 0. Make \
+                      the index two-state and defined. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0120,
+        summary: "bit-count function of a value that may be x",
+        explanation: "$countones, $onehot or $onehot0 is applied to a value that the \
+                      mapping cannot show to be free of x. IEEE 1800-2023 20.9 (p. 634) \
+                      counts the bits that are 1 and ignores x and z, and the model has \
+                      no operator that skips an x, so any other result would be more \
+                      permissive than the standard. Make the operand defined. Severity: \
+                      error.",
     },
     CodeInfo {
         code: EQV0121,
@@ -248,6 +289,14 @@ pub const CODES: &[CodeInfo] = &[
                       mapping does not model: it writes a variable outside its own scope \
                       other than the documented static-variable rule, or it blocks. \
                       Rewrite it as a pure function. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0125,
+        summary: "expression or type nests too deeply",
+        explanation: "An expression of the golden design nests deeper than the 512 \
+                      levels that the mapping follows on a stack of 2 MiB, or a type is \
+                      made of more than 64 levels of aliases, element types and members. \
+                      Split the expression with intermediate signals. Severity: error.",
     },
     CodeInfo {
         code: EQV0126,
@@ -311,6 +360,15 @@ pub const CODES: &[CodeInfo] = &[
                       a bufif style driver. Severity: error.",
     },
     CodeInfo {
+        code: EQV0135,
+        summary: "a size is above the caps of the mapping",
+        explanation: "A vector, part select, replication, packed struct, dynamic select \
+                      offset, or the count of signals of a module is above the cap of \
+                      the mapping: 1048576 bits for a vector, 2^32 signals, and an \
+                      offset constant that does not fit the width of the offset \
+                      arithmetic. Reduce the size or the bounds. Severity: error.",
+    },
+    CodeInfo {
         code: EQV0136,
         summary: "system task call ignored",
         explanation: "The design calls a system task such as $display or $finish. The \
@@ -330,5 +388,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A procedural block assigns z to a variable that is not a \
                       three-state net. The model has no z rail for variables. Drive a \
                       net with a continuous assignment instead. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0139,
+        summary: "sizing invariant of slang violated",
+        explanation: "A node of the slang AST JSON breaks a sizing rule that slang \
+                      guarantees, for example an operand with another width than the \
+                      context-determined type of its operator (IEEE 1800-2023 11.8.2, p. \
+                      302), or a field outside its aggregate. The file is damaged, comes \
+                      from another slang, or the mapping reads the node wrongly. This is \
+                      a bug or a damaged input, never a property of a legal design. \
+                      Severity: error.",
     },
 ];

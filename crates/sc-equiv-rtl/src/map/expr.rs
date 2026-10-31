@@ -10,16 +10,21 @@
 //! - A conversion that widens is an extension. Its sign follows 11.8.2 (p. 303) when slang made
 //!   it while propagating a type into an operand (sign-extended only if the propagated type is
 //!   signed), and 11.8.3 and 6.24.1 (pp. 303 and 139) for an assignment or a cast (sign-extended
-//!   if the operand is signed). The JSON does not carry `ConversionKind`; the kinds differ only in
-//!   one case (the operand and the target differ in sign), and there the source range tells them
-//!   apart: slang gives an implicit or propagated conversion the range of its operand, a cast the
-//!   range of the cast.
+//!   if the operand is signed). The kind is the member `conversionKind`; when the operand and the
+//!   target differ in sign and the member is missing the conversion is refused (`EQV0118`). The
+//!   sign of a predefined integer type or a packed aggregate is the member `isSigned`; a missing
+//!   member is `EQV0117`.
 //! - A constant is read from the form slang prints (`constant.rs`). x and z bits are kept: an x
 //!   is a don't care of the gold side, and a z is refused by the model (`EQV0311`) as soon as an
 //!   operator reads it, so the mapping never turns a z into an x.
 //! - A conversion from a four-state to a two-state type turns x and z into 0 (6.11.2, p. 110).
-//!   A constant is converted exactly; another value only if its cone cannot hold an x
-//!   (`EQV0114` otherwise), because the model has no operator that turns an x into 0.
+//!   A constant is converted exactly; another value only if it is provably free of x
+//!   (`EQV0114` otherwise), because the model has no operator that turns an x into 0. A signal
+//!   is provably free of x only if it is the result of nodes of defined operands or the caller
+//!   marked it with [`ExprCtx::mark_defined`]; everything else may be x.
+//! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
+//!   needs a defined index (`EQV0119`), and the bit-count functions need a defined operand
+//!   (`EQV0120`, 20.9 p. 634).
 //! - A `?:` whose condition is a known constant maps the live arm only (11.4.11, p. 285), so a
 //!   dead arm that reads its own target is no loop.
 //!
@@ -27,7 +32,7 @@
 //! `w` bits is `O(w)` nodes (a balanced adder tree with `O(w log w)` result bits), `$onehot` and
 //! `$onehot0` `O(w)`. A dynamic select with a non-trivial offset adds an add and a multiply of
 //! `O(max(index width, 24))` bits. The recursion depth is the nesting of the expression, capped
-//! by [`MAX_EXPR_DEPTH`]; run it on a thread with a stack of at least 64 MiB.
+//! by [`MAX_EXPR_DEPTH`] (512 levels), which fits a stack of 2 MiB (a test checks it).
 
 use std::collections::BTreeMap;
 
@@ -38,7 +43,10 @@ use sc_equiv_model::ir::{
 };
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0111, EQV0114, EQV0117};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
+    EQV0139,
+};
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
 
@@ -93,7 +101,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("BinaryOperator", "shift left"; "LogicalShiftLeft", "ArithmeticShiftLeft");
     Supported("BinaryOperator", "logical shift right"; "LogicalShiftRight");
     Supported("BinaryOperator", "arithmetic shift right, logical if the type is unsigned"; "ArithmeticShiftRight");
-    Supported("ConversionKind", "read by the source ranges: the JSON does not carry the kind"; "Implicit", "Propagated", "Explicit");
+    Supported("ConversionKind", "read from conversionKind; a widening that changes the sign needs it"; "Implicit", "Propagated", "Explicit");
     Supported("RangeSelectionKind", "a constant part select"; "Simple");
     Supported("RangeSelectionKind", "an indexed part select, base and width"; "IndexedUp", "IndexedDown");
     Supported("SystemSubroutine", "number of 1 bits, an x bit gives x"; "$countones");
@@ -108,7 +116,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
 };
 
 /// The deepest expression nesting [`map_expr`] follows.
-pub const MAX_EXPR_DEPTH: u32 = 4096;
+pub const MAX_EXPR_DEPTH: u32 = 512;
 
 /// The deepest chain of type references (alias, enum base, element type) followed.
 const MAX_TYPE_DEPTH: u32 = 64;
@@ -140,6 +148,28 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
             "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
             n.context, n.kind
         ),
+    ))
+}
+
+fn too_deep(what: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0125,
+        format!("{what} nests too deeply for the mapping"),
+    ))
+}
+
+fn too_big(what: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0135,
+        format!("{what} is above the size caps of the mapping"),
+    ))
+}
+
+/// A sizing invariant of slang that does not hold (`EQV0139`).
+fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0139,
+        format!("node `{}::{}`: {why}", n.context, n.kind),
     ))
 }
 
@@ -223,41 +253,33 @@ pub struct ExprCtx<'a> {
     /// it is read by its value.
     pub symbols: BTreeMap<NodeId, SigId>,
     types: BTreeMap<NodeId, TypeInfo>,
-    maybe_x: Vec<bool>,
-    notes: Vec<Diagnostic>,
-    sign_note: bool,
+    defined: Vec<bool>,
     depth: u32,
 }
 
 impl<'a> ExprCtx<'a> {
-    /// A context for `module`. The signals the module already has are taken as never x; mark
-    /// the ones that can be (a register without an initial value) with [`ExprCtx::mark_maybe_x`].
+    /// A context for `module`. Every signal the module already has, and every signal made by
+    /// [`ExprCtx::new_sig`], may be x until the caller proves otherwise with
+    /// [`ExprCtx::mark_defined`]; the result of a node is defined only if its operands are.
     #[must_use]
     pub fn new(ast: &'a Ast, module: Module) -> ExprCtx<'a> {
-        let maybe_x = vec![false; module.sigs.len()];
+        let defined = vec![false; module.sigs.len()];
         ExprCtx {
             ast,
             module,
             symbols: BTreeMap::new(),
             types: BTreeMap::new(),
-            maybe_x,
-            notes: Vec::new(),
-            sign_note: false,
+            defined,
             depth: 0,
         }
     }
 
-    /// Marks `sig` as possibly x, so that a two-state conversion of a value built from it is
-    /// refused (`EQV0114`).
-    pub fn mark_maybe_x(&mut self, sig: SigId) {
-        if let Some(slot) = self.maybe_x.get_mut(sig.index()) {
-            *slot = true;
-        }
-    }
-
-    /// The notes raised so far, and clears them.
-    pub fn take_notes(&mut self) -> Vec<Diagnostic> {
-        std::mem::take(&mut self.notes)
+    /// Marks `sig` as provably free of x and z: an input port of the top module, or a signal
+    /// whose every driver the caller has built from defined values. Everything else may be x,
+    /// so a two-state conversion, a select of a two-state value with it as index and a bit-count
+    /// function of it are refused (`EQV0114`, `EQV0119`, `EQV0120`).
+    pub fn mark_defined(&mut self, sig: SigId) {
+        self.set_defined(sig, true);
     }
 
     /// The width of a signal.
@@ -270,22 +292,33 @@ impl<'a> ExprCtx<'a> {
     ///
     /// # Errors
     ///
-    /// `EQV0111` if `width` is 0 or above the cap of the mapping.
+    /// `EQV0135` if `width` is above the cap of the mapping or the module has 2^32 signals,
+    /// `EQV0139` if `width` is 0. The signal is not provably defined: see
+    /// [`ExprCtx::mark_defined`].
     pub fn new_sig(&mut self, width: u32) -> R<SigId> {
-        if width == 0 || width > MAX_WIDTH {
-            return Err(not_representable(&format!("a vector of {width} bits")));
+        if width == 0 {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                "a signal of 0 bits was requested",
+            )));
+        }
+        if width > MAX_WIDTH {
+            return Err(too_big(&format!("a vector of {width} bits")));
         }
         let id = SigId(
             u32::try_from(self.module.sigs.len())
-                .map_err(|_| not_representable("a module with more than 2^32 signals"))?,
+                .map_err(|_| too_big("a module with more than 2^32 signals"))?,
         );
         self.module.sigs.push(Sig { width, name: None });
-        self.maybe_x.push(false);
+        self.defined.push(false);
         Ok(id)
     }
 
-    fn tainted(&self, s: SigId) -> bool {
-        self.maybe_x.get(s.index()).copied().unwrap_or(true)
+    /// Whether `s` is provably free of x (and z): it is the result of a node of this context
+    /// whose operands are, or a signal the caller marked with [`ExprCtx::mark_defined`].
+    #[must_use]
+    pub fn is_defined(&self, s: SigId) -> bool {
+        self.defined.get(s.index()).copied().unwrap_or(false)
     }
 
     /// A node `op(args)` with a new result signal of `width` bits.
@@ -293,13 +326,11 @@ impl<'a> ExprCtx<'a> {
         let out = self.new_sig(width)?;
         let creates_x = match &op {
             Op::Const(b) => b.bits().iter().any(|x| matches!(x, Bit4::X | Bit4::Z)),
-            Op::Div { .. } | Op::Mod { .. } | Op::DynSlice { .. } => true,
+            Op::Div { .. } | Op::Mod { .. } | Op::DynSlice { .. } | Op::Free => true,
             _ => false,
         };
-        let taint = creates_x || args.iter().any(|a| self.tainted(*a));
-        if let Some(slot) = self.maybe_x.get_mut(out.index()) {
-            *slot = taint;
-        }
+        let defined = !creates_x && args.iter().all(|a| self.is_defined(*a));
+        self.set_defined(out, defined);
         self.module.nodes.push(ModelNode {
             op,
             args: args.to_vec(),
@@ -308,12 +339,31 @@ impl<'a> ExprCtx<'a> {
         Ok(out)
     }
 
+    fn set_defined(&mut self, s: SigId, defined: bool) {
+        if let Some(slot) = self.defined.get_mut(s.index()) {
+            *slot = defined;
+        }
+    }
+
     fn constant(&mut self, bits: Bits4) -> R<SigId> {
         let w = bits.width();
         self.emit(Op::Const(bits), &[], w)
     }
 
+    /// A constant of `width` bits for a signed `value`.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0135` if `value` does not fit `width` bits as a signed number.
     fn constant_i(&mut self, value: i128, width: u32) -> R<SigId> {
+        if width < 127 {
+            let limit = 1i128 << (width - 1);
+            if value < -limit || value >= limit {
+                return Err(too_big(&format!(
+                    "the offset constant {value} for arithmetic of {width} bits"
+                )));
+            }
+        }
         let bits = (0..width)
             .map(|i| {
                 if value >> i.min(127) & 1 == 1 {
@@ -341,7 +391,7 @@ impl<'a> ExprCtx<'a> {
         if got == width {
             Ok(s)
         } else {
-            Err(unsupported(
+            Err(invariant(
                 n,
                 &format!("{what} has {got} bits, but its type has {width}"),
             ))
@@ -376,7 +426,7 @@ impl<'a> ExprCtx<'a> {
             return Ok(*t);
         }
         if depth > MAX_TYPE_DEPTH {
-            return Err(not_representable("a type nested too deeply"));
+            return Err(too_deep("a type"));
         }
         let ast = self.ast;
         let n = ast.node(id).map_err(one)?;
@@ -389,21 +439,16 @@ impl<'a> ExprCtx<'a> {
                 TypeInfo::vector(1, signed, n.name != "bit")
             }
             "PredefinedIntegerType" => {
-                let (width, signed, four) = match n.name.as_str() {
-                    "byte" => (8, true, false),
-                    "shortint" => (16, true, false),
-                    "int" => (32, true, false),
-                    "longint" => (64, true, false),
-                    "integer" => (32, true, true),
-                    "time" => (64, false, true),
+                let (width, four) = match n.name.as_str() {
+                    "byte" => (8, false),
+                    "shortint" => (16, false),
+                    "int" => (32, false),
+                    "longint" => (64, false),
+                    "integer" => (32, true),
+                    "time" => (64, true),
                     other => return Err(not_representable(other)),
                 };
-                let signed = if let Some(Value::Bool(b)) = n.get("isSigned") {
-                    *b
-                } else {
-                    self.note_default_sign(&n.name, signed);
-                    signed
-                };
+                let signed = type_sign(n)?;
                 TypeInfo::vector(width, signed, four)
             }
             "PackedArrayType" => {
@@ -417,7 +462,7 @@ impl<'a> ExprCtx<'a> {
                     .checked_mul(u128::from(elem.width))
                     .and_then(|t| u32::try_from(t).ok())
                     .filter(|t| *t <= MAX_WIDTH)
-                    .ok_or_else(|| not_representable("a packed array above the width cap"))?;
+                    .ok_or_else(|| too_big("a packed array"))?;
                 TypeInfo {
                     width: total,
                     signed: elem.signed,
@@ -476,29 +521,14 @@ impl<'a> ExprCtx<'a> {
                     width
                         .checked_add(t.width)
                         .filter(|w| *w <= MAX_WIDTH)
-                        .ok_or_else(|| not_representable("a packed struct above the width cap"))?
+                        .ok_or_else(|| too_big("a packed struct"))?
                 };
             }
         }
         if width == 0 {
             return Err(malformed(n, "members"));
         }
-        // The serializer does not write the sign of a packed aggregate; IEEE 1800-2023 7.2.1
-        // and 7.3.1 make it unsigned unless declared otherwise.
-        Ok(TypeInfo::vector(width, false, four))
-    }
-
-    fn note_default_sign(&mut self, name: &str, signed: bool) {
-        if !self.sign_note {
-            self.sign_note = true;
-            self.notes.push(Diagnostic::new(
-                EQV0117,
-                format!(
-                    "the type `{name}` is read as {} (IEEE 1800-2023 6.11.3, p. 110); the AST JSON does not say if it was declared `signed` or `unsigned`",
-                    if signed { "signed" } else { "unsigned" }
-                ),
-            ));
-        }
+        Ok(TypeInfo::vector(width, type_sign(n)?, four))
     }
 
     // ---- constants ----
@@ -572,6 +602,20 @@ enum Named {
 }
 
 /// `[left:right]` as two integers.
+/// The sign of a predefined integer type, a packed struct or a packed union, from `isSigned`.
+fn type_sign(n: &Node) -> R<bool> {
+    match n.get("isSigned") {
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => Err(one(Diagnostic::new(
+            EQV0117,
+            format!(
+                "the type `{}` ({}) has no `isSigned` member, so its sign is unknown",
+                n.name, n.kind
+            ),
+        ))),
+    }
+}
+
 fn parse_range(s: &str) -> Option<(i64, i64)> {
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
     let (l, r) = inner.split_once(':')?;
@@ -614,7 +658,7 @@ fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
 /// of a value that may be x, and `EQV0104` or `EQV0105` for a damaged file.
 pub fn map_expr(ctx: &mut ExprCtx<'_>, e: &Node) -> Result<SigId, Vec<Diagnostic>> {
     if ctx.depth >= MAX_EXPR_DEPTH {
-        return Err(unsupported(e, "the expression nests too deeply"));
+        return Err(too_deep("the expression"));
     }
     ctx.depth += 1;
     let r = dispatch(ctx, e);
@@ -738,7 +782,7 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     };
     let (wl, wr) = (ctx.width(l), ctx.width(r));
     if equal_operands && wl != wr {
-        return Err(unsupported(
+        return Err(invariant(
             e,
             &format!("the operands have {wl} and {wr} bits, but slang gives them one size"),
         ));
@@ -781,7 +825,7 @@ fn wildcard(
     };
     let l = map_expr(ctx, ln)?;
     if ctx.width(l) != pattern.width() {
-        return Err(unsupported(
+        return Err(invariant(
             e,
             "the operand and the pattern of a wildcard comparison differ in size",
         ));
@@ -911,7 +955,7 @@ fn replicate(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Option<SigId>> {
         .width(inner)
         .checked_mul(count)
         .filter(|w| *w <= MAX_WIDTH)
-        .ok_or_else(|| not_representable("a replication above the width cap"))?;
+        .ok_or_else(|| too_big("a replication"))?;
     let out = ctx.emit(Op::Repl(count), &[inner], width)?;
     let ty = ctx.type_of(e)?;
     Ok(Some(ctx.expect_width(
@@ -922,31 +966,39 @@ fn replicate(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Option<SigId>> {
     )?))
 }
 
-/// The bits `[lo, lo + width)` of `v` (of `total` bits), x where the part is outside the value
-/// (IEEE 1800-2023 11.5.1, p. 295).
-fn const_part(ctx: &mut ExprCtx<'_>, v: SigId, total: u32, lo: i128, width: u32) -> R<SigId> {
+/// The bits `[lo, lo + width)` of `v` (of `total` bits); where the part is outside the value
+/// they are `fill`: x for a four-state value, 0 for a two-state one (IEEE 1800-2023 11.5.1,
+/// p. 295).
+fn const_part(
+    ctx: &mut ExprCtx<'_>,
+    v: SigId,
+    total: u32,
+    lo: i128,
+    width: u32,
+    fill: Bit4,
+) -> R<SigId> {
     let hi = lo + i128::from(width);
     let in_lo = lo.max(0);
     let in_hi = hi.min(i128::from(total));
     if in_hi <= in_lo {
-        return ctx.constant(Bits4::repeat(Bit4::X, width));
+        return ctx.constant(Bits4::repeat(fill, width));
     }
     let slice = if in_lo == 0 && in_hi == i128::from(total) {
         v
     } else {
-        let w = u32::try_from(in_hi - in_lo).map_err(|_| not_representable("a wide part"))?;
-        let l = u32::try_from(in_lo).map_err(|_| not_representable("a wide part"))?;
+        let w = u32::try_from(in_hi - in_lo).map_err(|_| too_big("a part select"))?;
+        let l = u32::try_from(in_lo).map_err(|_| too_big("a part select"))?;
         ctx.emit(Op::Slice { lo: l, width: w }, &[v], w)?
     };
     let mut parts = Vec::new();
-    let above = u32::try_from(hi - in_hi).map_err(|_| not_representable("a wide part"))?;
+    let above = u32::try_from(hi - in_hi).map_err(|_| too_big("a part select"))?;
     if above > 0 {
-        parts.push(ctx.constant(Bits4::repeat(Bit4::X, above))?);
+        parts.push(ctx.constant(Bits4::repeat(fill, above))?);
     }
     parts.push(slice);
-    let below = u32::try_from(in_lo - lo).map_err(|_| not_representable("a wide part"))?;
+    let below = u32::try_from(in_lo - lo).map_err(|_| too_big("a part select"))?;
     if below > 0 {
-        parts.push(ctx.constant(Bits4::repeat(Bit4::X, below))?);
+        parts.push(ctx.constant(Bits4::repeat(fill, below))?);
     }
     if let [only] = parts.as_slice() {
         Ok(*only)
@@ -955,13 +1007,27 @@ fn const_part(ctx: &mut ExprCtx<'_>, v: SigId, total: u32, lo: i128, width: u32)
     }
 }
 
-/// A part of `v` from a dynamic offset `s * index + c` in elements of `elem` bits: the lowest bit
-/// is `(s * index + c) * elem`, `s` is 1 or -1. The offset is computed wide enough that a
+/// What a dynamic part select reads from.
+struct Source {
+    v: SigId,
+    total: u32,
+    /// Whether the value is a four-state one (an outside read is x) or two-state (0).
+    four_state: bool,
+}
+
+/// A part of `src` from a dynamic offset `s * index + c` in elements of `elem` bits: the lowest
+/// bit is `(s * index + c) * elem`, `s` is 1 or -1. The offset is computed wide enough that a
 /// negative one, read as unsigned, lies beyond the value, so a dynamic slice reads x for it.
+///
+/// A two-state value reads 0 outside (IEEE 1800-2023 11.5.1, p. 295), which the model's dynamic
+/// slice cannot give, so the value is padded with zeros by `width - 1` bits below and `width`
+/// bits above and a guard `offset <= total` selects the slice or 0. The index must then be
+/// provably defined (`EQV0119`). Cost: a copy of the value, `O(total + width)` bits.
 #[allow(clippy::too_many_arguments, reason = "one formula")]
 fn dynamic_part(
     ctx: &mut ExprCtx<'_>,
-    v: SigId,
+    e: &Node,
+    src: &Source,
     index: SigId,
     index_signed: bool,
     ascending: bool,
@@ -969,10 +1035,20 @@ fn dynamic_part(
     elem: u32,
     width: u32,
 ) -> R<SigId> {
+    let two_state = !src.four_state;
+    if two_state && !ctx.is_defined(index) {
+        return Err(one(Diagnostic::new(
+            EQV0119,
+            format!(
+                "a two-state value is selected with an index that may be x at {}",
+                where_is(e)
+            ),
+        )));
+    }
     let wi = ctx.width(index);
     let extra = if elem > 1 { ELEM_SLACK } else { 0 };
     let big = wi.max(24) + 1 + extra;
-    let lo = if !ascending && c == 0 && elem == 1 && !index_signed {
+    let lo = if !ascending && c == 0 && elem == 1 && !index_signed && !two_state {
         index
     } else {
         let ext = ctx.resize(index, big, index_signed)?;
@@ -992,14 +1068,52 @@ fn dynamic_part(
             off
         }
     };
-    ctx.emit(
+    if !two_state {
+        return ctx.emit(
+            Op::DynSlice {
+                width,
+                base: Base::Up,
+            },
+            &[src.v, lo],
+            width,
+        );
+    }
+    let pad = width - 1;
+    let mut parts = vec![ctx.constant(Bits4::repeat(Bit4::Zero, width))?, src.v];
+    if pad > 0 {
+        parts.push(ctx.constant(Bits4::repeat(Bit4::Zero, pad))?);
+    }
+    let padded_width = width + src.total + pad;
+    let padded = ctx.emit(Op::Concat, &parts, padded_width)?;
+    let lo2 = if pad > 0 {
+        let k = ctx.constant_i(i128::from(pad), big)?;
+        ctx.emit(Op::Add, &[lo, k], big)?
+    } else {
+        lo
+    };
+    let limit = ctx.constant_i(i128::from(pad) + i128::from(src.total), big)?;
+    let guard = ctx.emit(Op::Le { signed: false }, &[lo2, limit], 1)?;
+    let slice = ctx.emit(
         Op::DynSlice {
             width,
             base: Base::Up,
         },
-        &[v, lo],
+        &[padded, lo2],
         width,
-    )
+    )?;
+    let zero = ctx.constant(Bits4::repeat(Bit4::Zero, width))?;
+    let out = ctx.emit(
+        Op::Mux {
+            form: SelectForm::Cond,
+        },
+        &[guard, slice, zero],
+        width,
+    )?;
+    // In range the slice reads padded bits only: it is defined if the value is, and the guard
+    // is defined because the index is.
+    let defined = ctx.is_defined(src.v);
+    ctx.set_defined(out, defined);
+    Ok(out)
 }
 
 fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
@@ -1015,13 +1129,14 @@ fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let v = map_expr(ctx, value)?;
     let dim = vt.dim;
     let sel_ty = ctx.type_of(selector)?;
+    let fill = if vt.four_state { Bit4::X } else { Bit4::Zero };
     let out = if let Some(bits) = ctx.const_of(selector)? {
         match to_i64(&bits, sel_ty.signed) {
             Some(i) if dim.contains(i128::from(i)) => {
                 let lo = dim.position(i128::from(i)) * i128::from(dim.elem);
-                const_part(ctx, v, vt.width, lo, dim.elem)?
+                const_part(ctx, v, vt.width, lo, dim.elem, fill)?
             }
-            _ => ctx.constant(Bits4::repeat(Bit4::X, dim.elem))?,
+            _ => ctx.constant(Bits4::repeat(fill, dim.elem))?,
         }
     } else {
         let idx = map_expr(ctx, selector)?;
@@ -1031,9 +1146,15 @@ fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         } else {
             i128::from(dim.right)
         };
+        let src = Source {
+            v,
+            total: vt.width,
+            four_state: vt.four_state,
+        };
         dynamic_part(
             ctx,
-            v,
+            e,
+            &src,
             idx,
             sel_ty.signed,
             !dim.descending(),
@@ -1060,6 +1181,7 @@ fn range_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let v = map_expr(ctx, value)?;
     let dim = vt.dim;
     let elem = i128::from(dim.elem);
+    let fill = if vt.four_state { Bit4::X } else { Bit4::Zero };
     let out = if kind == "Simple" {
         let (Some(first), Some(second)) = (
             ctx.const_index(ln, "the bound of a part select")?,
@@ -1075,8 +1197,8 @@ fn range_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         let width = u32::try_from(n * elem.unsigned_abs())
             .ok()
             .filter(|w| *w <= MAX_WIDTH)
-            .ok_or_else(|| not_representable("a part select above the width cap"))?;
-        const_part(ctx, v, vt.width, pa.min(pb) * elem, width)?
+            .ok_or_else(|| too_big("a part select"))?;
+        const_part(ctx, v, vt.width, pa.min(pb) * elem, width, fill)?
     } else {
         let Some(count) = ctx.const_index(rn, "the width of an indexed part select")? else {
             return Err(unsupported(
@@ -1091,7 +1213,7 @@ fn range_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         let width = count
             .checked_mul(dim.elem)
             .filter(|x| *x <= MAX_WIDTH)
-            .ok_or_else(|| not_representable("a part select above the width cap"))?;
+            .ok_or_else(|| too_big("a part select"))?;
         let up = kind == "IndexedUp";
         let (ascending, w128, right) =
             (!dim.descending(), i128::from(count), i128::from(dim.right));
@@ -1107,17 +1229,32 @@ fn range_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         let idx_ty = ctx.type_of(ln)?;
         if let Some(bits) = ctx.const_of(ln)? {
             let Some(i) = to_i64(&bits, idx_ty.signed) else {
-                return ctx.constant(Bits4::repeat(Bit4::X, width));
+                return ctx.constant(Bits4::repeat(fill, width));
             };
             let first = if ascending {
                 c - i128::from(i)
             } else {
                 c + i128::from(i)
             };
-            const_part(ctx, v, vt.width, first * elem, width)?
+            const_part(ctx, v, vt.width, first * elem, width, fill)?
         } else {
             let idx = map_expr(ctx, ln)?;
-            dynamic_part(ctx, v, idx, idx_ty.signed, ascending, c, dim.elem, width)?
+            let src = Source {
+                v,
+                total: vt.width,
+                four_state: vt.four_state,
+            };
+            dynamic_part(
+                ctx,
+                e,
+                &src,
+                idx,
+                idx_ty.signed,
+                ascending,
+                c,
+                dim.elem,
+                width,
+            )?
         }
     };
     ctx.expect_width(e, out, ty.width, "the selected part")
@@ -1147,7 +1284,7 @@ fn member_access(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let vt = ctx.type_of(value)?;
     let v = map_expr(ctx, value)?;
     if u64::from(lo) + u64::from(ft.width) > u64::from(vt.width) {
-        return Err(unsupported(e, "the field lies outside the aggregate"));
+        return Err(invariant(e, "the field lies outside the aggregate"));
     }
     let out = if lo == 0 && ft.width == vt.width {
         v
@@ -1183,6 +1320,13 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let w = ctx.width(a);
     match name {
         "$signed" | "$unsigned" => ctx.expect_width(e, a, ty.width, "the argument"),
+        "$countones" | "$onehot0" | "$onehot" if !ctx.is_defined(a) => Err(one(Diagnostic::new(
+            EQV0120,
+            format!(
+                "`{name}` is applied to a value that may be x at {}",
+                where_is(e)
+            ),
+        ))),
         "$countones" => {
             let n = count_ones(ctx, a, w)?;
             let out = ctx.resize(n, ty.width, false)?;
@@ -1227,7 +1371,7 @@ fn count_ones(ctx: &mut ExprCtx<'_>, a: SigId, w: u32) -> R<SigId> {
     level
         .first()
         .map(|p| p.0)
-        .ok_or_else(|| not_representable("an empty vector"))
+        .ok_or_else(|| one(Diagnostic::new(EQV0139, "$countones of a vector of 0 bits")))
 }
 
 /// `$onehot0(a)` is `(a & (a - 1)) == 0`; `$onehot(a)` is that and `|a`. Any x bit of `a`
@@ -1258,8 +1402,16 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         let bits = parse_int(t, to.target()).map_err(one)?;
         return ctx.constant(bits);
     }
+    let kind = match e.get("conversionKind") {
+        Some(Value::Str(k)) => {
+            crate::check("ConversionKind", k).map_err(one)?;
+            Some(k.as_str())
+        }
+        None => None,
+        Some(_) => return Err(malformed(e, "conversionKind")),
+    };
     let s = map_expr(ctx, operand)?;
-    if from.four_state && !to.four_state && ctx.tainted(s) {
+    if from.four_state && !to.four_state && !ctx.is_defined(s) {
         return Err(one(Diagnostic::new(
             EQV0114,
             format!(
@@ -1272,23 +1424,21 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         let signed = if from.signed == to.signed {
             from.signed
         } else {
-            // The operand and the target differ in sign: a conversion that propagates a type into
-            // an operand has the range of the operand and is extended by the sign of the target
-            // (11.8.2, p. 303); a cast has a larger range and is extended by the sign of the
-            // operand (6.24.1, p. 139, 11.8.3, p. 303).
-            match (e.span, operand.span) {
-                (Some(a), Some(b)) => {
-                    if a == b {
-                        to.signed
-                    } else {
-                        from.signed
-                    }
-                }
-                _ => {
-                    return Err(unsupported(
-                        e,
-                        "the kind of the conversion cannot be told without source ranges",
-                    ));
+            // The operand and the target differ in sign. A conversion that propagates a type
+            // into an operand extends by the sign of the target (11.8.2, p. 303); an implicit
+            // conversion or a cast extends by the sign of the operand (11.8.3, p. 303; 6.24.1,
+            // p. 139). Without the kind the mapping does not guess.
+            match kind {
+                Some("Propagated") => to.signed,
+                Some(_) => from.signed,
+                None => {
+                    return Err(one(Diagnostic::new(
+                        EQV0118,
+                        format!(
+                            "a widening conversion at {} changes the sign and has no `conversionKind`",
+                            where_is(e)
+                        ),
+                    )));
                 }
             }
         };
