@@ -243,7 +243,7 @@ enum Problem {
 
 fn arity_of(op: &Op) -> Option<usize> {
     match op {
-        Op::Const(_) | Op::Free | Op::Tristate { .. } => Some(0),
+        Op::Const(_) | Op::Free | Op::Undriven | Op::Tristate { .. } => Some(0),
         Op::Not
         | Op::RedAnd
         | Op::RedOr
@@ -458,7 +458,7 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
             }
             result_is(&mut out, u64::from(aw[0]));
         }
-        Op::Free => {}
+        Op::Free | Op::Undriven => {}
     }
     out
 }
@@ -1286,7 +1286,7 @@ impl<'a> Bits<'a> {
         let args = &n.args;
         let total: u64 = args.iter().map(|a| u64::from(self.width(*a))).sum();
         match &n.op {
-            Op::Const(_) | Op::Free => {}
+            Op::Const(_) | Op::Free | Op::Undriven => {}
             Op::Not | Op::And | Op::Or | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
             Op::Add | Op::Sub | Op::Mul | Op::Neg => self.prefix(args, out),
             Op::Shl | Op::Shr | Op::AShr if args.len() == 2 => self.shift(&n.op, args, out),

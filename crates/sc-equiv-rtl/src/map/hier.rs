@@ -19,7 +19,7 @@
 //!   when the last driver of a symbol is mapped the pieces are joined by one concatenation node
 //!   whose result is the signal. A bit with two drivers is `EQV0112` (6.5, 10.3.2); a bit nobody
 //!   drives is x for a four-state variable, 0 for a two-state one (Table 6-7, p. 107; defined),
-//!   and for a net an `Op::Tristate` that is never enabled, so the comparison sees the missing
+//!   and for a net an `Op::Undriven` (value x, drive 0), so the comparison sees the missing
 //!   drive (6.6.1); a z that reaches logic is refused by the model.
 //! - A reference by hierarchical name (`g[2].w`, `blk.t`, 23.6) into a generate or block scope
 //!   of the same body is the signal of the symbol it names. A name that leads out of the body
@@ -439,13 +439,12 @@ impl<'a> BodyMap<'a> {
         Ok(!four)
     }
 
-    /// A net of `width` bits with no driver: `Op::Tristate` with the enable 0 and the value x.
+    /// A net of `width` bits with no driver: `Op::Undriven` (value x, known drive 0, not a z
+    /// source; IEEE 1364.1-2002 5.4).
     fn floating(&mut self, width: u32) -> R<SigId> {
-        let en = self.ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
-        let d = self.ctx.constant(Bits4::repeat(Bit4::X, width))?;
         let out = self.ctx.new_sig(width)?;
         self.ctx.module.nodes.push(ModelNode {
-            op: Op::Tristate { en, d },
+            op: Op::Undriven,
             args: Vec::new(),
             out,
         });

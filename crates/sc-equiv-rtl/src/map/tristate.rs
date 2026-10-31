@@ -33,7 +33,7 @@
 //! Costs, for `n` nodes of an assigned expression: the form walk visits each node of the
 //! conditional/concatenation/conversion skeleton once (`O(n)`), each driver adds a constant
 //! number of nodes, and a constant with `r` runs of z and non-z bits adds `r` nodes. The walk is
-//! recursive on the skeleton and capped at [`MAX_FORM_DEPTH`] (`EQV0125` beyond). The check of a
+//! recursive on the skeleton and capped at [`MAX_FORM_DEPTH`], the depth of the expressions (`EQV0125` beyond). The check of a
 //! procedural block is one iterative walk over its nodes.
 
 use sc_api::coverage::Construct;
@@ -43,7 +43,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Node as ModelNode, Op, SelectForm, SigId};
 use crate::ast::{Node, Value};
 use crate::codes::{EQV0125, EQV0134, EQV0138};
 use crate::map::constant::truth;
-use crate::map::expr::{ExprCtx, child, condition_of, list_of, map_expr};
+use crate::map::expr::{ExprCtx, MAX_EXPR_DEPTH, child, condition_of, list_of, map_expr};
 use crate::map::hier::{BodyMap, not_mapped};
 
 type R<T> = Result<T, Vec<Diagnostic>>;
@@ -55,7 +55,7 @@ pub const SUPPORTED: &[Construct] = &[];
 
 /// The deepest nesting of conditionals, concatenations and conversions that a driver form
 /// follows.
-pub const MAX_FORM_DEPTH: u32 = 256;
+pub const MAX_FORM_DEPTH: u32 = MAX_EXPR_DEPTH;
 
 /// Maps an `inout` port into `bm`. Not written yet: always `EQV0101`.
 ///
@@ -64,6 +64,29 @@ pub const MAX_FORM_DEPTH: u32 = 256;
 /// `EQV0101`, until the rules for bidirectional ports exist.
 pub fn map_inout_port(_bm: &mut BodyMap<'_>, port: &Node) -> Result<(), Vec<Diagnostic>> {
     Err(not_mapped(port, "an inout port"))
+}
+
+/// The constant value of `e` if it is a literal, a node slang folded, or a parameter. Any other
+/// node, among them a local or loop variable and a function argument, has none.
+fn const_z(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Option<Bits4>> {
+    if matches!(e.kind.as_str(), "NamedValue" | "HierarchicalValue") {
+        let ast = ctx.ast;
+        let Some(Value::Link(l)) = e.get("symbol") else {
+            return Ok(None);
+        };
+        // A symbol the reader refuses (a function argument) or that is not a parameter has no
+        // constant value: it is no z.
+        let is_parameter = ast
+            .target(l)
+            .ok()
+            .filter(|t| !ctx.symbols.contains_key(t))
+            .and_then(|t| ast.node(t).ok())
+            .is_some_and(|n| n.kind == "Parameter");
+        if !is_parameter {
+            return Ok(None);
+        }
+    }
+    ctx.const_of(e)
 }
 
 fn one(d: Diagnostic) -> Vec<Diagnostic> {
@@ -141,7 +164,7 @@ fn form<'n>(ctx: &mut ExprCtx<'n>, e: &'n Node, depth: u32) -> R<Form<'n>> {
             "a three-state driver form nests too deeply for the mapping",
         )));
     }
-    if let Some(bits) = ctx.const_of(e)? {
+    if let Some(bits) = const_z(ctx, e)? {
         return constant_form(ctx, e, &bits);
     }
     let ast = ctx.ast;
@@ -149,7 +172,7 @@ fn form<'n>(ctx: &mut ExprCtx<'n>, e: &'n Node, depth: u32) -> R<Form<'n>> {
         "ConditionalOp" => {
             let cond = condition_of(ast, e)?;
             let (left, right) = (child(ast, e, "left")?, child(ast, e, "right")?);
-            if let Some(bits) = ctx.const_of(cond)?
+            if let Some(bits) = const_z(ctx, cond)?
                 && let Some(t) = truth(&bits)
             {
                 return form(ctx, if t { left } else { right }, depth + 1);
@@ -387,7 +410,7 @@ fn carries_z(ctx: &mut ExprCtx<'_>, e: &Node, depth: u32) -> R<bool> {
             "a procedural value nests too deeply for the mapping",
         )));
     }
-    if let Some(bits) = ctx.const_of(e)? {
+    if let Some(bits) = const_z(ctx, e)? {
         return Ok(bits.bits().contains(&Bit4::Z));
     }
     let ast = ctx.ast;
@@ -395,7 +418,7 @@ fn carries_z(ctx: &mut ExprCtx<'_>, e: &Node, depth: u32) -> R<bool> {
         "ConditionalOp" => {
             let cond = condition_of(ast, e)?;
             let (left, right) = (child(ast, e, "left")?, child(ast, e, "right")?);
-            if let Some(bits) = ctx.const_of(cond)?
+            if let Some(bits) = const_z(ctx, cond)?
                 && let Some(t) = truth(&bits)
             {
                 return carries_z(ctx, if t { left } else { right }, depth + 1);

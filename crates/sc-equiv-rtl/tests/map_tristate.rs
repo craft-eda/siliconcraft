@@ -11,8 +11,11 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::aig::{Aig, Init, Trace, eval};
-use sc_equiv_model::ir::{Model, Module, Op};
+use std::collections::BTreeMap;
+
+use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding, XLit};
+use sc_equiv_model::ir::{Dir, Model, Module, Op};
 use sc_equiv_model::miter::{MiterSpec, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
@@ -313,11 +316,126 @@ fn two_plain_drivers_stay_eqv0112() {
 }
 
 #[test]
-fn data_from_an_undriven_net_through_a_port_is_eqv0311() {
-    // The corpus case `tristate_var_plain`: `q` copies the undriven wire `b` through an
-    // instance, and `q` is the data of a driver. The hierarchy mapping makes an undriven net a
-    // never enabled driver, so the model sees a net with a drive as the data of a driver.
+fn data_from_an_undriven_net_through_a_port_maps_and_compares() {
+    // The corpus case `tristate_var_plain` (f0.toml): `q` copies the undriven wire `b` through
+    // an instance and is the data of a driver. An undriven net reads x and is not a z source.
     let m = ok("tristate_var_plain");
-    let e = build(&m, &m, &none(), &Rules::exact()).unwrap_err();
-    assert!(e.iter().all(|d| d.code().as_str() == "EQV0311"), "{e:?}");
+    let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
+    let names = bads(&mm.model);
+    assert!(names.contains(&"bus[0].en".to_owned()), "{names:?}");
+    for set in [vec![], vec!["ea"], vec!["eb"], vec!["ea", "eb"]] {
+        assert!(fired(&mm.model, &set).is_empty(), "{set:?}");
+    }
+}
+
+#[test]
+fn undriven_bits_read_x_in_logic() {
+    // `wire [7:0] w; assign w[3:0] = a; assign y = w + 1;` maps: the upper bits of `w` are x, so
+    // are the bits of `y` that depend on them, and `y` has no drive of its own.
+    let m = ok("tristate_undriven");
+    let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
+    let names = bads(&mm.model);
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("y[") && n.ends_with(".en")),
+        "{names:?}"
+    );
+    assert!(names.contains(&"w[0].en".to_owned()), "{names:?}");
+    let top = top(&m);
+    let y = top
+        .ports
+        .iter()
+        .find(|p| p.name.pieces[0].prefix == "y")
+        .unwrap()
+        .sig;
+    let mut aig = AigBuilder::new();
+    let mut ins = BTreeMap::new();
+    for p in top.ports.iter().filter(|p| p.dir == Dir::In) {
+        let w = top.sigs[p.sig.index()].width;
+        ins.insert(
+            p.sig,
+            (0..w)
+                .map(|i| XLit::defined(aig.input(format!("{}[{i}]", p.name))))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let out = blast::comb(top, Encoding::Dual, &Rules::exact(), &mut aig, &ins, false).unwrap();
+    let bits = &out.sigs[&y];
+    // An x operand bit makes the whole sum x (IEEE 1800-2023 11.4.3).
+    let ff = sc_equiv_model::aig::Lit::FALSE;
+    assert!(bits.iter().all(|b| b.x != ff));
+    // The undriven bits of `w` are x for sure, the driven ones are not.
+    let w = top
+        .ports
+        .iter()
+        .find(|p| p.name.pieces[0].prefix == "w")
+        .unwrap()
+        .sig;
+    let wb = &out.sigs[&w];
+    assert!(
+        wb[4..]
+            .iter()
+            .all(|b| b.x == sc_equiv_model::aig::Lit::TRUE)
+    );
+    assert!(wb[..4].iter().all(|b| b.x == ff));
+}
+
+#[test]
+fn undriven_output_still_compares_the_enable() {
+    let m = ok("tristate_undriven");
+    let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
+    assert!(bads(&mm.model).contains(&"w[7].en".to_owned()));
+    assert!(fired(&mm.model, &[]).is_empty());
+}
+
+#[test]
+fn a_deep_plain_conditional_chain_still_maps() {
+    // 500 nested `?:` with no z in them: the driver walk passes them to the expression mapping.
+    fn chain(v: &mut J, depth: usize) {
+        match v {
+            J::Object(o) => {
+                if o.get("kind") == Some(&J::from("ContinuousAssign")) {
+                    let a = o.get_mut("assignment").unwrap();
+                    if a["right"]["kind"] == "ConditionalOp" {
+                        let mut base = a["right"].clone();
+                        let plain = base["left"].clone();
+                        base["right"] = plain;
+                        let mut cur = base.clone();
+                        for _ in 1..depth {
+                            let mut next = base.clone();
+                            next["left"] = cur;
+                            cur = next;
+                        }
+                        a["right"] = cur;
+                        return;
+                    }
+                }
+                o.values_mut().for_each(|x| chain(x, depth));
+            }
+            J::Array(a) => a.iter_mut().for_each(|x| chain(x, depth)),
+            _ => {}
+        }
+    }
+    let run = |depth: usize| {
+        let mut v: J = serde_json::from_slice(&bytes("tristate_basic")).unwrap();
+        chain(&mut v, depth);
+        let (ast, _) = read(&serde_json::to_vec(&v).unwrap()).unwrap();
+        sc_equiv_rtl::map::map(&ast, "tristate_basic", None, &Rules::exact())
+    };
+    let m = run(500).unwrap();
+    assert_eq!(tristates(&m), 0);
+    let d = run(530).unwrap_err();
+    assert_eq!(d[0].code().as_str(), "EQV0125", "{}", d[0].message);
+}
+
+#[test]
+fn a_local_variable_is_not_a_constant_for_the_procedural_check() {
+    // `tristate_local`: the right side names a variable of the block that is not a signal of the
+    // body; the check says "no z" and does not refuse with EQV0101.
+    let (ast, _) = read(&bytes("tristate_local")).unwrap();
+    let mut ctx = ExprCtx::new(&ast, empty());
+    for a in ast.nodes().iter().filter(|n| n.kind == "Assignment") {
+        refuse_assignment_z(&mut ctx, a).unwrap();
+    }
 }

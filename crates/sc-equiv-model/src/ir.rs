@@ -356,6 +356,13 @@ pub enum Op {
     /// drive it with different values. A driver that is not a three-state net (a plain driver)
     /// is refused with `EQV0333`.
     Resolve,
+    /// The bits of a net that nothing drives (IEEE 1364.1-2002 5.4): value x, a known drive
+    /// of 0, and not a z source. It has no operands; its width is the width of the result.
+    /// Its drive passes through copies like the drive of [`Op::Tristate`], so a port that is
+    /// or copies it still compares its enable, but logic, the data of a conditional or select
+    /// and a driver's enable and data read it as x, and in [`Op::Resolve`] it is a driver that
+    /// is never on.
+    Undriven,
     /// A fresh free value in every step (no operands). Used on the implementation side only.
     Free,
 }

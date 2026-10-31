@@ -247,7 +247,7 @@ impl OpClass {
             | Op::Le { .. }
             | Op::Gt { .. }
             | Op::Ge { .. } => OpClass::Arith,
-            Op::Tristate { .. } | Op::Resolve => OpClass::Tristate,
+            Op::Tristate { .. } | Op::Resolve | Op::Undriven => OpClass::Tristate,
             _ => OpClass::Logic,
         }
     }
@@ -386,6 +386,9 @@ fn comb_inner(
         zmap.insert(*s, z);
     }
     let mut umap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    // The bits that come from a three-state driver (not from a z constant): the data of a
+    // conditional, select or dynamic slice may not read them, as the drive would be lost.
+    let mut tmap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
     let mut drives: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
     let mut dividers = arith::DivCache::default();
     let mut done = 0usize;
@@ -399,7 +402,9 @@ fn comb_inner(
         let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();
         let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &umap, *a)).collect();
         check_x_z_use(i, n, &arg_z, &arg_u)?;
-        check_drive_use(i, n, &drives)?;
+        let arg_t: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &tmap, *a)).collect();
+        check_drive_use(i, n, &arg_t)?;
+        tmap.insert(n.out, taint(&n.op, &arg_t, width, |_| false, true));
         zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
         let u = taint(
             &n.op,
@@ -429,7 +434,7 @@ fn comb_inner(
                 bits
             }
         };
-        if !matches!(n.op, Op::Tristate { .. } | Op::Resolve)
+        if !matches!(n.op, Op::Tristate { .. } | Op::Resolve | Op::Undriven)
             && let Some(d) = drive_through(&n.op, &n.args, &values, &drives, width)
         {
             drives.insert(n.out, d);
@@ -597,7 +602,7 @@ pub(crate) fn taint(
 fn check_drive_use(
     node: usize,
     n: &crate::ir::Node,
-    drives: &BTreeMap<SigId, Vec<XLit>>,
+    from_driver: &[Vec<bool>],
 ) -> Result<(), Refusal> {
     let data: Vec<usize> = match &n.op {
         Op::Mux { .. } => vec![1, 2],
@@ -609,7 +614,10 @@ fn check_drive_use(
         _ => return Ok(()),
     };
     for k in data {
-        if n.args.get(k).is_some_and(|a| drives.contains_key(a)) {
+        if from_driver
+            .get(k)
+            .is_some_and(|bits| bits.iter().any(|b| *b))
+        {
             return Err(Refusal::ZOperand {
                 node,
                 op: op_name(&n.op),
@@ -715,6 +723,18 @@ fn blast_tristate(
             };
             Ok(tristate::driver(*en_bit, d_bits, enc, aig))
         }
+        Op::Undriven => {
+            // Value x, drive known 0: a driver that is never on, with an x value.
+            let off = XLit::defined(Lit::FALSE);
+            let x = vec![
+                XLit {
+                    v: Lit::FALSE,
+                    x: Lit::TRUE
+                };
+                width_of(m, n)
+            ];
+            Ok(tristate::driver(off, &x, enc, aig))
+        }
         Op::Resolve => {
             let mut ds: Vec<&[XLit]> = Vec::with_capacity(n.args.len());
             for (k, a) in n.args.iter().enumerate() {
@@ -730,4 +750,8 @@ fn blast_tristate(
             format!("the tristate blaster does not handle {other:?}"),
         )),
     }
+}
+
+fn width_of(m: &Module, n: &crate::ir::Node) -> usize {
+    m.sigs.get(n.out.index()).map_or(0, |s| s.width as usize)
 }

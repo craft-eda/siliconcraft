@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::ir::{Bit4, Bits4, Dir, InstTarget, Model, Module, Op, RegName};
+use sc_equiv_model::ir::{Bits4, Dir, InstTarget, Model, Module, Op, RegName};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146};
@@ -308,21 +308,14 @@ fn body_members(v: &mut J) -> &mut Vec<J> {
 }
 
 #[test]
-fn a_net_nobody_drives_is_a_never_enabled_tristate() {
+fn a_net_nobody_drives_is_undriven() {
     let m = ok("hier_undriven");
     let t = top(&m);
     let y = port(t, "y").sig;
     let args = driver_args(t, y);
     let hi = t.nodes.iter().find(|n| n.out == args[0]).unwrap();
-    let Op::Tristate { en, d } = &hi.op else {
-        panic!("{:?}", hi.op)
-    };
-    let konst = |s| match &t.nodes.iter().find(|n| n.out == s).unwrap().op {
-        Op::Const(b) => b.clone(),
-        o => panic!("{o:?}"),
-    };
-    assert_eq!(konst(*en), Bits4::from_u64(1, 0));
-    assert_eq!(konst(*d), Bits4::repeat(Bit4::X, 1));
+    assert_eq!(hi.op, Op::Undriven);
+    assert!(hi.args.is_empty());
 }
 
 #[test]
@@ -469,11 +462,11 @@ fn an_undriven_bit_between_two_parts_is_not_defined() {
 }
 
 #[test]
-fn an_unconnected_input_floats_as_a_never_enabled_tristate() {
+fn an_unconnected_input_is_undriven() {
     let m = ok("hier_conn");
     let t = top(&m);
     let u2 = t.insts.iter().find(|i| i.name == "u2").unwrap();
     let en = u2.conns.iter().find(|c| c.port == "en").unwrap();
     let n = t.nodes.iter().find(|n| n.out == en.sig).unwrap();
-    assert!(matches!(n.op, Op::Tristate { .. }), "{:?}", n.op);
+    assert_eq!(n.op, Op::Undriven);
 }
