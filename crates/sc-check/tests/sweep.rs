@@ -1354,11 +1354,81 @@ fn redundant() -> (BitIr, BModuleId) {
 fn the_first_circuit_is_reduced_before_the_second_is_matched() {
     // The first circuit holds `x` and `p`, two nodes of one function. Reducing it replaces
     // `u` by `b` and `x` by `p` (two SAT calls); the cones built on `x` then close on `p`, so
-    // every node of the second circuit is matched locally, without a SAT call. Without the
-    // reduction each `y[i]` reads `p` on the second side and `x` on the first, and needs its
-    // own call.
+    // every node of the second circuit is matched locally, without a SAT call.
     let (a, b) = (redundant(), redundant());
     let o = CheckOpts {
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(solver.stats().calls, 2, "{r:?}");
+}
+
+/// [`redundant`] without its second structure: `y[i]` is `p | d[i]`.
+fn plain() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("r");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    ir.add_input(m, "c", 0).unwrap();
+    let p = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "p", 0, p).unwrap();
+    for i in 0..4 {
+        let d = ir.add_input(m, "d", i).unwrap();
+        let y = or(&mut ir, m, p, d);
+        ir.add_output(m, "y", i, y).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn only_the_classes_that_the_second_circuit_meets_are_reduced() {
+    // `u` of the first circuit equals the input `b`, but no gate of the second circuit is in
+    // that class, so `u` is not asked; `x` is asked against `p` (one call), and every `y[i]`
+    // of the second circuit, which reads `p`, then matches the `y[i]` of the first, which
+    // reads `x`, locally.
+    let (a, b) = (redundant(), plain());
+    let o = CheckOpts {
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(solver.stats().calls, 1, "{r:?}");
+}
+
+#[test]
+fn the_class_of_the_constant_is_not_reduced() {
+    // On one word of patterns the wide ANDs of the chain read 0, so they share the class of
+    // the constant. That class is not reduced (its members are rarely equal and slow to
+    // refute): the second circuit, a copy of the first, is matched with 2 SAT calls, where
+    // reducing the class of the constant too asks 38.
+    let (a, b) = (wide_and(16, Some(16), None), wide_and(16, Some(16), None));
+    let o = CheckOpts {
+        sim_words: 1,
         local: true,
         members: MEMBER_TRIES,
         ..opts()

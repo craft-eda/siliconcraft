@@ -13,9 +13,9 @@ sc_api::knobs! {
         /// escalation off.
         escalation_conflicts: i64 = 4_194_304, range(0, 1_000_000_000_000), proposed, experimental, semantic;
         /// Whether the read-back check of `synth.map` and `synth.check` first reduces the
-        /// circuit the netlist is compared with (equal gates merged) and matches a node of the
-        /// netlist to a node of it by its function over merged points (truth tables over at
-        /// most 6 points), before SAT.
+        /// circuit the netlist is compared with (equal gates of the classes that the netlist
+        /// meets merged) and matches a node of the netlist to a node of it by its function over
+        /// merged points (truth tables over at most 6 points), before SAT.
         local_match: bool = true, any, proposed, experimental, semantic;
     }
 }

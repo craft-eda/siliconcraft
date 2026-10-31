@@ -362,6 +362,18 @@ impl Classes {
         c
     }
 
+    /// Per class, whether a node of the second circuit in `tb` is in it.
+    fn met(&self, tb: &[NodeId]) -> Vec<bool> {
+        let mut met = vec![false; self.members.len()];
+        for &n in tb {
+            let c = self.class_b[n.raw() as usize];
+            if c != NONE {
+                met[c as usize] = true;
+            }
+        }
+        met
+    }
+
     /// Splits the classes by one more word of values: the nodes of the first circuit, and
     /// the nodes `rest` of the second that are still to be asked.
     fn refine(&mut self, wa: &Values, wb: &Values, ta: &[NodeId], rest: &[NodeId]) {
@@ -544,9 +556,10 @@ pub fn check_comb(
         merged += reduce_first(
             &mut miter,
             solver,
-            (ira, &ta, &mark_a),
-            &classes,
-            (pairs, &mut cex),
+            (ira, ma, &cut_a, &ta, &mark_a),
+            (irb, mb, &cut_b, &tb),
+            &mut classes,
+            pairs,
             opts,
             job,
         )?;
@@ -579,7 +592,8 @@ pub fn check_comb(
             .min(opts.members.max(1) as usize);
         // The members of the class in turn, until one is proved equal (Mishchenko et al. 2005,
         // figure 4): a class of the first circuit can hold nodes that simulation did not tell
-        // apart, and the node may be equal to a later one.
+        // apart, and the node may be equal to a later one. A refuted member is passed; an
+        // exhausted one ends the search.
         for t in 0..tries {
             let ra = classes.members[c as usize][t];
             // A member replaced by an earlier one is that one, which was asked already.
@@ -606,8 +620,11 @@ pub fn check_comb(
                 }
                 SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
                 SatResult::Exhausted => {
+                    // A hard pair: the next members would cost as much. Escalation asks it
+                    // again.
                     exhausted = true;
                     open.push(Open { n, flip, ra });
+                    break;
                 }
             }
         }
@@ -838,31 +855,52 @@ fn escalate(
     Ok(decided)
 }
 
-/// Reduces the first circuit: each gate of a class that is not its first member is asked,
-/// in topological order, against the earlier members that are not replaced, at most
+/// Reduces the first circuit: each gate of a class that is not its first member, in a class
+/// that a node of the second circuit is in and that is not the class of the constant, is
+/// asked, in topological order, against the
+/// earlier members that are not replaced, at most
 /// [`CheckOpts::members`] of them, and replaced by the first that is proved equal. The second
 /// circuit then meets one node of the first for each function, and a node of the second
 /// circuit merged with one of two equal nodes of the first still matches the cones built on
 /// the other (Kuehlmann et al. 2002 and Mishchenko et al. 2005 merge every pair of equal
-/// nodes of the miter, not only pairs across the two circuits). Counterexamples go to `cex`
-/// to split the classes. Gives the number of nodes replaced.
+/// nodes of the miter, not only pairs across the two circuits). Every 64 counterexamples
+/// split the classes, as in the sweep. Gives the number of nodes replaced.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "both circuits with their cuts, as check_comb holds them"
+)]
 fn reduce_first(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
-    (ira, ta, mark_a): (&BitIr, &[NodeId], &[bool]),
-    classes: &Classes,
-    (pairs, cex): (&Pairs, &mut Vec<Vec<bool>>),
+    (ira, ma, cut_a, ta, mark_a): (&BitIr, BModuleId, &Cut, &[NodeId], &[bool]),
+    (irb, mb, cut_b, tb): (&BitIr, BModuleId, &Cut, &[NodeId]),
+    classes: &mut Classes,
+    pairs: &Pairs,
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<u32, Diagnostic> {
     let mut merged = 0u32;
+    let mut cex: Vec<Vec<bool>> = Vec::new();
+    let mut met = classes.met(tb);
     for &x in ta {
+        if cex.len() >= CEX_BATCH {
+            if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
+                let wa = simulate(ira, ma, cut_a, &word)?;
+                let wb = simulate(irb, mb, cut_b, &word)?;
+                classes.refine(&wa, &wb, ta, tb);
+                met = classes.met(tb);
+            }
+            cex.clear();
+        }
         let i = x.raw() as usize;
         if !mark_a[i] || !is_gate(ira, x) {
             continue;
         }
         let c = classes.class_a[i];
-        if c == NONE {
+        // A class that no node of the second circuit is in: nothing will be matched to it.
+        // The class of the constant: its members are 0 on every pattern, many, rarely equal
+        // and slow to refute.
+        if c == NONE || c == 0 || !met[c as usize] {
             continue;
         }
         let fx = classes.flip_a[i];
@@ -892,7 +930,8 @@ fn reduce_first(
                     break;
                 }
                 SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
-                SatResult::Exhausted => {}
+                // A hard pair: the next members would cost as much.
+                SatResult::Exhausted => break,
             }
         }
     }
