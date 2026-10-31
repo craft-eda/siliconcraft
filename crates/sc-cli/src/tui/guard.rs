@@ -3,14 +3,19 @@
 //!
 //! One guard serves `sc watch` and `sc run`. While it lives:
 //!
-//! - A panic first resets the terminal (scroll region, attributes, cursor, raw mode), then
-//!   calls the hook that was installed before, so the panic message is written on a usable
-//!   screen and stays there. The guard also sets a flag that [`InlineTerminal`] reads, so
-//!   its own `restore` (from `Drop` while the stack unwinds) writes no cursor move and no
-//!   clear over the message.
+//! - A panic on the thread that installed the guard (the UI) first resets the terminal
+//!   (scroll region, attributes, cursor, raw mode), then calls the hook that was installed
+//!   before, so the panic message is written on a usable screen and stays there. The guard
+//!   also sets a flag that [`InlineTerminal`] reads, so its own `restore` (from `Drop` while
+//!   the stack unwinds) writes no cursor move and no clear over the message.
+//! - A panic on any other thread runs no terminal code and prints nothing: the screen is the
+//!   UI's. The session catches the panic of a command and reports it as `KRN0004` with its
+//!   text, so nothing is lost.
 //! - SIGTERM and SIGHUP set flags that the loop reads each turn with
 //!   [`Guard::pending_exit`]. The loop then restores the terminal and ends the process with
-//!   the code `128 + signal`. No thread is started and the handlers only set a flag.
+//!   the code `128 + signal`. With [`Guard::catch_interrupt`], SIGINT sets a flag that the
+//!   loop takes with [`Guard::take_interrupt`]. No thread is started and the handlers only
+//!   set a flag.
 //!
 //! On drop the previous panic hook is installed again.
 //!
@@ -57,6 +62,8 @@ pub struct Guard {
     previous: Hook,
     keep_screen: Arc<AtomicBool>,
     mode_restored: Arc<AtomicBool>,
+    /// Set by SIGINT once [`Guard::catch_interrupt`] registered it.
+    interrupt: Arc<AtomicBool>,
     #[cfg(unix)]
     term: Arc<AtomicBool>,
     #[cfg(unix)]
@@ -79,7 +86,11 @@ impl Guard {
             let previous = Arc::clone(&previous);
             let keep = Arc::clone(&keep_screen);
             let mode = Arc::clone(&mode_restored);
+            let owner = std::thread::current().id();
             panic::set_hook(Box::new(move |info| {
+                if std::thread::current().id() != owner {
+                    return;
+                }
                 // The terminal first, so the message of the previous hook is readable.
                 write_reset(&sink);
                 leave_raw_mode(&mode);
@@ -100,6 +111,7 @@ impl Guard {
                 previous,
                 keep_screen,
                 mode_restored,
+                interrupt: Arc::new(AtomicBool::new(false)),
                 term,
                 hup,
                 ids,
@@ -110,7 +122,30 @@ impl Guard {
             previous,
             keep_screen,
             mode_restored,
+            interrupt: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Catches SIGINT too: it no longer ends the process but sets a flag that the loop
+    /// takes with [`Guard::take_interrupt`] (the interactive `sc run` cancels the running
+    /// step, and a second one leaves). Unregistered on drop.
+    ///
+    /// # Errors
+    /// The error of the operating system if the handler cannot be set up.
+    pub fn catch_interrupt(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        self.ids.push(signal_hook::flag::register(
+            signal_hook::consts::SIGINT,
+            Arc::clone(&self.interrupt),
+        )?);
+        Ok(())
+    }
+
+    /// True once per SIGINT that arrived since the last call (several in between count as
+    /// one).
+    #[must_use]
+    pub fn take_interrupt(&self) -> bool {
+        self.interrupt.swap(false, Ordering::SeqCst)
     }
 
     /// The flag that is set once a panic reset the terminal; give it to
@@ -243,6 +278,26 @@ mod tests {
         term.restore().unwrap();
         assert!(out.text()[before..].contains("\x1b[J"));
         drop(guard);
+    }
+
+    #[test]
+    fn a_panic_on_another_thread_touches_no_terminal() {
+        let printed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&printed);
+        panic::set_hook(Box::new(move |_| flag.store(true, Ordering::SeqCst)));
+        let out = Shared::default();
+        let guard = Guard::install(Arc::new(Mutex::new(out.clone()))).unwrap();
+        #[allow(clippy::disallowed_methods, reason = "test code: a panic on a thread")]
+        let joined = std::thread::spawn(|| panic!("in a command")).join();
+        assert!(joined.is_err());
+        assert!(out.text().is_empty(), "no reset bytes: {:?}", out.text());
+        assert!(!guard.keep_screen().load(Ordering::SeqCst));
+        assert!(
+            !printed.load(Ordering::SeqCst),
+            "nothing printed over the screen"
+        );
+        drop(guard);
+        let _ = panic::take_hook();
     }
 
     #[test]

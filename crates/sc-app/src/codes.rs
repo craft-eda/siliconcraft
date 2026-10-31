@@ -144,10 +144,14 @@ pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
 pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
 /// A trace filter was given, but a `tracing` subscriber is installed already.
 pub const TRACE_ALREADY_SET: Code = Code::error("APP0416");
-/// A trace filter was given to a run that writes no run directory.
+/// `--trace` was given to a run that writes no run directory.
 pub const TRACE_NO_RUN_DIR: Code = Code::error("APP0417");
 /// The terminal of an interactive `sc run` does not support scroll regions.
 pub const NO_SCROLL_REGIONS: Code = Code::error("APP0418");
+/// `sc run FLOW` was given a flow file with no step.
+pub const FLOW_EMPTY: Code = Code::error("APP0419");
+/// `save` in an interactive `sc run` under `--hermetic`: the mode is not in the file.
+pub const SAVE_HERMETIC: Code = Code::note("APP0420");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -589,13 +593,23 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: TRACE_NO_RUN_DIR,
-        summary: "trace filter without a run directory",
-        explanation: "A trace filter was given (`--trace`, or `SC_LOG`), and the trace is written to `trace.log` of the run directory, but this run writes none: `sc <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out the filter (unset `SC_LOG`). Severity: error.",
+        summary: "--trace without a run directory",
+        explanation: "`--trace FILTER` was given, and the trace is written to `trace.log` of the run directory, but this run writes none: `sc <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out `--trace`. `SC_LOG` alone is read only by a run that has a run directory, so it never raises this. Severity: error.",
     },
     CodeInfo {
         code: NO_SCROLL_REGIONS,
         summary: "the terminal does not support scroll regions",
         explanation: "An interactive `sc run` keeps its input and live area at the bottom of the screen and writes finished lines into the scrollback above it with a scroll region, and the terminal did not honour one (the check sets a region and asks for the cursor position). Use a terminal or multiplexer that supports scroll regions, or run a flow file with `sc run FLOW`, which prints plain lines on such a terminal. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOW_EMPTY,
+        summary: "the flow file has no step",
+        explanation: "`sc run FLOW` runs the steps of a flow file, and the file has no `[[step]]` table, so there is nothing to run. Nothing is written, not even a run directory. Add a step, or run `sc run` without a flow for an interactive session. Severity: error.",
+    },
+    CodeInfo {
+        code: SAVE_HERMETIC,
+        summary: "save under --hermetic does not record the mode",
+        explanation: "`save FILE` in an interactive `sc run` started with `--hermetic` wrote the flow, and a flow file has no place for hermetic mode, so a replay of the file checks the determinism opt-outs, Python hooks and the build id only if it is run with `--hermetic` again. The knobs of `--set` are in the file. Severity: note.",
     },
     CodeInfo {
         code: FACT_MISSING,

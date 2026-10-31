@@ -185,7 +185,24 @@ pub fn rewrite_config_lock(
     let hashed: Vec<usize> = (0..flow.steps.len())
         .filter(|&i| p.hashes.hashes.get(i).is_some_and(Option::is_some))
         .collect();
-    let lock = config_lock(reg, flow, &hashed, &p.res, &p.hashes, &p.identity)?;
+    rewrite_config_lock_steps(reg, flow, p, &hashed, run_dir)
+}
+
+/// [`rewrite_config_lock`] for the steps `steps` of `flow` (indices), such as every step of
+/// an interactive session that ran. `p` must have hashes for them: a check of the whole flow
+/// has hashes for every step.
+///
+/// # Errors
+/// The errors of [`config_lock`] (`APP0304` for a step without a hash); `IO0002` if the
+/// file cannot be written.
+pub fn rewrite_config_lock_steps(
+    reg: &Registry,
+    flow: &Flow,
+    p: &Prepared,
+    steps: &[usize],
+    run_dir: &Path,
+) -> Result<(), Diagnostic> {
+    let lock = config_lock(reg, flow, steps, &p.res, &p.hashes, &p.identity)?;
     let tmp = run_dir.join("config.lock.tmp");
     write_json(&tmp, &lock)?;
     let target = run_dir.join("config.lock");

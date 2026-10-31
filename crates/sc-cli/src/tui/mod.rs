@@ -31,6 +31,6 @@ mod trace_pane;
 
 pub use draw::{Motion, draw_live, draw_status, history_lines, live_height};
 pub use frame::FrameClock;
-pub use guard::{Guard, stdout_sink};
+pub use guard::{Guard, Sink, stdout_sink};
 pub use probe::{query_background_and_row, scroll_regions_work};
 pub use terminal::InlineTerminal;

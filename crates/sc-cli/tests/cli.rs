@@ -326,6 +326,58 @@ fn run_without_the_terminal_ui_needs_a_flow() {
     assert_eq!(code, 2, "{err}");
 }
 
+/// `SC_LOG` alone is read only by a run with a run directory: `sc db stats` without one
+/// ignores it, also a malformed one, and writes no trace; with `--run-dir` a malformed one
+/// is `APP0415` and a good one writes `trace.log`.
+#[test]
+fn sc_log_without_a_run_directory_is_ignored() {
+    let d = tempfile::tempdir().unwrap();
+    let sc = |log: &str, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+            .args(args)
+            .current_dir(d.path())
+            .env("SC_LOG", log)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for log in ["sc_app=debug", "x=notalevel"] {
+        let out = sc(log, &["db", "stats"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{log}: {err}");
+        assert!(
+            !err.contains("APP0417") && !err.contains("APP0415"),
+            "{err}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "no file");
+    let run = d.path().join("run");
+    let run = run.to_str().unwrap();
+    let out = sc("x=notalevel", &["--run-dir", run, "db", "stats"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("APP0415"));
+    let out = sc("sc_app=debug", &["--run-dir", run, "db", "stats"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(Path::new(run).join("trace.log").is_file());
+}
+
+/// `sc run FLOW` with a flow file that has no step is `APP0419`, before a run directory is
+/// claimed.
+#[test]
+fn a_flow_without_steps_is_app0419() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "empty.toml", "");
+    let run = d.path().join("run");
+    let (code, out, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &flow]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("APP0419") && err.contains("empty.toml"),
+        "{err}"
+    );
+    assert!(!run.exists());
+}
+
 /// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.
 #[test]
 fn trace_needs_a_run_dir_and_a_good_filter() {

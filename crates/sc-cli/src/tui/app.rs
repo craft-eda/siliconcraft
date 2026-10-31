@@ -21,9 +21,9 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -60,6 +60,9 @@ const INPUT_POLL: Duration = Duration::from_millis(50);
 const TRACE_ROWS: u16 = 8;
 /// The most messages handled before the screen is drawn again.
 const BATCH: usize = 2_000;
+/// The messages the channel to the loop holds. A session that sends faster than the loop
+/// takes waits, so memory does not grow with the record while the screen lags.
+const UI_CHANNEL: usize = 4_096;
 
 const SIGINT: i32 = 2;
 
@@ -76,6 +79,8 @@ pub(crate) enum UiMsg {
     Opened {
         live: Option<Arc<LiveWriter>>,
         run_dir: Option<String>,
+        /// The thread count of the run (`run.threads`, 0 resolved to the cores).
+        threads: u32,
     },
     /// Text of a built-in or the output of a step.
     Text(String),
@@ -120,6 +125,37 @@ pub(crate) struct Request {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Ext {
     pub input: bool,
+}
+
+/// The signals the loop reads each turn: the flags of the terminal guard.
+pub(crate) trait Signals {
+    /// `128 + signal` once SIGTERM or SIGHUP arrived.
+    fn pending_exit(&self) -> Option<i32>;
+    /// True once per SIGINT.
+    fn take_interrupt(&self) -> bool;
+}
+
+impl Signals for super::Guard {
+    fn pending_exit(&self) -> Option<i32> {
+        super::Guard::pending_exit(self)
+    }
+
+    fn take_interrupt(&self) -> bool {
+        super::Guard::take_interrupt(self)
+    }
+}
+
+/// No signals (tests).
+pub(crate) struct NoSignals;
+
+impl Signals for NoSignals {
+    fn pending_exit(&self) -> Option<i32> {
+        None
+    }
+
+    fn take_interrupt(&self) -> bool {
+        false
+    }
 }
 
 /// Where the loop draws.
@@ -176,6 +212,8 @@ pub(crate) struct App {
     quitting: bool,
     draws: bool,
     build: String,
+    /// Set when the session thread has ended, by whatever way.
+    engine_gone: Arc<AtomicBool>,
 }
 
 impl App {
@@ -208,6 +246,7 @@ impl App {
             quitting: false,
             draws,
             build,
+            engine_gone: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -236,6 +275,16 @@ impl App {
         }
     }
 
+    /// A cancel asked for while one is pending leaves at once: the step does not check its
+    /// job, and the user wants out.
+    fn cancel_or_leave(&mut self) -> Option<Exit> {
+        if self.cancelling {
+            return Some(Exit::Now(128 + SIGINT));
+        }
+        self.request_cancel();
+        None
+    }
+
     fn key(&mut self, k: KeyEvent) -> Option<Exit> {
         let step = self.running_step();
         let Some(c) = &mut self.composer else {
@@ -243,10 +292,7 @@ impl App {
             let ctrl_c =
                 k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
             if k.kind != KeyEventKind::Release && (ctrl_c || k.code == KeyCode::Esc) {
-                if self.cancelling {
-                    return Some(Exit::Now(128 + SIGINT));
-                }
-                self.request_cancel();
+                return self.cancel_or_leave();
             }
             return None;
         };
@@ -261,7 +307,8 @@ impl App {
                     self.send(line);
                 }
             }
-            ComposerAction::Cancel => self.request_cancel(),
+            ComposerAction::Cancel => return self.cancel_or_leave(),
+            ComposerAction::Quit if self.cancelling => return Some(Exit::Now(128 + SIGINT)),
             ComposerAction::Quit => {
                 self.queue.clear();
                 self.request_cancel();
@@ -285,18 +332,16 @@ impl App {
             UiMsg::Resize(..) => {}
             UiMsg::Record(e) => self.view.record(&e, t_ms),
             UiMsg::Live(e) => self.view.live(&e, t_ms),
-            UiMsg::Opened { live, run_dir } => {
+            UiMsg::Opened {
+                live,
+                run_dir,
+                threads,
+            } => {
                 self.live = live;
                 if self.draws
                     && let Some(dir) = run_dir
                 {
-                    let threads =
-                        std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-                    self.view.header(
-                        &self.build,
-                        &dir,
-                        u32::try_from(threads).unwrap_or(u32::MAX),
-                    );
+                    self.view.header(&self.build, &dir, threads);
                 }
             }
             UiMsg::Text(t) => {
@@ -517,7 +562,7 @@ pub(crate) fn install_panic_exit(cancel: CancelHandle) {
 }
 
 /// Sends the record to the main loop.
-struct UiSink(Sender<UiMsg>);
+struct UiSink(SyncSender<UiMsg>);
 
 impl Sink for UiSink {
     fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
@@ -534,18 +579,17 @@ impl Sink for UiSink {
 }
 
 /// Sends the live events to the main loop.
-struct UiLive(Mutex<Sender<UiMsg>>);
+/// Sends the live events to the main loop; waits while the channel is full.
+struct UiLive(SyncSender<UiMsg>);
 
 impl LiveListener for UiLive {
     fn live(&self, e: &LiveEvent) {
-        if let Ok(tx) = self.0.lock() {
-            let _ = tx.send(UiMsg::Live(e.clone()));
-        }
+        let _ = self.0.send(UiMsg::Live(e.clone()));
     }
 }
 
 /// The text and the diagnostics of the engine, to the main loop.
-struct UiOut(Sender<UiMsg>);
+struct UiOut(SyncSender<UiMsg>);
 
 impl Out for UiOut {
     fn text(&mut self, text: &str) {
@@ -559,23 +603,53 @@ impl Out for UiOut {
 
 /// What the session thread needs besides the request.
 struct EngineEnv {
-    tx: Sender<UiMsg>,
+    tx: SyncSender<UiMsg>,
     rx: Receiver<EngineMsg>,
     cancel: CancelHandle,
     /// Plain output goes here when the loop does not draw.
     plain: Option<Box<dyn Write + Send>>,
     trace: Option<TraceSink>,
+    /// Set when the thread ends, also by a panic.
+    gone: Arc<AtomicBool>,
+}
+
+/// Sets its flag when dropped, so the loop learns that the session thread ended even if it
+/// sent no `Done`.
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The thread count a run uses: `run.threads` of the flow and `--set`, 0 meaning the cores.
+fn run_threads(reg: &Registry, inv: &Invocation) -> u32 {
+    let set = sc_app::resolve::resolve(reg, &inv.flow, &inv.opts.set)
+        .ok()
+        .and_then(|r| match r.global().get("run.threads") {
+            Some(sc_api::knob::KnobValue::Int(n)) => u32::try_from(*n).ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    if set > 0 {
+        return set;
+    }
+    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
 
 /// The session thread: opens the run, runs the flow, then lines until `Quit`.
 fn engine_thread(req: Request, env: EngineEnv) {
+    let _gone = SetOnDrop(Arc::clone(&env.gone));
     let EngineEnv {
         tx,
         rx,
         cancel,
         plain,
         trace,
+        gone: _,
     } = env;
+    let threads = run_threads(&req.reg, &req.inv);
     let mut out = UiOut(tx.clone());
     let fail = |out: &mut UiOut, d: Diagnostic| {
         out.diag(d);
@@ -587,7 +661,7 @@ fn engine_thread(req: Request, env: EngineEnv) {
         extra.push(Box::new(PlainOut::new(w, req.color, View::new(&req.reg))));
     } else {
         extra.push(Box::new(UiSink(tx.clone())));
-        live.push(Arc::new(UiLive(Mutex::new(tx.clone()))));
+        live.push(Arc::new(UiLive(tx.clone())));
     }
     let opened = match Engine::open(
         Arc::clone(&req.reg),
@@ -605,6 +679,7 @@ fn engine_thread(req: Request, env: EngineEnv) {
     let _ = tx.send(UiMsg::Opened {
         live: opened.live,
         run_dir: root.as_ref().map(|p| p.display().to_string()),
+        threads,
     });
     if let (Some(filter), Some(root)) = (&req.trace, &root) {
         let also = trace.map(|t| Box::new(t) as Box<dyn Write + Send>);
@@ -662,7 +737,7 @@ fn engine_thread(req: Request, env: EngineEnv) {
 }
 
 /// Reads terminal events until `stop` is set, polling so it never blocks in a read.
-fn input_thread(tx: &Sender<UiMsg>, stop: &AtomicBool) {
+fn input_thread(tx: &SyncSender<UiMsg>, stop: &AtomicBool) {
     while !stop.load(Ordering::SeqCst) {
         match crossterm::event::poll(INPUT_POLL) {
             Ok(true) => {}
@@ -682,19 +757,24 @@ fn input_thread(tx: &Sender<UiMsg>, stop: &AtomicBool) {
     }
 }
 
-/// The main loop. Returns how it ended. `pending_exit` is read each turn (the signal
-/// flags of the guard).
+/// The main loop. Returns how it ended. The signal flags are read each turn: SIGTERM and
+/// SIGHUP leave at once, SIGINT cancels the running step and a second one leaves.
 pub(crate) fn main_loop(
     app: &mut App,
     rx: &Receiver<UiMsg>,
     surface: &mut dyn Surface,
-    pending_exit: &dyn Fn() -> Option<i32>,
+    signals: &dyn Signals,
 ) -> Exit {
     let mut clock = FrameClock::new();
     loop {
-        if let Some(code) = pending_exit() {
+        if let Some(code) = signals.pending_exit() {
             app.request_cancel();
             return Exit::Now(code);
+        }
+        if signals.take_interrupt()
+            && let Some(exit) = app.cancel_or_leave()
+        {
+            return exit;
         }
         let wait = clock
             .next_deadline()
@@ -726,6 +806,15 @@ pub(crate) fn main_loop(
                 let _ = surface.insert(&lines);
                 return exit;
             }
+        }
+        // The session thread ended without `Done` (it panicked): nothing more will come.
+        if app.engine_gone.load(Ordering::SeqCst) {
+            while let Ok(m) = rx.try_recv() {
+                if let Some(exit) = app.handle(m, t) {
+                    return exit;
+                }
+            }
+            return Exit::Code(1);
         }
         app.sample();
         if surface.draws() {
@@ -773,9 +862,9 @@ pub(crate) fn run_app(
     ext: Ext,
     cancel: &CancelHandle,
     background: Option<(u8, u8, u8)>,
-    pending_exit: &dyn Fn() -> Option<i32>,
+    signals: &dyn Signals,
 ) -> (i32, Vec<String>, Vec<Diagnostic>) {
-    let (tx, rx) = mpsc::channel::<UiMsg>();
+    let (tx, rx) = mpsc::sync_channel::<UiMsg>(UI_CHANNEL);
     let (etx, erx) = mpsc::channel::<EngineMsg>();
     let interactive = req.interactive;
     let draws = surface.draws();
@@ -798,6 +887,7 @@ pub(crate) fn run_app(
         cancel: cancel.clone(),
         plain: if draws { None } else { plain_err },
         trace: pane.as_ref().map(TracePane::sink),
+        gone: Arc::clone(&app.engine_gone),
     };
     std::thread::scope(|s| {
         s.spawn(move || engine_thread(req, env));
@@ -807,7 +897,10 @@ pub(crate) fn run_app(
             s.spawn(move || input_thread(&tx, stop));
         }
         drop(tx);
-        let ended = main_loop(&mut app, &rx, surface, pending_exit);
+        let ended = main_loop(&mut app, &rx, surface, signals);
+        // A thread that waits to send gets an error now and ends, so the join below cannot
+        // wait on a full channel.
+        drop(rx);
         match ended {
             Exit::Now(code) => {
                 surface.restore();
@@ -891,8 +984,8 @@ mod tests {
         }
     }
 
-    /// Ends at once.
-    struct Quick;
+    /// Ends at once. Counts the runs that started while `t.wait` was still held.
+    struct Quick(Arc<AtomicBool>, Arc<AtomicUsize>);
 
     impl Command<Ctx> for Quick {
         type Params = NoParams;
@@ -903,9 +996,55 @@ mod tests {
         }
 
         fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            if !self.0.load(Ordering::SeqCst) {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
             Ok(())
         }
     }
+
+    /// Panics: the session catches it as `KRN0004`.
+    struct Boom;
+
+    impl Command<Ctx> for Boom {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            meta("t.boom")
+        }
+
+        fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            panic!("a command panics");
+        }
+    }
+
+    /// Records many metrics, live copies included.
+    struct Flood;
+
+    impl Command<Ctx> for Flood {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            meta("t.flood")
+        }
+
+        fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            for i in 0..FLOOD {
+                ctx.env
+                    .events
+                    .metric(Some(i), "flood", f64::from(i % 97) * 0.5);
+            }
+            Ok(())
+        }
+    }
+
+    const FLOOD: u32 = 20_000;
+
+    /// Runs of `t.quick` that started while `t.wait` was held (shared by the registry).
+    static EARLY: std::sync::LazyLock<Arc<AtomicUsize>> =
+        std::sync::LazyLock::new(|| Arc::new(AtomicUsize::new(0)));
 
     fn build() -> BuildId {
         BuildId::from_parts("0.0.0", Some("0123456789ab"), false)
@@ -921,7 +1060,9 @@ mod tests {
         r.add_knobs(RunKnobs::defs());
         r.add_knobs(DiagKnobs::defs());
         r.add(Box::new(Wait(Arc::clone(release))));
-        r.add(Box::new(Quick));
+        r.add(Box::new(Quick(Arc::clone(release), Arc::clone(&EARLY))));
+        r.add(Box::new(Boom));
+        r.add(Box::new(Flood));
         Arc::new(r.finish().unwrap())
     }
 
@@ -1095,19 +1236,23 @@ mod tests {
         let release = Arc::new(AtomicBool::new(false));
         let reg = registry(&release);
         let dir = tempfile::tempdir().unwrap();
-        let queued = Arc::new(AtomicUsize::new(usize::MAX));
-        let q = Arc::clone(&queued);
         let r = Arc::clone(&release);
+        let mut turns = 0;
         let steps: Vec<Step> = vec![
             idle_then("t.wait"),
             when_running(typed("t.quick")),
-            Box::new(move |app, _| {
-                q.store(app.queue.len(), Ordering::SeqCst);
+            // Hold the running step a few turns after the line was typed, then let it end.
+            Box::new(move |_, _| {
+                turns += 1;
+                if turns < 20 {
+                    return (Vec::new(), false);
+                }
                 r.store(true, Ordering::SeqCst);
                 (Vec::new(), true)
             }),
             when_inserted("\u{2713} s2", vec![ctrl('d')]),
         ];
+        let early = EARLY.load(Ordering::SeqCst);
         let mut surface = Script::new(&release, steps);
         let (code, _, diags) = run_app(
             request(&reg, &dir.path().join("run")),
@@ -1116,13 +1261,14 @@ mod tests {
             Ext { input: false },
             &CancelHandle::default(),
             None,
-            &|| None,
+            &NoSignals,
         );
         assert_eq!(code, 0, "{diags:?}");
+        // The engine started the queued step only after the running one was let go.
         assert_eq!(
-            queued.load(Ordering::SeqCst),
-            1,
-            "the line waits in the queue"
+            EARLY.load(Ordering::SeqCst),
+            early,
+            "t.quick ran while t.wait held"
         );
         let text = surface.inserted();
         let typed_at = text.find("t.quick").unwrap();
@@ -1164,7 +1310,15 @@ mod tests {
                     (Vec::new(), false)
                 }
             }),
-            when_inserted(" s1", vec![ctrl('d')]),
+            when_inserted(" s1", Vec::new()),
+            // Ctrl-D while the cancel is still pending would leave at once (exit 130).
+            Box::new(|app, _| {
+                if app.busy {
+                    (Vec::new(), false)
+                } else {
+                    (vec![ctrl('d')], true)
+                }
+            }),
         ];
         let mut surface = Script::new(&release, steps);
         let (code, _, diags) = run_app(
@@ -1174,7 +1328,7 @@ mod tests {
             Ext { input: false },
             &CancelHandle::default(),
             None,
-            &|| None,
+            &NoSignals,
         );
         assert_eq!(code, 0, "{diags:?}");
         let from = cancelled_at.load(Ordering::SeqCst);
@@ -1210,8 +1364,8 @@ mod tests {
         assert_eq!(app.composer.as_ref().unwrap().text(), "t.quick\nx");
     }
 
-    /// What a child does on the UI thread once the step runs; true when done.
-    type Then = Box<dyn FnMut(&App) -> bool>;
+    /// What a child does on the UI thread once the step runs: `Some(keys)` when done.
+    type Then = Box<dyn FnMut(&App) -> Option<Vec<UiMsg>>>;
 
     /// A surface on the real standard output, for the child processes.
     struct Stdout {
@@ -1244,9 +1398,10 @@ mod tests {
             }
             if app.view.running().is_some()
                 && let Some(f) = &mut self.then
-                && f(app)
+                && let Some(keys) = f(app)
             {
                 self.then = None;
+                return keys;
             }
             Vec::new()
         }
@@ -1258,7 +1413,8 @@ mod tests {
         let release = Arc::new(AtomicBool::new(false));
         let reg = registry(&release);
         let dir = tempfile::tempdir().unwrap();
-        let guard = crate::tui::Guard::install(crate::tui::stdout_sink()).unwrap();
+        let mut guard = crate::tui::Guard::install(crate::tui::stdout_sink()).unwrap();
+        guard.catch_interrupt().unwrap();
         let cancel = CancelHandle::default();
         install_panic_exit(cancel.clone());
         let mut term = InlineTerminal::new(io::stdout(), Size::new(80, 24), 10);
@@ -1268,7 +1424,6 @@ mod tests {
             then: Some(then),
             first: typed("t.wait"),
         };
-        let pending = || guard.pending_exit();
         let _ = run_app(
             request(&reg, &dir.path().join("run")),
             &mut surface,
@@ -1276,14 +1431,25 @@ mod tests {
             Ext { input: false },
             &cancel,
             None,
-            &pending,
+            &guard,
         );
         std::process::exit(7);
     }
 
+    /// Prints the moment the child triggers its exit, for the parent to time.
+    fn mark() {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        println!("SC_T0={t}");
+        let _ = io::stdout().flush();
+    }
+
     /// Runs the test `name` of this binary as a child with `SC_APP_CHILD` set and returns its
-    /// exit code, its standard output and the time it took. A child that has not ended after
-    /// 20 s is killed (SIGKILL; the guard catches SIGTERM) and gives no code.
+    /// exit code, its standard output and the time from its mark to its end. A child that
+    /// has not ended after 20 s is killed (SIGKILL; the guard catches SIGTERM) and gives no
+    /// code; that is a safety, the tests ask for an end within 2 s of the mark.
     fn parent(name: &str) -> (Option<i32>, String, Duration) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stdout");
@@ -1303,30 +1469,43 @@ mod tests {
                 child.wait().unwrap();
                 break None;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         };
-        let out = std::fs::read(&path).unwrap();
-        (
-            code,
-            String::from_utf8_lossy(&out).into_owned(),
-            start.elapsed(),
-        )
+        let end = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let out = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        let t0 = out
+            .split("SC_T0=")
+            .nth(1)
+            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|d| d.parse::<u64>().ok())
+            .map(Duration::from_micros);
+        let took = t0.map_or(Duration::MAX, |t0| end.saturating_sub(t0));
+        (code, out, took)
+    }
+
+    fn assert_restored(out: &str) {
+        assert!(
+            out.contains("\x1b[r") && out.contains("\x1b[?25h"),
+            "{out:?}"
+        );
     }
 
     #[test]
     fn panic_in_the_ui_restores_and_exits_in_bounded_time() {
         const NAME: &str = "tui::app::tests::panic_in_the_ui_restores_and_exits_in_bounded_time";
         if std::env::var_os("SC_APP_CHILD").is_some() {
-            child(Box::new(|_| panic!("a panic in the UI")));
+            child(Box::new(|_| {
+                mark();
+                panic!("a panic in the UI")
+            }));
         }
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(101), "{out}");
-        assert!(
-            out.contains("\x1b[r") && out.contains("\x1b[?25h"),
-            "{out:?}"
-        );
+        assert_restored(&out);
         // The step never ends, so only an exit without a join ends the child.
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[cfg(unix)]
@@ -1335,16 +1514,245 @@ mod tests {
         const NAME: &str = "tui::app::tests::sigterm_restores_and_exits_143";
         if std::env::var_os("SC_APP_CHILD").is_some() {
             child(Box::new(|_| {
+                mark();
                 signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
-                true
+                Some(Vec::new())
             }));
         }
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(143), "{out}");
-        assert!(
-            out.contains("\x1b[r") && out.contains("\x1b[?25h"),
-            "{out:?}"
+        assert_restored(&out);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_second_cancel_while_cancelling_exits_130() {
+        const NAME: &str = "tui::app::tests::a_second_cancel_while_cancelling_exits_130";
+        if std::env::var_os("SC_APP_CHILD").is_some() {
+            child(Box::new(|_| {
+                mark();
+                Some(vec![key(KeyCode::Esc), ctrl('c')])
+            }));
+        }
+        let (code, out, took) = parent(NAME);
+        assert_eq!(code, Some(130), "{out}");
+        assert_restored(&out);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigint_cancels_and_a_second_exits_130() {
+        const NAME: &str = "tui::app::tests::sigint_cancels_and_a_second_exits_130";
+        if std::env::var_os("SC_APP_CHILD").is_some() {
+            let mut sent = false;
+            child(Box::new(move |app| {
+                let kill = || {
+                    let pid = std::process::id().to_string();
+                    let ok = std::process::Command::new("kill")
+                        .args(["-INT", &pid])
+                        .status()
+                        .unwrap();
+                    assert!(ok.success());
+                };
+                if !sent {
+                    kill();
+                    sent = true;
+                    return None;
+                }
+                // The first SIGINT turned into a cancel request; the second one leaves.
+                if app.cancelling {
+                    mark();
+                    kill();
+                    return Some(Vec::new());
+                }
+                None
+            }));
+        }
+        let (code, out, took) = parent(NAME);
+        assert_eq!(code, Some(130), "{out}");
+        assert_restored(&out);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn the_loop_ends_when_the_session_thread_is_gone() {
+        // A sender stays alive (the input thread), so the channel never closes.
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(4);
+        let (done_tx, done_rx) = mpsc::channel();
+        // On its own thread, so a loop that never ends fails the test instead of hanging it.
+        std::thread::spawn(move || {
+            let (etx, _erx) = mpsc::channel();
+            let reg = registry(&Arc::new(AtomicBool::new(false)));
+            let mut app = App::new(
+                &reg,
+                None,
+                None,
+                CancelHandle::default(),
+                etx,
+                false,
+                String::new(),
+            );
+            app.engine_gone.store(true, Ordering::SeqCst);
+            let ended = main_loop(&mut app, &rx, &mut Headless, &NoSignals);
+            let _ = done_tx.send(ended);
+        });
+        let ended = done_rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(ended, Ok(Exit::Code(1)));
+        drop(tx);
+    }
+
+    #[test]
+    fn the_header_has_the_threads_of_the_run() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let dir = tempfile::tempdir().unwrap();
+        let mut inv = request(&reg, dir.path()).inv;
+        let cores =
+            std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap());
+        assert_eq!(run_threads(&reg, &inv), cores, "0 is all cores");
+        inv.opts.set = vec![sc_app::resolve::parse_set("run.threads=3").unwrap()];
+        assert_eq!(run_threads(&reg, &inv), 3);
+    }
+
+    #[test]
+    fn live_events_wait_while_the_loop_lags() {
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
+        let live = UiLive(tx);
+        let sent = AtomicUsize::new(0);
+        let event = LiveEvent::StepBegin {
+            step: "s1".into(),
+            command: "t.quick".into(),
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..3 {
+                    live.live(&event);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(sent.load(Ordering::SeqCst), 2, "the third send waits");
+            assert!(rx.recv().is_ok());
+        });
+        assert_eq!(sent.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_flood_of_metrics_goes_through_the_bounded_channel() {
+        let release = Arc::new(AtomicBool::new(false));
+        let reg = registry(&release);
+        let dir = tempfile::tempdir().unwrap();
+        let steps: Vec<Step> = vec![
+            idle_then("t.flood"),
+            when_inserted("\u{2713} s1", vec![ctrl('d')]),
+        ];
+        let mut surface = Script::new(&release, steps);
+        let (code, _, diags) = run_app(
+            request(&reg, &dir.path().join("run")),
+            &mut surface,
+            None,
+            Ext { input: false },
+            &CancelHandle::default(),
+            None,
+            &NoSignals,
         );
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(code, 0, "{diags:?}");
+        assert!(surface.inserted().contains("\u{2713} s1"));
+    }
+
+    /// A writer several owners append to.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_command_leaves_the_terminal_and_the_session_alone() {
+        let release = Arc::new(AtomicBool::new(true));
+        let reg = registry(&release);
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Shared::default();
+        let guard =
+            crate::tui::Guard::install(Arc::new(std::sync::Mutex::new(sink.clone()))).unwrap();
+        let steps: Vec<Step> = vec![
+            idle_then("t.boom"),
+            when_inserted("KRN0004", Vec::new()),
+            idle_then("t.quick"),
+            when_inserted("\u{2713} s2", vec![ctrl('d')]),
+        ];
+        let mut surface = Script::new(&release, steps);
+        let (code, _, diags) = run_app(
+            request(&reg, &dir.path().join("run")),
+            &mut surface,
+            None,
+            Ext { input: false },
+            &CancelHandle::default(),
+            None,
+            &guard,
+        );
+        assert_eq!(code, 0, "{diags:?}");
+        let text = surface.inserted();
+        assert!(text.contains("\u{2717} s1"), "{text}");
+        // No reset bytes, no raw mode change, no screen kept for a message.
+        assert!(sink.0.lock().unwrap().is_empty());
+        assert!(!guard.keep_screen().load(Ordering::SeqCst));
+        drop(guard);
+    }
+
+    #[test]
+    fn record_is_byte_identical_with_the_ui_sink() {
+        let release = Arc::new(AtomicBool::new(true));
+        let reg = registry(&release);
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[[step]]\npath = \"a\"\ncommand = \"t.flood\"\n\n\
+                    [[step]]\npath = \"b\"\ncommand = \"t.quick\"\n";
+        let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+        let ui = dir.path().join("ui");
+        let mut req = request(&reg, &ui);
+        req.inv.flow = flow.clone();
+        req.interactive = false;
+        let mut surface = Script::new(&release, Vec::new());
+        let (code, _, diags) = run_app(
+            req,
+            &mut surface,
+            None,
+            Ext { input: false },
+            &CancelHandle::default(),
+            None,
+            &NoSignals,
+        );
+        assert_eq!(code, 0, "{diags:?}");
+        let plain = dir.path().join("plain");
+        let mut inv = request(&reg, &plain).inv;
+        inv.flow = flow;
+        let mut io = crate::Io {
+            out: Box::new(io::sink()),
+            err: crate::Shared(Arc::new(std::sync::Mutex::new(Box::new(io::sink())))),
+            color: false,
+        };
+        let only = Arc::try_unwrap(registry(&release)).ok().unwrap();
+        let code = crate::run::run_plain(
+            only,
+            inv,
+            None,
+            crate::run::PrintOutput::Flag(false),
+            &mut io,
+        );
+        assert_eq!(code, 0);
+        for f in ["events.jsonl", "metrics.parquet"] {
+            let a = std::fs::read(ui.join(f)).unwrap();
+            let b = std::fs::read(plain.join(f)).unwrap();
+            assert_ne!(a.len(), 0, "{f} is empty");
+            assert!(a == b, "{f} differs");
+        }
     }
 }

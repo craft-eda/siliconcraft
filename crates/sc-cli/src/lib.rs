@@ -149,6 +149,7 @@ pub fn run(
         width: PLAIN_WIDTH,
         interactive: false,
         runs: None,
+        process: false,
     };
     run_on(reg, build, workers, &host, args, out, err)
 }
@@ -174,6 +175,10 @@ fn help_width(terminal: Option<usize>) -> usize {
 
 /// What the program knows about the terminal it runs in.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the host, each read on its own"
+)]
 struct Host {
     /// What `--color auto` means for standard error.
     color_auto: bool,
@@ -188,6 +193,14 @@ struct Host {
     /// Where `sc run` numbers its run directories when `--run-dir` is not given; none in
     /// the injected entry point, which then writes no run directory.
     runs: Option<PathBuf>,
+    /// True for the real process (`main_with`): `sc run` may install signal handlers and a
+    /// panic hook. False in the injected entry point, so tests keep the handlers of the test
+    /// process.
+    #[cfg_attr(
+        not(feature = "tui"),
+        allow(dead_code, reason = "only the terminal UI installs handlers")
+    )]
+    process: bool,
 }
 
 fn run_on(
@@ -430,13 +443,10 @@ fn run_command(
         Ok(s) => s,
         Err(d) => return io.fail(d),
     };
-    let env = std::env::var(sc_app::trace::LOG_ENV).ok();
-    let trace = sc_app::trace::resolve_filter(text(m, "trace").as_deref(), env.as_deref());
-    if let Some(f) = &trace
-        && let Err(d) = sc_app::trace::parse_filter(f)
-    {
-        return io.fail(d);
-    }
+    let trace = match run::trace_filter(m, text(m, "run_dir").is_some()) {
+        Ok(t) => t,
+        Err(d) => return io.fail(d),
+    };
     let cmd = reg
         .command(id)
         .expect("a parsed subcommand names a registry command");
@@ -501,6 +511,7 @@ pub fn main_with(
                 width: help_width(terminal),
                 interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
                 runs: Some(PathBuf::from(run::RUNS)),
+                process: true,
             };
             run_on(reg, build, workers, &host, args, out, err)
         }

@@ -21,13 +21,13 @@ use sc_api::event::StepStatus;
 use sc_api::live::LiveListener;
 use sc_app::Registry;
 use sc_app::codes::{
-    CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_NOTHING_TO_REDO,
-    SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
+    CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SAVE_HERMETIC, SHELL_KNOB_NOT_SET, SHELL_LINE,
+    SHELL_NOTHING_TO_REDO, SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
 };
 use sc_app::flow::{Flow, Step, StepPath};
 use sc_app::prepare::{RunOptions, prepare};
 use sc_app::resolve::resolve;
-use sc_app::run::{Invocation, open_execution_live, rewrite_config_lock};
+use sc_app::run::{Invocation, open_execution_live, rewrite_config_lock_steps};
 use sc_app::session::{CancelHandle, OpenRun, RunReport, Session};
 use sc_app::sink::Sink;
 use sc_app::sink::live::LiveWriter;
@@ -389,6 +389,41 @@ impl Engine {
         }
     }
 
+    /// Rewrites `config.lock` for `flow`, the flow of the session: every step that ran, on
+    /// every branch, with the hashes of a check of the whole flow.
+    fn write_lock(&self, flow: &Flow) -> Result<(), Diagnostic> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        let all = prepare(&self.reg, flow, &self.base)?;
+        let ran: Vec<usize> = (0..self.steps.len())
+            .filter(|&i| self.steps[i].ran)
+            .collect();
+        rewrite_config_lock_steps(&self.reg, flow, &all, &ran, root)
+    }
+
+    /// The flow to save: the steps of the session with the `--set` values of the run in the
+    /// knobs table of the flow, and over the same knob of a step that sets it, so the file
+    /// means what the session ran.
+    fn saved_flow(&self) -> Result<Flow, Diagnostic> {
+        let mut flow = self.flow();
+        for (name, value) in &self.base.set {
+            let v = toml::Value::try_from(value).map_err(|e| {
+                Diagnostic::new(
+                    sc_io::IO0002,
+                    format!("cannot write the value of knob `{name}`: {e}"),
+                )
+            })?;
+            flow.knobs.insert(name.clone(), v.clone());
+            for step in &mut flow.steps {
+                if step.knobs.contains_key(name) {
+                    step.knobs.insert(name.clone(), v.clone());
+                }
+            }
+        }
+        Ok(flow)
+    }
+
     fn save(&self, file: &str, out: &mut dyn Out) {
         if self.steps.is_empty() {
             out.diag(Diagnostic::new(
@@ -397,12 +432,23 @@ impl Engine {
             ));
             return;
         }
-        let text = match self.flow().to_toml() {
+        let text = match self.saved_flow().and_then(|f| f.to_toml()) {
             Ok(t) => t,
             Err(d) => return out.diag(d),
         };
         match write_new(Path::new(file), &text) {
-            Ok(()) => out.text(&format!("saved {} step(s) to {file}\n", self.steps.len())),
+            Ok(()) => {
+                out.text(&format!("saved {} step(s) to {file}\n", self.steps.len()));
+                if self.base.hermetic {
+                    out.diag(Diagnostic::new(
+                        SAVE_HERMETIC,
+                        format!(
+                            "`{file}` holds no hermetic mode; run it with `sc run --hermetic` \
+                             to check it the same way"
+                        ),
+                    ));
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 out.diag(Diagnostic::new(
                     SHELL_SAVE_EXISTS,
@@ -493,9 +539,7 @@ impl Engine {
         match result {
             Ok(report) if report.ok => {
                 self.undone.clear();
-                if let Some(root) = &self.root
-                    && let Err(d) = rewrite_config_lock(&self.reg, &flow, &checked, root)
-                {
+                if let Err(d) = self.write_lock(&flow) {
                     out.diag(d);
                 }
                 if let Some((_, value)) = report.outputs.last()
@@ -890,19 +934,113 @@ mod tests {
         r.run("undo");
         r.run("db.stats");
         assert_eq!(r.paths(), ["s1", "s3"]);
-        // A failed line uses a number too.
+        // A refused line (no netlist yet) uses a number too.
         r.run("design.uniquify");
+        r.run(&r.read_line());
+        // A line that runs and fails: a second read into a design that has one.
+        let (_, err) = r.run(&r.read_line());
+        assert!(err.contains("BKS0106"), "{err}");
         r.run("db.stats");
-        assert_eq!(r.paths(), ["s1", "s3", "s5"]);
+        assert_eq!(r.paths(), ["s1", "s3", "s5", "s7"]);
         r.finish();
-        // The record keeps every line that ran, also the undone one.
+        // The record keeps every line that ran: the undone one and the failed one too.
         let events = std::fs::read_to_string(r.run.join("events.jsonl")).unwrap();
-        for s in ["s1", "s2", "s3", "s5"] {
+        for s in ["s1", "s2", "s3", "s5", "s6", "s7"] {
             assert!(
                 events.contains(&format!("\"step\":\"{s}\"")),
                 "{s} in\n{events}"
             );
         }
+        let failed = events
+            .lines()
+            .find(|l| l.contains("\"step\":\"s6\"") && l.contains("step_end"))
+            .unwrap();
+        assert!(failed.contains("failed"), "{failed}");
+    }
+
+    #[test]
+    fn the_lock_holds_every_branch_that_ran() {
+        let reg = Registry::standard(&build()).unwrap();
+        let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\n\
+                    [[step]]\npath = \"b\"\ncommand = \"db.stats\"\nafter = \"a\"\n\n\
+                    [[step]]\npath = \"c\"\ncommand = \"db.stats\"\nafter = \"a\"\n";
+        let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+        let mut r = Rig::with(flow, opts(), None);
+        let (_, err) = r.run("db.stats");
+        assert!(err.contains("\u{2713} s1"), "{err}");
+        let lock = r.lock();
+        let steps: Vec<&String> = lock["steps"].as_object().unwrap().keys().collect();
+        assert_eq!(steps, ["a", "b", "c", "s1"], "{lock}");
+        // The hashes are those of the whole flow.
+        assert_eq!(lock_hashes(&lock), r.hashes(&r.eng().flow()));
+    }
+
+    #[test]
+    fn save_under_set_replays_to_the_same_step_hashes() {
+        let mut o = opts();
+        o.set = vec![parse_set("run.seed=7").unwrap()];
+        let mut r = Rig::with(
+            Flow {
+                knobs: toml::Table::new(),
+                steps: Vec::new(),
+            },
+            o,
+            None,
+        );
+        r.run(&r.read_line());
+        // A step that sets the knob itself: `--set` wins over it in the session.
+        r.run("set run.seed=3");
+        r.run("db.stats");
+        let file = r.path("set.toml");
+        let (_, err) = r.run(&format!("save {file}"));
+        assert!(!err.contains("APP0420"), "{err}");
+        let session = lock_hashes(&r.lock());
+        let run_dir = r.path("replay");
+        let (o, e) = (Buf::default(), Buf::default());
+        let code = crate::run(
+            Registry::standard(&build()).unwrap(),
+            build(),
+            Ok(Workers::default()),
+            false,
+            ["sc", "--run-dir", &run_dir, "run", &file]
+                .map(Into::into)
+                .into(),
+            Box::new(o.clone()),
+            Box::new(e.clone()),
+        );
+        assert_eq!(code, 0, "{}", e.take());
+        let lock: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(&run_dir).join("config.lock")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(lock_hashes(&lock), session);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("run.seed\" = 3"),
+            "--set wins in the file: {text}"
+        );
+    }
+
+    #[test]
+    fn save_under_hermetic_says_the_mode_is_not_in_the_file() {
+        let mut o = opts();
+        o.hermetic = true;
+        let mut r = Rig::with(
+            Flow {
+                knobs: toml::Table::new(),
+                steps: Vec::new(),
+            },
+            o,
+            None,
+        );
+        r.run("db.stats");
+        let file = r.path("h.toml");
+        let (out, err) = r.run(&format!("save {file}"));
+        assert!(out.starts_with("saved 1 step(s)"), "{out}");
+        assert!(
+            err.contains("APP0420") && err.contains("--hermetic"),
+            "{err}"
+        );
     }
 
     #[test]

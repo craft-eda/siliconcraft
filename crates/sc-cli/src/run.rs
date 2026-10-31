@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
-use sc_app::codes::{NO_TERMINAL, TRACE_NO_RUN_DIR};
+use sc_app::codes::{FLOW_EMPTY, NO_TERMINAL, TRACE_NO_RUN_DIR};
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::resolve::parse_set;
@@ -73,11 +73,34 @@ fn remove_if_empty(dir: &Path) {
     }
 }
 
-/// The trace filter of a run: `--trace`, else `SC_LOG`; checked now (`APP0415`), before any
-/// directory is claimed.
-fn trace_filter(m: &ArgMatches) -> Result<Option<String>, Diagnostic> {
+/// The trace filter of a run, checked before any directory is claimed. An explicit
+/// `--trace` must parse (`APP0415`) and needs a run directory (`APP0417`). `SC_LOG` is read
+/// only when the run has a run directory (`has_run_dir`); then it must parse too. Without
+/// one it is ignored, whatever it holds.
+///
+/// # Errors
+/// `APP0415` and `APP0417` as above.
+pub(crate) fn trace_filter(
+    m: &ArgMatches,
+    has_run_dir: bool,
+) -> Result<Option<String>, Diagnostic> {
+    let explicit = sc_app::trace::resolve_filter(text(m, "trace").as_deref(), None);
+    if let Some(f) = &explicit {
+        sc_app::trace::parse_filter(f)?;
+        if !has_run_dir {
+            return Err(Diagnostic::new(
+                TRACE_NO_RUN_DIR,
+                "`--trace` is given, but this run writes no run directory for `trace.log`; \
+                 give `--run-dir`",
+            ));
+        }
+        return Ok(explicit);
+    }
+    if !has_run_dir {
+        return Ok(None);
+    }
     let env = std::env::var(sc_app::trace::LOG_ENV).ok();
-    let filter = sc_app::trace::resolve_filter(text(m, "trace").as_deref(), env.as_deref());
+    let filter = sc_app::trace::resolve_filter(None, env.as_deref());
     if let Some(f) = &filter {
         sc_app::trace::parse_filter(f)?;
     }
@@ -111,13 +134,6 @@ pub(crate) fn run_plain(
     print: PrintOutput,
     io: &mut Io,
 ) -> i32 {
-    if trace.is_some() && inv.run_dir.is_none() {
-        return io.fail(Diagnostic::new(
-            TRACE_NO_RUN_DIR,
-            "a trace filter is given (`--trace` or `SC_LOG`), but this run writes no run \
-             directory for `trace.log`; give `--run-dir`",
-        ));
-    }
     let flow = inv.flow.clone();
     let opts = inv.opts.clone();
     let root = inv.run_dir.clone();
@@ -208,7 +224,8 @@ pub(crate) fn run(
         Ok(s) => s,
         Err(d) => return io.fail(d),
     };
-    let trace = match trace_filter(m) {
+    let has_run_dir = text(m, "run_dir").is_some() || host.runs.is_some();
+    let trace = match trace_filter(m, has_run_dir) {
         Ok(t) => t,
         Err(d) => return io.fail(d),
     };
@@ -233,6 +250,16 @@ pub(crate) fn run(
             steps: Vec::new(),
         },
     };
+    if !interactive && flow.steps.is_empty() {
+        return io.fail(Diagnostic::new(
+            FLOW_EMPTY,
+            format!(
+                "the flow file `{}` has no step, so `sc run` has nothing to run; `sc run` \
+                 without a flow starts an interactive session",
+                file.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
     let (run_dir, claimed) = match (text(m, "run_dir"), &host.runs) {
         (Some(d), _) => (Some(PathBuf::from(d)), false),
         (None, Some(base)) => match claim_next(base) {
@@ -298,10 +325,24 @@ fn start(
     io: &mut Io,
 ) -> i32 {
     use crate::tui::app::{
-        Ext, Headless, Request, Surface as _, TermSurface, install_panic_exit, run_app,
+        Ext, Headless, NoSignals, Request, Surface as _, TermSurface, install_panic_exit, run_app,
     };
     use crate::tui::catalog::Catalog;
     use crate::tui::{Guard, stdout_sink};
+
+    // The guard of the terminal with SIGINT caught, and the exit of a panic of the loop.
+    let guard = |sink: crate::tui::Sink, cancel: &CancelHandle| -> Result<Guard, Diagnostic> {
+        let err = |e: std::io::Error| {
+            Diagnostic::new(
+                sc_io::IO0002,
+                format!("cannot install the signal handlers: {e}"),
+            )
+        };
+        let mut g = Guard::install(sink).map_err(err)?;
+        g.catch_interrupt().map_err(err)?;
+        install_panic_exit(cancel.clone());
+        Ok(g)
+    };
 
     let drawn = host.interactive && crate::tui::scroll_regions_work();
     if interactive && !drawn {
@@ -309,13 +350,6 @@ fn start(
             sc_app::codes::NO_SCROLL_REGIONS,
             "the terminal does not support scroll regions, so an interactive `sc run` cannot \
              draw; `sc run FLOW` prints plain lines on it",
-        ));
-    }
-    if trace.is_some() && inv.run_dir.is_none() {
-        return io.fail(Diagnostic::new(
-            TRACE_NO_RUN_DIR,
-            "a trace filter is given (`--trace` or `SC_LOG`), but this run writes no run \
-             directory for `trace.log`; give `--run-dir`",
         ));
     }
     let build = inv.opts.build.clone();
@@ -352,32 +386,28 @@ fn start(
                 ));
             }
         };
-        let guard = match Guard::install(stdout_sink()) {
+        let guard = match guard(stdout_sink(), &cancel) {
             Ok(g) => g,
-            Err(e) => {
+            Err(d) => {
                 surface.restore();
-                return io.fail(Diagnostic::new(
-                    sc_io::IO0002,
-                    format!("cannot install the signal handlers: {e}"),
-                ));
+                return io.fail(d);
             }
         };
         surface.keep_screen_when(guard.keep_screen());
-        install_panic_exit(cancel.clone());
-        let pending = || guard.pending_exit();
-        let result = run_app(req, &mut surface, None, ext, &cancel, bg, &pending);
+        let result = run_app(req, &mut surface, None, ext, &cancel, bg, &guard);
         guard.restore_mode();
         result
+    } else if host.process {
+        // No terminal to restore, but SIGINT cancels and SIGTERM ends the run the same way.
+        let guard = match guard(Arc::new(std::sync::Mutex::new(std::io::sink())), &cancel) {
+            Ok(g) => g,
+            Err(d) => return io.fail(d),
+        };
+        let plain = Some(Box::new(io.err.clone()) as Box<dyn std::io::Write + Send>);
+        run_app(req, &mut Headless, plain, ext, &cancel, None, &guard)
     } else {
-        run_app(
-            req,
-            &mut Headless,
-            Some(Box::new(io.err.clone())),
-            ext,
-            &cancel,
-            None,
-            &|| None,
-        )
+        let plain = Some(Box::new(io.err.clone()) as Box<dyn std::io::Write + Send>);
+        run_app(req, &mut Headless, plain, ext, &cancel, None, &NoSignals)
     };
     for d in diags {
         io.print(d);
