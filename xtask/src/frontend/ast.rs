@@ -733,8 +733,7 @@ pub(super) fn driver_control(worker: &Worker, cases: &[Case]) -> Result<(usize, 
 mod tests {
     use super::*;
 
-    const GOOD: &str =
-        "{\n\"design\": {\n\"name\": \"$root\"\n},\n\"definitions\": [\n]\n}\n";
+    const GOOD: &str = "{\n\"design\": {\n\"name\": \"$root\"\n},\n\"definitions\": [\n]\n}\n";
 
     #[test]
     fn shape_accepts_the_envelope_of_slang() {
@@ -748,15 +747,9 @@ mod tests {
                 "{\"format\":\"sc-slang-exchange\",\"version\":1}",
                 "does not start",
             ),
-            (
-                &GOOD.replace("\"design\"", "\"other\""),
-                "does not start",
-            ),
+            (&GOOD.replace("\"design\"", "\"other\""), "does not start"),
             (&GOOD.replace("\n}\n", "\n \n"), "closing brace"),
-            (
-                &GOOD.replace("\"definitions\"", "\"defs\""),
-                "exactly one",
-            ),
+            (&GOOD.replace("\"definitions\"", "\"defs\""), "exactly one"),
             (
                 &GOOD.replace("]\n}", "],\n\"definitions\": [\n]\n}"),
                 "exactly one",

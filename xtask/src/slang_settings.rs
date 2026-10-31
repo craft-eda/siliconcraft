@@ -622,8 +622,8 @@ mod tests {
         let e = ast_json_isolated(&cpp, &with_json, &main, &nix).unwrap_err();
         assert!(e.contains("json.h"), "{e}");
         let with_call = cpp.replace(
-            "AddrBuf renumber(out);",
-            "sc::emitExchange(compilation);\n    AddrBuf renumber(out);",
+            "AddrBuf renumber(slimmed);",
+            "sc::emitExchange(compilation);\n    AddrBuf renumber(slimmed);",
         );
         assert_ne!(with_call, cpp);
         let e = ast_json_isolated(&with_call, &h, &main, &nix).unwrap_err();
