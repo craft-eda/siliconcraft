@@ -55,7 +55,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
-External crates: `sc-equiv` may use `serde_json`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`.
+External crates: `sc-equiv` may use `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`.
 
 No other group crate may use an external crate.
 
