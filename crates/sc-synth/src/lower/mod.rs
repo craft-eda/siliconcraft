@@ -167,13 +167,48 @@ pub fn lower(
     lib: &MatchLib,
     opts: &LowerOpts,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let mut l = Lowerer::new(word, libs, lib);
-    if let Some(c) = &opts.carriers {
-        l.carriers = c.clone();
-    }
-    for m in l.module_order() {
+    lower_with(word, libs, lib, opts, &|_, _| {})
+}
+
+/// [`lower`] that reports `progress(done, total)` in modules after each module.
+///
+/// # Errors
+/// As [`lower`].
+pub fn lower_with(
+    word: &WordIr,
+    libs: &LibSet,
+    lib: &MatchLib,
+    opts: &LowerOpts,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Lowered, Vec<Diagnostic>> {
+    let top = tracing::info_span!(
+        "lower",
+        modules = tracing::field::Empty,
+        ops = tracing::field::Empty,
+        bit_nodes = tracing::field::Empty,
+    );
+    let _top = top.enter();
+    let mut l = {
+        let _s = tracing::info_span!("lower_setup").entered();
+        let mut l = Lowerer::new(word, libs, lib);
+        if let Some(c) = &opts.carriers {
+            l.carriers = c.clone();
+        }
+        l
+    };
+    let order = {
+        let _s = tracing::info_span!("module_order").entered();
+        l.module_order()
+    };
+    top.record("modules", order.len());
+    top.record("ops", l.ops_by_module.iter().map(Vec::len).sum::<usize>());
+    let total = order.len() as u64;
+    progress(0, total);
+    for (i, m) in order.into_iter().enumerate() {
         l.lower_module(m);
+        progress(i as u64 + 1, total);
     }
+    top.record("bit_nodes", l.bit.node_count());
     if l.failed {
         return Err(l.diags);
     }
@@ -293,6 +328,14 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_module(&mut self, wm: WModuleId) {
+        let span = tracing::info_span!(
+            "lower_module",
+            module = self.word.module_name(wm),
+            ops = self.ops_by_module[wm.index()].len(),
+            bit_nodes = tracing::field::Empty,
+        );
+        let _span = span.enter();
+        let nodes_before = self.bit.node_count();
         let was_failed = self.failed;
         self.failed = false;
         let b = self.bit.add_module(self.word.module_name(wm));
@@ -312,9 +355,12 @@ impl<'a> Lowerer<'a> {
             has_tri: false,
         };
         let ops = self.ops_by_module[wm.index()].clone();
-        for op in &ops {
-            if self.word.op_kind(*op) == OpKind::Input {
-                self.lower_input(&mut md, *op);
+        {
+            let _s = tracing::info_span!("lower_inputs").entered();
+            for op in &ops {
+                if self.word.op_kind(*op) == OpKind::Input {
+                    self.lower_input(&mut md, *op);
+                }
             }
         }
         let body: Vec<OpId> = ops
@@ -322,15 +368,28 @@ impl<'a> Lowerer<'a> {
             .copied()
             .filter(|o| !matches!(self.word.op_kind(*o), OpKind::Input | OpKind::Output))
             .collect();
-        self.lower_body(&mut md, &body);
-        self.set_data(&mut md);
-        let pending = std::mem::take(&mut md.pending);
-        if let Err(e) = self.bit.resolve_placeholders(&pending) {
-            self.error(e);
+        {
+            let _s = tracing::info_span!("lower_body", ops = body.len()).entered();
+            self.lower_body(&mut md, &body);
         }
-        for op in &ops {
-            if self.word.op_kind(*op) == OpKind::Output {
-                self.lower_output(&mut md, *op);
+        {
+            let _s = tracing::info_span!("set_data", registers = md.late.len()).entered();
+            self.set_data(&mut md);
+        }
+        {
+            let pending = std::mem::take(&mut md.pending);
+            let _s =
+                tracing::info_span!("resolve_placeholders", placeholders = pending.len()).entered();
+            if let Err(e) = self.bit.resolve_placeholders(&pending) {
+                self.error(e);
+            }
+        }
+        {
+            let _s = tracing::info_span!("lower_outputs").entered();
+            for op in &ops {
+                if self.word.op_kind(*op) == OpKind::Output {
+                    self.lower_output(&mut md, *op);
+                }
             }
         }
         self.check_tri_unused(&mut md);
@@ -360,6 +419,7 @@ impl<'a> Lowerer<'a> {
         if self.failed {
             self.bad_modules.insert(wm);
         }
+        span.record("bit_nodes", self.bit.node_count() - nodes_before);
         self.failed |= was_failed;
     }
 
@@ -482,6 +542,28 @@ impl<'a> Lowerer<'a> {
             self.check_tri_operands(md, op);
         }
         let one = |r: R<Vec<Lit>>| r.map(|l| vec![l]);
+        // The ops with a counter tree, an array or a barrel shifter get a span of their own,
+        // named by kind. The cheap ops are covered by the span of the module body.
+        let heavy = match kind {
+            OpKind::Mul
+            | OpKind::DivU
+            | OpKind::DivS
+            | OpKind::ModU
+            | OpKind::ModS
+            | OpKind::Shl
+            | OpKind::ShrU
+            | OpKind::ShrS => true,
+            OpKind::Add => self.word.op_args(op).len() > 2,
+            _ => false,
+        };
+        let _heavy = heavy.then(|| {
+            let width = self
+                .word
+                .op_results(op)
+                .next()
+                .map_or(0, |v| self.word.value_width(ValueId::new(v)));
+            tracing::info_span!("lower_op", kind = ?kind, width).entered()
+        });
         let result = match kind {
             OpKind::Const
             | OpKind::DontCare

@@ -110,6 +110,21 @@ pub fn self_check(
     sim_words: u32,
     seed: u64,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    self_check_with(word, lowered, sim_words, seed, &|_, _| {})
+}
+
+/// [`self_check`] that reports `progress(done, total)` in modules after each module.
+///
+/// # Errors
+/// As [`self_check`].
+pub fn self_check_with(
+    word: &WordIr,
+    lowered: &Lowered,
+    sim_words: u32,
+    seed: u64,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let _top = tracing::info_span!("self_check", sim_words).entered();
     let mut by_module: BTreeMap<u32, Vec<OpId>> = BTreeMap::new();
     for i in 0..word.op_count() {
         let op = OpId::new(i);
@@ -121,11 +136,19 @@ pub fn self_check(
         }
     }
     let mut found = Vec::new();
-    for (wm, bm) in lowered.map.modules() {
+    let total = lowered.map.modules().count() as u64;
+    progress(0, total);
+    for (done, (wm, bm)) in lowered.map.modules().enumerate() {
         if found.len() >= MAX_REPORTED {
             break;
         }
         let ops = by_module.get(&wm.raw()).map_or(&[][..], Vec::as_slice);
+        let _m = tracing::info_span!(
+            "check_module",
+            module = word.module_name(wm),
+            ops = ops.len()
+        )
+        .entered();
         Module {
             word,
             lowered,
@@ -134,6 +157,7 @@ pub fn self_check(
             ops,
         }
         .check(sim_words, seed, &mut found)?;
+        progress(done as u64 + 1, total);
     }
     found.truncate(MAX_REPORTED);
     Ok(found)
@@ -359,6 +383,7 @@ impl Module<'_> {
         Patterns::from_rows(words, rows).unwrap_or(base)
     }
 
+    #[allow(clippy::too_many_lines, reason = "one pass with a span for each stage")]
     fn check(
         &self,
         sim_words: u32,
@@ -368,7 +393,10 @@ impl Module<'_> {
         let (word, bit) = (self.word, &self.lowered.bit);
         let map = &self.lowered.map;
         let name = self.name();
-        let cut = comb_cut(bit, self.bm);
+        let cut = {
+            let _s = tracing::info_span!("comb_cut").entered();
+            comb_cut(bit, self.bm)
+        };
         let row_of: BTreeMap<u32, u32> = (0u32..)
             .zip(&cut.inputs)
             .map(|(i, (_, l))| (l.node().raw(), i))
@@ -377,10 +405,17 @@ impl Module<'_> {
         let free = self.free_values();
         let free_set: BTreeSet<ValueId> = free.iter().copied().collect();
         let pats = self.patterns(inputs, &row_of, &free_set, sim_words, seed);
-        let values = simulate(bit, self.bm, &cut, &pats)?;
+        let values = {
+            let _s = tracing::info_span!("simulate", inputs, words = sim_words).entered();
+            simulate(bit, self.bm, &cut, &pats)?
+        };
         let evaluator =
             ParallelEvaluator::new(word, self.wm).map_err(|e| self.cannot_evaluate(&e))?;
-        let probes = self.probes();
+        let probes = {
+            let _s = tracing::info_span!("probes").entered();
+            self.probes()
+        };
+        let _compare = tracing::info_span!("evaluate_and_compare", probes = probes.len()).entered();
         let mut reported_values = BTreeSet::new();
         let mut reported_probes = BTreeSet::new();
         for wd in 0..sim_words {

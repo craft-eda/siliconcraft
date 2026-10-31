@@ -304,3 +304,131 @@ fn params_reject_unknown_fields() {
     let mut c = ctx(&reg, true, Some(word_design(false)));
     assert!(call(&reg, &mut c, json!({"top": "x"})).is_err());
 }
+
+/// Collects the live events of a run.
+#[derive(Default)]
+struct Events(std::sync::Mutex<Vec<sc_api::live::LiveEvent>>);
+
+impl sc_api::live::LiveListener for Events {
+    fn live(&self, e: &sc_api::live::LiveEvent) {
+        self.0.lock().unwrap().push(e.clone());
+    }
+}
+
+/// `word_design` and a second module `aux` that inverts its input.
+fn two_modules() -> WordIr {
+    let mut ir = word_design(false);
+    let m = ir.add_module("aux").unwrap();
+    let a = input(&mut ir, m, "a", 2);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    output(&mut ir, m, "n", n);
+    ir
+}
+
+/// Runs the command on `word` with the self-check on or off; gives the live events.
+#[allow(
+    clippy::let_and_return,
+    reason = "the guard of the lock must drop before `events`"
+)]
+fn live_events(word: WordIr, self_check: bool) -> Vec<sc_api::live::LiveEvent> {
+    use sc_api::live::Live;
+    let reg = registry();
+    let meta = reg.command("synth.lower").unwrap().meta();
+    let mut c = ctx(&reg, true, Some(word));
+    c.env
+        .knobs
+        .insert("synth.self_check".to_owned(), KnobValue::Bool(self_check));
+    let events = Arc::new(Events::default());
+    c.env.live = Live::new(events.clone(), "lower".to_owned(), meta.phases)
+        .with_optional(meta.optional_phases)
+        .with_units(meta.progress);
+    call(&reg, &mut c, json!({})).unwrap();
+    let got = events.0.lock().unwrap().clone();
+    got
+}
+
+/// The phase marks of the events: `+name` when a phase opens, `-name` when it closes.
+fn marks(events: &[sc_api::live::LiveEvent]) -> Vec<String> {
+    use sc_api::live::LiveEvent;
+    events
+        .iter()
+        .filter_map(|e| match e {
+            LiveEvent::Phase { path, begin, .. } => Some(format!(
+                "{}{}",
+                if *begin { "+" } else { "-" },
+                path.join("/")
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_step_reports_its_phases_and_progress() {
+    use sc_api::live::LiveEvent;
+    let events = live_events(two_modules(), true);
+    // The phases open in order, each closed before the next opens.
+    assert_eq!(
+        marks(&events),
+        [
+            "+verify_input",
+            "-verify_input",
+            "+lower",
+            "-lower",
+            "+verify_result",
+            "-verify_result",
+            "+self_check",
+            "-self_check",
+            "+commit",
+            "-commit",
+        ]
+    );
+    // The progress events by the phase that is open; the last one of `lower` and of
+    // `self_check` counts all the modules.
+    let mut open = String::new();
+    let mut by_phase: Vec<(String, u64, u64)> = Vec::new();
+    for e in &events {
+        match e {
+            LiveEvent::Phase { path, begin, .. } => {
+                open = if *begin {
+                    path.join("/")
+                } else {
+                    String::new()
+                };
+            }
+            LiveEvent::Progress {
+                unit, done, total, ..
+            } => {
+                assert_eq!(unit, "modules");
+                by_phase.push((open.clone(), *done, *total));
+            }
+            _ => {}
+        }
+    }
+    for phase in ["lower", "self_check"] {
+        let last = by_phase.iter().rfind(|(p, _, _)| p == phase);
+        assert_eq!(
+            last,
+            Some(&(phase.to_owned(), 2, 2)),
+            "{phase}: {by_phase:?}"
+        );
+    }
+}
+
+#[test]
+fn without_the_self_check_the_phase_does_not_open() {
+    let events = live_events(two_modules(), false);
+    assert_eq!(
+        marks(&events),
+        [
+            "+verify_input",
+            "-verify_input",
+            "+lower",
+            "-lower",
+            "+verify_result",
+            "-verify_result",
+            "+commit",
+            "-commit",
+        ]
+    );
+}

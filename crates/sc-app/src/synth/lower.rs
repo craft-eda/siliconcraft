@@ -13,8 +13,8 @@ use sc_bit::{BitIr, NodeKind};
 use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
-use sc_synth::lower::check::self_check;
-use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower};
+use sc_synth::lower::check::self_check_with;
+use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower_with};
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -181,6 +181,9 @@ command = "synth.lower"
         ])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_phases(&["verify_input", "lower", "verify_result", "commit"])
+        .with_optional_phases(&["self_check"])
+        .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
             contract("synth.lower").requires,
@@ -212,13 +215,16 @@ command = "synth.lower"
                 "the design holds no library set: run `lib.load` first",
             ));
         };
+        let input = ctx.env.live.phase("verify_input");
         let report = verify(word, &design.dp_regions, &VerifyOptions::structural(0));
         refuse(ctx, report.diags, SYN0006, "input")?;
+        drop(input);
+        let lowering = ctx.env.live.phase("lower");
         let lib = match MatchLib::new(libs, &dont_use) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        let lowered = match lower(
+        let lowered = match lower_with(
             word,
             libs,
             &lib,
@@ -226,13 +232,17 @@ command = "synth.lower"
                 datapath,
                 carriers: None,
             },
+            &|d, n| ctx.env.live.progress(d, n),
         ) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
         };
+        drop(lowering);
         ctx.env.job.check()?;
+        let result = ctx.env.live.phase("verify_result");
         let report = sc_bit::verify(&lowered.bit, &design.dp_regions);
         refuse(ctx, report.diags, SYN0001, "result")?;
+        drop(result);
         let out = counts(&lowered.bit);
         let ops: u64 = word
             .modules()
@@ -247,7 +257,10 @@ command = "synth.lower"
                 .job
                 .charge(ops.max(1).saturating_mul(u64::from(words) * 64))?;
             let seed = ctx.env.rng(TaskKey(0)).next_u64();
-            let found = self_check(word, &lowered, words, seed)?;
+            let _check = ctx.env.live.phase("self_check");
+            let found = self_check_with(word, &lowered, words, seed, &|d, n| {
+                ctx.env.live.progress(d, n);
+            })?;
             if !found.is_empty() {
                 return Err(fail(ctx, found, "checking the lowering"));
             }
@@ -257,6 +270,7 @@ command = "synth.lower"
                 "pass synth.lower was not compared with its input",
             ));
         }
+        let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {
             ctx.env.emit(d);

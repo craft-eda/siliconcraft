@@ -37,7 +37,7 @@ pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt, logic_opt_with,
 };
-pub use lower::{LowerOpts, Lowered, ValueMap, lower};
+pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{
     BuildCounts, Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, MapOpts, Mapped,
     NetlistStats, PinBind, SeqBinding, SeqMap, carriers, check_netlist, check_netlist_with, cover,
