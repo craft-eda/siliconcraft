@@ -2674,7 +2674,7 @@ mod tests {
     /// The dependencies a group crate has today, as the world builds them.
     fn exact_externals() -> Vec<(String, Vec<String>)> {
         vec![
-            one("sc-equiv", &["serde_json"]),
+            one("sc-equiv", &["serde_json", "tempfile"]),
             one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd"]),
         ]
     }
@@ -2709,7 +2709,7 @@ mod tests {
         }
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
-        assert_eq!(v.len(), 4, "{v:?}");
+        assert_eq!(v.len(), 5, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"
