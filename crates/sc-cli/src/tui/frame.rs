@@ -123,6 +123,20 @@ impl FrameClock {
             None => due,
         })
     }
+
+    /// How long a loop may wait for input before the next draw is due: zero if it is due,
+    /// [`IDLE_INTERVAL`] if no draw is wanted.
+    #[must_use]
+    pub fn wait(&self) -> Duration {
+        self.wait_at(Instant::now())
+    }
+
+    /// [`wait`](Self::wait) at `now`.
+    #[must_use]
+    pub fn wait_at(&self, now: Instant) -> Duration {
+        self.next_deadline()
+            .map_or(IDLE_INTERVAL, |d| d.saturating_duration_since(now))
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +145,22 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn wait_counts_down_to_the_deadline() {
+        let t0 = Instant::now();
+        let mut c = FrameClock::starting_at(t0);
+        assert_eq!(c.wait_at(t0), Duration::ZERO, "the first draw is due");
+        c.drawn_at(t0);
+        assert_eq!(c.wait_at(t0 + ms(5)), ms(995));
+        c.request_in_at(t0, 0);
+        assert_eq!(c.wait_at(t0 + MIN_FRAME_INTERVAL), Duration::ZERO);
+        assert_eq!(
+            c.wait_at(t0 + ms(5)),
+            MIN_FRAME_INTERVAL.saturating_sub(ms(5))
+        );
+        assert_eq!(c.wait_at(t0 + ms(500)), Duration::ZERO, "overdue");
     }
 
     #[test]

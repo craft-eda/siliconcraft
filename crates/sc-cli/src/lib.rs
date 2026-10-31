@@ -266,7 +266,7 @@ fn run_on(
             io.print(n);
         }
         let run = required(leaf, "run");
-        return match watch::watch(std::path::Path::new(&run), host.interactive) {
+        return match watch::watch(&reg, std::path::Path::new(&run), host.interactive) {
             Ok(()) => 0,
             Err(d) => io.fail(d),
         };
