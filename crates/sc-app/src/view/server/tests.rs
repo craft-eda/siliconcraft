@@ -451,7 +451,17 @@ fn stalled_socket_preserves_output_credit_and_other_client_and_producer_progress
     publish(&mut c, out).unwrap();
     assert_eq!(baseline - f.s.catalog.budget().available_bytes(), charged);
     let mut queue = VecDeque::new();
-    progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+    drop(c);
+    let mut state = lock(&f.s.state);
+    state.clients.push(Arc::clone(&f.client));
+    let productive = progress_clients(&f.s, &mut state, false);
+    assert!(
+        !productive,
+        "queued output cannot make a backpressured pass productive"
+    );
+    let state = wait_after_pass(&f.s, state, productive).expect("backpressure must wait");
+    drop(state);
+    let c = lock(&f.client.state);
     assert_eq!(c.output_bytes, charged);
     assert_eq!(c.output[0].written, 0);
     let Err(e) = wire::success(&f.s, &*c, 2, &"x".repeat(150_000), None) else {
@@ -497,20 +507,22 @@ fn fragmented_stream_header_and_payload_complete_one_real_query_and_eof_is_isola
     let mut queue = VecDeque::new();
     let mut c = lock(&f.client.state);
     f.peer.write_all(&bytes[..7]).unwrap();
-    progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+    assert!(progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     assert_eq!(c.input.have, 7);
     assert_eq!(c.input.read, 0);
     assert!(c.input.credit.is_none());
     assert!(queue.is_empty());
+    assert!(!progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     let half = HEADER_BYTES + payload.len() / 2;
     f.peer.write_all(&bytes[7..half]).unwrap();
-    progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+    assert!(progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     assert_eq!(c.input.have, HEADER_BYTES);
     assert_eq!(c.input.read, payload.len() / 2);
     assert!(c.input.credit.is_some());
     assert!(queue.is_empty());
+    assert!(!progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     f.peer.write_all(&bytes[half..]).unwrap();
-    progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+    assert!(progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     assert_eq!(queue.len(), 1);
     assert_eq!(c.input.have, 0);
     drop(c);
@@ -560,6 +572,7 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
     let charged = out.bytes.len();
     publish(&mut c, out).unwrap();
     let mut queue = VecDeque::new();
+    assert!(!progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
     let mut read = [0; 4096];
     let mut discarded = 0usize;
     while c.output[0].written == 0 {
@@ -567,7 +580,9 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
         assert!(n > 0);
         discarded += n;
         assert!(discarded <= filled);
-        progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+        let before = c.output[0].written;
+        let advanced = progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+        assert_eq!(advanced, c.output[0].written > before);
     }
     assert!(c.output[0].written > 0);
     assert!(c.output[0].written < charged);
@@ -586,7 +601,12 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => panic!("{e}"),
         }
-        progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+        let before = c.output[0].written;
+        let advanced = progress(&f.s, &f.client, &mut c, &mut queue).unwrap();
+        assert_eq!(
+            advanced,
+            c.output.front().is_none_or(|out| out.written > before)
+        );
         if c.output.is_empty() {
             break;
         }
@@ -608,6 +628,115 @@ fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactl
     }
     assert_eq!(remaining_filler, 0);
     assert_eq!(received, expected);
+}
+
+#[test]
+fn productive_scheduler_handoff_releases_the_shared_lock() {
+    let f = fixture(Limits::default(), 0);
+    let state = lock(&f.s.state);
+    let next = wait_after_pass(&f.s, state, true);
+    assert!(
+        next.is_none(),
+        "productive pass must continue without a wait"
+    );
+    assert!(
+        f.s.state.try_lock().is_ok(),
+        "immediate pass must release shared state"
+    );
+}
+
+#[test]
+fn idle_scheduler_handoff_keeps_the_condition_variable_wait_path() {
+    let mut f = fixture(Limits::default(), 0);
+    let idle_poll = Duration::from_millis(f.s.limits.query_soft_deadline_ms);
+    Arc::get_mut(&mut f.s).unwrap().config.poll_interval = idle_poll;
+    let shared = Arc::clone(&f.s);
+    let acquired = Arc::new(AtomicBool::new(false));
+    let worker_acquired = Arc::clone(&acquired);
+    let (entered, ready) = std::sync::mpsc::sync_channel(0);
+    let state = lock(&f.s.state);
+    let worker = thread::Builder::new()
+        .spawn(move || {
+            entered.send(()).unwrap();
+            let _state = lock(&shared.state);
+            worker_acquired.store(true, Ordering::Release);
+            shared.changed.notify_all();
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut next = Some(state);
+    // Permit spurious wakes. A missing wait retains the lock through this finite
+    // step bound, then releases it before joining and reporting the failure.
+    for _ in 0..1024 {
+        next = wait_after_pass(&f.s, next.take().unwrap(), false);
+        if next.is_none() || acquired.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    let waited = next.is_some();
+    let acquired_during_wait = acquired.load(Ordering::Acquire);
+    let returned_guard = matches!(f.s.state.try_lock(), Err(TryLockError::WouldBlock));
+    drop(next);
+    worker.join().unwrap();
+    assert!(waited, "idle pass must use the wait path");
+    assert!(returned_guard, "idle wait must return the reacquired guard");
+    assert!(
+        acquired_during_wait,
+        "idle wait must let another owner acquire shared state"
+    );
+}
+
+#[test]
+fn productive_client_quantum_writes_one_frame_before_the_other_client() {
+    let mut f = fixture(Limits::default(), 0);
+    let (other, mut peer) = client(&f.s, 2);
+    for client in [&f.client, &other] {
+        let mut c = lock(&client.state);
+        result(&f.s, &mut c, 1, &"first").unwrap();
+        result(&f.s, &mut c, 2, &"second").unwrap();
+    }
+    let mut state = lock(&f.s.state);
+    state
+        .clients
+        .extend([Arc::clone(&f.client), Arc::clone(&other)]);
+    assert!(progress_clients(&f.s, &mut state, false));
+    for client in [&f.client, &other] {
+        let c = lock(&client.state);
+        assert_eq!(c.output.len(), 1, "one output write per client quantum");
+        assert_eq!(c.output[0].id, 2);
+        assert_eq!(c.output[0].written, 0);
+    }
+    for stream in [&mut f.peer, &mut peer] {
+        let reply = stream_reply(stream).unwrap();
+        assert_eq!(reply["id"], "1");
+        assert_eq!(reply["result"], "first");
+    }
+    let mut filled = 0;
+    {
+        let mut c = lock(&other.state);
+        for padding in [&[0u8; 4096][..], &[0u8; 1][..]] {
+            loop {
+                match c.socket.write(padding) {
+                    Ok(n) => filled += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+    }
+    assert!(filled > 0);
+    assert!(progress_clients(&f.s, &mut state, false));
+    assert!(lock(&f.client.state).output.is_empty());
+    assert_eq!(lock(&other.state).output.len(), 1);
+    assert_eq!(lock(&other.state).output[0].written, 0);
+    assert!(!progress_clients(&f.s, &mut state, false));
+    let mut drain = vec![0; filled];
+    peer.read_exact(&mut drain).unwrap();
+    assert!(drain.iter().all(|byte| *byte == 0));
+    assert!(progress_clients(&f.s, &mut state, false));
+    assert!(lock(&other.state).output.is_empty());
+    assert_eq!(stream_reply(&mut peer).unwrap()["result"], "second");
+    assert_eq!(stream_reply(&mut f.peer).unwrap()["result"], "second");
 }
 
 #[test]

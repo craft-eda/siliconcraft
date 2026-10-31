@@ -478,49 +478,73 @@ fn scheduler(s: &Shared) {
     let mut state = lock(&s.state);
     loop {
         let closed = s.closed.load(Ordering::Acquire);
-        let State { clients, queue, .. } = &mut *state;
-        clients.retain(|client| {
-            let mut c = match client.state.try_lock() {
-                Ok(c) => c,
-                Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(TryLockError::WouldBlock) => return true,
-            };
-            if closed || c.closed {
-                disconnect(s, client, &mut c);
-                return false;
-            }
-            let at = now();
-            for active in &mut c.active {
-                if active.work == ActiveWork::Query && !active.ready && at >= active.deadline {
-                    active.deadline_expired = true;
-                    active.job.cancel();
-                }
-            }
-            if progress(s, client, &mut c, queue).is_err() {
-                disconnect(s, client, &mut c);
-                return false;
-            }
-            true
-        });
+        let productive = progress_clients(s, &mut state, closed);
         if closed && state.clients.is_empty() {
             state.queue.clear();
             s.changed.notify_all();
             return;
         }
         s.changed.notify_all();
-        state = s
-            .changed
-            .wait_timeout(state, s.config.poll_interval)
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0;
+        state = wait_after_pass(s, state, productive).unwrap_or_else(|| lock(&s.state));
     }
 }
+fn progress_clients(s: &Shared, state: &mut State, closed: bool) -> bool {
+    let mut productive = false;
+    let State { clients, queue, .. } = state;
+    clients.retain(|client| {
+        let mut c = match client.state.try_lock() {
+            Ok(c) => c,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return true,
+        };
+        if closed || c.closed {
+            disconnect(s, client, &mut c);
+            return false;
+        }
+        let at = now();
+        for active in &mut c.active {
+            if active.work == ActiveWork::Query && !active.ready && at >= active.deadline {
+                active.deadline_expired = true;
+                active.job.cancel();
+            }
+        }
+        if let Ok(advanced) = progress(s, client, &mut c, queue) {
+            productive |= advanced;
+        } else {
+            disconnect(s, client, &mut c);
+            return false;
+        }
+        true
+    });
+    productive
+}
+fn wait_after_pass<'a>(
+    s: &Shared,
+    state: MutexGuard<'a, State>,
+    productive: bool,
+) -> Option<MutexGuard<'a, State>> {
+    if productive {
+        drop(state);
+        return None;
+    }
+    Some(
+        s.changed
+            .wait_timeout(state, s.config.poll_interval)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0,
+    )
+}
+#[allow(
+    clippy::too_many_lines,
+    reason = "one bounded stream quantum keeps byte progress and partial-frame ownership together"
+)]
 fn progress(
     s: &Shared,
     client: &Arc<Client>,
     c: &mut Connection,
     queue: &mut VecDeque<Task>,
-) -> Result<(), ViewError> {
+) -> Result<bool, ViewError> {
+    let mut productive = false;
     if let Some(writer) = &s.writer {
         for index in 0..c.active.len() {
             if let Some(ticket) = c.active[index].ticket
@@ -535,7 +559,10 @@ fn progress(
     if let Some(front) = c.output.front_mut() {
         match c.socket.write(&front.bytes[front.written..]) {
             Ok(0) => return Err(error(ErrorKind::Unavailable, "stream closed during output")),
-            Ok(n) => front.written += n,
+            Ok(n) => {
+                front.written += n;
+                productive = true;
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(_) => return Err(error(ErrorKind::Unavailable, "stream output failed")),
         }
@@ -558,12 +585,15 @@ fn progress(
     if input.have < HEADER_BYTES {
         match c.socket.read(&mut input.header[input.have..]) {
             Ok(0) => return Err(error(ErrorKind::Parse, "EOF in stream")),
-            Ok(n) => input.have += n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Ok(n) => {
+                input.have += n;
+                productive = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(productive),
             Err(_) => return Err(error(ErrorKind::Unavailable, "stream input failed")),
         }
         if input.have < HEADER_BYTES {
-            return Ok(());
+            return Ok(productive);
         }
         let boundary = FrameHeader::decode(&input.header, &s.limits)?;
         if boundary.kind != FrameKind::Json {
@@ -587,12 +617,15 @@ fn progress(
     if input.read < input.payload.len() {
         match c.socket.read(&mut input.payload[input.read..]) {
             Ok(0) => return Err(error(ErrorKind::Parse, "truncated frame at EOF")),
-            Ok(n) => input.read += n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Ok(n) => {
+                input.read += n;
+                productive = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(productive),
             Err(_) => return Err(error(ErrorKind::Unavailable, "stream input failed")),
         }
         if input.read < input.payload.len() {
-            return Ok(());
+            return Ok(productive);
         }
     }
     let mut input = std::mem::replace(&mut c.input, Input::new());
@@ -619,7 +652,7 @@ fn progress(
     }) {
         submit_command_input(s, client, c, input, header.request_id)?;
     }
-    Ok(())
+    Ok(productive)
 }
 fn submit_command_input(
     s: &Shared,
