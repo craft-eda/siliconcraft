@@ -4,7 +4,7 @@
 //! crate names, and a scan of the paths named in the partly allowed crates.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -53,6 +53,13 @@ struct Isolated {
     /// Crates of the group that depend on no workspace crate.
     #[serde(default)]
     closed: Vec<String>,
+    /// Group crates that may have a build script or a proc-macro target.
+    #[serde(default, rename = "build-allow")]
+    build_allow: Vec<String>,
+    /// Per group crate: the external (non-workspace) crates it may depend on, in any kind of
+    /// edge. Default deny, and a listed crate that the package lacks is a message too.
+    #[serde(default)]
+    external: BTreeMap<String, Vec<String>>,
     /// Per crate outside the group: the only paths of it that the sources may name.
     #[serde(default)]
     paths: BTreeMap<String, PathRule>,
@@ -124,6 +131,17 @@ struct Package {
     /// The path of the manifest; the directory of the package is its parent.
     #[serde(default)]
     manifest_path: String,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize, Default)]
+struct Target {
+    name: String,
+    #[serde(default)]
+    kind: Vec<String>,
+    #[serde(default)]
+    src_path: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -156,6 +174,7 @@ pub fn check(root: &Path) -> Result<()> {
     let meta: Metadata = serde_json::from_str(&json).context("invalid cargo metadata")?;
     let mut violations = violations(&table, &meta);
     violations.extend(isolated_violations(&table, &meta));
+    violations.extend(external_violations(&table, &meta));
     violations.extend(scan_packages(root, &table, &meta));
     for v in &violations {
         eprintln!("layering: {v}");
@@ -261,6 +280,13 @@ fn config_violations(
                     "`{entry}` in [isolated.{group}.paths.{krate}] is not a path"
                 ));
             }
+        }
+    }
+    for krate in iso.external.keys().chain(&iso.build_allow) {
+        if !iso.in_group(krate) || !members.contains_key(krate.as_str()) {
+            out.push(format!(
+                "{krate} in [isolated.{group}] is not a crate of the group"
+            ));
         }
     }
     for name in named {
@@ -417,6 +443,110 @@ fn is_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// The external dependencies of the group crates against `[isolated.<group>.external]`: one
+/// that is not listed is a message, and so is a listed one that the crate does not have.
+fn external_violations(table: &Table, meta: &Metadata) -> Vec<String> {
+    let names: BTreeSet<&str> = meta
+        .packages
+        .iter()
+        .filter(|p| meta.workspace_members.contains(&p.id))
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for (group, iso) in &table.isolated {
+        for pkg in meta
+            .packages
+            .iter()
+            .filter(|p| meta.workspace_members.contains(&p.id) && iso.in_group(&p.name))
+        {
+            let listed: &[String] = iso.external.get(&pkg.name).map_or(&[], Vec::as_slice);
+            let mut have: BTreeSet<&str> = BTreeSet::new();
+            for dep in &pkg.dependencies {
+                if names.contains(dep.name.as_str()) {
+                    continue;
+                }
+                have.insert(dep.name.as_str());
+                if !listed.contains(&dep.name) {
+                    out.push(format!(
+                        "[isolated.{group}] {} depends on the external crate {}, which is not on \
+                         its [isolated.{group}.external] list",
+                        pkg.name, dep.name
+                    ));
+                }
+            }
+            for name in listed {
+                if !have.contains(name.as_str()) {
+                    out.push(format!(
+                        "[isolated.{group}.external] lists {name} for {}, which does not depend \
+                         on it",
+                        pkg.name
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lexically removes `.` and `..` from a path.
+fn normalised(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The cargo targets of a group package: every source path inside the package directory, a
+/// library named after the package (the scans know a crate by that name), and a build script
+/// or a proc-macro target only for a crate on `build-allow`.
+fn target_violations(iso: &Isolated, pkg: &Package, dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let root = dir.canonicalize().unwrap_or_else(|_| normalised(dir));
+    for t in &pkg.targets {
+        let src = Path::new(&t.src_path);
+        let src = src.canonicalize().unwrap_or_else(|_| normalised(src));
+        if !src.starts_with(&root) {
+            out.push(format!(
+                "{}: the target {} has its source {} outside the package directory",
+                pkg.name, t.name, t.src_path
+            ));
+        }
+        let is = |k: &str| t.kind.iter().any(|x| x == k);
+        let library = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"]
+            .iter()
+            .any(|k| is(k));
+        if library && t.name != pkg.name.replace('-', "_") {
+            out.push(format!(
+                "{}: the library target is named {}, not {}; the scans know a crate by the \
+                 name of its package",
+                pkg.name,
+                t.name,
+                pkg.name.replace('-', "_")
+            ));
+        }
+        if (is("custom-build") || is("proc-macro")) && !iso.build_allow.contains(&pkg.name) {
+            out.push(format!(
+                "{}: the target {} is a {}, which only a crate on `build-allow` may have",
+                pkg.name,
+                t.name,
+                if is("proc-macro") {
+                    "proc-macro"
+                } else {
+                    "build script"
+                }
+            ));
+        }
+    }
+    out
+}
+
 /// The scan of the sources of every isolated group. The packages of a group and their
 /// directories come from the manifest paths of the metadata, not from folder names.
 fn scan_packages(root: &Path, table: &Table, meta: &Metadata) -> Vec<String> {
@@ -439,12 +569,9 @@ fn scan_packages(root: &Path, table: &Table, meta: &Metadata) -> Vec<String> {
                 out.push(format!("{} has no manifest directory to scan", pkg.name));
                 continue;
             };
+            out.extend(target_violations(iso, pkg, dir));
             let shown = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
-            let scope = scan::Scope {
-                iso,
-                krate: &pkg.name,
-                idents: &idents,
-            };
+            let scope = scan::Scope::new(iso, &pkg.name, &idents).in_dir(dir, &shown);
             out.extend(scan::scan_dir(&scope, dir, &shown));
         }
     }
@@ -1248,11 +1375,7 @@ mod tests {
     fn scan(krate: &str, rel: &str, text: &str) -> Vec<String> {
         let t = real();
         let idents = idents(&t);
-        let scope = scan::Scope {
-            iso: equiv(&t),
-            krate,
-            idents: &idents,
-        };
+        let scope = scan::Scope::new(equiv(&t), krate, &idents);
         let wrapped = format!("fn wrapped() {{ {text}\n}}");
         scan::scan_rust(&scope, Path::new(rel), rel, &wrapped)
     }
@@ -1373,9 +1496,7 @@ mod tests {
         scan(krate, "src/a.rs", text)
             .into_iter()
             .filter(|s| {
-                s.contains("is not an allowed path of")
-                    || s.contains("is used without a path")
-                    || s.contains("names no path")
+                s.contains("is not an allowed path of") || s.contains("is used without a path")
             })
             .collect()
     }
@@ -1447,12 +1568,22 @@ mod tests {
             &[
                 "use sc_word::text::parse;",
                 "use sc_word::{text::parse_with, WordIr, OpKind};",
-                "use sc_word::{OpKind, codes::WRD0104, text};",
+                "use sc_word::{OpKind, codes::WRD0104, text::parse};",
                 "let w = sc_word::text::parse(src);",
                 "use sc_word::codes::WRD0104;",
                 "use sc_word::{OpId, ValueId, StrId, WModuleId, OpSpec, Pred, Reset, ResetKind};",
-                "use sc_word::text;",
+                "use sc_word::text::Detached;",
             ],
+        );
+        // The rest of the text module is not listed: the printer, the comparison, the sinks.
+        one_hit(
+            "sc-equiv-word",
+            &[
+                "use sc_word::text;".to_owned(),
+                "use sc_word::text::print;".to_owned(),
+                "use sc_word::text::structurally_equal;".to_owned(),
+            ],
+            "`sc_word::",
         );
         // Names that only start like a listed one are other names.
         one_hit(
@@ -1848,17 +1979,20 @@ mod tests {
     #[test]
     fn a_comment_inside_a_use_tree_hides_nothing() {
         for text in [
-            "use sc_word::{ /* a comment */ eval, text };",
-            "use sc_word::{\n    text, // text is fine\n    eval, // this is not\n};",
+            "use sc_word::{ /* a comment */ eval, text::parse };",
+            "use sc_word::{\n    text::parse, // text is fine\n    eval, // this is not\n};",
             "use sc_word /* x */ :: /* y */ eval;",
-            "use sc_word::{ text, /* sc_word::text */ eval::X };",
-            "use sc_word::{text, /* } */ eval};",
+            "use sc_word::{ text::parse, /* sc_word::text */ eval::X };",
+            "use sc_word::{text::parse, /* } */ eval};",
         ] {
             let v = bans("sc-equiv-word", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("`sc_word::eval"), "{text}: {v:?}");
         }
-        let v = bans("sc-equiv-word", "use sc_word::{\n    text,\n    eval,\n};");
+        let v = bans(
+            "sc-equiv-word",
+            "use sc_word::{\n    text::parse,\n    eval,\n};",
+        );
         assert!(v[0].contains(":3:"), "{v:?}");
     }
 
@@ -2128,6 +2262,11 @@ mod tests {
                 meta.workspace_members.push(id);
             }
         }
+        for p in &meta.packages {
+            if let Some(parent) = Path::new(&p.manifest_path).parent() {
+                std::fs::create_dir_all(parent).expect("mkdir");
+            }
+        }
         scan_packages(dir, &t, &meta)
     }
 
@@ -2145,12 +2284,13 @@ mod tests {
         write(d, "weird/folder/gen/deep/x.rs", "use sc_synth::W;\n");
         // A folder that only looks like a group crate is no group package.
         write(d, "crates/sc-equiv-fake/src/lib.rs", "use sc_synth::X;\n");
-        // `target` is skipped.
+        // `target` is skipped directly under the crate directory only.
         write(
             d,
             "weird/folder/target/debug/build/x.rs",
             "use sc_synth::X;\n",
         );
+        write(d, "weird/folder/src/target/x.rs", "use sc_synth::T;\n");
         // The package that is not in the group is not scanned.
         write(d, "crates/sc-synth/src/lib.rs", "use sc_timing::X;\n");
         let v = files_scan(d);
@@ -2166,6 +2306,7 @@ mod tests {
                 "weird/folder/examples/e.rs",
                 "weird/folder/gen/deep/x.rs",
                 "weird/folder/src/lib.rs",
+                "weird/folder/src/target/x.rs",
                 "weird/folder/tests/t.rs",
             ],
             "{v:?}"
@@ -2233,6 +2374,379 @@ mod tests {
         assert!(v[0].contains("has no manifest directory to scan"), "{v:?}");
     }
 
+    // ---- the rounds of review: tokens kept raw, includes, targets, externals ----
+
+    #[test]
+    fn syntax_that_syn_keeps_as_raw_tokens_is_read() {
+        // `use {::a::b}` and a `safe fn` in an `unsafe extern` block are `Verbatim` in syn.
+        // One text for each of the seven kinds of node that syn keeps raw.
+        let mut missed = Vec::new();
+        for text in [
+            "use {::sc_word::eval::X};",
+            "static S: sc_word::eval::X;",
+            "unsafe extern \"C\" { pub safe fn f(x: sc_word::eval::Evaluator); }",
+            "trait T { default fn f(x: sc_word::eval::X); }",
+            "struct S; impl S { type A: sc_word::eval::X = u8; }",
+            "let _ = become sc_word::eval::f();",
+            "let box sc_word::eval::Y = 2;",
+            "fn f(x: dyn* sc_word::eval::T) {}",
+        ] {
+            let v = bans("sc-equiv-word", text);
+            if v.len() != 1 || !v[0].contains("`sc_word::eval") {
+                missed.push(format!("{text}: {v:?}"));
+            }
+        }
+        assert_eq!(
+            missed,
+            Vec::<String>::new(),
+            "raw token forms that are not read"
+        );
+        // The listed paths pass in raw tokens too.
+        none(
+            "sc-equiv-word",
+            &["unsafe extern \"C\" { pub safe fn f(x: sc_word::OpId); }"],
+        );
+    }
+
+    #[test]
+    fn a_renamed_include_macro_is_a_hit() {
+        for text in [
+            "use std::include as grab;",
+            "use std::{include_str as s};",
+            "use core::include_bytes;",
+            "foo!(use std::include as grab;);",
+            "foo!(include);",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert_eq!(v.len(), 1, "{text}: {v:?}");
+            assert!(
+                v[0].contains("`use` of `include") || v[0].contains("is named without a call"),
+                "{text}: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn include_and_path_in_a_macro_body_need_a_literal_inside_the_crate() {
+        for text in [
+            "macro_rules! m { ($p:expr) => { include!($p) } }",
+            "macro_rules! m { ($p:expr) => { include_str!(concat!($p, \"x\")) } }",
+            "macro_rules! m { ($p:expr) => { #[path = $p] mod x; } }",
+            "macro_rules! m { () => { #[path = concat!(\"a\", \"b\")] mod x; } }",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert!(!v.is_empty(), "{text}");
+            assert!(
+                v.iter().all(|m| m.contains("has no plain string literal")),
+                "{text}: {v:?}"
+            );
+        }
+        for text in [
+            "macro_rules! m { () => { include!(\"../../x.rs\") } }",
+            "foo!(#[path = \"../../x.rs\"] mod x;);",
+            "foo!(#![path = \"/abs/x.rs\"]);",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert_eq!(v.len(), 1, "{text}: {v:?}");
+            assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
+        }
+        for text in [
+            "macro_rules! m { () => { include!(\"gen.rs\") } }",
+            "macro_rules! m { () => { #[path = \"sub/x.rs\"] mod x; } }",
+            "#[derive(Debug)] struct path;",
+        ] {
+            assert_eq!(
+                scan("sc-equiv-model", "src/a.rs", text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_macro_metavariable_next_to_colons_is_a_hit() {
+        for text in [
+            "macro_rules! pick { ($c:ident, $m:ident) => { $c::$m::eval::Evaluator } }",
+            "macro_rules! pick { ($m:ident) => { sc_word::text::$m::X } }",
+            "macro_rules! pick { ($m:ident) => { ::$m::text::X } }",
+            "macro_rules! pick { ($($s:ident)::*) => { $($s)::* } }",
+            "macro_rules! pick { ($c:ident) => { $c::text::X } }",
+        ] {
+            let v = scan("sc-equiv-model", "src/a.rs", text);
+            assert!(
+                v.iter().any(|m| m.contains("metavariable is next to `::`")),
+                "{text}: {v:?}"
+            );
+        }
+        for text in [
+            "macro_rules! m { ($e:expr) => { $e + 1 } }",
+            "macro_rules! m { ($t:ty, $i:ident) => { $crate::$i::<$t>() } }",
+            "macro_rules! m { ($($x:expr),*) => { f($($x),*) } }",
+        ] {
+            assert_eq!(
+                scan("sc-equiv-model", "src/a.rs", text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn pulled_in_files_must_exist_and_are_scanned_whatever_their_extension() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let d = dir.path();
+        write(
+            d,
+            "weird/folder/src/lib.rs",
+            "include!(\"gen.inc\");\n#[path = \"note.txt\"]\nmod note;\n",
+        );
+        write(d, "weird/folder/src/gen.inc", "use sc_synth::X;\n");
+        write(d, "weird/folder/src/note.txt", "use sc_timing::Y;\n");
+        let v = files_scan(d);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(
+            v.iter()
+                .any(|m| m.starts_with("weird/folder/src/gen.inc:1:")
+                    && m.contains("`sc_synth` is not a crate")),
+            "{v:?}"
+        );
+        assert!(
+            v.iter()
+                .any(|m| m.starts_with("weird/folder/src/note.txt:1:")
+                    && m.contains("`sc_timing` is not a crate")),
+            "{v:?}"
+        );
+        // A missing target, a directory and a symbolic link are findings; the scan of a file
+        // that includes itself ends.
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let d = dir.path();
+        write(
+            d,
+            "weird/folder/src/lib.rs",
+            "include!(\"missing.inc\");\n#[path = \"sub\"]\nmod sub;\ninclude!(\"link.inc\");\ninclude!(\"lib.rs\");\n",
+        );
+        write(d, "weird/folder/src/sub/keep", "x\n");
+        write(d, "weird/folder/src/real.inc", "fn f() {}\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            d.join("weird/folder/src/real.inc"),
+            d.join("weird/folder/src/link.inc"),
+        )
+        .expect("symlink");
+        let v = files_scan(d);
+        assert!(
+            v.iter()
+                .any(|m| m.contains("`include!` names `missing.inc`")
+                    && m.contains("cannot be read")),
+            "{v:?}"
+        );
+        assert!(
+            v.iter()
+                .any(|m| m.contains("`#[path]` names `sub`") && m.contains("not a regular file")),
+            "{v:?}"
+        );
+        #[cfg(unix)]
+        assert!(
+            v.iter()
+                .any(|m| m.contains("names `link.inc`") && m.contains("is a symbolic link")),
+            "{v:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_is_a_finding() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let d = dir.path();
+        write(d, "weird/folder/src/lib.rs", "// fine\n");
+        write(d, "weird/folder/locked/x.rs", "use sc_synth::X;\n");
+        let locked = d.join("weird/folder/locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let v = files_scan(d);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        if readable {
+            return; // running as a user that ignores permissions
+        }
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].starts_with("weird/folder/locked: cannot be read:"),
+            "{v:?}"
+        );
+    }
+
+    fn target(name: &str, kind: &str, src: &str) -> Target {
+        Target {
+            name: name.to_owned(),
+            kind: vec![kind.to_owned()],
+            src_path: src.to_owned(),
+        }
+    }
+
+    fn with_targets(name: &str, targets: Vec<Target>) -> Vec<String> {
+        let t = real();
+        let pkg = Package {
+            name: name.to_owned(),
+            targets,
+            ..Package::default()
+        };
+        target_violations(equiv(&t), &pkg, Path::new("/w/crates/x"))
+    }
+
+    #[test]
+    fn cargo_targets_stay_inside_the_package_and_are_named_after_it() {
+        assert_eq!(
+            with_targets(
+                "sc-equiv-word",
+                vec![
+                    target("sc_equiv_word", "lib", "/w/crates/x/src/lib.rs"),
+                    target("t", "test", "/w/crates/x/tests/t.rs"),
+                ]
+            ),
+            Vec::<String>::new()
+        );
+        let v = with_targets(
+            "sc-equiv-word",
+            vec![target(
+                "sc_equiv_word",
+                "lib",
+                "/w/crates/x/../y/src/lib.rs",
+            )],
+        );
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("outside the package directory"), "{v:?}");
+        let v = with_targets(
+            "sc-equiv-word",
+            vec![target("sc_word", "lib", "/w/crates/x/src/lib.rs")],
+        );
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("library target is named sc_word"), "{v:?}");
+        // A bin or test may carry any name.
+        assert_eq!(
+            with_targets(
+                "sc-equiv-word",
+                vec![target("sc_word", "bin", "/w/crates/x/src/main.rs")]
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn build_scripts_and_proc_macros_are_refused_unless_listed() {
+        for (kind, what) in [
+            ("custom-build", "build script"),
+            ("proc-macro", "proc-macro"),
+        ] {
+            let name = if kind == "proc-macro" {
+                "sc_equiv_model"
+            } else {
+                "build_script_build"
+            };
+            let v = with_targets(
+                "sc-equiv-model",
+                vec![target(name, kind, "/w/crates/x/build.rs")],
+            );
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].contains(&format!("is a {what}")), "{v:?}");
+        }
+        let mut t = real();
+        t.isolated
+            .get_mut("equiv")
+            .expect("equiv")
+            .build_allow
+            .push("sc-equiv-model".to_owned());
+        let pkg = Package {
+            name: "sc-equiv-model".to_owned(),
+            targets: vec![target(
+                "build_script_build",
+                "custom-build",
+                "/w/crates/x/build.rs",
+            )],
+            ..Package::default()
+        };
+        assert_eq!(
+            target_violations(equiv(&t), &pkg, Path::new("/w/crates/x")),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The dependencies a group crate has today, as the world builds them.
+    fn exact_externals() -> Vec<(String, Vec<String>)> {
+        vec![
+            one("sc-equiv", &["serde_json"]),
+            one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd"]),
+        ]
+    }
+
+    #[test]
+    fn external_dependencies_of_the_group_are_default_deny() {
+        let t = real();
+        assert_eq!(
+            external_violations(&t, &world(&t, &exact_externals())),
+            Vec::<String>::new()
+        );
+        for (krate, kind) in [
+            ("sc-equiv-model", ""),
+            ("sc-equiv-word", "dev:"),
+            ("sc-equiv-aig", "build:"),
+            ("sc-equiv", ""),
+        ] {
+            let mut extra = exact_externals();
+            extra.retain(|(n, _)| n != krate);
+            let mut deps = exact_externals()
+                .into_iter()
+                .find(|(n, _)| n == krate)
+                .map_or_else(Vec::new, |(_, d)| d);
+            deps.push(format!("{kind}paste"));
+            extra.push((krate.to_owned(), deps));
+            let v = external_violations(&t, &world(&t, &extra));
+            assert_eq!(v.len(), 1, "{krate}: {v:?}");
+            assert!(
+                v[0].contains(&format!("{krate} depends on the external crate paste")),
+                "{v:?}"
+            );
+        }
+        // A listed crate the package lacks is reported.
+        let v = external_violations(&t, &world(&t, &[]));
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(
+            v.iter().all(|m| m.contains("does not depend on it")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_pub_use_of_a_crate_outside_the_group_is_a_hit() {
+        for text in [
+            "pub use sc_word::OpId;",
+            "pub use sc_api::Diagnostic;",
+            "pub use sc_word::{OpId, OpKind};",
+            "pub(in ::elsewhere) use sc_word::OpId;",
+        ] {
+            let v = scan("sc-equiv-word", "src/a.rs", text);
+            assert!(
+                v.iter()
+                    .any(|m| m.contains("is re-exported out of sc-equiv-word")),
+                "{text}: {v:?}"
+            );
+        }
+        for text in [
+            "use sc_word::OpId;",
+            "pub(crate) use sc_word::OpId;",
+            "pub(super) use sc_word::OpId;",
+            "pub(in crate::a) use sc_word::OpId;",
+            "pub use sc_equiv_model::Model;",
+            "pub use std::collections::BTreeMap;",
+        ] {
+            let v = scan("sc-equiv-word", "src/a.rs", text);
+            assert!(
+                v.iter().all(|m| !m.contains("is re-exported")),
+                "{text}: {v:?}"
+            );
+        }
+    }
+
     // ---- the lists in the docs ----
 
     fn ticks(items: &[String]) -> String {
@@ -2273,6 +2787,13 @@ mod tests {
                 "{krate}/AGENTS.md"
             );
         }
+        let externals: Vec<String> = iso
+            .external
+            .iter()
+            .map(|(k, l)| format!("`{k}` may use {}", ticks(l)))
+            .collect();
+        let line = format!("External crates: {}.", externals.join("; "));
+        assert!(page.contains(&line), "the design page lacks: {line}");
         let forbidden = format!("Forbidden to the group: {}", ticks(&iso.forbidden));
         assert!(
             page.contains(&forbidden),

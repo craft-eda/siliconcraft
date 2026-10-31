@@ -41,7 +41,7 @@ flowchart TD
 
 ## Dependency rule
 
-The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and external crates that pass `cargo deny`; a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
 
 `sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Verilog and Liberty parse models come from `sc-io`, and the Word IR text from `sc-word`.
 
@@ -55,13 +55,17 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
+External crates: `sc-equiv` may use `serde_json`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`.
+
+No other group crate may use an external crate.
+
 As a dev-dependency only: `sc-alloc-probe`.
 
 Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, and every crate on layer 4 or above (`sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 
-- `sc-word`: `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text`.
+- `sc-word`: `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
 - `sc-frontend`: no path at all.
 - `sc-bit`: no path at all.
 - `sc-db`: no path at all.
@@ -85,13 +89,13 @@ Edges are judged where they are reached, per crate, not as one closure of the gr
 
 ## Three checks
 
-`cargo xtask layers`, part of `cargo xtask ci`, enforces the rule three times.
+`cargo xtask layers`, part of `cargo xtask ci`, enforces the rule three times. The scan keeps the equivalence crates from reusing producer code by accident: every route it knows is closed and fails closed, and it is not a sandbox against hostile code. Its cost is linear in the size of the sources: each file is parsed once, each token stream is read once, in place, and a file that a crate pulls in is read once per crate.
 
-1. The edges. For each package of the group (found by its manifest path in `cargo metadata`, not by folder name) it takes the normal, build and dev dependencies and judges them against the list of the crate; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all. A dependency that renames a workspace crate (also one inherited from `[workspace.dependencies]`) is refused, and so is a path dependency that is not the directory of the workspace crate of that name. A package that has the name of a workspace crate but is no member (a registry or repository package) is reported.
-2. The names. `syn` parses every `.rs` file under the directory of each group package (symbolic links are refused, `target` is skipped; a file that does not parse is a finding). Every path, `use` tree, `extern crate`, macro body, macro call and attribute argument that names a workspace crate must name one that the group crate may use. The files that a crate pulls in with `#[path]` (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, in any delimiter, must stay inside the directory of the crate.
+1. The edges. For each package of the group (found by its manifest path in `cargo metadata`, not by folder name) it takes the normal, build and dev dependencies and judges them against the list of the crate; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all. The external (non-workspace) dependencies of a group crate must be on its `[isolated.equiv.external]` list, and a listed one the crate lacks is reported. Every source path of a cargo target must lie inside the package directory, a library target must be named after its package (`-` as `_`), and a build script or a proc-macro target is refused unless the crate is on `build-allow` (none is). A dependency that renames a workspace crate (also one inherited from `[workspace.dependencies]`) is refused, and so is a path dependency that is not the directory of the workspace crate of that name. A package that has the name of a workspace crate but is no member (a registry or repository package) is reported.
+2. The names. `syn` parses every `.rs` file under the directory of each group package (symbolic links are refused, `target` is skipped directly under the package directory only; a directory, an entry or a file that cannot be read and a file that does not parse are findings). Every path, `use` tree, `extern crate`, macro body, macro call and attribute argument that names a workspace crate must name one that the group crate may use. The files that a crate pulls in with `#[path]` (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, in any delimiter, must name a plain string literal. The file must exist, be a regular file and no symbolic link, and lie inside the directory of the crate; an `include!` or `#[path]` target is scanned too, whatever its extension. `use` of an `include` macro under another name, an `include` macro or `path` attribute with another argument, in a macro body too, and a `macro_rules!` metavariable next to `::` (except `$crate`) are findings. A `pub` re-export of a workspace crate outside the group is a finding. The syntax that `syn` keeps as raw tokens (`Verbatim`) is read as a token stream.
 3. The paths. One scan, the same parse. Every mention of a crate with a `paths` rule must be a listed path. A rename (`use sc_word as w;`, `extern crate`), a glob, `self`, the bare name, a root re-export that is not listed and the import of a module that only leads to a listed path (`use sc_io::verilog;`) fail. Macro bodies and attribute arguments are read as tokens: every identifier that names a workspace crate starts a path, and a form that does not read fails closed. Comments and strings are not code and are not read.
 
-Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `sc-word` outside `sc-equiv-word`, `sc-sat`, `sc-check` and `sc-bit` outside the search, `sc-equiv` to `sc-check`, the shared crates growing forbidden edges, `sc-equiv-cert` on a workspace crate, a rename of any workspace crate, a path dependency shim, a package that is no member, each path rule and each listed path, `include` and `#[path]` in every form, a renamed folder, a symbolic link, and a test that compares the lists of this page and of the crate pages with `layers.toml`.
+Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `sc-word` outside `sc-equiv-word`, `sc-sat` and `sc-check` outside the search, `sc-bit` anywhere, `sc-equiv` to `sc-check`, the shared crates growing forbidden edges, `sc-equiv-cert` on a workspace crate, a rename of any workspace crate, a path dependency shim, a package that is no member, each path rule and each listed path, `include` and `#[path]` in every form, a renamed folder, a symbolic link, and a test that compares the lists of this page and of the crate pages with `layers.toml`.
 
 ## Values
 

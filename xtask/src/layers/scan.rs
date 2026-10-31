@@ -9,16 +9,27 @@
 //! crate pulls in with `#[path]` (also under `cfg_attr`) or `include!`, `include_str!` and
 //! `include_bytes!`, in any delimiter, must stay inside the directory of the crate.
 //!
+//! Purpose: the scan keeps the equivalence crates from reusing producer code by accident. Every
+//! route it knows is closed and fails closed; it is not a sandbox against hostile code.
+//!
+//! Cost: each file is parsed once and each token stream is read once, in place, so the scan is
+//! linear in the size of the sources; a file that a crate pulls in is read once per crate.
+//!
 //! The scan reads code. Comments and string contents are not code and are not read.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use proc_macro2::{Span, TokenStream, TokenTree};
-use syn::parse::{ParseStream, Parser};
+use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
+use syn::parse::discouraged::Speculative;
+use syn::parse::{ParseBuffer, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
-use syn::{Attribute, Expr, ExprLit, Lit, LitStr, Meta, MetaList, MetaNameValue, Token, UseTree};
+use syn::{
+    Attribute, Expr, ExprLit, Lit, LitStr, Meta, MetaList, MetaNameValue, Token, UseTree,
+    Visibility,
+};
 
 use super::Isolated;
 
@@ -29,7 +40,31 @@ pub(super) struct Scope<'a> {
     pub krate: &'a str,
     /// The workspace crates by their Rust name: `sc_word` is `sc-word`.
     pub idents: &'a BTreeMap<String, String>,
+    /// The directory of the crate and its name to print, when the files exist: the files that
+    /// the sources pull in are then checked and scanned.
+    dir: Option<(&'a Path, &'a str)>,
+    /// The files pulled in so far (canonical paths), so that each is scanned once.
+    seen: RefCell<BTreeSet<PathBuf>>,
 }
+
+impl<'a> Scope<'a> {
+    pub fn new(iso: &'a Isolated, krate: &'a str, idents: &'a BTreeMap<String, String>) -> Self {
+        Scope {
+            iso,
+            krate,
+            idents,
+            dir: None,
+            seen: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    pub fn in_dir(mut self, dir: &'a Path, shown_dir: &'a str) -> Self {
+        self.dir = Some((dir, shown_dir));
+        self
+    }
+}
+
+const INCLUDES: [&str; 3] = ["include", "include_str", "include_bytes"];
 
 /// One path found in a file: its segments (the first names a crate), and whether it ends in a
 /// glob.
@@ -191,23 +226,84 @@ impl Finder<'_> {
         }
     }
 
-    /// A file named by `#[path]`, `include!`, `include_str!` or `include_bytes!`.
-    fn pulled_in(&mut self, at: usize, what: &str, lit: &LitStr) {
-        let value = lit.value();
-        if !stays_inside(self.rel, &value) {
+    /// A file named by `#[path]`, `include!`, `include_str!` or `include_bytes!`: it must stay
+    /// inside the crate, exist, be a regular file and no symbolic link. A file that is code
+    /// (`code`) is scanned too, whatever its extension.
+    fn pull(&mut self, at: usize, what: &str, value: &str, code: bool) {
+        if !stays_inside(self.rel, value) {
             self.push(
                 at,
                 &format!("`{what}` names `{value}`, which leaves the crate"),
             );
+            return;
+        }
+        let Some((dir, shown_dir)) = self.scope.dir else {
+            return;
+        };
+        let base = dir
+            .join(self.rel)
+            .parent()
+            .map_or_else(|| dir.to_path_buf(), Path::to_path_buf);
+        let target = base.join(value);
+        let meta = match std::fs::symlink_metadata(&target) {
+            Ok(m) => m,
+            Err(e) => {
+                self.push(
+                    at,
+                    &format!("`{what}` names `{value}`, which cannot be read: {e}"),
+                );
+                return;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            self.push(
+                at,
+                &format!("`{what}` names `{value}`, which is a symbolic link"),
+            );
+            return;
+        }
+        if !meta.is_file() {
+            self.push(
+                at,
+                &format!("`{what}` names `{value}`, which is not a regular file"),
+            );
+            return;
+        }
+        let (Ok(real), Ok(root)) = (target.canonicalize(), dir.canonicalize()) else {
+            self.push(
+                at,
+                &format!("`{what}` names `{value}`, which cannot be resolved"),
+            );
+            return;
+        };
+        let Ok(inner) = real.strip_prefix(&root) else {
+            self.push(
+                at,
+                &format!("`{what}` names `{value}`, which leaves the crate"),
+            );
+            return;
+        };
+        if !code || !self.scope.seen.borrow_mut().insert(real.clone()) {
+            return;
+        }
+        let shown = format!("{shown_dir}/{}", inner.display());
+        match std::fs::read_to_string(&real) {
+            Ok(text) => self.out.extend(scan_rust(self.scope, inner, &shown, &text)),
+            Err(e) => self.out.push(format!("{shown}: cannot be read: {e}")),
         }
     }
 
-    fn include(&mut self, at: usize, what: &str, tokens: &TokenStream) {
-        match syn::parse2::<LitStr>(tokens.clone()) {
-            Ok(lit) => self.pulled_in(at, &format!("{what}!"), &lit),
-            Err(_) => self.push(
+    /// The argument of `include!`, `include_str!` or `include_bytes!` (the tokens inside the
+    /// delimiters).
+    fn include_call(&mut self, at: usize, name: &str, input: ParseStream) {
+        let fork = input.fork();
+        match fork.parse::<LitStr>() {
+            Ok(lit) if fork.is_empty() => {
+                self.pull(at, &format!("{name}!"), &lit.value(), name == "include");
+            }
+            _ => self.push(
                 at,
-                &format!("`{what}!` has no plain string literal, so its path cannot be checked"),
+                &format!("`{name}!` has no plain string literal, so its path cannot be checked"),
             ),
         }
     }
@@ -217,11 +313,54 @@ impl Finder<'_> {
         match &nv.value {
             Expr::Lit(ExprLit {
                 lit: Lit::Str(lit), ..
-            }) => self.pulled_in(at, "#[path]", lit),
+            }) => self.pull(at, "#[path]", &lit.value(), true),
             _ => self.push(
                 at,
                 "`#[path]` has no plain string literal, so its path cannot be checked",
             ),
+        }
+    }
+
+    /// One path of a `use` tree or a token stream: the leaf may not name an `include` macro
+    /// (a rename would hide the file from the scan), and the path is judged like any mention.
+    fn leaf(&mut self, at: usize, segs: &[String], glob: bool) {
+        if let Some(last) = segs.last()
+            && !glob
+            && INCLUDES.contains(&last.as_str())
+        {
+            self.push(
+                at,
+                &format!("`use` of `{last}`, which would hide the file it pulls in from the scan"),
+            );
+        }
+        self.mention(at, segs, glob);
+    }
+
+    /// A `use` or `extern crate` that is visible outside the crate may not name a workspace
+    /// crate outside the group: the group would pass it on.
+    fn reexport(&mut self, vis: &Visibility, at: usize, first: &str) {
+        let outside = match vis {
+            Visibility::Public(_) => true,
+            Visibility::Restricted(r) => {
+                r.in_token.is_some()
+                    && !r.path.segments.first().is_some_and(|s| {
+                        matches!(s.ident.to_string().as_str(), "crate" | "self" | "super")
+                    })
+            }
+            Visibility::Inherited => false,
+        };
+        let Some(krate) = self.scope.idents.get(first) else {
+            return;
+        };
+        if outside && !self.scope.iso.in_group(krate) {
+            self.push(
+                at,
+                &format!(
+                    "`{first}` is re-exported out of {}: the group would pass on a crate that it \
+                     does not own",
+                    self.scope.krate
+                ),
+            );
         }
     }
 
@@ -261,41 +400,180 @@ impl Finder<'_> {
         }
     }
 
-    /// The tokens of a macro, a `macro_rules!` body or an attribute argument. Every identifier
-    /// that names a workspace crate starts a path, read as a `use` tree from there to the end
-    /// of the stream; a form that does not read is a bare mention, which a crate with a path
-    /// rule fails.
+    /// The tokens of a macro, a `macro_rules!` body or an attribute argument, read once in
+    /// place. Every identifier that names a workspace crate starts a path, read as a `use`
+    /// tree from there; a form that does not read is a bare mention, which a crate with a path
+    /// rule fails. The other forms that hide a path are hits too: an `include` macro with an
+    /// argument that is not a plain string literal inside the crate, the name of an `include`
+    /// macro that is not called, a `path` attribute likewise, and a macro metavariable next to
+    /// `::` (a path put together from pieces).
     fn tokens(&mut self, stream: TokenStream) {
-        let toks: Vec<TokenTree> = stream.into_iter().collect();
-        for (i, tree) in toks.iter().enumerate() {
-            match tree {
-                TokenTree::Group(g) => self.tokens(g.stream()),
-                TokenTree::Ident(id) => {
-                    let name = norm(id);
-                    if !self.scope.idents.contains_key(&name) {
+        let _ = (|input: ParseStream| self.walk(input, false)).parse2(stream);
+    }
+
+    fn walk(&mut self, input: &ParseBuffer, in_attr: bool) -> syn::Result<()> {
+        let mut after_colons = false;
+        let mut attr_next = false;
+        // A path that starts with `$crate` stays in the crate whatever follows.
+        let mut rooted = false;
+        let mut include: Option<(usize, String)> = None;
+        while !input.is_empty() {
+            let was_colons = std::mem::take(&mut after_colons);
+            let was_attr = std::mem::take(&mut attr_next);
+            let was_rooted = std::mem::take(&mut rooted);
+            let pending = include.take();
+            let cur = input.cursor();
+            if self.descend(input, in_attr || was_attr, pending)? {
+                continue;
+            }
+            if let Some((p, rest)) = cur.punct() {
+                match p.as_char() {
+                    ':' if p.spacing() == Spacing::Joint
+                        && rest.punct().is_some_and(|(q, _)| q.as_char() == ':') =>
+                    {
+                        if !skip(input) || !skip(input) {
+                            break;
+                        }
+                        rooted = was_rooted;
+                        after_colons = !was_rooted;
                         continue;
                     }
-                    let at = line(id.span());
-                    let tail: TokenStream = toks[i..].iter().cloned().collect();
-                    let read = |input: ParseStream| {
-                        let tree: UseTree = input.parse()?;
-                        let _rest: TokenStream = input.parse()?;
-                        Ok(tree)
-                    };
-                    if let Ok(parsed) = read.parse2(tail) {
-                        let mut leaves = Vec::new();
-                        flatten(&parsed, at, &mut Vec::new(), &mut leaves);
-                        for leaf in leaves {
-                            self.mention(leaf.line, &leaf.segs, leaf.glob);
+                    '$' if rest.ident().is_some_and(|(id, _)| id == "crate") => {
+                        if !skip(input) || !skip(input) {
+                            break;
                         }
-                    } else {
-                        self.mention(at, &[name], false);
+                        rooted = true;
+                        continue;
                     }
+                    '$' if was_rooted => rooted = true,
+                    '$' => self.metavariable(line(p.span()), rest, was_colons),
+                    '#' => attr_next = true,
+                    '!' => attr_next = was_attr,
+                    _ => {}
                 }
-                _ => {}
+                if !skip(input) {
+                    break;
+                }
+                continue;
+            }
+            if let Some((id, rest)) = cur.ident() {
+                let name = norm(&id);
+                let at = line(id.span());
+                if self.scope.idents.contains_key(&name) {
+                    let fork = input.fork();
+                    if let Ok(tree) = fork.parse::<UseTree>() {
+                        input.advance_to(&fork);
+                        let mut leaves = Vec::new();
+                        flatten(&tree, at, &mut Vec::new(), &mut leaves);
+                        for l in leaves {
+                            self.leaf(l.line, &l.segs, l.glob);
+                        }
+                        continue;
+                    }
+                    self.mention(at, &[name], false);
+                } else if INCLUDES.contains(&name.as_str()) {
+                    let bang = rest.punct().is_some_and(|(q, _)| q.as_char() == '!');
+                    if bang {
+                        if !skip(input) || !skip(input) {
+                            break;
+                        }
+                        include = Some((at, name));
+                        continue;
+                    }
+                    self.push(
+                        at,
+                        &format!("`{name}` is named without a call, so the file it pulls in cannot be checked"),
+                    );
+                } else if in_attr
+                    && name == "path"
+                    && rest
+                        .punct()
+                        .is_some_and(|(q, _)| q.as_char() == '=' && q.spacing() == Spacing::Alone)
+                {
+                    if !skip(input) || !skip(input) {
+                        break;
+                    }
+                    let fork = input.fork();
+                    match fork.parse::<LitStr>() {
+                        Ok(lit) => {
+                            input.advance_to(&fork);
+                            self.pull(at, "#[path]", &lit.value(), true);
+                        }
+                        Err(_) => self.push(
+                            at,
+                            "`#[path]` has no plain string literal, so its path cannot be checked",
+                        ),
+                    }
+                    continue;
+                }
+            }
+            rooted = was_rooted && cur.ident().is_some();
+            if !skip(input) {
+                break;
             }
         }
+        Ok(())
     }
+
+    /// If the next token is a group, reads into it in place and reports it.
+    fn descend(
+        &mut self,
+        input: &ParseBuffer,
+        in_attr: bool,
+        include: Option<(usize, String)>,
+    ) -> syn::Result<bool> {
+        let cur = input.cursor();
+        macro_rules! into {
+            ($mac:ident) => {{
+                let content;
+                syn::$mac!(content in input);
+                if let Some((at, name)) = &include {
+                    self.include_call(*at, name, &content);
+                }
+                let attr = in_attr;
+                self.walk(&content, attr)?;
+                return Ok(true);
+            }};
+        }
+        if cur.group(Delimiter::Parenthesis).is_some() {
+            into!(parenthesized);
+        }
+        if cur.group(Delimiter::Brace).is_some() {
+            into!(braced);
+        }
+        if cur.group(Delimiter::Bracket).is_some() {
+            into!(bracketed);
+        }
+        Ok(false)
+    }
+
+    /// `$name` or `$( .. )` followed by `::`, or after `::`: a path assembled from pieces.
+    /// `$crate` is the crate itself.
+    fn metavariable(&mut self, at: usize, rest: syn::buffer::Cursor, after_colons: bool) {
+        let next = if let Some((_, after)) = rest.ident() {
+            after
+        } else if let Some((_, _, after)) = rest.group(Delimiter::Parenthesis) {
+            after
+        } else {
+            return;
+        };
+        let before_colons = next.punct().is_some_and(|(p, r)| {
+            p.as_char() == ':'
+                && p.spacing() == Spacing::Joint
+                && r.punct().is_some_and(|(q, _)| q.as_char() == ':')
+        });
+        if after_colons || before_colons {
+            self.push(
+                at,
+                "a macro metavariable is next to `::`, which puts a path together from pieces the scan cannot read",
+            );
+        }
+    }
+}
+
+/// Moves over one token tree.
+fn skip(input: &ParseBuffer) -> bool {
+    input.parse::<TokenTree>().is_ok()
 }
 
 impl<'ast> Visit<'ast> for Finder<'_> {
@@ -319,7 +597,10 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             &mut leaves,
         );
         for leaf in leaves {
-            self.mention(leaf.line, &leaf.segs, leaf.glob);
+            if let Some(first) = leaf.segs.first() {
+                self.reexport(&i.vis, leaf.line, first);
+            }
+            self.leaf(leaf.line, &leaf.segs, leaf.glob);
         }
     }
 
@@ -327,18 +608,77 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         for a in &i.attrs {
             self.visit_attribute(a);
         }
-        self.mention(line(i.ident.span()), &[norm(&i.ident)], false);
+        let name = norm(&i.ident);
+        self.reexport(&i.vis, line(i.ident.span()), &name);
+        self.mention(line(i.ident.span()), &[name], false);
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         self.visit_path(&m.path);
         if let Some(last) = m.path.segments.last() {
             let name = last.ident.to_string();
-            if matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
-                self.include(line(last.ident.span()), &name, &m.tokens);
+            if INCLUDES.contains(&name.as_str()) {
+                let at = line(last.ident.span());
+                let tokens = m.tokens.clone();
+                let _ = (|input: ParseStream| {
+                    self.include_call(at, &name, input);
+                    // The rest of the stream is read below.
+                    let _: TokenStream = input.parse()?;
+                    Ok(())
+                })
+                .parse2(tokens);
             }
         }
         self.tokens(m.tokens.clone());
+    }
+
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        if let syn::Item::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_item(self, i);
+    }
+
+    fn visit_foreign_item(&mut self, i: &'ast syn::ForeignItem) {
+        if let syn::ForeignItem::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_foreign_item(self, i);
+    }
+
+    fn visit_trait_item(&mut self, i: &'ast syn::TraitItem) {
+        if let syn::TraitItem::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_trait_item(self, i);
+    }
+
+    fn visit_impl_item(&mut self, i: &'ast syn::ImplItem) {
+        if let syn::ImplItem::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_impl_item(self, i);
+    }
+
+    fn visit_expr(&mut self, i: &'ast Expr) {
+        if let Expr::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_expr(self, i);
+    }
+
+    fn visit_pat(&mut self, i: &'ast syn::Pat) {
+        if let syn::Pat::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_pat(self, i);
+    }
+
+    fn visit_type(&mut self, i: &'ast syn::Type) {
+        if let syn::Type::Verbatim(ts) = i {
+            self.tokens(ts.clone());
+        }
+        syn::visit::visit_type(self, i);
     }
 
     fn visit_attribute(&mut self, a: &'ast Attribute) {
@@ -371,15 +711,30 @@ pub(super) fn scan_rust(scope: &Scope<'_>, rel: &Path, shown: &str, text: &str) 
     out
 }
 
-/// Every Rust file under `dir`, sorted, skipping `target`. A symbolic link anywhere is a
-/// message: the scan does not follow it.
-fn rust_files(dir: &Path, shown_dir: &str, files: &mut Vec<PathBuf>, out: &mut Vec<String>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
+/// Every Rust file under `dir`, sorted. `target` is skipped directly under the directory of the
+/// crate (`top`) only. A symbolic link anywhere and an entry or a directory that cannot be read
+/// are messages: the scan does not follow or skip them silently.
+fn rust_files(
+    dir: &Path,
+    shown_dir: &str,
+    top: bool,
+    files: &mut Vec<PathBuf>,
+    out: &mut Vec<String>,
+) {
+    let reader = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) => {
+            out.push(format!("{shown_dir}: cannot be read: {e}"));
+            return;
+        }
+    };
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in reader {
+        match entry {
+            Ok(e) => entries.push(e.path()),
+            Err(e) => out.push(format!("{shown_dir}: an entry cannot be read: {e}")),
+        }
+    }
     entries.sort();
     for p in entries {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -393,8 +748,8 @@ fn rust_files(dir: &Path, shown_dir: &str, files: &mut Vec<PathBuf>, out: &mut V
                 "{shown}: is a symbolic link, which the scan does not follow"
             ));
         } else if meta.is_dir() {
-            if name != "target" {
-                rust_files(&p, &shown, files, out);
+            if !(top && name == "target") {
+                rust_files(&p, &shown, false, files, out);
             }
         } else if p.extension().is_some_and(|x| x == "rs") {
             files.push(p);
@@ -407,7 +762,7 @@ fn rust_files(dir: &Path, shown_dir: &str, files: &mut Vec<PathBuf>, out: &mut V
 pub(super) fn scan_dir(scope: &Scope<'_>, dir: &Path, shown_dir: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut files = Vec::new();
-    rust_files(dir, shown_dir, &mut files, &mut out);
+    rust_files(dir, shown_dir, true, &mut files, &mut out);
     for file in files {
         let rel = file.strip_prefix(dir).unwrap_or(&file);
         let shown = format!("{shown_dir}/{}", rel.display());
@@ -416,6 +771,8 @@ pub(super) fn scan_dir(scope: &Scope<'_>, dir: &Path, shown_dir: &str) -> Vec<St
             Err(e) => out.push(format!("{shown}: cannot be read: {e}")),
         }
     }
+    out.sort();
+    out.dedup();
     out
 }
 
