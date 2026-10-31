@@ -647,6 +647,18 @@ title = "Yosys: command help of clk2fflogic, formalff and xprop, and the peepopt
 url = "https://github.com/YosysHQ/yosys"
 note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/sat/clk2fflogic.cc, passes/opt/peepopt_formal_clockgateff.pmg and the help text of the passes; nixpkgs package yosys 0.70."
 
+[yosys-dff]
+authors = ["YosysHQ"]
+title = "Yosys: command help of dfflibmap, opt_dff and dfflegalize, and the internal cells $sdffe and $sdffce"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/techmap/dfflibmap.cc (enable flops found from the next_state function), passes/opt/opt_dff.cc (merging and removing enables and synchronous resets), passes/techmap/dfflegalize.cc (-mince, -minsrst) and the cell library reference ($sdffe: reset over enable, $sdffce: enable over reset)."
+
+[legl97]
+authors = ["Christian Legl", "Peter Vanbekbergen", "Albert Wang"]
+title = "Retiming of Edge-Triggered Circuits with Multiple Clocks and Load Enables"
+venue = "International Workshop on Logic Synthesis (IWLS)"
+year = 1997
+
 [sky130-hd-models]
 authors = ["The SkyWater PDK Authors"]
 title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlclkp_1 clock gate"
