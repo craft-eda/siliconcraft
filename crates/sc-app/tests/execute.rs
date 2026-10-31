@@ -596,6 +596,52 @@ fn failed_resumed_step_restores_its_input() {
     assert!(!text.contains("APP06"), "{text}");
 }
 
+/// A sink whose batches always fail.
+struct Failing;
+
+impl Sink for Failing {
+    fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(sc_io::IO0002, "disk full"))
+    }
+}
+
+/// A sink that counts the events it gets.
+#[derive(Clone, Default)]
+struct Count(Arc<Mutex<usize>>);
+
+impl Sink for Count {
+    fn events(&mut self, events: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        *self.0.lock().unwrap() += events.len();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failing_sink_does_not_hide_the_step_from_the_others() {
+    let c = Case::new();
+    let reg = registry();
+    let flow = main_flow("");
+    let count = Count::default();
+    // The failing sink comes first; the counting sink after it still gets the batch.
+    let e = execute_with(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(&flow, "flow.toml", &reg).unwrap(),
+            opts: opts(),
+            run_dir: Some(c.dir("f")),
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+        vec![Box::new(Failing), Box::new(count.clone())],
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "IO0002", "{}", e.message);
+    assert!(e.message.contains("disk full"), "{}", e.message);
+    let seen = *count.0.lock().unwrap();
+    assert!(seen > 0, "the second sink got no batch");
+}
+
 #[test]
 fn unused_input_run_is_a_note() {
     let c = Case::new();

@@ -366,6 +366,8 @@ pub struct PlainOut<W: Write> {
     snippets: Snippets,
     /// The events of a step that ended, held until its metrics arrive.
     pending: Vec<Event>,
+    /// Dropped counts of the view that were already reported.
+    reported: (u64, u64),
 }
 
 impl<W: Write> std::fmt::Debug for PlainOut<W> {
@@ -385,6 +387,7 @@ impl<W: Write> PlainOut<W> {
             view,
             snippets: Snippets::new(),
             pending: Vec::new(),
+            reported: (0, 0),
         }
     }
 
@@ -406,6 +409,15 @@ impl<W: Write> PlainOut<W> {
         for item in self.view.take_history() {
             text.push_str(&item_text(&item, self.color, &mut self.snippets));
         }
+        // The view keeps a bounded number of rows; say what it could not keep.
+        let (diags, rows) = (self.view.diags_dropped(), self.view.rows_dropped());
+        if diags > self.reported.0 {
+            let _ = writeln!(text, "{} diagnostics not shown", diags - self.reported.0);
+        }
+        if rows > self.reported.1 {
+            let _ = writeln!(text, "{} rows not shown", rows - self.reported.1);
+        }
+        self.reported = (diags, rows);
         self.out
             .write_all(text.as_bytes())
             .map_err(|e| write_error(&e))?;
@@ -623,6 +635,31 @@ mod tests {
             "{t:?}"
         );
         assert!(t.contains("\x1b[1;33mwarning"), "{t:?}");
+    }
+
+    #[test]
+    fn dropped_diagnostics_are_counted_in_a_line() {
+        let (mut sink, buf) = plain(false);
+        let notes = (0..10_050)
+            .map(|i| {
+                diag(
+                    Diagnostic::new(sc_api::diag::API0001, format!("n{i}"))
+                        .with_severity(Severity::Note),
+                )
+            })
+            .collect();
+        sink.events(&step(StepStatus::Ok, notes)).unwrap();
+        sink.metrics(&[]).unwrap();
+        sink.finish().unwrap();
+        let text = buf.text();
+        let last = text.lines().last().unwrap();
+        let n: u64 = last
+            .strip_suffix(" diagnostics not shown")
+            .unwrap_or_else(|| panic!("{last}"))
+            .parse()
+            .unwrap();
+        assert!(n >= 50, "{n}");
+        assert_eq!(text.matches("not shown").count(), 1);
     }
 
     #[test]

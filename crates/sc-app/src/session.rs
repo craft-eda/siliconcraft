@@ -718,10 +718,19 @@ impl Session {
                 last,
                 &live,
             );
+            // Every sink gets the batch; the first error is returned afterwards, so a failing
+            // file sink does not hide the lines of the step from the others.
+            let mut first = Ok(());
             for s in sinks.iter_mut() {
-                s.events(&out.events)?;
-                s.metrics(&out.metrics)?;
+                for r in [s.events(&out.events), s.metrics(&out.metrics)] {
+                    if let Err(e) = r
+                        && first.is_ok()
+                    {
+                        first = Err(e);
+                    }
+                }
             }
+            first?;
             let path = flow.steps[i].path.as_str().to_owned();
             report.steps.push((path.clone(), out.status));
             if let Some(v) = out.output {

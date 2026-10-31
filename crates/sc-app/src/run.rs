@@ -198,7 +198,7 @@ pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnos
     execute_with(reg, inv, Vec::new())
 }
 
-/// Runs a flow like [`execute`], with `extra` sinks after the sinks of the run, such as the
+/// Runs a flow like [`execute`], with `extra` sinks before the sinks of the run, such as the
 /// plain output of the command line.
 ///
 /// # Errors
@@ -225,8 +225,8 @@ pub fn execute_with(
 /// Everything that can fail before a step runs is checked before the run directory is
 /// claimed: the flow, the resume input and its facts, `config.lock` and `run.threads`. A run
 /// that resumes always writes a new run directory and never writes the input run. The
-/// sinks are the files of the run directory, the SARIF file and then
-/// `extra`. The session sends its live events to `live` and can be cancelled through
+/// sinks are `extra` first, then the files of the run directory and the SARIF file. The
+/// session sends its live events to `live` and can be cancelled through
 /// `cancel`. Run steps with [`Session::run_in`] (one or more calls) and end with
 /// [`OpenRun::finish`].
 ///
@@ -267,7 +267,7 @@ pub fn open_execution(
     if let Some(l) = live {
         session = session.with_live(l);
     }
-    let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
+    let mut sinks: Vec<Box<dyn Sink>> = extra;
     let run = match &inv.run_dir {
         Some(root) => Some(RunDir::create(root)?),
         None => None,
@@ -288,14 +288,14 @@ pub fn open_execution(
         session = session.with_store(Box::new(store));
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
-    sinks.extend(extra);
     let mut open = OpenRun::new(sinks, start, Some(p));
     let mut failed = None;
     if !notes.is_empty() {
         for s in open.sinks_mut() {
-            if let Err(e) = s.events(&notes) {
+            if let Err(e) = s.events(&notes)
+                && failed.is_none()
+            {
                 failed = Some(e);
-                break;
             }
         }
     }
