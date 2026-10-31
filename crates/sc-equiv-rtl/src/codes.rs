@@ -104,6 +104,8 @@ pub const EQV0150: Code = Code::error("EQV0150");
 pub const EQV0151: Code = Code::error("EQV0151");
 /// Statements nest too deeply.
 pub const EQV0152: Code = Code::error("EQV0152");
+/// A `break` or `continue` under a condition that is not a constant.
+pub const EQV0153: Code = Code::error("EQV0153");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -543,5 +545,15 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The statements of a procedural block nest deeper than 256 levels \
                       (begin-end blocks, if and case branches). The mapping follows them on \
                       the stack of the thread. Flatten the block. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0153,
+        summary: "break or continue under a condition that is not a constant",
+        explanation: "A `break` or `continue` of a loop of a procedural block is under an \
+                      `if` or `case` whose condition the mapping cannot fold to a constant, \
+                      so which iteration leaves the loop depends on a signal. The mapping \
+                      unrolls the loop and needs the jump known. Guard the jump with a \
+                      condition of constants and loop variables, or remove it. \
+                      Severity: error.",
     },
 ];

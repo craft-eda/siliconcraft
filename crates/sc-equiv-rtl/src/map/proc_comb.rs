@@ -481,6 +481,13 @@ impl Lower<'_, '_> {
                             "a block-local variable with an initial value (the initial value rules map it)",
                         ));
                     }
+                    // An automatic variable is initialised on each entry to its block
+                    // (6.21, p. 133), so a loop body starts it fresh each iteration: nothing
+                    // is written, and a read before a write is `EQV0147`.
+                    if matches!(var.get("lifetime"), Some(Value::Str(l)) if l == "Automatic") {
+                        let id = ast.target(l).map_err(one)?;
+                        self.reset_variable(id);
+                    }
                 }
                 Ok(())
             }
@@ -761,6 +768,15 @@ impl Lower<'_, '_> {
         if let Some(f) = self.frames.last_mut() {
             f.entry(sym).or_insert(now);
         }
+    }
+
+    /// Forgets the value of `sym`: its state is the fresh state again, and a loop no longer
+    /// knows it.
+    fn reset_variable(&mut self, sym: NodeId) {
+        self.log(sym);
+        self.env.remove(&sym);
+        self.ctx.consts.remove(&sym);
+        self.known_depth.remove(&sym);
     }
 
     pub(super) fn put(&mut self, sym: NodeId, st: SymState) {

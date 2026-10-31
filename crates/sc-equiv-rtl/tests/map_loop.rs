@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0123, EQV0127};
+use sc_equiv_rtl::codes::{EQV0123, EQV0127, EQV0147, EQV0153};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::{MapOptions, map_with as map_opts};
 
@@ -210,9 +210,9 @@ fn non_constant_bound_is_eqv0123() {
 }
 
 #[test]
-fn break_under_non_constant_condition_is_eqv0123() {
+fn break_under_non_constant_condition_is_eqv0153() {
     let d = err("loop_dyn_break");
-    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+    assert_eq!(*d[0].code(), EQV0153, "{d:?}");
     assert!(d[0].message.contains("break"), "{d:?}");
 }
 
@@ -289,4 +289,61 @@ fn branch_write_does_not_leak_a_stale_value_into_the_other_branch() {
     assert_eq!(out(&m, &[("c", "0"), ("a", "0001")], "y"), "0011");
     // c = 1: j becomes 3 in the first iteration and the else arm never runs.
     assert_eq!(out(&m, &[("c", "1"), ("a", "0001")], "y"), "0000");
+}
+
+#[test]
+fn automatic_variable_starts_fresh_in_each_iteration() {
+    // t is read in iteration 1 before that iteration writes it: its value would be the one
+    // of iteration 0 if it were kept.
+    let d = err("loop_auto");
+    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+}
+
+#[test]
+fn nonblocking_writes_are_not_known_values() {
+    use sc_equiv_model::ir::Module;
+    use sc_equiv_rtl::ast::NodeId;
+    use sc_equiv_rtl::map::expr::ExprCtx;
+    use sc_equiv_rtl::map::proc_comb::{Assign, lower_stmts};
+    let (ast, _) = read(&bytes("loop_nb")).unwrap();
+    let mut ctx = ExprCtx::new(
+        &ast,
+        Module {
+            name: "m".into(),
+            ports: vec![],
+            sigs: vec![],
+            nodes: vec![],
+            regs: vec![],
+            latches: vec![],
+            clock_gates: vec![],
+            insts: vec![],
+        },
+    );
+    let mut y_id = None;
+    let mut body = None;
+    for (i, n) in ast.nodes().iter().enumerate() {
+        let id = NodeId(u32::try_from(i).unwrap());
+        if n.kind == "Variable" {
+            let w = ctx.type_of(n).unwrap().width;
+            let s = ctx.new_sig(w).unwrap();
+            ctx.symbols.insert(id, s);
+            if n.name == "y" {
+                y_id = Some(id);
+            }
+        }
+        if n.kind == "ProceduralBlock" {
+            body = ast.child(n, "body").unwrap();
+        }
+    }
+    let l = lower_stmts(&mut ctx, &[body.unwrap()], Assign::NonBlocking).unwrap();
+    let y = &l.syms[&y_id.unwrap()];
+    // `n == 2` reads the old n, not the 2 that the block assigns, so the writes of y[m] stay
+    // under a mux; a folded condition would write the bits unconditionally.
+    let has_mux = ctx
+        .module
+        .nodes
+        .iter()
+        .any(|n| matches!(n.op, sc_equiv_model::ir::Op::Mux { .. }));
+    assert!(has_mux, "the condition on n was folded as a known constant");
+    assert!(y.written.iter().all(|w| *w));
 }

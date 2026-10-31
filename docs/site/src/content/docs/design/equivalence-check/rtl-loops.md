@@ -19,8 +19,10 @@ The trip count must be a constant at mapping time.
 
 - A variable is *known* when the loop starts if the loop reads it (condition, steps or body), the block has assigned every bit of it and its current value folds to a constant. `ExprCtx::consts` then holds its value, a read of it is that value, and an index or bound that depends only on known variables and parameters is a constant. So `y[i]` and `a[i+4]` of an unrolled loop are static selects.
 - The fold copies the cone of the signal into a module of its own, bit-blasts it with the rules of the checker and evaluates it, so the value is the one the model defines for the operators. A cone over 16384 nodes, a leaf that is not a constant (an input, a signal with another driver, a tristate, an undriven net) or a z gives no constant.
+- An automatic variable declared in a loop body without an initial value starts fresh in each iteration [@ieee1800-2023, clause 6.21, p. 133]: nothing is written, and a read before a write is `EQV0147`.
+- In a block of nonblocking assignments no variable is known, because the block's own writes are next-state values that no read sees. The iterator of a `foreach` is still a constant.
 - A write to a known variable keeps it known when the write is in straight-line code of the loop and the new value folds. The current value is then replaced by that constant, so the cone stays one operator deep. A write under an `if` or `case` that is not a constant makes the variable unknown, also for the other branches.
-- An `if` whose condition folds takes its path, so a `break` or `continue` behind it is known at mapping time. A jump under a condition that is not a constant, and any jump inside a `case`, is `EQV0123`, as is a loop condition or `repeat` count that does not fold.
+- An `if` whose condition folds takes its path, so a `break` or `continue` behind it is known at mapping time. A jump under a condition that is not a constant, and any jump inside a `case`, is `EQV0153`. A loop condition or `repeat` count that does not fold is `EQV0123`.
 
 ## The cap
 
@@ -32,13 +34,20 @@ A block unrolls at most 65536 iterations in total, the iterations of nested loop
 
 ## Cost
 
-An iteration costs its body plus one fold of each known variable it writes: `O(w)` AIG nodes for an increment of `w` bits, `O(w^2)` for a multiplier. The control variables are folded once when a loop starts, at most 16384 nodes each. A block of `n` iterations costs `O(n * (body + fold))`; nothing is quadratic in the iterations. The statement nesting limit (`EQV0152`) counts nesting, not iterations.
+For `n` iterations of a body that writes variables of `W` bits:
+
+- An iteration costs its body plus one fold of each known variable it writes: `O(w)` AIG nodes for an increment of `w` bits, `O(w^2)` for a multiplier. A known value is replaced by a constant after each write, so the cone of a fold is one operator deep.
+- A partial write to a `W`-bit variable costs `O(W)`, so a loop that writes one bit per iteration costs `O(n * W)` for that variable, `O(W^2)` when `n` is close to `W`.
+- When a loop starts, the mapping tries to fold every variable the loop reads that the block has assigned, data variables included. A fold stops at the first leaf that is not a constant or after 16384 nodes. The attempt repeats at each entry of an inner loop, so an inner loop in `m` outer iterations costs up to `m` attempts of that size for each such variable.
+- A `const_of` on an expression of known variables maps it and folds the cone. When the fold fails, the mapped nodes stay in the module unread: dead nodes, at most one copy of the expression for each call.
+- The statement nesting limit (`EQV0152`) counts nesting, not iterations.
 
 ## Codes
 
 | Code | Raised when |
 |---|---|
-| `EQV0123` | a loop condition, `repeat` count or `break`/`continue` guard is not a constant |
+| `EQV0123` | a loop condition or `repeat` count is not a constant |
+| `EQV0153` | a `break` or `continue` is under a condition that is not a constant |
 | `EQV0127` | the block unrolls more iterations than the cap |
 | `EQV0101` | `foreach` over an unpacked array, a jump outside a loop, an increment in a nonblocking block |
 

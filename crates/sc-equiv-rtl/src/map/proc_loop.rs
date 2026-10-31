@@ -38,12 +38,25 @@
 //! (Ibex), so the cap is above any real design by three orders of magnitude and only stops a
 //! loop that does not end (`while (1)`) or a count that would not fit memory.
 //!
-//! Costs: the iterations of a block cost `iterations * (body + fold)`. The fold copies the cone
-//! of a control variable, which is one operator over constants because the lowering replaces a
-//! known value by a constant after each write, and bit-blasts it: `O(w)` for an increment of
-//! `w` bits, `O(w^2)` for a multiplier. The control variables of a loop are folded once when
-//! the loop starts, at most `constant::FOLD_BUDGET` nodes each. Nothing is quadratic in the
-//! iterations.
+//! Costs, for `n` iterations of a body that writes variables of `W` bits:
+//!
+//! - An iteration costs its body plus one fold of each known variable it writes: `O(w)` AIG
+//!   nodes for an increment of `w` bits, `O(w^2)` for a multiplier. The lowering replaces a
+//!   known value by a constant after each write, so the cone of a fold is one operator deep.
+//! - A partial write (`y[i] = ...`) to a `W`-bit variable costs `O(W)` (one concatenation of
+//!   the old slices), so a loop that writes one bit per iteration costs `O(n * W)`, as the
+//!   statement rules of `proc_comb` say for any write; with `n` close to `W` that is `O(W^2)`
+//!   nodes for the variable.
+//! - When a loop starts, the mapping tries to fold every variable the loop reads
+//!   that the block has assigned, data variables included. A fold stops at the first leaf that
+//!   is not a constant, or after `constant::FOLD_BUDGET` (16384) nodes. The attempt repeats at
+//!   each entry of an inner loop, so an inner loop in `m` outer iterations costs up to `m`
+//!   attempts of that size for each such variable.
+//! - A `const_of` on an expression of known variables maps it and folds the cone. When the fold
+//!   fails the mapped nodes stay in the module, unread, as dead nodes: at most one copy of the
+//!   expression for each such call.
+//! - A block of `n` iterations costs `O(n * (body + fold))` plus the terms above. The recursion
+//!   depth does not grow with `n`.
 
 use std::collections::BTreeSet;
 
@@ -52,7 +65,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bits4, Op};
 
 use crate::ast::{Node, NodeId, Value};
-use crate::codes::{EQV0123, EQV0127};
+use crate::codes::{EQV0123, EQV0127, EQV0153};
 use crate::map::constant::{to_i64, truth};
 use crate::map::expr::list_of;
 use crate::map::proc_comb::{
@@ -334,10 +347,9 @@ impl Lower<'_, '_> {
         };
         if self.frames.len() > base {
             return Err(one(Diagnostic::new(
-                EQV0123,
+                EQV0153,
                 format!(
-                    "the {} at line {} is under a condition that is not a constant, so the \
-                     number of iterations of its loop is not a constant",
+                    "the {} at line {} is under a condition that is not a constant",
                     if n.kind == "Break" {
                         "break"
                     } else {
@@ -444,6 +456,11 @@ impl Lower<'_, '_> {
     /// Makes known the variables the expressions and statements `roots` read that are constants
     /// now. Returns the variables it added; [`Lower::release`] takes them out again.
     fn make_knowns(&mut self, roots: &[&Node]) -> Vec<NodeId> {
+        // In a block of nonblocking assignments `env` holds the next-state values, which no
+        // read sees: nothing in it is a known value.
+        if self.mode == Assign::NonBlocking {
+            return Vec::new();
+        }
         let mut reads = Vec::new();
         for r in roots {
             self.scan_reads(r, &mut reads);
