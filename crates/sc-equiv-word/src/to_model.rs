@@ -527,6 +527,12 @@ impl Cx<'_> {
                     ),
                 )),
                 (ResetKind::Sync, Some(bits)) => sync_rst = Some((r, bits)),
+                (ResetKind::SyncEn, _) => {
+                    // next = en ? (r ? rv : d) : state: the reset is part of the data under
+                    // the enable.
+                    let w = self.width(q);
+                    d = self.tmp(COND, vec![r, rv, d], w);
+                }
                 (ResetKind::Sync, None) => {
                     // next = r ? rv : (en ? d : state), with a register that loads when r | en.
                     let w = self.width(q);

@@ -532,6 +532,20 @@ fn sync_reset_constant_and_enable() {
     }
 }
 
+#[test]
+fn sync_reset_under_the_enable_goes_into_d() {
+    // next = e ? (r ? 1 : d) : state.
+    let m = map(&reg_text("q[3:0]", 4, " en %3 rst sync_en %2, %5"), "top");
+    let t = top_module(&m);
+    let reg = &t.regs[0];
+    assert!(reg.sync_rst.is_none());
+    assert_eq!(reg.en, Some(port_sig(t, "e")));
+    let ins = |r: u128, e: u128| [("clk", 0), ("d", 9), ("r", r), ("e", e), ("v", 4)];
+    for ((r, e), want) in [((0, 0), 3), ((0, 1), 9), ((1, 0), 3), ((1, 1), 1)] {
+        assert_eq!(next_state(&m, reg, &ins(r, e), 3), want, "r={r} e={e}");
+    }
+}
+
 fn port_sig(t: &Module, name: &str) -> SigId {
     t.ports
         .iter()

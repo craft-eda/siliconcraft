@@ -709,14 +709,16 @@ fn next_state_cares_only_about_fixed_bits() {
     });
     let partial = std::cell::Cell::new(0u32);
     runner
-        .run(&(1u32..=6, 0u8..6, any::<u64>()), |(w, flags, seed)| {
+        .run(&(1u32..=6, 0u8..8, any::<u64>()), |(w, flags, seed)| {
             let mut r = Rng(seed);
-            // No reset, a sync reset or an async reset, each with and without an enable.
-            let en = flags & 1 != 0;
+            // No reset, a sync reset or an async reset, each with and without an enable, and
+            // a reset under the enable.
+            let en = flags & 1 != 0 || flags >> 1 == 3;
             let kind = match flags >> 1 {
                 0 => None,
                 1 => Some(ResetKind::Sync),
-                _ => Some(ResetKind::Async),
+                2 => Some(ResetKind::Async),
+                _ => Some(ResetKind::SyncEn),
             };
             let reset = kind.is_some();
             let s = seq(w, en, kind);
@@ -743,7 +745,10 @@ fn next_state_cares_only_about_fixed_bits() {
             let refs: Vec<Option<u128>> = all
                 .iter()
                 .map(|c| {
-                    Some(if reset && c[3] == 1 {
+                    let under = kind == Some(ResetKind::SyncEn);
+                    Some(if under && c[2] == 0 {
+                        c[6]
+                    } else if reset && c[3] == 1 {
                         c[5]
                     } else if en && c[2] == 0 {
                         c[6]

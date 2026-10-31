@@ -67,7 +67,7 @@ op          = "input " , string
             | "onehot_mux " , values
             | "tristate " , value , ", " , value
             | "reg " , string , " " , value , ", " , value ,
-              [ " en " , value ] , [ " rst " , ( "sync" | "async" ) , " " , value , ", " , value ]
+              [ " en " , value ] , [ " rst " , ( "sync" | "sync_en" | "async" ) , " " , value , ", " , value ]
             | "latch " , string , " " , value , ", " , value
             | "clock_gate " , string , " " , value , ", " , value , ", " , value
             | "inst " , string , " " , string , " (" , [ values ] , ")" ;
@@ -112,6 +112,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0115` | A constant fits its type. |
 | `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
 | `WRD0121` | The name of a `reg`, `latch` or `clock_gate` names exactly the bits of the op, and no two such names of a module share a bit. |
+| `WRD0122` | A `reg` with `rst sync_en` has an `en`. |
 
 The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region and `WRD0115` for a constant that does not fit.
 
@@ -215,6 +216,7 @@ A value has one driver. `tristate` is the only op whose result can be free becau
 | `reg.async` | `... %clk, %d rst async %r, %rv : iW` | |
 | `reg.en.sync` | `... %clk, %d en %e rst sync %r, %rv : iW` | |
 | `reg.en.async` | `... %clk, %d en %e rst async %r, %rv : iW` | |
+| `reg.en.sync_en` | `... %clk, %d en %e rst sync_en %r, %rv : iW` | |
 | `latch` | `%v = latch "name" %en, %d : iW` | |
 | `clock_gate` | `%v = clock_gate "name" %clk, %en, %te : i1` | |
 | `inst.module` | `%v, ... = inst "callee" "name" (%a, ...) : iW, ...` | See [Instances](#instances). |
@@ -234,9 +236,10 @@ State ops are the sources of a module: their results are the present state, and 
 - `en`: next state is `d` if `en` is 1, else `state`.
 - `rst sync`: if `r` is 1 at the edge, the next state is `rv`; otherwise as without `rst`. The register output seen in the step of `r` is still the old state: the reset takes effect at the next step. `rv` may be any value of width `W`.
 - `rst async`: while `r` is 1 the output of the register is `rv`, in the same step, from `r` alone (no clock needed), and the state takes `rv` too. When `r` is 0 the output is `state`. The reset value `rv` must be the result of a `const`.
-- Reset has priority over the enable.
+- `rst sync_en`: a synchronous reset that acts only while `en` is 1: the enable has priority over this reset. It needs `en` (`WRD0122` otherwise) and `rv` may be any value of width `W`.
+- Otherwise the reset has priority over the enable.
 
-The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync and in the async form; in the async form the output is `r ? rv : state`. A free enable or reset keeps the bits on which both choices agree (the evaluator rule of `mux`).
+The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync and in the async form; in the async form the output is `r ? rv : state`. With `rst sync_en` it is `en ? (r ? rv : d) : state`. A free enable or reset keeps the bits on which both choices agree (the evaluator rule of `mux`).
 
 **`latch`.** Transparent while `en` is 1: the output is `d`. While `en` is 0 the output holds the last value. Within a step, the output is `en ? d : state`, and the state becomes that output.
 
@@ -742,6 +745,29 @@ step 3: d=1 en=1 rst=1 -> q=7
 step 4: d=0 en=0 rst=0 -> q=5
 ```
 
+A register with an enable and a synchronous reset under the enable: the reset acts only in a step in which the enable is 1.
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "d" : i4
+  %2 = input "en" : i1
+  %3 = input "rst" : i1
+  %4 = const 0x5 : i4
+  %5 = reg "q[3:0]" %0, %1 en %2 rst sync_en %3, %4 : i4
+  output "q" %5
+}
+```
+
+```expect
+step 0: d=3 en=1 rst=0 -> q=x
+step 1: d=7 en=0 rst=1 -> q=3
+step 2: d=9 en=1 rst=1 -> q=3
+step 3: d=1 en=0 rst=0 -> q=5
+step 4: d=0 en=0 rst=0 -> q=5
+```
+
 A register with an asynchronous reset: the output shows the reset value in the step in which the reset is 1.
 
 ```sc.word
@@ -1053,6 +1079,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `reg.async` | `reg` with an asynchronous reset | State |
 | `reg.en.sync` | `reg` with an enable and a synchronous reset | State |
 | `reg.en.async` | `reg` with an enable and an asynchronous reset | State |
+| `reg.en.sync_en` | `reg` with an enable and a synchronous reset under the enable | State |
 | `latch` | `latch` | State |
 | `clock_gate` | `clock_gate` | State |
 | `clock.multi` | state outside the single clock rule | State |

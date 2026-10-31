@@ -9,7 +9,7 @@ use sc_irtext::print::{hex, loc, quote, region_lines, region_numbers, region_tag
 
 use super::{kind_text, pred_text};
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
-use crate::ir::{REG_ASYNC, REG_ENABLE, REG_RESET, WordIr};
+use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
 use crate::op::{OpKind, Pred};
 
 /// The text of a string of the table, empty for an ID outside it.
@@ -147,6 +147,8 @@ impl Printer<'_> {
         if flags & REG_RESET != 0 {
             let kind = if flags & REG_ASYNC != 0 {
                 "async"
+            } else if flags & REG_EN_FIRST != 0 {
+                "sync_en"
             } else {
                 "sync"
             };

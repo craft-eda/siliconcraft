@@ -344,13 +344,14 @@ pub fn constructs() -> Vec<(String, Check)> {
             Box::new(move |t| any_text(t, |x| x.contains(&key))),
         );
     }
-    let regs: [(&str, &[&str], &[&str]); 6] = [
+    let regs: [(&str, &[&str], &[&str]); 7] = [
         ("plain", &[], &[" en %", " rst "]),
         ("en", &[" en %"], &[" rst "]),
         ("sync", &[" rst sync "], &[" en %"]),
         ("async", &[" rst async "], &[" en %"]),
         ("en.sync", &[" en %", " rst sync "], &[]),
         ("en.async", &[" en %", " rst async "], &[]),
+        ("en.sync_en", &[" en %", " rst sync_en "], &[]),
     ];
     for (id, has, lacks) in regs {
         add(

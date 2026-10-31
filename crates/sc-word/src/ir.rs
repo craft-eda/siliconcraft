@@ -10,7 +10,7 @@ use sc_db::Column;
 
 use crate::bits::Bits;
 use crate::codes::{
-    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
+    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118, WRD0122,
     WRD0119,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
@@ -33,6 +33,11 @@ pub(crate) const REG_ENABLE: u32 = 1;
 pub(crate) const REG_RESET: u32 = 2;
 /// Register flag: the reset is asynchronous. Needs [`REG_RESET`].
 pub(crate) const REG_ASYNC: u32 = 4;
+/// Register flag: the synchronous reset acts only while the enable is 1. Needs
+/// [`REG_ENABLE`] and [`REG_RESET`], and not [`REG_ASYNC`].
+pub(crate) const REG_EN_FIRST: u32 = 8;
+/// Every register flag.
+const REG_FLAGS: u32 = REG_ENABLE | REG_RESET | REG_ASYNC | REG_EN_FIRST;
 
 /// The shape of a `reg` op. The operands are the clock, the data, then the enable if `enable`,
 /// then the reset signal and the reset value if `reset` is set.
@@ -180,18 +185,29 @@ fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
 /// Checks the flags of a register op.
 ///
 /// # Errors
-/// `WRD0109` for a bit above bit 2, or bit 2 (asynchronous reset) without bit 1 (reset).
+/// `WRD0109` for a bit above bit 3, or bit 2 (asynchronous reset) without bit 1 (reset);
+/// `WRD0122` for bit 3 (reset under the enable) without bits 0 and 1 or with bit 2.
 pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
-    if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
+    if flags & !REG_FLAGS != 0 {
         return Err(err(
             WRD0109,
-            format!("register flags {flags:#b} set a bit above bit 2"),
+            format!("register flags {flags:#b} set a bit above bit 3"),
         ));
     }
     if flags & REG_ASYNC != 0 && flags & REG_RESET == 0 {
         return Err(err(
             WRD0109,
             format!("register flags {flags:#b} name an asynchronous reset without a reset"),
+        ));
+    }
+    if flags & REG_EN_FIRST != 0
+        && (flags & (REG_ENABLE | REG_RESET) != REG_ENABLE | REG_RESET || flags & REG_ASYNC != 0)
+    {
+        return Err(err(
+            WRD0122,
+            format!(
+                "register flags {flags:#b} name a synchronous reset under the enable without an enable, a synchronous reset, or with an asynchronous reset"
+            ),
         ));
     }
     Ok(())
@@ -402,14 +418,14 @@ impl WordIr {
             return None;
         }
         let flags = self.op_attr(op)[0];
-        if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
+        if check_reg_flags(flags).is_err() {
             return None;
         }
         let reset = match (flags & REG_RESET != 0, flags & REG_ASYNC != 0) {
-            (false, false) => None,
+            (false, _) => None,
+            (true, false) if flags & REG_EN_FIRST != 0 => Some(ResetKind::SyncEn),
             (true, false) => Some(ResetKind::Sync),
             (true, true) => Some(ResetKind::Async),
-            (false, true) => return None,
         };
         Some(RegShape {
             enable: flags & REG_ENABLE != 0,
@@ -1010,10 +1026,13 @@ impl WordIr {
             args.push(r.signal);
             args.push(r.value);
             flags |= REG_RESET;
-            if r.kind == ResetKind::Async {
-                flags |= REG_ASYNC;
+            match r.kind {
+                ResetKind::Async => flags |= REG_ASYNC,
+                ResetKind::SyncEn => flags |= REG_EN_FIRST,
+                ResetKind::Sync => {}
             }
         }
+        check_reg_flags(flags)?;
         Ok(Shape {
             kind: OpKind::Reg,
             args,
@@ -1107,6 +1126,56 @@ impl WordIr {
             ));
         }
         self.args_value.set(start + i, v.raw());
+        Ok(())
+    }
+
+    /// Gives the register `op` the data `d`, the enable `en` and the reset `reset`, with the
+    /// same checks as `add_op`. The clock, the name, the op and its result stay, so every
+    /// reader of the register still reads it.
+    ///
+    /// # Errors
+    /// `WRD0103` when `op` is missing, dead or not a `word.reg`, or an operand is missing, dead
+    /// or of another module; `WRD0101` for a width rule; `WRD0109` for an asynchronous reset
+    /// value that is not constant; `WRD0122` for a reset under the enable without an enable.
+    /// A failing call changes nothing.
+    pub fn set_reg_controls(
+        &mut self,
+        op: OpId,
+        d: ValueId,
+        en: Option<ValueId>,
+        reset: Option<crate::op::Reset>,
+    ) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len()
+            || !self.is_alive(op)
+            || self.op_kind(op) != OpKind::Reg
+        {
+            return Err(err(
+                WRD0103,
+                format!("{op} does not exist, was killed or is not a word.reg"),
+            ));
+        }
+        let m = self.op_module(op);
+        let clk = ValueId::new(*self.args_value.get(self.ops_args.get(op.raw())[0]));
+        let name = self.op_attr(op)[1];
+        let name_text = self.str(StrId::new(name)).to_owned();
+        let shape = self.plan_reg(m, &name_text, clk, d, en, reset)?;
+        let width = self.value_width(ValueId::new(self.op_results(op).start));
+        if shape.results != [width] {
+            return Err(err(
+                WRD0101,
+                format!("word.reg {op}: data has width {}, the register has width {width}", self.value_width(d)),
+            ));
+        }
+        let Attr::Seq(flags, _) = shape.attr else {
+            return Err(err(WRD0103, format!("{op}: not a register shape")));
+        };
+        let start = self.args_value.len();
+        for a in &shape.args {
+            self.args_value.push(a.raw());
+        }
+        self.ops_args.set(op.raw(), [start, self.args_value.len() - start]);
+        self.ops_attr.set(op.raw(), [flags, name]);
         Ok(())
     }
 

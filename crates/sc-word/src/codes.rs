@@ -56,6 +56,8 @@ pub const WRD0119: Code = Code::error("WRD0119");
 pub const WRD0120: Code = Code::error("WRD0120");
 /// The name of a register, latch or clock gate is not valid.
 pub const WRD0121: Code = Code::error("WRD0121");
+/// A synchronous reset under the enable without an enable.
+pub const WRD0122: Code = Code::error("WRD0122");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -160,7 +162,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "attribute not valid",
         explanation: "An attribute of an op is not valid for its kind: a slice outside its \
                       operand, a replicate count of zero, reset flags that name an \
-                      asynchronous reset without a reset or set a bit above bit 2, or an \
+                      asynchronous reset without a reset or set a bit above bit 3, or an \
                       asynchronous reset value that is not the result of a `word.const` op. \
                       Severity: error.",
     },
@@ -227,6 +229,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0121,
         summary: "sequential name not valid",
         explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, does not name exactly the bits of the op (`bit_names`: pieces such as `q[7:4]` or `m[3:0][7:0]`), or is the name of another live register, latch or clock gate of the same module. The names of the bits are the names of the elements in the Bit IR, and later passes pair elements by them, so they must be unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0122,
+        summary: "reset under the enable without an enable",
+        explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
     },
     CodeInfo {
         code: WRD0201,
@@ -325,6 +332,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 35);
+        assert_eq!(seen.len(), 36);
     }
 }

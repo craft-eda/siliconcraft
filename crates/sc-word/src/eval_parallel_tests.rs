@@ -343,9 +343,11 @@ impl Gen {
             let value = self.constant(w);
             signal.zip(value).map(|(signal, value)| Reset {
                 kind: if self.rng.chance(50) {
-                    ResetKind::Sync
-                } else {
                     ResetKind::Async
+                } else if en.is_some() && self.rng.chance(50) {
+                    ResetKind::SyncEn
+                } else {
+                    ResetKind::Sync
                 },
                 signal,
                 value,

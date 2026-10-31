@@ -447,12 +447,15 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
     ok(&ir);
     for (flags, text) in [
         (4, "an asynchronous reset without a reset"),
-        (8, "set a bit above bit 2"),
-        (1 << 31, "set a bit above bit 2"),
+        (16, "set a bit above bit 3"),
+        (1 << 31, "set a bit above bit 3"),
     ] {
         ir.ops_attr.set(reg.raw(), [flags, 0]);
         bad(&ir, "WRD0109", reg, text);
     }
+    // A reset under the enable without an enable.
+    ir.ops_attr.set(reg.raw(), [8, 0]);
+    bad(&ir, "WRD0122", reg, "under the enable without an enable");
 }
 
 #[test]

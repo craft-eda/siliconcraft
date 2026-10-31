@@ -1258,6 +1258,23 @@ fn reg_next_follows_enable_and_reset() {
             "no rst",
         );
     }
+    // A reset under the enable acts only while the enable is 1.
+    let s = state(true, Some(ResetKind::SyncEn));
+    assert_known(
+        &reg_next(&s.ir, s.reg, &s.vals(7, 0, 1, 1)).unwrap(),
+        &bits(8, 1),
+        "rst under the enable, en 0",
+    );
+    assert_known(
+        &reg_next(&s.ir, s.reg, &s.vals(7, 1, 1, 1)).unwrap(),
+        &bits(8, 0x5a),
+        "rst under the enable, en 1",
+    );
+    assert_known(
+        &reg_next(&s.ir, s.reg, &s.vals(7, 1, 0, 1)).unwrap(),
+        &bits(8, 7),
+        "no rst under the enable, en 1",
+    );
     // A don't-care enable keeps the bits on which d and the value agree.
     let s = state(true, None);
     let mut vals = s.vals(0b1100, 0, 0, 0b1010);

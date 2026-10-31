@@ -230,8 +230,11 @@ impl Pred {
 /// How a register resets.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResetKind {
-    /// At the next clock edge.
+    /// At the next clock edge, whatever the enable: the reset has priority over the enable.
     Sync,
+    /// At the next clock edge while the enable is 1: the enable has priority over the reset.
+    /// Needs an enable.
+    SyncEn,
     /// At once. The reset value must be the result of a `word.const` op.
     Async,
 }

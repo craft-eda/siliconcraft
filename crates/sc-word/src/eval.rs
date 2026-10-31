@@ -1086,8 +1086,9 @@ fn result_width(ir: &WordIr, op: OpId) -> u32 {
 /// [`Evaluator::eval`] returns them: `d`; the enable and the present value of the register
 /// when it has an enable; the reset and the reset value when it has a reset. The clock is not
 /// read. The register takes the reset value while the reset (sync or async) is 1, else keeps
-/// its value while the enable is 0, else takes `d`. A don't-care enable or reset keeps the
-/// bits on which both choices agree.
+/// its value while the enable is 0, else takes `d`; a reset under the enable (`rst sync_en`)
+/// acts only while the enable is 1. A don't-care enable or reset keeps the bits on which both
+/// choices agree.
 ///
 /// # Errors
 /// `WRD0303` when `op` is not a `reg`, `WRD0301` when `vals` lacks a value that the formula
@@ -1096,6 +1097,11 @@ pub fn reg_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Result<Val, D
     let r = Reader::new(ir, op, OpKind::Reg, "reg_next", vals)?;
     let flags = ir.op_attr(op)[0];
     let mut next = r.arg(1)?;
+    if flags & 8 != 0 {
+        // The reset under the enable: `en ? (r ? rv : d) : state`.
+        let loaded = select(&r.arg(3)?, &r.arg(4)?, &next);
+        return Ok(select(&r.arg(2)?, &loaded, &r.present()?).val(result_width(ir, op)));
+    }
     let mut i = 2;
     if flags & 1 != 0 {
         next = select(&r.arg(i)?, &next, &r.present()?);

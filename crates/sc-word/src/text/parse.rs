@@ -17,7 +17,7 @@ use super::{
 use crate::bits::Bits;
 use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
-use crate::ir::{REG_ASYNC, REG_ENABLE, REG_RESET, WordIr};
+use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
 use crate::op::{OpKind, SrcSpan};
 use crate::verify::{VerifyOptions, verify};
@@ -334,8 +334,9 @@ impl<'a> P<'a> {
             };
             match kind {
                 "sync" => {}
+                "sync_en" => flags |= REG_EN_FIRST,
                 "async" => flags |= REG_ASYNC,
-                _ => return self.c.fail(t.span, "expected `sync` or `async`"),
+                _ => return self.c.fail(t.span, "expected `sync`, `sync_en` or `async`"),
             }
             args.extend(self.c.values_n(2)?);
             flags |= REG_RESET;

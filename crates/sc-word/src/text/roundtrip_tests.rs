@@ -378,22 +378,23 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     add(ir, OpSpec::OnehotMux { sel, data: &[a, b] }, None, false);
     add(ir, OpSpec::Tristate { en: t, data: a }, None, false);
     let _ = cat;
-    // Registers: the six forms, with the names of the register grammar.
+    // Registers: the seven forms, with the names of the register grammar.
     let reset = |kind| Reset {
         kind,
         signal: s,
         value: c,
     };
-    let forms: [(Option<ValueId>, Option<Reset>); 6] = [
+    let forms: [(Option<ValueId>, Option<Reset>); 7] = [
         (None, None),
         (Some(t), None),
         (None, Some(reset(ResetKind::Sync))),
         (None, Some(reset(ResetKind::Async))),
         (Some(t), Some(reset(ResetKind::Sync))),
         (Some(t), Some(reset(ResetKind::Async))),
+        (Some(t), Some(reset(ResetKind::SyncEn))),
     ];
     for (i, (en, reset)) in forms.into_iter().enumerate() {
-        let name = reg_name(PREFIXES[i], i, w);
+        let name = reg_name(PREFIXES[i % PREFIXES.len()], i, w);
         add(
             ir,
             OpSpec::Reg {

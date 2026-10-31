@@ -16,7 +16,7 @@ use sc_db::checkpoint::{CheckpointHash, ElemKind, read_owned, write};
 use sc_db::{Db, Extension, SectionRegistry};
 
 use crate::{
-    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, ValueId,
+    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, StrId, ValueId,
     WModuleId, WORD, WORD_GOLDEN, WordIr,
 };
 
@@ -219,6 +219,71 @@ fn reg_checks() {
     assert_eq!(code(e), "WRD0101");
     let e = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, d, zero));
     assert_eq!(code(e), "WRD0101");
+
+    // A reset under the enable needs the enable.
+    let e = reg(&mut ir, clk, d, None, rs(ResetKind::SyncEn, rst, zero));
+    assert_eq!(code(e), "WRD0122");
+    let r = reg(&mut ir, clk, d, Some(en), rs(ResetKind::SyncEn, rst, dyn_value)).unwrap();
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
+    assert_eq!(ir.op_args(r), [clk, d, en, rst, dyn_value]);
+}
+
+#[test]
+fn set_reg_controls_keeps_the_op_and_checks_like_add_op() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let narrow = input(&mut ir, m, "n", 4);
+    let zero = konst(&mut ir, m, 8, 0);
+    let r = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[7:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let q = val(&ir, r);
+    let reset = |kind| {
+        Some(Reset {
+            kind,
+            signal: rst,
+            value: zero,
+        })
+    };
+    ir.set_reg_controls(r, q, Some(en), reset(ResetKind::SyncEn))
+        .unwrap();
+    assert_eq!(ir.op_args(r), [clk, q, en, rst, zero]);
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
+    assert_eq!(val(&ir, r), q);
+    assert_eq!(ir.str(StrId::new(ir.op_attr(r)[1])), "q[7:0]");
+    // The checks of add_op, and nothing changes on a failure.
+    let e = ir.set_reg_controls(r, d, None, reset(ResetKind::SyncEn));
+    assert_eq!(code(e), "WRD0122");
+    assert_eq!(code(ir.set_reg_controls(r, narrow, None, None)), "WRD0101");
+    let e = ir.set_reg_controls(
+        r,
+        d,
+        None,
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: d,
+        }),
+    );
+    assert_eq!(code(e), "WRD0109");
+    assert_eq!(code(ir.set_reg_controls(ir.value_op(d), d, None, None)), "WRD0103");
+    assert_eq!(ir.op_args(r), [clk, q, en, rst, zero]);
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
 }
 
 #[test]
@@ -281,11 +346,20 @@ fn async_reset_value_not_const_is_wrd0109() {
 #[test]
 fn reset_flag_bits_not_valid_is_wrd0109() {
     use crate::ir::check_reg_flags;
-    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111] {
+    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111, 0b1011] {
         assert!(check_reg_flags(flags).is_ok(), "{flags:#b}");
     }
-    for flags in [0b100, 0b101, 0b1000, 0b1010, 0b1_0111, u32::MAX] {
+    for flags in [0b100, 0b101, 0b1_0000, 0b1_0111, u32::MAX] {
         assert_eq!(code(check_reg_flags(flags)), "WRD0109", "{flags:#b}");
+    }
+}
+
+#[test]
+fn reset_under_the_enable_without_an_enable_is_wrd0122() {
+    use crate::ir::check_reg_flags;
+    // Bit 3 needs the enable and the reset, and no asynchronous reset.
+    for flags in [0b1000, 0b1001, 0b1010, 0b1111] {
+        assert_eq!(code(check_reg_flags(flags)), "WRD0122", "{flags:#b}");
     }
 }
 

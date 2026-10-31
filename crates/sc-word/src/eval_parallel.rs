@@ -663,6 +663,11 @@ pub fn reg_next_lanes(ir: &WordIr, op: OpId, vals: &PlaneVals<'_>) -> Result<Lan
         bits: d.bits.to_vec(),
         care: d.care.to_vec(),
     };
+    if flags & 8 != 0 {
+        // The reset under the enable: `en ? (r ? rv : d) : state`.
+        let loaded = select_val(r.arg(3)?, r.arg(4)?, next.lanes());
+        return Ok(select_val(r.arg(2)?, loaded.lanes(), r.present()?));
+    }
     let mut i = 2;
     if flags & 1 != 0 {
         next = select_val(r.arg(i)?, next.lanes(), r.present()?);
