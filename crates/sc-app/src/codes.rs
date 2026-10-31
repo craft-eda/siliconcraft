@@ -62,6 +62,10 @@ pub(crate) const HELP_CODE_DUPLICATE: Code = Code::error("APP0028");
 pub(crate) const HELP_SEE_ALSO_SELF: Code = Code::error("APP0029");
 /// A command lists a related command twice.
 pub(crate) const HELP_SEE_ALSO_DUPLICATE: Code = Code::error("APP0030");
+/// A command lists a phase twice.
+pub(crate) const PHASE_DUPLICATE: Code = Code::error("APP0031");
+/// A command lists a summary metric twice.
+pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -390,6 +394,16 @@ pub const CODES: &[CodeInfo] = &[
         code: HELP_SEE_ALSO_DUPLICATE,
         summary: "command lists a related command twice",
         explanation: "The `see_also` list of a command holds the same id more than once. List each command once. Severity: error.",
+    },
+    CodeInfo {
+        code: PHASE_DUPLICATE,
+        summary: "command lists a phase twice",
+        explanation: "The `phases` list of a command holds the same name more than once. A phase name identifies a phase of the step in the terminal view, so list each name once. Severity: error.",
+    },
+    CodeInfo {
+        code: SUMMARY_DUPLICATE,
+        summary: "command lists a summary metric twice",
+        explanation: "The `summary_metrics` list of a command holds the same metric name more than once. List each name once. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

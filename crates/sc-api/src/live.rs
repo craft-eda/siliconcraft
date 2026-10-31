@@ -43,6 +43,7 @@ pub trait LiveListener: Send + Sync {
 struct Inner {
     listener: Arc<dyn LiveListener>,
     step: String,
+    phases: &'static [&'static str],
     open: Mutex<Vec<&'static str>>,
 }
 
@@ -61,13 +62,15 @@ impl std::fmt::Debug for Live {
 }
 
 impl Live {
-    /// A handle for `step` that forwards to `l`.
+    /// A handle for `step` that forwards to `l`. `phases` are the phase names the command
+    /// lists in its meta.
     #[must_use]
-    pub fn new(l: Arc<dyn LiveListener>, step: String) -> Live {
+    pub fn new(l: Arc<dyn LiveListener>, step: String, phases: &'static [&'static str]) -> Live {
         Live {
             inner: Some(Arc::new(Inner {
                 listener: l,
                 step,
+                phases,
                 open: Mutex::new(Vec::new()),
             })),
         }
@@ -86,10 +89,19 @@ impl Live {
     }
 
     /// Opens the phase `name`, nested in the open ones. It ends when the guard drops.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `name` is not among the phases the command lists.
     pub fn phase(&self, name: &'static str) -> PhaseGuard {
         let Some(inner) = &self.inner else {
             return PhaseGuard { live: None, name };
         };
+        debug_assert!(
+            inner.phases.contains(&name),
+            "phase `{name}` is not listed in the meta of the command of step `{}`",
+            inner.step
+        );
         let path = {
             let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
             open.push(name);
@@ -180,9 +192,11 @@ mod tests {
         }
     }
 
+    const PHASES: &[&str] = &["a", "b"];
+
     fn handle() -> (Arc<Sink>, Live) {
         let s = Arc::new(Sink::default());
-        let l = Live::new(s.clone(), "s1".into());
+        let l = Live::new(s.clone(), "s1".into(), PHASES);
         (s, l)
     }
 
@@ -290,5 +304,13 @@ mod tests {
         let _g = l.phase("anything");
         l.step_begin("x");
         assert_eq!(format!("{l:?}"), "Live { listened: false }");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not listed")]
+    fn unlisted_phase_panics_in_debug() {
+        let (_s, l) = handle();
+        let _g = l.phase("zzz");
     }
 }

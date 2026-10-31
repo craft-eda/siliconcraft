@@ -149,6 +149,12 @@ pub struct CommandMeta {
     /// The design facts the command breaks. A fact it neither provides nor invalidates
     /// is kept.
     pub invalidates: &'static [Fact],
+    /// The phases the command opens with `Live::phase`, in the order it opens them. A name
+    /// twice is refused (`APP0031`). The terminal view lists them before they start.
+    pub phases: &'static [&'static str],
+    /// The metrics shown on the result line of a step and in the status line, in order. A
+    /// name twice is refused (`APP0032`).
+    pub summary_metrics: &'static [&'static str],
 }
 
 impl CommandMeta {
@@ -166,6 +172,7 @@ impl CommandMeta {
     ///   or a list of objects, `APP0019` for a param shape that cannot be classified).
     /// - `description` is empty, and `examples`, `see_also` and `diagnostics` are empty. The
     ///   registry refuses a command with no description or no example (`APP0020`, `APP0021`).
+    /// - `phases` and `summary_metrics` are empty.
     /// - the step contract is empty: it has no required, provided or invalidated fact.
     #[must_use]
     pub const fn new(
@@ -194,6 +201,8 @@ impl CommandMeta {
             requires: &[],
             provides: &[],
             invalidates: &[],
+            phases: &[],
+            summary_metrics: &[],
         }
     }
 
@@ -259,6 +268,20 @@ impl CommandMeta {
     #[must_use]
     pub const fn with_plain_strings(mut self, plain_strings: &'static [&'static str]) -> Self {
         self.plain_strings = plain_strings;
+        self
+    }
+
+    /// Sets the phases of the command. See [`CommandMeta::phases`].
+    #[must_use]
+    pub const fn with_phases(mut self, phases: &'static [&'static str]) -> Self {
+        self.phases = phases;
+        self
+    }
+
+    /// Sets the summary metrics of the command. See [`CommandMeta::summary_metrics`].
+    #[must_use]
+    pub const fn with_summary(mut self, names: &'static [&'static str]) -> Self {
+        self.summary_metrics = names;
         self
     }
 

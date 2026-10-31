@@ -46,6 +46,27 @@ impl Default for Registry {
     }
 }
 
+/// Checks that the phases and the summary metrics of a command hold no name twice.
+fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
+    for (i, name) in meta.phases.iter().enumerate() {
+        if meta.phases[..i].contains(name) {
+            return Some(err(
+                codes::PHASE_DUPLICATE,
+                format!("command `{id}` lists phase `{name}` twice"),
+            ));
+        }
+    }
+    for (i, name) in meta.summary_metrics.iter().enumerate() {
+        if meta.summary_metrics[..i].contains(name) {
+            return Some(err(
+                codes::SUMMARY_DUPLICATE,
+                format!("command `{id}` lists summary metric `{name}` twice"),
+            ));
+        }
+    }
+    None
+}
+
 impl Registry {
     /// An empty registry.
     #[must_use]
@@ -298,6 +319,9 @@ impl Registry {
                     format!("command `{id}` lists diagnostic code `{code}` twice"),
                 ));
             }
+        }
+        if let Some(d) = check_live_lists(id, &meta) {
+            return Some(d);
         }
         for (i, other) in meta.see_also.iter().enumerate() {
             if *other == id {
@@ -872,6 +896,38 @@ mod tests {
         let e = with(vec![twice, meta("c.d")]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0030");
         assert!(e.message.contains("`c.d` twice"), "{}", e.message);
+    }
+
+    #[test]
+    fn duplicate_phase_is_app0031() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init", "solve"];
+        assert!(with(vec![ok]).is_ok());
+        let mut twice = meta("a.b");
+        twice.phases = &["init", "solve", "init"];
+        let e = with(vec![twice]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0031");
+        assert!(
+            e.message.contains("`a.b`") && e.message.contains("`init`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn duplicate_summary_metric_is_app0032() {
+        let mut ok = meta("a.b");
+        ok.summary_metrics = &["hpwl", "overflow"];
+        assert!(with(vec![ok]).is_ok());
+        let mut twice = meta("a.b");
+        twice.summary_metrics = &["hpwl", "hpwl"];
+        let e = with(vec![twice]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0032");
+        assert!(
+            e.message.contains("`a.b`") && e.message.contains("`hpwl`"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]
