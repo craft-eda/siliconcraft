@@ -9,10 +9,12 @@ publish.workspace = true
 workspace = true
 
 [features]
+command_line = ["dep:clap"]
 # `CommandMeta::with_stub_help`, for the fixture commands of tests.
 testing = []
 
 [dependencies]
+clap = { version = "4.6.7", features = ["string"], optional = true }
 sc-core = { path = "../sc-core", features = ["serde", "schemars"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

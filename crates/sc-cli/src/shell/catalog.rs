@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use clap::builder::ValueRange;
-use clap::{ArgMatches, Command, ValueHint};
+use clap::{Command, ValueHint};
 use sc_app::{BuildId, Registry};
 use serde_json::Value;
 
@@ -141,6 +141,19 @@ impl Catalog {
         self.cmds.values()
     }
 
+    /// The complete unique command IDs in ascending lexical order.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> + Clone {
+        self.cmds.keys().map(String::as_str)
+    }
+
+    pub(crate) fn command(&self, id: &str) -> Option<&CmdInfo> {
+        self.cmds.get(id)
+    }
+
+    pub(crate) fn root(&self) -> &Command {
+        &self.root
+    }
+
     /// The knobs in name order as the registry lists them.
     pub(crate) fn knobs(&self) -> &[KnobInfo] {
         &self.knobs
@@ -149,14 +162,8 @@ impl Catalog {
     /// The command named by the first words, and how many words name it: `db.stats` is
     /// one word, `db stats` is two.
     pub(crate) fn find(&self, words: &[Word]) -> Option<(&CmdInfo, usize)> {
-        (1..=words.len().min(4)).rev().find_map(|n| {
-            let id = words[..n]
-                .iter()
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            self.cmds.get(&id).map(|c| (c, n))
-        })
+        sc_api::command_line::find_command(self.ids(), words)
+            .and_then(|(id, used)| self.cmds.get(id).map(|c| (c, used)))
     }
 
     /// The parts after `group.` of every command id that starts with `group.`.
@@ -167,14 +174,6 @@ impl Catalog {
         self.cmds
             .values()
             .filter_map(move |c| c.id.strip_prefix(group)?.strip_prefix('.').map(|r| (r, c)))
-    }
-
-    /// Parses the options of command `id` with the clap tree of `sc`.
-    pub(crate) fn parse_args(&self, id: &str, rest: &[String]) -> Result<ArgMatches, clap::Error> {
-        let mut argv = vec!["sc".to_owned()];
-        argv.extend(id.split('.').map(str::to_owned));
-        argv.extend_from_slice(rest);
-        self.root.clone().try_get_matches_from(argv)
     }
 
     /// The help text of command `id`, the same as `sc help <id>`.

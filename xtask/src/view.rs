@@ -717,6 +717,10 @@ fn inspect_net(
     clippy::disallowed_methods,
     reason = "startup and initial indexing measurements are acceptance evidence, outside design data"
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one acceptance procedure checks coherent source and view observations"
+)]
 fn inspect_checkpoint(checkpoint: &Path, sc: &Path) -> Result<Value> {
     let (db, details) = load(checkpoint)?;
     let (config, notes) = ServeConfig::resolve(LimitConfig::default(), None, None)?;

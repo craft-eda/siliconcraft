@@ -10,7 +10,7 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 
 ## Invariants
 
-- Each registry command becomes a nested subcommand (`db.stats` is `sc db stats`). Options come from the top-level `properties` of the params schema, so no command has a hand-written option.
+- Each registry command becomes a nested subcommand (`db.stats` is `sc db stats`). Options come from the top-level `properties` of the params schema through `sc-api::command_line`, enabled for ordinary CLI arguments too. `args.rs` owns the registry tree, process commands and real build version; shared builders own root/global and leaf/schema parsing. No command has a hand-written option.
 - `run` takes the registry, the build id, the loaded worker manifest (`Workers::from_env()` in `main.rs`; an error fails a run with its code, not help or `sc explain`), `color_auto`, the arguments and the two output streams, so tests inject all of them. `main_with` and `main.rs` read the terminal, `NO_COLOR` and the real streams.
 - An unknown code given to `sc explain` is an error (`explain_unknown`).
 - `sc help [TOPIC...]` prints the full help of a command (`place.legalize` or `place legalize`), of a knob (`help knob NAME`), or of a built-in command or group from the clap tree; the list of commands and of knobs without a topic. `sc <command> --help` prints the same page as `sc help <command>` (`help_target` in `lib.rs` finds the command before clap parses; `-h` keeps the short clap help). The text comes from `sc_app::help` and is wrapped to the terminal width (at most 100) with bold titles when standard output is a terminal and `NO_COLOR` is unset, else at 80 columns with no escapes. An unknown topic is `APP0414`. `help` in `sc shell` takes the same words (`help knob run.seed`, `help place legalize`), shows the same pages (`shell/catalog.rs`) and raises `APP0414` for an unknown topic.
@@ -23,6 +23,7 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 ## Recurring mistakes
 
 - Diagnostics reach the user with their codes and spans. Do not turn an error into a plain string.
+- The shell's lexer imports and line adapter use `sc-api::command_line`; keep one lexer, ID matcher and schema conversion. Catalog, full help, completion, history and terminal ownership stay here.
 - Do not add a default in the CLI that the command does not publish. A value not given stays absent.
 - Assert exit codes as well as output.
 - `serve` and `rpc-proxy` are builtin process entry points. Publication and discovery stay in `sc-app`; wire relay and remote process transport stay in `sc-view`. Protocol bytes use stdout and registered diagnostics use stderr. Flow-only options are refused. `serve` joins and cleans up on SIGINT, SIGTERM or SIGHUP.

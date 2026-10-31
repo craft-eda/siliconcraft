@@ -626,17 +626,42 @@ mod tests {
     #[test]
     fn a_bad_line_is_a_diagnostic_and_changes_nothing() {
         let mut r = Rig::new();
-        for line in [
-            "db.nope",
-            "db.stats --bogus 1",
-            "db.stats \"open",
-            "set nonsense",
-            "save",
-            "\u{0}\u{1}",
+        r.run("set run.seed=7");
+        let before =
+            sc_db::checkpoint::state_seed(r.eng.session.db(), sc_api::fact::FactSet::default())
+                .unwrap();
+        let epoch = r.eng.session.db().snapshot().epoch;
+        let flow = r.eng.flow().to_toml().unwrap();
+        let staged = r.eng.staged.clone();
+        for (line, detail) in [
+            ("db.nope", "unknown command `db.nope`"),
+            ("db.stats --bogus 1", "unexpected argument '--bogus'"),
+            (
+                "db.stats \"open",
+                "the line ends inside a quote or after a backslash",
+            ),
+            (
+                "db.stats --sarif report.json",
+                "`--sarif` does not apply in the shell",
+            ),
+            ("set nonsense", "`set` needs NAME=VALUE"),
+            ("save", "`save` takes one file name"),
+            ("\u{0}\u{1}", "unknown command"),
         ] {
             let (out, err) = r.run(line);
             assert_eq!(out, "", "{line}");
             assert!(err.contains("APP0406"), "{line}: {err}");
+            assert!(err.contains(detail), "{line}: {err}");
+            assert_eq!(r.eng.flow().to_toml().unwrap(), flow, "{line}");
+            assert_eq!(r.eng.staged, staged, "{line}");
+            assert!(r.eng.undone.is_empty(), "{line}");
+            assert_eq!(r.eng.session.db().snapshot().epoch, epoch, "{line}");
+            assert_eq!(
+                sc_db::checkpoint::state_seed(r.eng.session.db(), sc_api::fact::FactSet::default())
+                    .unwrap(),
+                before,
+                "{line}"
+            );
         }
         assert_eq!(r.eng.len(), 0);
     }

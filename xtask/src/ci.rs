@@ -16,6 +16,28 @@ use crate::{
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
 
+/// Exercise the optional pure API without workspace feature unification.
+fn api_feature_tests() -> Result<()> {
+    for features in [&[][..], &["--features", "command_line"][..]] {
+        let mut args = vec![
+            "nextest",
+            "run",
+            "-p",
+            "sc-api",
+            "--no-default-features",
+            "--locked",
+        ];
+        args.extend_from_slice(features);
+        cmd::run_with(
+            "cargo",
+            &args,
+            None,
+            &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
@@ -57,6 +79,7 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
     )?;
+    api_feature_tests()?;
     // `sc watch` is behind the `tui` feature and `sc shell` behind the `shell` feature. The
     // clippy run above covers both (all features); the workspace tests below do not.
     cmd::run_with(
