@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use sc_equiv_model::ir::CellTarget;
-use sc_io::liberty::expr::{self, Expr};
+use sc_io::liberty::expr::Expr;
 use sc_io::liberty::{Cell, Library, SeqKind};
 
 /// The dependency tables of the cells of a library, by cell name.
@@ -75,7 +75,7 @@ fn target_of(cell: &Cell) -> CellTarget {
             continue;
         }
         let Some(f) = &pin.function else { continue };
-        let Ok(e) = expr::parse(&f.value, f.span, "") else {
+        let Ok(e) = sc_io::liberty::expr::parse(&f.value, f.span, "") else {
             continue;
         };
         let mut vars = Vec::new();
