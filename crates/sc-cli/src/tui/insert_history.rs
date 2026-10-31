@@ -103,6 +103,9 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
 
     let mut last_cursor = t.cursor_pos;
     let writer = &mut t.writer;
+    // The row the line feeds start from: the last row above the viewport as it was, so the
+    // lines first fill the room a moved viewport leaves, then scroll the rows above.
+    let start = area.top().saturating_sub(1);
     if area.bottom() < screen_height {
         // The viewport is not at the bottom: scroll it down to make room, not past the bottom.
         // The region has at least two rows: the viewport and the row below it or more.
@@ -152,8 +155,9 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
         return Ok(());
     }
 
-    // Only the rows above the viewport scroll. The cursor sits on the last row of the region
-    // and every line starts with a line feed.
+    // Only the rows above the viewport scroll. The cursor sits on the last row above the
+    // viewport as it was (the last row of the region unless the viewport moved down) and
+    // every line starts with a line feed.
     //
     //   +- screen ---------+
     //   | region (history) |
@@ -161,7 +165,7 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
     //   +- viewport -------+
     //   |                  |
     //   +------------------+
-    queue!(writer, SetScrollRegion(1..top), MoveTo(0, top - 1))?;
+    queue!(writer, SetScrollRegion(1..top), MoveTo(0, start))?;
     for line in &lines {
         queue!(writer, Print("\r\n"))?;
         write_history_line(writer, line, wrap_width)?;
@@ -364,6 +368,31 @@ mod tests {
         screen.feed(t.writer());
         let r = screen.rows();
         assert_eq!(&r[3..6], ["abcdefghij", "klmnopqrst", "uvwxy"]);
+    }
+
+    /// A viewport above the bottom moves down to make room, and the lines fill the room it
+    /// left, right under the earlier history: no blank row between them.
+    #[test]
+    fn history_fills_the_room_of_a_viewport_that_moved_down() {
+        let mut t = InlineTerminal::new(
+            Vec::new(),
+            Size {
+                width: 10,
+                height: 10,
+            },
+            0,
+        );
+        t.insert_history(&[Line::from("first")]).unwrap();
+        t.set_viewport_height(2);
+        t.draw(|_| {}).unwrap();
+        t.insert_history(&[Line::from("second")]).unwrap();
+        t.insert_history(&[Line::from("third"), Line::from("fourth")])
+            .unwrap();
+        let mut screen = Screen::new(10, 10);
+        screen.feed(t.writer());
+        let r = screen.rows();
+        assert_eq!(&r[..4], ["first", "second", "third", "fourth"], "{r:?}");
+        assert_eq!(t.viewport().y, 4);
     }
 
     #[test]

@@ -121,30 +121,33 @@ pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
-/// An interactive command (`sc watch`, `sc shell`) needs a terminal.
+/// An interactive command (`sc watch`, `sc run` without a flow, `sc run -i`) needs a terminal.
 pub const NO_TERMINAL: Code = Code::error("APP0405");
-/// A line typed in `sc shell` cannot be run.
+/// A line typed in `sc run` cannot be run.
 pub const SHELL_LINE: Code = Code::error("APP0406");
-/// `undo` in `sc shell` with no line to take back.
+/// `undo` in `sc run` with no line to take back.
 pub const SHELL_NOTHING_TO_UNDO: Code = Code::error("APP0407");
-/// `redo` in `sc shell` with no line that `undo` took back.
+/// `redo` in `sc run` with no line that `undo` took back.
 pub const SHELL_NOTHING_TO_REDO: Code = Code::error("APP0408");
-/// `save` in `sc shell` would overwrite a file.
+/// `save` in `sc run` would overwrite a file.
 pub const SHELL_SAVE_EXISTS: Code = Code::error("APP0409");
-/// `unset` in `sc shell` names a knob that is not set there.
+/// `unset` in `sc run` names a knob that is not set there.
 pub const SHELL_KNOB_NOT_SET: Code = Code::error("APP0410");
-/// `save` in `sc shell` with no line that ran.
+/// `save` in `sc run` with no line that ran.
 pub const SHELL_NOTHING_TO_SAVE: Code = Code::error("APP0411");
-/// `sc shell` holds the most lines it keeps.
-pub const SHELL_LINE_LIMIT: Code = Code::error("APP0412");
-/// An option of `sc` does not apply to `sc shell`.
-pub const SHELL_OPTION: Code = Code::error("APP0413");
-/// `sc help` or `help` in `sc shell` names no command, knob or built-in.
+// `APP0412` (the interactive session held the most lines it kept) and `APP0413` (an option
+// of `sc` did not apply to the interactive session) are retired and never reused: the
+// session writes a run directory, so it keeps every line and takes every option.
+/// `sc help` or `help` in `sc run` names no command, knob or built-in.
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
 /// The trace filter (`--trace` or `SC_LOG`) is not valid.
 pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
 /// A trace filter was given, but a `tracing` subscriber is installed already.
 pub const TRACE_ALREADY_SET: Code = Code::error("APP0416");
+/// A trace filter was given to a run that writes no run directory.
+pub const TRACE_NO_RUN_DIR: Code = Code::error("APP0417");
+/// The terminal of an interactive `sc run` does not support scroll regions.
+pub const NO_SCROLL_REGIONS: Code = Code::error("APP0418");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -262,7 +265,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: COMMAND_RESERVED,
         summary: "command ID starts with a reserved word",
-        explanation: "A command ID starts with `flow`, `explain` or `help`. These words are subcommands of the CLI. Rename the command. Severity: error.",
+        explanation: "A command ID starts with `flow`, `explain`, `help` or `run`. These words name built-in commands of the CLI or are kept for them. Rename the command. Severity: error.",
     },
     CodeInfo {
         code: COMMAND_PREFIX,
@@ -537,52 +540,42 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_TERMINAL,
         summary: "an interactive command needs a terminal",
-        explanation: "`sc watch` draws a dashboard and `sc shell` reads lines with a line editor, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of `sc shell`, run the commands with `sc <command>` or a flow file with `sc flow run`. Severity: error.",
+        explanation: "`sc watch`, `sc run` without a flow and `sc run -i` draw on the terminal and read keys, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of an interactive `sc run`, run the commands with `sc <command>` or a flow file with `sc run FLOW`, which prints plain lines without a terminal. Severity: error.",
     },
     CodeInfo {
         code: SHELL_LINE,
-        summary: "a line of sc shell cannot be run",
-        explanation: "The line typed in `sc shell` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that does not apply in the shell (`--set`, `--hermetic`, `--run-dir`, `--sarif`). The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
+        summary: "a line of sc run cannot be run",
+        explanation: "The line typed in an interactive `sc run` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that belongs to the whole run (`--set`, `--hermetic`, `--run-dir`, `--sarif`, `--trace`); give those to `sc run` itself, or use `set NAME=VALUE` for a knob. The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_UNDO,
-        summary: "sc shell has no line to undo",
-        explanation: "`undo` takes back the last line that ran, and no line that ran is left. Lines that failed are not kept, so they cannot be undone. Severity: error.",
+        summary: "sc run has no line to undo",
+        explanation: "`undo` in an interactive `sc run` takes back the last step of the session, and no step is left. Lines that failed are not kept in the flow of the session, so they cannot be undone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_REDO,
-        summary: "sc shell has no line to redo",
-        explanation: "`redo` puts back the line that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
+        summary: "sc run has no line to redo",
+        explanation: "`redo` in an interactive `sc run` puts back the step that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_SAVE_EXISTS,
-        summary: "sc shell save would overwrite a file",
-        explanation: "`save <file>` writes the lines of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
+        summary: "sc run save would overwrite a file",
+        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
     },
     CodeInfo {
         code: SHELL_KNOB_NOT_SET,
-        summary: "sc shell unset names a knob that is not set",
-        explanation: "`unset <name>` drops a knob that `set` gave in this shell. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
+        summary: "sc run unset names a knob that is not set",
+        explanation: "`unset <name>` in an interactive `sc run` drops a knob that `set` gave in this session. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_SAVE,
-        summary: "sc shell save has no line to write",
-        explanation: "`save <file>` writes the lines that ran as a flow file, and no line has run (or all were undone). A flow file with no step is not written. Severity: error.",
-    },
-    CodeInfo {
-        code: SHELL_LINE_LIMIT,
-        summary: "sc shell holds the most lines it keeps",
-        explanation: "Each line that ran keeps a checkpoint of the design in a temporary folder, so the number of lines is limited (200). The line was not run. `save <file>` writes the session, and a new `sc shell` starts without the checkpoints. Severity: error.",
-    },
-    CodeInfo {
-        code: SHELL_OPTION,
-        summary: "an option of sc does not apply to sc shell",
-        explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
+        summary: "sc run save has no line to write",
+        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file, and the session has no step (none has run, or all were undone). A flow file with no step is not written. Severity: error.",
     },
     CodeInfo {
         code: HELP_TOPIC_UNKNOWN,
         summary: "unknown help topic",
-        explanation: "`sc help` or `help` in `sc shell` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+        explanation: "`sc help` or `help` in an interactive `sc run` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
     },
     CodeInfo {
         code: BAD_TRACE_FILTER,
@@ -593,6 +586,16 @@ pub const CODES: &[CodeInfo] = &[
         code: TRACE_ALREADY_SET,
         summary: "trace output cannot start, a subscriber exists",
         explanation: "A trace filter was given (`--trace`, or `SC_LOG`) and `trace.log` should be written, but this process has a `tracing` subscriber already, so a second one cannot be installed. Start the run without the other subscriber, or without a trace filter. Severity: error.",
+    },
+    CodeInfo {
+        code: TRACE_NO_RUN_DIR,
+        summary: "trace filter without a run directory",
+        explanation: "A trace filter was given (`--trace`, or `SC_LOG`), and the trace is written to `trace.log` of the run directory, but this run writes none: `sc <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out the filter (unset `SC_LOG`). Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SCROLL_REGIONS,
+        summary: "the terminal does not support scroll regions",
+        explanation: "An interactive `sc run` keeps its input and live area at the bottom of the screen and writes finished lines into the scrollback above it with a scroll region, and the terminal did not honour one (the check sets a region and asks for the cursor position). Use a terminal or multiplexer that supports scroll regions, or run a flow file with `sc run FLOW`, which prints plain lines on such a terminal. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

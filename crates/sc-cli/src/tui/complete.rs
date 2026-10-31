@@ -1,6 +1,6 @@
 //! Completion, highlighting and inline help as plain functions of a line.
 //!
-//! The terminal adapters in `term.rs` only wrap these, so they are tested without a
+//! The composer (`composer.rs`) only wraps these, so they are tested without a
 //! terminal. Candidates come from the [`Catalog`], which is read from the registry.
 
 use super::catalog::{Catalog, CmdInfo};
@@ -185,6 +185,13 @@ pub(crate) fn complete(cat: &Catalog, line: &str, pos: usize) -> Vec<Cand> {
 
 /// What a piece of a highlighted line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the composer completes only; tested in `props.rs`"
+    )
+)]
 pub(crate) enum Kind {
     Plain,
     Builtin,
@@ -195,6 +202,13 @@ pub(crate) enum Kind {
 }
 
 /// The line cut into pieces that cover it exactly, each with its kind.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the composer completes only; tested in `props.rs`"
+    )
+)]
 pub(crate) fn highlight(cat: &Catalog, line: &str) -> Vec<(Kind, String)> {
     let words = lex(line).words;
     let mut kinds = vec![Kind::Plain; words.len()];
@@ -237,6 +251,13 @@ pub(crate) fn highlight(cat: &Catalog, line: &str) -> Vec<(Kind, String)> {
 }
 
 /// The help shown after the cursor at the end of `line`, or an empty string.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the composer completes only; tested in `props.rs`"
+    )
+)]
 pub(crate) fn hint(cat: &Catalog, line: &str) -> String {
     let lexed = lex(line);
     if lexed.open {
@@ -408,7 +429,7 @@ mod tests {
         let h = hint(&c, "io.read_bookshelf --nodes a ");
         assert!(h.starts_with("  needs "), "{h}");
         assert!(h.contains("--nets") && !h.contains("--nodes"), "{h}");
-        assert!(hint(&c, "undo").contains("take back the last line"));
+        assert!(hint(&c, "undo").contains("take back the last step"));
         assert_eq!(hint(&c, "zz"), "");
         assert_eq!(hint(&c, "db.stats \"open"), "");
         assert_eq!(hint(&c, ""), "");

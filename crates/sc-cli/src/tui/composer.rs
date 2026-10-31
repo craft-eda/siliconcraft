@@ -50,10 +50,9 @@ pub trait Completer {
     fn complete(&self, line: &str, pos: usize) -> Vec<Candidate>;
 }
 
-#[cfg(feature = "shell")]
-impl Completer for crate::shell::catalog::Catalog {
+impl Completer for crate::tui::catalog::Catalog {
     fn complete(&self, line: &str, pos: usize) -> Vec<Candidate> {
-        crate::shell::complete::complete(self, line, pos)
+        crate::tui::complete::complete(self, line, pos)
             .into_iter()
             .map(|c| Candidate {
                 value: c.value,
@@ -202,6 +201,7 @@ impl Composer {
     }
 
     /// The candidates in the open popup as `(value, description)`.
+    #[cfg(test)]
     pub fn popup_items(&self) -> Vec<(&str, &str)> {
         self.popup.as_ref().map_or_else(Vec::new, |p| {
             p.items()
@@ -686,10 +686,9 @@ mod tests {
         assert_eq!(c.text(), "db.dump ");
     }
 
-    #[cfg(feature = "shell")]
     #[test]
     fn tab_offers_the_real_catalog_ids() {
-        let mut c = Composer::new(Box::new(crate::shell::line::tests::catalog()), None);
+        let mut c = Composer::new(Box::new(crate::tui::line::tests::catalog()), None);
         type_str(&mut c, "db.s");
         c.handle_key(key(KeyCode::Tab));
         let text = c.text();
@@ -697,7 +696,7 @@ mod tests {
         // One candidate: taken at once, with a space, and no popup.
         assert_eq!((text.as_str(), items), ("db.stats ", vec![]));
         // Several: the popup lists them with the summaries of the registry.
-        let mut c = Composer::new(Box::new(crate::shell::line::tests::catalog()), None);
+        let mut c = Composer::new(Box::new(crate::tui::line::tests::catalog()), None);
         type_str(&mut c, "db.");
         c.handle_key(key(KeyCode::Tab));
         let items = c.popup_items();

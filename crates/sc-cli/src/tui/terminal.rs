@@ -69,6 +69,7 @@ pub struct Frame<'a> {
     cursor: Option<Position>,
 }
 
+#[cfg(test)]
 impl<'a> Frame<'a> {
     /// A frame over `buffer`, for the drawing tests.
     pub(super) fn new(area: Rect, buffer: &'a mut Buffer) -> Self {
@@ -150,6 +151,7 @@ impl<W: Write> InlineTerminal<W> {
     }
 
     /// The writer, for tests and for the caller that owns the terminal handle.
+    #[cfg(test)]
     pub const fn writer(&self) -> &W {
         &self.writer
     }

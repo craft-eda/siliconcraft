@@ -66,22 +66,7 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
     )?;
-    // `sc watch` is behind the `tui` feature and `sc shell` behind the `shell` feature. The
-    // clippy run above covers both (all features); the workspace tests below do not.
-    cmd::run_with(
-        "cargo",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "sc-cli",
-            "--features",
-            "tui,shell",
-            "--locked",
-        ],
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )?;
+    sc_cli_without_tui()?;
     cmd::run_with(
         "cargo",
         &[
@@ -129,4 +114,36 @@ pub fn run() -> Result<()> {
     help_examples::run(&root, false)?;
     docs::run(&root, docs::Action::Build, &Cli::command())?;
     cache::stats()
+}
+
+/// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
+/// builds and prints plain lines. The workspace runs cover the default.
+fn sc_cli_without_tui() -> Result<()> {
+    cmd::run(
+        "cargo",
+        &[
+            "clippy",
+            "-p",
+            "sc-cli",
+            "--no-default-features",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
+    cmd::run_with(
+        "cargo",
+        &[
+            "nextest",
+            "run",
+            "-p",
+            "sc-cli",
+            "--no-default-features",
+            "--locked",
+        ],
+        None,
+        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+    )
 }

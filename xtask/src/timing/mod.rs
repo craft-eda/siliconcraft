@@ -283,7 +283,7 @@ fn run_tcl(bin: &Path, dir: &Path, tag: &str, text: &str) -> Result<String> {
 /// Runs the flow of `sc` in `work`.
 fn run_sc(t: &Tools, work: &Path) -> Result<()> {
     let out = Command::new(&t.sc)
-        .args(["flow", "run"])
+        .args(["run"])
         .arg(t.root.join(FLOW))
         .args(["--run-dir", "run", "--color", "never"])
         .args(t.set.iter().flat_map(|k| ["--set", k.as_str()]))

@@ -3,7 +3,7 @@
 //! Words are separated by white space. Single quotes keep everything; inside double quotes a
 //! backslash escapes only `"` and `\` (any other backslash is kept, so `"\d+"` is `\d+`);
 //! outside quotes a backslash escapes the next character.
-//! There is no variable, no comment and no other expansion: the shell has no scripting.
+//! There is no variable, no comment and no other expansion: a line has no scripting.
 
 /// One word of a line, with the byte range it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]

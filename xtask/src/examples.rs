@@ -727,7 +727,7 @@ mod tests {
         guard("HD=$SC_SKY130_HD\ntarget/debug/sc lib build \\\n  --out out/hd.sclib 2>out/log")
             .unwrap();
         guard("mkdir -p out\n\nls out out/run1").unwrap();
-        guard("target/debug/sc flow run out/f.toml > out/x 2>&1").unwrap();
+        guard("target/debug/sc run out/f.toml > out/x 2>&1").unwrap();
     }
 
     #[test]

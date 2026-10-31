@@ -23,11 +23,11 @@ use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
-const RESERVED: [&str; 3] = ["flow", "explain", "help"];
+const RESERVED: [&str; 4] = ["flow", "explain", "help", "run"];
 
 /// The long options every CLI command takes. A parameter may not use one of these names.
-pub const RESERVED_OPTIONS: [&str; 7] = [
-    "run-dir", "hermetic", "set", "sarif", "color", "help", "version",
+pub const RESERVED_OPTIONS: [&str; 8] = [
+    "run-dir", "hermetic", "set", "sarif", "color", "trace", "help", "version",
 ];
 
 /// The commands, knobs and codes of the tool, each by name.
@@ -945,6 +945,7 @@ mod tests {
     #[test]
     fn reserved_id_rejected() {
         assert_eq!(code_of(with(vec![meta("flow.x")])), "APP0003");
+        assert_eq!(code_of(with(vec![meta("run.x")])), "APP0003");
     }
 
     #[test]

@@ -504,7 +504,8 @@ impl Flow {
     /// children the input of the disabled step (pass-through).
     ///
     /// # Errors
-    /// `APP0107` for an unknown step, `APP0108` if no step is selected.
+    /// `APP0107` for an unknown step, `APP0108` if `from` or `to` is given and no step is
+    /// selected. A flow with no step and no selection selects nothing.
     pub fn select(&self, from: Option<&str>, to: Option<&str>) -> Result<Vec<usize>, Diagnostic> {
         let find = |flag: &str, name: &str| {
             self.steps
@@ -528,7 +529,9 @@ impl Flow {
         let kept: Vec<usize> = (0..self.steps.len())
             .filter(|&i| on_chain[i] && from_i.is_none_or(|s| self.chain(i).any(|j| j == s)))
             .collect();
-        if kept.is_empty() {
+        // A flow without steps and without a selection selects nothing, which is no error:
+        // an interactive `sc run` starts from it.
+        if kept.is_empty() && (from.is_some() || to.is_some()) {
             return Err(Diagnostic::new(
                 codes::SELECT_EMPTY,
                 format!(
@@ -836,6 +839,16 @@ enabled = false
         let e = f.select(Some("b"), Some("d")).unwrap_err();
         assert_eq!(e.code().as_str(), "APP0108");
         assert!(e.message.contains("--from b") && e.message.contains("--to d"));
+        // A flow with no step selects nothing, which is no error without a selection.
+        let empty = Flow {
+            knobs: toml::Table::new(),
+            steps: Vec::new(),
+        };
+        assert_eq!(empty.select(None, None).unwrap(), Vec::<usize>::new());
+        assert_eq!(
+            empty.select(Some("a"), None).unwrap_err().code().as_str(),
+            "APP0107"
+        );
         assert_eq!(
             f.select(Some("x"), None).unwrap_err().code().as_str(),
             "APP0107"

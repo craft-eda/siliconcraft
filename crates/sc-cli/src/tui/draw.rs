@@ -546,7 +546,8 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
     let command = v
         .running()
         .filter(|r| r.step == st.step)
-        .map(|r| r.command.as_str());
+        .map(|r| r.command.as_str())
+        .or_else(|| (!st.command.is_empty()).then_some(st.command.as_str()));
     let sep = || Span::styled(" \u{b7} ", dim());
     let mut spans = vec![
         Span::raw(format!("{}/{} ", st.k, st.n)),
@@ -931,6 +932,43 @@ mod tests {
             shown.starts_with("1/1 place.global \u{b7} \u{26a0} 0"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn status_line_keeps_short_labels_after_the_step_ends() {
+        let mut v = view();
+        let begin = LiveEvent::StepBegin {
+            step: "s1".into(),
+            command: "place.global".into(),
+        };
+        v.live(&begin, 0);
+        v.live(
+            &LiveEvent::Metric(Metric {
+                step: "s1".into(),
+                seq: 0,
+                iter: None,
+                name: "place.global.area_um2".into(),
+                value: 12.5,
+            }),
+            5,
+        );
+        let area = Rect::new(0, 0, 100, 1);
+        let running = text(&render(area, |f| draw_status(f, area, &v, 9_000)));
+        v.record(
+            &Event {
+                step: "s1".into(),
+                body: EventBody::StepEnd {
+                    status: StepStatus::Ok,
+                    backends: std::collections::BTreeMap::new(),
+                },
+            },
+            10,
+        );
+        let ended = text(&render(area, |f| draw_status(f, area, &v, 9_000)));
+        for shown in [&running, &ended] {
+            assert!(shown.contains("area 12.5"), "{shown}");
+            assert!(!shown.contains("place.global.area"), "{shown}");
+        }
     }
 
     #[test]

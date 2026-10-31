@@ -1,7 +1,7 @@
-//! What the shell knows about the registry: command ids, their params, and the knobs.
+//! What the interactive `sc run` knows about the registry: command ids, their params, and the knobs.
 //!
 //! It is read once from the registry and the clap command tree of [`crate::args`], so a
-//! command added to the registry is in the shell with no change here. No terminal code.
+//! command added to the registry is in the session with no change here. No terminal code.
 
 use std::collections::BTreeMap;
 

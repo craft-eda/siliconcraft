@@ -127,6 +127,8 @@ pub struct StatusLine {
     pub n: u32,
     /// The running or last step.
     pub step: String,
+    /// The command of that step, so its metric labels stay short after it ended.
+    pub command: String,
     /// Its elapsed time as of the latest time given to the view; `None` when its begin had
     /// no time of its own (a record read without live events).
     pub elapsed_ms: Option<u64>,
@@ -491,6 +493,7 @@ impl View {
         let summary = self.cur.as_ref().map(|(_, st)| self.summary_of(st));
         let summary = summary.unwrap_or_default();
         let elapsed_ms = began_ms.filter(|_| timed).map(|b| t_ms.saturating_sub(b));
+        let status_command = command.clone();
         self.push_row(HistoryItem::StepResult {
             step: step.clone(),
             command,
@@ -511,6 +514,7 @@ impl View {
             self.running = None;
         }
         self.status.step = step;
+        self.status.command = status_command;
         self.status.elapsed_ms = elapsed_ms;
         self.status.values = summary;
     }
@@ -528,6 +532,7 @@ impl View {
         let Some((step, st)) = &self.cur else { return };
         let values = self.summary_of(st);
         self.status.step.clone_from(step);
+        self.status.command.clone_from(&st.command);
         self.status.elapsed_ms = st.began_ms.map(|b| t_ms.saturating_sub(b));
         self.status.values = values;
     }
@@ -690,8 +695,14 @@ mod tests {
         assert_eq!(s.step, "s1");
         assert_eq!(s.elapsed_ms, Some(9));
         assert_eq!(s.values, [("hpwl".to_owned(), 7.0)]);
+        assert_eq!(s.command, "t.cmd");
         v.record(&end("s1"), 20);
         assert_eq!(v.status().values, [("hpwl".to_owned(), 7.0)], "last step");
+        assert_eq!(
+            v.status().command,
+            "t.cmd",
+            "the command stays after the end"
+        );
         assert_eq!(v.status().elapsed_ms, Some(20));
     }
 

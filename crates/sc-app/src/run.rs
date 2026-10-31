@@ -22,10 +22,11 @@ use crate::prepare::{RunOptions, prepare};
 use crate::registry::Registry;
 use crate::rundir::RunDir;
 use crate::session::{
-    CancelHandle, OpenRun, RunReport, Session, check_resume_facts, check_run_settings, finish_all,
-    hash_of,
+    CancelHandle, FanOut, OpenRun, RunReport, Session, check_resume_facts, check_run_settings,
+    finish_all, hash_of,
 };
 use crate::sink::jsonl::JsonlSink;
+use crate::sink::live::LiveWriter;
 #[cfg(feature = "parquet")]
 use crate::sink::parquet::ParquetSink;
 use crate::sink::sarif::SarifSink;
@@ -169,7 +170,9 @@ fn file_sinks(
 /// after each accepted line; the file then holds the flow so far.
 ///
 /// `p` is the check of `flow` (`prepare`), which the caller also runs the flow with, so the
-/// lock and the run use the same hashes and the input files are read once.
+/// lock and the run use the same hashes and the input files are read once. The lock holds
+/// the selected steps and the steps on their input chains (the steps `p` has hashes for),
+/// so a session that runs one new step at a time locks the chain that step builds on.
 ///
 /// # Errors
 /// The errors of [`config_lock`]; `IO0002` if the file cannot be written.
@@ -179,7 +182,10 @@ pub fn rewrite_config_lock(
     p: &Prepared,
     run_dir: &Path,
 ) -> Result<(), Diagnostic> {
-    let lock = config_lock(reg, flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
+    let hashed: Vec<usize> = (0..flow.steps.len())
+        .filter(|&i| p.hashes.hashes.get(i).is_some_and(Option::is_some))
+        .collect();
+    let lock = config_lock(reg, flow, &hashed, &p.res, &p.hashes, &p.identity)?;
     let tmp = run_dir.join("config.lock.tmp");
     write_json(&tmp, &lock)?;
     let target = run_dir.join("config.lock");
@@ -248,6 +254,46 @@ pub fn open_execution(
     live: Option<Arc<dyn LiveListener>>,
     cancel: CancelHandle,
 ) -> Result<(Session, OpenRun), Diagnostic> {
+    let live: Vec<Arc<dyn LiveListener>> = live.into_iter().collect();
+    open(reg, inv, extra, live, cancel, false).map(|(s, r, _)| (s, r))
+}
+
+/// [`open_execution`] that also writes `live.jsonl` when the run has a run directory: the
+/// [`LiveWriter`] is created right after the claim, its record adapter is the last sink
+/// (after `extra` and the files of the run directory), and the session sends its live events to
+/// `live` and then to the writer. The writer is returned so the caller can sample the work
+/// of the running step into it ([`LiveWriter::sample`]).
+///
+/// # Errors
+/// The errors of [`open_execution`]; `IO0002` if `live.jsonl` cannot be created.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the same signature as `open_execution`"
+)]
+pub fn open_execution_live(
+    reg: Arc<Registry>,
+    inv: Invocation,
+    extra: Vec<Box<dyn Sink>>,
+    live: Vec<Arc<dyn LiveListener>>,
+    cancel: CancelHandle,
+) -> Result<(Session, OpenRun, Option<Arc<LiveWriter>>), Diagnostic> {
+    open(reg, inv, extra, live, cancel, true)
+}
+
+/// The run of [`open_execution`] and [`open_execution_live`].
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::type_complexity,
+    reason = "the registry is shared by value; the tuple is the result of the callers"
+)]
+fn open(
+    reg: Arc<Registry>,
+    inv: Invocation,
+    extra: Vec<Box<dyn Sink>>,
+    mut live: Vec<Arc<dyn LiveListener>>,
+    cancel: CancelHandle,
+    live_file: bool,
+) -> Result<(Session, OpenRun, Option<Arc<LiveWriter>>), Diagnostic> {
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
@@ -264,9 +310,6 @@ pub fn open_execution(
     };
     let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone(), &inv.opts.workers)?
         .with_cancel(cancel);
-    if let Some(l) = live {
-        session = session.with_live(l);
-    }
     let mut sinks: Vec<Box<dyn Sink>> = extra;
     let run = match &inv.run_dir {
         Some(root) => Some(RunDir::create(root)?),
@@ -288,6 +331,25 @@ pub fn open_execution(
         session = session.with_store(Box::new(store));
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
+    let writer = match &run {
+        Some(run) if live_file => match LiveWriter::create_now(&run.live()) {
+            Ok(w) => Some(Arc::new(w)),
+            Err(e) => {
+                let _ = finish_all(&mut sinks);
+                return Err(e);
+            }
+        },
+        _ => None,
+    };
+    if let Some(w) = &writer {
+        sinks.push(w.sink());
+        live.push(Arc::clone(w) as Arc<dyn LiveListener>);
+    }
+    match live.len() {
+        0 => {}
+        1 => session = session.with_live(live.remove(0)),
+        _ => session = session.with_live(Arc::new(FanOut(live))),
+    }
     let mut open = OpenRun::new(sinks, start, Some(p));
     let mut failed = None;
     if !notes.is_empty() {
@@ -303,5 +365,5 @@ pub fn open_execution(
         let _ = open.finish();
         return Err(e);
     }
-    Ok((session, open))
+    Ok((session, open, writer))
 }

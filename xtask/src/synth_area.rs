@@ -284,10 +284,10 @@ struct Run {
     place: Option<(bool, f64, String)>,
 }
 
-/// One `sc flow run` in `work` with `extra` arguments; the output and the exit status.
+/// One `sc run` in `work` with `extra` arguments; the output and the exit status.
 fn sc_leg(sc: &Path, dont_use: &[String], work: &Path, extra: &[&str]) -> Result<(String, bool)> {
     let out = std::process::Command::new(sc)
-        .args(["flow", "run", "flow.toml", "--color", "never"])
+        .args(["run", "flow.toml", "--color", "never"])
         .args(extra)
         .args(["--set", &dont_use_set(dont_use)?])
         .current_dir(work)

@@ -26,7 +26,7 @@ pub(crate) const BUILTINS: &[(&str, &str, &str)] = &[
     (
         "knobs",
         "knobs [PREFIX]",
-        "list the knobs and the values set in this shell",
+        "list the knobs and the values set in this session",
     ),
     (
         "set",
@@ -35,16 +35,16 @@ pub(crate) const BUILTINS: &[(&str, &str, &str)] = &[
     ),
     ("unset", "unset NAME", "drop a knob set with `set`"),
     ("log", "log", "list the lines run so far"),
-    ("undo", "undo", "take back the last line"),
+    ("undo", "undo", "take back the last step"),
     ("redo", "redo", "put back the line that `undo` took back"),
     (
         "save",
         "save FILE",
-        "write the lines as a flow file for `sc flow run`",
+        "write the steps as a flow file for `sc run`",
     ),
     ("explain", "explain CODE", "explain a diagnostic code"),
-    ("quit", "quit", "leave the shell"),
-    ("exit", "exit", "leave the shell"),
+    ("quit", "quit", "end the session"),
+    ("exit", "exit", "end the session"),
 ];
 
 /// What a line asks for.
@@ -84,8 +84,8 @@ fn err<T>(msg: impl Into<String>) -> Result<T, LineError> {
     Err(LineError(msg.into()))
 }
 
-/// The options of `sc` that make no sense on a line: the shell owns the run.
-const GLOBAL: [&str; 4] = ["run_dir", "hermetic", "set", "sarif"];
+/// The options of `sc` that make no sense on a line: they belong to the whole run.
+const GLOBAL: [&str; 5] = ["run_dir", "hermetic", "set", "sarif", "trace"];
 
 /// Parses one line.
 pub(crate) fn parse(cat: &Catalog, line: &str) -> Result<Line, LineError> {
@@ -141,7 +141,7 @@ pub(crate) fn parse(cat: &Catalog, line: &str) -> Result<Line, LineError> {
     for g in GLOBAL {
         if leaf.value_source(g) == Some(ValueSource::CommandLine) {
             return err(format!(
-                "`--{}` does not apply in the shell",
+                "`--{}` belongs to the whole run; give it to `sc run`",
                 g.replace('_', "-")
             ));
         }
@@ -342,15 +342,15 @@ pub(crate) mod tests {
     fn global_options_are_refused() {
         assert_eq!(
             msg("db.stats --set run.seed=1"),
-            "`--set` does not apply in the shell"
+            "`--set` belongs to the whole run; give it to `sc run`"
         );
         assert_eq!(
             msg("db.stats --hermetic"),
-            "`--hermetic` does not apply in the shell"
+            "`--hermetic` belongs to the whole run; give it to `sc run`"
         );
         assert_eq!(
             msg("db.stats --run-dir x"),
-            "`--run-dir` does not apply in the shell"
+            "`--run-dir` belongs to the whole run; give it to `sc run`"
         );
     }
 

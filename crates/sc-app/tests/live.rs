@@ -435,6 +435,55 @@ fn open_execution_claims_the_dir_before_the_sinks() {
 }
 
 #[test]
+fn open_execution_live_writes_live_jsonl_in_the_claimed_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let inv = invocation(&two_loops(), &root, 1);
+    let opts1 = inv.opts.clone();
+    let seen = Arc::new(Collect::default());
+    let (mut s, mut run, writer) = sc_app::run::open_execution_live(
+        registry(),
+        inv,
+        Vec::new(),
+        vec![seen.clone()],
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert!(writer.is_some());
+    let r = s.run_in(&mut run, &flow(&two_loops()), &opts1).unwrap();
+    run.finish().unwrap();
+    assert!(r.ok);
+    let text = std::fs::read_to_string(root.join("live.jsonl")).unwrap();
+    let lines: Vec<sc_app::sink::live::LiveLine> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let ends = lines
+        .iter()
+        .filter(|l| matches!(l, sc_app::sink::live::LiveLine::StepEnd { .. }))
+        .count();
+    assert_eq!(ends, 2, "{text}");
+    // The caller's listener got the same events.
+    assert!(seen.0.lock().unwrap().len() >= 2);
+}
+
+#[test]
+fn open_execution_live_without_a_run_dir_has_no_writer() {
+    let mut inv = invocation(&two_loops(), Path::new("unused"), 1);
+    inv.run_dir = None;
+    let (_s, run, writer) = sc_app::run::open_execution_live(
+        registry(),
+        inv,
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert!(writer.is_none());
+    run.finish().unwrap();
+}
+
+#[test]
 fn config_lock_is_rewritten_for_the_flow_so_far() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("run");

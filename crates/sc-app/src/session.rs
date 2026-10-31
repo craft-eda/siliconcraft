@@ -148,8 +148,9 @@ impl OpenRun {
         }
     }
 
-    /// The check of the flow of [`crate::run::open_execution`], once.
-    pub(crate) fn take_checked(&mut self) -> Option<Prepared> {
+    /// The check that [`crate::run::open_execution`] made of its flow, once, so a driver
+    /// runs that flow with [`Session::run_in_prepared`] and reads its input files once.
+    pub fn take_checked(&mut self) -> Option<Prepared> {
         self.checked.take()
     }
 

@@ -1,5 +1,5 @@
-// Completion, hint and highlight of `sc shell` (`crates/sc-cli/src/shell/complete.rs`, with the
-// built-ins from `shell/line.rs` and the catalog of `shell/catalog.rs`). All three are functions of
+// Completion, hint and highlight of the interactive `sc run` (`crates/sc-cli/src/tui/complete.rs`, with the
+// built-ins from `tui/line.rs` and the catalog of `tui/catalog.rs`). All three are functions of
 // the line and a catalog read from the registry and the clap tree. This figure ports the same
 // rules for a cursor at the end of the line: an empty first word offers the built-ins and the
 // command ids by prefix; a group word (`place `) offers the commands below it; after a command,
@@ -81,16 +81,16 @@ const CMDS: Cmd[] = [
 const BUILTINS: [string, string, string][] = [
   ["help", "help [COMMAND]", "show this list, or the options of a command"],
   ["commands", "commands [PREFIX]", "list the registry commands"],
-  ["knobs", "knobs [PREFIX]", "list the knobs and the values set in this shell"],
+  ["knobs", "knobs [PREFIX]", "list the knobs and the values set in this session"],
   ["set", "set NAME=VALUE", "set a knob for the lines that follow"],
   ["unset", "unset NAME", "drop a knob set with `set`"],
   ["log", "log", "list the lines run so far"],
-  ["undo", "undo", "take back the last line"],
+  ["undo", "undo", "take back the last step"],
   ["redo", "redo", "put back the line that `undo` took back"],
-  ["save", "save FILE", "write the lines as a flow file for `sc flow run`"],
+  ["save", "save FILE", "write the steps as a flow file for `sc run`"],
   ["explain", "explain CODE", "explain a diagnostic code"],
-  ["quit", "quit", "leave the shell"],
-  ["exit", "exit", "leave the shell"],
+  ["quit", "quit", "end the session"],
+  ["exit", "exit", "end the session"],
 ];
 
 const KNOBS: [string, string][] = [
@@ -255,7 +255,7 @@ export default function ShellComplete() {
   return (
     <figure className="figure not-content">
       <div className="figure-scroll">
-      <div className="fig-term" role="group" aria-label="The shell line">
+      <div className="fig-term" role="group" aria-label="The session line">
         <span aria-hidden="true">sc&gt; </span>
         {ready ? (
           <input
@@ -264,7 +264,7 @@ export default function ShellComplete() {
             value={line}
             spellCheck={false}
             autoComplete="off"
-            aria-label="A shell line, the cursor at its end"
+            aria-label="A session line, the cursor at its end"
             onChange={(e) => set(e.target.value)}
           />
         ) : (
@@ -338,7 +338,7 @@ export default function ShellComplete() {
       <figcaption>
         Type a line, or pick one, and read what Tab offers at its end. The hint is the grey text after
         the cursor. Known commands and options are coloured, an unknown option is red. The catalog is a
-        part of the registry (six commands, four knobs); the shell reads all of it, and also completes
+        part of the registry (six commands, four knobs); the session reads all of it, and also completes
         file names, which this figure leaves out.
       </figcaption>
     </figure>

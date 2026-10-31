@@ -23,6 +23,7 @@ impl Popup {
         Self { items, selected: 0 }
     }
 
+    #[cfg(test)]
     pub(super) fn items(&self) -> &[Candidate] {
         &self.items
     }

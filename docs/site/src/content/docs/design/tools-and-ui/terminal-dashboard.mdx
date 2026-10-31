@@ -4,7 +4,7 @@ title: Terminal dashboard
 
 ## Decision
 
-`sc watch <run>` draws a run directory in a terminal with the same view as `sc run`: a live area for the running step, a status line, and finished steps and their diagnostics written into the scrollback. It has no composer. It is built with the cargo feature `tui` of `sc-cli`, which is off by default (`cargo build -p sc-cli --features tui`), like `tracy`. Without the feature the command does not exist. `cargo xtask ci` runs clippy and the tests of `sc-cli` with the feature.
+`sc watch <run>` draws a run directory in a terminal with the same view as `sc run`: a live area for the running step, a status line, and finished steps and their diagnostics written into the scrollback. It has no composer. It is built with the cargo feature `tui` of `sc-cli`, a default feature. Without the feature the command does not exist; `cargo xtask ci` also builds and tests `sc-cli` without default features.
 
 ```mermaid
 flowchart TD

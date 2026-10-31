@@ -1512,7 +1512,7 @@ mod tests {
         assert!(page.contains("`--hermetic`"));
         assert!(page.contains("`--color"));
         assert!(page.contains("`sc db stats`"));
-        assert!(page.contains("`sc flow run`"));
+        assert!(page.contains("`sc run`"));
         assert!(page.find("`--hermetic`") < page.find("`sc db stats`"));
         assert!(!page.contains('\u{2014}'));
     }

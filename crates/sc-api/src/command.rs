@@ -33,7 +33,7 @@ pub enum ExampleKind {
     /// The arguments of one `sc` command line, after `sc`, for example
     /// `db stats`. `$HD` stands for the directory of the sky130 files (`SC_SKY130_HD`).
     Command(&'static str),
-    /// The body of a flow file (`[[step]]` tables), run with `sc flow run`. A design lives
+    /// The body of a flow file (`[[step]]` tables), run with `sc run`. A design lives
     /// in one process, so a command that needs a design is shown in a flow.
     Flow(&'static str),
 }

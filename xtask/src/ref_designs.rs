@@ -434,7 +434,6 @@ fn ours(
     let output = sc(
         bin,
         &[
-            "flow".into(),
             "run".into(),
             flow.display().to_string(),
             "--run-dir".into(),

@@ -2,7 +2,7 @@
 //!
 //! One renderer builds a page (sections of paragraphs, option items and code blocks)
 //! from a command or a knob, and two writers print it: plain text for the terminal (`sc help`,
-//! `sc <command> --help`, `help` in `sc shell`) and Markdown for the generated reference
+//! `sc <command> --help`, `help` in an interactive `sc run`) and Markdown for the generated reference
 //! pages. Nothing here is typed twice: the summary, description, examples, related commands and
 //! diagnostic codes come from [`CommandMeta`], the options from the params schema, the knobs
 //! from the knob registry and the output of an example from `help/examples.json`, which
@@ -674,7 +674,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
         let body = match e.kind {
             ExampleKind::Command(args) => format!("sc {args}"),
             ExampleKind::Flow(toml) => format!(
-                "# flow.toml\n{}\n\nsc flow run flow.toml --print-output",
+                "# flow.toml\n{}\n\nsc run flow.toml --print-output",
                 toml.trim()
             ),
         };

@@ -1,47 +1,39 @@
-//! The state of a shell session and the execution of one line. No terminal code.
+//! The state of an interactive `sc run` and the execution of one line. No terminal code.
 //!
-//! Every line that runs a registry command becomes one step of a growing flow (`s1`, `s2`,
-//! ...), and runs through the same [`Session`] and checks as `sc flow run`: the same
-//! contracts, knobs, hashes and diagnostics. The flow is what `save` writes, so a saved
-//! file replays to the same step hashes. `undo` and `redo` move a step between the flow and
-//! a stack; the design of any step is its checkpoint in the store of the session.
-//!
-//! The shell is display only: it writes no run directory of the user and no event log, and
-//! nothing it prints is a deterministic output. The checkpoints of the session are in a
-//! temporary folder (`root`) that is removed when the engine is dropped, and by the signal
-//! thread (`signals.rs`) on SIGTERM and SIGHUP. At most [`MAX_LINES`] lines are kept, so
-//! the folder holds at most that many checkpoints.
+//! The session is a run like any other: [`Engine::open`] claims the run directory and opens
+//! its sinks with `open_execution_live`, runs the flow of `sc run -i FLOW` if there is one,
+//! and every typed line that runs a registry command becomes one step of the run's flow
+//! (`s1`, `s2`, ...), run alone with `--from` and `--to` set to it through the same session,
+//! checks, hashes and sinks. So a typed line is in `events.jsonl` and its checkpoint is in the
+//! run directory, and `undo` and `redo` only move steps between the flow and a stack: the
+//! design of any step is its checkpoint. A step number is never used twice, also after a
+//! failed or undone line. After a line that ran, `config.lock` is rewritten for the flow so
+//! far. `save` writes the steps that are not undone, under their own paths, so a saved file
+//! replays to the same step hashes.
 
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::plain::PlainOut;
-use crate::view::View;
 use sc_api::diag::Diagnostic;
+use sc_api::event::StepStatus;
+use sc_api::live::LiveListener;
+use sc_app::Registry;
 use sc_app::codes::{
-    CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_LINE_LIMIT,
-    SHELL_NOTHING_TO_REDO, SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
+    CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SHELL_KNOB_NOT_SET, SHELL_LINE, SHELL_NOTHING_TO_REDO,
+    SHELL_NOTHING_TO_SAVE, SHELL_NOTHING_TO_UNDO, SHELL_SAVE_EXISTS,
 };
 use sc_app::flow::{Flow, Step, StepPath};
-use sc_app::prepare::RunOptions;
+use sc_app::prepare::{RunOptions, prepare};
 use sc_app::resolve::resolve;
-use sc_app::rundir::RunDir;
-use sc_app::session::{CancelHandle, Session};
+use sc_app::run::{Invocation, open_execution_live, rewrite_config_lock};
+use sc_app::session::{CancelHandle, OpenRun, RunReport, Session};
 use sc_app::sink::Sink;
-use sc_app::store::CheckpointStore;
-use sc_app::{BuildId, Registry};
-use sc_worker::Workers;
+use sc_app::sink::live::LiveWriter;
 
 use super::catalog::Catalog;
 use super::line::{BUILTINS, Line, parse};
-use crate::Io;
-
-/// The most lines a session keeps. Each line that changes the design keeps a full checkpoint
-/// in the temporary folder, so this bounds the disk use at this many designs.
-pub(crate) const MAX_LINES: usize = 200;
 
 /// What the loop does after a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,153 +42,208 @@ pub(crate) enum Control {
     Quit,
 }
 
+/// Where the engine writes what is not in the record: the text of built-ins and the output
+/// of a step, and diagnostics of lines that did not run.
+pub(crate) trait Out {
+    fn text(&mut self, text: &str);
+    fn diag(&mut self, d: Diagnostic);
+}
+
+/// A step of the session and whether it ran here (so it has a checkpoint or an alias).
+#[derive(Debug, Clone)]
+struct Entry {
+    step: Step,
+    ran: bool,
+}
+
 pub(crate) struct Engine {
     reg: Arc<Registry>,
     cat: Arc<Catalog>,
-    build: BuildId,
-    workers: Workers,
+    /// The options of the run, without a selection.
+    base: RunOptions,
     session: Session,
-    /// The lines that ran, as the steps of a flow.
-    steps: Vec<Step>,
-    /// The lines that `undo` took back, the next one to redo last.
-    undone: Vec<Step>,
+    run: Option<OpenRun>,
+    /// The run directory, if the run has one, for `config.lock`.
+    root: Option<PathBuf>,
+    /// The knobs table of the flow given to `sc run -i`.
+    flow_knobs: toml::Table,
+    /// The steps of the session in run order.
+    steps: Vec<Entry>,
+    /// The steps that `undo` took back, the next one to redo last.
+    undone: Vec<Entry>,
     /// Knobs set with `set`; every new step carries them.
     staged: toml::Table,
-    /// Cancels the running command (SIGINT).
+    /// Cancels the running step.
     cancel: CancelHandle,
-    /// True while a command runs, so SIGINT cancels it instead of being ignored.
-    running: Arc<AtomicBool>,
-    /// The folder of the store and the scratch folders; removed when dropped.
-    root: tempfile::TempDir,
+    /// The number of the next typed step; it only grows.
+    next: u32,
+    /// The flow of the invocation and its options, until [`Engine::start`] runs it.
+    first: Option<(Flow, RunOptions)>,
+}
+
+/// An engine and the writer of `live.jsonl`.
+pub(crate) struct Opened {
+    pub engine: Engine,
+    pub live: Option<Arc<LiveWriter>>,
 }
 
 impl Engine {
-    /// A session with an empty design.
+    /// Claims the run directory of `inv` and opens its sinks (those of the run directory,
+    /// `live.jsonl`, then `extra`). [`Engine::start`] runs the flow of `inv`.
     ///
     /// # Errors
-    /// `IO0002` if the store of the session cannot be created.
-    pub(crate) fn new(
-        reg: Registry,
-        build: BuildId,
-        workers: Workers,
-    ) -> Result<Engine, Diagnostic> {
-        let cat = Arc::new(Catalog::new(&reg, &build));
-        let reg = Arc::new(reg);
-        let root = tempfile::tempdir().map_err(|e| {
-            Diagnostic::new(
-                sc_io::IO0002,
-                format!("cannot create the folder of the session: {e}"),
-            )
-        })?;
-        let run = RunDir::create(&root.path().join("run"))?;
-        let cancel = CancelHandle::default();
-        let session = Session::new(Arc::clone(&reg), build.clone(), &workers)?
-            .with_store(Box::new(CheckpointStore::new(
-                &run, None, &build, &workers, false,
-            )))
-            .with_work_dir(run.work())
-            .with_cancel(cancel.clone());
-        Ok(Engine {
-            reg,
-            cat,
-            build,
-            workers,
-            session,
-            steps: Vec::new(),
-            undone: Vec::new(),
-            staged: toml::Table::new(),
-            cancel,
-            running: Arc::new(AtomicBool::new(false)),
-            root,
+    /// The errors of `open_execution_live`.
+    pub(crate) fn open(
+        reg: Arc<Registry>,
+        cat: Arc<Catalog>,
+        inv: Invocation,
+        extra: Vec<Box<dyn Sink>>,
+        live: Vec<Arc<dyn LiveListener>>,
+        cancel: CancelHandle,
+    ) -> Result<Opened, Diagnostic> {
+        let flow = inv.flow.clone();
+        let opts = inv.opts.clone();
+        let root = inv.run_dir.clone();
+        let (session, run, writer) =
+            open_execution_live(Arc::clone(&reg), inv, extra, live, cancel.clone())?;
+        let opts_first = opts.clone();
+        let base = RunOptions {
+            from: None,
+            to: None,
+            ..opts
+        };
+        Ok(Opened {
+            engine: Engine {
+                reg,
+                cat,
+                base,
+                session,
+                run: Some(run),
+                root,
+                flow_knobs: flow.knobs.clone(),
+                steps: Vec::new(),
+                first: Some((flow, opts_first)),
+                undone: Vec::new(),
+                staged: toml::Table::new(),
+                cancel,
+                next: 1,
+            },
+            live: writer,
         })
     }
 
-    /// The temporary folder of the session.
-    pub(crate) fn root(&self) -> PathBuf {
-        self.root.path().to_path_buf()
+    /// Runs the flow of the invocation, if it has steps, and takes its steps into the
+    /// session; a typed line then continues on the last step that ran. Call it once.
+    ///
+    /// # Errors
+    /// The errors of running the flow (see `Session::run_in`).
+    pub(crate) fn start(&mut self) -> Result<Option<RunReport>, Diagnostic> {
+        let Some((flow, opts)) = self.first.take() else {
+            return Ok(None);
+        };
+        if flow.steps.is_empty() {
+            return Ok(None);
+        }
+        let Some(run) = self.run.as_mut() else {
+            return Ok(None);
+        };
+        let report = match run.take_checked() {
+            Some(p) => self.session.run_in_prepared(run, &flow, &p, &opts)?,
+            None => self.session.run_in(run, &flow, &opts)?,
+        };
+        self.steps = flow
+            .steps
+            .iter()
+            .map(|s| Entry {
+                step: s.clone(),
+                ran: report
+                    .steps
+                    .iter()
+                    .any(|(p, st)| p == s.path.as_str() && *st == StepStatus::Ok),
+            })
+            .collect();
+        Ok(Some(report))
     }
 
-    pub(crate) fn cancel_handle(&self) -> CancelHandle {
-        self.cancel.clone()
+    /// The run directory, if the run has one.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
-    pub(crate) fn running_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.running)
+    /// Finishes the sinks of the run.
+    ///
+    /// # Errors
+    /// The first error of a sink.
+    pub(crate) fn finish(mut self) -> Result<(), Diagnostic> {
+        self.run.take().map_or(Ok(()), OpenRun::finish)
     }
 
-    pub(crate) fn catalog(&self) -> Arc<Catalog> {
-        Arc::clone(&self.cat)
-    }
-
-    /// How many lines ran and are not undone.
+    /// How many steps the session holds (not undone).
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.steps.len()
     }
 
-    /// The flow of the lines that ran.
+    /// The flow of the steps of the session.
     pub(crate) fn flow(&self) -> Flow {
         Flow {
-            knobs: toml::Table::new(),
-            steps: self.steps.clone(),
+            knobs: self.flow_knobs.clone(),
+            steps: self.steps.iter().map(|e| e.step.clone()).collect(),
         }
     }
 
-    /// The options of a run of the last step only.
+    /// The options of a run of step `only` alone.
     fn options(&self, only: &str) -> RunOptions {
         RunOptions {
             from: Some(only.to_owned()),
             to: Some(only.to_owned()),
-            set: Vec::new(),
-            hermetic: false,
-            python: false,
-            build: self.build.clone(),
-            workers: self.workers.clone(),
+            ..self.base.clone()
         }
     }
 
-    /// Runs one line. Output goes to `io.out`, diagnostics to `io.err`.
-    pub(crate) fn exec(&mut self, line: &str, io: &mut Io) -> Control {
+    /// Runs one line.
+    pub(crate) fn exec(&mut self, line: &str, out: &mut dyn Out) -> Control {
         let parsed = match parse(&self.cat, line) {
             Ok(l) => l,
             Err(e) => {
-                io.print(Diagnostic::new(SHELL_LINE, e.0));
+                out.diag(Diagnostic::new(SHELL_LINE, e.0));
                 return Control::Continue;
             }
         };
         match parsed {
             Line::Empty => {}
             Line::Quit => return Control::Quit,
-            Line::Text(t) => show(io, &t),
-            Line::Help(words) => self.help(&words, io),
+            Line::Text(t) => out.text(&t),
+            Line::Help(words) => self.help(&words, out),
             Line::Commands(prefix) => {
                 let p = prefix.unwrap_or_default();
                 let mut t = String::new();
                 for c in self.cat.cmds().filter(|c| c.id.starts_with(&p)) {
                     let _ = writeln!(t, "{:<28} {}", c.id, c.summary);
                 }
-                show(io, &t);
+                out.text(&t);
             }
-            Line::Knobs(prefix) => self.knobs(&prefix.unwrap_or_default(), io),
-            Line::Set { name, text } => self.set(&name, &text, io),
+            Line::Knobs(prefix) => self.knobs(&prefix.unwrap_or_default(), out),
+            Line::Set { name, text } => self.set(&name, &text, out),
             Line::Unset(name) => {
                 if self.staged.remove(&name).is_none() {
-                    io.print(Diagnostic::new(
+                    out.diag(Diagnostic::new(
                         SHELL_KNOB_NOT_SET,
-                        format!("knob `{name}` is not set in this shell"),
+                        format!("knob `{name}` is not set in this session"),
                     ));
                 }
             }
-            Line::Log => show(io, &self.log()),
-            Line::Undo => self.undo(io),
-            Line::Redo => self.redo(io),
-            Line::Save(file) => self.save(&file, io),
-            Line::Explain(code) => self.explain(&code, io),
-            Line::Run { id, params } => self.run(&id, params, io),
+            Line::Log => out.text(&self.log()),
+            Line::Undo => self.undo(out),
+            Line::Redo => self.redo(out),
+            Line::Save(file) => self.save(&file, out),
+            Line::Explain(code) => self.explain(&code, out),
+            Line::Run { id, params } => self.run(&id, params, out),
         }
         Control::Continue
     }
 
-    fn help(&self, words: &[String], io: &mut Io) {
+    fn help(&self, words: &[String], out: &mut dyn Out) {
         let Some(first) = words.first() else {
             let mut t = String::from("Built-ins:\n");
             for (_, usage, summary) in BUILTINS {
@@ -207,17 +254,17 @@ impl Engine {
                  of `sc <command>`. Tab completes; `help <command>` shows the full help of a \
                  command and `help knob <name>` that of a knob, as `sc help` does.\n",
             );
-            show(io, &t);
+            out.text(&t);
             return;
         };
         if let ([_], Some((_, usage, summary))) =
             (words, BUILTINS.iter().find(|(n, _, _)| n == first))
         {
-            show(io, &format!("{usage}\n  {summary}\n"));
+            out.text(&format!("{usage}\n  {summary}\n"));
         } else if let Some(h) = self.cat.topic_help(words) {
-            show(io, &h);
+            out.text(&h);
         } else {
-            io.print(Diagnostic::new(
+            out.diag(Diagnostic::new(
                 HELP_TOPIC_UNKNOWN,
                 format!(
                     "`{}` is not a command, a knob or a built-in; `help` lists the built-ins, \
@@ -228,7 +275,7 @@ impl Engine {
         }
     }
 
-    fn knobs(&self, prefix: &str, io: &mut Io) {
+    fn knobs(&self, prefix: &str, out: &mut dyn Out) {
         let mut t = String::new();
         for k in self
             .cat
@@ -242,11 +289,11 @@ impl Engine {
                 .map_or_else(String::new, |v| format!("  [set: {v}]"));
             let _ = writeln!(t, "{} = {}{set}\n    {}", k.name, k.default, k.doc);
         }
-        show(io, &t);
+        out.text(&t);
     }
 
     /// Checks a knob like `--set` does, and keeps it for the lines that follow.
-    fn set(&mut self, name: &str, text: &str, io: &mut Io) {
+    fn set(&mut self, name: &str, text: &str, out: &mut dyn Out) {
         let value = match toml::from_str::<toml::Table>(&format!("v = {text}")) {
             Ok(mut t) if t.len() == 1 => t
                 .remove("v")
@@ -260,7 +307,7 @@ impl Engine {
             steps: Vec::new(),
         };
         if let Err(d) = resolve(&self.reg, &at_flow, &[]) {
-            io.print(d);
+            out.diag(d);
             return;
         }
         // A run-scoped knob is fine in a flow table but not in a step table.
@@ -284,7 +331,7 @@ impl Engine {
         if let Err(d) = resolve(&self.reg, &in_step, &[])
             && d.code().as_str() == "APP0205"
         {
-            io.print(d);
+            out.diag(d);
             return;
         }
         self.staged.insert(name.to_owned(), value);
@@ -292,7 +339,8 @@ impl Engine {
 
     fn log(&self) -> String {
         let mut t = String::new();
-        for s in &self.steps {
+        for e in &self.steps {
+            let s = &e.step;
             let params = serde_json::to_string(&s.params).unwrap_or_default();
             let knobs = if s.knobs.is_empty() {
                 String::new()
@@ -307,89 +355,102 @@ impl Engine {
         t
     }
 
-    fn undo(&mut self, io: &mut Io) {
+    fn undo(&mut self, out: &mut dyn Out) {
         match self.steps.pop() {
-            Some(s) => {
-                show(io, &format!("undone {}: {}\n", s.path.as_str(), s.command));
-                self.undone.push(s);
+            Some(e) => {
+                out.text(&format!(
+                    "undone {}: {}\n",
+                    e.step.path.as_str(),
+                    e.step.command
+                ));
+                self.undone.push(e);
             }
-            None => io.print(Diagnostic::new(
+            None => out.diag(Diagnostic::new(
                 SHELL_NOTHING_TO_UNDO,
-                "no line to undo: no line has run, or all are undone",
+                "no step to undo: no line has run, or all are undone",
             )),
         }
     }
 
-    fn redo(&mut self, io: &mut Io) {
+    fn redo(&mut self, out: &mut dyn Out) {
         match self.undone.pop() {
-            Some(s) => {
-                show(io, &format!("redone {}: {}\n", s.path.as_str(), s.command));
-                self.steps.push(s);
+            Some(e) => {
+                out.text(&format!(
+                    "redone {}: {}\n",
+                    e.step.path.as_str(),
+                    e.step.command
+                ));
+                self.steps.push(e);
             }
-            None => io.print(Diagnostic::new(
+            None => out.diag(Diagnostic::new(
                 SHELL_NOTHING_TO_REDO,
-                "no line to redo: nothing was undone, or a new line ran after the undo",
+                "no step to redo: nothing was undone, or a new line ran after the undo",
             )),
         }
     }
 
-    fn save(&self, file: &str, io: &mut Io) {
+    fn save(&self, file: &str, out: &mut dyn Out) {
         if self.steps.is_empty() {
-            io.print(Diagnostic::new(
+            out.diag(Diagnostic::new(
                 SHELL_NOTHING_TO_SAVE,
-                "nothing to save: no line has run",
+                "nothing to save: the session has no step",
             ));
             return;
         }
         let text = match self.flow().to_toml() {
             Ok(t) => t,
-            Err(d) => return io.print(d),
+            Err(d) => return out.diag(d),
         };
         match write_new(Path::new(file), &text) {
-            Ok(()) => show(
-                io,
-                &format!("saved {} step(s) to {file}\n", self.steps.len()),
-            ),
+            Ok(()) => out.text(&format!("saved {} step(s) to {file}\n", self.steps.len())),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                io.print(Diagnostic::new(
+                out.diag(Diagnostic::new(
                     SHELL_SAVE_EXISTS,
                     format!("`{file}` exists; `save` does not replace a file"),
                 ));
             }
-            Err(e) => io.print(Diagnostic::new(
+            Err(e) => out.diag(Diagnostic::new(
                 sc_io::IO0002,
                 format!("cannot write `{file}`: {e}"),
             )),
         }
     }
 
-    fn explain(&self, code: &str, io: &mut Io) {
+    fn explain(&self, code: &str, out: &mut dyn Out) {
         match self.reg.code(code) {
-            Some(info) => show(
-                io,
-                &format!("{code}: {}\n\n{}\n", info.summary, info.explanation),
-            ),
-            None => io.print(Diagnostic::new(
+            Some(info) => out.text(&format!(
+                "{code}: {}\n\n{}\n",
+                info.summary, info.explanation
+            )),
+            None => out.diag(Diagnostic::new(
                 CODE_UNKNOWN,
                 format!("unknown diagnostic code `{code}`"),
             )),
         }
     }
 
-    /// Appends the line as a step and runs it on the design of the step before. A step that
-    /// fails is dropped again, so the flow holds only steps that ran.
-    fn run(&mut self, id: &str, params: serde_json::Value, io: &mut Io) {
-        if self.steps.len() >= MAX_LINES {
-            io.print(Diagnostic::new(
-                SHELL_LINE_LIMIT,
-                format!(
-                    "the session holds {MAX_LINES} lines, the most it keeps; `save` them and \
-                     start a new shell"
-                ),
-            ));
-            return;
+    /// The next step path `sN` that no step of the flow, the undo stack or an earlier line
+    /// has used. The counter only grows.
+    fn next_path(&mut self) -> Option<StepPath> {
+        loop {
+            let name = format!("s{}", self.next);
+            self.next = self.next.checked_add(1)?;
+            let taken = self
+                .steps
+                .iter()
+                .chain(&self.undone)
+                .any(|e| e.step.path.as_str() == name);
+            if !taken {
+                return StepPath::parse(&name).ok();
+            }
         }
-        let Ok(path) = StepPath::parse(&format!("s{}", self.steps.len() + 1)) else {
+    }
+
+    /// Appends the line as a step on the design of the last step that ran, and runs it
+    /// alone. A step that fails is dropped again, so the flow holds only steps that ran; the
+    /// record keeps it.
+    fn run(&mut self, id: &str, params: serde_json::Value, out: &mut dyn Out) {
+        let Some(path) = self.next_path() else {
             return;
         };
         let mut params = params;
@@ -398,37 +459,49 @@ impl Engine {
             absolutize(&mut params, meta.inputs.iter().chain(meta.outputs));
         }
         let name = path.as_str().to_owned();
-        let step = Step {
-            path,
-            command: id.to_owned(),
-            params,
-            knobs: self.staged.clone(),
-            enabled: true,
-            input: self.steps.len().checked_sub(1),
-            pre: Vec::new(),
-            post: Vec::new(),
-        };
-        self.steps.push(step);
+        let input = self.steps.iter().rposition(|e| e.ran);
+        self.steps.push(Entry {
+            step: Step {
+                path,
+                command: id.to_owned(),
+                params,
+                knobs: self.staged.clone(),
+                enabled: true,
+                input,
+                pre: Vec::new(),
+                post: Vec::new(),
+            },
+            ran: true,
+        });
         let flow = self.flow();
-        let mut sinks: Vec<Box<dyn Sink>> = vec![Box::new(PlainOut::new(
-            io.err.clone(),
-            io.color,
-            View::new(&self.reg),
-        ))];
+        let opts = self.options(&name);
+        let checked = match prepare(&self.reg, &flow, &opts) {
+            Ok(p) => p,
+            Err(d) => {
+                self.steps.pop();
+                out.diag(d);
+                return;
+            }
+        };
+        let Some(run) = self.run.as_mut() else {
+            self.steps.pop();
+            return;
+        };
         self.cancel.clear();
-        self.running.store(true, Ordering::SeqCst);
-        let result = self
-            .session
-            .run_flow(&flow, &self.options(&name), &mut sinks);
-        self.running.store(false, Ordering::SeqCst);
+        let result = self.session.run_in_prepared(run, &flow, &checked, &opts);
         self.cancel.clear();
         match result {
             Ok(report) if report.ok => {
                 self.undone.clear();
+                if let Some(root) = &self.root
+                    && let Err(d) = rewrite_config_lock(&self.reg, &flow, &checked, root)
+                {
+                    out.diag(d);
+                }
                 if let Some((_, value)) = report.outputs.last()
                     && let Ok(pretty) = serde_json::to_string_pretty(value)
                 {
-                    show(io, &format!("{pretty}\n"));
+                    out.text(&format!("{pretty}\n"));
                 }
             }
             Ok(_) => {
@@ -436,7 +509,7 @@ impl Engine {
             }
             Err(d) => {
                 self.steps.pop();
-                io.print(d);
+                out.diag(d);
             }
         }
     }
@@ -528,25 +601,24 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     tmp.persist_noclobber(path).map(drop).map_err(|e| e.error)
 }
 
-fn show(io: &mut Io, text: &str) {
-    // A failed write to standard output is reported by `write_out` itself.
-    let _ = io.write_out(text.as_bytes());
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
+    use sc_app::BuildId;
     use sc_app::config::config_lock;
-    use sc_app::prepare::prepare;
+    use sc_app::resolve::parse_set;
+    use sc_worker::Workers;
 
     use super::*;
-    use crate::Shared;
+    use crate::plain::{PlainOut, item_text};
+    use crate::snippet::Snippets;
+    use crate::view::{HistoryItem, View};
 
     /// A writer whose bytes the test can take.
     #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct Buf(pub(crate) Arc<Mutex<Vec<u8>>>);
 
     impl Write for Buf {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -560,9 +632,26 @@ mod tests {
     }
 
     impl Buf {
-        fn take(&self) -> String {
+        pub(crate) fn take(&self) -> String {
             let bytes = std::mem::take(&mut *self.0.lock().unwrap());
             String::from_utf8(bytes).unwrap()
+        }
+    }
+
+    /// Text to `out`, diagnostics to `err` as plain output prints them.
+    struct TestOut {
+        out: Buf,
+        err: Buf,
+    }
+
+    impl Out for TestOut {
+        fn text(&mut self, text: &str) {
+            self.out.write_all(text.as_bytes()).unwrap();
+        }
+
+        fn diag(&mut self, d: Diagnostic) {
+            let t = item_text(&HistoryItem::Diag(Box::new(d)), false, &mut Snippets::new());
+            self.err.write_all(t.as_bytes()).unwrap();
         }
     }
 
@@ -570,41 +659,98 @@ mod tests {
         BuildId::from_parts("0.0.0", Some("0123456789ab"), false)
     }
 
+    fn opts() -> RunOptions {
+        RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic: false,
+            python: false,
+            build: build(),
+            workers: Workers::default(),
+        }
+    }
+
     struct Rig {
-        eng: Engine,
-        out: Buf,
-        err: Buf,
-        io: Io,
+        eng: Option<Engine>,
+        reg: Arc<Registry>,
+        out: TestOut,
         dir: tempfile::TempDir,
+        run: PathBuf,
     }
 
     impl Rig {
         fn new() -> Rig {
+            Rig::with(
+                Flow {
+                    knobs: toml::Table::new(),
+                    steps: Vec::new(),
+                },
+                opts(),
+                None,
+            )
+        }
+
+        fn with(flow: Flow, opts: RunOptions, sarif: Option<&str>) -> Rig {
             let (out, err) = (Buf::default(), Buf::default());
-            let io = Io {
-                out: Box::new(out.clone()),
-                err: Shared(Arc::new(Mutex::new(Box::new(err.clone())))),
-                color: false,
+            let reg = Arc::new(Registry::standard(&build()).unwrap());
+            let cat = Arc::new(Catalog::new(&reg, &build()));
+            let dir = tempfile::tempdir().unwrap();
+            let run = dir.path().join("run");
+            let inv = Invocation {
+                flow,
+                opts,
+                run_dir: Some(run.clone()),
+                input_run: None,
+                sarif: sarif.map(|s| dir.path().join(s)),
+                notes: Vec::new(),
             };
-            let reg = Registry::standard(&build()).unwrap();
+            let plain = PlainOut::new(err.clone(), false, View::new(&reg));
+            let opened = Engine::open(
+                Arc::clone(&reg),
+                cat,
+                inv,
+                vec![Box::new(plain)],
+                Vec::new(),
+                CancelHandle::default(),
+            )
+            .unwrap();
+            let mut eng = opened.engine;
+            eng.start().unwrap();
             Rig {
-                eng: Engine::new(reg, build(), Workers::default()).unwrap(),
-                out,
-                err,
-                io,
-                dir: tempfile::tempdir().unwrap(),
+                eng: Some(eng),
+                reg,
+                out: TestOut { out, err },
+                dir,
+                run,
             }
+        }
+
+        fn eng(&self) -> &Engine {
+            self.eng.as_ref().unwrap()
         }
 
         /// Runs a line and returns what it wrote to standard output and to standard error.
         fn run(&mut self, line: &str) -> (String, String) {
-            let c = self.eng.exec(line, &mut self.io);
+            let c = self.eng.as_mut().unwrap().exec(line, &mut self.out);
             assert_eq!(c, Control::Continue, "{line}");
-            (self.out.take(), self.err.take())
+            (self.out.out.take(), self.out.err.take())
+        }
+
+        fn finish(&mut self) {
+            self.eng.take().unwrap().finish().unwrap();
         }
 
         fn path(&self, name: &str) -> String {
             self.dir.path().join(name).to_str().unwrap().to_owned()
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.eng()
+                .steps
+                .iter()
+                .map(|e| e.step.path.as_str().to_owned())
+                .collect()
         }
 
         /// The line that reads the tiny Bookshelf design.
@@ -623,33 +769,27 @@ mod tests {
 
         /// The step hashes of a flow, from `prepare` and the lock file code.
         fn hashes(&self, flow: &Flow) -> serde_json::Value {
-            let opts = RunOptions {
-                from: None,
-                to: None,
-                set: Vec::new(),
-                hermetic: false,
-                python: false,
-                build: build(),
-                workers: Workers::default(),
-            };
-            let p = prepare(&self.eng.reg, flow, &opts).unwrap();
-            let lock = config_lock(
-                &self.eng.reg,
-                flow,
-                &p.steps,
-                &p.res,
-                &p.hashes,
-                &p.identity,
-            )
-            .unwrap();
-            let v = serde_json::to_value(lock).unwrap();
-            let steps = v["steps"].as_object().unwrap();
-            steps
-                .iter()
-                .map(|(k, s)| (k.clone(), s["hash"].clone()))
-                .collect::<serde_json::Map<_, _>>()
-                .into()
+            let p = prepare(&self.reg, flow, &opts()).unwrap();
+            let lock =
+                config_lock(&self.reg, flow, &p.steps, &p.res, &p.hashes, &p.identity).unwrap();
+            lock_hashes(&serde_json::to_value(lock).unwrap())
         }
+
+        fn lock(&self) -> serde_json::Value {
+            let text = std::fs::read_to_string(self.run.join("config.lock")).unwrap();
+            serde_json::from_str(&text).unwrap()
+        }
+    }
+
+    /// The step hashes of a lock file, by step path.
+    fn lock_hashes(lock: &serde_json::Value) -> serde_json::Value {
+        lock["steps"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, s)| (k.clone(), s["hash"].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
 
     #[test]
@@ -660,7 +800,7 @@ mod tests {
         assert!(err.starts_with("\u{2713} s1\n"), "{err}");
         let (out, _) = r.run("db.stats");
         assert!(out.contains("\"insts\""), "{out}");
-        assert_eq!(r.eng.len(), 2);
+        assert_eq!(r.eng().len(), 2);
         let (out, _) = r.run("log");
         assert!(out.starts_with("s1   io.read_bookshelf"), "{out}");
         assert!(out.contains("s2   db.stats {}"), "{out}");
@@ -673,16 +813,16 @@ mod tests {
         let (out, err) = r.run("design.uniquify");
         assert_eq!(out, "");
         assert!(err.contains("APP0701"), "{err}");
-        assert_eq!(r.eng.len(), 0);
+        assert_eq!(r.eng().len(), 0);
         // A command that runs and fails: a second read into a design that has one.
         r.run(&r.read_line());
         let (_, err) = r.run(&r.read_line());
         assert!(err.contains("BKS0106"), "{err}");
-        assert_eq!(r.eng.len(), 1);
+        assert_eq!(r.eng().len(), 1);
         // The session still works.
         let (out, _) = r.run("db.stats");
         assert!(out.contains("\"insts\""), "{out}");
-        assert_eq!(r.eng.len(), 2);
+        assert_eq!(r.eng().len(), 2);
     }
 
     #[test]
@@ -692,6 +832,7 @@ mod tests {
             "db.nope",
             "db.stats --bogus 1",
             "db.stats \"open",
+            "db.stats --trace x=debug",
             "set nonsense",
             "save",
             "\u{0}\u{1}",
@@ -700,39 +841,119 @@ mod tests {
             assert_eq!(out, "", "{line}");
             assert!(err.contains("APP0406"), "{line}: {err}");
         }
-        assert_eq!(r.eng.len(), 0);
+        assert_eq!(r.eng().len(), 0);
     }
 
     #[test]
-    fn undo_and_redo_move_steps_and_the_next_line_runs_on_the_earlier_design() {
+    fn undo_redo_use_run_directory_checkpoints() {
         let mut r = Rig::new();
         r.run(&r.read_line());
         let (before, _) = r.run("db.stats");
         r.run("db.stats");
-        assert_eq!(r.eng.len(), 3);
-        let full = r.hashes(&r.eng.flow());
+        assert_eq!(r.eng().len(), 3);
+        let full = r.hashes(&r.eng().flow());
 
         let (out, _) = r.run("undo");
         assert_eq!(out, "undone s3: db.stats\n");
-        assert_eq!(r.eng.len(), 2);
+        assert_eq!(r.eng().len(), 2);
         let (out, _) = r.run("undo");
         assert_eq!(out, "undone s2: db.stats\n");
         let (out, _) = r.run("redo");
         assert_eq!(out, "redone s2: db.stats\n");
         r.run("redo");
-        assert_eq!(r.eng.len(), 3);
-        assert_eq!(r.hashes(&r.eng.flow()), full);
+        assert_eq!(r.eng().len(), 3);
+        assert_eq!(r.hashes(&r.eng().flow()), full);
 
-        // Undo twice, then a new line: it works on the design of s1 and gets the name s2.
+        // Undo twice, then a new line: it works on the design of s1, loaded from the
+        // checkpoint in the run directory, and gets a new number.
         r.run("undo");
         r.run("undo");
         let (after, err) = r.run("db.stats");
         assert_eq!(after, before, "{err}");
-        assert_eq!(r.eng.len(), 2);
-        assert_eq!(r.eng.steps[1].path.as_str(), "s2");
+        assert_eq!(r.paths(), ["s1", "s4"]);
+        assert_eq!(r.eng().steps[1].step.input, Some(0));
+        let names: Vec<String> = std::fs::read_dir(r.run.join("checkpoints"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.starts_with("s1.")), "{names:?}");
         // The new line cleared what could be redone.
         let (_, err) = r.run("redo");
         assert!(err.contains("APP0408"), "{err}");
+    }
+
+    #[test]
+    fn step_numbers_are_never_reused() {
+        let mut r = Rig::new();
+        r.run("db.stats");
+        r.run("db.stats");
+        r.run("undo");
+        r.run("db.stats");
+        assert_eq!(r.paths(), ["s1", "s3"]);
+        // A failed line uses a number too.
+        r.run("design.uniquify");
+        r.run("db.stats");
+        assert_eq!(r.paths(), ["s1", "s3", "s5"]);
+        r.finish();
+        // The record keeps every line that ran, also the undone one.
+        let events = std::fs::read_to_string(r.run.join("events.jsonl")).unwrap();
+        for s in ["s1", "s2", "s3", "s5"] {
+            assert!(
+                events.contains(&format!("\"step\":\"{s}\"")),
+                "{s} in\n{events}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_lines_append_to_one_record() {
+        let mut r = Rig::new();
+        r.run(&r.read_line());
+        r.run("db.stats");
+        // `config.lock` holds the flow so far.
+        let lock = r.lock();
+        let steps = lock["steps"].as_object().unwrap();
+        assert_eq!(steps.keys().collect::<Vec<_>>(), ["s1", "s2"], "{lock}");
+        assert_eq!(lock_hashes(&lock), r.hashes(&r.eng().flow()));
+        r.finish();
+        let events = std::fs::read_to_string(r.run.join("events.jsonl")).unwrap();
+        let begins: Vec<&str> = events
+            .lines()
+            .filter(|l| l.contains("\"kind\":\"step_begin\""))
+            .collect();
+        assert_eq!(begins.len(), 2, "{events}");
+        assert!(r.run.join("live.jsonl").is_file());
+    }
+
+    #[test]
+    fn interactive_accepts_run_options() {
+        let mut o = opts();
+        o.set = vec![parse_set("run.seed=7").unwrap()];
+        let mut r = Rig::with(
+            Flow {
+                knobs: toml::Table::new(),
+                steps: Vec::new(),
+            },
+            o,
+            Some("diags.sarif"),
+        );
+        r.run("db.stats");
+        let lock = r.lock();
+        assert_eq!(lock["knobs"]["run.seed"], 7, "{lock}");
+        r.finish();
+        assert!(Path::new(&r.path("diags.sarif")).is_file());
+    }
+
+    #[test]
+    fn a_flow_runs_first_and_lines_continue_it() {
+        let reg = Registry::standard(&build()).unwrap();
+        let text = "[[step]]\npath = \"stats\"\ncommand = \"db.stats\"\n";
+        let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+        let mut r = Rig::with(flow, opts(), None);
+        let (_, err) = r.run("db.stats");
+        assert!(err.contains("\u{2713} s1"), "{err}");
+        assert_eq!(r.paths(), ["stats", "s1"]);
+        assert_eq!(r.eng().steps[1].step.input, Some(0));
     }
 
     #[test]
@@ -759,19 +980,31 @@ mod tests {
     }
 
     #[test]
-    fn saved_flow_replays_to_the_same_step_hashes() {
+    fn save_replays_to_the_same_step_hashes() {
         let mut r = Rig::new();
         r.run("set run.seed=7");
         r.run(&r.read_line());
         r.run("db.stats");
         r.run("unset run.seed");
         r.run("db.stats");
+        r.run("db.stats");
+        // The undone step is not saved; the others keep their paths.
+        r.run("undo");
         let file = r.path("saved.toml");
         let (out, err) = r.run(&format!("save {file}"));
         assert_eq!(out, format!("saved 3 step(s) to {file}\n"), "{err}");
 
-        let want = r.hashes(&r.eng.flow());
-        assert_eq!(want.as_object().unwrap().len(), 3);
+        let want = r.hashes(&r.eng().flow());
+        assert_eq!(
+            want.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["s1", "s2", "s3"]
+        );
+        // The session's own lock has the same hashes.
+        r.run("db.stats");
+        let session = lock_hashes(&r.lock());
+        for k in ["s1", "s2", "s3"] {
+            assert_eq!(session[k], want[k], "{k}");
+        }
 
         let run_dir = r.path("replay");
         let (o, e) = (Buf::default(), Buf::default());
@@ -780,7 +1013,7 @@ mod tests {
             build(),
             Ok(Workers::default()),
             false,
-            ["sc", "--run-dir", &run_dir, "flow", "run", &file]
+            ["sc", "--run-dir", &run_dir, "run", &file]
                 .map(Into::into)
                 .into(),
             Box::new(o.clone()),
@@ -791,19 +1024,13 @@ mod tests {
             &std::fs::read_to_string(Path::new(&run_dir).join("config.lock")).unwrap(),
         )
         .unwrap();
-        let got: serde_json::Map<_, _> = lock["steps"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(k, s)| (k.clone(), s["hash"].clone()))
-            .collect();
-        assert_eq!(serde_json::Value::from(got), want);
+        assert_eq!(lock_hashes(&lock), want);
         // The knob made it into the file, and only on the step that had it.
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("\"run.seed\" = 7"), "{text}");
         assert_eq!(text.matches("run.seed").count(), 2, "{text}");
         // A different knob would have given different hashes.
-        let mut other = r.eng.flow();
+        let mut other = r.eng().flow();
         other.steps[2].knobs.insert("run.seed".into(), 8.into());
         assert_ne!(r.hashes(&other)["s3"], want["s3"]);
     }
@@ -843,7 +1070,7 @@ mod tests {
         assert!(err.contains("APP0410"), "{err}");
         // Nothing was kept, so a line carries no knobs.
         r.run("db.stats");
-        assert_eq!(r.eng.steps[0].knobs.len(), 0);
+        assert_eq!(r.eng().steps[0].step.knobs.len(), 0);
         r.run("set run.seed = 5");
         let (out, _) = r.run("knobs run.seed");
         assert!(out.contains("run.seed = 1  [set: 5]"), "{out}");
@@ -894,21 +1121,9 @@ mod tests {
     #[test]
     fn quit_ends_the_loop() {
         let mut r = Rig::new();
-        assert_eq!(r.eng.exec("quit", &mut r.io), Control::Quit);
-        assert_eq!(r.eng.exec("exit", &mut r.io), Control::Quit);
-    }
-
-    #[test]
-    fn a_session_writes_no_run_directory() {
-        let mut r = Rig::new();
-        r.run("db.stats");
-        r.run(&r.read_line());
-        let names: Vec<String> = std::fs::read_dir(r.dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        // Only the library that `io.read_bookshelf` was asked to write.
-        assert_eq!(names, ["tiny.sclib"]);
+        let eng = r.eng.as_mut().unwrap();
+        assert_eq!(eng.exec("quit", &mut r.out), Control::Quit);
+        assert_eq!(eng.exec("exit", &mut r.out), Control::Quit);
     }
 
     /// The path of `p` relative to the current directory of the test, going up as needed.
@@ -947,8 +1162,8 @@ mod tests {
         }
         assert!(!text.contains("\"../"), "{text}");
         // The saved flow means the same as the session, so it has the same hashes.
-        let loaded = Flow::parse(&text, &file, &r.eng.reg).unwrap();
-        assert_eq!(r.hashes(&loaded), r.hashes(&r.eng.flow()));
+        let loaded = Flow::parse(&text, &file, &r.reg).unwrap();
+        assert_eq!(r.hashes(&loaded), r.hashes(&r.eng().flow()));
     }
 
     #[test]
@@ -975,30 +1190,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_keeps_at_most_max_lines() {
-        let mut r = Rig::new();
-        r.run("db.stats");
-        let step = r.eng.steps[0].clone();
-        r.eng.steps = vec![step; MAX_LINES];
-        let (out, err) = r.run("db.stats");
-        assert_eq!(out, "");
-        assert!(err.contains("APP0412"), "{err}");
-        assert_eq!(r.eng.len(), MAX_LINES);
-        // Undo makes room again.
-        r.run("undo");
-        assert_eq!(r.eng.len(), MAX_LINES - 1);
-    }
-
-    #[test]
-    fn dropping_the_engine_removes_its_folder() {
-        let r = Rig::new();
-        let root = r.eng.root();
-        assert!(root.join("run").is_dir());
-        drop(r.eng);
-        assert!(!root.exists());
-    }
-
-    #[test]
     fn save_leaves_no_temporary_file_and_no_partial_file() {
         let mut r = Rig::new();
         r.run("db.stats");
@@ -1008,9 +1199,10 @@ mod tests {
         let names: Vec<String> = std::fs::read_dir(r.dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "run")
             .collect();
         assert_eq!(names, ["a.toml"]);
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(Flow::parse(&text, &file, &r.eng.reg).is_ok());
+        assert!(Flow::parse(&text, &file, &r.reg).is_ok());
     }
 }

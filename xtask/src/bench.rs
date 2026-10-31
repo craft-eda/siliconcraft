@@ -136,7 +136,7 @@ pub enum Suite {
         /// A pinned design of `bench/designs.toml`; repeatable. All when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
-        /// A knob for every step of `sc` (`sc flow run --set`); repeatable. With a knob set
+        /// A knob for every step of `sc` (`sc run --set`); repeatable. With a knob set
         /// the numbers are printed and the limits are not checked.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,

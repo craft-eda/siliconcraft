@@ -48,7 +48,7 @@ Where each stage stands. Legalisation adds 2.2 to 6.9 percent to the length of g
 | bigblue4 | +4.3 percent | -1.7 percent | 448 | 6 |
 
 bigblue3 is the one far from the others: its global placement is already 11.2 percent over the reference (the only benchmark with movable macros, 2485; ePlaceMS15 mLG and cGP, see `global-placement`).
-**Cost.** The same run. Seconds are wall time of the step (`sc flow run` of one step, so including the checkpoint read and write); memory is the highest `VmHWM` polled every 50 ms over the six steps (the last 50 ms can be missed). Both are measurements on a loaded host, not results, and vary from run to run (the load average is the first column of three).
+**Cost.** The same run. Seconds are wall time of the step (`sc run` of one step, so including the checkpoint read and write); memory is the highest `VmHWM` polled every 50 ms over the six steps (the last 50 ms can be missed). Both are measurements on a loaded host, not results, and vary from run to run (the load average is the first column of three).
 
 | Benchmark | `global` | `detailed` | All six steps | Peak resident | Load average at the end |
 | --- | --- | --- | --- | --- | --- |

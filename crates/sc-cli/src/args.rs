@@ -261,49 +261,66 @@ fn node_command(name: &str, prefix: &str, node: &Node<'_>) -> Command {
     }
 }
 
-fn flow_command() -> Command {
-    Command::new("flow")
-        .about("Work with flows")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
-        .subcommand(
-            Command::new("run")
-                .about("Run a flow file")
-                .arg(
-                    Arg::new("file")
-                        .value_name("FILE")
-                        .value_hint(ValueHint::FilePath)
-                        .required(true)
-                        .help("The flow file (TOML)"),
-                )
-                .arg(
-                    Arg::new("from")
-                        .long("from")
-                        .value_name("STEP")
-                        .help("Start at this step"),
-                )
-                .arg(
-                    Arg::new("to")
-                        .long("to")
-                        .value_name("STEP")
-                        .help("Stop after this step"),
-                )
-                .arg(
-                    Arg::new("print_output")
-                        .long("print-output")
-                        .action(ArgAction::SetTrue)
-                        .help(
-                            "Print the output of the last step as JSON, like a single command does",
-                        ),
-                )
-                .arg(
-                    Arg::new("input_run")
-                        .long("input-run")
-                        .value_name("DIR")
-                        .value_hint(ValueHint::DirPath)
-                        .help("The run directory to resume from"),
-                ),
+/// `sc run`: a flow file in batch, or the interactive session.
+fn run_command() -> Command {
+    let flow = Arg::new("flow")
+        .value_name("FLOW")
+        .value_hint(ValueHint::FilePath)
+        .help("The flow file (TOML)");
+    // Without the terminal UI there is no interactive session, so a flow is required.
+    let flow = flow.required(!cfg!(feature = "tui"));
+    let mut c = Command::new("run")
+        .about("Run a flow file, or work interactively")
+        .long_about(
+            "Run a flow file and exit with its status: with a terminal the run is drawn live, \
+             without one the result lines are printed as plain text. Without a flow, `sc run` \
+             starts an interactive session: each line is a registry command with its options, \
+             run as the next step of the run's flow; `undo`, `redo` and `save FILE` are built \
+             in. `-i FLOW` runs the flow and then stays at the prompt. Every mode writes a run \
+             directory, `./.sc/runs/<NNN>` unless `--run-dir` names one.",
         )
+        .arg(flow)
+        .arg(
+            Arg::new("from")
+                .long("from")
+                .value_name("STEP")
+                .requires("flow")
+                .help("Start at this step"),
+        )
+        .arg(
+            Arg::new("to")
+                .long("to")
+                .value_name("STEP")
+                .requires("flow")
+                .help("Stop after this step"),
+        )
+        .arg(
+            Arg::new("print_output")
+                .long("print-output")
+                .action(ArgAction::SetTrue)
+                .requires("flow")
+                .help("Print the output of the last step as JSON, like a single command does"),
+        )
+        .arg(
+            Arg::new("input_run")
+                .long("input-run")
+                .value_name("DIR")
+                .value_hint(ValueHint::DirPath)
+                .requires("flow")
+                .help("The run directory to resume from"),
+        );
+    if cfg!(feature = "tui") {
+        c = c.arg(
+            Arg::new("interactive")
+                .short('i')
+                .long("interactive")
+                .action(ArgAction::SetTrue)
+                .requires("flow")
+                .conflicts_with("print_output")
+                .help("Run the flow, then stay at the prompt with its steps in the session"),
+        );
+    }
+    c
 }
 
 /// `sc help`, the full text of a command or a knob.
@@ -320,38 +337,12 @@ fn help_command() -> Command {
             Arg::new("topic")
                 .value_name("TOPIC")
                 .num_args(0..)
-                .help("A command, `knob` and a knob name, or a built-in command such as `flow`"),
+                .help("A command, `knob` and a knob name, or a built-in command such as `run`"),
         )
 }
 
-/// `sc shell`, the interactive console.
-#[cfg(feature = "shell")]
-fn shell_command() -> Command {
-    Command::new("shell")
-        .about("Run registry commands one line at a time in an interactive console")
-        .long_about(
-            "An interactive console on a checkpoint-backed session. Each line is a \
-             registry command with its options; `undo`, `redo` and `save FILE` \
-             (a flow file for `sc flow run`) are built in. It needs a terminal.",
-        )
-        .arg(
-            Arg::new("history")
-                .long("history")
-                .value_name("FILE")
-                .value_hint(ValueHint::FilePath)
-                .conflicts_with("no_history")
-                .help("Keep the line history in this file"),
-        )
-        .arg(
-            Arg::new("no_history")
-                .long("no-history")
-                .action(ArgAction::SetTrue)
-                .help("Keep no line history"),
-        )
-}
-
-/// The `sc` command tree: the built-ins `flow run`, `explain` and (with the `tui` feature)
-/// `watch` and `shell`, and one subcommand per registry command.
+/// The `sc` command tree: the built-ins `run`, `help`, `explain` and (with the `tui`
+/// feature) `watch`, and one subcommand per registry command.
 #[must_use]
 pub fn command(reg: &Registry, build: &BuildId) -> Command {
     let mut tree = BTreeMap::new();
@@ -409,7 +400,17 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                 .global(true)
                 .help("Write the diagnostics as a SARIF log"),
         )
-        .subcommand(flow_command())
+        .arg(
+            Arg::new("trace")
+                .long("trace")
+                .value_name("FILTER")
+                .global(true)
+                .help(
+                    "Write a debug trace to `trace.log` of the run directory, filtered like \
+                     `synth.logic_opt=debug`; `SC_LOG` is used without it",
+                ),
+        )
+        .subcommand(run_command())
         .subcommand(help_command())
         .subcommand(
             Command::new("explain")
@@ -438,10 +439,6 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                         .help("The run directory"),
                 ),
         );
-    }
-    #[cfg(feature = "shell")]
-    {
-        root = root.subcommand(shell_command());
     }
     for (n, node) in &tree {
         root = root.subcommand(node_command(n, n, node));

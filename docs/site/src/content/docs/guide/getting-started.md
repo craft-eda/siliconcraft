@@ -90,7 +90,7 @@ Save it as `out/flow.toml`. The fields are in the [flow file reference](/referen
 ## Run it
 
 ```sh run
-target/debug/sc flow run out/flow.toml --run-dir out/run1
+target/debug/sc run out/flow.toml --run-dir out/run1
 ```
 
 ```text out
@@ -128,6 +128,7 @@ checkpoints
 config.local
 config.lock
 events.jsonl
+live.jsonl
 metrics.parquet
 report
 work
@@ -154,7 +155,7 @@ The layout is in the [run directory reference](/reference/run-directory/), and t
 A run can start at any step from the checkpoint of an earlier run. This writes the two files again without reading the inputs:
 
 ```sh run
-target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --run-dir out/run2
+target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --run-dir out/run2
 ```
 
 ```text out
@@ -166,7 +167,7 @@ note[DEF0212]: bus declarations are not written, the bits are written as `name[b
 `--to <step>` stops after a step. A resume is refused when something that the earlier steps depend on has changed. A new seed changes every step hash:
 
 ```sh run exit=1
-target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --set run.seed=2 --run-dir out/run4
+target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --set run.seed=2 --run-dir out/run4
 ```
 
 ```text out

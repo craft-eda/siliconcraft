@@ -275,7 +275,6 @@ pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
     let log = sc(
         &bin,
         &[
-            "flow".into(),
             "run".into(),
             flow_file.display().to_string(),
             "--run-dir".into(),

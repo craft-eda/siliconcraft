@@ -13,7 +13,7 @@
 //! - A command example (`Example::command`) is `sc <args>`. The line `HD=$SC_SKY130_HD` comes
 //!   first, so `$HD` is the sky130 directory.
 //! - A flow example (`Example::flow`) is written to `out/help/<id>-<n>.toml` and run as
-//!   `sc flow run FILE --print-output --run-dir out/help/<id>-<n>`.
+//!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
 //! library `hd.sclib`, the run directory `base/` of a flow that reads a netlist, a placement and
@@ -208,7 +208,7 @@ fn script(id: &str, n: usize, kind: ExampleKind) -> (String, Option<(String, Str
             let name = stem(id, n);
             let file = format!("{DIR}/{name}.toml");
             (
-                format!("target/debug/sc flow run {file} --print-output --run-dir {DIR}/{name}"),
+                format!("target/debug/sc run {file} --print-output --run-dir {DIR}/{name}"),
                 Some((file, format!("{}\n", body.trim_end()))),
             )
         }
@@ -253,7 +253,7 @@ fn setup(root: &Path) -> Result<()> {
     run_one(
         root,
         "setup: base flow",
-        "target/debug/sc flow run out/help/base.toml --run-dir out/help/base",
+        "target/debug/sc run out/help/base.toml --run-dir out/help/base",
     )?;
     Ok(())
 }
@@ -393,7 +393,7 @@ mod tests {
         assert_eq!(text, "[[step]]\n");
         assert_eq!(
             s,
-            "target/debug/sc flow run out/help/place.legalize-2.toml --print-output --run-dir \
+            "target/debug/sc run out/help/place.legalize-2.toml --print-output --run-dir \
              out/help/place.legalize-2"
         );
         examples::guard(&s).unwrap();
