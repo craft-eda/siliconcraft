@@ -45,7 +45,7 @@ use sc_equiv_model::ir::{
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
-    EQV0139,
+    EQV0139, EQV0140,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -749,6 +749,21 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     if op == "WildcardEquality" || op == "WildcardInequality" {
         return wildcard(ctx, e, ln, rn, op == "WildcardInequality", ty);
     }
+    // A zero divisor makes the whole result x (IEEE 1800-2023 11.4.3, p. 275).
+    let nonzero_divisor = matches!(op, "Divide" | "Mod")
+        && ctx
+            .const_of(rn)?
+            .is_some_and(|b| b.is_two_valued() && truth(&b) == Some(true));
+    if matches!(op, "Divide" | "Mod") && !ty.four_state && !nonzero_divisor {
+        // A two-state value has no x to hold it.
+        return Err(one(Diagnostic::new(
+            EQV0140,
+            format!(
+                "a two-state `{op}` has a divisor that is not a nonzero constant at {}",
+                where_is(e)
+            ),
+        )));
+    }
     let lt = ctx.type_of(ln)?;
     let rt = ctx.type_of(rn)?;
     let l = map_expr(ctx, ln)?;
@@ -804,6 +819,10 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         ctx.expect_width(e, l, ty.width, "the operands")?;
     }
     let out = ctx.emit(mop, &[l, r], result_width)?;
+    if nonzero_divisor && ctx.is_defined(l) && ctx.is_defined(r) {
+        // Defined operands and a divisor that is never zero: no x.
+        ctx.set_defined(out, true);
+    }
     ctx.expect_width(e, out, ty.width, "the result")
 }
 

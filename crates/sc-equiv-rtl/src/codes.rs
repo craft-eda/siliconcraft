@@ -78,6 +78,8 @@ pub const EQV0137: Code = Code::error("EQV0137");
 pub const EQV0138: Code = Code::error("EQV0138");
 /// Sizing invariant of slang violated.
 pub const EQV0139: Code = Code::error("EQV0139");
+/// Division or remainder with a two-state result and a divisor that may be zero.
+pub const EQV0140: Code = Code::error("EQV0140");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -399,5 +401,16 @@ pub const CODES: &[CodeInfo] = &[
                       from another slang, or the mapping reads the node wrongly. This is \
                       a bug or a damaged input, never a property of a legal design. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0140,
+        summary: "two-state division or remainder by a divisor that may be zero",
+        explanation: "A division or remainder has a two-state result type and a divisor \
+                      that is not a constant other than zero. IEEE 1800-2023 11.4.3 (p. \
+                      275) makes the whole result x when the second operand is zero, and \
+                      a two-state value never holds an x, so the result for a zero \
+                      divisor is not defined by the model, which would carry a gold x. \
+                      Use a constant divisor, or compute with a four-state type and \
+                      convert after guarding the divisor. Severity: error.",
     },
 ];

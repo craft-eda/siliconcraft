@@ -23,7 +23,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
-    EQV0139,
+    EQV0139, EQV0140,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
@@ -1077,4 +1077,44 @@ fn a_broken_sizing_invariant_is_eqv0139() {
     let d = h.err("o_add");
     assert!(is(d, &EQV0139), "{d:?}");
     assert!(!is(d, &EQV0101));
+}
+
+#[test]
+fn division_by_a_variable_or_zero_is_never_defined_and_by_a_constant_is() {
+    let h = run("expr_taint");
+    // slang types `/` and `%` four-state; converting the result to a two-state type is refused
+    // unless the divisor is a nonzero constant.
+    for out in ["d_var", "m_var", "d_zero", "i_var"] {
+        let d = h.err(out);
+        assert!(is(d, &EQV0114), "{out}: {d:?}");
+    }
+    expect(&h, "d_const", &[("ba", 100)], 33);
+    expect(&h, "m_const", &[("ba", 100)], 1);
+    expect(&h, "i_const", &[("ia", 0xffff_fff9)], 0xffff_fffe);
+}
+
+#[test]
+fn a_two_state_typed_division_needs_a_nonzero_constant_divisor() {
+    // slang never types a division two-state, so the type is edited: `bit [7:0]` for `/`.
+    let mut v: J = serde_json::from_slice(&augmented("expr_taint", &Aug::full())).unwrap();
+    for lhs in ["d_var", "d_const", "d_zero"] {
+        let a = assignment_of(&mut v, lhs).unwrap();
+        // The BinaryOp is under the assignment conversion.
+        let bin = if a["right"]["kind"] == "Conversion" {
+            &mut a["right"]["operand"]
+        } else {
+            &mut a["right"]
+        };
+        assert_eq!(bin["kind"], "BinaryOp");
+        bin["type"] = serde_json::json!({
+            "name": "", "kind": "PackedArrayType", "range": "[7:0]",
+            "elementType": {"name": "bit", "kind": "ScalarType", "isSigned": false}
+        });
+    }
+    let h = run_bytes("expr_taint", &serde_json::to_vec(&v).unwrap());
+    for out in ["d_var", "d_zero"] {
+        let d = h.err(out);
+        assert!(is(d, &EQV0140), "{out}: {d:?}");
+    }
+    expect(&h, "d_const", &[("ba", 100)], 33);
 }

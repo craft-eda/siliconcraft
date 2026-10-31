@@ -7,6 +7,10 @@ module expr_taint (
   input  int ii,
   input  bit [7:0] bv,
   input  logic [7:0] lv,
+  input  bit [7:0] ba,
+  input  bit [7:0] bb,
+  input  int ia,
+  input  int ib,
   input  logic [1000000001:1000000000] hb,
   output int y1, y2,
   output logic [3:0] c1, c2,
@@ -16,7 +20,9 @@ module expr_taint (
   output bit [3:0] s_pc,
   output bit s_xi,
   output logic l_bit,
-  output logic h_bit
+  output logic h_bit,
+  output bit [7:0] d_var, d_const, m_var, m_const, d_zero,
+  output int i_var, i_const
 );
   logic [7:0] w1, w2;
   logic [2:0] xi;
@@ -35,4 +41,11 @@ module expr_taint (
   assign s_xi = bv[xi];
   assign l_bit = lv[i4];
   assign h_bit = hb[i4];
+  assign d_var = ba / bb;
+  assign d_const = ba / 8'd3;
+  assign m_var = ba % bb;
+  assign m_const = ba % 8'd3;
+  assign d_zero = ba / 8'd0;
+  assign i_var = ia / ib;
+  assign i_const = ia / 3;
 endmodule
