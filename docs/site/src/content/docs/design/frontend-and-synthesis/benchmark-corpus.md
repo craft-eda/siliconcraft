@@ -48,7 +48,7 @@ Sweep `20261030T193016Z-sc-elaborate`, commit `e568dd62`, time limit 1800 s, mem
 
 ## Synthesis
 
-`cargo xtask bench corpus synth [--variant ID] [--max-size 5M] [--cpu-limit 1800] [--mem-cap GIB] [--jobs N]` takes each variant through our flow with the sky130 HD library, the `dont_use` list of `bench/reference/synth.toml` and the Slang options as knobs: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `synth.check`, `io.write_verilog`. Each step is one `sc flow run --from S --to S` that resumes from the run of the step before, under `bench corpus measure`, so every step has its wall time, CPU time and peak memory.
+`cargo xtask bench corpus synth [--variant ID] [--max-size 5M] [--cpu-limit 1800] [--mem-cap GIB] [--jobs N]` takes each variant through our flow with the sky130 HD library, the `dont_use` list of `bench/reference/synth.toml` and the Slang options as knobs: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `synth.check`, `io.write_verilog`. Each step is one `sc run --from S --to S` that resumes from the run of the step before, under `bench corpus measure`, so every step has its wall time, CPU time and peak memory.
 
 The constraint file is the `asap7/default.sdc` of the variant (the package has no other). Its `set_driving_cell` names `INVx1_ASAP7_75t_R`, which the sky130 library does not have; `io.read_sdc` accepts the name without a diagnostic and `synth.map` does not use driving cells, so the cell name and `set_load 1.0` (in the ASAP7 library unit) have no effect on the netlist.
 

@@ -4,7 +4,7 @@
 //! `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`,
 //! `io.read_sdc` (the SDC of the variant, which `synth.map` requires), `synth.map`,
 //! `synth.insert_ties`, `synth.check` and `io.write_verilog`. Each step is one
-//! `sc flow run --from S --to S` that resumes from the run of the step before, and runs under
+//! `sc run --from S --to S` that resumes from the run of the step before, and runs under
 //! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
 //! and the time limit of the variant (shared by its steps) and the memory cap kill the whole
 //! tree. The first step that fails ends the variant. Results are tracking only.
@@ -273,7 +273,7 @@ fn code_of(word: &str) -> Option<&str> {
         .then_some(word)
 }
 
-/// The first error of the output of `sc flow run`: the first line that names a diagnostic code
+/// The first error of the output of `sc run`: the first line that names a diagnostic code
 /// and the word `error`, else the last non-empty line. Returns the line and the code.
 pub(crate) fn first_error_of(log: &str) -> (Option<String>, Option<String>) {
     for l in log.lines() {
@@ -353,12 +353,11 @@ fn set_args(v: &Variant, dont_use: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The command of one step: `sc flow run flow.toml --from S --to S`, resuming from the run
+/// The command of one step: `sc run flow.toml --from S --to S`, resuming from the run
 /// of the step before.
 fn step_argv(sc: &Path, i: usize, sets: &[String]) -> Vec<String> {
     let mut a = vec![
         sc.to_string_lossy().into_owned(),
-        "flow".into(),
         "run".into(),
         "flow.toml".into(),
         "--color".into(),
