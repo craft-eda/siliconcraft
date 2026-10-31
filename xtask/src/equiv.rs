@@ -4,7 +4,7 @@
 //!   `crates/sc-equiv-rtl/data/slang-kinds.tsv`. It needs `SC_EQUIV_TOOLS` (`nix develop .#synth`).
 //!
 //! - `cert-real` runs the tests of the certificate check that need the real pinned tools
-//!   (certifaiger, `CaDiCaL`, lrat-trim). They are `#[ignore]`d in `cargo xtask ci`, which has no
+//!   (certifaiger, `CaDiCaL`, lrat-trim, and `aigsim` for the trace check). They are `#[ignore]`d in `cargo xtask ci`, which has no
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
 //!
 //! - `witness-fixtures` rewrites the model and witness files of
@@ -123,7 +123,10 @@ const CERT_REAL_ARGS: &[&str] = &[
     "--locked",
     "-p",
     "sc-app",
+    "-p",
+    "sc-equiv-aig",
     "equiv::cert_real",
+    "aigsim_real",
     "--run-ignored",
     "only",
     "--no-tests=fail",
@@ -167,6 +170,21 @@ mod tests {
         let all = tests.matches("#[test]").count();
         assert!(all >= 6, "{all} tests");
         assert_eq!(ignored, all, "every real-tool test is #[ignore]d");
+        // The trace check is compared with the pinned `aigsim` in `sc-equiv-aig`.
+        let sim = read("crates/sc-equiv-aig/tests/check_trace.rs");
+        assert!(super::CERT_REAL_ARGS.contains(&"aigsim_real"));
+        assert!(super::CERT_REAL_ARGS.contains(&"sc-equiv-aig"));
+        let named = sim
+            .split("#[test]")
+            .filter(|t| t.contains("fn aigsim_real"))
+            .collect::<Vec<_>>();
+        assert!(!named.is_empty(), "no aigsim_real test");
+        assert!(
+            named
+                .iter()
+                .all(|t| t.trim_start().starts_with("#[ignore = ")),
+            "every aigsim_real test is #[ignore]d"
+        );
     }
 
     #[test]

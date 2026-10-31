@@ -106,7 +106,7 @@ build-allow = []
 # that the crate does not have. A group crate that is not listed may have none.
 [isolated.equiv.external]
 "sc-equiv" = ["serde_json", "tempfile"]
-"sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd"]
+"sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd", "serde_json"]
 "sc-equiv-rtl" = ["serde", "serde_json"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from

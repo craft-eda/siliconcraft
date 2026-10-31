@@ -15,5 +15,8 @@ flussab.workspace = true
 flussab-aiger.workspace = true
 vcd.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

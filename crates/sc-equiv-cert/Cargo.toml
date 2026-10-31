@@ -7,7 +7,3 @@ publish.workspace = true
 
 [lints]
 workspace = true
-
-[features]
-# `fuzz_one` and fakes for the fuzz crate and other tests.
-testing = []

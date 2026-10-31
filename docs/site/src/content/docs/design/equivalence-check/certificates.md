@@ -9,17 +9,17 @@ The equivalence checker states every claim as an AIGER file that an external che
 
 The certified format is AIGER 1.9 [@aiger11]. It carries the bad-state section (`B`) and the uninitialised latch, which the miter needs. A file written here holds inputs, latches, outputs, bad-state properties and gates. It never holds a constraint, justice or fairness section, so the header has at most six fields (`M I L O A B`). A latch without an initial value is written with its own literal as the reset literal, the form of AIGER 1.9.
 
-## Reader and writer crate
+## Writer crate and readers
 
-The reader and the writer are `flussab-aiger` (0BSD, binary and ASCII, reader and writer, version 0.1.1, released September 2024, repository `jix/flussab`, the author of the SAT tools in the same field). Its buffered output type comes from `flussab` (0BSD, version 0.3.1, released November 2023, same repository; the format is stable and the crate has few users beyond this one). We checked the options before writing code:
+The writer is `flussab-aiger` (0BSD, binary and ASCII, reader and writer, version 0.1.1, released September 2024, repository `jix/flussab`, the author of the SAT tools in the same field). Its buffered output type comes from `flussab` (0BSD, version 0.3.1, released November 2023, same repository; the format is stable and the crate has few users beyond this one). We checked the options before writing code:
 
 | Option | Licence | Fit |
 |---|---|---|
-| `flussab-aiger` | 0BSD | Reads and writes both forms, AIGER 1.9 sections and symbols. Chosen. |
+| `flussab-aiger` | 0BSD | Reads and writes both forms, AIGER 1.9 sections and symbols. Chosen for the writer. |
 | `aiger` (C library of the format authors) | MIT | Not Rust; it is part of the trusted checker already, so it must not also be our oracle. |
 | own writer | n/a | Would be checked only against itself. |
 
-The tests use the `flussab-aiger` reader as the reference reader: every file the writer produces is read back in both forms and compared field by field with the expected numbering.
+The trace check does not read a model with `flussab-aiger`. It reads with `sc_aiger::read`, so the reader is independent of the library that wrote the file. The tests use the `flussab-aiger` reader as a control: every file the writer produces is read back in both forms and compared field by field with the expected numbering.
 
 ## Writer guarantees
 
@@ -31,7 +31,7 @@ The tests use the `flussab-aiger` reader as the reference reader: every file the
 
 ## Traces
 
-A trace is the AIGER witness format [@aiger11], the one the model checking competition uses. The trace check replays it with the simulator `aigsim` of the format authors; the certificate checker (certifaiger) does not read it. Our reader and `eval` follow `aigsim`: leading `c` lines are comments, an initial value that contradicts a reset value is refused, and so is text after the final dot.
+A trace is the AIGER witness format [@aiger11], the one the model checking competition uses. The certificate checker (certifaiger) does not read it; the trace check replays it itself (see below). The reader and `eval` follow the simulator `aigsim` of the format authors: leading `c` lines are comments, an initial value that contradicts a reset value is refused, and so is text after the final dot.
 
 ```text
 1
@@ -48,13 +48,13 @@ The first line is `1`, the second lists the violated bad properties, the third g
 
 ## Trace check
 
-`check_trace(model, trace, claim)` in `sc-equiv-aig` confirms a counterexample or cover trace that the search produced. The caller picks the model file: the miter `model.aig` for `Claim::Bad(i)`, the cover model `cover.aig` for `Claim::Cover(i)`; both name a bad-state property of that file. The checker reads the file with `sc_aiger::read` (ASCII or binary), reads the witness with `read_witness` and replays it with `eval`, so it shares the reader of the writer's other consumers and no reader of its own.
+`check_trace(model, trace, claim)` in `sc-equiv-aig` confirms a counterexample or cover trace that the search produced. The caller picks the model file: the miter `model.aig` for `Claim::Bad(i)`, the cover model `cover.aig` for `Claim::Cover(i)`; both name a bad-state property of that file. The checker reads the model with `sc_aiger::read` (ASCII or binary) and the witness with `read_witness`, and replays the trace with the evaluator of `sc-equiv-aig`. The reader is `sc_aiger`'s and not the writer's library, so a defect of `flussab-aiger` that writes a wrong file is not shared by the check that reads it back.
 
 - A file with a constraint, justice or fairness section is refused (`Unsupported`). A model without a bad-state section has no property: the claim gives `NoSuchProperty`, outputs are not read as bad states.
 - The property line of the trace has to name `b<i>` (`ClaimNotNamed`). A trace of another shape than the model, or with a start value that contradicts a latch reset, gives a `Shape` error; a free latch starts at the trace value. A trace without a step gives `NoSteps`.
 - The verdict is `Confirmed { step }` when the property holds in the last step, and `NotReached` when it does not. The property may hold in earlier steps too; `step` is always the last step.
-- Cost: reading is linear in the file. The graph and the replay take time linear in steps times variables, and the replay keeps one bit per variable and step.
-- The tests write models with `flussab-aiger` (the writer of this crate) and compare the check with `eval` of the graph that was written, in both forms.
+- Cost: reading is linear in the file; a model that is not in binary order is reencoded in `O(A log A)` for `A` gates. The replay takes time linear in steps times variables and keeps two rows of values (the current and the previous step), so its memory does not grow with the trace.
+- Test controls: the tests write models with `flussab-aiger` (the writer of this crate) and compare the check with `eval` of the graph that was written, in both forms. Values worked out by hand check the latch timing and the start states. A real-tool test (`aigsim_real`, run by `cargo xtask equiv cert-real`) runs the pinned `aigsim -c` on generated models and traces: `Confirmed` must be the first prefix it accepts, `NotReached` every shorter one.
 
 ## Waveforms
 

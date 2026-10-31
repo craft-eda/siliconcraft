@@ -171,8 +171,8 @@ impl Aig {
 
     /// The same circuit in binary order. Inputs and latches keep their positions. The ANDs
     /// go in a topological order, and among ANDs that are ready the one that came first
-    /// goes first (Kahn's algorithm with a min-heap on the original index). Each AND gets
-    /// its operands sorted, larger first. Symbols follow the positions. `max_var` becomes
+    /// goes first (Kahn's algorithm with a min-heap on the original index; `O(A log A)` for
+    /// `A` gates). Each AND gets its operands sorted, larger first. Symbols follow the positions. `max_var` becomes
     /// `I + L + A`.
     ///
     /// The input is assumed to be a value that [`read`](crate::read()) accepts: acyclic, every

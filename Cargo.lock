@@ -3889,6 +3889,7 @@ dependencies = [
  "flussab",
  "flussab-aiger",
  "sc-aiger",
+ "serde_json",
  "vcd",
 ]
 

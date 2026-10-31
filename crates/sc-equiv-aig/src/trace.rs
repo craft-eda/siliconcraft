@@ -12,7 +12,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use crate::aig::{Aig, Init, Lit, Node};
+use crate::aig::{Aig, AigError, Init, Lit, Node};
 
 /// A trace: the value of every latch before step 0, and the value of every input in each step.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -421,16 +421,22 @@ pub enum TraceVerdict {
     NotReached,
 }
 
+/// One diagnostic of the AIGER reader.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModelIssue {
+    /// The diagnostic code, `BIT02xx`.
+    pub code: String,
+    /// The message.
+    pub message: String,
+}
+
 /// A model or trace that cannot be checked.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TraceError {
-    /// The AIGER reader refused the model: the code and message of its first diagnostic.
-    Model {
-        /// The diagnostic code.
-        code: String,
-        /// The message.
-        message: String,
-    },
+    /// The AIGER reader refused the model: its diagnostics, the first one first.
+    Model(Vec<ModelIssue>),
+    /// The graph of an accepted model could not be built.
+    Graph(AigError),
     /// The model has a section a trace cannot judge: `constraint`, `justice` or `fairness`.
     Unsupported {
         /// The section.
@@ -460,7 +466,15 @@ pub enum TraceError {
 impl fmt::Display for TraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TraceError::Model { code, message } => write!(f, "model: {code}: {message}"),
+            TraceError::Model(issues) => {
+                f.write_str("model:")?;
+                for (k, x) in issues.iter().enumerate() {
+                    let sep = if k == 0 { " " } else { "; " };
+                    write!(f, "{sep}{}: {}", x.code, x.message)?;
+                }
+                Ok(())
+            }
+            TraceError::Graph(e) => write!(f, "model: {e}"),
             TraceError::Unsupported { section } => {
                 write!(
                     f,
@@ -520,10 +534,40 @@ fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
     for &lit in &m.bad {
         b.bad("", Lit::from_raw(lit));
     }
-    b.finish().map_err(|e| TraceError::Model {
-        code: "AigError".to_owned(),
-        message: e.to_string(),
-    })
+    b.finish().map_err(TraceError::Graph)
+}
+
+/// Whether bad property `index` of `aig` holds in the last step of `trace`. This is the
+/// evaluation of [`eval`] with two rows of values, the current step and the previous one,
+/// instead of every step.
+fn bad_in_last_step(aig: &Aig, trace: &Trace, index: usize) -> bool {
+    let num_vars = aig.num_vars();
+    let n = num_vars as usize + 1;
+    let (mut prev, mut cur) = (vec![false; n], vec![false; n]);
+    let value = |row: &[bool], l: Lit| row[l.var() as usize] ^ l.is_negated();
+    for (t, inputs) in trace.steps.iter().enumerate() {
+        for var in 1..=num_vars {
+            cur[var as usize] = match aig.node(var) {
+                Some(Node::Input(i)) => inputs.get(i).copied().unwrap_or(false),
+                Some(Node::Latch(id)) => match aig.latch(id) {
+                    None => false,
+                    Some(l) if t > 0 => value(&prev, l.next),
+                    Some(l) => match l.init {
+                        Init::Zero => false,
+                        Init::One => true,
+                        Init::Free => trace.init.get(id.index()).copied().unwrap_or(false),
+                    },
+                },
+                Some(Node::And(a, b)) => value(&cur, a) && value(&cur, b),
+                None => false,
+            };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    // After the last swap the last step is in `prev`.
+    aig.bads()
+        .get(index)
+        .is_some_and(|(_, lit)| value(&prev, *lit))
 }
 
 /// Checks that the witness text `trace` replays on the AIGER file `model` and that the claimed
@@ -533,24 +577,25 @@ fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
 /// constraint, justice or fairness section. A free latch starts at the trace value. The
 /// property line of the trace must name `b<claim>`. An earlier hit does not matter.
 ///
-/// Cost: reading is linear in the file; the graph and the replay take time linear in steps
-/// times variables, and the replay keeps one bit per variable and step (`steps * M / 8`
-/// bytes).
+/// Cost: reading is linear in the file, and the reencoding of a model that is not in binary
+/// order takes `O(A log A)` for `A` gates. The replay takes time linear in steps times
+/// variables and keeps two rows of variable values, the current step and the one before, so
+/// its memory does not grow with the number of steps.
 ///
 /// # Errors
 ///
 /// Returns an error for a model the reader refuses, a claim that names no property, and a
 /// trace that is malformed, does not fit the model or does not name the claim.
 pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
-    let m = sc_aiger::read(model, "model").map_err(|d| match d.first() {
-        Some(x) => TraceError::Model {
-            code: x.code().as_str().to_owned(),
-            message: x.message.clone(),
-        },
-        None => TraceError::Model {
-            code: String::new(),
-            message: "the reader refused the model without a diagnostic".to_owned(),
-        },
+    let m = sc_aiger::read(model, "model").map_err(|d| {
+        TraceError::Model(
+            d.iter()
+                .map(|x| ModelIssue {
+                    code: x.code().as_str().to_owned(),
+                    message: x.message.clone(),
+                })
+                .collect(),
+        )
     })?;
     for (present, section) in [
         (!m.constraints.is_empty(), "constraint"),
@@ -578,8 +623,7 @@ pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdi
     let Some(last) = trace.steps.len().checked_sub(1) else {
         return Err(TraceError::NoSteps);
     };
-    let e = eval(&aig, &trace);
-    Ok(if e.bad_at(index as usize, last) {
+    Ok(if bad_in_last_step(&aig, &trace, index as usize) {
         TraceVerdict::Confirmed { step: last }
     } else {
         TraceVerdict::NotReached

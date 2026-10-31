@@ -514,23 +514,24 @@ fn binary_gate_deltas_of_two_and_three_bytes_are_read() {
             rhs1: 0
         }]
     );
-    // 9000 inputs: the gate 18002 = 2 & 0 has the delta 18000 = 0x4650, coded 0xd0 0x8c 0x01.
-    // A comment pads the file past the limit of implicit inputs (BIT0213).
-    let mut f = b"aig 9001 9000 0 0 1\n".to_vec();
-    f.extend([0xd0, 0x8c, 0x01, 0x02]);
-    f.extend(b"c\n");
-    f.extend(vec![b'x'; 1100]);
-    f.push(b'\n');
+    // The delta 16384 = 1 << 14 is the smallest of three bytes: `80 80 01`, with a middle byte
+    // of zero payload. A chain of 8192 gates `x & x` (delta 2, delta 0) comes first, so that
+    // the last gate 16388 = 4 & 2 has a lower operand 16384 below it.
+    let mut f = b"aig 8194 1 0 0 8193\n".to_vec();
+    for _ in 0..8192 {
+        f.extend([0x02, 0x00]);
+    }
+    f.extend([0x80, 0x80, 0x01, 0x02]);
     let a = read(&f, "t.aig").unwrap();
+    assert_eq!(a.ands.len(), 8193);
     assert_eq!(
-        a.ands,
-        [AigAnd {
-            lhs: 18_002,
-            rhs0: 2,
-            rhs1: 0
-        }]
+        a.ands[8192],
+        AigAnd {
+            lhs: 16_388,
+            rhs0: 4,
+            rhs1: 2
+        }
     );
-    assert_eq!(a.inputs.len(), 9000);
 }
 
 #[test]

@@ -3076,7 +3076,7 @@ mod tests {
     fn exact_externals() -> Vec<(String, Vec<String>)> {
         vec![
             one("sc-equiv", &["serde_json", "tempfile"]),
-            one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd"]),
+            one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd", "serde_json"]),
             one("sc-equiv-rtl", &["serde", "serde_json"]),
         ]
     }
@@ -3112,7 +3112,7 @@ mod tests {
         }
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
-        assert_eq!(v.len(), 7, "{v:?}");
+        assert_eq!(v.len(), 8, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"

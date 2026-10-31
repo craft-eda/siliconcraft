@@ -219,8 +219,18 @@ fn malformed_input_gives_exact_errors() {
         check_trace(m, "1\nb0\n0\n.\n", Claim::Bad(0)),
         Err(TraceError::NoSteps)
     );
-    match check_trace(b"not an aiger file", "", Claim::Bad(0)) {
-        Err(TraceError::Model { code, .. }) => assert!(code.starts_with("BIT02"), "{code}"),
+    match check_trace(b"aaa 0 0 0 0 0\n", "", Claim::Bad(0)) {
+        Err(e @ TraceError::Model(_)) => {
+            let TraceError::Model(issues) = &e else {
+                unreachable!()
+            };
+            assert_eq!(issues.len(), 1, "{e}");
+            assert_eq!(issues[0].code, "BIT0201");
+            assert_eq!(
+                issues[0].message,
+                "the file does not start with `aag` or `aig`"
+            );
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -325,4 +335,201 @@ fn check_agrees_with_eval_of_the_written_graph() {
         }
     }
     assert!(hit > 50 && miss > 50, "hit {hit}, miss {miss}");
+}
+
+/// A shift register of `depth` latches fed by one input, with the last latch as the bad
+/// state: the bad state holds in step `t` when the input of step `t - depth` was 1.
+fn shift(depth: usize, init: Init) -> Aig {
+    let mut b = Aig::builder();
+    let input = b.input("i");
+    let ids: Vec<_> = (0..depth).map(|k| b.latch(format!("l{k}"), init)).collect();
+    let mut from = input;
+    for &id in &ids {
+        b.set_next(id, from);
+        from = b.latch_lit(id);
+    }
+    b.bad("end", from);
+    b.finish().unwrap()
+}
+
+/// A witness with the given latch values and one input value per step.
+fn shift_trace(init: &str, inputs: &str) -> String {
+    let mut s = format!("1\nb0\n{init}\n");
+    for c in inputs.chars() {
+        s.push(c);
+        s.push('\n');
+    }
+    s + ".\n"
+}
+
+/// Values worked out by hand, not by the evaluator: a latch holds the input of the step
+/// before, so the end of a register of depth `d` holds in step `t` exactly when the input of
+/// step `t - d` is 1 (a register that starts at 0 holds nothing before).
+#[test]
+fn a_latch_shows_the_input_of_the_step_before() {
+    for form in [Form::Ascii, Form::Binary] {
+        for (depth, inputs, hits) in [
+            (1, "100", vec![1]),
+            (1, "011", vec![2]),
+            (2, "100", vec![2]),
+            (2, "1010", vec![2]),
+            (3, "1000", vec![3]),
+            (3, "0100", vec![]),
+        ] {
+            let m = bytes(&shift(depth, Init::Zero), form);
+            let zeros = "0".repeat(depth);
+            // Every prefix of the trace ends in one step: step `len - 1` is a hit exactly
+            // when it is in `hits`.
+            for len in 1..=inputs.len() {
+                let prefix = shift_trace(&zeros, &inputs[..len]);
+                let want = if hits.contains(&(len - 1)) {
+                    TraceVerdict::Confirmed { step: len - 1 }
+                } else {
+                    TraceVerdict::NotReached
+                };
+                assert_eq!(
+                    check_trace(&m, &prefix, Claim::Bad(0)),
+                    Ok(want),
+                    "{form:?} depth {depth} inputs {inputs} prefix {len}"
+                );
+            }
+        }
+    }
+}
+
+/// A free latch starts at the value of the trace; a latch with a reset value starts at the
+/// reset value, and a trace that says otherwise is refused.
+#[test]
+fn the_start_state_of_a_latch_comes_from_the_reset() {
+    for form in [Form::Ascii, Form::Binary] {
+        let free = bytes(&shift(1, Init::Free), form);
+        assert_eq!(
+            check_trace(&free, &shift_trace("1", "0"), Claim::Bad(0)),
+            Ok(TraceVerdict::Confirmed { step: 0 })
+        );
+        assert_eq!(
+            check_trace(&free, &shift_trace("0", "0"), Claim::Bad(0)),
+            Ok(TraceVerdict::NotReached)
+        );
+        let one = bytes(&shift(1, Init::One), form);
+        assert_eq!(
+            check_trace(&one, &shift_trace("1", "0"), Claim::Bad(0)),
+            Ok(TraceVerdict::Confirmed { step: 0 })
+        );
+        assert_eq!(
+            check_trace(&one, &shift_trace("0", "0"), Claim::Bad(0)),
+            Err(TraceError::Shape(ShapeError::InitContradictsReset {
+                latch: 0,
+                reset: true
+            }))
+        );
+        let zero = bytes(&shift(1, Init::Zero), form);
+        assert_eq!(
+            check_trace(&zero, &shift_trace("1", "0"), Claim::Bad(0)),
+            Err(TraceError::Shape(ShapeError::InitContradictsReset {
+                latch: 0,
+                reset: false
+            }))
+        );
+    }
+}
+
+/// The path of the pinned `aigsim`: next to the `check` script of the certifaiger package in
+/// the tool manifest `SC_EQUIV_TOOLS`, where the package links its tools.
+fn pinned_aigsim() -> std::path::PathBuf {
+    let manifest = std::env::var("SC_EQUIV_TOOLS")
+        .unwrap_or_else(|_| panic!("SC_EQUIV_TOOLS is not set: run under `nix develop .#synth`"));
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let check = json["tools"]["certifaiger"]["path"]
+        .as_str()
+        .expect("the manifest lists no certifaiger");
+    let aigsim = std::path::Path::new(check).parent().unwrap().join("aigsim");
+    assert!(aigsim.is_file(), "no aigsim at {}", aigsim.display());
+    aigsim
+}
+
+/// Whether `aigsim -c` accepts the witness `wit` for the model `model`: the named bad-state
+/// property holds in some step of the trace (exit code 0), or not (exit code 1).
+fn aigsim_accepts(
+    aigsim: &std::path::Path,
+    model: &std::path::Path,
+    wit: &std::path::Path,
+) -> bool {
+    let out = std::process::Command::new(aigsim)
+        .arg("-c")
+        .arg(model)
+        .arg(wit)
+        .output()
+        .unwrap();
+    match out.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        other => panic!(
+            "aigsim exit {other:?}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    }
+}
+
+/// The control the format authors' simulator gives. `aigsim -c` accepts a witness when its
+/// property holds in some step, so the first hit is the shortest prefix it accepts. On random
+/// models and traces `check_trace` must say `Confirmed` on exactly that prefix and
+/// `NotReached` on every shorter one.
+#[test]
+#[ignore = "needs the pinned aigsim of nix develop .#synth"]
+fn aigsim_real_agrees_with_check_trace_on_the_first_hit() {
+    let aigsim = pinned_aigsim();
+    let dir = std::env::temp_dir().join(format!("sc-aigsim-real-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut hit, mut miss) = (0, 0);
+    for _ in 0..100 {
+        let aig = random_aig(&mut r);
+        let t = random_trace(&mut r, &aig);
+        for form in [Form::Ascii, Form::Binary] {
+            let model = dir.join(match form {
+                Form::Ascii => "m.aag",
+                Form::Binary => "m.aig",
+            });
+            let m = bytes(&aig, form);
+            std::fs::write(&model, &m).unwrap();
+            let wit = dir.join("w.txt");
+            for index in 0..aig.bads().len() {
+                let claim = Claim::Bad(u32::try_from(index).unwrap());
+                let prefix = |len: usize| Trace {
+                    init: t.init.clone(),
+                    steps: t.steps[..len].to_vec(),
+                };
+                let mut first = None;
+                for len in 1..=t.steps.len() {
+                    let text = witness(&prefix(len), &format!("b{index}"));
+                    std::fs::write(&wit, &text).unwrap();
+                    if aigsim_accepts(&aigsim, &model, &wit) {
+                        first = Some(len - 1);
+                        break;
+                    }
+                    assert_eq!(
+                        check_trace(&m, &text, claim),
+                        Ok(TraceVerdict::NotReached),
+                        "{form:?} prefix {len} of {:?}",
+                        witness(&t, &format!("b{index}"))
+                    );
+                    miss += 1;
+                }
+                if let Some(step) = first {
+                    let text = witness(&prefix(step + 1), &format!("b{index}"));
+                    assert_eq!(
+                        check_trace(&m, &text, claim),
+                        Ok(TraceVerdict::Confirmed { step }),
+                        "{form:?} {text:?}"
+                    );
+                    hit += 1;
+                }
+            }
+        }
+    }
+    assert!(hit > 50 && miss > 50, "hit {hit}, miss {miss}");
+    std::fs::remove_dir_all(&dir).ok();
 }

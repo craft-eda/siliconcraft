@@ -12,5 +12,4 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 ## Tests
 
 - `nix develop -c cargo nextest run -p sc-equiv-cert`
-- Feature `testing` holds `fuzz_one` and fakes.
 - Design pages: `design/equivalence-check/index.md`.
