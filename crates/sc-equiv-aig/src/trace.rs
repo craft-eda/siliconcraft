@@ -388,6 +388,204 @@ pub fn eval(aig: &Aig, trace: &Trace) -> Evaluation {
     e
 }
 
+/// What a trace is claimed to show. The caller picks the model file: the miter `model.aig` for
+/// a counterexample (`Bad`), the cover model `cover.aig` for a cover trace (`Cover`). Both
+/// name a bad-state property of that file by its index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Claim {
+    /// A counterexample: bad-state property `i` of the file holds in the last step.
+    Bad(u32),
+    /// A cover trace: bad-state property `i` of the file (the cover target) holds in the last
+    /// step.
+    Cover(u32),
+}
+
+impl Claim {
+    fn index(self) -> u32 {
+        match self {
+            Claim::Bad(i) | Claim::Cover(i) => i,
+        }
+    }
+}
+
+/// The result of a trace check that ran to the end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TraceVerdict {
+    /// The claimed property holds in the last step of the trace. It may hold in earlier steps
+    /// too; `step` is always the last one.
+    Confirmed {
+        /// The last step, counted from 0.
+        step: usize,
+    },
+    /// The claimed property does not hold in the last step.
+    NotReached,
+}
+
+/// A model or trace that cannot be checked.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TraceError {
+    /// The AIGER reader refused the model: the code and message of its first diagnostic.
+    Model {
+        /// The diagnostic code.
+        code: String,
+        /// The message.
+        message: String,
+    },
+    /// The model has a section a trace cannot judge: `constraint`, `justice` or `fairness`.
+    Unsupported {
+        /// The section.
+        section: &'static str,
+    },
+    /// The claim names a bad-state property the model does not have (a model without a
+    /// bad-state section has none).
+    NoSuchProperty {
+        /// The index claimed.
+        index: u32,
+        /// The number of bad-state properties.
+        count: usize,
+    },
+    /// The trace is malformed.
+    Witness(TraceFormatError),
+    /// The trace does not fit the model.
+    Shape(ShapeError),
+    /// The property line of the trace does not name `b<index>`.
+    ClaimNotNamed {
+        /// The index claimed.
+        index: u32,
+    },
+    /// The trace has no step.
+    NoSteps,
+}
+
+impl fmt::Display for TraceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TraceError::Model { code, message } => write!(f, "model: {code}: {message}"),
+            TraceError::Unsupported { section } => {
+                write!(
+                    f,
+                    "the model has a {section} section, a trace check refuses it"
+                )
+            }
+            TraceError::NoSuchProperty { index, count } => {
+                write!(
+                    f,
+                    "the model has {count} bad-state properties, the claim is {index}"
+                )
+            }
+            TraceError::Witness(e) => write!(f, "trace: {e}"),
+            TraceError::Shape(e) => write!(f, "trace: {e}"),
+            TraceError::ClaimNotNamed { index } => {
+                write!(f, "the property line of the trace does not name b{index}")
+            }
+            TraceError::NoSteps => write!(f, "the trace has no step"),
+        }
+    }
+}
+
+impl std::error::Error for TraceError {}
+
+/// The graph of an AIGER model, for [`eval`]. The model is put in binary order first (inputs,
+/// latches, gates in dependency order), so a variable keeps its number in the graph.
+fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
+    let reencoded;
+    let m = if m.is_binary_order() {
+        m
+    } else {
+        reencoded = m.reencode();
+        &reencoded
+    };
+    let mut b = Aig::builder();
+    for _ in &m.inputs {
+        b.input("");
+    }
+    let ids: Vec<_> = m
+        .latches
+        .iter()
+        .map(|l| {
+            let init = match l.reset {
+                sc_aiger::Reset::Zero => Init::Zero,
+                sc_aiger::Reset::One => Init::One,
+                sc_aiger::Reset::Uninit => Init::Free,
+            };
+            b.latch("", init)
+        })
+        .collect();
+    for g in &m.ands {
+        b.and(Lit::from_raw(g.rhs0), Lit::from_raw(g.rhs1));
+    }
+    for (id, l) in ids.into_iter().zip(&m.latches) {
+        b.set_next(id, Lit::from_raw(l.next));
+    }
+    for &lit in &m.bad {
+        b.bad("", Lit::from_raw(lit));
+    }
+    b.finish().map_err(|e| TraceError::Model {
+        code: "AigError".to_owned(),
+        message: e.to_string(),
+    })
+}
+
+/// Checks that the witness text `trace` replays on the AIGER file `model` and that the claimed
+/// bad-state property holds in the last step.
+///
+/// The model is read by `sc_aiger::read` (ASCII or binary) and refused when it has a
+/// constraint, justice or fairness section. A free latch starts at the trace value. The
+/// property line of the trace must name `b<claim>`. An earlier hit does not matter.
+///
+/// Cost: reading is linear in the file; the graph and the replay take time linear in steps
+/// times variables, and the replay keeps one bit per variable and step (`steps * M / 8`
+/// bytes).
+///
+/// # Errors
+///
+/// Returns an error for a model the reader refuses, a claim that names no property, and a
+/// trace that is malformed, does not fit the model or does not name the claim.
+pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
+    let m = sc_aiger::read(model, "model").map_err(|d| match d.first() {
+        Some(x) => TraceError::Model {
+            code: x.code().as_str().to_owned(),
+            message: x.message.clone(),
+        },
+        None => TraceError::Model {
+            code: String::new(),
+            message: "the reader refused the model without a diagnostic".to_owned(),
+        },
+    })?;
+    for (present, section) in [
+        (!m.constraints.is_empty(), "constraint"),
+        (!m.justice.is_empty(), "justice"),
+        (!m.fairness.is_empty(), "fairness"),
+    ] {
+        if present {
+            return Err(TraceError::Unsupported { section });
+        }
+    }
+    let index = claim.index();
+    if usize::try_from(index).map_or(true, |i| i >= m.bad.len()) {
+        return Err(TraceError::NoSuchProperty {
+            index,
+            count: m.bad.len(),
+        });
+    }
+    let aig = graph_of(&m)?;
+    drop(m);
+    let (named, trace) = read_witness(trace).map_err(TraceError::Witness)?;
+    if !named.iter().any(|&b| u32::try_from(b) == Ok(index)) {
+        return Err(TraceError::ClaimNotNamed { index });
+    }
+    trace.check_shape(&aig).map_err(TraceError::Shape)?;
+    let Some(last) = trace.steps.len().checked_sub(1) else {
+        return Err(TraceError::NoSteps);
+    };
+    let e = eval(&aig, &trace);
+    Ok(if e.bad_at(index as usize, last) {
+        TraceVerdict::Confirmed { step: last }
+    } else {
+        TraceVerdict::NotReached
+    })
+}
+
 /// Reads `data` as a witness and checks that writing the result and reading it again gives the
 /// same witness. For the fuzz targets: it never panics on any bytes.
 ///

@@ -10,7 +10,10 @@ pub mod write;
 pub use aig::{Aig, AigBuilder, AigError, Init, LatchId, Lit};
 pub use names::{NameTable, RailMap, Side};
 
-pub use trace::{Evaluation, ShapeError, Trace, TraceFormatError, eval, read_trace, write_trace};
+pub use trace::{
+    Claim, Evaluation, ShapeError, Trace, TraceError, TraceFormatError, TraceVerdict, check_trace,
+    eval, read_trace, write_trace,
+};
 pub use vcd::write_vcd;
 pub use write::{Form, write};
 

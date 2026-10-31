@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. The certificate stage: the driver of the pinned certificate checker and the own minimal AIGER reader and trace check. It raises no codes.
+Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of the pinned certificate checker. It raises no codes.
 
 ## Dependency rule
 

@@ -3888,6 +3888,7 @@ version = "0.0.0"
 dependencies = [
  "flussab",
  "flussab-aiger",
+ "sc-aiger",
  "vcd",
 ]
 

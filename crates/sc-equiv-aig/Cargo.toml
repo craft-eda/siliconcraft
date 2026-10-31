@@ -10,6 +10,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+sc-aiger = { path = "../sc-aiger" }
 flussab.workspace = true
 flussab-aiger.workspace = true
 vcd.workspace = true

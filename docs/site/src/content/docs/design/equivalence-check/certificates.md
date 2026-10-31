@@ -46,6 +46,16 @@ The first line is `1`, the second lists the violated bad properties, the third g
 
 `eval` runs a graph on a trace. A latch with a reset value starts at it; a free latch takes the trace value. `check_shape` refuses an initial value that contradicts a reset value. The result holds the value of every variable in every step as one bit each, so a bad property, an output or a word of the miter can be read at any step. `Trace::check_shape` refuses a trace with a wrong number of values before the run.
 
+## Trace check
+
+`check_trace(model, trace, claim)` in `sc-equiv-aig` confirms a counterexample or cover trace that the search produced. The caller picks the model file: the miter `model.aig` for `Claim::Bad(i)`, the cover model `cover.aig` for `Claim::Cover(i)`; both name a bad-state property of that file. The checker reads the file with `sc_aiger::read` (ASCII or binary), reads the witness with `read_witness` and replays it with `eval`, so it shares the reader of the writer's other consumers and no reader of its own.
+
+- A file with a constraint, justice or fairness section is refused (`Unsupported`). A model without a bad-state section has no property: the claim gives `NoSuchProperty`, outputs are not read as bad states.
+- The property line of the trace has to name `b<i>` (`ClaimNotNamed`). A trace of another shape than the model, or with a start value that contradicts a latch reset, gives a `Shape` error; a free latch starts at the trace value. A trace without a step gives `NoSteps`.
+- The verdict is `Confirmed { step }` when the property holds in the last step, and `NotReached` when it does not. The property may hold in earlier steps too; `step` is always the last step.
+- Cost: reading is linear in the file. The graph and the replay take time linear in steps times variables, and the replay keeps one bit per variable and step.
+- The tests write models with `flussab-aiger` (the writer of this crate) and compare the check with `eval` of the graph that was written, in both forms.
+
 ## Waveforms
 
 `write_vcd` writes the values of named signals (lists of literals, least significant bit first) as VCD, one time unit for each step. The writer is the `vcd` crate (MIT, no dependencies, version 0.7.0, last release July 2023, repository `kevinmehall/rust-vcd`, about 300 thousand downloads; the VCD format does not change, so a quiet repository is no risk). We keep it over an own writer because it handles the identifier codes and the header commands, and it adds nothing we do not ask for: no date, so the output is a function of the evaluation and the signal list. After time 0 only the changes are written. A literal that is not in the graph is refused with `InvalidInput`.

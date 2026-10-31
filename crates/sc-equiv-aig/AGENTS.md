@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. The and-inverter graph: the builder (`aig.rs`), the name tables the miter fills and the search reads (`names.rs`), the AIGER writer, the trace evaluation and the waveform output. It raises no codes: it returns typed results that `sc-equiv` maps to codes.
+Layer 3, see `xtask/layers.toml`. The and-inverter graph: the builder (`aig.rs`), the name tables the miter fills and the search reads (`names.rs`), the AIGER writer, the trace evaluation and check (`check_trace`, which reads the model with `sc_aiger::read`) and the waveform output. It raises no codes: it returns typed results that `sc-equiv` maps to codes.
 
 ## Dependency rule
 

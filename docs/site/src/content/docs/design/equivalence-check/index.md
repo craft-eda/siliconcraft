@@ -10,13 +10,13 @@ The equivalence checker is a set of crates named `sc-equiv*`. It decides whether
 | Crate | Holds today |
 |---|---|
 | [sc-equiv](/crates/sc-equiv/) | The run API stubs (budgets, `Runner`, verdict, outputs) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
-| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader and evaluation, and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
+| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader, evaluation and check (through `sc_aiger::read`), and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
 | [sc-equiv-rtl](/crates/sc-equiv-rtl/) | The reader of the slang AST JSON, stubs for the mapping modules; the construct table. |
 | [sc-equiv-word](/crates/sc-equiv-word/) | The mapping of the Word IR onto the model. |
 | [sc-equiv-model](/crates/sc-equiv-model/) | The model IR, the x rules, bit-blasting, the sequential encoding, the miter and the cover model; stubs for the cell models. |
 | [sc-equiv-net](/crates/sc-equiv-net/) | The mapping of a gate-level Verilog netlist onto the model ([netlist mapping](/design/equivalence-check/netlist/)). |
 | [sc-equiv-search](/crates/sc-equiv-search/) | The untrusted search: Tseitin encoding, simulation candidates, name pairs, bounded model checking for traces and the x rate ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
-| [sc-equiv-cert](/crates/sc-equiv-cert/) | Stubs for the certificate checker driver and the trace check. |
+| [sc-equiv-cert](/crates/sc-equiv-cert/) | Stubs for the certificate checker driver. |
 
 The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299, `sc-equiv-model` EQV 0300 to EQV 0399 and `sc-equiv-net` EQV 0400 to EQV 0499. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the five tables.
 
