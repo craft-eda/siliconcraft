@@ -50,6 +50,22 @@ impl Default for Job {
 }
 
 impl Job {
+    /// Total requested backing retained by one root Job: its Inner Arc and the
+    /// cancellation Arc. Cloning adds no allocation. Children share cancellation.
+    /// This is a source-pinned layout bound, not allocator overhead or process RSS.
+    #[must_use]
+    pub fn retained_bytes() -> Option<usize> {
+        fn arc<T>() -> Option<usize> {
+            std::alloc::Layout::new::<[usize; 2]>()
+                .extend(std::alloc::Layout::new::<T>())
+                .ok()
+                .map(|(layout, _)| layout.pad_to_align().size())
+        }
+        if !sc_db::accounting::supported_layout() {
+            return None;
+        }
+        arc::<Inner>()?.checked_add(arc::<AtomicBool>()?)
+    }
     /// A new job with an optional budget in work units.
     #[must_use]
     pub fn new(budget: Option<u64>) -> Self {
@@ -186,6 +202,31 @@ pub fn guard<T>(f: impl FnOnce() -> Result<T, Diagnostic>) -> Result<T, Diagnost
 mod tests {
     use super::*;
     use sc_api::diag::Diagnostic;
+
+    #[test]
+    fn observation_job_retained_layout_covers_both_arc_allocations() {
+        let arc_inner = std::alloc::Layout::new::<[usize; 2]>()
+            .extend(std::alloc::Layout::new::<Inner>())
+            .unwrap()
+            .0
+            .pad_to_align()
+            .size();
+        let arc_cancel = std::alloc::Layout::new::<[usize; 2]>()
+            .extend(std::alloc::Layout::new::<AtomicBool>())
+            .unwrap()
+            .0
+            .pad_to_align()
+            .size();
+        assert_eq!(Job::retained_bytes(), Some(arc_inner + arc_cancel));
+        let job = Job::default();
+        let child = job.child(None);
+        assert!(Arc::ptr_eq(&job.0.cancelled, &child.0.cancelled));
+        assert_eq!(std::mem::size_of_val(&*job.0), std::mem::size_of::<Inner>());
+        assert_eq!(
+            std::mem::size_of_val(&*job.0.cancelled),
+            std::mem::size_of::<AtomicBool>()
+        );
+    }
 
     #[test]
     fn mixed_charge_apis_share_one_atomic_counter_under_contention() {

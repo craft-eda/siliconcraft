@@ -142,6 +142,7 @@ struct Task {
 }
 #[derive(Debug)]
 enum Query {
+    Observations(sc_view::observation::ObservationsQuery),
     Tile(request::TileQuery),
     Properties(request::PropertiesQuery),
     Hierarchy(request::HierarchyQuery),
@@ -150,16 +151,35 @@ enum Query {
     Timing(request::TimingQuery),
 }
 impl Query {
-    fn lease(&self) -> (LeaseId, ViewKey) {
-        match self {
+    fn lease(&self) -> Option<(LeaseId, ViewKey)> {
+        Some(match self {
+            Self::Observations(_) => return None,
             Self::Tile(q) => (q.lease, q.key),
             Self::Properties(q) => (q.lease, q.key),
             Self::Hierarchy(q) => (q.lease, q.key),
             Self::Search(q) => (q.lease, q.key),
             Self::Net(q) => (q.lease, q.key),
             Self::Timing(q) => (q.lease, q.key),
-        }
+        })
     }
+}
+fn observation_reader(
+    s: &Shared,
+    query: &Query,
+) -> Result<super::telemetry::TelemetryReader, ViewError> {
+    let Query::Observations(query) = query else {
+        return Err(error(ErrorKind::Internal, "observation query invariant"));
+    };
+    if query.session != s.session {
+        return Err(error(
+            ErrorKind::InvalidRequest,
+            "observation session mismatch",
+        ));
+    }
+    s.writer
+        .as_ref()
+        .and_then(crate::command_session::WriterHandle::observations)
+        .ok_or_else(|| error(ErrorKind::Unavailable, "observations are unavailable"))
 }
 struct State {
     clients: Vec<Arc<Client>>,
@@ -993,7 +1013,7 @@ fn dispatch(
                 return Err(error(ErrorKind::Unavailable, "method is unavailable"));
             }
             "tile_query" | "properties_query" | "hierarchy_query" | "search_query"
-            | "net_query" | "timing_query" => return Ok(false),
+            | "net_query" | "timing_query" | "observations_query" => return Ok(false),
             _ => return Err(error(ErrorKind::MethodNotFound, "unknown method")),
         }
         Ok(true)
@@ -1010,6 +1030,7 @@ fn dispatch(
             "hierarchy_query" => Query::Hierarchy(params(request, s)?),
             "search_query" => Query::Search(params(request, s)?),
             "timing_query" => Query::Timing(params(request, s)?),
+            "observations_query" => Query::Observations(params(request, s)?),
             _ => Query::Net(params(request, s)?),
         })
     })();
@@ -1017,8 +1038,12 @@ fn dispatch(
         Ok(query) => query,
         Err(e) => return respond_error(s, c, id, e),
     };
-    let (lease, key) = query.lease();
-    if let Err(e) = owned(c, lease, key).and_then(|()| s.catalog.get(lease, key).map(|_| ())) {
+    let validation = if let Some((lease, key)) = query.lease() {
+        owned(c, lease, key).and_then(|()| s.catalog.get(lease, key).map(|_| ()))
+    } else {
+        observation_reader(s, &query).map(|_| ())
+    };
+    if let Err(e) = validation {
         return respond_error(s, c, id, e);
     }
     if queue.len() as u64 >= s.limits.query_queue {
@@ -1091,8 +1116,12 @@ fn prepare_query(s: &Shared, task: &Task) -> Option<Job> {
         return None;
     }
     let job = active.job.clone();
-    let (lease, key) = task.query.lease();
-    if let Err(e) = owned(&c, lease, key).and_then(|()| s.catalog.get(lease, key).map(|_| ())) {
+    let validation = if let Some((lease, key)) = task.query.lease() {
+        owned(&c, lease, key).and_then(|()| s.catalog.get(lease, key).map(|_| ()))
+    } else {
+        observation_reader(s, &task.query).map(|_| ())
+    };
+    if let Err(e) = validation {
         if respond_error(s, &mut c, task.id, e).is_err() {
             c.closed = true;
         }
@@ -1102,6 +1131,21 @@ fn prepare_query(s: &Shared, task: &Task) -> Option<Job> {
 }
 fn run_query(s: &Shared, task: &Task, job: &Job) {
     let output = (|| match &task.query {
+        Query::Observations(q) => {
+            let reader = observation_reader(s, &task.query)?;
+            let mut data = reader.query(q, &s.limits, job)?;
+            complete(s, task, |c| {
+                loop {
+                    match wire::success(s, c, task.id, &data, Some(job)) {
+                        Err(e)
+                            if e.kind == ErrorKind::ResourceExhausted
+                                && e.message == "encoded response exceeds byte limit"
+                                && data.shorten() => {}
+                        result => break result,
+                    }
+                }
+            })
+        }
         Query::Properties(q) => {
             let data = super::properties::query(&s.catalog, q, &s.limits, job)?;
             encode_query(s, task, job, &*data)

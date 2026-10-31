@@ -63,6 +63,7 @@ pub enum ViewReply {
     Cancelled(ReplyHandle<bool>),
     Command(ReplyHandle<RawCommandResponse>),
     Status(ReplyHandle<crate::response::SessionStatus>),
+    Observations(ReplyHandle<crate::observation::RawObservationPage>),
     RegistryList(ReplyHandle<crate::response::RegistryListResponse>),
     RegistryDescription(ReplyHandle<crate::response::RawRegistryDescription>),
     CommandCancelled(ReplyHandle<crate::response::CancelCommandResponse>),
@@ -83,6 +84,7 @@ impl ViewReply {
             Self::Unit(_)
             | Self::Cancelled(_)
             | Self::RegistryList(_)
+            | Self::Observations(_)
             | Self::RegistryDescription(_)
             | Self::CommandCancelled(_) => None,
         }
@@ -100,6 +102,7 @@ impl ViewReply {
             Self::Cancelled(v) => v.stamp(),
             Self::Command(v) => v.stamp(),
             Self::Status(v) => v.stamp(),
+            Self::Observations(v) => v.stamp(),
             Self::RegistryList(v) => v.stamp(),
             Self::RegistryDescription(v) => v.stamp(),
             Self::CommandCancelled(v) => v.stamp(),
@@ -1859,7 +1862,11 @@ mod tests {
         assert!(error.message.contains("cache_bytes"));
     }
     #[test]
-    fn begin_view_preserves_session_families_and_terminal_command_delivery() {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one display transition compares the independent request families on the same client"
+    )]
+    fn observation_session_scope_preserves_other_families_on_display_change() {
         let (mut client, tx) = fixture(Limits::default());
         let requests = [
             Request::SessionStatus(crate::request::SessionStatus {}),
@@ -1880,6 +1887,11 @@ mod tests {
                 registry_id: "db.stats".into(),
                 params: serde_json::json!({}),
                 knob_overrides: BTreeMap::default(),
+            }),
+            Request::ObservationsQuery(crate::observation::ObservationsQuery {
+                session: key().session,
+                after: 0,
+                limit: 1,
             }),
         ];
         let ids: Vec<_> = requests
@@ -1922,6 +1934,25 @@ mod tests {
                         bytes,
                         0..len,
                         Some(key().session),
+                    )
+                    .unwrap(),
+                    credit,
+                    stamp,
+                ))
+            } else if index == 5 {
+                let bytes=serde_json::to_vec(&serde_json::json!({"session":key().session,"after":0,"through":0,"first_sequence":1,"last_sequence":0,"dropped_before":0,"stream_state":"live",
+                    "current":{"attempt":null,"step":null,"step_truncated":false,"state":"idle","progress":{"done":0,"total":0},"key":key(),"readiness":"ready","publication":"queued"},"records":[],"more":false})).unwrap();
+                let len = bytes.len();
+                ViewReply::Observations(ReplyHandle::new(
+                    crate::observation::RawObservationPage::from_frame(
+                        bytes,
+                        0..len,
+                        crate::observation::ObservationsQuery {
+                            session: key().session,
+                            after: 0,
+                            limit: 1,
+                        },
+                        &client.limits,
                     )
                     .unwrap(),
                     credit,

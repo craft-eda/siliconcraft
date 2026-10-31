@@ -204,7 +204,7 @@ fn client_rejects_hello_version_capability_and_limit_shape_mismatches() {
         let (kind, detail) = match case {
             "version" => {
                 bad["version"]["minor"] = json!(0);
-                (ErrorKind::IncompatibleProtocol, "expected 1.2")
+                (ErrorKind::IncompatibleProtocol, "expected 1.3")
             }
             "positive_analysis" => {
                 bad["timing"][case] = json!(true);

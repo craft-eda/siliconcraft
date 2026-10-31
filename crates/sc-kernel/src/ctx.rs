@@ -60,6 +60,8 @@ pub struct Env {
     pub workers: Option<Arc<dyn Any + Send + Sync>>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
+    /// The optional unique, pre-admitted observation producer.
+    pub observations: Option<Box<dyn crate::observe::ObservationSink>>,
 }
 
 impl Env {
@@ -74,7 +76,25 @@ impl Env {
 
     /// Records a diagnostic that belongs to no task.
     pub fn emit(&mut self, d: Diagnostic) {
-        self.events.diag(None, d);
+        let mut code = [0u8; 8];
+        let source = d.code().as_str();
+        let len = source.len();
+        if len > code.len() {
+            self.events.diag(None, d);
+            return;
+        }
+        code[..len].copy_from_slice(source.as_bytes());
+        let declared = d.severity();
+        let token = self.events.diag_with_token(None, d);
+        if let Some(sink) = &mut self.observations {
+            let _ = sink.try_offer(crate::observe::ObservationRef::DiagnosticPreview(
+                crate::observe::DiagnosticPreview {
+                    token,
+                    code: std::str::from_utf8(&code[..len]).unwrap_or(""),
+                    declared,
+                },
+            ));
+        }
     }
 
     /// Picks the backend for `kernel` from the knob `kernel.backend.<kernel>`, emits the
@@ -114,6 +134,18 @@ mod tests {
     #[test]
     fn ctx_is_send() {
         assert_send::<Ctx>();
+    }
+
+    #[test]
+    fn observation_env_stays_send_sync() {
+        fn assert_both<T: Send + Sync>() {}
+        assert_both::<Env>();
+        let env = Env::default();
+        let _: &Option<Box<dyn crate::observe::ObservationSink>> = &env.observations;
+        let result = crate::try_map(&[0u64, 1], |_, key| {
+            Ok::<_, Diagnostic>(env.rng(TaskKey(*key)).next_u64())
+        });
+        assert!(result.is_ok());
     }
 
     #[test]

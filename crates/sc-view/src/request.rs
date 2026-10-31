@@ -1,5 +1,6 @@
 //! Typed workstation requests. Registry payload validation belongs downstream.
 
+pub use crate::observation::ObservationsQuery;
 use crate::{
     LeaseId, ObjectId, RequestId, Validate, ViewKey,
     error::{ErrorKind, ViewError},
@@ -19,7 +20,7 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 2 };
+    pub const CURRENT: Self = Self { major: 1, minor: 3 };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -27,7 +28,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.2",
+                    "version {}.{} is unsupported; expected 1.3",
                     self.major, self.minor
                 ),
             ));
@@ -330,6 +331,7 @@ impl Validate for CancelQuery {
 pub enum Request {
     Hello(Hello),
     SessionStatus(SessionStatus),
+    ObservationsQuery(ObservationsQuery),
     RegistryList(RegistryList),
     RegistryDescribe(RegistryDescribe),
     CancelCommand(CancelCommand),
@@ -353,6 +355,7 @@ impl Validate for Request {
         match self {
             Self::Hello(v) => v.validate(limits),
             Self::SessionStatus(v) => v.validate(limits),
+            Self::ObservationsQuery(v) => v.validate(limits),
             Self::RegistryList(v) => v.validate(limits),
             Self::RegistryDescribe(v) => v.validate(limits),
             Self::CancelCommand(v) | Self::CancelQuery(v) => v.validate(limits),

@@ -12,6 +12,7 @@ Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `J
 - Engines use only the building blocks of this crate for parallel work.
 - `/clippy.toml` is workspace-wide. It bans the `rayon` and `std::thread` calls whose result depends on the split, the thread count or completion order (`sum`, `reduce`, `fold`, `spawn`, `scope`, `broadcast`, `available_parallelism` and the like), and `Instant::now` and `SystemTime::now`. Clippy rejects them in the gate.
 - Work is counted in work units with `Job::charge` at serial points, never in wall-clock time.
+- `Env` remains Send+Sync. Its optional unique boxed observation relay accepts offers through `&mut self` only; it moves with the root environment. Root `emit` preserves canonical diagnostics regardless of refusal. Shared `&Env` never offers observations. `Job::retained_bytes` reports source-owned Inner/cancellation Arc requested layouts, not clone cost or RSS.
 - Every kernel has a CPU reference backend. A backend fallback warns, and under `--hermetic` it is the error `KRN0008`.
 
 ## Recurring mistakes

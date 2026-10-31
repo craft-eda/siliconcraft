@@ -1052,6 +1052,7 @@ pub(super) fn encode_request(
         Request::Hello(q) => encode!("hello", q),
         Request::SessionStatus(q) => encode!("session_status", q),
         Request::RegistryList(q) => encode!("registry_list", q),
+        Request::ObservationsQuery(q) => encode!("observations_query", q),
         Request::RegistryDescribe(q) => encode!("registry_describe", q),
         Request::CancelCommand(q) => encode!("cancel_command", q),
         Request::AcquireLatest(q) => encode!("acquire_latest", q),

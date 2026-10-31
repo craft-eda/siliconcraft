@@ -8,6 +8,45 @@ pub mod client;
 pub mod error;
 pub mod identity;
 pub mod limits;
+pub mod observation;
+#[cfg(test)]
+mod observation_contract_tests {
+    use super::*;
+    #[test]
+    fn observation_query_session_scope_and_raw_credit() {
+        let limits = limits::Limits::default();
+        let request = crate::observation::ObservationsQuery {
+            session: SessionId([1; 16]),
+            after: 0,
+            limit: 1,
+        };
+        assert!(request.validate(&limits).is_ok());
+        let invalid = crate::observation::ObservationsQuery {
+            limit: 0,
+            ..request
+        };
+        let error = invalid.validate(&limits).unwrap_err();
+        assert_eq!(error.kind, error::ErrorKind::InvalidParams);
+        assert_eq!(
+            error.message,
+            "limit exceeds the configured or protocol limit"
+        );
+        assert_eq!(crate::request::Version::CURRENT.minor, 3);
+        let old = crate::request::Version { major: 1, minor: 2 }
+            .validate(&limits)
+            .unwrap_err();
+        assert_eq!(old.kind, error::ErrorKind::IncompatibleProtocol);
+        assert_eq!(old.message, "version 1.2 is unsupported; expected 1.3");
+        let header = crate::frame::FrameHeader {
+            kind: crate::frame::FrameKind::Json,
+            request_id: 1,
+            payload_bytes: 0,
+        }
+        .encode(&limits)
+        .unwrap();
+        assert_eq!(&header[4..8], &[1, 0, 0, 0]);
+    }
+}
 pub mod request;
 pub mod response;
 pub mod rpc;

@@ -14,6 +14,20 @@ use crate::{
     tile::decode_tile,
 };
 use std::{collections::BTreeMap, sync::Arc};
+
+fn observation_scratch_bytes(payload: usize) -> Result<u64, ViewError> {
+    // serde_json 1.0.154 SliceRead uses one reusable Vec<u8> for escaped text.
+    // Its pinned RawVec growth has <3P old+new overlap. RPC Cow field parsing
+    // may own <=P text beside <=2P retained parser scratch; error rendering
+    // adds <=2P while those owners remain. The observation validator itself
+    // streams fixed witnesses and borrowed RawValues, with no record/string
+    // tree. Thus 5P covers the larger overlap; 4096 covers fixed errors and
+    // the ordinary returned-response vector. No capacity follows record count.
+    (payload as u64)
+        .checked_mul(5)
+        .and_then(|n| n.checked_add(4096))
+        .ok_or_else(|| invalid("observation parser scratch overflow"))
+}
 #[derive(Clone, Copy)]
 pub(super) struct Layers {
     values: [crate::request::LayerKind; 9],
@@ -52,6 +66,7 @@ pub(super) struct NetExpected {
 pub(super) enum Expectation {
     Hello,
     SessionStatus,
+    ObservationsQuery(crate::observation::ObservationsQuery),
     RegistryList {
         session: crate::SessionId,
         limit: u32,
@@ -85,6 +100,7 @@ impl Expectation {
         match request {
             Request::Hello(_) => Self::Hello,
             Request::SessionStatus(_) => Self::SessionStatus,
+            Request::ObservationsQuery(q) => Self::ObservationsQuery(*q),
             Request::RegistryList(q) => Self::RegistryList {
                 session: q.session,
                 limit: q.limit,
@@ -149,6 +165,7 @@ impl Expectation {
             | Self::AcquireLatest
             | Self::CancelQuery
             | Self::SessionStatus
+            | Self::ObservationsQuery(_)
             | Self::RegistryList { .. }
             | Self::RegistryDescribe { .. }
             | Self::CancelCommand => None,
@@ -295,10 +312,20 @@ impl ResponseDecoder {
                     .is_some_and(|expected| {
                         matches!(
                             expected.request,
-                            Expectation::CommandRequest(_) | Expectation::RegistryDescribe { .. }
+                            Expectation::CommandRequest(_)
+                                | Expectation::RegistryDescribe { .. }
+                                | Expectation::ObservationsQuery(_)
                         )
                     });
-                let fixed = if matches!(
+                let observation = matches!(
+                    self.expected
+                        .get(&RequestId(header.request_id))
+                        .map(|e| &e.request),
+                    Some(Expectation::ObservationsQuery(_))
+                );
+                let fixed = if observation {
+                    crate::cache::encoded_owner_bytes::<crate::observation::RawObservationPage>()
+                } else if matches!(
                     self.expected
                         .get(&RequestId(header.request_id))
                         .map(|expected| &expected.request),
@@ -324,10 +351,14 @@ impl ResponseDecoder {
                     // RawValue skips report/schema nodes. Only field text is decoded:
                     // <=2P parser scratch growth + P owned field + <=2P error formatting.
                     // The fixed reserve covers response-vector and serde error bookkeeping.
-                    let scratch = (header.payload_bytes as u64)
-                        .checked_mul(5)
-                        .and_then(|n| n.checked_add(4096))
-                        .ok_or_else(|| invalid("raw parser scratch overflow"))?;
+                    let scratch = if observation {
+                        observation_scratch_bytes(header.payload_bytes)?
+                    } else {
+                        (header.payload_bytes as u64)
+                            .checked_mul(5)
+                            .and_then(|n| n.checked_add(4096))
+                            .ok_or_else(|| invalid("raw parser scratch overflow"))?
+                    };
                     self.raw_scratch = Some(budget.reserve(scratch)?);
                 }
                 self.remaining = header.payload_bytes;
@@ -564,6 +595,20 @@ impl ResponseDecoder {
                 }
                 ViewReply::Status(ReplyHandle::new(value, credit, stamp))
             }
+            Expectation::ObservationsQuery(expected) => {
+                let start = raw.get().as_ptr() as usize - frame.payload.as_ptr() as usize;
+                let end = start + raw.get().len();
+                ViewReply::Observations(ReplyHandle::new(
+                    crate::observation::RawObservationPage::from_frame(
+                        frame.payload,
+                        start..end,
+                        *expected,
+                        &self.limits,
+                    )?,
+                    credit,
+                    stamp,
+                ))
+            }
             Expectation::RegistryList { session, limit } => {
                 let value = typed!(crate::response::RegistryListResponse);
                 if value.session != *session {
@@ -735,6 +780,260 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 #[cfg(test)]
 mod raw_owner_tests {
     use super::*;
+    fn observation_page() -> serde_json::Value {
+        serde_json::json!({"session":crate::SessionId([4;16]),"after":0,"through":3,"first_sequence":2,"last_sequence":3,"dropped_before":1,
+            "stream_state":"live","current":{"attempt":1,"step":"db.stats.s1","step_truncated":false,"state":"ok","progress":{"done":3,"total":10},"key":null,"readiness":"unavailable","publication":"detached"},
+            "records":[{"sequence":1,"attempt":null,"step":"","step_truncated":false,"view":null,"body":{"kind":"gap","first":1,"last":1}},
+            {"sequence":2,"attempt":1,"step":"db.stats.s1","step_truncated":false,"view":null,"body":{"kind":"accepted_diagnostic","diagnostic":{"id":{"attempt":1,"origin":"env","task":null,"seq":0},"code":"API0005","declared_severity":"warning","summary":"reviewed static summary","summary_truncated":false},"disposition":"suppressed","final_severity":null}},
+            {"sequence":3,"attempt":null,"step":"","step_truncated":false,"view":null,"body":{"kind":"gap","first":3,"last":3}}],"more":false})
+    }
+    #[test]
+    fn observation_query_session_scope_and_raw_credit() {
+        let limits = Limits::default();
+        let budget = Budget::new(limits.cache_bytes);
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&budget));
+        let request = Request::ObservationsQuery(crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        });
+        assert_eq!(Expectation::from_request(&request).key(), None);
+        decoder.expect(RequestId(2), &request).unwrap();
+        let payload = serde_json::to_vec(
+            &serde_json::json!({"jsonrpc":"2.0","id":"2","result":observation_page()}),
+        )
+        .unwrap();
+        let payload_bytes = payload.len();
+        let wire = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload,
+            },
+            &limits,
+        )
+        .unwrap();
+        let mut replies = decoder.feed(&wire).unwrap();
+        let reply = replies.pop().unwrap().1.unwrap();
+        let mut cache = crate::cache::ReplyCache::new();
+        cache.insert(RequestId(2), reply.clone());
+        let ViewReply::Observations(raw) = reply else {
+            panic!("wrong observation family")
+        };
+        let expected = payload_bytes as u64
+            + crate::cache::encoded_owner_bytes::<crate::observation::RawObservationPage>() as u64;
+        assert_eq!(budget.used(), expected);
+        let held = raw.clone();
+        drop(raw);
+        cache.clear();
+        drop(decoder);
+        drop(replies);
+        assert_eq!(budget.used(), expected);
+        assert_eq!(held.decode().unwrap().through, 3);
+        drop(held);
+        assert_eq!(budget.used(), 0);
+        eprintln!(
+            "raw observation payload={payload_bytes} fixed={}",
+            crate::cache::encoded_owner_bytes::<crate::observation::RawObservationPage>()
+        );
+    }
+    #[test]
+    fn observation_historical_progress_and_state_keys_need_no_current_key_equality() {
+        let session = crate::SessionId([4; 16]);
+        let old = ViewKey {
+            session,
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let current = ViewKey { epoch: 2, ..old };
+        for state in [false, true] {
+            let sequence = if state { 4 } else { 3 };
+            let high = sequence + 3;
+            let body = if state {
+                serde_json::json!({"kind":"step_state","state":"ok","readiness":"ready","publication":"queued"})
+            } else {
+                serde_json::json!({"kind":"progress","done":3,"total":10})
+            };
+            let value = serde_json::json!({"session":session,"after":0,"through":high,"first_sequence":sequence,"last_sequence":high,"dropped_before":sequence-1,
+                "stream_state":"live","current":{"attempt":2,"step":"db.stats.s2","step_truncated":false,"state":"running","progress":{"done":0,"total":0},"key":current,"readiness":"ready","publication":"queued"},
+                "records":[{"sequence":sequence-1,"attempt":null,"step":"","step_truncated":false,"view":null,"body":{"kind":"gap","first":1,"last":sequence-1}},
+                {"sequence":sequence,"attempt":1,"step":"db.stats.s1","step_truncated":false,"view":old,"body":body},
+                {"sequence":high,"attempt":null,"step":"","step_truncated":false,"view":null,"body":{"kind":"gap","first":sequence+1,"last":high}}],"more":false});
+            let request = crate::observation::ObservationsQuery {
+                session,
+                after: 0,
+                limit: 3,
+            };
+            let bytes = serde_json::to_vec(&value).unwrap();
+            let length = bytes.len();
+            let raw = crate::observation::RawObservationPage::from_frame(
+                bytes,
+                0..length,
+                request,
+                &Limits::default(),
+            )
+            .unwrap();
+            assert_eq!(raw.decode().unwrap().records[1].view, Some(old));
+            for key in [
+                ViewKey {
+                    session: crate::SessionId([5; 16]),
+                    ..old
+                },
+                ViewKey { revision: 1, ..old },
+            ] {
+                let mut bad = value.clone();
+                bad["records"][1]["view"] = serde_json::to_value(key).unwrap();
+                let bytes = serde_json::to_vec(&bad).unwrap();
+                let length = bytes.len();
+                let error = crate::observation::RawObservationPage::from_frame(
+                    bytes,
+                    0..length,
+                    request,
+                    &Limits::default(),
+                )
+                .unwrap_err();
+                assert_eq!(error.kind, ErrorKind::InvalidParams);
+                assert_eq!(error.message, "invalid observation records");
+            }
+        }
+    }
+    #[test]
+    fn observation_env_final_severity_matches_policy_transitions() {
+        let limits = Limits::default();
+        let request = crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        };
+        // Policy can preserve, promote or suppress non-errors, but never
+        // demote a warning or change an error.
+        for (declared, final_severity, valid) in [
+            ("warning", Some("note"), false),
+            ("note", Some("note"), true),
+            ("note", Some("warning"), true),
+            ("note", Some("error"), true),
+            ("note", None, true),
+            ("warning", Some("warning"), true),
+            ("warning", Some("error"), true),
+            ("warning", None, true),
+            ("error", Some("note"), false),
+            ("error", Some("warning"), false),
+            ("error", Some("error"), true),
+            ("error", None, false),
+        ] {
+            let mut page = observation_page();
+            let body = &mut page["records"][1]["body"];
+            body["diagnostic"]["declared_severity"] = serde_json::json!(declared);
+            body["disposition"] = serde_json::json!(if final_severity.is_some() {
+                "reported"
+            } else {
+                "suppressed"
+            });
+            body["final_severity"] = serde_json::json!(final_severity);
+            let bytes = serde_json::to_vec(&page).unwrap();
+            let len = bytes.len();
+            let result =
+                crate::observation::RawObservationPage::from_frame(bytes, 0..len, request, &limits);
+            if valid {
+                assert!(
+                    result.is_ok(),
+                    "{declared} -> {final_severity:?}: {result:?}"
+                );
+            } else {
+                let failure = result.expect_err("policy cannot produce this severity transition");
+                assert_eq!(failure.kind, ErrorKind::InvalidParams);
+                assert_eq!(failure.kind.code(), -32602);
+                assert_eq!(failure.message, "invalid observation records");
+            }
+        }
+    }
+    #[test]
+    fn observation_strict_raw_validation_rejects_gaps_codes_flags_and_wrong_scope() {
+        let limits = Limits::default();
+        let request = crate::observation::ObservationsQuery {
+            session: crate::SessionId([4; 16]),
+            after: 0,
+            limit: 3,
+        };
+        let mut cases = Vec::new();
+        let original = observation_page();
+        for (path, value) in [
+            ("/session", serde_json::json!(crate::SessionId([5; 16]))),
+            ("/after", serde_json::json!(1)),
+            ("/through", serde_json::json!(2)),
+            ("/records/0/body/first", serde_json::json!(0)),
+            (
+                "/records/1/body/diagnostic/code",
+                serde_json::json!("api0005"),
+            ),
+            (
+                "/records/1/body/diagnostic/id/attempt",
+                serde_json::json!(2),
+            ),
+            (
+                "/records/1/body/diagnostic/summary_truncated",
+                serde_json::json!(true),
+            ),
+            (
+                "/records/1/body/final_severity",
+                serde_json::json!("warning"),
+            ),
+            ("/records/0/step_truncated", serde_json::json!(true)),
+        ] {
+            let mut page = original.clone();
+            *page.pointer_mut(path).unwrap() = value;
+            // A truncated static summary can be shorter than its cap at a UTF-8
+            // boundary, so the flag alone is valid. Null+truncated is not.
+            if path.ends_with("summary_truncated") {
+                page["records"][1]["body"]["diagnostic"]["summary"] = serde_json::Value::Null;
+            }
+            cases.push(page);
+        }
+        let mut extra = original.clone();
+        extra["records"][0]["body"]["diagnostic"] = serde_json::Value::Null;
+        cases.push(extra);
+        let mut missing = original.clone();
+        missing["current"].as_object_mut().unwrap().remove("key");
+        cases.push(missing);
+        let mut below_retention = original.clone();
+        below_retention["first_sequence"] = serde_json::json!(3);
+        below_retention["dropped_before"] = serde_json::json!(2);
+        cases.push(below_retention);
+        let mut preview = original.clone();
+        preview["records"][1]["body"]
+            .as_object_mut()
+            .unwrap()
+            .remove("disposition");
+        preview["records"][1]["body"]
+            .as_object_mut()
+            .unwrap()
+            .remove("final_severity");
+        preview["records"][1]["body"]["kind"] = serde_json::json!("diagnostic_preview");
+        preview["records"][1]["body"]["diagnostic"]["id"]["origin"] = serde_json::json!("boundary");
+        cases.push(preview);
+        let mut future = original.clone();
+        future["records"][1]["attempt"] = serde_json::json!(2);
+        future["records"][1]["body"]["diagnostic"]["id"]["attempt"] = serde_json::json!(2);
+        cases.push(future);
+        let mut idle = original.clone();
+        idle["current"]["state"] = serde_json::json!("idle");
+        cases.push(idle);
+        let mut empty = original.clone();
+        empty["records"][1]["body"]["diagnostic"]["summary"] = serde_json::json!("");
+        empty["records"][1]["body"]["diagnostic"]["summary_truncated"] = serde_json::json!(true);
+        cases.push(empty);
+        for page in cases {
+            let bytes = serde_json::to_vec(&page).unwrap();
+            let len = bytes.len();
+            let failure =
+                crate::observation::RawObservationPage::from_frame(bytes, 0..len, request, &limits)
+                    .unwrap_err();
+            assert_eq!(failure.kind, ErrorKind::InvalidParams, "{page}");
+            assert!(failure.message.contains("observation"), "{failure:?}");
+        }
+    }
     #[test]
     fn registry_description_matches_the_admitted_command_identity() {
         let limits = Limits::default();

@@ -13,6 +13,7 @@ use crate::flow::StepPath;
 use crate::prepare::prepare_seeded;
 use crate::view::PublicationKind;
 use sc_api::diag::Diagnostic;
+use sc_api::event::StepStatus;
 use sc_db::checkpoint::{CheckpointHash, state_seed};
 use sc_view::ViewKey;
 
@@ -287,13 +288,38 @@ impl Session {
         sinks: &mut [Box<dyn Sink>],
         access: ExecutionAccess,
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
+        self.observe_begin(&step.command);
         let mut result = self.interactive_step(expected, step, opts, sinks, access);
+        if let Err(InteractiveAdmissionError::Diagnostic(d)) = &result {
+            self.observe_boundary(d);
+        }
         let finished = finish_all(sinks);
+        if let Err(d) = &finished {
+            self.observe_boundary(d);
+        }
         if let Ok(result) = &mut result
             && result.sink_error.is_none()
         {
             result.sink_error = finished.err();
         }
+        let status = match &result {
+            Ok(result)
+                if result.events.iter().any(|e| {
+                    matches!(
+                        e.body,
+                        EventBody::StepEnd {
+                            status: StepStatus::Disabled,
+                            ..
+                        }
+                    )
+                }) =>
+            {
+                StepStatus::Disabled
+            }
+            Ok(result) if result.disposition == InteractiveDisposition::Accepted => StepStatus::Ok,
+            _ => StepStatus::Failed,
+        };
+        self.observe_finish(status);
         result
     }
 
@@ -509,7 +535,7 @@ impl Session {
     }
 
     fn interactive_result(
-        &self,
+        &mut self,
         step: &Step,
         execution: CheckedExecution,
         disposition: InteractiveDisposition,
@@ -538,6 +564,7 @@ impl Session {
                 .events(&out.events)
                 .and_then(|()| sink.metrics(&out.metrics))
             {
+                self.observe_boundary(&d);
                 sink_error = Some(d);
                 break;
             }
@@ -575,7 +602,11 @@ impl Session {
                 self.recovery.cleanup = self.recovery.current.take();
                 match state_seed(&self.ctx.db, facts) {
                     Ok(hash) => self.recovery.pending_hash = Some(hash),
-                    Err(error) => push_late(diags, error.into(), path),
+                    Err(error) => {
+                        let d = error.into();
+                        self.observe_boundary(&d);
+                        push_late(diags, d, path);
+                    }
                 }
                 if let Some(views) = &mut self.views {
                     views.source_changed(&mut self.ctx.db);
@@ -585,11 +616,9 @@ impl Session {
             }
             Err(error) => {
                 self.accepted = None;
-                push_late(
-                    diags,
-                    Diagnostic::new(codes::COMMAND_RECOVERY, error.to_string()),
-                    path,
-                );
+                let diagnostic = Diagnostic::new(codes::COMMAND_RECOVERY, error.to_string());
+                self.observe_boundary(&diagnostic);
+                push_late(diags, diagnostic, path);
                 if let Some(views) = &mut self.views {
                     views.invalidate();
                 }
@@ -818,6 +847,278 @@ mod tests {
             input: None,
             pre: Vec::new(),
             post: Vec::new(),
+        }
+    }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one Session fixture follows sink and early admission receipt authority"
+    )]
+    fn observation_sink_and_early_boundary_receipts_preserve_actual_authority() {
+        use sc_view::observation::{
+            DiagnosticOrigin, ObservationBody, ObservationsQuery, ObservedStepState,
+        };
+        struct Fails;
+        impl Sink for Fails {
+            fn events(&mut self, _: &[Event]) -> Result<(), Diagnostic> {
+                Err(Diagnostic::new(sc_io::IO0002, "secret sink write"))
+            }
+            fn finish(&mut self) -> Result<(), Diagnostic> {
+                Err(Diagnostic::new(sc_api::diag::API0001, "secret sink finish"))
+            }
+        }
+        let (mut session, catalog, options, _dir) = readonly_fixture();
+        let limits = sc_view::limits::Limits::default();
+        let identity = session.view_session().unwrap();
+        let (writer, reader) = crate::view::telemetry::Telemetry::new(
+            identity,
+            Arc::clone(&session.reg),
+            &limits,
+            &catalog.budget(),
+        )
+        .unwrap();
+        session.attach_observations(writer);
+        let key = session.canonical_command_key().unwrap();
+        let result = session
+            .run_interactive(
+                key,
+                readonly_step("query"),
+                &options,
+                &mut [Box::new(Fails)],
+            )
+            .unwrap();
+        assert_eq!(result.disposition, InteractiveDisposition::Accepted);
+        assert_eq!(result.key, Some(key));
+        assert_eq!(result.diagnostics.len(), 0, "{:?}", result.diagnostics);
+        let sink_error = result.sink_error.unwrap();
+        assert_eq!(sink_error.code(), sc_io::IO0002);
+        assert_eq!(sink_error.message, "secret sink write");
+        let query = |reader: &crate::view::telemetry::TelemetryReader| {
+            let page = reader
+                .query(
+                    &ObservationsQuery {
+                        session: identity,
+                        after: 0,
+                        limit: 100,
+                    },
+                    &limits,
+                    &sc_kernel::Job::default(),
+                )
+                .unwrap();
+            serde_json::from_slice::<sc_view::observation::ObservationPage>(
+                &serde_json::to_vec(&page).unwrap(),
+            )
+            .unwrap()
+        };
+        let page = query(&reader);
+        assert_eq!(page.current.state, ObservedStepState::Ok);
+        assert_eq!(page.current.key, Some(key));
+        let receipts = page
+            .records
+            .iter()
+            .filter_map(|r| match &r.body {
+                ObservationBody::AcceptedDiagnostic { diagnostic, .. } => Some(diagnostic),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            receipts
+                .iter()
+                .map(|d| (d.code.as_str(), d.id.origin, d.id.seq))
+                .collect::<Vec<_>>(),
+            [
+                ("IO0002", DiagnosticOrigin::Boundary, 0),
+                ("API0001", DiagnosticOrigin::Boundary, 1)
+            ]
+        );
+        let mut wrong = options.clone();
+        wrong.build = BuildId::from_parts("99.0.0", None, false);
+        let error = session
+            .run_interactive(key, readonly_step("query"), &wrong, &mut [])
+            .unwrap_err();
+        let InteractiveAdmissionError::Diagnostic(diagnostic) = error else {
+            panic!("expected build diagnostic")
+        };
+        assert_eq!(diagnostic.code(), codes::REPLAY_BUILD_MISMATCH);
+        assert!(diagnostic.message.contains("differs from Session build"));
+        let page = query(&reader);
+        assert_eq!(page.current.state, ObservedStepState::Failed);
+        assert_eq!(page.current.key, session.canonical_command_key());
+        assert_eq!(page.current.attempt, Some(2));
+        let receipts = page
+            .records
+            .iter()
+            .filter_map(|r| match &r.body {
+                ObservationBody::AcceptedDiagnostic { diagnostic, .. }
+                    if diagnostic.id.attempt == 2 =>
+                {
+                    Some(diagnostic)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].id.origin, DiagnosticOrigin::Boundary);
+        assert_eq!(receipts[0].id.seq, 0);
+        assert_eq!(receipts[0].code, codes::REPLAY_BUILD_MISMATCH.as_str());
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one Session follows actual accepted, restored and unavailable authority transitions"
+    )]
+    fn observation_boundary_keys_follow_accepted_restored_and_unavailable_authority() {
+        use sc_view::observation::{ObservationBody, ObservationsQuery, ObservedStepState};
+        let (mut session, catalog, options, _dir) = readonly_fixture();
+        let limits = sc_view::limits::Limits::default();
+        let identity = session.view_session().unwrap();
+        let (writer, reader) = crate::view::telemetry::Telemetry::new(
+            identity,
+            Arc::clone(&session.reg),
+            &limits,
+            &catalog.budget(),
+        )
+        .unwrap();
+        session.attach_observations(writer);
+        let input = session.canonical_command_key().unwrap();
+        let mut first = readonly_step("commit");
+        first.path = StepPath::parse("first").unwrap();
+        let accepted = session
+            .run_interactive(input, first, &options, &mut [])
+            .unwrap();
+        assert_eq!(accepted.disposition, InteractiveDisposition::Accepted);
+        let accepted_key = accepted.key.unwrap();
+        assert_ne!(accepted_key, input);
+        let mut second = readonly_step("commit");
+        second.path = StepPath::parse("second").unwrap();
+        let restored = session
+            .run_interactive_with_access(
+                accepted_key,
+                second,
+                &options,
+                &mut [],
+                ExecutionAccess::DesignReadOnly,
+            )
+            .unwrap();
+        assert_eq!(restored.disposition, InteractiveDisposition::Rejected);
+        assert_eq!(restored.recovery, InteractiveRecovery::Restored);
+        let restored_key = restored.key.unwrap();
+        assert_eq!(Some(restored_key), session.canonical_command_key());
+        let page = reader
+            .query(
+                &ObservationsQuery {
+                    session: identity,
+                    after: 0,
+                    limit: 100,
+                },
+                &limits,
+                &sc_kernel::Job::default(),
+            )
+            .unwrap();
+        let page: sc_view::observation::ObservationPage =
+            serde_json::from_slice(&serde_json::to_vec(&page).unwrap()).unwrap();
+        let running = page
+            .records
+            .iter()
+            .find(|r| {
+                r.attempt == Some(1)
+                    && matches!(
+                        r.body,
+                        ObservationBody::StepState {
+                            state: ObservedStepState::Running,
+                            ..
+                        }
+                    )
+            })
+            .unwrap();
+        assert_eq!(running.view, Some(input));
+        let progress = page
+            .records
+            .iter()
+            .find(|r| r.attempt == Some(1) && matches!(r.body, ObservationBody::Progress { .. }))
+            .unwrap();
+        assert_eq!(progress.view, Some(input));
+        let accepted = page
+            .records
+            .iter()
+            .find(|r| {
+                r.attempt == Some(1)
+                    && matches!(
+                        r.body,
+                        ObservationBody::StepState {
+                            state: ObservedStepState::Ok,
+                            ..
+                        }
+                    )
+            })
+            .unwrap();
+        assert_eq!(accepted.view, Some(accepted_key));
+        let rejected = page
+            .records
+            .iter()
+            .find(|r| {
+                r.attempt == Some(2)
+                    && matches!(
+                        r.body,
+                        ObservationBody::StepState {
+                            state: ObservedStepState::Failed,
+                            ..
+                        }
+                    )
+            })
+            .unwrap();
+        assert_eq!(rejected.view, Some(restored_key));
+        assert!(
+            page.records
+                .iter()
+                .any(|r| r.view.is_some_and(|key| Some(key) != page.current.key))
+        );
+        session.observe_begin("test.readonly");
+        let before = session.accepted.clone().unwrap();
+        let mut checkpoint = session.ctx.db.begin_command_checkpoint();
+        checkpoint.restore(&mut session.ctx.db).unwrap();
+        assert_eq!(
+            session.reject_interactive(checkpoint, before, &mut Vec::new(), "command"),
+            InteractiveRecovery::Failed
+        );
+        session.observe_finish(StepStatus::Failed);
+        let page = reader
+            .query(
+                &ObservationsQuery {
+                    session: identity,
+                    after: 0,
+                    limit: 100,
+                },
+                &limits,
+                &sc_kernel::Job::default(),
+            )
+            .unwrap();
+        let page: sc_view::observation::ObservationPage =
+            serde_json::from_slice(&serde_json::to_vec(&page).unwrap()).unwrap();
+        assert_eq!(page.current.key, None);
+        assert_eq!(
+            page.current.readiness,
+            sc_view::response::Readiness::InvalidCurrent
+        );
+        let last = page.records.last().unwrap();
+        assert_eq!(last.view, None);
+        assert!(matches!(
+            last.body,
+            ObservationBody::StepState {
+                state: ObservedStepState::Failed,
+                ..
+            }
+        ));
+        for record in &page.records {
+            if matches!(
+                record.body,
+                ObservationBody::DiagnosticPreview { .. }
+                    | ObservationBody::AcceptedDiagnostic { .. }
+                    | ObservationBody::Gap { .. }
+            ) {
+                assert_eq!(record.view, None);
+            }
         }
     }
     #[test]

@@ -70,6 +70,7 @@ struct Shared {
     descriptions: commands::PreparedRegistry,
     limits: sc_view::limits::Limits,
     _credit: ViewReservation,
+    observations: Option<crate::view::telemetry::TelemetryReader>,
 }
 
 /// Nonblocking control of the single Session owner. Status never borrows the engine.
@@ -158,6 +159,13 @@ impl CommandSession {
         })?;
         let descriptions =
             commands::PreparedRegistry::new(&registry, identity, limits, cancel_requests, budget)?;
+        let (observations, reader) = crate::view::telemetry::Telemetry::new(
+            identity,
+            Arc::clone(&registry),
+            limits,
+            budget,
+        )?;
+        session.attach_observations(observations);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 status: SessionStatus {
@@ -168,6 +176,7 @@ impl CommandSession {
                     readiness: commands::readiness(observed.readiness),
                     publication: commands::publication(&observed.publication),
                     capabilities: Capabilities {
+                        observations: true,
                         registry_discovery: true,
                         registry_query: true,
                         registry_mutation: mode == SessionMode::Live,
@@ -188,6 +197,7 @@ impl CommandSession {
             descriptions,
             limits: limits.clone(),
             _credit: credit,
+            observations: Some(reader),
         });
         let worker = Arc::clone(&shared);
         let thread = thread::Builder::new()
@@ -241,6 +251,9 @@ struct BorrowedCommand<'a> {
     knob_overrides: &'a RawValue,
 }
 impl WriterHandle {
+    pub(crate) fn observations(&self) -> Option<crate::view::telemetry::TelemetryReader> {
+        self.shared.observations.clone()
+    }
     #[must_use]
     pub fn status(&self) -> SessionStatus {
         lock(&self.shared.state).status
@@ -485,6 +498,7 @@ fn run(shared: &Shared, session: &mut Session, options: &RunOptions) {
     state.status.publication = commands::publication(&observation.publication);
     state.status.activity = SessionActivity::Idle;
     state.status.capabilities = Capabilities {
+        observations: true,
         registry_discovery: false,
         registry_query: false,
         registry_mutation: false,
@@ -779,7 +793,7 @@ mod layout_tests {
             &mut client,
             1,
             "hello",
-            serde_json::json!({"version":{"major":1,"minor":2}}),
+            serde_json::json!({"version":{"major":1,"minor":3}}),
         );
         assert!(receive(&mut client).get("result").is_some());
         let connected = budget.available_bytes();

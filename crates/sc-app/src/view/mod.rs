@@ -18,6 +18,7 @@ mod selection;
 pub mod server;
 #[cfg(unix)]
 pub mod serving;
+pub(crate) mod telemetry;
 #[cfg(unix)]
 mod timing;
 pub mod timing_config;

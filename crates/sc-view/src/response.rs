@@ -1,5 +1,6 @@
 //! Response envelopes for canonical query families.
 
+pub use crate::observation::RawObservationPage;
 use crate::{
     LeaseId, ObjectId, SessionId, ViewKey,
     limits::Limits,
@@ -87,6 +88,7 @@ fixed_enum!(CancelCommandState {
     reason = "independent explicit wire capability flags"
 )]
 pub struct Capabilities {
+    pub observations: bool,
     pub registry_discovery: bool,
     pub registry_query: bool,
     pub registry_mutation: bool,
@@ -118,6 +120,7 @@ impl SessionStatus {
             readiness: Readiness::Unavailable,
             publication: PublicationStatus::Detached,
             capabilities: Capabilities {
+                observations: false,
                 registry_discovery: false,
                 registry_query: false,
                 registry_mutation: false,

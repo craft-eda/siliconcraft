@@ -11,6 +11,7 @@ Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. O
 ## Invariants
 
 - Serialised enums use `snake_case` names.
+- `EventBuf::diag_with_token` returns the receiving buffer's task/sequence identity; `diag` still returns unit. Append preserves existing receiver tokens and assigns fresh tokens to incoming diagnostics. Tokens add no serialized event fields.
 - A code is two to four upper-case letters and four digits (`Code::is_valid`). API codes use the prefix `API` and are registered in `diag::CODES`.
 - A `Code` made by `Code::error`, `Code::warning` or `Code::note` carries the severity it is raised with, and `CodeInfo::severity()` reads it. `Diagnostic::new(code, message)` takes its severity from the code and panics for a code read from JSON, which has none. No call site passes a severity. `Diagnostic::code` and `Diagnostic::severity` are private with getters, so a code cannot be swapped while its severity is kept; `with_severity` is for the severity policy in `sc-app` only (`xtask/src/codes.rs` checks that). The last sentence of an explanation states the same severity (checked in `xtask`).
 - The API codes are the constants `API0001` to `API0005` in `diag.rs`; raise them by constant, not by a new literal.

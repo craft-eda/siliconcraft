@@ -183,6 +183,7 @@ pub struct Session {
     interactive: Option<SessionHistory>,
     recovery: interactive::RecoveryState,
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
+    observations: Option<crate::view::telemetry::TelemetryWriter>,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -494,6 +495,50 @@ impl Marker {
 }
 
 impl Session {
+    pub(crate) fn attach_observations(&mut self, owner: crate::view::telemetry::TelemetryWriter) {
+        self.observations = Some(owner);
+        self.observe_authority();
+    }
+
+    fn observe_authority(&mut self) {
+        if self.observations.is_none() {
+            return;
+        }
+        let state = self.interactive_state();
+        if let Some(observations) = &mut self.observations {
+            observations.authority(
+                state.key,
+                crate::view::telemetry::readiness(state.readiness),
+                crate::view::telemetry::publication(&state.publication),
+            );
+        }
+    }
+
+    fn observe_begin(&mut self, command: &str) {
+        let id = self.reg.command(command).map(|command| command.meta().id);
+        self.observe_authority();
+        if let Some(observations) = &mut self.observations {
+            observations.begin(id);
+        }
+    }
+
+    fn observe_boundary(&mut self, diagnostic: &Diagnostic) {
+        if let Some(observations) = &mut self.observations {
+            observations.boundary(diagnostic);
+        }
+    }
+
+    fn observe_finish(&mut self, status: StepStatus) {
+        self.observe_authority();
+        if let Some(observations) = &mut self.observations {
+            observations.finish(match status {
+                StepStatus::Ok => sc_view::observation::ObservedStepState::Ok,
+                StepStatus::Failed => sc_view::observation::ObservedStepState::Failed,
+                StepStatus::Disabled => sc_view::observation::ObservedStepState::Disabled,
+            });
+        }
+    }
+
     /// A checked source import into a dedicated fresh service store.
     #[cfg(unix)]
     pub(crate) fn from_service_checkpoint(
@@ -530,6 +575,7 @@ impl Session {
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
+            observations: None,
         };
         Ok((session, loaded.notes))
     }
@@ -559,6 +605,7 @@ impl Session {
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
+            observations: None,
         })
     }
 
@@ -662,6 +709,10 @@ impl Session {
             views.publisher.finish();
             views.status = SessionViewStatus::Ended;
         }
+        self.observe_authority();
+        if let Some(observations) = &mut self.observations {
+            observations.end();
+        }
     }
 
     /// The database after the last run.
@@ -736,8 +787,15 @@ impl Session {
         start: Option<Loaded>,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let run = self.run_steps(flow, p, opts, start, sinks);
+        let mut observation_final = None;
+        let run = self.run_steps(flow, p, opts, start, sinks, &mut observation_final);
         let finished = finish_all(sinks);
+        if let Some(status) = observation_final {
+            if let Err(d) = &finished {
+                self.observe_boundary(d);
+            }
+            self.observe_finish(status);
+        }
         let report = run?;
         finished.map(|()| report)
     }
@@ -749,6 +807,7 @@ impl Session {
         opts: &RunOptions,
         mut start: Option<Loaded>,
         sinks: &mut [Box<dyn Sink>],
+        observation_final: &mut Option<StepStatus>,
     ) -> Result<RunReport, Diagnostic> {
         if let Some(l) = &start
             && let Some(&first) = p.steps.first()
@@ -775,9 +834,16 @@ impl Session {
         let mut last = None;
         for (k, &i) in p.steps.iter().enumerate() {
             let out = self.run_step(&cx, flow, p, k, i, (k == 0).then_some(&mut start), last);
+            *observation_final = Some(out.status);
             for s in sinks.iter_mut() {
-                s.events(&out.events)?;
-                s.metrics(&out.metrics)?;
+                if let Err(d) = s.events(&out.events).and_then(|()| s.metrics(&out.metrics)) {
+                    self.observe_boundary(&d);
+                    return Err(d);
+                }
+            }
+            if k + 1 < p.steps.len() && out.status != StepStatus::Failed {
+                self.observe_finish(out.status);
+                *observation_final = None;
             }
             let path = flow.steps[i].path.as_str().to_owned();
             report.steps.push((path.clone(), out.status));
@@ -1008,10 +1074,12 @@ impl Session {
         let step = &flow.steps[i];
         let path = step.path.as_str();
         let knobs = p.res.for_step(&self.reg, flow, i);
+        self.observe_begin(&step.command);
         let scx = match StepCx::new(&knobs) {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
+                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
@@ -1020,6 +1088,7 @@ impl Session {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
+                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
@@ -1028,6 +1097,7 @@ impl Session {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
+                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
@@ -1054,6 +1124,7 @@ impl Session {
         if result.failed {
             if let Err(d) = self.restore(flow, p, i) {
                 self.accepted = None;
+                self.observe_boundary(&d);
                 push_late(&mut result.diags, d, path);
                 if let Some(views) = &mut self.views {
                     views.invalidate();
@@ -1098,11 +1169,19 @@ impl Session {
         let step = &flow.steps[i];
         let path = step.path.as_str();
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
+        self.observe_authority();
         let readonly_before = (access == ExecutionAccess::DesignReadOnly).then(|| self.marker());
         let job = Job::new(scx.budget);
         if let Some(c) = &self.cancel {
             c.attach(&job);
         }
+        if let Some(observations) = &mut self.observations {
+            observations.attach_root(&job);
+        }
+        let observations = self
+            .observations
+            .as_mut()
+            .and_then(crate::view::telemetry::TelemetryWriter::take_relay);
         self.ctx.env = Env {
             job,
             knobs,
@@ -1111,6 +1190,7 @@ impl Session {
             hermetic: cx.hermetic,
             workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
             scratch: Some(scratch_dir.to_path_buf()),
+            observations,
             ..Env::default()
         };
         for n in notes {
@@ -1139,10 +1219,32 @@ impl Session {
             views.source_changed(&mut self.ctx.db);
         }
         let (diags, metrics) = self.ctx.env.events.take_sorted();
+        if let Some(observations) = &mut self.observations {
+            observations.restore_relay(self.ctx.env.observations.take());
+        }
         let backends = std::mem::take(&mut self.ctx.env.backends);
         let mut diags: Vec<SeqDiag> = diags
             .into_iter()
-            .filter_map(|(task, seq, d)| p.policies[k].apply(d).map(|d| (task, seq, d)))
+            .filter_map(|(task, seq, d)| {
+                let mut code = [0u8; 8];
+                let len = d.code().as_str().len();
+                let declared = d.severity();
+                if len <= code.len() {
+                    code[..len].copy_from_slice(d.code().as_str().as_bytes());
+                }
+                let final_diagnostic = p.policies[k].apply(d);
+                if len <= code.len()
+                    && let Some(observations) = &mut self.observations
+                {
+                    observations.final_diagnostic(
+                        sc_api::event::DiagnosticToken { task, seq },
+                        std::str::from_utf8(&code[..len]).unwrap_or(""),
+                        declared,
+                        final_diagnostic.as_ref().map(Diagnostic::severity),
+                    );
+                }
+                final_diagnostic.map(|d| (task, seq, d))
+            })
             .map(|(task, seq, d)| {
                 let epoch = d.epoch.and_then(|e| self.ctx.db.step_epoch(e));
                 let d = d.with_step(Some(path.to_owned())).with_epoch(epoch);
@@ -1152,6 +1254,7 @@ impl Session {
         failed |= diags.iter().any(|x| x.2.severity() == Severity::Error);
         let pass = before.is_some_and(|b| b.same_as(&self.marker()));
         if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass, origin) {
+            self.observe_boundary(&d);
             push_late(&mut diags, d, path);
             failed = true;
         }

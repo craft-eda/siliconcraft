@@ -184,6 +184,230 @@ fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties()
 #[test]
 #[allow(
     clippy::too_many_lines,
+    reason = "actual matching executable, checkpoint and charged raw observation round trip"
+)]
+fn observation_query_local_real_service_round_trip() {
+    let directory = tempfile::Builder::new()
+        .prefix("sco-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let discovery = directory.path().join("discovery");
+    std::fs::create_dir(&discovery).unwrap();
+    std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let source = directory.path().join("input.sckpt");
+    checkpoint(&source, &directory.path().join("source.sclib"), false);
+    // The observation fixture needs a real checker run, beyond its row prerequisite.
+    let reader = sc_db::checkpoint::Reader::open_copy(&source, directory.path()).unwrap();
+    let mut db = Db::from_checkpoint(&reader, &sc_app::sections::section_registry()).unwrap();
+    let mut tx = db.begin();
+    tx.add_row(
+        "row",
+        "site",
+        Point { x: 0, y: 0 },
+        Orient::N,
+        100,
+        Point { x: 5, y: 0 },
+    );
+    let _ = tx.commit("observation row");
+    drop(reader);
+    sc_db::checkpoint::write(
+        &db,
+        sc_db::checkpoint::CheckpointHash::root(b"local-observations"),
+        "test",
+        sc_api::fact::FactSet::from_iter([
+            sc_api::fact::Fact::Library,
+            sc_api::fact::Fact::Netlist,
+            sc_api::fact::Fact::Floorplan,
+            sc_api::fact::Fact::Placed,
+        ]),
+        &source,
+    )
+    .unwrap();
+    let original = std::fs::read(&source).unwrap();
+    eprintln!(
+        "observation fixture bytes={} blake3={}",
+        original.len(),
+        blake3::hash(&original)
+    );
+    let executable = Path::new(env!("CARGO_BIN_EXE_sc"));
+    let limits = Limits {
+        transient_entries: 3,
+        ..Limits::default()
+    };
+    let limit_path = directory.path().join("limits.json");
+    std::fs::write(&limit_path, serde_json::to_vec(&limits).unwrap()).unwrap();
+    let mut server = Server(
+        Command::new(executable)
+            .arg("serve")
+            .arg("--run")
+            .arg(&discovery)
+            .arg("--limits")
+            .arg(&limit_path)
+            .arg("--")
+            .arg(&source)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !discovery.join("session.json").exists() {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "observation server exited before readiness"
+        );
+        assert!(Instant::now() < deadline, "observation discovery timeout");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut client = Client::connect_local(
+        LocalTarget {
+            executable: executable.into(),
+            run: discovery.clone(),
+        },
+        limits,
+    )
+    .unwrap();
+    let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
+        panic!("missing hello")
+    };
+    assert_eq!(hello.version, sc_view::request::Version::CURRENT);
+    assert_eq!(hello.version.minor, 3);
+    assert!(hello.status.capabilities.observations);
+    let session = hello.status.session;
+    let key = hello.status.key.unwrap();
+    let id = client
+        .submit(&Request::ObservationsQuery(
+            sc_view::observation::ObservationsQuery {
+                session,
+                after: 0,
+                limit: 2,
+            },
+        ))
+        .unwrap();
+    let ViewReply::Observations(initial) = wait(&mut client, id).unwrap() else {
+        panic!("missing initial observations")
+    };
+    let initial = initial.decode().unwrap();
+    assert_eq!(initial.last_sequence, 0);
+    assert_eq!(
+        initial.current.state,
+        sc_view::observation::ObservedStepState::Idle
+    );
+    let id = client
+        .submit(&Request::CommandRequest(sc_view::request::CommandRequest {
+            expected: key,
+            registry_id: "place.check".into(),
+            params: serde_json::json!({"require":"report"}),
+            knob_overrides: std::collections::BTreeMap::new(),
+        }))
+        .unwrap();
+    let ViewReply::Command(terminal) = wait(&mut client, id).unwrap() else {
+        panic!("missing unchanged command terminal")
+    };
+    eprintln!(
+        "actual command outcome={:?} report={:?}",
+        terminal.outcome,
+        terminal.decode_report().unwrap()
+    );
+    assert_eq!(
+        terminal.outcome,
+        sc_view::response::CommandOutcome::Accepted
+    );
+    assert_eq!(terminal.key, Some(key));
+    let report = terminal.decode_report().unwrap();
+    let sc_view::response::CommandReportAvailability::Available { data } = report else {
+        panic!("missing full report")
+    };
+    assert!(
+        data.diagnostics
+            .iter()
+            .any(|d| d.code().as_str() == "PLC0107")
+    );
+    let mut after = 0;
+    let mut kinds = Vec::new();
+    let mut receipt = false;
+    let mut high = 0;
+    loop {
+        let id = client
+            .submit(&Request::ObservationsQuery(
+                sc_view::observation::ObservationsQuery {
+                    session,
+                    after,
+                    limit: 2,
+                },
+            ))
+            .unwrap();
+        let ViewReply::Observations(page) = wait(&mut client, id).unwrap() else {
+            panic!("missing raw page")
+        };
+        assert!(page.raw().contains("current"));
+        let held = page.clone();
+        client.release_completed(id);
+        drop(page);
+        let page = held.decode().unwrap();
+        eprintln!(
+            "actual observation through={} high={} current_progress={:?} records={:?}",
+            page.through, page.last_sequence, page.current.progress, page.records
+        );
+        high = high.max(page.last_sequence);
+        assert_eq!(
+            page.current.state,
+            sc_view::observation::ObservedStepState::Ok
+        );
+        assert_eq!(page.current.key, Some(key));
+        assert_eq!(page.current.progress.done, 1);
+        assert_eq!(page.current.progress.total, 0);
+        for record in &page.records {
+            if let sc_view::observation::ObservationBody::AcceptedDiagnostic {
+                diagnostic, ..
+            } = &record.body
+            {
+                assert_eq!(diagnostic.code, "PLC0107");
+                receipt = true;
+            }
+            kinds.push(match record.body {
+                sc_view::observation::ObservationBody::Gap { .. } => "gap",
+                sc_view::observation::ObservationBody::Progress { .. } => "progress",
+                sc_view::observation::ObservationBody::StepState { .. } => "state",
+                _ => "diagnostic",
+            });
+        }
+        after = page.through;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(high, 6);
+    assert_eq!(kinds, ["gap", "diagnostic", "progress", "state"]);
+    assert!(
+        receipt,
+        "real production diagnostic receipt was not retained"
+    );
+    assert_eq!(original, std::fs::read(&source).unwrap());
+    eprintln!(
+        "actual application1.3 observations high={high} kinds={kinds:?}; frame1.0, source unchanged"
+    );
+    let completion = client.take_shutdown().unwrap();
+    drop(client);
+    completion.finish().unwrap();
+    // This guard owns only this fixture's temporary child.
+    assert!(
+        Command::new("/bin/kill")
+            .arg("-TERM")
+            .arg(server.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(server.0.wait().unwrap().code(), Some(143));
+    assert!(!discovery.join("session.sock").exists());
+    assert!(!discovery.join("session.json").exists());
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
     reason = "one real process fixture covers both modes, complete command results, literal paths and owned shutdown"
 )]
 fn live_executable_executes_real_mutation_and_query_without_changing_source() {
@@ -241,7 +465,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
             panic!("missing hello")
         };
-        assert_eq!(hello.version.minor, 2);
+        assert_eq!(hello.version.minor, 3);
         assert_eq!(hello.status.readiness, sc_view::response::Readiness::Ready);
         let initial = hello.status.key.unwrap();
         assert_eq!(hello.limits.lease_per_client, 2);
