@@ -94,10 +94,9 @@ impl Lowerer<'_> {
         };
         // The asynchronous controls a flop needs, and whether one with an enable pin has them.
         let (clear, preset) = match &reset {
-            Some((ResetKind::Async, _, val)) => (
-                val.contains(&Lit::FALSE),
-                val.contains(&Lit::TRUE),
-            ),
+            Some((ResetKind::Async, _, val)) => {
+                (val.contains(&Lit::FALSE), val.contains(&Lit::TRUE))
+            }
             _ => (false, false),
         };
         let keep_en = en.filter(|_| self.carriers.enable(clear, preset));

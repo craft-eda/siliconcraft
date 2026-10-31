@@ -1837,7 +1837,8 @@ fn the_cuts_count_no_reader_of_a_build_that_lost() {
         ..PLAIN
     };
     let mut f = make_dff(en);
-    let (map, cuts) = sc_synth::map_seq_cuts(&mut f.ir, f.m, full(), sc_bit::MAX_NODES, 6, 8).unwrap();
+    let (map, cuts) =
+        sc_synth::map_seq_cuts(&mut f.ir, f.m, full(), sc_bit::MAX_NODES, 6, 8).unwrap();
     assert_eq!(short(map.binding(f.seq).unwrap().cell), "edfxtp_1");
     assert_eq!(cuts.fanout(f.nets[1]), 1);
     assert_eq!(cuts.fanout(f.nets[2]), 1);

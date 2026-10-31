@@ -164,8 +164,7 @@ fn lowered(ir: &WordIr) -> Lowered {
     let table = regions(4);
     let report = verify(ir, &table, &VerifyOptions::structural(1000));
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
-    let l = lower(ir, sky130(), match_lib(), &every_control())
-        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(ir, sky130(), match_lib(), &every_control()).unwrap_or_else(|d| panic!("{d:#?}"));
     let report = sc_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let found = self_check(ir, &l, 8, 7).unwrap();

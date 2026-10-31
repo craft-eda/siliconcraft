@@ -17,16 +17,16 @@
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Severity;
+use sc_api::knob::Knobs as _;
 use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use sc_kernel::Env;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
-use sc_kernel::Env;
 use sc_synth::{
     ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, Pass, SynthKnobs, TakeControls,
     WordRefinement, WordSubject, lower, run_pass, take_controls,
 };
-use sc_api::knob::Knobs as _;
 
 mod common;
 
@@ -404,7 +404,10 @@ fn a_reset_outside_the_holds_wins_over_the_enable() {
     assert_eq!((counts.resets, counts.resets_under_enable), (2, 0));
     // Bit 0 of the value is 0: the reset flop carries it. Bit 1 is 1, and the library has no
     // flop with a synchronous set: that bit goes into the data, and its reset opens the enable.
-    assert_eq!(flop(&l, high, 0).sync_ctrl, Some((lit(&l, r), SetReset::Reset)));
+    assert_eq!(
+        flop(&l, high, 0).sync_ctrl,
+        Some((lit(&l, r), SetReset::Reset))
+    );
     assert_eq!(flop(&l, high, 0).en, Some(lit(&l, e)));
     let b1 = flop(&l, high, 1);
     assert_eq!(b1.sync_ctrl, None);
@@ -544,12 +547,18 @@ fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
     let (c, x) = (input(&mut ir, m, "c", 1), input(&mut ir, m, "x", 1));
-    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| mux(ir, m, c, x, q));
+    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| {
+        mux(ir, m, c, x, q)
+    });
     output(&mut ir, m, "q", q);
     let mut s = subject(&ir);
     let e = run_pass(&mut env(), &mut Wrong, &mut s, &WordRefinement).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0002");
-    assert!(e.message.contains("next state of word.reg \"q\""), "{}", e.message);
+    assert!(
+        e.message.contains("next state of word.reg \"q\""),
+        "{}",
+        e.message
+    );
     // The runner leaves the subject as it was.
     assert!(s.ir.content_eq(&ir));
 }
@@ -698,7 +707,10 @@ fn a_control_stays_on_the_flop_only_where_a_flop_can_carry_it() {
         output(&mut ir, m, n, v);
     }
     let (out, counts, l) = take(&ir);
-    assert_eq!((counts.registers, counts.resets, counts.resets_under_enable), (6, 3, 1));
+    assert_eq!(
+        (counts.registers, counts.resets, counts.resets_under_enable),
+        (6, 3, 1)
+    );
     assert_eq!(shape(&out, asy).en, Some(e));
     assert_eq!(flop(&l, held, 0).en, Some(lit(&l, e)));
     // The enable of the register with an asynchronous reset is a multiplexer in the data.
@@ -714,7 +726,10 @@ fn a_control_stays_on_the_flop_only_where_a_flop_can_carry_it() {
     assert_eq!((f.en, f.sync_ctrl), (Some(lit(&l, e)), None));
     // A library with a synchronous reset flop carries the resets, and not the set.
     let (_, _, l) = take_on(&ir, reset_lib());
-    assert_eq!(flop(&l, alone, 0).sync_ctrl, Some((lit(&l, r), SetReset::Reset)));
+    assert_eq!(
+        flop(&l, alone, 0).sync_ctrl,
+        Some((lit(&l, r), SetReset::Reset))
+    );
     let (g, kind) = flop(&l, under, 0).sync_ctrl.unwrap();
     assert_eq!(kind, SetReset::Reset);
     let mut want = [lit(&l, r), lit(&l, e)];
@@ -730,8 +745,8 @@ fn a_reset_under_the_enable_to_a_value_builds_no_and() {
     // `r & e` is not built.
     let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i2\n  %2 = input \"e\" : i1\n  %3 = input \"r\" : i1\n  %4 = input \"v\" : i2\n  %5 = reg \"q[1:0]\" %0, %1 en %2 rst sync_en %3, %4 : i2\n  output \"q\" %5\n}\n";
     let mut sink = sc_word::text::Detached::default();
-    let (ir, _) = sc_word::text::parse_with(text, "t.word", &mut sink)
-        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let (ir, _) =
+        sc_word::text::parse_with(text, "t.word", &mut sink).unwrap_or_else(|d| panic!("{d:#?}"));
     let l = lower(&ir, sky130(), reset_lib(), &LowerOpts::default()).unwrap();
     assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
     let m = l.bit.modules()[0];

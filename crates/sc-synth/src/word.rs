@@ -25,7 +25,7 @@ use sc_db::DpRegionTable;
 use sc_kernel::{Env, TaskKey};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, ResetKind, StrId, Val, ValueId, VerifyOptions, WModuleId,
-    WordIr, reg_next, refines, verify,
+    WordIr, refines, reg_next, verify,
 };
 
 use crate::codes::{SYN0003, SYN0004};
@@ -379,8 +379,10 @@ impl Refinement<WordSubject> for WordRefinement {
                         continue;
                     }
                     let Some(oa) = sa.regs.get(k) else { continue };
-                    let x = reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
-                    let y = reg_next(a, *oa, &ra).map_err(|e| cannot_evaluate(name, "after", &e))?;
+                    let x =
+                        reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+                    let y =
+                        reg_next(a, *oa, &ra).map_err(|e| cannot_evaluate(name, "after", &e))?;
                     if !refines(&x, &y) {
                         bad.insert(k);
                         found.push(Mismatch {

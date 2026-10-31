@@ -591,9 +591,12 @@ fn elaborate_through_fake_worker() {
     assert_eq!(out["ops"], 12);
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
-    let (front, _) =
-        sc_word::text::parse_with(&golden, "golden.word", &mut sc_word::text::Detached::default())
-            .unwrap();
+    let (front, _) = sc_word::text::parse_with(
+        &golden,
+        "golden.word",
+        &mut sc_word::text::Detached::default(),
+    )
+    .unwrap();
     let (taken, counts) = sc_synth::take_controls(&front).unwrap();
     assert_eq!((counts.registers, counts.holds), (1, 1));
     assert_eq!(printed, sc_word::print(&taken, &d));

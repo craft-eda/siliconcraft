@@ -218,10 +218,15 @@ command = "synth.lower"
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        let lowered = match lower(word, libs, &lib, &LowerOpts {
+        let lowered = match lower(
+            word,
+            libs,
+            &lib,
+            &LowerOpts {
                 datapath,
                 carriers: None,
-            }) {
+            },
+        ) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
         };

@@ -198,9 +198,11 @@ fn finish(
         ("resets", pass.counts.resets),
         ("resets_under_enable", pass.counts.resets_under_enable),
     ] {
-        ctx.env
-            .events
-            .metric(None, &format!("synth.elaborate.controls.{name}"), f64::from(v));
+        ctx.env.events.metric(
+            None,
+            &format!("synth.elaborate.controls.{name}"),
+            f64::from(v),
+        );
     }
     let ir = subject.ir;
     let modules = ir.modules();
