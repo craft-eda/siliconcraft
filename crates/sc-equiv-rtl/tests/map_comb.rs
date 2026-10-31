@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0148, EQV0149};
+use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 
@@ -423,7 +423,7 @@ fn block_local_variable_with_initial_value_is_refused() {
 fn x_condition_selector_or_index_into_a_two_state_variable_is_eqv0148() {
     for name in ["comb_two_if", "comb_two_case", "comb_two_idx"] {
         let d = err(name);
-        assert_eq!(*d[0].code(), EQV0148, "{name}");
+        assert_eq!(*d[0].code(), EQV0151, "{name}");
         assert!(d[0].message.contains("`y`"), "{name}: {}", d[0].message);
     }
     // A two-state condition, a defined one and a four-state target are not refused.
@@ -501,5 +501,5 @@ fn statement_nesting_at_the_cap_fits_a_small_stack() {
     let m = map_nested(240).expect("240 levels map");
     verify(&m).unwrap();
     let d = map_nested(300).expect_err("300 levels");
-    assert_eq!(*d[0].code(), EQV0149);
+    assert_eq!(*d[0].code(), EQV0152);
 }

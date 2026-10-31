@@ -48,7 +48,7 @@
 //! rebuild the vector once each: `O(positions * w)`. The overlap test of the constant items of a
 //! `unique case` hashes the plain labels and compares each wildcard label with the earlier ones:
 //! `O(items log items + wildcard items * items)`. The recursion depth is the nesting of the
-//! statements, at most 256 levels (`EQV0149` beyond).
+//! statements, at most 256 levels (`EQV0152` beyond).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -58,7 +58,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0148, EQV0149};
+use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0151, EQV0152};
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
 use crate::map::hier::{BodyMap, not_mapped};
@@ -224,7 +224,7 @@ pub struct Lowered {
 /// # Errors
 ///
 /// `EQV0101` for a statement or an lvalue the rules do not read, `EQV0147` for a read before
-/// the assignment, `EQV0149` for statements nested deeper than 256 levels, and the errors of
+/// the assignment, `EQV0152` for statements nested deeper than 256 levels, and the errors of
 /// the expression rules.
 pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lowered> {
     let mut l = Lower {
@@ -434,7 +434,7 @@ impl Lower<'_, '_> {
     fn stmt(&mut self, n: &Node) -> R<()> {
         if self.depth >= MAX_STMT_DEPTH {
             return Err(one(Diagnostic::new(
-                EQV0149,
+                EQV0152,
                 "the statements nest too deeply for the mapping",
             )));
         }
@@ -1112,7 +1112,7 @@ impl Lower<'_, '_> {
             if !self.four_state(*sym)? {
                 let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
                 return Err(one(Diagnostic::new(
-                    EQV0148,
+                    EQV0151,
                     format!(
                         "the {what} at line {} may be x and the construct assigns the two-state \
                          variable `{name}`",
