@@ -1,6 +1,7 @@
 //! Repository helpers. Every helper lives here so that no shell or Python
 //! scripts are needed: `cargo xtask <command>`.
 
+mod affected;
 mod bench;
 mod cache;
 mod capabilities;
@@ -59,8 +60,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run every CI check: format, lint, test, licences, layering, docs build.
-    Ci,
+    /// Run the CI checks: format, lint, test, licences, layering, docs build. By default only
+    /// the crates a change touches and their dependents (`--affected`).
+    Ci {
+        /// Select by the changed files (the default).
+        #[arg(long, conflicts_with = "full")]
+        affected: bool,
+        /// Run every check on the whole workspace, the native workstation included.
+        #[arg(long)]
+        full: bool,
+        /// The base of the change: the merge base with this ref (default `origin/main`).
+        #[arg(long, conflicts_with = "full")]
+        base: Option<String>,
+    },
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
     Coverage,
@@ -196,7 +208,11 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Ci => ci::run(),
+        Command::Ci { full, base, .. } => ci::run(&if full {
+            ci::Mode::Full
+        } else {
+            ci::Mode::Affected { base }
+        }),
         Command::Coverage => coverage::run(),
         Command::UiReview {
             output,

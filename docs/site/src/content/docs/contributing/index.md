@@ -16,10 +16,12 @@ Run single commands with `nix develop -c <command>`.
 ## Checks
 
 ```sh
-cargo xtask ci
+cargo xtask ci                  # affected crates, their dependents and the cheap checks
+cargo xtask ci --base <ref>     # the same, against another base than the merge base with origin/main
+cargo xtask ci --full           # the whole workspace, the native workstation included
 ```
 
-This is exactly what CI runs.
+CI on a push or pull request runs `cargo xtask ci --affected` against the previous `main` commit or the pull request base; the nightly workflow runs `--full`. The run maps the changed files (committed since the base, in the working tree and untracked) to crates, adds every crate that depends on them (normal, build and dev edges) and runs clippy, rustdoc and the tests with `-p` for that set. It prints the selected crates and the reason for every skipped step. Format, layers, codes, conflict markers, trailers, `cargo deny`, `cargo-machete` and parser coverage run in every mode. The guide examples, help examples and docs build run when `docs/` (the guide pages for the examples) or the `sc-cli` closure changed. A change to `Cargo.toml`, `Cargo.lock`, `xtask/`, `.github/`, `nix/`, `flake.nix`, `flake.lock`, the toolchain files, `clippy.toml` or `.cargo/` selects the full run, and so does a file that belongs to no crate. The native workstation crates (`sc-ui`, `sc-render`, `sc-craft-adapter`) are not default members: a plain `cargo build` or `cargo nextest run` skips them, and they build with `-p` or `--workspace`.
 
 ## Commits and issues
 

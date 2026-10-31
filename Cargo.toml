@@ -1,6 +1,41 @@
 [workspace]
 resolver = "3"
 members = ["xtask", "crates/*"]
+# The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
+# with `-p` or `--workspace`. A new crate needs an entry here.
+default-members = [
+  "xtask",
+  "crates/sc-aiger",
+  "crates/sc-alloc-probe",
+  "crates/sc-api",
+  "crates/sc-app",
+  "crates/sc-bit",
+  "crates/sc-check",
+  "crates/sc-cli",
+  "crates/sc-core",
+  "crates/sc-db",
+  "crates/sc-equiv",
+  "crates/sc-equiv-aig",
+  "crates/sc-equiv-cert",
+  "crates/sc-equiv-model",
+  "crates/sc-equiv-rtl",
+  "crates/sc-equiv-search",
+  "crates/sc-equiv-word",
+  "crates/sc-floorplan",
+  "crates/sc-frontend",
+  "crates/sc-io",
+  "crates/sc-irtext",
+  "crates/sc-kernel",
+  "crates/sc-libbuild",
+  "crates/sc-mmap",
+  "crates/sc-place",
+  "crates/sc-sat",
+  "crates/sc-slang",
+  "crates/sc-synth",
+  "crates/sc-timing",
+  "crates/sc-word",
+  "crates/sc-worker",
+]
 
 [workspace.dependencies]
 # One feature set for every crate, so test and release builds hash the same bytes.

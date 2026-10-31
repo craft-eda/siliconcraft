@@ -19,6 +19,9 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.
 - Helpers are `cargo xtask` commands. No one-off shell or Python scripts.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`.
+- Gate: `cargo xtask ci` (changed crates, their dependents and the cheap checks) passes on the exact commit before merge; `cargo xtask ci --full` runs nightly and for workspace-wide changes (Cargo.toml/lock, xtask, CI, toolchain, nix). Agents run the affected mode, not repeated full runs.
+- Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become issues.
+- Focus: follow-up and clean-up issues wait for a later iteration; work stays on the milestones.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Short, simple technical language everywhere.
 - Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
