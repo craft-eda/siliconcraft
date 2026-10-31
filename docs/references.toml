@@ -562,6 +562,18 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 title = "Rayon core 1.13.0 registry implementation"
 url = "https://docs.rs/crate/rayon-core/1.13.0/source/src/registry.rs"
 
+[rayon-sleep-113]
+title = "Rayon core 1.13.0 worker sleep implementation"
+url = "https://github.com/rayon-rs/rayon/blob/7af20d7692d5decbcb4adcaa079cd607e3e50814/rayon-core/src/sleep/mod.rs"
+
+[rust-condvar-pthread-layout]
+title = "Rust standard library pthread condition variable implementation"
+url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/sync/condvar/pthread.rs"
+
+[rayon-releases]
+title = "Rayon release notes"
+url = "https://github.com/rayon-rs/rayon/blob/main/RELEASES.md"
+
 [rayon-broadcast-113]
 title = "Rayon core 1.13.0 broadcast implementation"
 url = "https://docs.rs/crate/rayon-core/1.13.0/source/src/broadcast/mod.rs"

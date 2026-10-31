@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["xtask", "crates/*"]
+exclude = ["third-party/rayon-core"]
 
 [workspace.dependencies]
 # One feature set for every crate, so test and release builds hash the same bytes.
@@ -59,6 +60,7 @@ opt-level = 2
 
 # A dependency workspace patch is not inherited by its consumers.
 [patch.crates-io]
+rayon-core = { path = "third-party/rayon-core" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }

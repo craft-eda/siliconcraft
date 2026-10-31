@@ -6,7 +6,7 @@
 //! `PROPTEST_RNG_SEED=<number> cargo nextest run --workspace`. Open-ended
 //! exploration belongs in `cargo xtask fuzz`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::CommandFactory;
 
 use crate::{
@@ -16,8 +16,8 @@ use crate::{
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
 
-/// Exercise the optional pure API without workspace feature unification.
-fn api_feature_tests() -> Result<()> {
+/// Exercise the pure API and patched runtime without workspace feature unification.
+fn isolated_tests(root: &std::path::Path) -> Result<()> {
     for features in [&[][..], &["--features", "command_line"][..]] {
         let mut args = vec![
             "nextest",
@@ -35,7 +35,32 @@ fn api_feature_tests() -> Result<()> {
             &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
         )?;
     }
-    Ok(())
+    rayon_runtime_tests(root)
+}
+
+/// Test the excluded dependency's actual constructor in an isolated process.
+fn rayon_runtime_tests(root: &std::path::Path) -> Result<()> {
+    let target = root.join("target");
+    cmd::run_with(
+        "cargo",
+        &[
+            "nextest",
+            "run",
+            "--manifest-path",
+            "third-party/rayon-core/Cargo.toml",
+            "--target-dir",
+            target
+                .to_str()
+                .context("workspace target path is not UTF-8")?,
+            "--lib",
+            "--locked",
+            "--test-threads",
+            "1",
+            "sleep::allocation_tests::sleep_condvars_are_initialized_before_dispatch",
+        ],
+        None,
+        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+    )
 }
 
 pub fn run() -> Result<()> {
@@ -79,7 +104,7 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
     )?;
-    api_feature_tests()?;
+    isolated_tests(&root)?;
     // `sc watch` is behind the `tui` feature and `sc shell` behind the `shell` feature. The
     // clippy run above covers both (all features); the workspace tests below do not.
     cmd::run_with(
