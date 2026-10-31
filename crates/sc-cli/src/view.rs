@@ -1,0 +1,755 @@
+//! The view model: what a run looks like so far, with no terminal code.
+//!
+//! The terminal UI, plain output and `sc watch` all read this. Feed it the records of the
+//! run ([`View::record`]), the live events ([`View::live`]) and the job progress
+//! ([`View::work`]); read the live area ([`View::running`]), the status line
+//! ([`View::status`]) and the finished rows ([`View::take_history`]).
+//!
+//! Diagnostics come from the record only, so each is printed once. Every collection is
+//! capped, so a long or hostile input cannot grow memory without bound.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::event::{Event, EventBody, StepStatus};
+use sc_api::live::LiveEvent;
+use sc_app::Registry;
+use sc_kernel::job::Progress;
+
+/// The most rows waiting in the history. Later diagnostics are dropped and counted in
+/// [`View::diags_dropped`].
+pub const MAX_PENDING: usize = 10_000;
+/// The longest text kept for a step path, a command, a phase or a typed line, in characters.
+pub const MAX_TEXT: usize = 400;
+/// The most phase rows of one step.
+pub const MAX_PHASES: usize = 200;
+/// The most metric names remembered for one step.
+pub const MAX_METRICS: usize = 1_000;
+/// The iteration rows kept in the live area.
+pub const MAX_ITERS: usize = 8;
+
+/// A row for the scrollback.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryItem {
+    /// The first row of a run.
+    Header {
+        /// The build id.
+        build: String,
+        /// The run directory.
+        run_dir: String,
+        /// The thread count.
+        threads: u32,
+    },
+    /// A step ended. Its diagnostics follow as [`HistoryItem::Diag`] rows.
+    StepResult {
+        /// The step path.
+        step: String,
+        /// The command it ran.
+        command: String,
+        /// How it ended.
+        status: StepStatus,
+        /// The time between begin and end, if the begin was seen.
+        elapsed_ms: Option<u64>,
+        /// The summary metrics of the command that have a value, in the order of the meta,
+        /// newest value each.
+        summary: Vec<(String, f64)>,
+    },
+    /// A diagnostic of the record.
+    Diag(Box<Diagnostic>),
+    /// A line the user typed.
+    Typed(String),
+}
+
+/// Where a phase is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseState {
+    /// Listed by the command, not started.
+    Pending,
+    /// Open.
+    Running,
+    /// Ended.
+    Done,
+}
+
+/// A phase in the live area.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhaseRow {
+    /// The names from the outermost phase to this one.
+    pub path: Vec<String>,
+    /// Where it is.
+    pub state: PhaseState,
+    /// When it last began, if it did.
+    pub began_ms: Option<u64>,
+    /// How long it ran, once it ended.
+    pub elapsed_ms: Option<u64>,
+}
+
+/// The metrics of one iteration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IterRow {
+    /// The iteration.
+    pub iter: u32,
+    /// The metrics recorded for it, in the order they came.
+    pub values: Vec<(String, f64)>,
+}
+
+/// The step that runs now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunningStep {
+    /// The step path.
+    pub step: String,
+    /// The command it runs.
+    pub command: String,
+    /// When it began.
+    pub began_ms: u64,
+    /// The phases: those of the meta first (pending), others as they open.
+    pub phases: Vec<PhaseRow>,
+    /// The last [`MAX_ITERS`] iterations.
+    pub iterations: VecDeque<IterRow>,
+    /// The latest job progress, if any.
+    pub progress: Option<Progress>,
+}
+
+/// The line under the live area.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StatusLine {
+    /// The steps begun so far (the number of the running or last step).
+    pub k: u32,
+    /// The steps expected: [`View::plan`], else the steps seen.
+    pub n: u32,
+    /// The running or last step.
+    pub step: String,
+    /// Its elapsed time as of the latest time given to the view.
+    pub elapsed_ms: u64,
+    /// The summary metrics of that step, newest value each.
+    pub values: Vec<(String, f64)>,
+    /// Warnings seen in all.
+    pub warnings: u64,
+    /// Errors seen in all.
+    pub errors: u64,
+}
+
+struct Meta {
+    phases: Vec<String>,
+    summary: Vec<String>,
+}
+
+#[derive(Default)]
+struct StepState {
+    command: String,
+    began_ms: Option<u64>,
+    metrics: BTreeMap<String, f64>,
+}
+
+/// The view model. See the module documentation.
+pub struct View {
+    meta: BTreeMap<String, Meta>,
+    history: Vec<HistoryItem>,
+    held: Vec<(String, Box<Diagnostic>)>,
+    diags_dropped: u64,
+    running: Option<RunningStep>,
+    status: StatusLine,
+    cur: Option<(String, StepState)>,
+    begun: u32,
+}
+
+fn clip(s: &str) -> String {
+    match s.char_indices().nth(MAX_TEXT) {
+        Some((end, _)) => format!("{}...", &s[..end]),
+        None => s.to_owned(),
+    }
+}
+
+impl View {
+    /// An empty view. The registry gives the phases and summary metrics of each command.
+    #[must_use]
+    pub fn new(reg: &Registry) -> View {
+        let meta = reg
+            .commands()
+            .map(|c| {
+                let m = c.meta();
+                (
+                    m.id.to_owned(),
+                    Meta {
+                        phases: m.phases.iter().map(|s| (*s).to_owned()).collect(),
+                        summary: m.summary_metrics.iter().map(|s| (*s).to_owned()).collect(),
+                    },
+                )
+            })
+            .collect();
+        View {
+            meta,
+            history: Vec::new(),
+            held: Vec::new(),
+            diags_dropped: 0,
+            running: None,
+            status: StatusLine::default(),
+            cur: None,
+            begun: 0,
+        }
+    }
+
+    /// Adds the header row.
+    pub fn header(&mut self, build: &str, run_dir: &str, threads: u32) {
+        self.history.push(HistoryItem::Header {
+            build: clip(build),
+            run_dir: clip(run_dir),
+            threads,
+        });
+    }
+
+    /// Sets the number of steps expected, for `k/n`.
+    pub fn plan(&mut self, n: u32) {
+        self.status.n = n.max(self.begun);
+    }
+
+    /// Takes one event of the record. The record is complete without live events: a step
+    /// begin starts the step if no live event did. A step result is followed by the
+    /// diagnostics of that step.
+    pub fn record(&mut self, e: &Event, t_ms: u64) {
+        match &e.body {
+            EventBody::StepBegin { command } => self.begin(&e.step, command, t_ms),
+            EventBody::Diagnostic { diagnostic, .. } => {
+                match diagnostic.severity() {
+                    Severity::Error => self.status.errors += 1,
+                    Severity::Warning => self.status.warnings += 1,
+                    Severity::Note => {}
+                }
+                if self.history.len() + self.held.len() >= MAX_PENDING {
+                    self.diags_dropped += 1;
+                } else {
+                    self.held.push((clip(&e.step), diagnostic.clone()));
+                }
+            }
+            EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms),
+        }
+    }
+
+    /// Takes one live event.
+    pub fn live(&mut self, e: &LiveEvent, t_ms: u64) {
+        match e {
+            LiveEvent::StepBegin { step, command } => self.begin(step, command, t_ms),
+            LiveEvent::Phase { step, path, begin } => {
+                if self.running.as_ref().is_some_and(|r| r.step == clip(step)) {
+                    self.phase(path, *begin, t_ms);
+                }
+            }
+            LiveEvent::Metric(m) => {
+                let Some((s, st)) = &mut self.cur else { return };
+                if *s != clip(&m.step) {
+                    return;
+                }
+                let name = clip(&m.name);
+                if st.metrics.len() < MAX_METRICS || st.metrics.contains_key(&name) {
+                    st.metrics.insert(name.clone(), m.value);
+                }
+                if let (Some(iter), Some(r)) = (m.iter, &mut self.running) {
+                    match r.iterations.back_mut() {
+                        Some(row) if row.iter == iter => {
+                            match row.values.iter_mut().find(|(n, _)| *n == name) {
+                                Some(v) => v.1 = m.value,
+                                None => row.values.push((name, m.value)),
+                            }
+                        }
+                        _ => {
+                            if r.iterations.len() == MAX_ITERS {
+                                r.iterations.pop_front();
+                            }
+                            r.iterations.push_back(IterRow {
+                                iter,
+                                values: vec![(name, m.value)],
+                            });
+                        }
+                    }
+                }
+                self.refresh_status(t_ms);
+            }
+        }
+    }
+
+    /// Takes the job progress of `step`. Ignored if that step does not run.
+    pub fn work(&mut self, step: &str, p: Progress) {
+        if let Some(r) = &mut self.running
+            && r.step == clip(step)
+        {
+            r.progress = Some(p);
+        }
+    }
+
+    /// Adds a line the user typed to the history.
+    pub fn typed(&mut self, line: &str) {
+        if self.history.len() < MAX_PENDING {
+            self.history.push(HistoryItem::Typed(clip(line)));
+        }
+    }
+
+    /// Takes the rows for the scrollback, oldest first.
+    pub fn take_history(&mut self) -> Vec<HistoryItem> {
+        std::mem::take(&mut self.history)
+    }
+
+    /// The step that runs now.
+    #[must_use]
+    pub fn running(&self) -> Option<&RunningStep> {
+        self.running.as_ref()
+    }
+
+    /// The status line.
+    #[must_use]
+    pub fn status(&self) -> &StatusLine {
+        &self.status
+    }
+
+    /// Diagnostics not kept because [`MAX_PENDING`] rows were waiting. The status counters
+    /// include them.
+    #[must_use]
+    pub fn diags_dropped(&self) -> u64 {
+        self.diags_dropped
+    }
+
+    fn count_step(&mut self) {
+        self.begun += 1;
+        self.status.k = self.begun;
+        self.status.n = self.status.n.max(self.begun);
+    }
+
+    fn begin(&mut self, step: &str, command: &str, t_ms: u64) {
+        let step = clip(step);
+        if self.running.as_ref().is_some_and(|r| r.step == step) {
+            return;
+        }
+        let command = clip(command);
+        let phases = self
+            .meta
+            .get(&command)
+            .map(|m| {
+                m.phases
+                    .iter()
+                    .take(MAX_PHASES)
+                    .map(|p| PhaseRow {
+                        path: vec![p.clone()],
+                        state: PhaseState::Pending,
+                        began_ms: None,
+                        elapsed_ms: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.count_step();
+        self.cur = Some((
+            step.clone(),
+            StepState {
+                command: command.clone(),
+                began_ms: Some(t_ms),
+                metrics: BTreeMap::new(),
+            },
+        ));
+        self.running = Some(RunningStep {
+            step,
+            command,
+            began_ms: t_ms,
+            phases,
+            iterations: VecDeque::new(),
+            progress: None,
+        });
+        self.refresh_status(t_ms);
+    }
+
+    fn phase(&mut self, path: &[String], begin: bool, t_ms: u64) {
+        let Some(r) = &mut self.running else { return };
+        let path: Vec<String> = path.iter().map(|p| clip(p)).collect();
+        let at = if let Some(i) = r.phases.iter().position(|p| p.path == path) {
+            i
+        } else {
+            if r.phases.len() >= MAX_PHASES {
+                return;
+            }
+            // After the last row below the parent, else at the end.
+            let parent = &path[..path.len().saturating_sub(1)];
+            let at = if parent.is_empty() {
+                r.phases.len()
+            } else {
+                r.phases
+                    .iter()
+                    .rposition(|p| p.path.starts_with(parent))
+                    .map_or(r.phases.len(), |i| i + 1)
+            };
+            r.phases.insert(
+                at,
+                PhaseRow {
+                    path,
+                    state: PhaseState::Pending,
+                    began_ms: None,
+                    elapsed_ms: None,
+                },
+            );
+            at
+        };
+        let row = &mut r.phases[at];
+        if begin {
+            row.state = PhaseState::Running;
+            row.began_ms = Some(t_ms);
+            row.elapsed_ms = None;
+        } else {
+            row.state = PhaseState::Done;
+            row.elapsed_ms = row.began_ms.map(|b| t_ms.saturating_sub(b));
+        }
+    }
+
+    fn end(&mut self, step: &str, status: StepStatus, t_ms: u64) {
+        let step = clip(step);
+        // A step that was never begun: a disabled one, or a record that starts late.
+        if self.cur.as_ref().is_none_or(|(s, _)| *s != step) {
+            self.count_step();
+            self.cur = Some((step.clone(), StepState::default()));
+        }
+        let (command, began_ms) = self
+            .cur
+            .as_ref()
+            .map(|(_, st)| (st.command.clone(), st.began_ms))
+            .unwrap_or_default();
+        let summary = self.cur.as_ref().map(|(_, st)| self.summary_of(st));
+        let summary = summary.unwrap_or_default();
+        let elapsed_ms = began_ms.map(|b| t_ms.saturating_sub(b));
+        if self.history.len() < MAX_PENDING {
+            self.history.push(HistoryItem::StepResult {
+                step: step.clone(),
+                command,
+                status,
+                elapsed_ms,
+                summary: summary.clone(),
+            });
+        }
+        for (s, d) in std::mem::take(&mut self.held) {
+            if s != step {
+                self.held.push((s, d));
+            } else if self.history.len() < MAX_PENDING {
+                self.history.push(HistoryItem::Diag(d));
+            } else {
+                self.diags_dropped += 1;
+            }
+        }
+        if self.running.as_ref().is_some_and(|r| r.step == step) {
+            self.running = None;
+        }
+        self.status.step = step;
+        self.status.elapsed_ms = elapsed_ms.unwrap_or(0);
+        self.status.values = summary;
+    }
+
+    fn summary_of(&self, st: &StepState) -> Vec<(String, f64)> {
+        self.meta.get(&st.command).map_or_else(Vec::new, |m| {
+            m.summary
+                .iter()
+                .filter_map(|n| st.metrics.get(n).map(|v| (n.clone(), *v)))
+                .collect()
+        })
+    }
+
+    fn refresh_status(&mut self, t_ms: u64) {
+        let Some((step, st)) = &self.cur else { return };
+        let values = self.summary_of(st);
+        self.status.step.clone_from(step);
+        self.status.elapsed_ms = st.began_ms.map_or(0, |b| t_ms.saturating_sub(b));
+        self.status.values = values;
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::manual_assert_eq,
+    reason = "test code"
+)]
+mod tests {
+    use super::*;
+    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use sc_api::diag::{API0001, API0005};
+    use sc_api::event::{Metric, TaskKey};
+    use sc_kernel::Ctx;
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    #[derive(Deserialize, JsonSchema)]
+    struct NoParams {}
+
+    struct Cmd;
+
+    impl Command<Ctx> for Cmd {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "t.cmd",
+                "A test command.",
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_stub_help()
+            .with_phases(&["init", "solve", "write"])
+            .with_summary(&["hpwl", "overflow"])
+        }
+
+        fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn view() -> View {
+        let mut reg = Registry::new();
+        reg.add(Box::new(Cmd));
+        View::new(&reg)
+    }
+
+    fn begin(step: &str) -> Event {
+        Event {
+            step: step.into(),
+            body: EventBody::StepBegin {
+                command: "t.cmd".into(),
+            },
+        }
+    }
+
+    fn end(step: &str) -> Event {
+        Event {
+            step: step.into(),
+            body: EventBody::StepEnd {
+                status: StepStatus::Ok,
+                backends: BTreeMap::new(),
+            },
+        }
+    }
+
+    fn diag(step: &str, d: Diagnostic) -> Event {
+        Event {
+            step: step.into(),
+            body: EventBody::Diagnostic {
+                task: Some(TaskKey(1)),
+                seq: 0,
+                diagnostic: Box::new(d),
+            },
+        }
+    }
+
+    fn lbegin(step: &str) -> LiveEvent {
+        LiveEvent::StepBegin {
+            step: step.into(),
+            command: "t.cmd".into(),
+        }
+    }
+
+    fn metric(step: &str, iter: Option<u32>, name: &str, value: f64) -> LiveEvent {
+        LiveEvent::Metric(Metric {
+            step: step.into(),
+            seq: 0,
+            iter,
+            name: name.into(),
+            value,
+        })
+    }
+
+    fn phase(step: &str, path: &[&str], begin: bool) -> LiveEvent {
+        LiveEvent::Phase {
+            step: step.into(),
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            begin,
+        }
+    }
+
+    #[test]
+    fn step_collapses_into_result_line_on_end() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 100);
+        assert_eq!(v.running().unwrap().step, "s1");
+        assert!(v.take_history().is_empty(), "a running step is not history");
+        v.record(&end("s1"), 1600);
+        assert!(v.running().is_none());
+        let h = v.take_history();
+        assert_eq!(
+            h,
+            [HistoryItem::StepResult {
+                step: "s1".into(),
+                command: "t.cmd".into(),
+                status: StepStatus::Ok,
+                elapsed_ms: Some(1500),
+                summary: vec![],
+            }]
+        );
+        assert!(v.take_history().is_empty(), "history is taken once");
+    }
+
+    #[test]
+    fn summary_uses_the_commands_summary_metrics() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&metric("s1", Some(0), "other", 9.0), 1);
+        v.live(&metric("s1", None, "overflow", 0.5), 2);
+        v.live(&metric("s1", Some(0), "hpwl", 10.0), 3);
+        v.record(&end("s1"), 10);
+        let HistoryItem::StepResult { summary, .. } = &v.take_history()[0] else {
+            panic!("no result");
+        };
+        // The order of the meta, not of arrival; `other` is not listed.
+        assert_eq!(
+            summary,
+            &[("hpwl".to_owned(), 10.0), ("overflow".to_owned(), 0.5)]
+        );
+    }
+
+    #[test]
+    fn status_shows_newest_summary_values() {
+        let mut v = view();
+        v.plan(3);
+        v.live(&lbegin("s1"), 0);
+        v.live(&metric("s1", Some(0), "hpwl", 10.0), 5);
+        v.live(&metric("s1", Some(1), "hpwl", 7.0), 9);
+        let s = v.status();
+        assert_eq!((s.k, s.n), (1, 3));
+        assert_eq!(s.step, "s1");
+        assert_eq!(s.elapsed_ms, 9);
+        assert_eq!(s.values, [("hpwl".to_owned(), 7.0)]);
+        v.record(&end("s1"), 20);
+        assert_eq!(v.status().values, [("hpwl".to_owned(), 7.0)], "last step");
+        assert_eq!(v.status().elapsed_ms, 20);
+    }
+
+    #[test]
+    fn iterations_keep_the_last_eight() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        for i in 0..20 {
+            v.live(&metric("s1", Some(i), "hpwl", f64::from(i)), 1);
+            v.live(&metric("s1", Some(i), "overflow", 0.5), 1);
+        }
+        let it = &v.running().unwrap().iterations;
+        assert_eq!(it.len(), MAX_ITERS);
+        assert_eq!(it.front().unwrap().iter, 12);
+        assert_eq!(it.back().unwrap().iter, 19);
+        assert_eq!(
+            it.back().unwrap().values.len(),
+            2,
+            "metrics group by iteration"
+        );
+    }
+
+    #[test]
+    fn record_only_input_still_builds_results() {
+        let mut v = view();
+        v.record(&begin("s1"), 0);
+        assert_eq!(v.running().unwrap().command, "t.cmd");
+        v.record(&end("s1"), 40);
+        v.record(&end("s2"), 50);
+        let h = v.take_history();
+        assert_eq!(h.len(), 2);
+        assert!(matches!(
+            &h[0],
+            HistoryItem::StepResult {
+                elapsed_ms: Some(40),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &h[1],
+            HistoryItem::StepResult { step, elapsed_ms: None, .. } if step == "s2"
+        ));
+        assert_eq!(v.status().k, 2);
+    }
+
+    #[test]
+    fn diagnostics_are_printed_once() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.record(&begin("s1"), 0);
+        v.record(&diag("s1", Diagnostic::new(API0001, "bad")), 1);
+        v.record(&end("s1"), 2);
+        let h = v.take_history();
+        let diags: Vec<_> = h
+            .iter()
+            .filter_map(|i| match i {
+                HistoryItem::Diag(d) => Some(d.message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(diags, ["bad"]);
+        assert!(matches!(h[0], HistoryItem::StepResult { .. }));
+        assert_eq!((v.status().errors, v.status().warnings), (1, 0));
+        assert_eq!(v.take_history().len(), 0);
+    }
+
+    #[test]
+    fn thousands_of_diagnostics_are_capped_but_counted() {
+        let mut v = view();
+        v.record(&begin("s1"), 0);
+        let n = MAX_PENDING + 2_000;
+        for i in 0..n {
+            v.record(&diag("s1", Diagnostic::new(API0005, format!("m{i}"))), 1);
+        }
+        v.record(&end("s1"), 2);
+        let h = v.take_history();
+        assert!(h.len() <= MAX_PENDING, "history is bounded: {}", h.len());
+        assert_eq!(v.status().warnings, n as u64);
+        assert_eq!(v.diags_dropped() + h.len() as u64 - 1, n as u64);
+        assert!(
+            matches!(h[0], HistoryItem::StepResult { .. }),
+            "the result survives"
+        );
+        assert!(v.running().is_none());
+    }
+
+    #[test]
+    fn phase_tree_lists_pending_phases_from_meta() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        let names = |v: &View| -> Vec<(String, PhaseState)> {
+            v.running()
+                .unwrap()
+                .phases
+                .iter()
+                .map(|p| (p.path.join("/"), p.state))
+                .collect()
+        };
+        assert_eq!(
+            names(&v),
+            [
+                ("init".to_owned(), PhaseState::Pending),
+                ("solve".to_owned(), PhaseState::Pending),
+                ("write".to_owned(), PhaseState::Pending),
+            ]
+        );
+        v.live(&phase("s1", &["init"], true), 10);
+        v.live(&phase("s1", &["init"], false), 30);
+        v.live(&phase("s1", &["solve"], true), 30);
+        v.live(&phase("s1", &["solve", "cg"], true), 31);
+        let n = names(&v);
+        assert_eq!(n[0].1, PhaseState::Done);
+        assert_eq!(v.running().unwrap().phases[0].elapsed_ms, Some(20));
+        assert_eq!(n[1], ("solve".to_owned(), PhaseState::Running));
+        assert_eq!(
+            n[2],
+            ("solve/cg".to_owned(), PhaseState::Running),
+            "child follows parent"
+        );
+        assert_eq!(n[3], ("write".to_owned(), PhaseState::Pending));
+    }
+
+    #[test]
+    fn work_and_typed_and_header() {
+        let mut v = view();
+        v.header("b1", "run", 4);
+        v.typed(&"x".repeat(1000));
+        v.live(&lbegin("s1"), 0);
+        v.work("s1", Progress { done: 3, total: 9 });
+        v.work("other", Progress { done: 1, total: 1 });
+        assert_eq!(
+            v.running().unwrap().progress,
+            Some(Progress { done: 3, total: 9 })
+        );
+        let h = v.take_history();
+        assert!(matches!(&h[0], HistoryItem::Header { threads: 4, .. }));
+        assert!(matches!(&h[1], HistoryItem::Typed(t) if t.chars().count() == MAX_TEXT + 3));
+    }
+}

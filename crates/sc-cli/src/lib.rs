@@ -14,6 +14,7 @@ mod shell;
     reason = "the later tasks of the terminal UI draw into it"
 )]
 mod tui;
+pub mod view;
 #[cfg(feature = "tui")]
 mod watch;
 
