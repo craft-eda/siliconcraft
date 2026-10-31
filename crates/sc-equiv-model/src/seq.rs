@@ -862,7 +862,6 @@ fn reg_state(
 /// `EQV0311`, `EQV0313` and `EQV0320` for the refusals of the blasters, `EQV0322` for a
 /// combinational loop through an asynchronous reset, and `EQV0320` when `nets` is not the trace
 /// of `m`.
-#[allow(clippy::too_many_lines, reason = "one pass per phase of the encoding")]
 pub fn one_clock(
     m: &Model,
     nets: &ClockNets,
@@ -870,6 +869,152 @@ pub fn one_clock(
     rules: &Rules,
     aig: &mut AigBuilder,
 ) -> Result<Blasted, Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, None).map(|e| Blasted { sigs: e.sigs })
+}
+
+/// As [`one_clock`] for one side of a miter: the top inputs and the outputs of library cells
+/// are taken from `shared` when it holds their name and are added to it when it does not, so
+/// that the two sides of a miter read the same AIG inputs. The free values of the blasters are
+/// never shared. Besides the bits of the top signals the result holds the pins of the library
+/// cell instances, the latches of every register with the declared name of each bit, and the
+/// bits of every signal of the flattened design.
+///
+/// The extra tables cost one entry per signal bit, one name per named register bit and one pin
+/// per cell pin: linear in the flattened design.
+///
+/// # Errors
+///
+/// As [`one_clock`].
+pub fn one_clock_shared(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    shared: &mut Shared,
+) -> Result<Encoded, Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, Some(shared))
+}
+
+/// The AIG inputs that the two sides of a miter share, by name. A top input is keyed by its
+/// port name and bit, the output of a library cell by its instance path, instance, port and bit.
+#[derive(Clone, Default, Debug)]
+pub struct Shared {
+    lits: BTreeMap<String, Lit>,
+}
+
+impl Shared {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Shared {
+        Shared::default()
+    }
+
+    /// Binds the top input `name` (as [`bit_name`] writes it) to `lit`.
+    pub fn bind_top(&mut self, name: &str, lit: Lit) {
+        self.lits.insert(format!("in:{name}"), lit);
+    }
+}
+
+/// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
+/// else `base[i]`.
+#[must_use]
+pub fn bit_name(base: &str, width: u32, i: u32) -> String {
+    if width == 1 {
+        base.to_owned()
+    } else {
+        format!("{base}[{i}]")
+    }
+}
+
+/// One pin of a library cell instance, with its bits in the encoding of one side.
+#[derive(Clone, Debug)]
+pub struct CellPin {
+    /// The instance: its path with a `/` after each name, then the instance name.
+    pub inst: String,
+    /// The pin, by the text of its name.
+    pub port: String,
+    /// The direction of the pin on the cell.
+    pub dir: Dir,
+    /// The bits, bit 0 first. An output pin holds the shared input of each bit.
+    pub bits: Vec<XLit>,
+}
+
+/// One bit of a register: its declared name and its latches.
+#[derive(Clone, Debug)]
+pub struct RegBit {
+    /// The absolute declared name, such as `u0.q[7]`, without the name of the top module; `None`
+    /// when the register has no declared name.
+    pub name: Option<String>,
+    /// The latch of the value.
+    pub value: LatchId,
+    /// The latch of the x rail (dual encoding).
+    pub x: Option<LatchId>,
+}
+
+/// What [`one_clock_shared`] returns.
+#[derive(Clone, Debug)]
+pub struct Encoded {
+    /// The bits of the signals of the top module.
+    pub sigs: BTreeMap<SigId, Vec<XLit>>,
+    /// The pins of the library cell instances, inputs first, in the order of the flattened
+    /// design. Empty for [`one_clock`].
+    pub cells: Vec<CellPin>,
+    /// The bits of every register of the flattened design, in register order.
+    pub regs: Vec<Vec<RegBit>>,
+    /// The bits of every signal of the flattened design, in signal order.
+    pub all: Vec<XLit>,
+}
+
+impl ClockNets {
+    /// The pins of the library cell instances of the flattened design: instance (path and
+    /// name), pin, direction and width, inputs first, in the order of the flattened design.
+    #[must_use]
+    pub fn cell_pins(&self) -> Vec<(String, String, Dir, u32)> {
+        let f = &self.flat;
+        let one = |c: &(u32, String, String, SigId), d: Dir| {
+            (
+                format!("{}{}", f.paths[c.0 as usize], c.1),
+                c.2.clone(),
+                d,
+                f.width(c.3),
+            )
+        };
+        f.cell_in
+            .iter()
+            .map(|c| one(c, Dir::In))
+            .chain(f.cell_out.iter().map(|c| one(c, Dir::Out)))
+            .collect()
+    }
+}
+
+fn take_input(
+    shared: &mut Option<&mut Shared>,
+    aig: &mut AigBuilder,
+    kind: &str,
+    name: String,
+) -> Lit {
+    let Some(sh) = shared else {
+        return aig.input(name);
+    };
+    let key = format!("{kind}:{name}");
+    if let Some(l) = sh.lits.get(&key) {
+        return *l;
+    }
+    let l = aig.input(name);
+    sh.lits.insert(key, l);
+    l
+}
+
+#[allow(clippy::too_many_lines, reason = "one pass per phase of the encoding")]
+fn encode(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    mut shared: Option<&mut Shared>,
+) -> Result<Encoded, Vec<Diagnostic>> {
     let flat = &nets.flat;
     let fm = &flat.module;
     if m.modules
@@ -893,12 +1038,8 @@ pub fn one_clock(
         let w = flat.width(*sig);
         let bits = (0..w)
             .map(|i| {
-                let n = if w == 1 {
-                    name.clone()
-                } else {
-                    format!("{name}[{i}]")
-                };
-                XLit::defined(aig.input(n))
+                let n = bit_name(name, w, i);
+                XLit::defined(take_input(&mut shared, aig, "in", n))
             })
             .collect();
         values.insert(*sig, bits);
@@ -910,7 +1051,8 @@ pub fn one_clock(
         let bits = (0..w)
             .map(|i| {
                 let n = format!("{}{inst}.{port}", flat.paths[*path as usize]);
-                XLit::defined(aig.input(if w == 1 { n } else { format!("{n}[{i}]") }))
+                let n = bit_name(&n, w, i);
+                XLit::defined(take_input(&mut shared, aig, "cell", n))
             })
             .collect();
         values.insert(*sig, bits);
@@ -1075,7 +1217,59 @@ pub fn one_clock(
             sigs.insert(SigId(u32::try_from(i).unwrap_or(u32::MAX)), b.clone());
         }
     }
-    Ok(Blasted { sigs })
+    if shared.is_none() {
+        return Ok(Encoded {
+            sigs,
+            cells: Vec::new(),
+            regs: Vec::new(),
+            all: Vec::new(),
+        });
+    }
+    let mut cells = Vec::new();
+    for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
+        for (path, inst, port, sig) in list {
+            cells.push(CellPin {
+                inst: format!("{}{inst}", flat.paths[*path as usize]),
+                port: port.clone(),
+                dir,
+                bits: values.get(sig).cloned().unwrap_or_default(),
+            });
+        }
+    }
+    let regs = fm
+        .regs
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            let prefix = flat.paths[flat.reg_org[ri].path as usize].replace('/', ".");
+            let named = r.name.width() == Some(u64::from(flat.width(r.q)));
+            states[ri]
+                .ids
+                .iter()
+                .enumerate()
+                .map(|(k, (v, x))| RegBit {
+                    name: r
+                        .name
+                        .try_bit(k as u64)
+                        .filter(|_| named)
+                        .map(|b| format!("{prefix}{b}")),
+                    value: *v,
+                    x: *x,
+                })
+                .collect()
+        })
+        .collect();
+    let all = (0..fm.sigs.len())
+        .filter_map(|s| values.get(&SigId(u32::try_from(s).unwrap_or(u32::MAX))))
+        .flatten()
+        .copied()
+        .collect();
+    Ok(Encoded {
+        sigs,
+        cells,
+        regs,
+        all,
+    })
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {

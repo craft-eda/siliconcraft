@@ -59,6 +59,18 @@ pub const EQV0320: Code = Code::error("EQV0320");
 /// The asynchronous reset of a register depends on the register's own output.
 pub const EQV0322: Code = Code::error("EQV0322");
 
+/// A port of the top module, or a pin of a paired library cell instance, is on one side only.
+pub const EQV0323: Code = Code::error("EQV0323");
+
+/// A port or a pin has another width on the two sides.
+pub const EQV0324: Code = Code::error("EQV0324");
+
+/// A library cell instance cannot be paired by name.
+pub const EQV0325: Code = Code::error("EQV0325");
+
+/// A reset port cannot be forced in step 0.
+pub const EQV0326: Code = Code::error("EQV0326");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -281,5 +293,44 @@ pub const CODES: &[CodeInfo] = &[
                       not see (it takes a register as a cut). The message names the \
                       registers and the number of nodes in the loop. Break the loop with a \
                       register in the reset path. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0323,
+        summary: "port or pin on one side only",
+        explanation: "The miter pairs the ports of the two top modules by the text of the \
+                      port name and its direction, and the pins of a library cell instance \
+                      that both sides have by the text of the pin name and its direction. A \
+                      port or a pin of one side has no partner on the other. The clock port \
+                      is not paired. The message names the port or the pin, the instance for \
+                      a pin, and the side that has it. Make both sides declare the same \
+                      ports. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0324,
+        summary: "port or pin width differs between the sides",
+        explanation: "A port of the top module, or a pin of a library cell instance, has \
+                      another number of bits in gold than in impl. Ports are paired by name \
+                      and by value-bit position, so a width difference has no meaning and is \
+                      refused. The message names the port or the pin and both widths. Make \
+                      both sides declare the same width. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0325,
+        summary: "library cell instance cannot be paired by name",
+        explanation: "Library cell instances of the two sides are paired by the instance \
+                      name with its path. An instance has no instance of that name on the \
+                      other side, or the name is not unique on its side (one instance name \
+                      binds the same pin twice), so the shared cell outputs would not mean \
+                      one cell. The message names the instance and the side. Give both \
+                      sides the same cell instances with unique names. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0326,
+        summary: "reset port cannot be forced",
+        explanation: "A reset of the run names a port that is not a one-bit input of the top \
+                      module on both sides, names the clock port or is named twice, or the \
+                      clock is `none` and so the run has no step 0 to force a reset in. \
+                      The message names the port and the reason. Name an existing one-bit \
+                      input, or give the run a clock. Severity: error.",
     },
 ];

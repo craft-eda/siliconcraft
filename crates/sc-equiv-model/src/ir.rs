@@ -143,7 +143,7 @@ impl fmt::Display for Bits4 {
 }
 
 /// Direction of a port or an instance connection.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Dir {
     /// Into the module.
     In,
