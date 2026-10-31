@@ -103,6 +103,7 @@ build-allow = []
 [isolated.equiv.external]
 "sc-equiv" = ["serde_json", "tempfile"]
 "sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd"]
+"sc-equiv-rtl" = ["serde", "serde_json"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
 # the group. `sc-db` is reached through `sc-io` and the crates that use it, `sc-bit` only

@@ -26,3 +26,33 @@ The table is the union of the `SUPPORTED` lists that the reader and the mapping 
 - An entry of a list that is not in the inventory, that is neither `Supported` nor `Ignored`, or that is in two lists fails a test.
 
 `sc_equiv_rtl::support(enum, value)` gives the support of the kind, `Some(Error)` for a refused kind, or `None` for a kind not in the inventory, and `check(enum, value)` gives the diagnostic.
+
+## The reader
+
+`sc_equiv_rtl::json::read` reads the file that the `--ast-json` mode of the slang worker writes (see `slang-settings`): slang's own serializer output with source information and detailed types, object addresses renumbered. It never reads the exchange of the synthesis frontend. The result is an arena of nodes (`ast::Ast`) in the order of first appearance, and the notes of the refusals.
+
+- A node is an object with a `kind`. A node with an `addr` is a symbol (`SymbolKind`); another node is read in the first of `StatementKind`, `ExpressionKind`, `TimingControlKind`, `PatternKind`, `ConstraintKind`, `AssertionExprKind`, `BinsSelectExprKind`, `ProdKind` and `SymbolKind` that has the value. A value that two enums have (`Conditional`, `Case`) is read as the first one; a mapping rule walks the children of a parent it supports only, so the context of a node under a refused parent is never used. A symbol or type that slang writes again (a type is written in full at each use) is one node.
+- Every kind is looked up with `support`. A kind that is not in the inventory is `EQV0102`. A kind the mapping refuses is read into the arena, marked `refused`, and reported once per kind as an `EQV0101` note with the first position and the count; the mapping refuses the design only if it reaches such a node. `Root`, `CompilationUnit`, `Instance`, `InstanceBody` and `Definition` are the structural kinds of the reader (`json::SUPPORTED`).
+- A link (`"<address> <name>"` in one of the link members the worker renumbers) points at the node with that address. The address is private to the reader and is never ordered, compared or printed. A link whose member is one that slang always writes into the file (`internalSymbol`, `member`, `instance`, `definition`, `body` and the like) must resolve, or the file is `EQV0105`. The other links can name a symbol slang does not write (the built-in net type `wire` of `defaultNetType`, the variable of a generate loop in `symbol`); they stay unresolved and `Ast::unwritten_links` lists them, so a rule that needs the target refuses.
+- A `value` or `constant` member must be a constant in the form slang prints: a decimal integer, a based literal whose digits belong to its base (`4'b10x1`), `'0`/`'1`/`'x`/`'z`, a real, a time, a quoted string, `null` or `$`. Anything else is `EQV0107`; the reader never guesses a value.
+- Text that is not JSON, lacks `design` or `definitions`, has a position with some members missing, or a node without `kind` is `EQV0104`. Nesting above 8192 levels is `EQV0106`; a count read from the file never sizes an allocation.
+- `Ast::canonical_dump` is the deterministic text of the arena without any address; two runs of the worker on one bundle, and one JSON with every address changed, give the same dump.
+
+Cost, for a file of `n` bytes: a linear pre-scan of the raw bytes counts the nesting outside strings and refuses a depth above the cap before the parser sees the text; the parser (`serde_json` with its recursion limit off) then runs on a thread (the input is copied once for it) whose stack holds the cap, so no input overflows the stack. The value tree and the arena are built in `O(n)`; links are resolved in one pass through a hash map from address to node (looked up, never iterated). Nothing is quadratic. The choice against `serde_stacker` is that the cap is a refusal with a code and the thread stack is address space that the system commits only as far as the file nests.
+
+### Fixtures and controls
+
+The cases are `crates/sc-equiv-rtl/tests/rtl/read_*.sv`, written from the IEEE text, and `tests/ast/*.json` is what the worker wrote for them. `cargo xtask equiv record` writes the files, and `cargo xtask equiv check` runs the worker again and compares the canonical dump of the fresh run with the dump of each stored file (not the bytes). `cargo xtask equiv control` runs the plain slang driver with the flags of `slang-settings` and the worker on the cases of the frontend and of the reader, reads both outputs with this reader and requires equal dumps. `cargo xtask equiv measure` measures the worker and the reader. All four need `nix develop .#synth`.
+
+### Size and speed
+
+`cargo xtask equiv measure` builds the bundle of a manifest design through the frontend (default options), runs the worker in `--ast-json` mode and the reader, each in a fresh process, and prints the bytes of the sources and headers in the bundle, the bytes of the JSON, the wall time and peak resident set of each. The gate for `ibex-small` (proposed, for a 16-core host) is: JSON at most 20 times the source bytes, and worker plus reader under 30 s.
+
+Measured on a shared host (release build of `xtask`, 1-minute load average 130 before and after, the worker and reader unpinned):
+
+| Design | Source bytes | JSON bytes | JSON over sources | Worker | Worker peak | Reader | Reader peak | Nodes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex-small` | 1,022,746 | 49,901,551 | 48.8 | 0.88 s | 185 MiB | 0.52 s | 217 MiB | 49,317 |
+| `cdc-fifo-gray` | 42,054 | 779,711 | 18.5 | 0.16 s | 33 MiB | 0.01 s | 39 MiB | 924 |
+
+The time part of the gate holds by a wide margin (1.4 s against 30 s). The size part fails for `ibex-small`: the JSON is 48.8 times the sources, against 20. The serializer writes every type in full at each use and every expression with its type and position, so the size follows the number of nodes, not the source bytes.

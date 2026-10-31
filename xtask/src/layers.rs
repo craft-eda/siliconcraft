@@ -3075,6 +3075,7 @@ mod tests {
         vec![
             one("sc-equiv", &["serde_json", "tempfile"]),
             one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd"]),
+            one("sc-equiv-rtl", &["serde", "serde_json"]),
         ]
     }
 
@@ -3090,6 +3091,7 @@ mod tests {
             ("sc-equiv-word", "dev:"),
             ("sc-equiv-aig", "build:"),
             ("sc-equiv", ""),
+            ("sc-equiv-rtl", ""),
         ] {
             let mut extra = exact_externals();
             extra.retain(|(n, _)| n != krate);
@@ -3108,7 +3110,7 @@ mod tests {
         }
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
-        assert_eq!(v.len(), 5, "{v:?}");
+        assert_eq!(v.len(), 7, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"

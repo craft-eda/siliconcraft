@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: nix develop .#synth -c cargo xtask frontend check
       - run: nix develop .#synth -c cargo xtask equiv kinds --check
+      - run: nix develop .#synth -c cargo xtask equiv check
       # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
       - run: nix develop .#synth -c cargo xtask equiv cert-real
       - run: nix develop .#synth -c cargo xtask frontend corpus

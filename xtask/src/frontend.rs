@@ -9,7 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-mod ast;
+pub(crate) mod ast;
 use sc_frontend::exchange::bundle::{
     BundleInput, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle,
 };
@@ -19,7 +19,7 @@ const DEFAULT_TEXT: &str = ".scratch/refs/ieee1800/ieee1800-2023.txt";
 /// The worker sources, relative to the workspace root.
 const WORKER_DIR: &str = "workers/slang";
 /// The RTL cases of the fixtures.
-const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
+pub(crate) const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
 /// The exchanges that the pinned worker wrote for the cases.
 const EXCHANGE_DIR: &str = "crates/sc-frontend/tests/exchange";
 /// The Word IR text that lowering the recorded exchanges gives.
@@ -201,6 +201,11 @@ impl Worker {
         })
     }
 
+    /// The path of the worker binary.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Runs the worker with `args` in `dir`, with the cleared environment of a worker job.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<std::process::Output> {
         Command::new(&self.path)
@@ -220,7 +225,7 @@ impl Worker {
 
     /// What the worker does in its `--ast-json` mode on the request `bundle`: the file, the exit
     /// code (0, or 3 with errors) and standard error.
-    fn ast_json(&self, bundle: &[u8]) -> Result<ast::AstRun> {
+    pub(crate) fn ast_json(&self, bundle: &[u8]) -> Result<ast::AstRun> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("bundle.json"), bundle)?;
         let out = self.run(
@@ -257,11 +262,11 @@ impl Worker {
 // Cases
 
 /// One RTL case: its source files and header files as (logical path, text).
-struct Case {
-    name: String,
-    sources: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
-    options: SlangOptions,
+pub(crate) struct Case {
+    pub(crate) name: String,
+    pub(crate) sources: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) options: SlangOptions,
 }
 
 /// True when `name` has the extension `ext` (without the dot).
@@ -286,9 +291,13 @@ fn sorted_files(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<String>> 
 /// The cases of `tests/rtl`. A case `x` is the file `x.sv` (no dot in the stem). Its sidecar
 /// sources are `x.<name>.sv` and its headers are `inc/x.<name>.svh`, which `include` finds in
 /// the directory `inc`.
-fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
-    let rtl = root.join(RTL_DIR);
-    let all = sorted_files(&rtl, |n| has_ext(n, "sv"))?;
+pub(crate) fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
+    load_cases_in(&root.join(RTL_DIR), only)
+}
+
+/// The cases of the directory `rtl`, as [`load_cases`].
+pub(crate) fn load_cases_in(rtl: &Path, only: Option<&str>) -> Result<Vec<Case>> {
+    let all = sorted_files(rtl, |n| has_ext(n, "sv"))?;
     let mut cases = Vec::new();
     for file in &all {
         let stem = file.trim_end_matches(".sv");
@@ -334,13 +343,13 @@ fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
     if let Some(o) = only
         && cases.is_empty()
     {
-        bail!("no case `{o}` in {RTL_DIR}");
+        bail!("no case `{o}` in {}", rtl.display());
     }
     Ok(cases)
 }
 
 /// The request for `case`: one compilation unit per file, the case as top.
-fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
+pub(crate) fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
     let mut sources: Vec<(&str, &str)> = case
         .sources
         .iter()

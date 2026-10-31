@@ -14,7 +14,10 @@
 //! Tests (part of CI) check that every AST kind the slang worker emits is in the checked-in
 //! inventory, so the inventory and the worker list cannot drift apart.
 
+mod control;
 mod kinds;
+mod measure;
+mod record;
 
 use std::path::Path;
 
@@ -40,6 +43,51 @@ pub enum Action {
     /// Rewrite the model and witness files of `crates/sc-equiv-search/tests/fixtures/cert/`
     /// (the test `cert_fixtures_are_current` fails when they differ from the code).
     WitnessFixtures,
+    /// Run the worker's `--ast-json` mode on the cases `crates/sc-equiv-rtl/tests/rtl/read_*.sv`
+    /// and store the JSON in `tests/ast/`. Needs `nix develop .#synth`.
+    Record {
+        /// Only this case.
+        #[arg(long)]
+        case: Option<String>,
+    },
+    /// Run the worker again on the same cases and require the canonical dump of each fresh run
+    /// to equal the dump of the stored JSON (not the bytes). Needs `nix develop .#synth`.
+    Check,
+    /// Measure the worker's `--ast-json` mode and the reader on `ibex-small` and
+    /// `cdc-fifo-gray` (or one design, or the whole manifest corpus): JSON size over source
+    /// size, wall time and peak memory of each, the load average. `ibex-small` must meet the
+    /// gate (JSON at most 20 times the sources, worker plus reader under 30 s). Needs
+    /// `nix develop .#synth`.
+    Measure {
+        /// `ibex-small`, `cdc-fifo-gray` or `corpus`.
+        #[arg(long)]
+        design: Option<String>,
+    },
+    /// Run the plain slang driver with the flags of `slang-settings.md` and the worker's
+    /// `--ast-json` mode on the RTL cases of the frontend and of the reader, and require equal
+    /// canonical dumps through the reader. Needs `nix develop .#synth`.
+    Control {
+        /// Only this case.
+        #[arg(long)]
+        case: Option<String>,
+        /// Write the two JSON files of every case compared into this directory.
+        #[arg(long)]
+        keep: Option<std::path::PathBuf>,
+    },
+    /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
+    #[command(hide = true)]
+    MeasureWorker {
+        /// The directory with `bundle.json`.
+        #[arg(long)]
+        dir: std::path::PathBuf,
+    },
+    /// Reads an AST JSON file and prints the time and memory (used by `measure`).
+    #[command(hide = true)]
+    MeasureReader {
+        /// The file.
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
 }
 
 /// Run an action.
@@ -47,6 +95,12 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
     match action {
         Action::Kinds { check } => kinds::run(root, *check),
         Action::CertReal => cert_real(),
+        Action::Record { case } => record::record(root, case.as_deref()),
+        Action::Check => record::check(root),
+        Action::Measure { design } => measure::run(root, design.as_deref()),
+        Action::Control { case, keep } => control::run(root, case.as_deref(), keep.as_deref()),
+        Action::MeasureWorker { dir } => measure::measure_worker(dir),
+        Action::MeasureReader { file } => measure::measure_reader(file),
         Action::WitnessFixtures => crate::cmd::run_with(
             "cargo",
             &[

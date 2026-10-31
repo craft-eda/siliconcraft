@@ -23,6 +23,7 @@ sc-bit = { path = "../crates/sc-bit" }
 sc-cli = { path = "../crates/sc-cli" }
 sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
+sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
 sc-frontend = { path = "../crates/sc-frontend" }
 sc-io = { path = "../crates/sc-io" }
 sc-kernel = { path = "../crates/sc-kernel" }

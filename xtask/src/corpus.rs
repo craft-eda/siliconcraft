@@ -299,7 +299,7 @@ pub(crate) struct Run {
     /// The Word IR, when `synth.elaborate` ran to the end.
     pub word: Option<Word>,
     /// The RTL of the design.
-    rtl: Option<Rtl>,
+    pub(crate) rtl: Option<Rtl>,
 }
 
 /// The Word IR of a run: its text and the counts of its ops.
@@ -1559,6 +1559,71 @@ fn input_dir(var: &str) -> Result<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .with_context(|| format!("{var} is not set; run inside `nix develop .#synth`"))
+}
+
+/// One design of the manifests as the equivalence check reads it: the request bundle of the
+/// worker's `--ast-json` mode and the size of the sources and headers in it.
+pub(crate) struct EquivInput {
+    pub(crate) id: String,
+    pub(crate) bundle: Vec<u8>,
+    pub(crate) source_bytes: u64,
+}
+
+/// The bundles of the manifest designs: `ibex-small` and `cdc-fifo-gray` for those names, every
+/// design of `ibex.toml`, `common-cells.toml` and `epfl.toml` for `None`. The frontend reads the
+/// design once to find the files; the bundle is built from its RTL with the default options.
+pub(crate) fn equiv_inputs(root: &Path, only: Option<&str>) -> Result<Vec<EquivInput>> {
+    let bench = root.join(BENCH_DIR);
+    let runner = Runner::new()?;
+    let mut out = Vec::new();
+    for (var, file) in [
+        ("SC_IBEX", "ibex.toml"),
+        ("SC_COMMON_CELLS", "common-cells.toml"),
+        ("SC_EPFL", "epfl.toml"),
+    ] {
+        let text =
+            std::fs::read_to_string(bench.join(file)).with_context(|| format!("reading {file}"))?;
+        let m = Manifest::parse(&text).with_context(|| file.to_owned())?;
+        let name = root_name(&m.root).with_context(|| format!("{file}: root {}", m.root))?;
+        let planned = manifest_jobs(&m, name, &input_dir(var)?, &bench);
+        for p in planned
+            .into_iter()
+            .filter(|p| only.is_none_or(|o| o == p.id))
+        {
+            let run = runner
+                .run(&p.job)
+                .with_context(|| format!("design {}", p.id))?;
+            let rtl = run
+                .rtl
+                .with_context(|| format!("{}: the frontend left no RTL", p.id))?;
+            let params: Vec<(String, String)> = p
+                .job
+                .parameters
+                .iter()
+                .filter_map(|q| q.split_once('='))
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                .collect();
+            let source_bytes = rtl
+                .files()
+                .iter()
+                .map(|(_, _, text)| text.len() as u64)
+                .sum();
+            out.push(EquivInput {
+                id: p.id,
+                bundle: sc_frontend::slang::request(
+                    &rtl,
+                    &p.job.top,
+                    &params,
+                    &SlangOptions::default(),
+                ),
+                source_bytes,
+            });
+        }
+    }
+    if out.is_empty() {
+        bail!("no manifest design named {only:?}");
+    }
+    Ok(out)
 }
 
 /// Prints the lowering times (`--time`) after the report, with the load average. This is the

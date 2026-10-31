@@ -26,13 +26,13 @@ use super::{Case, Worker, case_bundle, first_difference};
 const EXIT_ERRORS: i32 = 3;
 
 /// What the worker did in `--ast-json` mode.
-pub(super) struct AstRun {
+pub(crate) struct AstRun {
     /// The file `ast.json`.
-    pub(super) json: Vec<u8>,
+    pub(crate) json: Vec<u8>,
     /// The exit code.
-    pub(super) exit: i32,
+    pub(crate) exit: i32,
     /// Standard error.
-    pub(super) stderr: String,
+    pub(crate) stderr: String,
 }
 
 /// Checks that `bytes` is what slang's AST serializer writes at the top level: the text starts
@@ -213,7 +213,7 @@ struct Level {
 /// and the leading digits of a string `<digits> <name>` that is the value of a member of
 /// `LINK_MEMBERS` are replaced; every other byte, a constant or a string of the design whatever
 /// it looks like, stays.
-pub(super) fn renumber(text: &str) -> String {
+pub(crate) fn renumber(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut ids: HashMap<&str, usize> = HashMap::new();
     let mut out = String::with_capacity(text.len());
@@ -614,7 +614,7 @@ pub(super) fn probes(worker: &Worker) -> Result<Vec<String>> {
 // The control against the plain driver
 
 /// The path of the slang driver in the tool manifest `SC_EQUIV_TOOLS`.
-fn driver_path() -> Result<String> {
+pub(crate) fn driver_path() -> Result<String> {
     let manifest = std::env::var("SC_EQUIV_TOOLS")
         .context("SC_EQUIV_TOOLS is not set; run inside `nix develop .#synth`")?;
     let text = std::fs::read_to_string(&manifest).with_context(|| format!("reading {manifest}"))?;
@@ -626,7 +626,7 @@ fn driver_path() -> Result<String> {
 }
 
 /// The driver flags of the page `slang-settings`, for the case `top`.
-fn driver_args(top: &str, files: &[String]) -> Vec<String> {
+pub(crate) fn driver_args(top: &str, files: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
         "--std",
         SLANG_SETTINGS.language_version,
@@ -658,7 +658,7 @@ fn driver_args(top: &str, files: &[String]) -> Vec<String> {
 
 /// The cases the control runs: no header and the default options, which the driver can read
 /// from files with the flags above.
-fn controlled(case: &Case) -> bool {
+pub(crate) fn controlled(case: &Case) -> bool {
     case.headers.is_empty() && case.options == SlangOptions::default()
 }
 

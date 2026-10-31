@@ -11,7 +11,7 @@ The equivalence checker is a set of crates named `sc-equiv*`. It decides whether
 |---|---|
 | [sc-equiv](/crates/sc-equiv/) | The run API stubs (budgets, `Runner`, verdict, outputs) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
 | [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader and evaluation, and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
-| [sc-equiv-rtl](/crates/sc-equiv-rtl/) | Stubs for the slang AST reader, the driver and the mapping modules; the construct table. |
+| [sc-equiv-rtl](/crates/sc-equiv-rtl/) | The reader of the slang AST JSON, stubs for the mapping modules; the construct table. |
 | [sc-equiv-word](/crates/sc-equiv-word/) | The mapping of the Word IR onto the model. |
 | [sc-equiv-model](/crates/sc-equiv-model/) | The model IR, the x rules, bit-blasting, the sequential encoding, the miter and the cover model; stubs for the cell models. |
 | [sc-equiv-search](/crates/sc-equiv-search/) | The untrusted search: Tseitin encoding, simulation candidates, name pairs, bounded model checking for traces and the x rate ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
@@ -55,7 +55,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
-External crates: `sc-equiv` may use `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`.
+External crates: `sc-equiv` may use `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`; `sc-equiv-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 

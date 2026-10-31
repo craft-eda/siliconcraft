@@ -16,4 +16,6 @@ Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the o
 - `nix develop -c cargo nextest run -p sc-equiv-rtl`
 - Feature `testing` holds `fuzz_one` and fakes.
 - Every mapping module exports `SUPPORTED` (`sc_api::coverage::Construct` rows, `Supported` or `Ignored`, enum as context and value as name); `constructs()` is the inventory `data/slang-kinds.tsv` with the listed kinds `Supported` and the rest refused (`EQV0101`). Regenerate the inventory with `cargo xtask equiv kinds` under `nix develop .#synth`.
-- Design pages: `design/equivalence-check/index.md`.
+- `tests/read.rs` reads the recorded worker output `tests/ast/*.json` (from `tests/rtl/read_*.sv`; `cargo xtask equiv record|check|control|measure`, all under `nix develop .#synth`) and damaged copies of it. Fixtures are rewritten only by `equiv record`.
+- The reader (`json.rs`) refuses nesting above `MAX_DEPTH` from a linear pre-scan of the bytes before `serde_json` runs (`EQV0106`), parses on a thread with a stack for that depth, and resolves links by address inside the file. Addresses never appear in a result or a dump. External crates: `serde`, `serde_json` (`unbounded_depth`), listed in `[isolated.equiv.external]`.
+- Design pages: `design/equivalence-check/index.md`, `rtl-mapping.md`.

@@ -3908,6 +3908,8 @@ version = "0.0.0"
 dependencies = [
  "sc-api",
  "sc-equiv-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5973,6 +5975,7 @@ dependencies = [
  "sc-cli",
  "sc-core",
  "sc-db",
+ "sc-equiv-rtl",
  "sc-frontend",
  "sc-io",
  "sc-kernel",

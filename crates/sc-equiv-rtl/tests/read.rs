@@ -1,0 +1,376 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The reader of the slang AST JSON on the recorded output of the worker (`tests/ast`, written
+//! by `cargo xtask equiv record` from `tests/rtl`) and on damaged copies of it.
+
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_rtl::ast::{Ast, Value};
+use sc_equiv_rtl::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107};
+use sc_equiv_rtl::json::{MAX_DEPTH, read};
+
+fn dir(sub: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(sub)
+}
+
+fn fixture(name: &str) -> String {
+    let path = dir("ast").join(format!("{name}.json"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The case names: the stems of `tests/rtl/read_*.sv` without a dot.
+fn cases() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir("rtl"))
+        .unwrap_or_else(|e| panic!("tests/rtl: {e}"))
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".sv").map(str::to_owned))
+        .filter(|n| n.starts_with("read_") && !n.contains('.'))
+        .collect();
+    v.sort();
+    v
+}
+
+fn load(name: &str) -> (Ast, Vec<Diagnostic>) {
+    read(fixture(name).as_bytes()).unwrap_or_else(|d| panic!("{name}: {d:?}"))
+}
+
+fn err(json: &str) -> Vec<Diagnostic> {
+    match read(json.as_bytes()) {
+        Ok(_) => panic!("the reader accepted: {}", &json[..json.len().min(80)]),
+        Err(d) => d,
+    }
+}
+
+/// Changes every address, and the address of every link, by a map that is not monotonic.
+fn permute_addresses(text: &str) -> String {
+    fn go(key: &str, v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    go(k, x);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| go(key, x)),
+            serde_json::Value::Number(n) if key == "addr" => {
+                *v = serde_json::json!(n.as_u64().unwrap_or(0) * 7919 % 100_003 + 13);
+            }
+            serde_json::Value::String(s)
+                if s.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
+            {
+                if let Some((n, rest)) = s.split_once(' ')
+                    && let Ok(n) = n.parse::<u64>()
+                {
+                    *s = format!("{} {rest}", n * 7919 % 100_003 + 13);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
+    go("", &mut v);
+    serde_json::to_string_pretty(&v).unwrap()
+}
+
+#[test]
+fn reads_every_fixture() {
+    let cases = cases();
+    assert!(cases.len() >= 5, "{cases:?}");
+    for name in &cases {
+        let (ast, _) = load(name);
+        // The top instance carries the name of the case.
+        let tops = ast.top_instances();
+        assert_eq!(tops.len(), 1, "{name}");
+        assert_eq!(tops[0].instance.name, *name);
+        let body = tops[0].body.expect("an instance has a body");
+        assert_eq!(body.kind, "InstanceBody");
+        assert_eq!(ast.node(ast.root).kind, "Root");
+        assert!(!ast.definitions.is_empty(), "{name}");
+        assert!(!ast.files.is_empty(), "{name}");
+        assert!(
+            ast.nodes()
+                .iter()
+                .all(|n| n.span.is_none_or(|s| (s.file as usize) < ast.files.len()))
+        );
+    }
+}
+
+#[test]
+fn structural_kinds_are_supported_and_the_rest_is_noted() {
+    let (_, notes) = load("read_empty");
+    assert!(notes.is_empty(), "{notes:?}");
+    let (ast, notes) = load("read_comb");
+    assert!(notes.iter().all(|d| d.code().as_str() == EQV0101.as_str()));
+    let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
+    let port = text
+        .iter()
+        .find(|m| m.contains("`SymbolKind::Port`"))
+        .expect("Port is noted");
+    assert!(port.contains("read 4 times"), "{port}");
+    assert!(port.contains("read_comb.sv:4:22"), "{port}");
+    assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
+    assert!(ast.nodes().iter().any(|n| n.kind == "Port" && n.refused));
+    assert!(
+        ast.nodes()
+            .iter()
+            .all(|n| (n.kind != "Instance") || !n.refused)
+    );
+}
+
+#[test]
+fn context_of_a_kind_follows_the_node() {
+    let (ast, _) = load("read_seq");
+    let ctx = |k: &str| {
+        ast.nodes()
+            .iter()
+            .find(|n| n.kind == k)
+            .map(|n| n.context)
+            .unwrap_or_default()
+    };
+    assert_eq!(ctx("Port"), "SymbolKind");
+    assert_eq!(ctx("PackedArrayType"), "SymbolKind");
+    assert_eq!(ctx("Case"), "StatementKind");
+    assert_eq!(ctx("Conditional"), "StatementKind");
+    assert_eq!(ctx("Assignment"), "ExpressionKind");
+    assert_eq!(ctx("SignalEvent"), "TimingControlKind");
+}
+
+#[test]
+fn links_resolve_inside_the_file() {
+    let (ast, _) = load("read_comb");
+    let port = ast.nodes().iter().find(|n| n.kind == "Port").unwrap();
+    let Some(Value::Link(l)) = port.get("internalSymbol") else {
+        panic!("no link")
+    };
+    let target = ast.node(l.target.expect("resolved"));
+    assert_eq!((target.kind.as_str(), target.name.as_str()), ("Net", "a"));
+    // The default net type is never written: an unwritten link, not an error.
+    let (empty, _) = load("read_empty");
+    assert_eq!(empty.unwritten_links(), ["wire"]);
+}
+
+#[test]
+fn canonical_dump_has_no_addr() {
+    for name in cases() {
+        let (a, _) = load(&name);
+        let dump = a.canonical_dump();
+        assert!(!dump.contains("addr"), "{name}");
+        assert!(dump.contains("-> #"), "{name} has links");
+        assert!(dump.lines().next().unwrap().starts_with("root #0"));
+        // The dump changes with the design: another case, another text.
+        if name != "read_empty" {
+            assert_ne!(dump, load("read_empty").0.canonical_dump(), "{name}");
+        }
+    }
+    // The addresses are not part of the dump: any other numbering gives the same text.
+    for name in cases() {
+        let a = load(&name).0.canonical_dump();
+        let b = read(permute_addresses(&fixture(&name)).as_bytes())
+            .unwrap()
+            .0
+            .canonical_dump();
+        assert_eq!(a, b, "{name}");
+    }
+}
+
+#[test]
+fn canonical_dump_shows_a_changed_design() {
+    let a = load("read_comb").0.canonical_dump();
+    let edited = fixture("read_comb").replacen("\"op\": \"Add\"", "\"op\": \"Subtract\"", 1);
+    let b = read(edited.as_bytes()).unwrap().0.canonical_dump();
+    assert_ne!(a, b);
+    assert!(b.contains("Subtract"));
+}
+
+#[test]
+fn same_input_two_runs_same_dump() {
+    // Two recorded runs of one case, written by two runs of the worker.
+    let first = load("read_comb").0.canonical_dump();
+    let second = read(fixture("read_comb.again").as_bytes())
+        .unwrap()
+        .0
+        .canonical_dump();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn unknown_kind_is_eqv0102() {
+    let json = fixture("read_comb").replacen("\"kind\": \"Port\"", "\"kind\": \"NoSuchKind\"", 1);
+    let d = err(&json);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code(), &EQV0102);
+    assert!(d[0].message.contains("NoSuchKind"), "{}", d[0].message);
+    // A symbol is read in SymbolKind: an expression kind on a symbol is unknown too.
+    let json = fixture("read_comb").replacen("\"kind\": \"Port\"", "\"kind\": \"BinaryOp\"", 1);
+    assert_eq!(err(&json)[0].code(), &EQV0102);
+}
+
+#[test]
+fn dangling_link_is_eqv0105() {
+    let json = fixture("read_comb").replacen(
+        "\"internalSymbol\": \"8 a\"",
+        "\"internalSymbol\": \"9999 a\"",
+        1,
+    );
+    let d = err(&json);
+    assert_eq!(d[0].code(), &EQV0105);
+    assert!(
+        d[0].message.contains("internalSymbol") && d[0].message.contains("`a`"),
+        "{}",
+        d[0].message
+    );
+    // A link the file does not have to hold stays unresolved without an error.
+    let json = fixture("read_comb").replacen("\"symbol\": \"14 s\"", "\"symbol\": \"9999 s\"", 1);
+    assert!(read(json.as_bytes()).is_ok());
+    // The names of many bad links are listed once each, up to a cap, and counted.
+    let json = fixture("read_comb").replace("\"internalSymbol\": \"", "\"internalSymbol\": \"9");
+    let d = err(&json);
+    assert!(d.len() >= 4 && d.iter().all(|x| x.code().as_str() == EQV0105.as_str()));
+}
+
+#[test]
+fn deep_nesting_is_eqv0106_before_parse() {
+    // Not valid JSON: the unclosed text would be EQV0104 if the parser saw it first.
+    let deep = "[".repeat(100_000);
+    let d = err(&deep);
+    assert_eq!(d[0].code(), &EQV0106);
+    let deep_braces = "{\"a\":".repeat(100_000);
+    assert_eq!(err(&deep_braces)[0].code(), &EQV0106);
+    // At the cap the text is parsed (the stack holds it) and refused for its shape.
+    let at_cap = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+    let d = err(&at_cap);
+    assert_eq!(d[0].code(), &EQV0104);
+    assert!(d[0].message.contains("not an object"), "{}", d[0].message);
+    // One more level is refused before the parse.
+    let over = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+    assert_eq!(err(&over)[0].code(), &EQV0106);
+}
+
+#[test]
+fn brackets_in_strings_do_not_count() {
+    let bracket_name = "[".repeat(100_000);
+    let json = fixture("read_empty").replacen(
+        "\"name\": \"read_empty\"",
+        &format!("\"name\": \"{bracket_name}\""),
+        1,
+    );
+    let (a, _) = read(json.as_bytes()).unwrap();
+    assert!(a.nodes().iter().any(|n| n.name == bracket_name));
+    // An escaped quote does not end the string, so the brackets after it are still text.
+    let tricky = format!("a\\\"{}", "{".repeat(100_000));
+    let json = fixture("read_empty").replacen(
+        "\"name\": \"read_empty\"",
+        &format!("\"name\": \"{tricky}\""),
+        1,
+    );
+    assert!(read(json.as_bytes()).is_ok());
+}
+
+#[test]
+fn malformed_text_is_eqv0104() {
+    let good = fixture("read_comb");
+    for bad in [
+        String::new(),
+        "[]".to_owned(),
+        "{}".to_owned(),
+        good[..good.len() / 2].to_owned(),
+        format!("{good} trailing"),
+        good.replacen("\"design\"", "\"desig\"", 1),
+        good.replacen("\"definitions\": [", "\"definitions\": {\"x\": [", 1),
+        good.replacen("\"kind\": \"Root\"", "\"kind\": \"Instance\"", 1),
+        good.replacen("\"source_line\": 4", "\"source_line\": -4", 1),
+        good.replacen("\"source_line\": 4,", "", 1),
+        good.replacen("\"addr\": 5", "\"addr\": \"five\"", 1),
+        good.replacen("\"addr\": 8", "\"addr\": 5", 1),
+        good.replacen(
+            "\"internalSymbol\": \"8 a\"",
+            "\"internalSymbol\": \"99999999999999999999999 a\"",
+            1,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (i, bad) = bad;
+        let Err(d) = read(bad.as_bytes()) else {
+            panic!("input {i} was accepted")
+        };
+        assert_eq!(d[0].code(), &EQV0104, "input {i}: {d:?}");
+    }
+}
+
+#[test]
+fn unprinted_constant_is_eqv0107() {
+    let json = fixture("read_comb").replacen("\"value\": \"4'b10x1\"", "\"value\": \"4'b10q1\"", 1);
+    let d = err(&json);
+    assert_eq!(d[0].code(), &EQV0107);
+    assert!(d[0].message.contains("4'b10q1"), "{}", d[0].message);
+    let json = fixture("read_seq").replacen("\"constant\": \"8'd0\"", "\"constant\": \"ten\"", 1);
+    assert_eq!(err(&json)[0].code(), &EQV0107);
+}
+
+#[test]
+fn a_type_written_again_is_one_node() {
+    let (a, _) = load("read_comb");
+    let logic = a
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == "ScalarType" && n.name == "logic")
+        .count();
+    assert_eq!(logic, 1);
+    // Ports a and b share one type node.
+    let ports: Vec<_> = a.nodes().iter().filter(|n| n.kind == "Port").collect();
+    assert_eq!(ports[0].get("type"), ports[1].get("type"));
+}
+
+/// A tiny fixed-seed generator: no `rand`, the same bytes on every run.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn random_bytes_never_panic() {
+    let mut rng = Xorshift(0x2026_1031);
+    // Random bytes.
+    for len in [0usize, 1, 2, 7, 64, 1000] {
+        for _ in 0..40 {
+            let data: Vec<u8> = (0..len).map(|_| (rng.next() >> 24) as u8).collect();
+            let _ = read(&data);
+        }
+    }
+    // Mutated fixtures: cuts, flipped bytes and swapped structure characters.
+    let base = fixture("read_seq").into_bytes();
+    let special = *b"{}[]\",:\\0123456789 ";
+    for _ in 0..300 {
+        let mut data = base.clone();
+        for _ in 0..(1 + rng.next() % 6) {
+            let at = (rng.next() % data.len() as u64) as usize;
+            match rng.next() % 4 {
+                0 => data[at] = special[(rng.next() % special.len() as u64) as usize],
+                1 => data[at] = (rng.next() >> 16) as u8,
+                2 => data.truncate(at.max(1)),
+                _ => {
+                    data.remove(at);
+                }
+            }
+        }
+        let _ = read(&data);
+    }
+    #[cfg(feature = "testing")]
+    sc_equiv_rtl::fuzz::fuzz_one(&base);
+}

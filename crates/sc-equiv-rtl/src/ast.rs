@@ -1,1 +1,286 @@
 //! The typed view of the slang AST JSON.
+//!
+//! The reader (`json.rs`) turns the text slang's serializer wrote into an arena of [`Node`]s.
+//! A node is a JSON object with a `kind`; the arena holds every node once, in the order of its
+//! first appearance (a preorder of the file), so a [`NodeId`] is the same in every run. The
+//! other members of a node are its [`Value`] fields in file order. A link (`"<address> <name>"`)
+//! is a [`Value::Link`] that points at the node it names. The slang addresses stay private to
+//! the reader: they are never ordered, compared by value outside the reader, or printed.
+//!
+//! [`Ast::canonical_dump`] is the deterministic text of the arena for the fixture checks.
+
+use std::fmt::Write as _;
+
+/// The index of a node in the arena of an [`Ast`], in creation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub u32);
+
+impl NodeId {
+    /// The index as `usize`.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// A source position: the file (an index into [`Ast::files`]), the line and column where the
+/// node starts and, for a node that slang gives a range (expressions, statements), where it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// The index into [`Ast::files`].
+    pub file: u32,
+    /// The first line (1-based).
+    pub line: u32,
+    /// The first column (1-based).
+    pub column: u32,
+    /// The last line; the first line if slang gives no range.
+    pub end_line: u32,
+    /// The last column; the first column if slang gives no range.
+    pub end_column: u32,
+}
+
+/// A link to another symbol of the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The address slang printed. Opaque: used by the reader to find the target only.
+    pub(crate) addr: u64,
+    /// True if slang always writes the target symbol into the file (`internalSymbol`, `member`,
+    /// ...), so a missing target is an error.
+    pub(crate) strict: bool,
+    /// The name slang printed after the address.
+    pub name: String,
+    /// The node the link names, `None` if slang does not write the symbol into the file (a
+    /// built-in net type, the variable of a generate loop). See `Ast::unwritten_links`.
+    pub target: Option<NodeId>,
+}
+
+/// The value of a member of a node.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// JSON `null`.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// A number, as the text slang wrote it.
+    Num(String),
+    /// A string.
+    Str(String),
+    /// A constant in the form slang prints (`4'b10x1`, `-3`, `2.5`), checked by the reader.
+    Const(String),
+    /// A link to a symbol.
+    Link(Link),
+    /// A node of the arena.
+    Node(NodeId),
+    /// An array.
+    List(Vec<Value>),
+    /// An object without a `kind` (a port connection, a named argument): members in file order.
+    Obj(Vec<(String, Value)>),
+}
+
+/// One node of the AST.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    /// The slang enum of `kind`: `SymbolKind` for a node with an address, else the first of
+    /// `StatementKind`, `ExpressionKind`, `TimingControlKind` and the other node enums that has
+    /// the value.
+    pub context: &'static str,
+    /// The slang enum value.
+    pub kind: String,
+    /// The `name` member; empty if the node has none.
+    pub name: String,
+    /// The position, if slang wrote one.
+    pub span: Option<Span>,
+    /// True if the mapping does not support the kind (`EQV0101`).
+    pub refused: bool,
+    /// The address of a symbol; opaque.
+    pub(crate) addr: Option<u64>,
+    /// The other members, in file order.
+    pub fields: Vec<(String, Value)>,
+}
+
+impl Node {
+    /// The member `key`, if the node has it.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
+/// The AST of one slang run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ast {
+    /// The root symbol (`$root`).
+    pub root: NodeId,
+    /// The nodes of the `definitions` array, in file order.
+    pub definitions: Vec<NodeId>,
+    /// The source files, in order of first use.
+    pub files: Vec<String>,
+    pub(crate) nodes: Vec<Node>,
+}
+
+/// A top-level instance with its body: the structural view of the supported kinds.
+#[derive(Clone, Copy, Debug)]
+pub struct InstanceView<'a> {
+    /// The `Instance` node.
+    pub instance: &'a Node,
+    /// The `InstanceBody` node, if the instance has one in the file.
+    pub body: Option<&'a Node>,
+}
+
+impl Ast {
+    /// The node with this id.
+    ///
+    /// # Panics
+    ///
+    /// If the id is not one of this arena.
+    #[must_use]
+    #[allow(clippy::indexing_slicing, reason = "ids come from this arena")]
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+
+    /// Every node in creation order.
+    #[must_use]
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    /// The members of the root: the compilation units and the top instances.
+    #[must_use]
+    pub fn root_members(&self) -> Vec<NodeId> {
+        match self.node(self.root).get("members") {
+            Some(Value::List(items)) => items
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Node(id) => Some(*id),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The top instances of the design, each with its body.
+    #[must_use]
+    pub fn top_instances(&self) -> Vec<InstanceView<'_>> {
+        self.root_members()
+            .into_iter()
+            .map(|id| self.node(id))
+            .filter(|n| n.context == "SymbolKind" && n.kind == "Instance")
+            .map(|instance| InstanceView {
+                instance,
+                body: match instance.get("body") {
+                    Some(Value::Node(b)) => Some(self.node(*b)),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+
+    /// The links that name a symbol the file does not write, in file order, as the printed names.
+    #[must_use]
+    pub fn unwritten_links(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for n in &self.nodes {
+            for (_, v) in &n.fields {
+                collect_unwritten(v, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The deterministic text of the AST: the arena in creation order, one line per node and per
+    /// member, links as `-> #<node index> <name>`, no address. Two runs of the worker on one
+    /// bundle give the same text.
+    #[must_use]
+    pub fn canonical_dump(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "root #{}", self.root.0);
+        for d in &self.definitions {
+            let _ = writeln!(out, "definition #{}", d.0);
+        }
+        for (i, f) in self.files.iter().enumerate() {
+            let _ = writeln!(out, "file {i} {f}");
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            let _ = write!(out, "#{i} {}::{} {:?}", n.context, n.kind, n.name);
+            if n.refused {
+                out.push_str(" refused");
+            }
+            if let Some(s) = n.span {
+                let _ = write!(
+                    out,
+                    " @{}:{}:{}-{}:{}",
+                    s.file, s.line, s.column, s.end_line, s.end_column
+                );
+            }
+            out.push('\n');
+            for (k, v) in &n.fields {
+                out.push_str("  ");
+                out.push_str(k);
+                out.push_str(" = ");
+                dump_value(v, &mut out);
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+fn collect_unwritten<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::Link(l) if l.target.is_none() => out.push(&l.name),
+        Value::List(items) => items.iter().for_each(|i| collect_unwritten(i, out)),
+        Value::Obj(items) => items.iter().for_each(|(_, i)| collect_unwritten(i, out)),
+        _ => {}
+    }
+}
+
+fn dump_value(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => {
+            let _ = write!(out, "{b}");
+        }
+        Value::Num(n) => out.push_str(n),
+        Value::Str(s) => {
+            let _ = write!(out, "{s:?}");
+        }
+        Value::Const(c) => {
+            let _ = write!(out, "const {c}");
+        }
+        Value::Link(l) => match l.target {
+            Some(t) => {
+                let _ = write!(out, "-> #{} {}", t.0, l.name);
+            }
+            None => {
+                let _ = write!(out, "-> (not written) {}", l.name);
+            }
+        },
+        Value::Node(n) => {
+            let _ = write!(out, "#{}", n.0);
+        }
+        Value::List(items) => {
+            out.push('[');
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                dump_value(it, out);
+            }
+            out.push(']');
+        }
+        Value::Obj(items) => {
+            out.push('{');
+            for (i, (k, it)) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(k);
+                out.push_str(": ");
+                dump_value(it, out);
+            }
+            out.push('}');
+        }
+    }
+}
