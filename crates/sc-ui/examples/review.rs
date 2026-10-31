@@ -177,6 +177,20 @@ fn inspect_paint(
 mod image_tests {
     use super::*;
     #[test]
+    fn native_review_readonly_refusal_rejects_live_source() {
+        assert_eq!(
+            review_console_source_mode(true, "readonly-refusal"),
+            Err("Console readonly-refusal review requires a read-only checkpoint session")
+        );
+        for (live, state) in [
+            (false, "readonly-refusal"),
+            (true, "busy"),
+            (true, "paused"),
+        ] {
+            assert_eq!(review_console_source_mode(live, state), Ok(()));
+        }
+    }
+    #[test]
     fn png_save_preserves_opaque_native_outline_pixels() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("outlines.png");
@@ -448,6 +462,13 @@ fn checkpoint_digest(path: &std::path::Path) -> Result<String, std::io::Error> {
     Ok(output)
 }
 
+fn review_console_source_mode(live: bool, state: &str) -> Result<(), &'static str> {
+    if live && state == "readonly-refusal" {
+        return Err("Console readonly-refusal review requires a read-only checkpoint session");
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "Wall time bounds the native screenshot deadline; no design data depends on it."
@@ -537,6 +558,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_state = args.get(16).cloned().unwrap_or_else(|| "ready".into());
     let verify_console = args.get(17).is_some_and(|s| s == "verify-console");
     let console_state = args.get(18).cloned().unwrap_or_default();
+    if verify_console {
+        review_console_source_mode(is_live, &console_state)?;
+    }
     if verify_console
         && (checkpoint.is_none()
             || executable.is_none()

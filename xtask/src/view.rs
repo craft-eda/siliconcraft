@@ -985,14 +985,11 @@ fn verify_live_capture_at(capture: &Path, work: &Path, evidence_path: &Path) -> 
 fn verify_source_instance_ids(design: &Design, captured: &[Value]) -> Result<()> {
     let expected = (0..design.insts.len())
         .filter(|&raw| *design.insts.alive.get(raw))
-        .map(|raw| {
-            Ok(ObjectId {
-                kind: ObjectKind::Instance,
-                raw: u32::try_from(raw).context("source instance ID exceeds u32")?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    verify_instance_ids(expected.into_iter(), captured)
+        .map(|raw| ObjectId {
+            kind: ObjectKind::Instance,
+            raw,
+        });
+    verify_instance_ids(expected, captured)
 }
 fn verify_instance_ids(expected: impl Iterator<Item = ObjectId>, captured: &[Value]) -> Result<()> {
     let expected = expected.collect::<std::collections::BTreeSet<_>>();

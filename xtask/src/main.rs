@@ -207,7 +207,9 @@ enum Command {
     reason = "one match dispatches the repository helper commands"
 )]
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    validate_review_options(&cli.command)?;
+    match cli.command {
         Command::Ci => ci::run(),
         Command::Coverage => coverage::run(),
         Command::UiReview {
@@ -343,6 +345,19 @@ fn main() -> Result<()> {
     }
 }
 
+fn validate_review_options(command: &Command) -> Result<()> {
+    if let Command::UiReview {
+        live: true,
+        console_state: Some(state),
+        ..
+    } = command
+        && state == "readonly-refusal"
+    {
+        anyhow::bail!("Console readonly-refusal review requires a read-only checkpoint session");
+    }
+    Ok(())
+}
+
 /// The workspace root: the parent of the xtask crate.
 fn review_path<'a>(path: Option<&'a std::path::Path>, kind: &str) -> Result<Option<&'a str>> {
     path.map(|path| {
@@ -360,6 +375,37 @@ fn workspace_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_review_readonly_refusal_rejects_live_source() {
+        for state in ["readonly-refusal", "busy", "paused"] {
+            let cli = Cli::try_parse_from([
+                "xtask",
+                "ui-review",
+                "--output",
+                "/tmp/console.png",
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--live",
+                "--command-run",
+                "fresh-work",
+                "--verify-console",
+                "--console-state",
+                state,
+            ])
+            .unwrap();
+            let result = validate_review_options(&cli.command);
+            if state == "readonly-refusal" {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "Console readonly-refusal review requires a read-only checkpoint session"
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    }
     #[test]
     fn native_review_console_source_options() {
         let base = ["xtask", "ui-review", "--output", "/tmp/console.png"];

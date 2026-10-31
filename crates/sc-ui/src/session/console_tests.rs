@@ -662,6 +662,25 @@ fn console_selected_description_is_correlated() {
 }
 
 #[test]
+#[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
+fn console_selected_description_identity_negatives() {
+    let (checkpoint, executable, _) = inputs();
+    crate::with_local_shutdown(|workers| {
+        let mut session = Session::open_tracked(checkpoint, Some(executable), &workers).unwrap();
+        wait(&mut session, &workers, available);
+        let key = session.displayed_key().unwrap();
+        let Attachment::Ready(console) = &mut session.console else {
+            panic!("Console")
+        };
+        let client = session.client.as_mut().unwrap();
+        crate::console::tests::selected_description_mismatches(console, client, key);
+        crate::console::tests::old_description_after_new_operation(console, client, key);
+        assert!(!session.disconnected);
+        assert!(session.inspection_available());
+    });
+}
+
+#[test]
 #[ignore = "requires SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and persistent SC_UI_LIVE_WORK_ROOT"]
 fn console_terminal_survives_display_change_and_worker_failure_observation() {
     let (checkpoint, executable, _) = inputs();

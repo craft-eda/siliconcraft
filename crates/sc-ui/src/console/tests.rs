@@ -429,6 +429,13 @@ fn described(
     session: SessionId,
     schema: &serde_json::Value,
 ) -> ReplyHandle<sc_view::response::RawRegistryDescription> {
+    described_as(session, "new.synthetic", schema)
+}
+fn described_as(
+    session: SessionId,
+    registry_id: &str,
+    schema: &serde_json::Value,
+) -> ReplyHandle<sc_view::response::RawRegistryDescription> {
     use sc_view::{
         client::ResponseDecoder,
         frame::{Frame, FrameKind, encode_frame},
@@ -441,11 +448,11 @@ fn described(
             RequestId(2),
             &Request::RegistryDescribe(RegistryDescribe {
                 session,
-                registry_id: "new.synthetic".into(),
+                registry_id: registry_id.into(),
             }),
         )
         .unwrap();
-    let result = serde_json::json!({"session":session,"registry_id":"new.synthetic","metadata":{"summary":"Synthetic fixture","description":"Fixture","inputs":[],"outputs":[]},"params_schema":schema,"output_schema":{}});
+    let result = serde_json::json!({"session":session,"registry_id":registry_id,"metadata":{"summary":"Synthetic fixture","description":"Fixture","inputs":[],"outputs":[]},"params_schema":schema,"output_schema":{}});
     let payload =
         serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":result})).unwrap();
     assert!(payload.len() < usize::try_from(limits.json_bytes).unwrap());
@@ -569,6 +576,160 @@ fn probe(client: &mut Client, key: ViewKey) -> RequestId {
         .unwrap();
     finish_request(client, request);
     request
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "bounded wait retains the actual charged descriptor response across operations"
+)]
+fn take_description(
+    client: &mut Client,
+    target: RequestId,
+) -> ReplyHandle<sc_view::response::RawRegistryDescription> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        for event in client.poll() {
+            if let sc_view::client::ClientEvent::Response { request, reply } = event {
+                client.cancel(request);
+                if request == target {
+                    let ViewReply::RegistryDescription(description) = reply.unwrap() else {
+                        panic!("expected actual selected description")
+                    };
+                    return description;
+                }
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+pub(crate) fn old_description_after_new_operation(
+    console: &mut Console,
+    client: &mut Client,
+    key: ViewKey,
+) {
+    console.presentation = Presentation::Fixed("ready");
+    let baseline = client.retained_bytes();
+    assert!(console.editor.set("db.stats"));
+    console.submit_line(client, key).unwrap();
+    wait_selected(console);
+    poll_until(console, client, key, |console| {
+        console.description.is_some()
+    });
+    let (old_request, old_identity, ..) = console.description.unwrap();
+    let old = take_description(client, old_request);
+    console.invalidate();
+    poll_until(console, client, key, |console| !console.occupied());
+    assert!(console.editor.set("help db.stats"));
+    console.submit_line(client, key).unwrap();
+    wait_selected(console);
+    poll_until(console, client, key, |console| {
+        console.description.is_some()
+    });
+    let selected = console.description.unwrap();
+    let (request, identity, ..) = selected;
+    assert_eq!(identity.operation, old_identity.operation + 1);
+    assert_eq!(identity.incarnation, old_identity.incarnation);
+    assert_eq!(request.0, old_request.0 + 1);
+    let current = take_description(client, request);
+    console.presentation = Presentation::Fixed("awaiting current selected description");
+    console.response(old_request, Ok(ViewReply::RegistryDescription(old)));
+    assert!(console.description == Some(selected));
+    assert!(console.description_reply.is_none());
+    assert!(console.terminal.is_none());
+    console.poll(client, Some(key));
+    console.poll(client, Some(key));
+    assert!(
+        console.description == Some(selected),
+        "more than one selected request"
+    );
+    assert_eq!(console.active, Some(identity));
+    assert!(matches!(
+        console.presentation,
+        Presentation::Fixed("awaiting current selected description")
+    ));
+    console.response(request, Ok(ViewReply::RegistryDescription(current)));
+    poll_until(console, client, key, |console| {
+        console.description_reply.is_none()
+    });
+    wait_done(console);
+    poll_until(console, client, key, |console| !console.occupied());
+    assert_eq!(console.last_identity, Some(identity));
+    let Presentation::Text(text) = &console.presentation else {
+        panic!("current selected description did not publish help")
+    };
+    assert!(text.as_str().starts_with(HELP_NOTE), "{}", text.as_str());
+    assert!(
+        text.as_str().contains("Usage: sc db stats [OPTIONS]"),
+        "{}",
+        text.as_str()
+    );
+    assert!(console.terminal.is_none());
+    console.presentation = Presentation::Fixed("ready");
+    drain_to(client, baseline);
+    assert_eq!(
+        probe(client, key).0,
+        request.0 + 1,
+        "old description enqueued a command"
+    );
+    drain_to(client, baseline);
+}
+
+pub(crate) fn selected_description_mismatches(
+    console: &mut Console,
+    client: &mut Client,
+    key: ViewKey,
+) {
+    for (session, registry_id) in [
+        (key.session, "other.synthetic"),
+        (SessionId([255; 16]), "db.stats"),
+    ] {
+        assert_ne!((session, registry_id), (key.session, "db.stats"));
+        console.presentation = Presentation::Fixed("ready");
+        let baseline = client.retained_bytes();
+        assert!(console.editor.set("db.stats"));
+        console.submit_line(client, key).unwrap();
+        wait_selected(console);
+        poll_until(console, client, key, |console| {
+            console.description.is_some()
+        });
+        let (request, identity, ..) = console.description.unwrap();
+        finish_request(client, request);
+        let selected = console.description;
+        console.poll(client, Some(key));
+        assert!(
+            console.description == selected,
+            "duplicate selected descriptor request"
+        );
+        console.response(
+            request,
+            Ok(ViewReply::RegistryDescription(described_as(
+                session,
+                registry_id,
+                &serde_json::json!({"type":"object","properties":{}}),
+            ))),
+        );
+        poll_until(console, client, key, |console| {
+            console.description_reply.is_none()
+        });
+        wait_done(console);
+        poll_until(console, client, key, |console| !console.occupied());
+        assert!(
+            matches!(&console.presentation, Presentation::Text(text) if text.as_str()=="registry description does not match the selected operation")
+        );
+        assert_eq!(console.last_identity, Some(identity));
+        assert!(console.description.is_none());
+        assert!(console.terminal.is_none());
+        console.presentation = Presentation::Fixed("ready");
+        drain_to(client, baseline);
+        assert_eq!(
+            probe(client, key).0,
+            request.0 + 1,
+            "mismatched description enqueued a command"
+        );
+        drain_to(client, baseline);
+    }
 }
 
 // Fixtures enter through the decoded page/description owners and the production
@@ -961,6 +1122,25 @@ pub(crate) fn consumer_boundaries(console: &mut Console, client: &mut Client, ke
     let next = probe(client, key);
     assert_eq!(next.0, previous.0 + 1);
     drain_to(client, baseline);
+    assert!(console.editor.set("help"));
+    console.submit_line(client, key).unwrap();
+    let identity = console.active.unwrap();
+    wait_done(console);
+    poll_until(console, client, key, |console| !console.occupied());
+    assert!(
+        matches!(&console.presentation, Presentation::Text(text) if text.as_str()=="Run a discovered registry command by dotted or space-separated name.\nhelp [COMMAND]  Show schema-backed registry command help.\ncommands [PREFIX]  List discovered registry IDs and summaries.")
+    );
+    assert_eq!(console.last_identity, Some(identity));
+    assert!(console.description.is_none());
+    assert!(console.terminal.is_none());
+    console.presentation = Presentation::Fixed("ready");
+    drain_to(client, baseline);
+    assert_eq!(
+        probe(client, key).0,
+        next.0 + 1,
+        "follow-up help enqueued a command"
+    );
+    drain_to(client, baseline);
     println!(
         "Production consumer boundaries: exact J={j} UTF-8 + one-byte refusal; escaped encoding, help/error/directory overflow; 128 tiny properties; 32 repeated refs; no partial outputs, no Engine enqueue, exact owner baselines"
     );
@@ -1079,6 +1259,47 @@ fn fixture() -> Catalog {
         ..Catalog::new()
     }
 }
+#[test]
+fn console_selected_description_rejects_wrong_envelope() {
+    let catalog = fixture();
+    let expected = ViewKey {
+        session: SessionId([1; 16]),
+        design: 1,
+        generation: 0,
+        epoch: 0,
+        revision: 0,
+    };
+    for (session, id) in [
+        (expected.session, "other.synthetic"),
+        (SessionId([2; 16]), "new.synthetic"),
+    ] {
+        let description = described_as(
+            session,
+            id,
+            &serde_json::json!({"type":"object","properties":{}}),
+        );
+        let result = worker::parse_description(
+            || true,
+            worker::ParseInput {
+                raw: description.raw(),
+                identity: Identity {
+                    incarnation: 1,
+                    operation: 1,
+                    expected,
+                },
+                catalog: &catalog,
+                index: 1,
+                intent: Intent::Run,
+                input: "new.synthetic",
+            },
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "registry description does not match the selected operation"
+        );
+    }
+}
+
 #[test]
 #[allow(
     clippy::too_many_lines,
