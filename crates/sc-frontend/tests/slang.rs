@@ -312,3 +312,105 @@ fn a_worker_without_the_sandbox_is_rtl0409() {
     assert_eq!(e[0].payload["exit"], 4);
     assert!(e[0].message.contains("exit code 4"), "{}", e[0].message);
 }
+
+fn bundle_json(rtl: &Rtl) -> serde_json::Value {
+    let bytes =
+        sc_frontend::slang::request(rtl, &["top".to_owned()], &[], &SlangOptions::default());
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn bundle_carries_every_fixed_setting() {
+    let v = bundle_json(&rtl_with(None));
+    assert_eq!(
+        v["settings"],
+        serde_json::json!({
+            "language_version": "1800-2023",
+            "ignore_unknown_modules": true,
+            "translate_off_formats": [
+                "pragma,synthesis_off,synthesis_on",
+                "pragma,translate_off,translate_on",
+                "synopsys,synthesis_off,synthesis_on",
+                "synopsys,translate_off,translate_on",
+                "synthesis,translate_off,translate_on",
+                "xilinx,translate_off,translate_on"
+            ],
+            "synthesis_macro": "SYNTHESIS=1",
+            "analysis": false
+        })
+    );
+    // The limits sit next to them, unchanged.
+    assert_eq!(v["limits"]["error_limit"], 64);
+}
+
+#[test]
+fn ast_json_request_carries_the_bundle_unchanged() {
+    use sc_worker::{Budgets, Exchange};
+    let bundle = b"{ \"odd\" : 1 }\n".to_vec();
+    let input = sc_frontend::slang::SlangInput {
+        bundle: bundle.clone(),
+    };
+    let req = sc_frontend::slang::SlangAstJson
+        .request(&input, Budgets { conflicts: 0 })
+        .unwrap();
+    assert_eq!(
+        req.args,
+        ["--request", "bundle.json", "--ast-json", "ast.json"]
+    );
+    assert_eq!(req.files, vec![("bundle.json".to_owned(), bundle)]);
+    assert_eq!(req.outputs, ["ast.json"]);
+}
+
+/// The settings that `workers/slang/src/main.cpp` held in its own code at worker-23, before they
+/// moved into the bundle. The exchange fixtures of worker-23 and worker-25 differ only in the
+/// stamp, and `cargo xtask frontend check` runs the worker on every case against them; this test
+/// keeps the bundle at the values the code had, so a change of one is a change of the output.
+#[test]
+fn synthesis_output_unchanged_by_bundle_move() {
+    use sc_frontend::exchange::bundle::{SLANG_SETTINGS, TRANSLATE_OFF_FORMATS};
+    assert_eq!(SLANG_SETTINGS.language_version, "1800-2023");
+    assert_eq!(
+        (
+            SLANG_SETTINGS.ignore_unknown_modules,
+            SLANG_SETTINGS.analysis
+        ),
+        (true, false)
+    );
+    assert_eq!(SLANG_SETTINGS.synthesis_macro, "SYNTHESIS=1");
+    // The six rows of `kTranslateOff`, in the order of the table.
+    let old = [
+        ("pragma", "synthesis_off", "synthesis_on"),
+        ("pragma", "translate_off", "translate_on"),
+        ("synopsys", "synthesis_off", "synthesis_on"),
+        ("synopsys", "translate_off", "translate_on"),
+        ("synthesis", "translate_off", "translate_on"),
+        ("xilinx", "translate_off", "translate_on"),
+    ];
+    let want: Vec<String> = old.iter().map(|(a, b, c)| format!("{a},{b},{c}")).collect();
+    assert_eq!(TRANSLATE_OFF_FORMATS.to_vec(), want);
+    assert_eq!(SLANG_SETTINGS.translate_off_formats, &TRANSLATE_OFF_FORMATS);
+}
+
+#[test]
+fn ast_json_errors_are_a_failure_with_the_diagnostics() {
+    use sc_worker::{Exchange, Outcome, Response};
+    let ex = sc_frontend::slang::SlangAstJson;
+    let input = sc_frontend::slang::SlangInput { bundle: Vec::new() };
+    let resp = Response {
+        exit: 3,
+        stderr: b"error: ExpectedToken: expected ';' at m.sv:2:3\n1 error\n".to_vec(),
+        ..Response::default()
+    };
+    let d = ex.response(&input, resp).unwrap_err();
+    assert_eq!(d.code(), &sc_frontend::codes::SLANG_FAILED);
+    assert!(d.message.contains("exit code 3"), "{}", d.message);
+    assert!(d.message.contains("ExpectedToken"), "{}", d.message);
+    assert!(d.message.contains("1 error"), "{}", d.message);
+    // A clean run answers with the file.
+    let mut ok = Response::default();
+    ok.files.insert("ast.json".to_owned(), b"{}".to_vec());
+    match ex.response(&input, ok).unwrap() {
+        Outcome::Done(done) => assert_eq!(done.json, b"{}"),
+        Outcome::Exhausted(_) => panic!("exhausted"),
+    }
+}

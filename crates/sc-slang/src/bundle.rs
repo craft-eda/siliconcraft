@@ -72,6 +72,48 @@ pub const SLANG_LIMITS: SlangLimits = SlangLimits {
     error_limit: 64,
 };
 
+/// The slang settings that every request carries and no knob changes. The synthesis frontend and
+/// the equivalence check run the worker on the same bundle, so they read the design with the same
+/// settings; the worker has none of its own. Each member is written with its slang driver flag
+/// in `design/equivalence-check/slang-settings.md`.
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlangSettings {
+    /// The language version (`--std`).
+    pub language_version: &'static str,
+    /// An instance of a module that is not defined is a library cell, not an error
+    /// (`--ignore-unknown-modules`).
+    pub ignore_unknown_modules: bool,
+    /// The comment formats of the option `translate_off`, each as `<common>,<start>,<end>`
+    /// (`--translate-off-format`).
+    pub translate_off_formats: &'static [&'static str],
+    /// The predefine of the option `synthesis_define`, as `NAME=VALUE` (`-D`).
+    pub synthesis_macro: &'static str,
+    /// Run the post-elaboration analysis (`--disable-analysis` when false). The worker has
+    /// none, so only false is valid.
+    pub analysis: bool,
+}
+
+/// The settings of every request: the six formats that `read_slang` of Yosys gives by default,
+/// the language of the frontend, `SYNTHESIS=1` and no analysis.
+pub const SLANG_SETTINGS: SlangSettings = SlangSettings {
+    language_version: "1800-2023",
+    ignore_unknown_modules: true,
+    translate_off_formats: &TRANSLATE_OFF_FORMATS,
+    synthesis_macro: "SYNTHESIS=1",
+    analysis: false,
+};
+
+/// The comment formats of `translate_off`: a common word, then the words that start and end a
+/// skipped region.
+pub const TRANSLATE_OFF_FORMATS: [&str; 6] = [
+    "pragma,synthesis_off,synthesis_on",
+    "pragma,translate_off,translate_on",
+    "synopsys,synthesis_off,synthesis_on",
+    "synopsys,translate_off,translate_on",
+    "synthesis,translate_off,translate_on",
+    "xilinx,translate_off,translate_on",
+];
+
 /// The compatibility mode of slang (`--compat`). `all` is not offered: it adds options for
 /// interface ports at the top and for unnamed generate blocks that the lowering has no form
 /// for.
@@ -182,6 +224,7 @@ struct RequestOut<'a> {
     params: Vec<ParamOut<'a>>,
     limits: &'a SlangLimits,
     options: &'a SlangOptions,
+    settings: &'a SlangSettings,
 }
 
 fn files<'a>(v: &'a [(&'a str, &'a str)]) -> Vec<FileOut<'a>> {
@@ -216,6 +259,7 @@ pub fn bundle(input: &BundleInput<'_>) -> Vec<u8> {
             .collect(),
         limits: input.limits,
         options: input.options,
+        settings: &SLANG_SETTINGS,
     };
     // Plain structs with string keys cannot fail to serialise.
     serde_json::to_vec(&out).unwrap_or_default()

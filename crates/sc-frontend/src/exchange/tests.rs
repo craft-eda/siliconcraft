@@ -2153,7 +2153,12 @@ fn bundle_is_canonical() {
         r#""max_constant_size":8388608,"max_defparam_steps":128,"max_defparam_blocks":4294967295,"#,
         r#""max_instance_array":65535,"max_enum_values":65535,"#,
         r#""max_recursive_class_specialization":8,"error_limit":64},"#,
-        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true}}"#
+        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true},"#,
+        r#""settings":{"language_version":"1800-2023","ignore_unknown_modules":true,"#,
+        r#""translate_off_formats":["pragma,synthesis_off,synthesis_on","pragma,translate_off,translate_on","#,
+        r#""synopsys,synthesis_off,synthesis_on","synopsys,translate_off,translate_on","#,
+        r#""synthesis,translate_off,translate_on","xilinx,translate_off,translate_on"],"#,
+        r#""synthesis_macro":"SYNTHESIS=1","analysis":false}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));
@@ -2179,8 +2184,8 @@ fn bundle_is_canonical() {
     }))
     .unwrap_or_default();
     assert!(
-        text.ends_with(
-            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false}}"#
+        text.contains(
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false},"settings":{"#
         ),
         "{text}"
     );

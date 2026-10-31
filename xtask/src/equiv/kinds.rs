@@ -10,9 +10,9 @@
 //!   `include/slang/numeric/` and `include/slang/analysis/`, and in
 //!   `include/slang/parsing/KnownSystemName.h`; `header` is relative to `include/slang/`;
 //! - the system subroutine names (`SystemSubroutine`, `$name`). The headers do not list them:
-//!   they are string literals of the library, so they are read from the object file
-//!   `KnownSystemName.cpp.o` inside `lib/libsvlang.a` (every literal that is `$` followed by
-//!   identifier characters; `header` is `lib/libsvlang.a:KnownSystemName.cpp.o`).
+//!   slang generates its table from `scripts/systemnames.txt` of its source, one `$name Enum`
+//!   per line, so they are read from that file of the pinned source (`src` of the `slang` entry
+//!   of the tool manifest; `header` is `scripts/systemnames.txt`).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -30,12 +30,12 @@ const PIN_PREFIX: &str = "# slang ";
 const DIRS: &[&str] = &["ast", "numeric", "analysis"];
 /// Single headers under `include/slang/` that are read.
 const FILES: &[&str] = &["parsing/KnownSystemName.h"];
-/// The archive member that holds the system subroutine names.
-const NAMES_MEMBER: &str = "KnownSystemName.cpp.o";
+/// The file of the slang source that lists the system subroutine names, relative to its root.
+const NAMES_FILE: &str = "scripts/systemnames.txt";
 /// The enum of the system subroutine names.
 const NAMES_ENUM: &str = "SystemSubroutine";
 /// The `header` column of the system subroutine names.
-const NAMES_HEADER: &str = "lib/libsvlang.a:KnownSystemName.cpp.o";
+const NAMES_HEADER: &str = NAMES_FILE;
 
 /// One value of one enum.
 #[derive(Debug, PartialEq, Eq)]
@@ -221,71 +221,30 @@ pub fn collect(include_dir: &Path) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// The data of the member `name` of a `GNU` or `BSD` style `ar` archive.
-fn archive_member<'a>(archive: &'a [u8], name: &str) -> Result<&'a [u8]> {
-    let Some(mut rest) = archive.strip_prefix(b"!<arch>\n") else {
-        bail!("not an ar archive");
-    };
-    let mut long_names: &[u8] = &[];
-    while rest.len() >= 60 {
-        let (head, tail) = rest.split_at(60);
-        let field = |a: usize, b: usize| String::from_utf8_lossy(&head[a..b]).trim().to_owned();
-        let size: usize = field(48, 58).parse().context("bad member size")?;
-        if tail.len() < size {
-            bail!("truncated archive");
+/// The rows of the system subroutine names in the text of `scripts/systemnames.txt`: the first
+/// word of every line that has one (`$name EnumName`) and starts with `$`. A word without `$`
+/// is a method (`randomize`), which the inventory lists only by its `KnownSystemName` value.
+/// Sorted, once each.
+pub fn system_subroutines(text: &str) -> Vec<Row> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let Some(name) = line.split_whitespace().next() else {
+            continue;
+        };
+        if name.starts_with('$') && name.len() > 1 {
+            names.push(name.to_owned());
         }
-        let data = &tail[..size];
-        let raw = field(0, 16);
-        if raw == "//" {
-            long_names = data;
-        } else {
-            let member = if let Some(idx) = raw.strip_prefix('/').filter(|i| !i.is_empty()) {
-                let at: usize = idx.parse().context("bad long name index")?;
-                let names = long_names.get(at..).unwrap_or_default();
-                let end = names
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .unwrap_or(names.len());
-                String::from_utf8_lossy(&names[..end])
-                    .trim_end_matches('/')
-                    .to_owned()
-            } else {
-                raw.trim_end_matches('/').to_owned()
-            };
-            if member == name {
-                return Ok(data);
-            }
-        }
-        let skip = size + (size & 1);
-        rest = tail.get(skip..).unwrap_or_default();
     }
-    bail!("the archive has no member {name}")
-}
-
-/// The system subroutine names in the bytes of an object file: every run of identifier
-/// characters that starts with `$` and has a name after it. Sorted, once each.
-pub fn dollar_names(bytes: &[u8]) -> Vec<String> {
-    let mut names: Vec<String> = bytes
-        .split(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$'))
-        .filter(|run| run.len() > 1 && run[0] == b'$' && run[1] != b'$')
-        .map(|run| String::from_utf8_lossy(run).into_owned())
-        .collect();
     names.sort();
     names.dedup();
     names
-}
-
-/// The rows of the system subroutine names of the library archive `lib`.
-pub fn system_subroutines(lib: &[u8]) -> Result<Vec<Row>> {
-    let member = archive_member(lib, NAMES_MEMBER)?;
-    Ok(dollar_names(member)
         .into_iter()
         .map(|value| Row {
             enum_name: NAMES_ENUM.to_owned(),
             value,
             header: NAMES_HEADER.to_owned(),
         })
-        .collect())
+        .collect()
 }
 
 /// The text of the inventory file for the slang commit `commit`.
@@ -344,27 +303,30 @@ pub fn missing_worker_kinds(worker: &str, inventory: &str, not_ast: &[&str]) -> 
         .collect()
 }
 
-/// The package root of the slang in the tool manifest `SC_EQUIV_TOOLS`.
-fn slang_root() -> Result<PathBuf> {
+/// The member `field` (`root` or `src`) of the slang entry in the tool manifest
+/// `SC_EQUIV_TOOLS`, a store path.
+fn slang_path(field: &str) -> Result<PathBuf> {
     let manifest = std::env::var("SC_EQUIV_TOOLS")
         .context("SC_EQUIV_TOOLS is not set (run inside `nix develop .#synth`)")?;
     let text = fs::read_to_string(&manifest).with_context(|| format!("cannot read {manifest}"))?;
     let json: serde_json::Value = serde_json::from_str(&text)?;
-    let root = json["tools"]["slang"]["root"]
+    let root = json["tools"]["slang"][field]
         .as_str()
-        .context("the manifest has no slang root")?;
+        .with_context(|| format!("the manifest has no slang {field}"))?;
     Ok(PathBuf::from(root))
 }
 
 /// Write the inventory, or with `check` compare it.
 pub fn run(root: &Path, check: bool) -> Result<()> {
-    let slang = slang_root()?;
+    let slang = slang_path("root")?;
+    let src = slang_path("src")?;
     let nix =
         fs::read_to_string(root.join("nix/slang.nix")).context("cannot read nix/slang.nix")?;
     let commit = pinned_commit(&nix).context("nix/slang.nix has no rev")?;
     let mut rows = collect(&slang.join("include/slang"))?;
-    let lib = fs::read(slang.join("lib/libsvlang.a")).context("cannot read lib/libsvlang.a")?;
-    rows.extend(system_subroutines(&lib)?);
+    let names = fs::read_to_string(src.join(NAMES_FILE))
+        .with_context(|| format!("cannot read {NAMES_FILE} of the slang source"))?;
+    rows.extend(system_subroutines(&names));
     let text = render(commit, &rows);
     let mut enums: Vec<&str> = rows.iter().map(|r| r.enum_name.as_str()).collect();
     enums.sort_unstable();
@@ -386,9 +348,7 @@ pub fn run(root: &Path, check: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Row, archive_member, dollar_names, parse_header, pinned_commit, recorded_commit, render,
-    };
+    use super::{Row, parse_header, pinned_commit, recorded_commit, render, system_subroutines};
 
     const HEADER: &str = "\
 // clang-format off
@@ -479,36 +439,15 @@ class C {
     }
 
     #[test]
-    fn dollar_names_are_whole_runs() {
-        let bytes = b"\0$bits\0x$y\0$async$and$array\0$\0$$x\0$low\0$bits\0";
-        assert_eq!(dollar_names(bytes), ["$async$and$array", "$bits", "$low"]);
-    }
-
-    #[test]
-    fn archive_members_are_found_by_short_and_long_names() {
-        fn entry(name: &str, data: &[u8]) -> Vec<u8> {
-            let mut e = format!(
-                "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
-                0,
-                0,
-                0,
-                100_644,
-                data.len()
-            )
-            .into_bytes();
-            e.extend_from_slice(data);
-            if data.len() % 2 == 1 {
-                e.push(b'\n');
-            }
-            e
-        }
-        let mut ar = b"!<arch>\n".to_vec();
-        ar.extend(entry("//", b"Long.cpp.o/\n"));
-        ar.extend(entry("a.o/", b"odd"));
-        ar.extend(entry("/0", b"$long"));
-        assert_eq!(archive_member(&ar, "a.o").unwrap(), b"odd");
-        assert_eq!(archive_member(&ar, "Long.cpp.o").unwrap(), b"$long");
-        assert!(archive_member(&ar, "none.o").is_err());
-        assert!(archive_member(b"nope", "a.o").is_err());
+    fn system_names_are_the_first_word_of_each_line() {
+        let text = "$bits Bits\n\n$async$and$array AsyncAndArray\n$low Low\n$bits Bits\n";
+        let rows = system_subroutines(text);
+        let names: Vec<&str> = rows.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(names, ["$async$and$array", "$bits", "$low"]);
+        assert!(rows.iter().all(|r| r.enum_name == "SystemSubroutine"));
+        assert!(rows.iter().all(|r| r.header == "scripts/systemnames.txt"));
+        // A method has no `$` and is not a row.
+        let rows = system_subroutines("randomize Randomize\n$low Low\n");
+        assert_eq!(rows.len(), 1);
     }
 }

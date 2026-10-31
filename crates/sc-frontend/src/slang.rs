@@ -18,7 +18,10 @@ use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
 
-use sc_slang::{EXCHANGE_FILE, RequestInput, WORKER, worker_request};
+use sc_slang::{
+    AST_JSON_FILE, EXCHANGE_FILE, MAX_AST_JSON_BYTES, RequestInput, WORKER, ast_json_request,
+    worker_request,
+};
 
 /// How many bytes of the end of standard error a failure reports.
 const STDERR_TAIL: usize = 2048;
@@ -113,6 +116,88 @@ impl sc_worker::Exchange for SlangExchange {
             })
             .collect();
         Ok(Outcome::Done(Elaborated { exchange, diags }))
+    }
+}
+
+/// The answer of the worker in its `--ast-json` mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstJson {
+    /// The bytes that slang's own AST serializer wrote.
+    pub json: Vec<u8>,
+}
+
+/// The kind of job that runs the slang worker in its `--ast-json` mode: the same bundle bytes
+/// as [`SlangExchange`], the output is slang's AST JSON and none of our exchange code runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlangAstJson;
+
+impl sc_worker::Exchange for SlangAstJson {
+    type Input = SlangInput;
+    type Output = AstJson;
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn worker(&self) -> &str {
+        WORKER
+    }
+
+    /// The bundle goes to the job directory unchanged; slang has no conflict budget.
+    fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
+        Ok(ast_json_request(&input.bundle))
+    }
+
+    fn response(
+        &self,
+        _input: &SlangInput,
+        resp: Response,
+    ) -> Result<Outcome<AstJson>, Diagnostic> {
+        if resp.exit == EXIT_NO_SANDBOX {
+            return Err(failed(
+                NO_SANDBOX,
+                resp.exit,
+                &resp.stderr,
+                "slang worker cannot deny itself file access",
+            ));
+        }
+        if resp.exit != 0 {
+            return Err(failed(
+                SLANG_FAILED,
+                resp.exit,
+                &resp.stderr,
+                "slang worker failed",
+            ));
+        }
+        if let Some(size) = resp.too_large.get(AST_JSON_FILE) {
+            return Err(too_large(*size, MAX_AST_JSON_BYTES));
+        }
+        let json = resp.files.get(AST_JSON_FILE).cloned().unwrap_or_default();
+        Ok(Outcome::Done(AstJson { json }))
+    }
+}
+
+/// Runs the worker in its `--ast-json` mode on the exact bytes `bundle`.
+///
+/// # Errors
+///
+/// The diagnostic of the runner, `RTL0409` when the worker cannot deny itself file access, or
+/// the failure code of the worker for any other non-zero exit.
+pub fn ast_json(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<AstJson, Diagnostic> {
+    let input = SlangInput {
+        bundle: bundle.to_vec(),
+    };
+    match sc_worker::run(
+        env,
+        &SlangAstJson,
+        &input,
+        Budgets { conflicts: 0 },
+        "ast-json",
+    )? {
+        Outcome::Done(done) => Ok(done),
+        // `SlangAstJson::response` never builds `Exhausted`.
+        #[allow(
+            clippy::unreachable,
+            reason = "SlangAstJson::response never builds Exhausted"
+        )]
+        Outcome::Exhausted(_) => unreachable!("the slang ast-json mode has no budget"),
     }
 }
 

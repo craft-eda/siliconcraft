@@ -5,9 +5,11 @@ description: The settings the frontend gives slang, and the slang driver flag fo
 
 ## Decision
 
-The equivalence check and the frontend must elaborate with the same slang settings, or they disagree for reasons that are not bugs. This page is normative: the equivalence side drives the pinned slang driver (`slang`, version 12.1, commit `42710c788ce76cd08ce2080773e0b8286c428a05`, built by `nix/slang.nix`) with every row below and with no other flag that changes the elaborated design [@slang-docs]. The flags were checked against `slang --help` of the pinned build and against `source/driver/Driver.cpp` of the same release.
+The equivalence check and the frontend must elaborate with the same slang settings, or they disagree for reasons that are not bugs. They share one definition: the request bundle. The fixed settings are members of the bundle that `sc_frontend::exchange::bundle` writes from Rust constants (`SLANG_SETTINGS`, `SLANG_LIMITS`), and `workers/slang/src/main.cpp` has no setting of its own. The synthesis frontend runs the pinned worker `sc-slang-worker` on a bundle and reads its exchange; the equivalence check runs the same worker on the exact bytes of the bundle of the checked run with `--ast-json` and reads slang's own AST JSON, which the slang serializer writes without any code of the exchange.
 
-The frontend does not run the slang driver. The worker `sc-slang-worker` builds the slang option bags itself (`workers/slang/src/main.cpp`) from a request (`workers/slang/src/request.cpp`) and sends the elaborated design as an exchange. Each row states what the worker sets; the last column is the driver flag that gives the same effect.
+This page is normative. It states each setting with the driver flag that gives the same effect, so that a run of the pinned slang driver (`slang`, version 12.1, commit `42710c788ce76cd08ce2080773e0b8286c428a05`, built by `nix/slang.nix`) with every row below and with no other flag that changes the elaborated design elaborates the same design [@slang-docs]. The flags were checked against `slang --help` of the pinned build and against `source/driver/Driver.cpp` of the same release.
+
+The worker builds the slang option bags (`workers/slang/src/main.cpp`) from a request (`workers/slang/src/request.cpp`). Each row states what the worker sets; the last column is the driver flag that gives the same effect.
 
 Four limits have no driver flag and need none, because the driver leaves them at the value the worker uses; they are marked "driver default".
 
@@ -15,10 +17,14 @@ Four limits have no driver flag and need none, because the driver leaves them at
 
 | Setting | Worker | Effect | Driver flag |
 | --- | --- | --- | --- |
-| Language version | `LanguageVersion::v1800_2023` in the preprocessor, lexer, parser and compilation options | IEEE 1800-2023 | `--std 1800-2023` |
-| Unknown modules | `CompilationFlags::IgnoreUnknownModules` | An instance of a module that is not defined is a library cell, not an error | `--ignore-unknown-modules` |
+| `language_version` | `1800-2023` in the preprocessor, lexer, parser and compilation options | IEEE 1800-2023 | `--std 1800-2023` |
+| `ignore_unknown_modules` | `true`: `CompilationFlags::IgnoreUnknownModules` | An instance of a module that is not defined is a library cell, not an error | `--ignore-unknown-modules` |
 | Top-level interface ports | `CompilationFlags::AllowTopLevelIfacePorts`, the default flag of `CompilationOptions`, which the worker keeps | A top module may have interface ports. The driver clears the flag unless it is asked | `--allow-toplevel-iface-ports` |
-| Post-elaboration analysis | The worker never runs it | Off | `--disable-analysis` |
+| `analysis` | `false`; the worker refuses `true` and never runs an analysis | Off | `--disable-analysis` |
+| `translate_off_formats` | The six formats below, each `<common>,<start>,<end>` | Which comments `translate_off` honours | the six flags below |
+| `synthesis_macro` | `SYNTHESIS=1` | The predefine of `synthesis_define` | `-D SYNTHESIS=1` |
+
+The members `language_version`, `ignore_unknown_modules`, `translate_off_formats`, `synthesis_macro` and `analysis` are in the bundle member `settings`.
 
 ## Settings of the request
 
@@ -32,9 +38,9 @@ The request member `options` carries these values; the frontend knobs are `front
 | `allow_use_before_declare` | `false` | Nothing | none needed |
 | `default_timescale` | a time scale such as `1ns/1ns` | The time scale of a design element that has none | `--timescale 1ns/1ns` |
 | `default_timescale` | `null` | Nothing | none needed |
-| `translate_off` | `true` | The six formats below | the six flags below |
+| `translate_off` | `true` | The formats of `translate_off_formats` (the six below) | the six flags below |
 | `translate_off` | `false` | Nothing | none of the six flags |
-| `synthesis_define` | `true` | The macro `SYNTHESIS` is `1`, unless the request defines `SYNTHESIS`, whose value then wins | `-D SYNTHESIS=1`, left out when a define of the request has the name `SYNTHESIS` |
+| `synthesis_define` | `true` | The macro of `synthesis_macro`, `SYNTHESIS=1`, is predefined, unless the request defines `SYNTHESIS`, whose value then wins | `-D SYNTHESIS=1`, left out when a define of the request has the name `SYNTHESIS` |
 | `synthesis_define` | `false` | Nothing | none needed |
 
 With `translate_off` on, text between the start and the end comment is skipped as if commented out, and each format is one `--translate-off-format <common>,<start>,<end>`:
@@ -87,13 +93,15 @@ None of these changes the elaborated design. They are listed so that nobody look
 - The worker reads sources and headers from the request under logical paths and denies itself every file access (Landlock). The driver reads files from disk; the equivalence side passes the same files.
 - The worker lets `` `include `` resolve only inside the bundle. An include that leaves the bundle is a worker error, so the frontend refuses such a design before the check.
 - The driver registers the `slang` comment directives `lint_off`, `lint_on`, `lint_save` and `lint_restore`. They change which warnings are shown, not the design.
-- **Diagnostic severities in the default compat mode.** The driver always applies `CompatSettings::configureDiagnostics` (`Driver.cpp`), and in the default mode it makes 41 diagnostics errors that slang reports as warnings. The worker applies that function only with `compat = vcs` (`collectDiags` in `emit.cpp`), where both agree; in the default mode it keeps slang's table, except that `Redefinition` and `RedefinitionDifferentType` are errors in every mode. So for a design with `compat = default` the driver refuses designs that the worker accepts with a warning, whenever one of the diagnostics below is raised. The equivalence check restores the worker's behaviour with `-Wno-error=<option>` for each option below (the driver option names of slang 12.1, `scripts/diagnostics.txt`); with `compat = vcs` it passes none of them. `redefinition` and `redefinition-different-type` need no flag, because both sides give an error.
+- **Diagnostic severities in the default compat mode.** The driver always applies `CompatSettings::configureDiagnostics` (`Driver.cpp`), and in the default mode it makes 41 diagnostics errors that slang reports as warnings. The worker applies that function only with `compat = vcs` (`collectDiags` in `emit.cpp`), where both agree; in the default mode it keeps slang's table, except that `Redefinition` and `RedefinitionDifferentType` are errors in every mode. So for a design with `compat = default` the driver refuses designs that the worker accepts with a warning, whenever one of the diagnostics below is raised. A run of the plain driver, such as the control of `cargo xtask frontend check`, restores the worker's behaviour with `-Wno-error=<option>` for each option below (the driver option names of slang 12.1, `scripts/diagnostics.txt`); with `compat = vcs` it passes none of them. The flags are for a driver run only: the worker has no such setting and takes slang's table. `redefinition` and `redefinition-different-type` need no flag, because both sides give an error.
 
   | Driver options |
   | --- |
   | `bad-procedural-force`, `nonstandard-bare-assoc-pattern`, `cannot-index-scalar`, `clockvar-target-assign`, `string-int-concat`, `cross-ident-in-binsof`, `literal-leading-underscore`, `dpi-pure-task`, `duplicate-definition`, `dynamic-non-procedural`, `foreach-call-expr`, `format-empty-arg`, `format-too-many-args`, `implicit-port-type-mismatch`, `index-oob`, `initializer-required`, `member-impl-not-found`, `misplaced-trailing-separator`, `mixed-var-assigns`, `multiple-always-assigns`, `multiple-cont-assigns`, `nonstandard-constraint-block`, `nonstandard-hierarchical-cross`, `nonstandard-inside`, `nonstandard-string-concat`, `package-import-in-class`, `undefined-param-override`, `qualifiers-on-out-of-block`, `range-oob`, `range-select-reversed`, `range-width-oob`, `ref-arg-automatic`, `ref-arg-in-fork-join`, `nested-solve-before`, `specify-condition-expr`, `split-distweight-op`, `string-in-constraint`, `unknown-sys-name`, `virtual-arg-name-mismatch` |
 
   A design that raises one of these is accepted by the worker with a warning, so a driver error from one of them is not a refusal reason of the frontend.
+- The `--ast-json` mode writes the same JSON as `--ast-json <file> --ast-json-source-info --ast-json-detailed-types` of the driver, with the object addresses renumbered. The serializer writes an address in two places: the number of the member `addr`, and the leading number of a string `<address> <name>`, which is the value of a member written by `writeLink` (`symbol`, `member`, `package`, `internalSymbol`, `target`, `subroutine`, `primitiveType`, `pathSource`, `pathDest`, `modport`, `loopVariable`, `instance`, `import`, `ifaceInstance`, `genericClass`, `formal`, `firstProduction`, `field`, `definition`, `defaultNetType`, `coverpoint`, `checker`, `body`, `block`, `baseGroup`) or of a printed type (`type`, `baseType`, `elementType`, `indexType`, `returnType`, `targetType`, `netType`; `ASTSerializer.cpp` of the pin). The addresses change from run to run. The worker reads the JSON as tokens and replaces exactly those numbers by their number in the order of first appearance (1, 2, ...), so the links stay and the output is the same on every run. Every other number and string, a constant or a name or a string parameter of the design whatever it looks like, passes through unchanged. A type name with parameters (`C#(...)`, a class specialization) may hold a further address that the printer writes in the form of a parameter value; the worker then reports an error. A comparison with the output of the driver renumbers the driver's addresses the same way. The definitions of equal names (a nested module of two parents) are ordered by source location, because slang orders them by a hash of pointers. The source information names the files by their logical paths.
+- In `--ast-json` mode the worker exits with 3 when slang reports an error (with the severities of the exchange mode) or the worker has an error of its own (an include outside the bundle, an include chain that is too deep). It writes the JSON all the same, each error on standard error, and ends with the count. The exchange mode exits with 0 and sends the errors as diagnostics.
 - The worker exits with 0 when slang reports errors and sends them as diagnostics. The driver exits with a failure code. The equivalence check treats any slang error as a refusal.
 - The worker writes a note for each option that is on (`CompatModeApplied`, `UseBeforeDeclareAllowed`, `DefaultTimeScaleApplied`, `TranslateOffApplied`, `SynthesisDefineApplied`). The driver has none.
 

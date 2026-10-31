@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "slang/util/LanguageVersion.h"
+
 namespace sc {
 
 struct SourceText {
@@ -58,6 +60,27 @@ struct Options {
     bool synthesisDefine = true;
 };
 
+// A comment format of `translate_off`: a common word, then the words that start and end a
+// skipped region, as `--translate-off-format` of slang takes them.
+struct TranslateOffFormat {
+    std::string common;
+    std::string start;
+    std::string end;
+};
+
+// The settings that every request carries and no knob changes (`settings` of the bundle,
+// `SlangSettings` in sc-frontend). The worker has no setting of its own.
+struct Settings {
+    // The version named as `--std` of slang spells it.
+    slang::LanguageVersion languageVersion = slang::LanguageVersion::Default;
+    // An instance of an undefined module is a library cell, not an error.
+    bool ignoreUnknownModules = false;
+    std::vector<TranslateOffFormat> translateOffFormats;
+    // The predefine of `synthesis_define`, `NAME=VALUE`, and its name.
+    std::string synthesisMacro;
+    std::string synthesisName;
+};
+
 struct Request {
     bool perFile = false;
     std::vector<SourceText> sources;
@@ -68,6 +91,7 @@ struct Request {
     std::vector<Param> params;
     Limits limits;
     Options options;
+    Settings settings;
 };
 
 struct RequestError : std::runtime_error {

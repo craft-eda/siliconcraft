@@ -11,6 +11,11 @@ pub mod meter;
     reason = "used by the equivalence commands, which come later"
 )]
 pub mod runner;
+#[allow(
+    dead_code,
+    reason = "used by the equivalence commands, which come later"
+)]
+pub mod slang;
 
 #[cfg(test)]
 mod cert_real;

@@ -27,11 +27,23 @@ stdenv.mkDerivation {
   dontConfigure = true;
   buildPhase = ''
     runHook preBuild
-    $CXX -std=c++20 -O2 -Wall -Wextra \
-      -DSC_WORKER_VERSION='"${version}"' \
-      -DSLANG_USE_SYSTEM_BOOST -DSLANG_USE_THREADS -DSLANG_STATIC_DEFINE \
-      -I${slang}/include \
-      *.cpp ${slang}/lib/libsvlang.a \
+    flags=(
+      -std=c++20 -O2 -Wall -Wextra
+      "-DSC_WORKER_VERSION=\"${version}\""
+      -DSLANG_USE_SYSTEM_BOOST -DSLANG_USE_THREADS -DSLANG_STATIC_DEFINE
+      -I${slang}/include
+    )
+    for f in *.cpp; do
+      $CXX "''${flags[@]}" -c "$f" -o "''${f%.cpp}.o"
+    done
+    # The `--ast-json` mode is `astjson.o`. It must reference no symbol of the worker (namespace
+    # `sc`): not the emitter, not the exchange writer, not the request reader. It can only reach
+    # slang. The build fails when it does.
+    if nm -C --undefined-only astjson.o | grep -E ' sc::'; then
+      echo "astjson.o references the symbols of the worker listed above" >&2
+      exit 1
+    fi
+    $CXX *.o ${slang}/lib/libsvlang.a \
       -lfmt -lmimalloc -ltomlplusplus -lpthread \
       -o sc-slang-worker
     runHook postBuild

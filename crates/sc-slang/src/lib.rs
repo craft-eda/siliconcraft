@@ -22,7 +22,7 @@ use sc_worker::Request;
 
 pub use bundle::{
     BundleInput, Compat, CompilationUnit, REQUEST_FORMAT, REQUEST_VERSION, SLANG_LIMITS,
-    SlangLimits, SlangOptions, bundle,
+    SLANG_SETTINGS, SlangLimits, SlangOptions, SlangSettings, TRANSLATE_OFF_FORMATS, bundle,
 };
 
 /// The name of the slang worker (`SC_WORKERS`).
@@ -31,6 +31,10 @@ pub const WORKER: &str = "slang";
 pub const BUNDLE_FILE: &str = "bundle.json";
 /// The name of the file the worker writes.
 pub const EXCHANGE_FILE: &str = "exchange.json";
+/// The name of the file the worker writes in its `--ast-json` mode.
+pub const AST_JSON_FILE: &str = "ast.json";
+/// The most bytes of slang's AST JSON that the runner reads: 1 GiB.
+pub const MAX_AST_JSON_BYTES: u64 = 1 << 30;
 
 /// The sources and settings of one request. The limits are always [`SLANG_LIMITS`].
 #[derive(Clone, Copy, Debug)]
@@ -82,5 +86,21 @@ pub fn worker_request(bundle: &[u8], max_output_bytes: u64) -> Request {
         files: vec![(BUNDLE_FILE.to_owned(), bundle.to_vec())],
         outputs: vec![EXCHANGE_FILE.to_owned()],
         max_output_bytes,
+    }
+}
+
+/// The job of the slang worker in its `--ast-json` mode for the bundle `bundle`: the same
+/// worker and the same bundle bytes as [`worker_request`], and the output is slang's own AST
+/// JSON ([`AST_JSON_FILE`], at most [`MAX_AST_JSON_BYTES`]).
+#[must_use]
+pub fn ast_json_request(bundle: &[u8]) -> Request {
+    Request {
+        args: ["--request", BUNDLE_FILE, "--ast-json", AST_JSON_FILE]
+            .map(String::from)
+            .to_vec(),
+        stdin: Vec::new(),
+        files: vec![(BUNDLE_FILE.to_owned(), bundle.to_vec())],
+        outputs: vec![AST_JSON_FILE.to_owned()],
+        max_output_bytes: MAX_AST_JSON_BYTES,
     }
 }

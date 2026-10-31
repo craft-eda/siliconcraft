@@ -1,6 +1,7 @@
 // sc-slang-worker: elaborates a request bundle with slang and writes a slang exchange.
 //
 //   sc-slang-worker --request bundle.json --out exchange.json
+//   sc-slang-worker --request bundle.json --ast-json ast.json
 //   sc-slang-worker --list-kinds
 //   sc-slang-worker --version
 //
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -19,6 +21,7 @@
 #include <variant>
 #include <sstream>
 
+#include "astjson.h"
 #include "emit.h"
 #include "request.h"
 #include "sandbox.h"
@@ -46,6 +49,8 @@ namespace {
 constexpr int kExitInvalid = 2;
 constexpr int kExitInternal = 1;
 constexpr int kExitNoSandbox = 4;
+// `--ast-json` found errors: slang's, or the worker's own. The file is written all the same.
+constexpr int kExitErrors = 3;
 
 // The parses of the sources after the first one. Each parse resolves the misses of one level
 // of nested includes whose spelling needs normalising (`../inc/x.svh` from `inc/y.svh`), so
@@ -56,7 +61,7 @@ constexpr int kExitNoSandbox = 4;
 constexpr int kMaxReparses = 8;
 
 int usage() {
-    std::cerr << "usage: sc-slang-worker --request bundle.json --out exchange.json\n"
+    std::cerr << "usage: sc-slang-worker --request bundle.json (--out exchange.json | --ast-json ast.json)\n"
                  "       sc-slang-worker --list-kinds | --version\n";
     return kExitInvalid;
 }
@@ -70,22 +75,12 @@ bool readFile(const std::string& path, std::string& out) {
     return true;
 }
 
-// The formats of `fixup_options` of read_slang: a common word, then the words that start and
-// end a skipped region, as `--translate-off-format` of slang takes them.
-const char* const kTranslateOff[][3] = {
-    {"pragma", "synthesis_off", "synthesis_on"},
-    {"pragma", "translate_off", "translate_on"},
-    {"synopsys", "synthesis_off", "synthesis_on"},
-    {"synopsys", "translate_off", "translate_on"},
-    {"synthesis", "translate_off", "translate_on"},
-    {"xilinx", "translate_off", "translate_on"},
-};
-
 // Counts the regions that a translate-off comment skipped. The lexer keeps a region, the
 // comment that starts it included, as one disabled-text trivia; the text that an inactive
 // `ifdef branch skips is the same kind of trivia, so the count looks at the first two words
 // of the comment, as the lexer does.
 struct SkippedRegions : slang::syntax::SyntaxVisitor<SkippedRegions> {
+    explicit SkippedRegions(const std::vector<sc::TranslateOffFormat>& formats) : formats(formats) {}
     size_t count = 0;
     void visitToken(slang::parsing::Token t) {
         using slang::parsing::TriviaKind;
@@ -94,7 +89,8 @@ struct SkippedRegions : slang::syntax::SyntaxVisitor<SkippedRegions> {
     }
 
 private:
-    static bool startsRegion(std::string_view text) {
+    const std::vector<sc::TranslateOffFormat>& formats;
+    bool startsRegion(std::string_view text) const {
         if (text.size() < 2 || text[0] != '/' || (text[1] != '/' && text[1] != '*')) return false;
         size_t i = 2;
         auto word = [&]() {
@@ -107,11 +103,34 @@ private:
         };
         std::string_view first = word();
         std::string_view second = word();
-        for (auto& f : kTranslateOff)
-            if (first == f[0] && second == f[1]) return true;
+        for (auto& f : formats)
+            if (first == f.common && second == f.start) return true;
         return false;
     }
 };
+
+// "a, b or c" of the words in `words`.
+std::string orList(const std::vector<std::string>& words) {
+    std::string out;
+    for (size_t i = 0; i < words.size(); i++) {
+        if (i != 0) out += i + 1 == words.size() ? " or " : ", ";
+        out += words[i];
+    }
+    return out;
+}
+
+// The words of the formats of the bundle for the note of `translate_off`: the common words in
+// the order of the formats, then the start words, last in the alphabet first.
+std::string formatWords(const std::vector<sc::TranslateOffFormat>& formats) {
+    if (formats.empty()) return "no format";
+    std::vector<std::string> commons, starts;
+    for (auto& f : formats) {
+        if (std::find(commons.begin(), commons.end(), f.common) == commons.end()) commons.push_back(f.common);
+        if (std::find(starts.begin(), starts.end(), f.start) == starts.end()) starts.push_back(f.start);
+    }
+    std::sort(starts.begin(), starts.end(), std::greater<std::string>());
+    return orList(commons) + ", then " + orList(starts);
+}
 
 // One definition text: "NAME=VALUE", with an empty value for a define that has none.
 std::string predefine(const sc::Define& d) { return d.name + "=" + d.value.value_or(""); }
@@ -243,7 +262,10 @@ bool leavesBundle(const std::string& spelling) {
 // misses in turn, so the parse repeats, at most `kMaxReparses` times. A miss that is still
 // resolvable after the last parse is `IncludeChainTooDeep`. A chain that includes itself ends
 // at the include depth limit of slang, which is an error of its own.
-int run(const std::string& requestPath, const std::string& outPath) {
+//
+// With `astJson` the same request is read and the same options are set, and the output is
+// slang's own AST JSON (`astjson.cpp`); the emitter is not called.
+int run(const std::string& requestPath, const std::string& outPath, bool astJson) {
     // The output exists, empty, before anything else can fail, and stays open: the sandbox
     // below allows no new file.
     std::ofstream outFile(outPath, std::ios::binary | std::ios::trunc);
@@ -282,31 +304,34 @@ int run(const std::string& requestPath, const std::string& outPath) {
 
     Bag bag;
     parsing::PreprocessorOptions pp;
-    pp.languageVersion = LanguageVersion::v1800_2023;
+    pp.languageVersion = req.settings.languageVersion;
     for (auto& d : req.defines) pp.predefines.push_back(predefine(d));
-    // `read_slang` defines SYNTHESIS=1 unless told not to; a define of the request wins.
+    // `read_slang` defines the macro of `synthesis_macro` unless told not to; a define of the
+    // request with the same name wins.
     bool synthesisByRequest = false;
     for (auto& d : req.defines)
-        if (d.name == "SYNTHESIS") synthesisByRequest = true;
-    if (req.options.synthesisDefine && !synthesisByRequest) pp.predefines.push_back("SYNTHESIS=1");
+        if (d.name == req.settings.synthesisName) synthesisByRequest = true;
+    if (req.options.synthesisDefine && !synthesisByRequest)
+        pp.predefines.push_back(req.settings.synthesisMacro);
     for (auto& d : req.includeDirs) pp.additionalIncludePaths.emplace_back(d);
     bag.set(pp);
     parsing::LexerOptions lo;
-    lo.languageVersion = LanguageVersion::v1800_2023;
+    lo.languageVersion = req.settings.languageVersion;
     // `--compat=vcs` of the slang driver also lets a macro continuation have a trailing space.
     lo.allowMacroTrailingSpace = req.options.compatVcs;
     if (req.options.translateOff)
-        for (auto& f : kTranslateOff)
-            lo.commentHandlers[f[0]][f[1]] = parsing::CommentHandler(parsing::CommentHandler::TranslateOff, f[2]);
+        for (auto& f : req.settings.translateOffFormats)
+            lo.commentHandlers[f.common][f.start] =
+                parsing::CommentHandler(parsing::CommentHandler::TranslateOff, f.end);
     bag.set(lo);
     parsing::ParserOptions po;
-    po.languageVersion = LanguageVersion::v1800_2023;
+    po.languageVersion = req.settings.languageVersion;
     bag.set(po);
 
     ast::CompilationOptions co;
-    co.languageVersion = LanguageVersion::v1800_2023;
+    co.languageVersion = req.settings.languageVersion;
     // An instance of an undefined module is a library cell, not an error.
-    co.flags |= ast::CompilationFlags::IgnoreUnknownModules;
+    if (req.settings.ignoreUnknownModules) co.flags |= ast::CompilationFlags::IgnoreUnknownModules;
     co.maxInstanceDepth = req.limits.maxHierarchyDepth;
     co.maxCheckerInstanceDepth = req.limits.maxCheckerInstanceDepth;
     co.maxGenerateSteps = req.limits.maxGenerateSteps;
@@ -455,14 +480,14 @@ int run(const std::string& requestPath, const std::string& outPath) {
     }
 
     if (req.options.translateOff) {
-        SkippedRegions regions;
+        SkippedRegions regions(req.settings.translateOffFormats);
         for (auto& t : parsed.trees) t->root().visit(regions);
         sc::WorkerDiag w;
         w.name = "TranslateOffApplied";
         w.sev = "note";
         w.msg = "text between a start and an end comment is skipped, as read_slang does "
-                "(--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then "
-                "translate_off or synthesis_off): " + std::to_string(regions.count) +
+                "(--translate-off-format of slang: " + formatWords(req.settings.translateOffFormats) +
+                "): " + std::to_string(regions.count) +
                 (regions.count == 1 ? " region" : " regions") +
                 " skipped, an included file once for each inclusion";
         notes.push_back(std::move(w));
@@ -473,18 +498,45 @@ int run(const std::string& requestPath, const std::string& outPath) {
             if (!list.empty()) list += ", ";
             list += d.name + (d.value ? "=" + *d.value : "");
         }
-        if (!synthesisByRequest) list += (list.empty() ? "" : ", ") + std::string("SYNTHESIS=1");
+        if (!synthesisByRequest) list += (list.empty() ? "" : ", ") + req.settings.synthesisMacro;
         sc::WorkerDiag w;
         w.name = "SynthesisDefineApplied";
         w.sev = "note";
         w.msg = synthesisByRequest
-                    ? "the macro SYNTHESIS is defined by the request, which wins; defines in effect: " + list
-                    : "the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: " + list;
+                    ? "the macro " + req.settings.synthesisName + " is defined by the request, which wins; defines in effect: " + list
+                    : "the macro " + req.settings.synthesisName + " is defined as " +
+                          req.settings.synthesisMacro.substr(req.settings.synthesisName.size() + 1) +
+                          ", as read_slang does; defines in effect: " + list;
         notes.push_back(std::move(w));
     }
 
     ast::Compilation compilation(bag);
     for (auto& t : parsed.trees) compilation.addSyntaxTree(t);
+
+    if (astJson) {
+        // The errors of the exchange mode (slang's and the worker's own) are the errors here:
+        // each one on standard error, a count, and exit code 3. `extra` holds only errors now.
+        size_t errors = sc::reportAstErrors(compilation, sm, req.options.compatVcs, suppressed, std::cerr);
+        for (auto& w : extra) {
+            std::cerr << "error: " << w.name << ": " << w.msg << "\n";
+            errors++;
+        }
+        if (!sc::writeAstJson(compilation, outFile)) {
+            std::cerr << "error: a type name with parameters holds an object address that is not "
+                         "renumbered\n";
+            errors++;
+        }
+        outFile.flush();
+        if (!outFile) {
+            std::cerr << "cannot write " << outPath << "\n";
+            return kExitInternal;
+        }
+        if (errors != 0) {
+            std::cerr << errors << (errors == 1 ? " error" : " errors") << "\n";
+            return kExitErrors;
+        }
+        return 0;
+    }
 
     for (auto& n : notes) extra.push_back(std::move(n));
     std::string out = sc::emitExchange(compilation, sm, parsed.files, SC_WORKER_VERSION,
@@ -503,12 +555,15 @@ int run(const std::string& requestPath, const std::string& outPath) {
 
 int main(int argc, char** argv) {
     std::string request, out;
-    bool list = false, version = false;
+    bool list = false, version = false, astJson = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--request" && i + 1 < argc) request = argv[++i];
         else if (a == "--out" && i + 1 < argc) out = argv[++i];
-        else if (a == "--list-kinds") list = true;
+        else if (a == "--ast-json" && i + 1 < argc) {
+            out = argv[++i];
+            astJson = true;
+        } else if (a == "--list-kinds") list = true;
         else if (a == "--version") version = true;
         else return usage();
     }
@@ -522,7 +577,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (request.empty() || out.empty()) return usage();
-        return run(request, out);
+        return run(request, out, astJson);
     } catch (const std::exception& e) {
         std::cerr << "internal error: " << e.what() << "\n";
         return kExitInternal;
